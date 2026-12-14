@@ -131,8 +131,19 @@ impl SlidesView {
     /// changed is gone. Each step's merge comes out the same as the document is now, so they
     /// are worked out against it one by one.
     fn put_back(&self, lost: &[SStep]) -> Option<Vec<SStep>> {
-        let mut out = Vec::new();
+        // One step per slide: a change to a slide followed by more to it is one change.
+        let mut steps: Vec<SStep> = Vec::new();
         for step in lost {
+            if let (Some(SStep::Slide { after: last, .. }), SStep::Slide { before, after, .. }) = (steps.last_mut(), step) {
+                if **last == **before {
+                    *last = after.clone();
+                    continue;
+                }
+            }
+            steps.push(step.clone());
+        }
+        let mut out = Vec::new();
+        for step in &steps {
             out.push(match step {
                 SStep::Slide { index, before, after } => {
                     let at = self.slide_of(before, *index)?;

@@ -135,18 +135,18 @@ impl WordView {
                 Some(StoryId::Note(_)) => "note",
                 _ => "paragraph",
             };
-            let text: Vec<String> = l
-                .steps
-                .iter()
-                .flat_map(|s| match s {
-                    WStep::Text(_, sp) => sp.inserted.as_slice(),
-                    _ => &[],
-                })
-                .filter_map(|b| match b {
-                    Block::Paragraph(p) => Some(text::flat(p).text),
-                    _ => None,
-                })
-                .collect();
+            // What each paragraph said last: a later step on one is the later word.
+            let mut text: Vec<(String, String)> = Vec::new();
+            for (n, s) in l.steps.iter().enumerate() {
+                let WStep::Text(_, sp) = s else { continue };
+                for (k, b) in sp.inserted.iter().enumerate() {
+                    let Block::Paragraph(p) = b else { continue };
+                    let key = para_id(p).map_or_else(|| format!("{n}:{k}"), str::to_string);
+                    text.retain(|(id, _)| *id != key);
+                    text.push((key, text::flat(p).text));
+                }
+            }
+            let text: Vec<String> = text.into_iter().map(|(_, t)| t).collect();
             json!({ "id": l.id, "what": what, "text": text.join("\n"), "restore": self.restorable(&l.steps).is_some() })
         });
         Value::Array(lost.collect())
@@ -968,6 +968,27 @@ mod tests {
         assert!(room.views[0].undo());
         room.sync();
         assert_eq!(room.agree(), ["", "One", "Two"]);
+    }
+
+    #[test]
+    fn typing_lost_keystroke_by_keystroke_is_one_loss() {
+        let mut room = Room::new(&["one two three"], 2);
+        room.views[1].set_selection(Selection { anchor: Pos::new(Path::top(0), 4), focus: Pos::new(Path::top(0), 7) });
+        // Copy 1 types a letter at a time; the first is out with the relay, the rest wait.
+        for c in ["t", "o", "o"] {
+            room.views[1].insert_text(c);
+            room.send(1);
+        }
+        room.views[0].set_selection(Selection { anchor: Pos::new(Path::top(0), 4), focus: Pos::new(Path::top(0), 7) });
+        room.views[0].insert_text("2");
+        room.send(0);
+        room.reorder();
+        room.sync();
+        assert_eq!(room.agree(), ["one 2 three"]);
+        assert_eq!(room.views[1].collab_lost(), json!([{ "id": 1, "what": "paragraph", "text": "one too three", "restore": true }]));
+        assert!(room.views[1].collab_restore(1));
+        room.sync();
+        assert_eq!(room.agree(), ["one too three"]);
     }
 
     #[test]

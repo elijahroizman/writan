@@ -593,8 +593,8 @@ async function delivered(session: AgentSession, copy: Copy, engine: Engine): Pro
   const lost = JSON.parse(engine.doc.collabLost()) as Lost[]
   for (const l of lost) engine.doc.collabDismiss(l.id)
   if (!lost.length) return ''
-  const what = lost.map((l) => lostDetail(l).replace(/^Someone/, 'someone').replace(/\.$/, '')).join('; ')
-  return ` (Part of what you changed was lost: ${what}. Read it again and redo your change if it still applies.)`
+  const what = lost.map((l) => lostDetail(l)).join(' ')
+  return ` (Part of what you changed was lost. ${what} Read it again and redo your change if it still applies.)`
 }
 
 /** Waits up to three seconds for a tab to have applied the relay's changes up to `seq`. */

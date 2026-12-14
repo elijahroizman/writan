@@ -116,6 +116,9 @@ pub struct Replica<S> {
     /// Changes made here that were dropped, oldest first.
     lost: VecDeque<Lost<S>>,
     lost_count: u64,
+    /// The last lost change can take more: nothing made here has come back applied since. The
+    /// changes made after one that's lost go with it, as one.
+    lost_open: bool,
 }
 
 impl<S: Step> Replica<S> {
@@ -131,6 +134,7 @@ impl<S: Step> Replica<S> {
             others: false,
             lost: VecDeque::new(),
             lost_count: 0,
+            lost_open: false,
         }
     }
 
@@ -175,6 +179,7 @@ impl<S: Step> Replica<S> {
     /// Forgets a lost change, returning its steps.
     pub fn take_lost(&mut self, id: u64) -> Option<Vec<S>> {
         let at = self.lost.iter().position(|l| l.id == id)?;
+        self.lost_open &= at + 1 < self.lost.len();
         self.lost.remove(at).map(|l| l.steps)
     }
 
@@ -182,6 +187,13 @@ impl<S: Step> Replica<S> {
         if steps.is_empty() {
             return;
         }
+        if self.lost_open {
+            if let Some(last) = self.lost.back_mut() {
+                last.steps.extend(steps);
+                return;
+            }
+        }
+        self.lost_open = true;
         self.lost_count += 1;
         self.lost.push_back(Lost { id: self.lost_count, steps });
         if self.lost.len() > LOST_KEPT {
@@ -300,10 +312,10 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
             back = Some(before.remove(0).unwrap_or(p.last));
         }
         let applied = apply(v, &op["steps"], &mut r.media, Some(&since(&r.recent, base, &client)));
-        if applied.is_none() {
-            if let Some(steps) = back {
-                r.note_lost(steps);
-            }
+        match (&applied, back) {
+            (None, Some(steps)) => r.note_lost(steps),
+            (Some(_), Some(_)) => r.lost_open = false,
+            _ => {}
         }
         r.seq = seq;
         let moved = if mine { Vec::new() } else { applied.clone().unwrap_or_default() };

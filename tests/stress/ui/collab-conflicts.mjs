@@ -1,0 +1,182 @@
+// Two people changing the same thing at the same moment while sharing: a Word paragraph, shapes
+// on one slide, one cell. The guest's changes are held back on their way to the relay until the
+// host's have gone, so the host's always come first.
+//
+// Needs the standalone relay running on the default port, which the browser version shares
+// through:
+//   cd src-tauri && cargo run --example collab_relay -- --port 47812
+// SHOTS=dir saves screenshots.
+import { launch, start, check, done } from './harness.mjs'
+
+const shots = process.env.SHOTS
+const a = await launch({ tauri: false })
+const b = await launch({ tauri: false })
+const logs = []
+a.page.on('pageerror', (e) => logs.push(`[pageerror a] ${e.message}`))
+b.page.on('pageerror', (e) => logs.push(`[pageerror b] ${e.message}`))
+
+// The guest's connection to the relay, with its changes held while `hold` is on.
+let hold = false
+let held = []
+let relay = null
+await b.page.routeWebSocket(/:47812\//, (ws) => {
+  const server = ws.connectToServer()
+  relay = server
+  ws.onMessage((m) => {
+    if (hold && typeof m === 'string' && m.startsWith('{"t":"op"')) held.push(m)
+    else server.send(m)
+  })
+  server.onMessage((m) => ws.send(m))
+})
+const release = () => {
+  hold = false
+  for (const m of held) relay.send(m)
+  held = []
+}
+
+const bodyText = (page) => page.locator('.docx-pages').innerText()
+
+async function shareActive(page, name) {
+  await page.getByRole('button', { name: 'Share on your network' }).click()
+  const panel = page.getByRole('dialog', { name: 'Share on your network' })
+  await panel.getByLabel('Your name').fill(name)
+  await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
+  const invite = page.getByRole('textbox', { name: 'Invite link' })
+  await invite.waitFor()
+  await page.waitForFunction(() => document.querySelector('.share-panel h2')?.textContent === 'Shared on your network')
+  const value = await invite.inputValue()
+  await page.keyboard.press('Escape')
+  return value
+}
+
+async function joinFrom(page, invite, name) {
+  await page.getByRole('tab', { name: 'Home' }).click()
+  await page.getByRole('button', { name: 'Join a shared document…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Join a shared document' })
+  await dialog.getByLabel('Code or link').fill(invite)
+  await dialog.getByLabel('Your name').fill(name)
+  await dialog.getByRole('button', { name: 'Join' }).click()
+  await dialog.waitFor({ state: 'detached' })
+}
+
+/** Both pages' copies of something, once they're the same. */
+async function agree(read) {
+  for (let i = 0; i < 100; i++) {
+    const [x, y] = [await read(a.page), await read(b.page)]
+    if (JSON.stringify(x) === JSON.stringify(y)) return x
+    await a.page.waitForTimeout(50)
+  }
+  return [await read(a.page), await read(b.page)]
+}
+
+const note = (page) => page.locator('.arrival.lost-change')
+
+try {
+  await start(a.page)
+  await start(b.page)
+
+  // ── Word: typing in one paragraph at once.
+  await a.page.getByRole('button', { name: /New document/ }).first().click()
+  await a.page.waitForFunction(() => window.__docxEditor)
+  await a.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
+  await a.page.keyboard.type('Hello world')
+  const invite = await shareActive(a.page, 'Ada')
+  await joinFrom(b.page, invite, 'Bo')
+  await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Hello world'))
+  await b.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
+
+  hold = true
+  await b.page.keyboard.press('Control+End')
+  await b.page.keyboard.type(' from Bo')
+  await a.page.keyboard.press('Control+Home')
+  await a.page.keyboard.type('Oh, ')
+  await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Oh,'))
+  release()
+  const typed = await agree(bodyText)
+  check('two people typing in one paragraph both keep their text', typeof typed === 'string' && typed.trim() === 'Oh, Hello world from Bo', JSON.stringify(typed))
+  check('nobody is told anything was lost', (await note(a.page).count()) === 0 && (await note(b.page).count()) === 0)
+
+  // The same word, changed two ways: the guest's goes second and can't merge.
+  hold = true
+  await b.page.keyboard.press('Control+End')
+  await b.page.keyboard.press('Control+Shift+ArrowLeft')
+  await b.page.keyboard.type('Cy')
+  await a.page.keyboard.press('Control+End')
+  await a.page.keyboard.press('Control+Shift+ArrowLeft')
+  await a.page.keyboard.type('Ada')
+  await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('from Ada'))
+  release()
+  await note(b.page).waitFor()
+  const replaced = await agree(bodyText)
+  check('the first change to the same word counts', typeof replaced === 'string' && replaced.trim() === 'Oh, Hello world from Ada', JSON.stringify(replaced))
+  check('the guest is told its change didn’t go in', /Your change didn’t go in/.test(await note(b.page).innerText()), await note(b.page).innerText())
+  check('the host is told nothing', (await note(a.page).count()) === 0)
+  if (shots) await b.page.screenshot({ path: `${shots}/word-lost.png` })
+  await note(b.page).getByRole('button', { name: 'Put back' }).click()
+  await note(b.page).waitFor({ state: 'detached' })
+  const back = await agree(bodyText)
+  check('putting it back reaches both copies', typeof back === 'string' && back.trim() === 'Oh, Hello world from Cy', JSON.stringify(back))
+  if (shots) await b.page.screenshot({ path: `${shots}/word-put-back.png` })
+
+  // ── PowerPoint: different shapes on one slide, then one shape moved two ways.
+  await a.page.getByRole('tab', { name: 'Home' }).click()
+  await a.page.getByRole('button', { name: 'New presentation', exact: true }).first().click()
+  await a.page.waitForFunction(() => window.__slides?.elements?.length >= 2)
+  const deck = await shareActive(a.page, 'Ada')
+  await joinFrom(b.page, deck, 'Bo')
+  await b.page.waitForFunction(() => window.__slides?.elements?.length >= 2 && document.querySelector('.tab.active .tab-shared'))
+  const ids = await a.page.evaluate(() => window.__slides.elements.map((e) => Number(e.id)))
+  const boxes = (page) => page.evaluate(() => window.__slides.elements.map((e) => [e.id, Math.round(e.x), Math.round(e.y)]))
+  const start0 = await boxes(a.page)
+  hold = true
+  await b.page.evaluate((id) => window.__slides.run({ cmd: 'moveFrames', ids: [id], dx: 0, dy: 40 }), ids[1])
+  await a.page.evaluate((id) => window.__slides.run({ cmd: 'moveFrames', ids: [id], dx: 40, dy: 0 }), ids[0])
+  await b.page.waitForFunction((n) => Math.round(window.__slides.elements[0].x) !== n, start0[0][1])
+  release()
+  const moved = await agree(boxes)
+  check('two people moving different shapes on one slide both keep their moves', moved[0][1] === start0[0][1] + 40 && moved[1][2] === start0[1][2] + 40, JSON.stringify([start0, moved]))
+  check('nobody is told anything was lost on the slide', (await note(a.page).count()) === 0 && (await note(b.page).count()) === 0)
+
+  hold = true
+  await b.page.evaluate((id) => window.__slides.run({ cmd: 'moveFrames', ids: [id], dx: 0, dy: 40 }), ids[0])
+  await a.page.evaluate((id) => window.__slides.run({ cmd: 'moveFrames', ids: [id], dx: 40, dy: 0 }), ids[0])
+  await b.page.waitForFunction((n) => Math.round(window.__slides.elements[0].x) !== n, moved[0][1])
+  release()
+  await note(b.page).waitFor()
+  const first = await agree(boxes)
+  check('the first move of one shape counts', first[0][1] === moved[0][1] + 40 && first[0][2] === moved[0][2], JSON.stringify([moved, first]))
+  check('the guest is told about slide 1', /slide 1/.test(await note(b.page).innerText()), await note(b.page).innerText())
+  if (shots) await b.page.screenshot({ path: `${shots}/slides-lost.png` })
+  await note(b.page).getByRole('button', { name: 'Put back' }).click()
+  const second = await agree(boxes)
+  check('putting the move back reaches both copies', second[0][1] === moved[0][1] && second[0][2] === moved[0][2] + 40, JSON.stringify([moved, second]))
+
+  // ── Excel: two values in one cell.
+  await a.page.getByRole('tab', { name: 'Home' }).click()
+  await a.page.getByRole('button', { name: /New workbook/ }).first().click()
+  await a.page.waitForFunction(() => window.__sheets)
+  const book = await shareActive(a.page, 'Ada')
+  await joinFrom(b.page, book, 'Bo')
+  await b.page.waitForFunction(() => window.__sheets && document.querySelector('.tab.active .tab-shared'))
+  const a1 = (page) => page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 0)).display)
+  hold = true
+  await b.page.evaluate(() => window.__sheets.run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: 'second' }))
+  await a.page.evaluate(() => window.__sheets.run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: 'first' }))
+  await b.page.waitForFunction(() => JSON.parse(window.__sheets.doc.cell(0, 0, 0)).display === 'first')
+  release()
+  await note(b.page).waitFor()
+  check('the first value in a cell counts', (await agree(a1)) === 'first')
+  check('the guest is told about A1', /A1 on Sheet1/.test(await note(b.page).innerText()), await note(b.page).innerText())
+  if (shots) await b.page.screenshot({ path: `${shots}/sheets-lost.png` })
+  await note(b.page).getByRole('button', { name: 'Put back' }).click()
+  check('putting the value back reaches both copies', (await agree(a1)) === 'second')
+  // The button had the focus, so undo goes to the workbook directly.
+  await b.page.evaluate(() => window.__sheets.run({ cmd: 'undo' }))
+  check('undo takes the put-back value back', (await agree(a1)) === 'first')
+} catch (err) {
+  check('the run finished', false, String(err?.stack ?? err))
+}
+
+a.logs.push(...logs)
+await b.browser.close()
+await done(a.browser, a.logs)
