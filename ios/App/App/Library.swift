@@ -213,11 +213,11 @@ struct Library: View {
                                 model.panel = .location
                             }
                             ForEach(model.locations) { location in
-                                action(location.name, "folder.fill") {
+                                action(location.displayName, "folder.fill") {
                                     model.location = location
                                     model.panel = .location
                                 }.contextMenu {
-                                    Button { folderName = location.name; renaming = location } label: {
+                                    Button { folderName = location.displayName; renaming = location } label: {
                                         Label("Rename", systemImage: "pencil")
                                     }
                                     Button("Remove from Locations", role: .destructive) { model.removeLocation(location) }

@@ -150,6 +150,10 @@ jobs:
         with:
           name: ios-core
           path: ios
+      - name: Test saved folder names
+        run: |
+          swiftc ios/App/App/SavedFolder.swift tests/mobile/locations.swift -o "$RUNNER_TEMP/locations"
+          "$RUNNER_TEMP/locations"
       - name: Build for the ARM64 simulator
         run: |
           xcodebuild -quiet -project ios/App/App.xcodeproj -scheme App -configuration Release \

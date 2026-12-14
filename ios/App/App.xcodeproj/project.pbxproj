@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		804C32CE4BF6E1BBFECA89DC /* Locations.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7CB59CCC50F9DBCB86A4D92 /* Locations.swift */; };
+		4BE8BBE38D18EEF83916BEEF /* SavedFolder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42F62E02332ADB88FB3CFCD2 /* SavedFolder.swift */; };
 		7FF92935A5C549F0956E3E6A /* GitHubThemes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B81081B5B32460B82D63930 /* GitHubThemes.swift */; };
 		B2F0E2E3A4A18EBBA779E8D7 /* Appearance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DD201D7AC945482CA99B92E /* Appearance.swift */; };
 		B181EC518C4E09B054448760 /* Camera.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCBEB14221D6EEE55A96413E /* Camera.swift */; };
@@ -27,6 +28,7 @@
 
 /* Begin PBXFileReference section */
 		F7CB59CCC50F9DBCB86A4D92 /* Locations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Locations.swift; sourceTree = "<group>"; };
+		42F62E02332ADB88FB3CFCD2 /* SavedFolder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SavedFolder.swift; sourceTree = "<group>"; };
 		3B81081B5B32460B82D63930 /* GitHubThemes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubThemes.swift; sourceTree = "<group>"; };
 		4DD201D7AC945482CA99B92E /* Appearance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Appearance.swift; sourceTree = "<group>"; };
 		BCBEB14221D6EEE55A96413E /* Camera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Camera.swift; sourceTree = "<group>"; };
@@ -77,6 +79,7 @@
 			isa = PBXGroup;
 			children = (
 				F7CB59CCC50F9DBCB86A4D92 /* Locations.swift */,
+				42F62E02332ADB88FB3CFCD2 /* SavedFolder.swift */,
 				3B81081B5B32460B82D63930 /* GitHubThemes.swift */,
 				4DD201D7AC945482CA99B92E /* Appearance.swift */,
 				BCBEB14221D6EEE55A96413E /* Camera.swift */,
@@ -175,6 +178,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				804C32CE4BF6E1BBFECA89DC /* Locations.swift in Sources */,
+				4BE8BBE38D18EEF83916BEEF /* SavedFolder.swift in Sources */,
 				7FF92935A5C549F0956E3E6A /* GitHubThemes.swift in Sources */,
 				B2F0E2E3A4A18EBBA779E8D7 /* Appearance.swift in Sources */,
 				B181EC518C4E09B054448760 /* Camera.swift in Sources */,
