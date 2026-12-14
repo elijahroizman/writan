@@ -160,6 +160,11 @@ const init =
     : () => localStorage.setItem('workspace.engineTiming', '1')
 const phone = type === 'mobile' || type === 'ios'
 const { browser, page, logs } = await launch({ tauri: !phone, init, viewport: phone ? { width: 440, height: 956 } : undefined })
+if (type === 'restored-commands') {
+  await page.addInitScript((paths) => {
+    localStorage.setItem('workspace.session', JSON.stringify({ paths, active: paths[1] }))
+  }, ['normal-notes.md', 'normal-document.docx', 'normal-paper.pdf'].map((file) => `${root}generated/${file}`))
+}
 await page.addInitScript(installPerfProbe)
 if (type === 'welcome' || type === 'join') {
   // The shell can be visible for several frames before a dialog accepts keyboard input.
@@ -294,6 +299,23 @@ try {
     if (byteBudget && out.encodedBytes > byteBudget) failures.push(`startup encodedBytes ${out.encodedBytes} over ${byteBudget}`)
     console.log(JSON.stringify({ ...out, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'restored-commands') {
+    await page.waitForSelector('.view[data-active="true"] .docx-page-content span')
+    // First use of each workspace command after restore. The dialogs must take the
+    // keyboard from the document, and Escape must work as soon as the controls appear.
+    const command = async (id, selector, ready = selector) => {
+      const start = performance.now()
+      await page.evaluate((id) => window.__fake.emit('menu', id), id)
+      await page.waitForFunction((selector) => document.querySelector(selector) !== null, ready)
+      const ms = performance.now() - start
+      await page.keyboard.press('Escape')
+      await page.locator(selector).waitFor({ state: 'detached' })
+      return ms
+    }
+    const historyMs = await command('version-history', '.vh', '.vh:focus')
+    const convertMs = await command('convert-file', '.convert-dialog', '.convert-dialog [role="listbox"]:focus')
+    const focusMs = await command('focus-mode', '.focus-hud')
+    console.log(JSON.stringify({ type, appMs, historyMs, convertMs, focusMs, errors: logs }))
   } else if (type === 'formula-xlsx') {
     const file = target ?? `${root}generated/formula-workbook.xlsx`
     if (warm) await page.waitForTimeout(3000)
