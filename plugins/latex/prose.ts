@@ -51,21 +51,28 @@ export function latexProse(text: string, from = 0): string {
     }
     return j
   }
+  /** The end of the comment starting at `j`, at its line break. */
+  const comment = (j: number) => {
+    const line = text.indexOf('\n', j)
+    return line < 0 ? n : line
+  }
   /** The end of the group opening at `j`, past its closing bracket. */
   const group = (j: number, open: string, close: string) => {
     let depth = 0
     for (let k = j; k < n; k++) {
       const c = text[k]
       if (c === '\\') k++
+      else if (c === '%') k = comment(k)
       else if (c === open) depth++
       else if (c === close && --depth === 0) return k + 1
     }
     return n
   }
-  /** Past any bracketed arguments and the first `braces` braced ones. */
+  /** Past any bracketed arguments and the first `braces` braced ones, and comments between them. */
   const args = (j: number, braces: number) => {
     for (;;) {
-      const s = skipSpace(j)
+      let s = skipSpace(j)
+      while (text[s] === '%') s = skipSpace(comment(s))
       if (text[s] === '[') j = group(s, '[', ']')
       else if (braces > 0 && text[s] === '{') {
         j = group(s, '{', '}')
@@ -78,6 +85,7 @@ export function latexProse(text: string, from = 0): string {
     for (let k = j; k < n; k++) {
       if (text.startsWith(close, k)) return k + close.length
       if (text[k] === '\\') k++
+      else if (text[k] === '%') k = comment(k)
     }
     return n
   }
@@ -86,8 +94,7 @@ export function latexProse(text: string, from = 0): string {
   while (i < n) {
     const c = text[i]
     if (c === '%') {
-      const line = text.indexOf('\n', i)
-      const end = line < 0 ? n : line
+      const end = comment(i)
       mask(i, end)
       i = end
     } else if (c === '$') {

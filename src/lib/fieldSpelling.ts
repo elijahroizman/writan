@@ -17,7 +17,7 @@ const COPIED = [
   'boxSizing', 'width', 'height', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
   'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'borderTopStyle', 'borderRightStyle', 'borderBottomStyle', 'borderLeftStyle',
   'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontStretch', 'fontVariant', 'letterSpacing', 'wordSpacing', 'lineHeight',
-  'textAlign', 'textIndent', 'textTransform', 'direction', 'tabSize', 'transform', 'transformOrigin', 'whiteSpace', 'overflowWrap', 'wordBreak',
+  'textAlign', 'textIndent', 'textTransform', 'direction', 'tabSize', 'transform', 'transformOrigin', 'whiteSpace', 'overflowWrap', 'wordBreak', 'zIndex',
 ] as const
 
 /**
@@ -112,7 +112,7 @@ export function watchFieldSpelling(field: Field, enabled: () => boolean = () => 
     copy.scrollLeft = field.scrollLeft
   }
   const onContextMenu = (e: MouseEvent) => {
-    if (!copy.isConnected) return
+    if (!copy.isConnected || field.value !== checked) return
     const marks = [...copy.querySelectorAll<HTMLElement>('.field-squiggle')]
     const i = marks.findIndex((m) => [...m.getClientRects()].some((r) => e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom))
     const hit = words[i]
@@ -133,8 +133,9 @@ export function watchFieldSpelling(field: Field, enabled: () => boolean = () => 
     }).then((items) => items.length && showFloatingMenu({ x: e.clientX, y: e.clientY, items }))
   }
   const onCaret = () => {
-    // The caret left a word that was being typed.
+    // The caret left a word that was being typed, or the text was set without typing.
     if (field.value === checked) schedule(0)
+    else onInput()
   }
 
   // A field that changes size moves its words.

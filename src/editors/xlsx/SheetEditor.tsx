@@ -917,7 +917,7 @@ const SheetFormulaBar = memo(function SheetFormulaBar({
     { address: '', input: '' },
   )
   // A formula isn't prose.
-  const nativeSpelling = useFieldSpelling(formulaInput, () => !formulaInput.current?.value.startsWith('='), editing ?? input)
+  const nativeSpelling = useFieldSpelling(formulaInput, () => !formulaInput.current?.value.trimStart().startsWith('='), editing ?? input)
   return (
     <div className="formula-bar">
       <span className="formula-address">{address}</span>
@@ -928,7 +928,7 @@ const SheetFormulaBar = memo(function SheetFormulaBar({
         data-engine-input=""
         aria-label="Cell contents"
         value={editing ?? input}
-        spellCheck={nativeSpelling && !(editing ?? input).startsWith('=')}
+        spellCheck={nativeSpelling && !(editing ?? input).trimStart().startsWith('=')}
         onFocus={(e) => onFocus(e.currentTarget)}
         onSelect={(e) => onCaret(e.currentTarget)}
         onChange={(e) => onEdit(e.target.value)}
