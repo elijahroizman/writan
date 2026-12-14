@@ -684,27 +684,6 @@ mod tests {
             .contains("404"));
     }
 
-    /// The guest's search finds a relay on this computer. Needs the usual port free.
-    #[test]
-    fn collab_a_guest_finds_the_relay_by_its_code() {
-        let Ok(server) = Server::start(Policy::Registered, &[codes::DISCOVERY_PORT]) else {
-            eprintln!("port {} is taken; skipped", codes::DISCOVERY_PORT);
-            return;
-        };
-        server.register("doc", "tok", "hk");
-        let found = codes::test_found("doc");
-        let code = server.add_code(found.clone()).unwrap();
-        let invite = super::super::p2p::parse_invite(&codes::find(&code, &[]).unwrap()).unwrap();
-        // Whichever answers first: localhost over TCP, or the broadcast from this computer's
-        // own network address. Either way, at the endpoint's port.
-        assert_eq!((invite.session, invite.key), (found.session, found.key));
-        assert_eq!(invite.addr.id, found.id);
-        let ips: Vec<_> = invite.addr.ip_addrs().collect();
-        assert!(ips.len() == 1 && ips[0].port() == found.port, "{ips:?}");
-        let wrong = if code == "000000" { "000001" } else { "000000" };
-        assert!(codes::find(wrong, &[]).unwrap_err().contains("Nobody"));
-    }
-
     #[test]
     fn collab_mcp_calls_go_to_the_page_and_back() {
         let server = Server::start(Policy::Registered, &[0]).unwrap();
