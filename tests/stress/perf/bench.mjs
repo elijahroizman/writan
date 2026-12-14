@@ -688,6 +688,24 @@ try {
     if (scrollMs == null) failures.push('no page in view could be selected after scrolling')
     console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, textMs, scrollMs, selectMs, heapMb, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'xlsx-csv') {
+    const file = target ?? `${root}generated/normal-sheet.xlsx`
+    await open(page, file)
+    await page.waitForSelector('.sg-cells > *', { timeout: 30000 })
+    const stats = await page.evaluate(async () => {
+      const { convert } = await window.__loadPdfOcrTestApi()
+      const ws = window.__workspace.useWorkspace.getState()
+      const tab = ws.tabs.find((t) => t.id === ws.activeId)
+      const e = window.__sheets
+      e.run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: 'New, draft' })
+      const csv = await window.__perfProbe.measure(() => convert.convertTab(tab, 'csv'))
+      const text = new TextDecoder().decode(csv.result.bytes)
+      if (!text.startsWith('"New, draft",99,') || !text.endsWith(`${e.geometryOf(0).info.content[0] * 97 + 20}\r\n`)) {
+        throw new Error('CSV did not include the edited first cell and the last row')
+      }
+      return { csvMs: csv.ms, outputBytes: csv.result.bytes.length, mainThread: csv.mainThread }
+    })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ csv: stats.mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'xlsx') {
     const file = target ?? `${root}generated/large-sheet.xlsx`
     if (warm) await page.waitForTimeout(3000)
