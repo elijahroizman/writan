@@ -397,19 +397,29 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     e.stopPropagation()
   }
 
-  const onBeforeInput = (e: React.FormEvent<HTMLTextAreaElement>) => {
-    const ev = e.nativeEvent as InputEvent
+  // Typed text never enters the field (see the Word editor's Pages.tsx). React's onBeforeInput
+  // has no inputType, so this is a native listener.
+  const onBeforeInput = (ev: InputEvent) => {
     if (ev.inputType === 'historyUndo' || ev.inputType === 'historyRedo') {
-      e.preventDefault()
+      ev.preventDefault()
       run({ cmd: ev.inputType === 'historyUndo' ? 'undo' : 'redo' })
       return
     }
-    if (composing.current || (ev.inputType !== 'insertText' && ev.inputType !== 'insertReplacementText')) return
+    if (composing.current || ev.isComposing || (ev.inputType !== 'insertText' && ev.inputType !== 'insertReplacementText')) return
     const text = ev.data ?? ev.dataTransfer?.getData('text/plain') ?? ''
-    e.preventDefault()
+    ev.preventDefault()
     if (!text) return
     typeText(text)
   }
+  const beforeInputRef = useRef(onBeforeInput)
+  beforeInputRef.current = onBeforeInput
+  useEffect(() => {
+    const input = inputRef.current
+    if (!input) return
+    const listener = (e: InputEvent) => beforeInputRef.current(e)
+    input.addEventListener('beforeinput', listener)
+    return () => input.removeEventListener('beforeinput', listener)
+  }, [])
 
   /** Typing goes into the text being edited, or starts editing the one picked text frame. */
   const typeText = (text: string) => {
@@ -588,7 +598,6 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
           spellCheck={false}
           style={inputStyle}
           onKeyDown={onKeyDown}
-          onBeforeInput={onBeforeInput}
           onInput={() => {
             const input = inputRef.current!
             if (composing.current || !input.value) return
