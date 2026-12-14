@@ -1909,7 +1909,7 @@ function searchText(key: number): string {
  * Matches on the first of `keys`, and on as many after it as fit in BATCH_BUDGET_MS. `searched`
  * is how many of `keys` that was; the caller asks again for the rest.
  */
-async function searchBatch(keys: number[], query: string, matchCase: boolean): Promise<{ hits: { key: number; matches: Match[] }[]; searched: number }> {
+async function searchBatch(keys: number[], query: string, matchCase: boolean, firstHit = false): Promise<{ hits: { key: number; matches: Match[] }[]; searched: number }> {
   const started = performance.now()
   // PDFium's leading-whitespace search path can match across skipped words, which the
   // contiguous folded-text prefilter cannot rule out safely.
@@ -1919,8 +1919,14 @@ async function searchBatch(keys: number[], query: string, matchCase: boolean): P
   let searched = 0
   for (const key of keys) {
     if (searched && performance.now() - started > BATCH_BUDGET_MS) break
+    if (!skipPrefilter && folded && !searchText(key).includes(folded)) {
+      searched++
+      continue
+    }
+    // Return the first hit before another possible match costs a page search. A lone hit
+    // can still finish in one trip if the filter rules out the remaining pages.
+    if (firstHit && hits.length) break
     searched++
-    if (!skipPrefilter && folded && !searchText(key).includes(folded)) continue
     const matches = await searchPage(key, query, matchCase)
     if (matches.length) hits.push({ key, matches })
   }
