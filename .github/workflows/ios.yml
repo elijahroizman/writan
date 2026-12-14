@@ -28,6 +28,10 @@ on:
         description: Upload to the existing TestFlight app
         type: boolean
         default: false
+      device:
+        description: UDID of a test iPhone. Exports an ad hoc IPA for it as the Writan-device artifact instead of an App Store build.
+        type: string
+        default: ''
 concurrency:
   group: ios-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -166,6 +170,7 @@ jobs:
           ASC_KEY: ${{ secrets.ASC_KEY }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          DEVICE_UDID: ${{ inputs.device }}
       - name: Build native sharing for iPhone
         if: steps.train.outcome == 'success'
         run: bash scripts/ios/build-core.sh aarch64-apple-ios
@@ -179,10 +184,21 @@ jobs:
           BUILD: ${{ steps.train.outputs.build }}
           VERSION: ${{ steps.train.outputs.version }}
           DESTINATION: >-
-            ${{ inputs.upload && 'upload' || 'export' }}
+            ${{ inputs.upload && !inputs.device && 'upload' || 'export' }}
+          METHOD: >-
+            ${{ inputs.device && 'release-testing' || 'app-store-connect' }}
+      - name: Collect the ad hoc IPA
+        if: steps.train.outcome == 'success' && inputs.device
+        run: mv "$RUNNER_TEMP"/export/*.ipa Writan.ipa
+      - uses: actions/upload-artifact@v4
+        if: steps.train.outcome == 'success' && inputs.device
+        with:
+          name: Writan-device
+          path: Writan.ipa
+          retention-days: 7
       - name: Verify the uploaded build in TestFlight
         if: >-
-          steps.train.outcome == 'success' && inputs.upload
+          steps.train.outcome == 'success' && inputs.upload && !inputs.device
         run: node scripts/ios/testflight.mjs
         env:
           ASC_KEY: ${{ secrets.ASC_KEY }}
