@@ -506,6 +506,33 @@ pub(crate) fn find_frame_mut(frames: &mut [Frame], id: u32) -> Option<&mut Frame
     None
 }
 
+/// A frame id no frame on the slide (or in its groups) has, for a new frame. While shared, each
+/// copy takes ids from its own range (`seed`, from [`SlidesView::frame_seed`]), so two people
+/// adding frames to one slide at once don't give them the same id.
+pub(crate) fn new_frame_id(frames: &[Frame], seed: Option<u32>) -> u32 {
+    const BAND: u32 = 0x1000;
+    let Some(seed) = seed else { return free_id(frames) };
+    let start = 0x1_0000 + (seed % 0x7fff) * BAND;
+    fn highest(frames: &[Frame], range: std::ops::Range<u32>) -> Option<u32> {
+        frames
+            .iter()
+            .flat_map(|f| {
+                let inner = match &f.content {
+                    FrameContent::Group { frames } => highest(frames, range.clone()),
+                    _ => None,
+                };
+                [Some(f.id).filter(|id| range.contains(id)), inner]
+            })
+            .flatten()
+            .max()
+    }
+    match highest(frames, start..start + BAND) {
+        None => start,
+        Some(id) if id + 1 < start + BAND => id + 1,
+        Some(_) => free_id(frames),
+    }
+}
+
 /// A frame id no frame on the slide (or in its groups) has.
 pub(crate) fn free_id(frames: &[Frame]) -> u32 {
     fn collect(frames: &[Frame], used: &mut std::collections::HashSet<u32>, max: &mut u32) {

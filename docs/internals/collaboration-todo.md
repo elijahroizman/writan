@@ -12,8 +12,9 @@ Everything sharing doesn't do yet, in one list: what people notice, the gaps in 
 - **No reconnecting in the app.** A browser guest's copy reconnects and sends again the change that was out with the relay when the connection dropped, unless the relay already had it. A copy in the app still stops following and says so; joining again opens a new tab with the current document, and changes made in the old one after the drop aren't sent.
 - **Cursors only where they're cheap to place.** Word draws others' carets in the body only, not in headers, footers or notes. PowerPoint draws them on the slide shown, and only marks the others' slides in the list. A caret is placed from what the sender last said, so for a moment after someone else's change above it, it can sit a line off until the sender's next presence arrives.
 - **Word comments don't travel.** Comments are kept by the page (`src/editors/docx/commentXml.ts`), outside the engine's undo steps. Ones added, answered or resolved while sharing stay on the copy they were made on. The host's file only gets the host's.
-- **Conflicts lose the second change.** When two people change the same paragraph, slide or cell at the same moment, the first change counts and the second is undone on the copy that made it, without a message. Anything that copy did after it, before hearing back, goes too.
-- **Slides are checked whole.** Two people editing different shapes on one slide at the same moment: the second edit is dropped.
+- **Conflicts that can't merge lose the second change.** Two changes to the same words in a paragraph, the same shape, or the same cell at the same moment can't both count. The second is undone on the copy that made it, and that copy shows a note with **Put back** ([merging](collaboration.md#when-two-changes-meet)). Anything that copy did after it, before hearing back, goes too, and shows as lost with it.
+- **Putting back a paragraph needs its Word id.** A lost paragraph edit whose paragraph someone joined to another, or split, can only have its text copied. Putting back a change to sheets, names or charts in Excel isn't offered.
+- **Two shapes added at the same moment can be one.** While shared, each copy gives new shapes ids from its own range. Two copies' ranges match about once in 32,000 pairs, and then identical new shapes merge into one, and different ones are given new ids.
 - **Guests' copies are unsaved documents.** A guest can save their copy with Save As, but it isn't linked to the host's file.
 
 ## Gaps in keeping copies the same
@@ -50,5 +51,5 @@ The relay core (`src-tauri/src/collab/relay.rs`) runs as it is; `Policy::Open` a
 ## Tests and tooling
 
 - `tests/stress/ui/collab.mjs` isn't in `npm run test:browser` or CI, because it needs the relay running. CI could start `cargo run --example collab_relay` first.
-- The PowerPoint and Excel layers have no randomized convergence test like Word's `random_edits_converge`.
+- The PowerPoint and Excel layers have no randomized convergence test like Word's `random_edits_converge` and `random_typing_in_one_paragraph_converges`.
 - The last two review fixes (dropping changes made after a lost one, and still sending what a dropped change added to the layer's tables) have tests but no second review.

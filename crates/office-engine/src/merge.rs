@@ -1,0 +1,304 @@
+//! Three-way merges, for two copies changing the same paragraph, slide or list at once (see
+//! [`crate::collab`]). Each merge takes what both changes started from (`base`), what's there
+//! now with the change that came first (`ours`), and the change that came second (`theirs`).
+//! It returns `None` when both changed the same thing in different ways, unless `prefer` is
+//! set: then `theirs` wins. Putting back a change that was lost uses `prefer`.
+//!
+//! Every copy runs the same merge on the same content, so they all get the same result.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
+
+use office_core::model::{Inline, Paragraph, Run};
+
+/// The value both sides end up with: the side that changed it, or `None` when both did,
+/// differently.
+pub fn pick<T: PartialEq + Clone>(base: &T, ours: &T, theirs: &T, prefer: bool) -> Option<T> {
+    if theirs == base || theirs == ours {
+        Some(ours.clone())
+    } else if ours == base || prefer {
+        Some(theirs.clone())
+    } else {
+        None
+    }
+}
+
+/// Merges two lists of items that each have a key, such as a slide's frames by id: an item
+/// changed on one side takes that side's version, `item` merges one changed on both, an item
+/// added on either side is kept, and one deleted on a side is gone unless the other changed it.
+/// The order is the side that reordered the items, with the other side's additions after the
+/// item they followed there. Keys must be unique in each list.
+pub fn keyed<T, K>(
+    base: &[T],
+    ours: &[T],
+    theirs: &[T],
+    key: impl Fn(&T) -> K,
+    item: impl Fn(&T, &T, &T) -> Option<T>,
+    prefer: bool,
+) -> Option<Vec<T>>
+where
+    T: Clone + PartialEq,
+    K: Eq + Hash + Clone,
+{
+    fn index<'a, T, K: Eq + Hash>(list: &'a [T], key: &impl Fn(&T) -> K) -> Option<HashMap<K, &'a T>> {
+        let mut map = HashMap::with_capacity(list.len());
+        for t in list {
+            if map.insert(key(t), t).is_some() {
+                return None;
+            }
+        }
+        Some(map)
+    }
+    let (b, o, t) = (index(base, &key)?, index(ours, &key)?, index(theirs, &key)?);
+
+    // Each key's merged value, or `None` when it's gone.
+    let mut merged: HashMap<K, Option<T>> = HashMap::new();
+    let keys = base.iter().chain(ours).chain(theirs).map(&key);
+    for k in keys {
+        if merged.contains_key(&k) {
+            continue;
+        }
+        let value = match (b.get(&k), o.get(&k), t.get(&k)) {
+            (Some(b), Some(o), Some(t)) => Some(item(b, o, t)?),
+            // Deleted on their side: gone, unless ours changed it.
+            (Some(b), Some(o), None) if *o == *b || prefer => None,
+            (Some(_), Some(_), None) => return None,
+            // Deleted on our side: gone, unless they changed it.
+            (Some(b), None, Some(t)) => match (*t == *b, prefer) {
+                (true, _) => None,
+                (false, true) => Some((*t).clone()),
+                (false, false) => return None,
+            },
+            (Some(_), None, None) => None,
+            (None, Some(o), None) => Some((*o).clone()),
+            (None, None, Some(t)) => Some((*t).clone()),
+            // Added on both sides under the same key.
+            (None, Some(o), Some(t)) if *o == *t => Some((*o).clone()),
+            (None, Some(_), Some(t)) if prefer => Some((*t).clone()),
+            (None, Some(_), Some(_)) => return None,
+            (None, None, None) => None,
+        };
+        merged.insert(k, value);
+    }
+
+    // The order of the items all three have, on each side.
+    let common =
+        |list: &[T]| -> Vec<K> { list.iter().map(&key).filter(|k| b.contains_key(k) && o.contains_key(k) && t.contains_key(k)).collect() };
+    let (in_base, in_ours, in_theirs) = (common(base), common(ours), common(theirs));
+    let theirs_moved = in_theirs != in_base;
+    if theirs_moved && in_ours != in_base && in_ours != in_theirs && !prefer {
+        return None;
+    }
+    let (first, second) = if theirs_moved { (theirs, ours) } else { (ours, theirs) };
+
+    let mut out: Vec<K> = first.iter().map(&key).filter(|k| matches!(merged.get(k), Some(Some(_)))).collect();
+    let mut placed: HashSet<K> = out.iter().cloned().collect();
+    for (i, item) in second.iter().enumerate() {
+        let k = key(item);
+        if placed.contains(&k) || !matches!(merged.get(&k), Some(Some(_))) {
+            continue;
+        }
+        // After the nearest item before it on its own side that's placed.
+        let after = second[..i].iter().rev().map(&key).find(|p| placed.contains(p));
+        let at = after.and_then(|p| out.iter().position(|x| *x == p)).map_or(0, |n| n + 1);
+        out.insert(at, k.clone());
+        placed.insert(k);
+    }
+    Some(out.into_iter().filter_map(|k| merged.remove(&k).flatten()).collect())
+}
+
+/// One character of a paragraph's text with its run, or an inline that isn't text, for
+/// comparing paragraphs piece by piece.
+#[derive(Clone, Copy)]
+enum Atom<'a> {
+    Char(char, &'a Run),
+    Other(&'a Inline),
+}
+
+impl PartialEq for Atom<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Atom::Char(a, r), Atom::Char(b, s)) => a == b && r.props == s.props && r.link == s.link && r.tracked == s.tracked,
+            (Atom::Other(a), Atom::Other(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Which side's inline an atom came from, and which inline: atoms from one inline go back into
+/// one run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Ours(usize),
+    Theirs(usize),
+}
+
+fn atoms(p: &Paragraph) -> Vec<(Atom<'_>, usize)> {
+    let mut out = Vec::new();
+    for (i, inline) in p.content.iter().enumerate() {
+        match inline {
+            // An empty run has no atoms: an empty paragraph keeps its own (see `paragraph`).
+            Inline::Text(r) => out.extend(r.text.chars().map(|c| (Atom::Char(c, r), i))),
+            other => out.push((Atom::Other(other), i)),
+        }
+    }
+    out
+}
+
+/// Where a side changed the base's atoms: it replaced `base[from..to]` with its own
+/// `side[from..from + len]`.
+struct Hunk {
+    from: usize,
+    to: usize,
+    len: usize,
+}
+
+fn hunk(base: &[(Atom, usize)], side: &[(Atom, usize)]) -> Hunk {
+    let prefix = base.iter().zip(side).take_while(|(a, b)| a.0 == b.0).count();
+    let rest = base.len().min(side.len()) - prefix;
+    let suffix = base.iter().rev().zip(side.iter().rev()).take(rest).take_while(|(a, b)| a.0 == b.0).count();
+    Hunk { from: prefix, to: base.len() - suffix, len: side.len() - suffix - prefix }
+}
+
+/// Merges two changes to one paragraph's text: typing, deleting or formatting in different
+/// places both count, and two insertions at the same place both go in, ours first. Changes
+/// that overlap don't merge. Paragraph formatting merges as a whole.
+pub fn paragraph(base: &Paragraph, ours: &Paragraph, theirs: &Paragraph) -> Option<Paragraph> {
+    let props = pick(&base.props, &ours.props, &theirs.props, false)?;
+    let mark = pick(&base.mark, &ours.mark, &theirs.mark, false)?;
+    let (b, o, t) = (atoms(base), atoms(ours), atoms(theirs));
+    let (oh, th) = (hunk(&b, &o), hunk(&b, &t));
+    let theirs_changed = th.from != th.to || th.len != 0;
+    let ours_changed = oh.from != oh.to || oh.len != 0;
+    // Atoms of ours (`Ours`) and theirs (`Theirs`), in order.
+    let mut out: Vec<(Atom, Source)> = Vec::with_capacity(o.len() + th.len);
+    let ours_part = |r: std::ops::Range<usize>| o[r].iter().map(|&(a, i)| (a, Source::Ours(i)));
+    let theirs_part = t[th.from..th.from + th.len].iter().map(|&(a, i)| (a, Source::Theirs(i)));
+    if !theirs_changed {
+        out.extend(ours_part(0..o.len()));
+    } else if !ours_changed || oh.to <= th.from {
+        // Ours first, or ours unchanged. Base positions from `oh.to` on are shifted in ours.
+        let shift = |i: usize| if ours_changed && i >= oh.to { i - oh.to + oh.from + oh.len } else { i };
+        out.extend(ours_part(0..shift(th.from)));
+        out.extend(theirs_part);
+        out.extend(ours_part(shift(th.to)..o.len()));
+    } else if th.to <= oh.from {
+        // Theirs first. Ours up to base position `oh.from` is where it was in the base.
+        out.extend(ours_part(0..th.from));
+        out.extend(theirs_part);
+        out.extend(ours_part(th.to..o.len()));
+    } else {
+        return None;
+    }
+    let content = if out.is_empty() {
+        ours.content.iter().filter(|i| matches!(i, Inline::Text(r) if r.text.is_empty())).cloned().collect()
+    } else {
+        build(&out, ours, theirs)
+    };
+    Some(Paragraph { props, content, mark, origin: ours.origin.clone() })
+}
+
+/// The inlines for a merged paragraph's atoms. Atoms from one inline go back into one run; a run
+/// of theirs joins a run of ours beside it with the same formatting, and so do two pieces of one
+/// run of ours, so typing into a run leaves one run.
+fn build(atoms: &[(Atom, Source)], ours: &Paragraph, theirs: &Paragraph) -> Vec<Inline> {
+    let inline = |s: Source| match s {
+        Source::Ours(i) => &ours.content[i],
+        Source::Theirs(i) => &theirs.content[i],
+    };
+    let mut out: Vec<(Inline, Source)> = Vec::new();
+    for &(atom, source) in atoms {
+        match atom {
+            Atom::Other(_) => out.push((inline(source).clone(), source)),
+            Atom::Char(c, run) => {
+                if let Some((Inline::Text(last), last_source)) = out.last_mut() {
+                    let sides_differ =
+                        matches!((*last_source, source), (Source::Ours(_), Source::Theirs(_)) | (Source::Theirs(_), Source::Ours(_)));
+                    let same_format = last.props == run.props && last.link == run.link && last.tracked == run.tracked;
+                    let joins = *last_source == source || sides_differ && same_format;
+                    if joins {
+                        last.text.push(c);
+                        // Two pieces of one run of ours belong together again past a run of theirs.
+                        if let Source::Ours(_) = source {
+                            *last_source = source;
+                        }
+                        continue;
+                    }
+                }
+                out.push((Inline::Text(Run { text: c.to_string(), ..run.clone() }), source));
+            }
+        }
+    }
+    out.into_iter().map(|(i, _)| i).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use office_core::model::RunProps;
+
+    fn para(text: &str) -> Paragraph {
+        Paragraph::text(text)
+    }
+
+    fn text(p: &Paragraph) -> String {
+        crate::text::flat(p).text
+    }
+
+    #[test]
+    fn typing_in_different_places_keeps_both() {
+        let m = paragraph(&para("Hello world"), &para("Hello, world"), &para("Hello world!")).unwrap();
+        assert_eq!(text(&m), "Hello, world!");
+        let m = paragraph(&para("Hello world"), &para("Hello world!"), &para("Oh Hello world")).unwrap();
+        assert_eq!(text(&m), "Oh Hello world!");
+        assert_eq!(m.content.len(), 1, "typing into one run leaves one run");
+    }
+
+    #[test]
+    fn typing_at_the_same_place_keeps_both_first_first() {
+        let m = paragraph(&para("Same"), &para("SameA"), &para("SameB")).unwrap();
+        assert_eq!(text(&m), "SameAB");
+        let m = paragraph(&para(""), &para("A"), &para("B")).unwrap();
+        assert_eq!(text(&m), "AB");
+    }
+
+    #[test]
+    fn overlapping_changes_dont_merge() {
+        assert!(paragraph(&para("one two three"), &para("one 2 three"), &para("one too three")).is_none());
+    }
+
+    #[test]
+    fn deleting_and_typing_elsewhere_both_count() {
+        let m = paragraph(&para("one two three"), &para("one three"), &para("one two three four")).unwrap();
+        assert_eq!(text(&m), "one three four");
+    }
+
+    #[test]
+    fn formatting_and_typing_elsewhere_both_count() {
+        let base = para("bold plain");
+        let mut ours = base.clone();
+        let bold = Run { text: "bold".into(), props: RunProps { bold: Some(true), ..Default::default() }, ..Default::default() };
+        ours.content = vec![Inline::Text(bold), Inline::Text(Run { text: " plain".into(), ..Default::default() })];
+        let m = paragraph(&base, &ours, &para("bold plain!")).unwrap();
+        assert_eq!(text(&m), "bold plain!");
+        assert!(matches!(&m.content[0], Inline::Text(r) if r.props.bold == Some(true) && r.text == "bold"));
+    }
+
+    #[test]
+    fn keyed_lists_merge_by_key() {
+        let k = |x: &(u32, &'static str)| x.0;
+        let item = |b: &(u32, &'static str), o: &(u32, &'static str), t: &(u32, &'static str)| pick(b, o, t, false);
+        let base = [(1, "a"), (2, "b"), (3, "c")];
+        let ours = [(1, "A"), (2, "b"), (3, "c"), (4, "d")];
+        let theirs = [(1, "a"), (2, "B"), (5, "e")];
+        // Theirs' addition follows the item it followed there; ours' follows one theirs deleted.
+        assert_eq!(keyed(&base, &ours, &theirs, k, item, false).unwrap(), [(1, "A"), (2, "B"), (5, "e"), (4, "d")]);
+        // Both changed the same item.
+        assert!(keyed(&base, &[(1, "x"), (2, "b"), (3, "c")], &[(1, "y"), (2, "b"), (3, "c")], k, item, false).is_none());
+        // One side deletes what the other changed.
+        assert!(keyed(&base, &[(1, "x"), (2, "b"), (3, "c")], &[(2, "b"), (3, "c")], k, item, false).is_none());
+        // Theirs moved an item; ours added one after the second.
+        let m = keyed(&base, &[(1, "a"), (2, "b"), (6, "f"), (3, "c")], &[(3, "c"), (1, "a"), (2, "b")], k, item, false).unwrap();
+        assert_eq!(m, [(3, "c"), (1, "a"), (2, "b"), (6, "f")]);
+    }
+}

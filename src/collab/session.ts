@@ -24,6 +24,7 @@ import {
   SHAREABLE,
   useArrivals,
   useChat,
+  useLost,
   useCollab,
   usePlaces,
   usePresence,
@@ -31,6 +32,7 @@ import {
   type CollabDoc,
   type CollabEngine,
   type JoinRequest,
+  type Lost,
   type Peer,
   type Place,
   type Said,
@@ -48,6 +50,7 @@ export {
   SHAREABLE,
   useArrivals,
   useChat,
+  useLost,
   useCollab,
   usePlaces,
   usePresence,
@@ -55,6 +58,7 @@ export {
   type CollabDoc,
   type CollabEngine,
   type JoinRequest,
+  type Lost,
   type Peer,
   type Place,
   type Said,
@@ -147,6 +151,7 @@ function newLink(name: string): Link {
     presenceMode: null,
     invite: null,
     sent: new Map(),
+    lost: '[]',
     recovering: false,
     reconnectTimer: null,
     reconnectTries: 0,
@@ -186,6 +191,8 @@ interface Link {
   invite: Invite | null
   /** Changes sent but not yet heard back from the relay, in the order they went. Replayed on reconnect. */
   sent: Map<string, string>
+  /** The engine's lost changes as last read (`collabLost`), to tell when they change. */
+  lost: string
   /** Reconnecting after a drop: the document is still here, but nothing goes out until the relay welcomes this copy again. */
   recovering: boolean
   reconnectTimer: number | null
@@ -257,6 +264,9 @@ function flush(link: Link) {
     link.transport?.send(frame)
     sent = true
   }
+  // A change is lost when another copy's change to the same thing came first: when it comes
+  // back from the relay, or when its turn to go comes.
+  noteLost(link)
   // After a change the others get the caret again even if it didn't move: what they had was
   // in a document without that change, and may not have fit theirs. Coalesce presence across
   // rapid typing bursts so edits do not schedule an immediate 0 ms presence frame per keystroke;
@@ -276,6 +286,41 @@ function flush(link: Link) {
   } else if (link.presenceTimer === null) {
     link.presenceMode = 'move'
     link.presenceTimer = window.setTimeout(() => sendPresence(link), PRESENCE_EVERY)
+  }
+}
+
+/** Shows the person the changes of theirs that someone else's beat. An agent's copy hears of its
+ * own in the answer to what it did (agents/tools.ts). */
+function noteLost(link: Link) {
+  if (!link.engine) return
+  const json = link.engine.doc.collabLost()
+  if (json === link.lost) return
+  link.lost = json
+  if (link.agent) return
+  const lost = JSON.parse(json) as Lost[]
+  useLost.setState({ [link.tabId]: lost })
+}
+
+/** Puts a lost change back, as a new change of this copy's that goes to the others. */
+export function restoreLost(tabId: string, id: number): boolean {
+  const link = links.get(tabId)
+  if (!link?.engine || !link.live) return false
+  const changed = link.engine.doc.collabRestore(id)
+  // The refresh tells the engine's listeners, which sends the change (`flush`) and reads the
+  // lost changes again.
+  link.engine.refresh()
+  noteLost(link)
+  return changed
+}
+
+/** Forgets a lost change without putting it back. */
+export function dismissLost(tabId: string, id: number) {
+  const link = links.get(tabId)
+  if (link?.engine) {
+    link.engine.doc.collabDismiss(id)
+    noteLost(link)
+  } else {
+    useLost.setState((now) => ({ [tabId]: (now[tabId] ?? []).filter((l) => l.id !== id) }))
   }
 }
 
@@ -354,6 +399,8 @@ function finish(link: Link, status: Share['status'], message: string | null) {
   link.connection += 1
   links.delete(link.tabId)
   setPlaces(link.tabId, () => null)
+  // A copy that's stopped following can't put anything back.
+  if (useLost.getState()[link.tabId]) useLost.setState(({ [link.tabId]: _gone, ...rest }) => rest, true)
   update(link.tabId, { status, message, peers: [], waiting: [] })
   if (link.agent) {
     agentLinks.delete(link)

@@ -17,6 +17,29 @@ export interface CollabDoc {
   collabStage(): void
   collabReceive(op: string): boolean
   collabPending(): boolean
+  /** Changes made here that someone else's change to the same thing beat, as JSON (`Lost[]`). */
+  collabLost(): string
+  /** Puts a lost change back over what's there now; whether the document changed. */
+  collabRestore(id: number): boolean
+  collabDismiss(id: number): void
+}
+
+/**
+ * A change made in this copy that was dropped because someone else changed the same thing at the
+ * same moment, and the two couldn't merge. What it was depends on the format (the engines'
+ * `collab_lost`): a paragraph (`text` is what this copy had written), a slide, its notes or the
+ * list of slides (`slide` numbers from 1), or cells (`at` is the first, `cells` how many).
+ */
+export interface Lost {
+  id: number
+  what: 'paragraph' | 'header' | 'note' | 'slide' | 'notes' | 'slides' | 'cells' | 'sheet'
+  /** Whether it can be put back (`collabRestore`). */
+  restore: boolean
+  text?: string
+  slide?: number | null
+  sheet?: string | null
+  at?: string | null
+  cells?: number
 }
 
 /** An open document's engine, as sharing sees it. */
@@ -129,6 +152,36 @@ export interface Arrival {
 }
 
 export const useArrivals = create<Arrival[]>(() => [])
+
+/** What the change was to, as a sentence about the other person. */
+export function lostDetail(l: Lost): string {
+  switch (l.what) {
+    case 'paragraph': {
+      const text = (l.text ?? '').replace(/\s+/g, ' ').trim()
+      const short = text.length > 40 ? `${text.slice(0, 40).trimEnd()}…` : text
+      return short ? `Someone changed “${short}” at the same moment.` : 'Someone changed that paragraph at the same moment.'
+    }
+    case 'header':
+      return 'Someone changed that header or footer at the same moment.'
+    case 'note':
+      return 'Someone changed that note at the same moment.'
+    case 'slide':
+      return l.slide ? `Someone changed slide ${l.slide} at the same moment.` : 'Someone changed that slide at the same moment.'
+    case 'notes':
+      return l.slide ? `Someone changed the notes on slide ${l.slide} at the same moment.` : 'Someone changed those notes at the same moment.'
+    case 'slides':
+      return 'Someone added, moved or removed slides at the same moment.'
+    case 'cells': {
+      const where = l.cells && l.cells > 1 ? `${l.at} and ${l.cells - 1} more ${l.cells === 2 ? 'cell' : 'cells'}` : (l.at ?? 'those cells')
+      return `Someone changed ${where}${l.sheet ? ` on ${l.sheet}` : ''} at the same moment.`
+    }
+    case 'sheet':
+      return `Someone changed ${l.sheet ?? 'the workbook'} at the same moment.`
+  }
+}
+
+/** Each shared tab's lost changes, oldest first, for the note in the corner (LostChanges.tsx). */
+export const useLost = create<Record<string, Lost[]>>(() => ({}))
 
 /** Where everyone else is, by tab id and then client. Apart from `useCollab`, so the title bar
  * doesn't draw again every time someone moves their caret. */

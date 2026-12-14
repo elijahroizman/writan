@@ -263,6 +263,17 @@ impl WordView {
     pub fn restore_paragraph(&mut self, version: &[u8], id: &str) -> Result<bool, RestoreError> {
         let (old_view, old_path) = paragraph_in(version, id).ok().flatten().ok_or(RestoreError::NotInVersion)?;
         let old = pos::para(old_view.blocks(StoryId::Body), &old_path).ok_or(RestoreError::NotInVersion)?;
+        self.put_paragraph(id, old, Some(&old_view.doc))
+    }
+
+    /// Makes the body paragraph with Word id `id` say what `old` does, as one change. Pictures
+    /// it doesn't have come from `from`, the document `old` is in (`None` for this one).
+    pub(crate) fn put_paragraph(
+        &mut self,
+        id: &str,
+        old: &Paragraph,
+        from: Option<&office_core::model::Document>,
+    ) -> Result<bool, RestoreError> {
         self.exit_header_footer();
         self.pending = None;
         let path = self.para_path(id).ok_or(RestoreError::NotInDocument)?;
@@ -293,14 +304,14 @@ impl WordView {
         let Some(Block::Paragraph(mut middle)) = blocks.pop() else { return Ok(false) };
         // Pictures the document doesn't have come from the version.
         for inline in &mut middle.content {
-            if let Inline::Image(image) = inline {
-                let same = match (self.doc.media_bytes(&image.media), old_view.doc.media_bytes(&image.media)) {
+            if let (Inline::Image(image), Some(from)) = (&mut *inline, from) {
+                let same = match (self.doc.media_bytes(&image.media), from.media_bytes(&image.media)) {
                     (Ok(here), Ok(there)) => here == there,
                     _ => false,
                 };
                 if !same {
-                    let Ok(bytes) = old_view.doc.media_bytes(&image.media) else { return Err(RestoreError::HasParts) };
-                    let kind = old_view.doc.media(&image.media).map(|m| m.content_type.clone()).unwrap_or_default();
+                    let Ok(bytes) = from.media_bytes(&image.media) else { return Err(RestoreError::HasParts) };
+                    let kind = from.media(&image.media).map(|m| m.content_type.clone()).unwrap_or_default();
                     image.media = self.add_media(&kind, bytes);
                 }
             }

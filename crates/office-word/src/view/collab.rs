@@ -2,13 +2,14 @@
 //!
 //! Steps go as the blocks a splice replaced (by fingerprint) and the blocks that replaced them.
 //! A splice made before someone else's splice above it in the same list moves down past it,
-//! the way an index in a list moves when items are added before it.
+//! the way an index in a list moves when items are added before it. Two copies changing one
+//! paragraph at once both count where the changes merge ([`office_engine::merge::paragraph`]).
 //!
 //! Some changes touch the layer's own tables, outside the undo steps: a new list's numbering,
 //! a built-in style first used, a new header or footer. They're sent along with the change as
 //! what to do again (`extra`), and doing it again is a no-op where it's been done.
 
-use office_core::model::{Block, Body, Origin};
+use office_core::model::{Block, Body, Origin, Paragraph};
 use office_core::xml::parse_element;
 use office_engine::collab::{self, fingerprint, send_content, take_content, Replica, Shared};
 use office_engine::display;
@@ -19,6 +20,7 @@ use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
 use serde_json::{json, Value};
 
+use super::history::para_id;
 use super::{to_page, Dirty, Overlay, StoryId, WStep, WordView};
 use crate::{word, ListKind, StoryKind};
 
@@ -115,6 +117,76 @@ impl WordView {
 
     pub fn collab_pending(&self) -> bool {
         self.replica.as_ref().is_some_and(|r| r.has_pending())
+    }
+
+    /// Changes made here that another copy's change to the same text beat, oldest first:
+    /// `[{ id, what, text, restore }]`. `what` is where (`paragraph`, `header`, `note`), `text`
+    /// what this copy had written there, and `restore` whether [`WordView::collab_restore`] can
+    /// put it back.
+    pub fn collab_lost(&self) -> Value {
+        let Some(r) = &self.replica else { return json!([]) };
+        let lost = r.lost().map(|l| {
+            let story = l.steps.iter().find_map(|s| match s {
+                WStep::Text(st, _) => Some(*st),
+                _ => None,
+            });
+            let what = match story {
+                Some(StoryId::Story(_)) => "header",
+                Some(StoryId::Note(_)) => "note",
+                _ => "paragraph",
+            };
+            let text: Vec<String> = l
+                .steps
+                .iter()
+                .flat_map(|s| match s {
+                    WStep::Text(_, sp) => sp.inserted.as_slice(),
+                    _ => &[],
+                })
+                .filter_map(|b| match b {
+                    Block::Paragraph(p) => Some(text::flat(p).text),
+                    _ => None,
+                })
+                .collect();
+            json!({ "id": l.id, "what": what, "text": text.join("\n"), "restore": self.restorable(&l.steps).is_some() })
+        });
+        Value::Array(lost.collect())
+    }
+
+    /// Puts a lost change back over what's there now, as a new change of this copy's (which
+    /// undo takes back). Returns whether the document changed.
+    pub fn collab_restore(&mut self, id: u64) -> bool {
+        let Some(steps) = self.replica.as_mut().and_then(|r| r.take_lost(id)) else { return false };
+        let Some(paras) = self.restorable(&steps) else { return false };
+        let mut changed = false;
+        for (id, p) in paras {
+            changed |= self.put_paragraph(&id, &p, None).unwrap_or(false);
+        }
+        changed
+    }
+
+    /// Forgets a lost change, without putting it back.
+    pub fn collab_dismiss(&mut self, id: u64) {
+        if let Some(r) = &mut self.replica {
+            r.take_lost(id);
+        }
+    }
+
+    /// The body paragraphs a lost change edited, by Word paragraph id, with what this copy had
+    /// written in each: `None` unless every paragraph it changed is still in the document.
+    fn restorable(&self, steps: &[WStep]) -> Option<Vec<(String, Paragraph)>> {
+        let mut out: Vec<(String, Paragraph)> = Vec::new();
+        for s in steps {
+            let WStep::Text(story, sp) = s else { continue };
+            let (StoryId::Body, [Block::Paragraph(was)], [Block::Paragraph(mine)]) = (story, sp.removed.as_slice(), sp.inserted.as_slice())
+            else {
+                return None;
+            };
+            let id = para_id(mine).or(para_id(was))?;
+            self.para_path(id)?;
+            out.retain(|(i, _)| i != id);
+            out.push((id.to_string(), mine.clone()));
+        }
+        (!out.is_empty()).then_some(out)
     }
 
     pub fn recovery_start(&mut self) {
@@ -288,6 +360,8 @@ impl WordView {
             if s.container == container {
                 if end <= index {
                     index += delta;
+                } else if n == 1 && start == index && end == index + 1 && s.inserted.len() == 1 {
+                    // The same paragraph, changed first by another copy: merged below.
                 } else if start < index + n as i64 || (n == 0 && start < index) {
                     return None;
                 }
@@ -305,6 +379,9 @@ impl WordView {
             let Ok(i) = usize::try_from(i) else { return false };
             i.checked_add(n).is_some_and(|end| end <= list.len()) && blocks_fingerprint(&list[i..i + n]) == before
         };
+        if known && n == 1 && !fits(index) {
+            return self.merge_text(story, container, index, step, since);
+        }
         let index = if n == 0 {
             Some(index.clamp(0, list.len() as i64)).filter(|&i| fits(i))?
         } else if known {
@@ -323,6 +400,36 @@ impl WordView {
         let list = pos::blocks_at_mut(root, &container)?;
         let removed: Vec<Block> = list.splice(index..index + n, inserted.iter().cloned()).collect();
         let s = Splice { container, index: index as u32, removed, inserted };
+        if story == StoryId::Body {
+            self.dirty.note(&s, false);
+            self.spell_dirty.note(&s, false);
+        }
+        self.unrecorded = false;
+        Some(WStep::Text(story, s))
+    }
+
+    /// Applies a step to one paragraph that another copy changed first, both changes merged: the
+    /// paragraph it replaced is among the steps it's moved past (`since`), and what's at `index`
+    /// now is that paragraph with the other change.
+    fn merge_text(&mut self, story: StoryId, container: Vec<u32>, index: i64, step: &Value, since: &[(bool, &WStep)]) -> Option<WStep> {
+        let before = step["before"].as_str()?;
+        let index = usize::try_from(index).ok()?;
+        let base = since.iter().find_map(|(_, s)| {
+            let WStep::Text(st, s) = s else { return None };
+            if *st != story {
+                return None;
+            }
+            [&s.removed, &s.inserted].into_iter().find(|b| b.len() == 1 && blocks_fingerprint(b) == before).cloned()
+        })?;
+        let list = pos::blocks_at(self.blocks(story), &container)?;
+        let ours = list.get(index)?.clone();
+        let theirs: Vec<Block> = take_content(&base, &step["after"])?;
+        let (Block::Paragraph(b), Block::Paragraph(o), [Block::Paragraph(t)]) = (&base[0], &ours, theirs.as_slice()) else { return None };
+        let merged = office_engine::merge::paragraph(b, o, t)?;
+        let root = self.blocks_mut(story);
+        let list = pos::blocks_at_mut(root, &container)?;
+        let removed: Vec<Block> = list.splice(index..index + 1, [Block::Paragraph(merged.clone())]).collect();
+        let s = Splice { container, index: index as u32, removed, inserted: vec![Block::Paragraph(merged)] };
         if story == StoryId::Body {
             self.dirty.note(&s, false);
             self.spell_dirty.note(&s, false);
@@ -776,15 +883,60 @@ mod tests {
     }
 
     #[test]
-    fn the_second_of_two_edits_to_one_paragraph_is_dropped() {
+    fn two_people_typing_at_one_place_both_keep_their_text() {
         let mut room = Room::new(&["Same"], 2);
         caret(&mut room.views[0], 0, 4);
         room.views[0].insert_text("A");
         caret(&mut room.views[1], 0, 4);
         room.views[1].insert_text("B");
         room.sync();
-        assert_eq!(room.agree(), ["SameA"]);
+        assert_eq!(room.agree(), ["SameAB"]);
         assert!(!room.views[1].collab_pending());
+        assert_eq!(room.views[1].collab_lost(), json!([]));
+    }
+
+    #[test]
+    fn two_people_typing_in_one_paragraph_both_keep_their_text() {
+        let mut room = Room::new(&["Hello world", "Other"], 2);
+        // Copy 0 types at the start, copy 1 at the end, each word by word, sending as they go
+        // and seeing the other's only later.
+        caret(&mut room.views[0], 0, 0);
+        caret(&mut room.views[1], 0, 11);
+        for (a, b) in [("Oh, ", " and"), ("hi ", " more"), ("there ", "!")] {
+            room.views[0].insert_text(a);
+            room.views[1].insert_text(b);
+            room.send(0);
+            room.send(1);
+            room.deliver();
+        }
+        room.sync();
+        assert_eq!(room.agree(), ["Oh, hi there Hello world and more!", "Other"]);
+        // Each caret is still where its person was typing.
+        assert_eq!(room.views[0].sel.focus, Pos::new(Path::top(0), 13));
+        assert_eq!(room.views[1].sel.focus, Pos::new(Path::top(0), 34));
+    }
+
+    #[test]
+    fn changing_the_same_words_tells_the_loser_who_can_put_theirs_back() {
+        let mut room = Room::new(&["one two three"], 2);
+        let select = |v: &mut WordView| v.set_selection(Selection { anchor: Pos::new(Path::top(0), 4), focus: Pos::new(Path::top(0), 7) });
+        select(&mut room.views[0]);
+        room.views[0].insert_text("2");
+        select(&mut room.views[1]);
+        room.views[1].insert_text("too");
+        room.sync();
+        assert_eq!(room.agree(), ["one 2 three"]);
+        assert_eq!(room.views[0].collab_lost(), json!([]));
+        let lost = room.views[1].collab_lost();
+        assert_eq!(lost, json!([{ "id": 1, "what": "paragraph", "text": "one too three", "restore": true }]));
+        assert!(room.views[1].collab_restore(1));
+        assert_eq!(room.views[1].collab_lost(), json!([]));
+        room.sync();
+        assert_eq!(room.agree(), ["one too three"]);
+        // Putting it back is a change of its own, which undo takes back.
+        assert!(room.views[1].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["one 2 three"]);
     }
 
     #[test]
@@ -852,7 +1004,7 @@ mod tests {
         caret(&mut room.views[1], 1, 0);
         room.views[1].insert_text("B");
         room.sync();
-        assert_eq!(room.agree(), ["", "A", "Third"]);
+        assert_eq!(room.agree(), ["", "AB", "Third"]);
     }
 
     #[test]
@@ -892,6 +1044,8 @@ mod tests {
         room.views[1].insert_text("!");
         room.sync();
         assert_eq!(room.agree(), ["OneSame", "Same"]);
+        // The paragraph it was typed in is gone, so its text can only be copied.
+        assert_eq!(room.views[1].collab_lost(), json!([{ "id": 1, "what": "paragraph", "text": "Same!", "restore": false }]));
     }
 
     /// Three copies typing, splitting and joining paragraphs at random, sending and receiving
@@ -936,6 +1090,53 @@ mod tests {
                     }
                     _ => {
                         let _ = room.views[i].undo();
+                    }
+                }
+            }
+            room.sync();
+            room.sync();
+            room.agree();
+        }
+    }
+
+    /// Three copies typing and deleting at random places in the same two paragraphs, sending
+    /// and receiving in a random order: they end up the same, and nothing typed is lost
+    /// without the copy that typed it knowing.
+    #[test]
+    fn random_typing_in_one_paragraph_converges() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n.max(1)
+        };
+        for _ in 0..40 {
+            let mut room = Room::new(&["The quick brown fox", "jumps"], 3);
+            for _ in 0..80 {
+                let i = next(3) as usize;
+                match next(5) {
+                    0..=2 => {
+                        let v = &mut room.views[i];
+                        let p = next(v.blocks(StoryId::Body).len() as u64) as u32;
+                        let len = match &v.blocks(StoryId::Body)[p as usize] {
+                            Block::Paragraph(para) => text::len(para) as u64,
+                            _ => 0,
+                        };
+                        caret(v, p, next(len + 1) as u32);
+                        match next(3) {
+                            0 => v.backspace(false),
+                            _ => v.insert_text(["a", "b", "c"][next(3) as usize]),
+                        }
+                    }
+                    3 => room.send(i),
+                    _ => {
+                        if !room.queue.is_empty() {
+                            let op = room.queue.remove(0);
+                            for v in &mut room.views {
+                                v.collab_receive(&op);
+                            }
+                        }
                     }
                 }
             }
