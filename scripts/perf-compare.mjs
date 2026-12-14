@@ -76,6 +76,8 @@ const SCENARIOS = ios ? [
   { name: 'PDF export', type: 'pdf-export', metrics: [ms('wordImageHeavy.ms', 40), ms('slidesLarge.ms', 40), ms('imagesBatch12.ms', 25), ...mem] },
   { name: 'conversion', type: 'convert', metrics: [ms('docxToMd.ms', 30), ms('xlsxToMd.ms', 30), ms('mdToDocx.ms', 30), ms('pdfToDocx.ms', 40), ...mem] },
   { name: 'TIFF and metafile pictures', type: 'media-pictures', metrics: [ms('docxPicturesMs', 30), ms('pptxPicturesMs', 30), ...mem] },
+  { name: 'first launch to focused Continue', type: 'welcome', metrics: [ms('focusMs', 30)] },
+  { name: 'Home Join click to focused code field', type: 'join', metrics: [ms('focusMs', 30)] },
 ]
 
 const children = new Set()
