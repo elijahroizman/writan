@@ -15,6 +15,7 @@ import { Dialogs } from '../components/Dialogs'
 import { EditorSlot } from '../components/EditorSlot'
 import { ShareButton, ShareFaces } from '../components/ShareButton'
 import { Button, CenterState, KindIcon, LinkButton, Logo, Spinner, Switch, TextField } from '../components/ui'
+import { LostChanges } from '../collab/LostChanges'
 import { engineOf, join, SHAREABLE, useCollab } from '../collab/session'
 import { parseCode, parseInvite } from '../collab/transport'
 import { onWebWaiting } from '../collab/webJoin'
@@ -230,6 +231,7 @@ function Joined({ tabId }: { tabId: string }) {
           <EditorSlot tab={tab} active />
         </div>
       </div>
+      <LostChanges tabId={tabId} />
       {reportOpen && (
         <Suspense fallback={null}>
           <RenderReportDialog />

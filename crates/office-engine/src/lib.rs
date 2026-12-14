@@ -19,6 +19,7 @@ pub mod geometry;
 pub mod history;
 pub mod html;
 pub mod measure;
+pub mod merge;
 pub mod para;
 pub mod pos;
 pub mod style;

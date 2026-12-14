@@ -12,10 +12,17 @@
 //! step's turn comes. Before checking, a layer may move a step to where earlier changes put its
 //! content: a paragraph typed in after someone added one above it is one further down.
 //!
+//! Two changes to the same paragraph or slide at once merge where they can ([`crate::merge`]): a
+//! layer that finds the step's content changed looks for what it replaced among the steps it's
+//! moved past, and merges the two changes to it. Only changes that can't merge are dropped.
+//!
 //! Local changes show at once. Until the relay sends one back it's pending. When any change
 //! arrives, the pending ones are taken back, the arrival is applied, and the pending ones are
 //! put on again (or dropped, if they no longer fit). So every copy agrees once the pending
 //! changes have come back.
+//!
+//! A change of this copy's that's dropped is kept as [`Lost`], so the person who made it is
+//! told and can put it back: the layer makes a new change of it, over what's there now.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -27,6 +34,9 @@ use crate::history::Step;
 
 /// How many applied changes are kept for moving steps that were made without them.
 const RECENT: usize = 512;
+
+/// How many lost changes are kept to put back.
+const LOST_KEPT: usize = 20;
 
 /// What a layer does to take part.
 pub trait Shared {
@@ -72,6 +82,15 @@ struct Pending<S> {
     extra: Value,
     /// The steps as they're applied here, or `None` while they don't fit.
     applied: Option<Vec<S>>,
+    /// The steps as they were last applied here, once they stopped fitting: what's lost.
+    last: Vec<S>,
+}
+
+/// A change made here that was dropped because another copy changed the same thing first: its
+/// steps as they were last applied here, to tell the person and put it back.
+pub struct Lost<S> {
+    pub id: u64,
+    pub steps: Vec<S>,
 }
 
 struct Applied<S> {
@@ -94,6 +113,9 @@ pub struct Replica<S> {
     media: HashSet<String>,
     /// Another copy's change was applied since [`Replica::take_changed_by_others`].
     others: bool,
+    /// Changes made here that were dropped, oldest first.
+    lost: VecDeque<Lost<S>>,
+    lost_count: u64,
 }
 
 impl<S: Step> Replica<S> {
@@ -107,6 +129,8 @@ impl<S: Step> Replica<S> {
             recent: VecDeque::new(),
             media: doc.media.iter().map(|m| m.id.clone()).collect(),
             others: false,
+            lost: VecDeque::new(),
+            lost_count: 0,
         }
     }
 
@@ -141,6 +165,28 @@ impl<S: Step> Replica<S> {
 
     pub fn has_pending(&self) -> bool {
         !self.pending.is_empty() || !self.outbox.is_empty()
+    }
+
+    /// Changes made here that another copy's change beat, oldest first.
+    pub fn lost(&self) -> impl Iterator<Item = &Lost<S>> {
+        self.lost.iter()
+    }
+
+    /// Forgets a lost change, returning its steps.
+    pub fn take_lost(&mut self, id: u64) -> Option<Vec<S>> {
+        let at = self.lost.iter().position(|l| l.id == id)?;
+        self.lost.remove(at).map(|l| l.steps)
+    }
+
+    fn note_lost(&mut self, steps: Vec<S>) {
+        if steps.is_empty() {
+            return;
+        }
+        self.lost_count += 1;
+        self.lost.push_back(Lost { id: self.lost_count, steps });
+        if self.lost.len() > LOST_KEPT {
+            self.lost.pop_front();
+        }
     }
 }
 
@@ -182,11 +228,14 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
         // Changes that stopped fitting when others' arrived are dropped here, never sent. What
         // they added to the layer's own tables stays here, so it still goes, on its own.
         if p.applied.is_none() {
+            let lost = std::mem::take(&mut p.last);
             if p.extra.is_null() {
                 r.pending.pop_front();
-                continue;
+            } else {
+                p.applied = Some(Vec::new());
             }
-            p.applied = Some(Vec::new());
+            r.note_lost(lost);
+            continue;
         }
         let steps = p.applied.as_deref().unwrap_or_default();
         let steps: Vec<Value> = steps.iter().map(|s| v.send_step(s)).collect();
@@ -220,7 +269,7 @@ fn stage_outbox<V: Shared>(v: &mut V, r: &mut Replica<V::Step>) {
         return;
     }
     let steps = std::mem::take(&mut r.outbox);
-    r.pending.push_back(Pending { id: String::new(), base: 0, sent: None, extra, applied: Some(steps) });
+    r.pending.push_back(Pending { id: String::new(), base: 0, sent: None, extra, applied: Some(steps), last: Vec::new() });
 }
 
 /// Applies a change from the relay: `{ seq, client, id, base, steps }`. Returns whether the
@@ -244,11 +293,18 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
         }
         before.reverse();
         let mine = client == r.client;
+        // This copy's own change, back from the relay: what it held here if it doesn't apply.
+        let mut back = None;
         if mine && r.pending.front().is_some_and(|p| p.sent.is_some() && p.id == id) {
-            r.pending.pop_front();
-            before.remove(0);
+            let p = r.pending.pop_front().expect("a pending change");
+            back = Some(before.remove(0).unwrap_or(p.last));
         }
         let applied = apply(v, &op["steps"], &mut r.media, Some(&since(&r.recent, base, &client)));
+        if applied.is_none() {
+            if let Some(steps) = back {
+                r.note_lost(steps);
+            }
+        }
         r.seq = seq;
         let moved = if mine { Vec::new() } else { applied.clone().unwrap_or_default() };
         if let Some(steps) = applied {
@@ -292,6 +348,11 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 }),
             };
             lost |= p.applied.is_none();
+            if p.applied.is_none() {
+                if let Some(steps) = &old {
+                    p.last = steps.clone();
+                }
+            }
             earlier.extend(old.into_iter().flatten());
         }
         v.restore(mark, &moved);
