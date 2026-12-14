@@ -32,9 +32,11 @@ export async function editPicture(owner: string, picture: DocumentPicture, repla
   const ws = useWorkspace.getState()
   for (const id of open.keys()) if (!ws.tabs.some((t) => t.id === id)) open.delete(id)
   for (const [id, entry] of open) {
-    // Any key it had: undo in the document can bring back an older one. In Markdown the key is the
-    // picture itself, which can be in two places, so the place must match too.
-    const same = entry.versions.some((v) => v.key === picture.key) && entry.at?.pos === picture.at?.pos
+    // With a place to confirm it (Markdown), any key it had, since undo in the document can bring
+    // back an older one. Without, only its newest: a copy pasted from before the edit has an older key too.
+    const same = picture.at
+      ? entry.at?.pos === picture.at.pos && entry.versions.some((v) => v.key === picture.key)
+      : !entry.at && entry.versions[entry.versions.length - 1].key === picture.key
     if (entry.owner === owner && same) return ws.activate(id)
   }
 
