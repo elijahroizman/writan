@@ -12,6 +12,7 @@ cli = ["dep:serde_json"]
 [dependencies]
 quick-xml.workspace = true
 fast-float2.workspace = true
+itoa.workspace = true
 zip.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
