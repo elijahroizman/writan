@@ -111,7 +111,10 @@ try {
   check('the first change to the same word counts', typeof replaced === 'string' && replaced.trim() === 'Oh, Hello world from Ada', JSON.stringify(replaced))
   check('the guest is told its change didn’t go in', /Your change didn’t go in/.test(await note(b.page).innerText()), await note(b.page).innerText())
   check('the host is told nothing', (await note(a.page).count()) === 0)
-  if (shots) await b.page.screenshot({ path: `${shots}/word-lost.png` })
+  if (shots) {
+    await b.page.screenshot({ path: `${shots}/word-lost.png` })
+    await note(b.page).screenshot({ path: `${shots}/word-note.png` })
+  }
   await note(b.page).getByRole('button', { name: 'Put back' }).click()
   await note(b.page).waitFor({ state: 'detached' })
   const back = await agree(bodyText)
@@ -146,7 +149,10 @@ try {
   const first = await agree(boxes)
   check('the first move of one shape counts', first[0][1] === moved[0][1] + 40 && first[0][2] === moved[0][2], JSON.stringify([moved, first]))
   check('the guest is told about slide 1', /slide 1/.test(await note(b.page).innerText()), await note(b.page).innerText())
-  if (shots) await b.page.screenshot({ path: `${shots}/slides-lost.png` })
+  if (shots) {
+    await b.page.screenshot({ path: `${shots}/slides-lost.png` })
+    await note(b.page).screenshot({ path: `${shots}/slides-note.png` })
+  }
   await note(b.page).getByRole('button', { name: 'Put back' }).click()
   const second = await agree(boxes)
   check('putting the move back reaches both copies', second[0][1] === moved[0][1] && second[0][2] === moved[0][2] + 40, JSON.stringify([moved, second]))
@@ -167,7 +173,10 @@ try {
   await note(b.page).waitFor()
   check('the first value in a cell counts', (await agree(a1)) === 'first')
   check('the guest is told about A1', /A1 on Sheet1/.test(await note(b.page).innerText()), await note(b.page).innerText())
-  if (shots) await b.page.screenshot({ path: `${shots}/sheets-lost.png` })
+  if (shots) {
+    await b.page.screenshot({ path: `${shots}/sheets-lost.png` })
+    await note(b.page).screenshot({ path: `${shots}/sheets-note.png` })
+  }
   await note(b.page).getByRole('button', { name: 'Put back' }).click()
   check('putting the value back reaches both copies', (await agree(a1)) === 'second')
   // The button had the focus, so undo goes to the workbook directly.
