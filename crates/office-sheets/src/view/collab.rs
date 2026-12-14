@@ -4,7 +4,9 @@
 //! sends them: cells one by one (a step of cells applies only if every one still matches), a
 //! sheet or the whole book as its JSON, a package part as its bytes. Cell references are
 //! absolute, so a step isn't moved to where earlier changes put its content; what no longer
-//! matches is dropped, on every copy alike.
+//! matches is dropped, on every copy alike. A cell has one value, so two copies typing in it at
+//! once can't merge: the copy whose change was dropped is told, and can put its cells back
+//! ([`SheetsView::collab_restore`]).
 //!
 //! A cell's `style` is an index into the workbook's style sheet, which grows as formats are
 //! added, outside the undo steps. So two copies can give the same new index to different
@@ -17,6 +19,7 @@
 //! change, but not between taking back a pending change and checking the next one.
 
 use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCell, SheetPicture, SheetRow};
+use office_engine::collab::Lost;
 use office_engine::collab::{self, fingerprint, send_content, take_content, Replica, Shared};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -178,6 +181,96 @@ impl SheetsView {
 
     pub fn collab_pending(&self) -> bool {
         self.replica.as_ref().is_some_and(|r| r.has_pending())
+    }
+
+    /// Changes made here that another copy's change to the same cells beat, oldest first:
+    /// `[{ id, what, sheet, at, cells, restore }]`. `what` is `cells` or `sheet` (anything
+    /// bigger), `sheet` the sheet's name, `at` the first cell and `cells` how many, and `restore`
+    /// whether [`SheetsView::collab_restore`] can put them back.
+    pub fn collab_lost(&self) -> Value {
+        let Some(r) = &self.replica else { return json!([]) };
+        let item = |l: &Lost<CStep>| {
+            let since = r.applied_since(l);
+            let sheet =
+                |i: usize| since.as_deref().and_then(|s| self.map_sheet(i, s)).and_then(|i| self.sheets().get(i)).map(|s| s.name.clone());
+            match l.steps.as_slice() {
+                [CStep::Cells { sheet: i, cells }, ..] => {
+                    let count: usize = l.steps.iter().map(|s| if let CStep::Cells { cells, .. } = s { cells.len() } else { 0 }).sum();
+                    json!({ "id": l.id, "what": "cells", "sheet": sheet(*i), "at": cells.first().map(|c| c.0.to_string()), "cells": count, "restore": self.put_back(l).is_some() })
+                }
+                [CStep::Sheet { sheet: i, .. } | CStep::Charts { sheet: i, .. }, ..] => {
+                    json!({ "id": l.id, "what": "sheet", "sheet": sheet(*i), "restore": false })
+                }
+                _ => json!({ "id": l.id, "what": "sheet", "sheet": null, "restore": false }),
+            }
+        };
+        Value::Array(r.lost().map(item).collect())
+    }
+
+    /// Puts a lost change's cells back over what's in them now, as a new change of this copy's
+    /// (which undo takes back). Returns whether the document changed.
+    pub fn collab_restore(&mut self, id: u64) -> bool {
+        let Some(lost) = self.replica.as_mut().and_then(|r| r.take_lost(id)) else { return false };
+        let Some(steps) = self.put_back(&lost) else { return false };
+        let before = self.sel;
+        for step in &steps {
+            if let CStep::Cells { sheet, cells } = step {
+                for (at, _, cell) in cells {
+                    put_cell(&mut self.sheets_mut()[*sheet], *at, cell.clone());
+                }
+                let at: Vec<CellRef> = cells.iter().map(|c| c.0).collect();
+                self.cells_changed(*sheet, &at);
+            }
+        }
+        self.record(steps, before);
+        true
+    }
+
+    /// Forgets a lost change, without putting it back.
+    pub fn collab_dismiss(&mut self, id: u64) {
+        if let Some(r) = &mut self.replica {
+            r.take_lost(id);
+        }
+    }
+
+    /// Steps that make a lost change's cells say what this copy had in them again: `None` when
+    /// it changed more than cells, or a sheet that's gone, or nothing would change.
+    fn put_back(&self, lost: &Lost<CStep>) -> Option<Vec<CStep>> {
+        // Where its sheets are now: sheets added, removed or moved since move them.
+        let since = self.replica.as_ref()?.applied_since(lost)?;
+        // What each cell had here last, by sheet: a later step on a cell is the later word.
+        let mut mine: Vec<(usize, CellValues)> = Vec::new();
+        for step in &lost.steps {
+            let CStep::Cells { sheet, cells } = step else { return None };
+            let sheet = &self.map_sheet(*sheet, &since)?;
+            let at = match mine.iter().position(|(s, _)| s == sheet) {
+                Some(at) => at,
+                None => {
+                    mine.push((*sheet, Vec::new()));
+                    mine.len() - 1
+                }
+            };
+            for (cell, _, value) in cells {
+                let list = &mut mine[at].1;
+                list.retain(|(c, _)| c != cell);
+                list.push((*cell, value.clone()));
+            }
+        }
+        let mut out = Vec::new();
+        for (sheet, cells) in mine {
+            let s = self.sheets().get(sheet)?;
+            let cells: Vec<_> = cells
+                .into_iter()
+                .filter_map(|(at, mine)| {
+                    let now = s.cell(at).cloned();
+                    (now != mine).then_some((at, now, mine))
+                })
+                .collect();
+            if !cells.is_empty() {
+                out.push(CStep::Cells { sheet, cells });
+            }
+        }
+        (!out.is_empty()).then_some(out)
     }
 
     pub fn recovery_start(&mut self) {
@@ -457,6 +550,9 @@ impl SheetsView {
     }
 }
 
+/// Cells and what each holds, in a lost change.
+type CellValues = Vec<(CellRef, Option<SheetCell>)>;
+
 impl Shared for SheetsView {
     type Step = CStep;
     type Mark = SheetSel;
@@ -677,10 +773,13 @@ mod tests {
             assert_eq!(v.sheets()[0].value(CellRef::new(1, 0)), &Value::Text("host".into()));
         }
         room.agree();
+        // Only the conflicting edit is lost, and the copy that made it knows.
+        assert_eq!(room.views[1].collab_lost()[0]["at"], "A2");
+        assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1);
     }
 
     #[test]
-    fn the_second_of_two_edits_to_one_cell_is_dropped() {
+    fn the_second_of_two_edits_to_one_cell_is_dropped_and_its_copy_told() {
         let mut room = Room::new(&book(), 2);
         room.views[0].set_input(0, CellRef::new(1, 0), "first");
         room.views[1].set_input(0, CellRef::new(1, 0), "second");
@@ -689,6 +788,73 @@ mod tests {
         assert_eq!(room.views[1].sheets()[0].value(CellRef::new(1, 0)), &Value::Text("first".into()));
         assert!(!room.views[1].collab_pending());
         room.agree();
+        assert_eq!(room.views[0].collab_lost(), json!([]));
+        assert_eq!(
+            room.views[1].collab_lost(),
+            json!([{ "id": 1, "what": "cells", "sheet": "Sheet1", "at": "A2", "cells": 1, "restore": true }])
+        );
+        // Putting it back is a change of its own, which reaches the others and undo takes back.
+        assert!(room.views[1].collab_restore(1));
+        assert_eq!(room.views[1].collab_lost(), json!([]));
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[0].sheets()[0].value(CellRef::new(1, 0)), &Value::Text("second".into()));
+        assert!(room.views[1].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[0].sheets()[0].value(CellRef::new(1, 0)), &Value::Text("first".into()));
+    }
+
+    #[test]
+    fn putting_cells_back_finds_their_sheet_after_sheets_move() {
+        let mut room = Room::new(&book(), 2);
+        room.views[0].add_sheet();
+        room.sync();
+        room.views[0].set_input(0, CellRef::new(0, 0), "first");
+        room.views[1].set_input(0, CellRef::new(0, 0), "second");
+        room.sync();
+        // Sheet1 moves after the new sheet before the lost value is put back.
+        room.views[0].move_sheet(0, 1);
+        room.sync();
+        let names: Vec<String> = room.views[1].sheets().iter().map(|s| s.name.clone()).collect();
+        assert_eq!(room.views[1].collab_lost()[0]["sheet"], names[1].as_str());
+        let revision = room.views[1].revision();
+        assert!(room.views[1].collab_restore(1));
+        assert!(room.views[1].revision() > revision, "the grid draws again at once");
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[0].sheets()[1].value(CellRef::new(0, 0)), &Value::Text("second".into()));
+        assert_eq!(room.views[0].sheets()[0].cell(CellRef::new(0, 0)), None);
+    }
+
+    #[test]
+    fn cells_arent_put_back_once_the_moves_since_are_forgotten() {
+        let mut room = Room::new(&book(), 2);
+        room.views[0].add_sheet();
+        room.sync();
+        room.views[0].set_input(0, CellRef::new(0, 0), "first");
+        room.views[1].set_input(0, CellRef::new(0, 0), "second");
+        room.sync();
+        room.views[0].move_sheet(0, 1);
+        room.sync();
+        for i in 0..520 {
+            room.views[0].set_input(0, CellRef::new(5, 0), &i.to_string());
+            room.sync();
+        }
+        assert_eq!(room.views[1].collab_lost()[0]["restore"], false);
+        assert!(!room.views[1].collab_restore(1));
+    }
+
+    #[test]
+    fn a_dismissed_loss_is_forgotten() {
+        let mut room = Room::new(&book(), 2);
+        room.views[0].set_input(0, CellRef::new(0, 0), "1");
+        room.views[1].set_input(0, CellRef::new(0, 0), "3");
+        room.sync();
+        assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1);
+        room.views[1].collab_dismiss(1);
+        assert_eq!(room.views[1].collab_lost(), json!([]));
+        assert!(!room.views[1].collab_restore(1));
     }
 
     #[test]

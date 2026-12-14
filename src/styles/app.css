@@ -2698,6 +2698,21 @@ button.section-title:hover {
   margin-left: auto;
 }
 
+/* A change of yours that someone else's beat (collab/LostChanges.tsx): it stays until it's
+   dismissed or put back, and its buttons take clicks. */
+.arrival.lost-change {
+  --peer: var(--danger);
+  max-width: 440px;
+  padding: 11px 12px 11px 16px;
+  pointer-events: auto;
+  animation: arrival-in 0.22s ease-out;
+}
+
+.lost-detail {
+  color: var(--fg-muted);
+  font-size: 12.5px;
+}
+
 @keyframes arrival-in {
   from {
     opacity: 0;
@@ -2716,7 +2731,8 @@ button.section-title:hover {
     animation: arrival-out 0.35s ease-in 6.1s forwards;
   }
 
-  .arrival.join-request {
+  .arrival.join-request,
+  .arrival.lost-change {
     animation: none;
   }
 }

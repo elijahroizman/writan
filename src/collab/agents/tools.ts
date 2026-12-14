@@ -11,7 +11,8 @@ import type { WordEngine } from '../../engine/word/engine'
 import { stripExtension } from '../../lib/kinds'
 import { onMachine } from '../../lib/remote'
 import { useWorkspace } from '../../state/workspace'
-import { appliedSeq, attach, chatOf, clientOf, comings, followAsAgent, inviteOf, keeperOf, leaveAsAgent, nameOf, onApplied, onComing, onOthersChange, openToAgents, SHAREABLE, unread, useCollab, usePresence, type Opened, type Peer } from '../session'
+import { lostDetail } from '../state'
+import { appliedSeq, attach, chatOf, clientOf, comings, followAsAgent, inviteOf, keeperOf, leaveAsAgent, nameOf, onApplied, onComing, onOthersChange, openToAgents, SHAREABLE, unread, useCollab, usePresence, type Lost, type Opened, type Peer } from '../session'
 import { type Answer, type Args, BOX, bool, doc, findTool, HIGHLIGHTS, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError } from './common'
 import { CHECK_TOOLS, runCheckTool } from './check'
 import { viewOnScreen } from './screen'
@@ -579,15 +580,21 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
 
 /**
  * Waits for the relay to put the agent's changes in order with everyone's, so the answer is
- * about the shared document. A change that met someone else's at the same spot can still lose;
- * then reading again shows theirs.
+ * about the shared document. A change that met someone else's at the same spot and couldn't
+ * merge is lost; then the answer says so, and reading again shows theirs.
  */
 async function delivered(session: AgentSession, copy: Copy, engine: Engine): Promise<string> {
   // A copy that left meanwhile has no document to ask any more.
   const here = () => session.has(copy) && useCollab.getState()[copy.id]?.status === 'live'
   for (let i = 0; i < 100 && here() && engine.doc.collabPending(); i++) await new Promise((r) => setTimeout(r, 50))
   if (!here()) return ' (Your connection to the document ended before it reached the others.)'
-  return engine.doc.collabPending() ? ' (Still on its way to the others.)' : ''
+  if (engine.doc.collabPending()) return ' (Still on its way to the others.)'
+  // The agent hears of each lost change once, here.
+  const lost = JSON.parse(engine.doc.collabLost()) as Lost[]
+  for (const l of lost) engine.doc.collabDismiss(l.id)
+  if (!lost.length) return ''
+  const what = lost.map((l) => lostDetail(l)).join(' ')
+  return ` (Part of what you changed was lost. ${what} Read it again and redo your change if it still applies.)`
 }
 
 /** Waits up to three seconds for a tab to have applied the relay's changes up to `seq`. */

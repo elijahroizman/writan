@@ -85,6 +85,12 @@ pub enum SStep {
         index: usize,
         before: Vec<Paragraph>,
         after: Vec<Paragraph>,
+        /// The slide's part after the notes changed, which finds the slide again while shared
+        /// after others moved slides (`take_notes`) and on undo.
+        part: Option<String>,
+        /// True when this step named a slide that had no part before, so taking it back removes
+        /// the name and sending it omits `part` for copies that haven't named it yet.
+        named: bool,
     },
     Design {
         before: Box<design::Design>,
@@ -504,6 +510,33 @@ pub(crate) fn find_frame_mut(frames: &mut [Frame], id: u32) -> Option<&mut Frame
         }
     }
     None
+}
+
+/// A frame id no frame on the slide (or in its groups) has, for a new frame. While shared, each
+/// copy takes ids from its own range (`seed`, from [`SlidesView::frame_seed`]), so two people
+/// adding frames to one slide at once don't give them the same id.
+pub(crate) fn new_frame_id(frames: &[Frame], seed: Option<u32>) -> u32 {
+    const BAND: u32 = 0x1000;
+    let Some(seed) = seed else { return free_id(frames) };
+    let start = 0x1_0000 + (seed % 0x7fff) * BAND;
+    fn highest(frames: &[Frame], range: std::ops::Range<u32>) -> Option<u32> {
+        frames
+            .iter()
+            .flat_map(|f| {
+                let inner = match &f.content {
+                    FrameContent::Group { frames } => highest(frames, range.clone()),
+                    _ => None,
+                };
+                [Some(f.id).filter(|id| range.contains(id)), inner]
+            })
+            .flatten()
+            .max()
+    }
+    match highest(frames, start..start + BAND) {
+        None => start,
+        Some(id) if id + 1 < start + BAND => id + 1,
+        Some(_) => free_id(frames),
+    }
 }
 
 /// A frame id no frame on the slide (or in its groups) has.
