@@ -85,9 +85,12 @@ pub enum SStep {
         index: usize,
         before: Vec<Paragraph>,
         after: Vec<Paragraph>,
-        /// The slide's part when the notes changed, which finds the slide again while shared
-        /// after others moved slides (`take_notes`).
+        /// The slide's part after the notes changed, which finds the slide again while shared
+        /// after others moved slides (`take_notes`) and on undo.
         part: Option<String>,
+        /// True when this step named a slide that had no part before, so taking it back removes
+        /// the name and sending it omits `part` for copies that haven't named it yet.
+        named: bool,
     },
     Design {
         before: Box<design::Design>,

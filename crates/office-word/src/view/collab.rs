@@ -352,13 +352,18 @@ impl WordView {
         let since = since.unwrap_or(&[]);
         // The paragraph both changes started from, when another copy changed it first.
         let mut base: Option<Block> = None;
+        let mut skipped = false;
         let (sent_container, sent_index) = (container.clone(), index);
         for (i, (own, s)) in since.iter().enumerate() {
             let WStep::Text(st, s) = s else { continue };
             if *own || *st != story {
                 continue;
             }
-            let Some((start, end)) = sender_frame(s, story, &since[i + 1..]) else { continue };
+            let Some((start, end)) = sender_frame(s, story, &since[i + 1..]) else {
+                // This copy's own earlier change touched the same blocks: it went on past this.
+                skipped |= s.container == container;
+                continue;
+            };
             let delta = s.inserted.len() as i64 - s.removed.len() as i64;
             if s.container == container {
                 if end <= index {
@@ -390,7 +395,7 @@ impl WordView {
         };
         // Another copy changed the paragraph first, if only its markup (a list, say), which the
         // fingerprint leaves out: merged, so neither change is lost without a word.
-        if known && n == 1 && (base.is_some() || !fits(index)) {
+        if known && n == 1 && (base.is_some() || skipped || !fits(index)) {
             // A change of this copy's made after its own earlier change to the same paragraph,
             // which merged with another copy's: it started from that earlier change.
             let base = base.or_else(|| {
@@ -408,8 +413,12 @@ impl WordView {
                     }
                     _ => None,
                 })
-            })?;
-            return self.merge_text(story, container, index, step, base);
+            });
+            match base {
+                Some(base) => return self.merge_text(story, container, index, step, base),
+                None if !fits(index) => return None,
+                None => {}
+            }
         }
         let index = if n == 0 {
             Some(index.clamp(0, list.len() as i64)).filter(|&i| fits(i))?
@@ -1532,5 +1541,29 @@ mod tests {
         assert!(changes(&room.views[0]).is_empty());
         assert_eq!(room.texts(0).len(), 3);
         assert_eq!(room.texts(0)[1], "middle!");
+    }
+
+    #[test]
+    fn waiting_list_change_behind_typing_conflicts_with_remote_list_change() {
+        let mut room = Room::new(&["Keep", "Target"], 2);
+        caret(&mut room.views[0], 1, 6);
+        room.views[0].list(Some(ListKind::Bullets));
+        room.sync();
+        room.agree();
+
+        caret(&mut room.views[1], 1, 6);
+        room.views[1].insert_text("!");
+        room.send(1);
+        room.views[1].list(None);
+
+        caret(&mut room.views[0], 1, 6);
+        room.views[0].list(Some(ListKind::Numbers));
+        room.send(0);
+        room.reorder();
+        room.sync();
+        room.agree();
+        assert_eq!(room.texts(0)[1], "Target!");
+        assert_eq!(room.views[0].collab_lost(), json!([]));
+        assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1);
     }
 }

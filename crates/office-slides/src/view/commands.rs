@@ -328,9 +328,13 @@ impl SlidesView {
                 *self.slides_mut() = if undo { before.clone() } else { after.clone() };
                 self.touch_all();
             }
-            SStep::Notes { index, before, after, .. } => {
+            SStep::Notes { index, before, after, named, .. } => {
                 let seed = self.notes_part_seed(*index);
                 crate::set_notes_in(&mut self.doc, *index, if undo { before.clone() } else { after.clone() }, seed.as_deref());
+                // Taken back on a slide that had no part: it has none again, as on the others.
+                if undo && *named {
+                    crate::unname_notes(&mut self.doc, *index);
+                }
                 self.touch(*index);
                 self.slides_meta_ver += 1;
             }
@@ -561,10 +565,11 @@ impl SlidesView {
         }
         let sel = self.sel.clone();
         let seed = self.notes_part_seed(index);
-        let part = self.slides().get(index).and_then(|s| s.part.clone());
+        let named = self.slides().get(index).is_some_and(|s| s.part.is_none());
         crate::set_notes_in(&mut self.doc, index, after.clone(), seed.as_deref());
+        let part = self.slides().get(index).and_then(|s| s.part.clone());
         self.slides_meta_ver += 1;
-        self.record(vec![SStep::Notes { index, before, after, part }], sel, Some("notes"));
+        self.record(vec![SStep::Notes { index, before, after, part, named }], sel, Some("notes"));
     }
 
     pub fn set_transition(&mut self, indexes: &[usize], t: Option<crate::Transition>) {
