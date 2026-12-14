@@ -2,9 +2,9 @@
 //
 // In the app the relay runs in Rust (src-tauri/src/collab): sharing starts it on this computer,
 // and every connection, the sharer's own included, goes through Rust, since the page's content
-// security policy doesn't allow sockets to other machines. Guests from the internet reach the
-// sharer's relay through an iroh connection between the two apps (src-tauri/src/collab/p2p.rs),
-// found through the code directory. In a plain browser (development and the browser tests) the
+// security policy doesn't allow sockets to other machines. Guests reach the sharer's relay through
+// an encrypted iroh connection between the two apps (src-tauri/src/collab/p2p.rs), found through
+// the code directory or, without the internet, on the local network. In a plain browser (development and the browser tests) the
 // page talks WebSocket to a relay itself, the standalone one in src-tauri/examples/collab_relay.rs,
 // which creates a session for whoever shares first. A relay in the cloud would be reached the same
 // way.
@@ -17,7 +17,7 @@ export { browserRelay, connect, resetNative, type JoinRequest, type Transport, t
 
 /** A session someone can join: the relay's address and the secret that lets them in. */
 export interface Invite {
-  /** `ws://host:port/v1/<session>`, without the token, or `writan-p2p://…` from the directory. */
+  /** `ws://host:port/v1/<session>`, without the token, or `writan-p2p://…` from a code. */
   url: string
   /** Empty for `writan-p2p://`, whose token comes once the sharer lets this copy in. */
   token: string
@@ -29,12 +29,11 @@ export interface Invite {
 /** How people join a shared document. */
 export interface Published {
   invite: string
-  /** Six digits guests join with instead of the link: anywhere when `internet`, else on the network. None in a browser. */
+  /** Six digits guests join with instead of the link: anywhere when `internet`, else on the network. Either way they wait to be let in. None in a browser. */
   code: string | null
   /** This computer's addresses on the network, for showing. */
   addresses: string[]
-  /** Whether the code is in the directory, for guests anywhere, who wait for the sharer to let
-   * them in. It works until sharing stops. */
+  /** Whether the code is in the directory, for guests anywhere. It works until sharing stops. */
   internet: boolean
   /** Why sharing over the internet didn't start, when it didn't. */
   internetError: string | null
@@ -82,7 +81,7 @@ export async function findInvite(code: string): Promise<{ invite: Invite; link: 
   if (!isTauri) throw new Error('In the browser, join with the link instead of a code.')
   const { invoke } = await import('@tauri-apps/api/core')
   const found = await invoke<string>('collab_find', { code })
-  // From the directory: only Rust reads it, and there's no link to show for it.
+  // From the directory or the network: only Rust reads it, and there's no link to show for it.
   if (found.startsWith(P2P)) return { invite: { url: found, token: '', p2p: true }, link: null }
   const invite = parseInvite(found)
   if (!invite) throw new Error('The computer sharing sent a link Writan can’t read.')
@@ -112,7 +111,7 @@ function browserPublished(local: Invite): Published {
 }
 
 /**
- * Starts hosting a session for a document. In the app, guests from the internet wait to be let in.
+ * Starts hosting a session for a document. In the app, every guest waits to be let in.
  * A `private` session has no code: only this computer's agents join it, until `publish` gives it
  * one.
  */
@@ -161,7 +160,7 @@ export async function approveJoin(request: string, allow: boolean): Promise<void
   await invoke('collab_approve_join', { request, allow })
 }
 
-/** What the sharer's app says about guests from the internet. */
+/** What the sharer's app says about guests asking to join. */
 export interface HostEvents {
   joinRequest(request: JoinRequest): void
 }
@@ -183,7 +182,7 @@ function listenOnce() {
 }
 
 /**
- * Joins a session found in the directory (`writan-p2p://…`) as `name`. Resolves once the sharer
+ * Joins a session found with a code (`writan-p2p://…`) as `name`. Resolves once the sharer
  * has let this copy in, with the token for the hello and, for a person, the seat their agents join
  * with. An agent joins with its person's seat (`as`), and closing the Join dialog doesn't give it
  * up.
@@ -206,7 +205,7 @@ export async function connectP2p(url: string, name: string, events: TransportEve
 
 let joinAttempts = 0
 
-/** Gives up the internet joins started so far (the Join dialog closed). */
+/** Gives up the joins started so far (the Join dialog closed). */
 export function cancelJoins() {
   const upTo = joinAttempts
   // After the reset the joins wait for too, which would forget it.
