@@ -1,4 +1,5 @@
 import { request } from './device'
+import { answerDialog, useDialogs, type DialogRequest } from '../lib/dialogs'
 
 // Use the same command buttons as the editor. Only the active toolbar is observed.
 // Buttons stay mounted for editor subscriptions but the visible controls are native.
@@ -77,4 +78,22 @@ export function publishTools(id: string, kind: string, keyboard: boolean, update
     observer.disconnect()
     mount.disconnect()
   }
+}
+
+// On iPhone the app's questions (Save changes?, errors) appear as system alerts and action sheets
+// instead of the desktop message box. One question goes to the host at a time.
+export function askNatively() {
+  let asking = 0
+  const next = ({ queue }: { queue: DialogRequest[] }) => {
+    const question = queue[0]
+    if (!question || question.id === asking) return
+    asking = question.id
+    const { id, kind, title, message, buttons, cancelValue } = question
+    request<string | null>('ask', { kind, title, message: message ?? null, buttons, cancel: cancelValue }).then(
+      (value) => answerDialog(id, buttons.some((b) => b.value === value) ? value! : cancelValue),
+      () => answerDialog(id, cancelValue),
+    )
+  }
+  next(useDialogs.getState())
+  return useDialogs.subscribe(next)
 }
