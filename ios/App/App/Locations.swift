@@ -27,13 +27,17 @@ extension Workspace {
 struct LocationPicker: View {
     @ObservedObject var model: Workspace
     let folder: SavedFolder
-    let finish: (Result<[URL], Error>) -> Void
+    let onFailure: () -> Void
     @State private var directory: PickerDirectory?
 
     var body: some View {
         if let directory {
-            FilePicker(directory: directory.url) { finish(.success($0)) }
-                .ignoresSafeArea()
+            FilePicker(directory: directory.url) { files in
+                // Files can call the delegate after SwiftUI's onDismiss has already run.
+                model.panel = nil
+                model.importFiles(files)
+            }
+            .ignoresSafeArea()
         } else {
             ProgressView().task {
                 do {
@@ -47,7 +51,7 @@ struct LocationPicker: View {
                     directory = selected
                 } catch {
                     guard !Task.isCancelled else { return }
-                    finish(.failure(error))
+                    onFailure()
                 }
             }
         }
