@@ -27,7 +27,7 @@ import { documentReady } from '../../lib/analytics/documents'
 import { schedulePrintCleanup } from '../../lib/print'
 import { clearMarkdownMathCache, drawMath } from '../../math/markdownMath'
 import { codeLanguages } from './languages'
-import type { Heading, MarkdownRenderPayload, MountedBlock } from './render'
+import type { Heading, MarkdownBlock, MarkdownRenderPayload, MountedBlock } from './render'
 import { patchMarkdownArticle, renderMarkdown, renderMarkdownAsync, renderMarkdownBlocksSync, retainMarkdownRenderer, SYNC_RENDER_LIMIT } from './render'
 import './markdown.css'
 
@@ -102,6 +102,23 @@ function headingsEqual(
   return true
 }
 
+// Blank lines on both sides and a plain opening letter keep this a paragraph, never a
+// continuation of a list, heading, reference definition or another block. Keep large edits
+// on the usual path so a paste doesn't pull a long worker render onto the main thread.
+function renderEditedParagraph(doc: Text, number: number, mounted: MountedBlock[]): MarkdownBlock[] | null {
+  const line = doc.line(number)
+  if (line.length > 2048 || !/^[a-zA-Z]/.test(line.text)) return null
+  if (number > 1 && doc.line(number - 1).length) return null
+  if (number < doc.lines && doc.line(number + 1).length) return null
+  const index = mounted.findIndex((block) => block.line === number - 1 && block.standaloneParagraph)
+  if (index < 0) return null
+  const { blocks } = renderMarkdownBlocksSync(line.text)
+  if (blocks.length !== 1 || !blocks[0].standaloneParagraph) return null
+  const next: MarkdownBlock[] = mounted.slice()
+  next[index] = { ...blocks[0], line: number - 1 }
+  return next
+}
+
 export default function MarkdownEditor({ tab, active }: EditorProps) {
   // Keyed on loadId so releasing tab.bytes from the workspace store never recreates TextFile.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -140,6 +157,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   // Mounted block list for incremental prefix/suffix DOM patching into <article>.
   const mountedBlocksRef = useRef<MountedBlock[]>([])
   const renderedRevRef = useRef(-1)
+  const editedLineRef = useRef<number | null>(null)
   const renderTimerRef = useRef(0)
   const renderEpochRef = useRef(0)
   /**
@@ -343,7 +361,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   }, [])
 
   const applyRenderPayload = useCallback(
-    (payload: MarkdownRenderPayload, rev: number) => {
+    (payload: MarkdownRenderPayload | Pick<MarkdownRenderPayload, 'blocks'>, rev: number) => {
       const article = articleRef.current
       if (article) {
         const result = patchMarkdownArticle(article, mountedBlocksRef.current, payload.blocks)
@@ -361,8 +379,10 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           )
         }
       }
-      const nextOutline = { headings: payload.headings, minHeadingLevel: payload.minHeadingLevel }
-      setOutlineState((prev) => (headingsEqual(prev, nextOutline) ? prev : nextOutline))
+      if ('headings' in payload) {
+        const nextOutline = { headings: payload.headings, minHeadingLevel: payload.minHeadingLevel }
+        setOutlineState((prev) => (headingsEqual(prev, nextOutline) ? prev : nextOutline))
+      }
       updateActiveHeading()
       if (findOpenRef.current && findQuery.current && previewRef.current) {
         const preview = previewRef.current
@@ -380,6 +400,15 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     if (!aliveRef.current || !needsPreviewRef.current) return
     const rev = file.revision
     const view = viewRef.current
+    const editedLine = editedLineRef.current
+    editedLineRef.current = null
+    if (view && editedLine && !renderInFlightRef.current && !slowSyncLenRef.current) {
+      const blocks = renderEditedParagraph(view.state.doc, editedLine, mountedBlocksRef.current)
+      if (blocks) {
+        applyRenderPayload({ blocks }, rev)
+        return
+      }
+    }
     const length = view ? view.state.doc.length : initial.length
     // Try the main thread again once the note is much shorter than when it was too slow.
     if (slowSyncLenRef.current && length < slowSyncLenRef.current / 2) slowSyncLenRef.current = 0
@@ -537,6 +566,14 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           EditorView.updateListener.of((u) => {
             if (u.docChanged) {
               for (const spot of pictureSpots.current) spot.pos = u.changes.mapPos(spot.pos, -1)
+              // Track the whole burst since the last applied preview, not just its last key.
+              let line = file.revision === renderedRevRef.current ? 0 : editedLineRef.current
+              u.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+                if (line === null) return
+                const old = u.startState.doc.lineAt(from)
+                line = to <= old.to && inserted.lines === 1 && (!line || line === old.number) ? old.number : null
+              })
+              editedLineRef.current = line
               file.update(u.changes)
               const saved = savedDoc.current
               const isDirty = saved ? u.state.doc.length !== saved.length || !u.state.doc.eq(saved) : true

@@ -294,6 +294,32 @@ try {
   assert.equal(printImg?.srcIsBlob, true, 'print output should resolve uncached local image to blob: URL')
   assert.ok((printImg?.naturalWidth ?? 0) > 0, 'printed local image should load with naturalWidth > 0')
 
+  // Edit an isolated paragraph in a worker-sized document, then change its parsing context.
+  const longPath = join(dir, 'long.md')
+  writeFileSync(longPath, '# Chapter\n\nBody text\n\nEnd here\n\n' + 'Additional paragraph.\n\n'.repeat(1000))
+  await open(page, longPath)
+  const article = page.locator('.view[data-active="true"] .md-body')
+  await article.locator('p').first().waitFor()
+  await page.evaluate(() => {
+    const ws = window.__workspace
+    ws.getEditor(ws.useWorkspace.getState().activeId).viewMode('split')
+  })
+  const prepend = async (text, prefix) => {
+    await cm.locator('.cm-line').filter({ hasText: text }).first().click({ position: { x: 10, y: 9 } })
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home')
+    await page.keyboard.insertText(prefix)
+  }
+  await prepend('Body text', 'Edited **bold** ')
+  await article.locator('p strong').filter({ hasText: 'bold' }).waitFor()
+  // The first paragraph's HTML and line are unchanged by the new definition, but the
+  // next edit must resolve against it rather than rendering the paragraph in isolation.
+  await prepend('End here', '[note]: https://example.com/notes\n\n')
+  await article.locator('p[data-line="6"]').filter({ hasText: 'End here' }).waitFor()
+  await prepend('Body text', 'Follow [note] ')
+  await article.locator('p a[href="https://example.com/notes"]').waitFor()
+  await prepend('Body text', '## ')
+  await article.locator('h2').filter({ hasText: 'Follow note Edited bold Body text' }).waitFor()
+
   // Open a plain .txt file and check releaseTabBytes, dirty tracking, and undo-to-clean.
   await open(page, txtPath)
   await page.waitForSelector('.view[data-active="true"] .txt-editor .cm-content', { timeout: 10000 })

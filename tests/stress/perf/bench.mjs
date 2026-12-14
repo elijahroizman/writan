@@ -677,7 +677,10 @@ try {
     })
     await page.waitForSelector('.view[data-active="true"] .cm-content', { timeout: 15000 })
     const cm = page.locator('.view[data-active="true"] .cm-content').first()
-    await cm.click()
+    // Start in visible prose, rather than whichever list, fence or table is at the pane's centre.
+    const prose = cm.locator('.cm-line').filter({ hasText: /^(This section tracks|Paragraph 0:)/ }).first()
+    if (await prose.count()) await prose.click({ position: { x: 10, y: 9 } })
+    else await cm.click()
 
     await resetProbe(page)
     const keyRuns = []
@@ -689,11 +692,28 @@ try {
       keyRuns.push(performance.now() - t)
     }
     keyRuns.sort((a, b) => a - b)
-    await page.waitForFunction(
-      (marker) => document.querySelector('.view[data-active="true"] .md-body')?.textContent?.includes(marker),
-      mdMarker,
+    const waitForPreview = (marker) => page.waitForFunction(
+      (text) => {
+        const body = document.querySelector('.view[data-active="true"] .md-body')
+        return body?.textContent?.includes(text) && body.getBoundingClientRect().height > 0
+      },
+      marker,
       { timeout: 15000 },
     )
+    await waitForPreview(mdMarker)
+
+    // A burst times dispatch, usually before the preview timer even fires. Also time each
+    // key through the frame with its updated preview, including debounce and worker time.
+    const previewRuns = []
+    let marker = mdMarker
+    for (const ch of 'preview') {
+      marker += ch
+      const t = performance.now()
+      await page.keyboard.type(ch)
+      await waitForPreview(marker)
+      previewRuns.push(performance.now() - t)
+    }
+    previewRuns.sort((a, b) => a - b)
     const typingMT = await finishProbe(page)
 
     const scrollStats = await page.evaluate(async () => {
@@ -730,6 +750,7 @@ try {
           appMs,
           firstPaintMs,
           ...(mathPaintMs === null ? {} : { mathPaintMs }),
+          medianPreviewMs: previewRuns[Math.floor(previewRuns.length / 2)],
           medianKeyMs: keyRuns[Math.floor(keyRuns.length / 2)],
           p90KeyMs: keyRuns[Math.floor(keyRuns.length * 0.9)],
           p99KeyMs: keyRuns[Math.min(keyRuns.length - 1, Math.floor(keyRuns.length * 0.99))],
