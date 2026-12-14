@@ -29,7 +29,16 @@ try {
   await page.locator('.docx-page-content span').filter({ hasText: 'Harbour' }).first().waitFor()
   await tool('Edit')
   await waitFor(() => last('state').typing, 'Typing')
+  // Typed text goes straight to the engine and never through the hidden field. On iPhone,
+  // clearing the field after each key dropped most keys typed quickly.
+  await page.evaluate(() => {
+    const field = document.activeElement
+    if (!field?.matches('.wp-input')) throw Error('The Word editor does not have focus')
+    window.fieldChanges = 0
+    field.addEventListener('input', () => window.fieldChanges++)
+  })
   await page.keyboard.type('Hello Writan ')
+  assert.equal(await page.evaluate(() => window.fieldChanges), 0, 'Typed text must not pass through the hidden field')
   await send('word', ['open'])
   await waitFor(() => last('wordState'), 'Word formatting')
   const previous = last('wordState')
