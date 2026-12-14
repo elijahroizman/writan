@@ -264,14 +264,13 @@ final class Workspace: ObservableObject {
         }
     }
 
-    func importFiles(_ urls: [URL], temporary: Bool = false, from folder: SavedFolder? = nil) {
+    func importFiles(_ urls: [URL], temporary: Bool = false) {
         guard !urls.isEmpty else { return }
         imports += 1
         Task {
             defer { imports -= 1 }
             let result = await Task.detached(priority: .userInitiated) {
-                if let folder { return folder.receive(urls) }
-                return LibraryFiles.receive(urls, move: temporary)
+                LibraryFiles.receive(urls, move: temporary)
             }.value
             if temporary {
                 for file in urls where file.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL {

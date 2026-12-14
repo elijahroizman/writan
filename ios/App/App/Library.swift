@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 import ImageIO
 
 struct WorkspaceView: View {
+    @State private var locationFailed = false
     @ObservedObject var model: Workspace
     @Environment(\.colorScheme) private var scheme
     @Environment(\.scenePhase) private var phase
@@ -56,6 +57,10 @@ struct WorkspaceView: View {
             file.presentationDetents([.large]).presentationDragIndicator(.visible).interactiveDismissDisabled(false)
         }
         .sheet(item: $model.panel, onDismiss: {
+            if locationFailed {
+                locationFailed = false
+                model.error = "Can’t access this folder. Check its location in Files or remove it here and add it again."
+            }
             if model.findOnDismiss {
                 model.findOnDismiss = false
                 model.web?.becomeFirstResponder()
@@ -72,7 +77,12 @@ struct WorkspaceView: View {
             case .join, .pair:
                 ConnectSheet(model: model, joining: panel == .join)
             case .location:
-                if let location = model.location { FolderContents(model: model, folder: location) }
+                if let location = model.location {
+                    LocationPicker(model: model, folder: location) {
+                        locationFailed = true
+                        model.panel = nil
+                    }
+                }
             default:
                 LibraryPanel(model: model, panel: panel).presentationDragIndicator(.visible)
             }
