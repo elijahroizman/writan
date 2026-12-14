@@ -13,9 +13,7 @@ export interface MarkdownRenderPayload {
   minHeadingLevel: number
 }
 
-export interface MountedBlock {
-  rawHtml: string
-  line: number | null
+export interface MountedBlock extends MarkdownBlock {
   nodes: ChildNode[]
 }
 
@@ -69,6 +67,12 @@ function applyBlockLine(nodes: readonly ChildNode[], line: number | null) {
   }
 }
 
+function reuseBlock(existing: MountedBlock, next: MarkdownBlock): MountedBlock {
+  if (existing.line !== next.line) applyBlockLine(existing.nodes, next.line)
+  else if (existing.standaloneParagraph === next.standaloneParagraph) return existing
+  return { ...next, nodes: existing.nodes }
+}
+
 /**
  * Incrementally patch `<article>` DOM using prefix/suffix block matching.
  * Unchanged blocks keep their exact DOM nodes (preserving resolved `<img>` Blob URLs and avoiding
@@ -97,27 +101,12 @@ export function patchMarkdownArticle(
   // Update `data-line` on matched prefix and suffix blocks without touching DOM structure.
   const mounted: MountedBlock[] = new Array(newLen)
   for (let i = 0; i < start; i++) {
-    const existing = prev[i]
-    const targetLine = next[i].line
-    if (existing.line !== targetLine) {
-      applyBlockLine(existing.nodes, targetLine)
-      mounted[i] = { rawHtml: existing.rawHtml, line: targetLine, nodes: existing.nodes }
-    } else {
-      mounted[i] = existing
-    }
+    mounted[i] = reuseBlock(prev[i], next[i])
   }
 
   const suffixCount = oldLen - oldEnd
   for (let s = 0; s < suffixCount; s++) {
-    const existing = prev[oldEnd + s]
-    const targetIdx = newEnd + s
-    const targetLine = next[targetIdx].line
-    if (existing.line !== targetLine) {
-      applyBlockLine(existing.nodes, targetLine)
-      mounted[targetIdx] = { rawHtml: existing.rawHtml, line: targetLine, nodes: existing.nodes }
-    } else {
-      mounted[targetIdx] = existing
-    }
+    mounted[newEnd + s] = reuseBlock(prev[oldEnd + s], next[newEnd + s])
   }
 
   const contentChanged = start < oldEnd || start < newEnd
@@ -159,7 +148,7 @@ export function patchMarkdownArticle(
           if (node instanceof HTMLElement) addedElements.push(node)
         }
         frag.appendChild(tpl.content)
-        mounted[i] = { rawHtml: block.rawHtml, line: block.line, nodes }
+        mounted[i] = { ...block, nodes }
       }
     } finally {
       if (batchConfig) DOMPurify.clearConfig()
