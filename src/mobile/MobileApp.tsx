@@ -1,6 +1,6 @@
 import { useCallback, lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { native, request } from './device'
-import { publishTools } from './native'
+import { askNatively, publishTools } from './native'
 import { PRESET_THEMES } from '../lib/themeRuntime'
 import {
   Camera as CameraIcon,
@@ -600,7 +600,9 @@ export default function MobileApp() {
     window.addEventListener('writanPresent', show)
     return () => window.removeEventListener('writanPresent', show)
   }, [])
-  const covered = presenting || !!sheet || dialog || !!panels?.leftOpen || !!panels?.rightOpen
+  // A native alert sits over the editor, so the host keeps its header and tools underneath.
+  const covered = presenting || !!sheet || (dialog && !native) || !!panels?.leftOpen || !!panels?.rightOpen
+  useEffect(() => (native ? askNatively() : undefined), [])
   useEffect(() => {
     if (!native) return
     const appearance = useAppearance.getState()
@@ -1155,7 +1157,7 @@ export default function MobileApp() {
           </div>
         )
       )}
-      <Dialogs />
+      {!native && <Dialogs sheet />}
     </div>
   )
 }
