@@ -142,6 +142,19 @@ const init =
 const phone = type === 'mobile' || type === 'ios'
 const { browser, page, logs } = await launch({ tauri: !phone, init, viewport: phone ? { width: 440, height: 956 } : undefined })
 await page.addInitScript(installPerfProbe)
+if (type === 'welcome' || type === 'join') {
+  // The shell can be visible for several frames before a dialog accepts keyboard input.
+  await page.addInitScript((welcome) => {
+    if (welcome) localStorage.setItem('workspace.setupDone', 'pending')
+    let start = welcome ? 0 : null
+    if (!welcome) document.addEventListener('click', () => { start = performance.now() }, { capture: true, once: true })
+    document.addEventListener('focusin', (event) => {
+      if (start === null || !event.target.matches(welcome ? '.welcome-go' : '.share-join input')) return
+      window.__dialogFocusMs = performance.now() - start
+      start = null
+    })
+  }, type === 'welcome')
+}
 page.on('crash', () => console.error('The page crashed.'))
 const infos = []
 page.on('console', (m) => {
@@ -156,7 +169,12 @@ try {
   const appMs = performance.now() - t0
   if (!phone) await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })
 
-  if (phone) {
+  if (type === 'welcome' || type === 'join') {
+    if (type === 'join') await page.getByRole('button', { name: 'Join a shared document…' }).click()
+    await page.waitForFunction(() => window.__dialogFocusMs !== undefined)
+    const focusMs = await page.evaluate(() => window.__dialogFocusMs)
+    console.log(JSON.stringify({ type, appMs, focusMs, errors: logs }))
+  } else if (phone) {
     // Exercise a production mobile bundle through the same controls as the phone.
     const button = (name) => page.getByRole('button', { name, exact: true }).first()
     const tap = (name) => button(name).click()
