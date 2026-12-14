@@ -123,6 +123,11 @@ export const SlideStrip = memo(function SlideStrip({
     } else if (itemBottom > scroller.scrollTop + scroller.clientHeight) {
       scroller.scrollTop = itemBottom - scroller.clientHeight + 8
     }
+    // A jump beyond the mounted thumbnails would otherwise show a blank strip until
+    // the scroll event and its animation frame catch up. Keep normal scrolling batched.
+    if (!list.querySelector('.slide-item.active') && scroller.clientHeight) {
+      setView({ top: Math.max(0, scroller.scrollTop - listTopInScroller), height: scroller.clientHeight })
+    }
   }, [activeIndex, measured])
 
   useEffect(() => () => dragCleanupRef.current?.(), [])

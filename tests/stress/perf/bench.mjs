@@ -455,6 +455,40 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pptx-navigation') {
+    // Jump outside the mounted filmstrip. Timing setActive alone misses the frame when
+    // the new canvas is ready but the sidebar is still showing an empty window.
+    const file = `${root}generated/large-deck.pptx`
+    await open(page, file)
+    await page.waitForSelector('.slide-item.active .slide-surface > *', { timeout: 60000 })
+    await page.getByRole('textbox', { name: 'Slide', exact: true }).focus()
+    const stats = await page.evaluate(async () => {
+      const list = document.querySelector('.slide-list')
+      const strip = list.closest('.sidebar-scroll')
+      const frame = () => new Promise(requestAnimationFrame)
+      const times = []
+      for (let i = 0; i < 10; i++) {
+        const key = i % 2 ? 'Home' : 'End'
+        const index = i % 2 ? 0 : window.__slides.slides.length - 1
+        const title = `Slide ${String(index + 1).padStart(3, '0')}:`
+        await frame()
+        const start = performance.now()
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+        for (;;) {
+          await frame()
+          if (performance.now() - start > 5000) throw new Error(`${key} did not show ${title} on the canvas and in the filmstrip`)
+          const thumb = list.querySelector(`.slide-item.active[data-index="${index}"] .slide-surface`)
+          if (!thumb?.textContent.includes(title) || !document.querySelector('.sc-slide .slide-surface')?.textContent.includes(title)) continue
+          const rect = thumb.getBoundingClientRect()
+          const box = strip.getBoundingClientRect()
+          if (rect.bottom > box.top && rect.top < box.bottom) break
+        }
+        times.push(performance.now() - start)
+      }
+      times.sort((a, b) => a - b)
+      return { jumpMedianMs: times[Math.floor(times.length / 2)] }
+    })
+    console.log(JSON.stringify({ type, file, ...stats, errors: logs, failures }, null, 2))
   } else if (type === 'pdf') {
     const file = target ?? `${root}generated/large-document.pdf`
     if (warm) await page.waitForTimeout(3000)
