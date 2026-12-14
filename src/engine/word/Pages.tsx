@@ -529,31 +529,42 @@ export function Pages({ engine, zoom, scroller }: Props) {
     e.stopPropagation()
   }
 
-  const onBeforeInput = (e: React.FormEvent<HTMLTextAreaElement>) => {
-    const ev = e.nativeEvent as InputEvent
+  // Typed text never enters the field: the engine takes it here and the browser's insertion is
+  // cancelled. React's onBeforeInput comes from textInput and keypress and has no inputType,
+  // so this is a native listener (attached below).
+  const onBeforeInput = (ev: InputEvent) => {
     switch (ev.inputType) {
       case 'insertText':
       case 'insertReplacementText': {
-        if (composing.current) return
+        if (composing.current || ev.isComposing) return
         const text = ev.data ?? ev.dataTransfer?.getData('text/plain') ?? ''
-        e.preventDefault()
+        ev.preventDefault()
         if (text) run({ cmd: 'insertText', text })
         break
       }
       case 'historyUndo':
-        e.preventDefault()
+        ev.preventDefault()
         run({ cmd: 'undo' })
         break
       case 'historyRedo':
-        e.preventDefault()
+        ev.preventDefault()
         run({ cmd: 'redo' })
         break
       case 'insertParagraph':
       case 'insertLineBreak':
-        e.preventDefault()
+        ev.preventDefault()
         break
     }
   }
+  const beforeInputRef = useRef(onBeforeInput)
+  beforeInputRef.current = onBeforeInput
+  useEffect(() => {
+    const input = inputRef.current
+    if (!input) return
+    const listener = (e: InputEvent) => beforeInputRef.current(e)
+    input.addEventListener('beforeinput', listener)
+    return () => input.removeEventListener('beforeinput', listener)
+  }, [])
 
   const onCompositionStart = () => {
     composing.current = true
@@ -683,7 +694,6 @@ export function Pages({ engine, zoom, scroller }: Props) {
         autoCorrect="off"
         spellCheck={false}
         onKeyDown={onKeyDown}
-        onBeforeInput={onBeforeInput}
         onInput={onInput}
         onCompositionStart={onCompositionStart}
         onCompositionEnd={onCompositionEnd}
