@@ -915,28 +915,41 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     save: async (id, opts) => {
       const first = activeDoc(id)
       if (!first || !getEditor(first.id)) return false
-      const write = pictureWriters.get(first.id)
-      if (write && !opts?.to) {
+      if (pictureWriters.has(first.id) && !opts?.to) {
         // A picture out of a document goes back into it, or, with Save As, to a file of its own apart from the tab.
-        const editor = getEditor(first.id)!
-        editor.prepareSave?.()
-        try {
-          const editsBefore = edits.get(first.id) ?? 0
+        while (saving.has(first.id)) await saving.get(first.id)
+        const job = (async () => {
+          const write = pictureWriters.get(first.id)
+          const editor = getEditor(first.id)
+          const tab = get().tabs.find((t) => t.id === first.id)
+          if (!write || !editor || !tab) return false
+          // Nothing new: putting the same picture back would only add an undo step to the document.
+          if (!tab.dirty && !opts?.saveAs) return true
+          editor.prepareSave?.()
+          const editsBefore = edits.get(tab.id) ?? 0
           const bytes = await editor.getBytes()
-          if (opts?.saveAs) return await platform.saveBytesAs(`${first.title}.${sniffPicture(bytes) === 'jpeg' ? 'jpg' : 'png'}`, bytes)
+          if (opts?.saveAs) return await platform.saveBytesAs(`${tab.title}.${sniffPicture(bytes) === 'jpeg' ? 'jpg' : 'png'}`, bytes)
+          // Closed while the picture was encoded.
+          if (pictureWriters.get(tab.id) !== write) return false
           if (!write(bytes)) {
-            const owner = get().tabs.find((t) => t.id === first.embeddedIn)?.title
+            const owner = get().tabs.find((t) => t.id === tab.embeddedIn)?.title
             throw new Error(owner ? `“${owner}” no longer has this picture.` : 'Its document is closed.')
           }
-          if ((edits.get(first.id) ?? 0) === editsBefore) {
+          if ((edits.get(tab.id) ?? 0) === editsBefore) {
             editor.markSaved?.()
-            set({ tabs: get().tabs.map((t) => (t.id === first.id ? { ...t, dirty: false } : t)) })
+            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, dirty: false } : t)) })
           }
           return true
+        })()
+        saving.set(first.id, job.catch(() => {}))
+        try {
+          return await job
         } catch (err) {
           if (opts?.quiet) throw err
           await platform.showError(err instanceof Error ? err.message : String(err))
           return false
+        } finally {
+          saving.delete(first.id)
         }
       }
       const keeper = collabHooks.keeper(first.id)
@@ -1174,8 +1187,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     closeOthers: async (id) => {
       // A picture in a group keeps its whole group.
-      const group = get().tabs.find((t) => t.id === id)?.group
-      for (const tab of get().tabs.filter((t) => t.id !== id && (!group || t.group !== group))) {
+      const { group, embeddedIn } = get().tabs.find((t) => t.id === id) ?? {}
+      // A picture out of a document keeps the document it goes back to.
+      for (const tab of get().tabs.filter((t) => t.id !== id && t.id !== embeddedIn && (!group || t.group !== group))) {
         if (!(await get().closeTab(tab.id))) return
       }
       set({ activeId: id, split: null, splitPanels: {} })

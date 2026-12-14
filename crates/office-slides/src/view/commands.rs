@@ -1715,7 +1715,24 @@ impl SlidesView {
         }
         for slide in slides {
             let id = id.clone();
-            self.change_slide(slide, None, |s| replace(&mut s.frames, media, &id, reshape));
+            // A picture in a placeholder takes its box from the layout: it needs a box of its own to change.
+            let boxes: Vec<(u32, Xfrm)> = match (reshape, self.slides().get(slide)) {
+                (Some(_), Some(s)) => s
+                    .frames
+                    .iter()
+                    .filter(|f| f.shape.xfrm.is_none() && matches!(&f.content, FrameContent::Picture { image } if image.media == media))
+                    .filter_map(|f| crate::resolve_xfrm(&self.doc, s, f).map(|x| (f.id, x)))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            self.change_slide(slide, None, |s| {
+                for (frame, x) in boxes {
+                    if let Some(f) = s.frames.iter_mut().find(|f| f.id == frame) {
+                        f.shape.xfrm = Some(x);
+                    }
+                }
+                replace(&mut s.frames, media, &id, reshape)
+            });
         }
         if grouped {
             self.end_group();
