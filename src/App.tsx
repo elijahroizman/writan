@@ -58,7 +58,7 @@ const NewFilePicker = preloadable(() => import('./components/NewFile').then((m) 
 const ConvertModal = preloadable(() => import('./components/ConvertDialog').then((m) => ({ default: m.ConvertModal })))
 const TexInstall = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexInstall })))
 const TexRemove = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexRemove })))
-const JoinDialog = lazy(() => import('./components/Share').then((m) => ({ default: m.JoinDialog })))
+const JoinDialog = preloadable(() => import('./components/Share').then((m) => ({ default: m.JoinDialog })))
 const RenderReportDialog = lazy(() => import('./components/RenderReportDialog').then((m) => ({ default: m.RenderReportDialog })))
 const ImageSetSidebar = lazy(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
 const FocusMode = preloadable(() => import('./components/FocusMode').then((m) => ({ default: m.FocusMode })))
@@ -197,7 +197,7 @@ function preloadOfficeEditors() {
 }
 
 const SettingsPanel = preloadable(() => import('./components/Settings'))
-const SetupScreen = lazy(() => import('./components/Setup'))
+const SetupScreen = preloadable(() => import('./components/Setup'))
 
 
 /**
