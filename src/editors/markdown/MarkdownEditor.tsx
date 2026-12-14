@@ -1,6 +1,6 @@
 import { isolateHistory } from '@codemirror/commands'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
-import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { ensureSyntaxTree, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { openSearchPanel } from '@codemirror/search'
 import type { Text } from '@codemirror/state'
 import { EditorState } from '@codemirror/state'
@@ -633,17 +633,25 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       } catch {
         return
       }
-      // This picture's place in the source: its block's first line, then the same picture before it in that block.
+      // This picture's place in the source: the image syntax from its block's first line on, then
+      // the same picture before it in that block.
+      const { doc } = view.state
       const block = img.closest<HTMLElement>('[data-line]')
       const line = Number(block?.dataset.line)
-      const text = view.state.doc.toString()
-      let at = Number.isInteger(line) && line >= 0 && line < view.state.doc.lines ? view.state.doc.line(line + 1).from - 1 : -1
+      const from = Number.isInteger(line) && line >= 0 && line < doc.lines ? doc.line(line + 1).from : 0
       const same = block ? Array.from(block.querySelectorAll('img')).filter((i) => (i.dataset.writanSrc ?? i.getAttribute('src')) === raw) : [img]
-      for (let n = Math.max(0, same.indexOf(img)); n >= 0 && (at = text.indexOf(raw, at + 1)) >= 0; n--);
-      if (at < 0) return
+      const found: number[] = []
+      ensureSyntaxTree(view.state, doc.length, 1000)?.iterate({
+        from,
+        enter: (node) => {
+          if (node.name === 'URL' && node.node.parent?.name === 'Image' && doc.sliceString(node.from, node.to) === raw) found.push(node.from)
+        },
+      })
+      const at = found[Math.max(0, same.indexOf(img))]
+      if (at === undefined) return
       const spot = { pos: at }
       pictureSpots.current.add(spot)
-      void editPicture(tab.id, { key: raw, bytes, name: 'picture' }, (key, edited, type) => {
+      void editPicture(tab.id, { key: raw, bytes, name: 'picture', at: spot }, (key, edited, type) => {
         const now = viewRef.current
         if (!now || now.state.doc.sliceString(spot.pos, spot.pos + key.length) !== key) return null
         const next = `data:${type};base64,${toBase64(edited)}`

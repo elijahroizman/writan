@@ -918,36 +918,39 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (pictureWriters.has(first.id) && !opts?.to) {
         // A picture out of a document goes back into it, or, with Save As, to a file of its own apart from the tab.
         while (saving.has(first.id)) await saving.get(first.id)
+        // Errors are shown inside the job, so a save waiting behind it waits for the message too.
         const job = (async () => {
-          const write = pictureWriters.get(first.id)
-          const editor = getEditor(first.id)
-          const tab = get().tabs.find((t) => t.id === first.id)
-          if (!write || !editor || !tab) return false
-          // Nothing new: putting the same picture back would only add an undo step to the document.
-          if (!tab.dirty && !opts?.saveAs) return true
-          editor.prepareSave?.()
-          const editsBefore = edits.get(tab.id) ?? 0
-          const bytes = await editor.getBytes()
-          if (opts?.saveAs) return await platform.saveBytesAs(`${tab.title}.${sniffPicture(bytes) === 'jpeg' ? 'jpg' : 'png'}`, bytes)
-          // Closed while the picture was encoded.
-          if (pictureWriters.get(tab.id) !== write) return false
-          if (!write(bytes)) {
-            const owner = get().tabs.find((t) => t.id === tab.embeddedIn)?.title
-            throw new Error(owner ? `“${owner}” no longer has this picture.` : 'Its document is closed.')
+          try {
+            const write = pictureWriters.get(first.id)
+            const editor = getEditor(first.id)
+            const tab = get().tabs.find((t) => t.id === first.id)
+            if (!write || !editor || !tab) return false
+            // Nothing new: putting the same picture back would only add an undo step to the document.
+            if (!tab.dirty && !opts?.saveAs) return true
+            editor.prepareSave?.()
+            const editsBefore = edits.get(tab.id) ?? 0
+            const bytes = await editor.getBytes()
+            if (opts?.saveAs) return await platform.saveBytesAs(`${tab.title}.${sniffPicture(bytes) === 'jpeg' ? 'jpg' : 'png'}`, bytes)
+            // Closed while the picture was encoded.
+            if (pictureWriters.get(tab.id) !== write) return false
+            if (!write(bytes)) {
+              const owner = get().tabs.find((t) => t.id === tab.embeddedIn)?.title
+              throw new Error(owner ? `“${owner}” no longer has this picture.` : 'Its document is closed.')
+            }
+            if ((edits.get(tab.id) ?? 0) === editsBefore) {
+              editor.markSaved?.()
+              set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, dirty: false } : t)) })
+            }
+            return true
+          } catch (err) {
+            if (opts?.quiet) throw err
+            await platform.showError(err instanceof Error ? err.message : String(err))
+            return false
           }
-          if ((edits.get(tab.id) ?? 0) === editsBefore) {
-            editor.markSaved?.()
-            set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, dirty: false } : t)) })
-          }
-          return true
         })()
         saving.set(first.id, job.catch(() => {}))
         try {
           return await job
-        } catch (err) {
-          if (opts?.quiet) throw err
-          await platform.showError(err instanceof Error ? err.message : String(err))
-          return false
         } finally {
           saving.delete(first.id)
         }
