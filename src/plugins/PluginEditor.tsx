@@ -15,6 +15,7 @@ import { forgetTexBuild, texService } from '../lib/tex'
 import { texTestHook } from '../state/tex'
 import { previewHooks, registerEditor, useWorkspace } from '../state/workspace'
 import { documentFailed, documentReady } from '../lib/analytics/documents'
+import { spellingAvailable, spellingService } from '../lib/spelling'
 import type { ImageOcrService, PluginEditor as Instance, PluginModule, SearchResult, TexService } from './api'
 import type { HostPdfView } from './PdfPreview'
 import { PLUGIN_API_VERSION } from './api'
@@ -227,6 +228,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
             ? imageOcrService(() => useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.title ?? tab.title)
             : undefined,
           tex,
+          spelling: spellingAvailable() ? spellingService : undefined,
           print: async (content) => {
             const root = document.getElementById('print-root')!
             const page = document.createElement('div')

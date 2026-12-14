@@ -55,6 +55,17 @@ export interface PluginEditorContext {
   createPdfView?(element: HTMLElement): PdfView
   /** The system's TeX, for plugins whose catalog entry lists the `tex` service. */
   tex?: TexService
+  /** The spell checker Word documents use. Absent where Writan has none, as in the browser. */
+  spelling?: SpellingService
+}
+
+export interface SpellingService {
+  /** The misspelled words in `text`, with UTF-16 offsets into it. */
+  check(text: string): Promise<{ from: number; to: number; word: string }[]>
+  /** Shows corrections, Ignore Spelling and Learn Spelling at a point in the window. */
+  menu(word: string, x: number, y: number, replace: (correction: string) => void): void
+  /** Calls `listener` after a word is learned or ignored. Returns a function that stops it. */
+  onChanged(listener: () => void): () => void
 }
 
 export interface ImageOcrService {

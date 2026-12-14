@@ -88,7 +88,7 @@ Omarchy updates through `omarchy update`, which brings new Writan versions along
 
 Switching Omarchy's channel, or running `omarchy-refresh-pacman`, writes `/etc/pacman.conf` anew from Omarchy's template, without Writan's `[writan]` section. The update button still works. The next update puts the section back, so `omarchy update` brings Writan again. To stop updates on Omarchy, put a `#` before the section's three lines, as on Arch Linux.
 
-The package depends on `gtk3`, `webkit2gtk-4.1`, `libayatana-appindicator`, `openssl` and `xdotool`, which pacman installs from the official repositories. For spell checking in Word and PowerPoint documents, install a Hunspell dictionary such as `hunspell-en_us`.
+The package depends on `gtk3`, `webkit2gtk-4.1`, `libayatana-appindicator`, `openssl` and `xdotool`, which pacman installs from the official repositories. For spell checking, install a Hunspell dictionary such as `hunspell-en_us`.
 
 ## Builds you make yourself
 

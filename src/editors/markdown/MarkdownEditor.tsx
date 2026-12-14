@@ -15,7 +15,7 @@ import { Section } from '../../components/ui'
 import { Act, ActGrid, InspectorBlocks } from '../blocks'
 import type { ViewMode } from '../../components/ViewSwitch'
 import { initialView, nextView, ViewSwitch } from '../../components/ViewSwitch'
-import { baseCodeMirrorExtensions, focusReplace } from '../../lib/codemirror'
+import { baseCodeMirrorExtensions, focusReplace, markdownProse } from '../../lib/codemirror'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { editPicture } from '../../lib/editPicture'
 import { kindFromPath } from '../../lib/kinds'
@@ -560,7 +560,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       state: EditorState.create({
         doc: initial,
         extensions: [
-          ...baseCodeMirrorExtensions('Start writing…'),
+          ...baseCodeMirrorExtensions('Start writing…', markdownProse),
           markdown({ base: markdownLanguage, codeLanguages }),
           syntaxHighlighting(highlight),
           EditorView.updateListener.of((u) => {
