@@ -150,7 +150,7 @@ jobs:
         with:
           name: ios-core
           path: ios
-      - name: Test saved folder names
+      - name: Test saved folder names and picker directories
         run: |
           swiftc ios/App/App/SavedFolder.swift tests/mobile/locations.swift -o "$RUNNER_TEMP/locations"
           "$RUNNER_TEMP/locations"

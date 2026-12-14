@@ -23,5 +23,16 @@ struct LocationTests {
         let data = try JSONEncoder().encode(renamed)
         let restored = try JSONDecoder().decode(SavedFolder.self, from: data)
         precondition(restored.displayName == "Work")
+
+        let documents = FileManager.default.temporaryDirectory
+        let (local, _) = try SavedFolder.documents.openDirectory(documents: documents)
+        precondition(local.url == documents)
+
+        let project = documents.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: project) }
+        let saved = try SavedFolder.adding(project, to: [])[0].named("Work")
+        let (selected, _) = try saved.openDirectory(documents: documents)
+        precondition(selected.url.resolvingSymlinksInPath().path == project.resolvingSymlinksInPath().path)
     }
 }
