@@ -29,6 +29,7 @@ import {
   Link,
   List,
   Palette,
+  Pencil,
   ListOrdered,
   Minus,
   MoveDown,
@@ -106,6 +107,7 @@ export function Inspector({
   onArrange,
   canArrange,
   onCrop,
+  onEditImage,
   onPlayVideo,
   excelLinks,
   onOpenExcelModal,
@@ -125,6 +127,8 @@ export function Inspector({
   canArrange: (how: Restack) => boolean
   /** Crop the selected picture; null when it can't be cropped. */
   onCrop: (() => void) | null
+  /** Open a picture in the Images editor. */
+  onEditImage: (id: string) => void
   /** Play a frame's video link on the slide. */
   onPlayVideo: (id: string) => void
   excelLinks: ExcelLinksController
@@ -178,7 +182,7 @@ export function Inspector({
             count > 1 ? (
               <MultiObjectsSection deck={deck} count={count} onArrange={onArrange} canArrange={canArrange} />
             ) : el ? (
-              <ArrangeSection deck={deck} el={el} update={update} onArrange={onArrange} canArrange={canArrange} onCrop={onCrop} />
+              <ArrangeSection deck={deck} el={el} update={update} onArrange={onArrange} canArrange={canArrange} onCrop={onCrop} onEdit={onEditImage} />
             ) : null,
           link: count === 1 && el ? <LinkSection engine={engine} elId={el.id} url={el.link?.url} onPlayVideo={onPlayVideo} /> : null,
           slide:
@@ -648,6 +652,7 @@ function ArrangeSection({
   onArrange,
   canArrange,
   onCrop,
+  onEdit,
 }: {
   deck: Deck
   el: Element
@@ -655,6 +660,7 @@ function ArrangeSection({
   onArrange: (how: Restack) => void
   canArrange: (how: Restack) => boolean
   onCrop: (() => void) | null
+  onEdit: (id: string) => void
 }) {
   const { engine } = deck
   const kind = el.type === 'text' ? 'Text box' : el.type === 'image' ? 'Image' : el.type[0].toUpperCase() + el.type.slice(1)
@@ -678,6 +684,7 @@ function ArrangeSection({
       <LayerButtons onArrange={onArrange} canArrange={canArrange} />
       <ActGrid>
         {el.type === 'image' && <Act icon={<Crop size={15} />} label="Crop" disabled={!onCrop} title={onCrop ? 'Crop' : 'A rotated or flipped picture can’t be cropped here'} onClick={() => onCrop?.()} />}
+        {el.type === 'image' && el.media && !el.linkTag && !el.mathTag && <Act icon={<Pencil size={15} />} label="Edit" title="Edit in the Images editor" onClick={() => onEdit(el.id)} />}
         {el.type === 'group' && <Act icon={<Ungroup size={15} />} label="Ungroup" onClick={() => engine.run({ cmd: 'ungroup' })} title={platform.shortcut(withKeys('Ungroup', 'pptx.ungroup'))} />}
         <Act icon={<Copy size={15} />} label="Duplicate" onClick={() => engine.run({ cmd: 'duplicate' })} title={platform.shortcut(withKeys('Duplicate', 'pptx.duplicate'))} />
         <Act icon={<Trash2 size={15} />} label="Delete" onClick={() => engine.run({ cmd: 'delete' })} />

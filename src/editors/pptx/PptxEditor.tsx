@@ -36,6 +36,7 @@ import type { Element, SlideInfo } from '../../engine/slides/engine'
 import { SlidesEngine } from '../../engine/slides/engine'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
 import { shrinkPicture } from '../../lib/pictures'
+import { editPicture } from '../../lib/editPicture'
 import { usePinchZoom } from '../../lib/pinch'
 import * as platform from '../../lib/platform'
 import { keysFor, withKeys } from '../../state/shortcuts'
@@ -474,9 +475,18 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const openMathModalRef = useRef(openMathModal)
   openMathModalRef.current = openMathModal
 
+  // A picture, in the Images editor; saving there puts it back on every slide that shows it, as one change.
+  const editImage = (id: string) => {
+    const el = engine.elements.find((x) => x.id === id)
+    const bytes = el?.type === 'image' && el.media && !el.linkTag && !el.mathTag ? engine.doc.media(el.media) : undefined
+    if (!el?.media || !bytes) return false
+    void editPicture(tab.id, { key: el.media, bytes, name: el.media }, (key, edited, type, reshape) => engine.replaceMedia(key, edited, type, reshape))
+    return true
+  }
+
   const openFrame = (id: string) => {
     if (openMathModal(Number(id))) return true
-    return playVideo(id)
+    return playVideo(id) || editImage(id)
   }
 
   // ── Right-click on the slide: the canvas picks what was clicked; the menu is ours.
@@ -680,6 +690,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     onDeleteSlides: deleteSlides,
     onArrange: arrange,
     onCrop: startCrop,
+    onEditImage: (id: string) => void editImage(id),
     onPlayVideo: (id: string) => void playVideo(id),
     onOpenExcelModal: () => setExcelModalOpen(true),
     onOpenExcelSource: openExcelSource,
@@ -695,6 +706,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     onDeleteSlides: deleteSlides,
     onArrange: arrange,
     onCrop: startCrop,
+    onEditImage: (id: string) => void editImage(id),
     onPlayVideo: (id: string) => void playVideo(id),
     onOpenExcelModal: () => setExcelModalOpen(true),
     onOpenExcelSource: openExcelSource,
@@ -711,6 +723,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       onDeleteSlides: (indexes) => inspectorCbRef.current.onDeleteSlides(indexes),
       onArrange: (how) => inspectorCbRef.current.onArrange(how),
       onCrop: () => inspectorCbRef.current.onCrop(),
+      onEditImage: (id) => inspectorCbRef.current.onEditImage(id),
       onPlayVideo: (id) => inspectorCbRef.current.onPlayVideo(id),
       onOpenExcelModal: () => inspectorCbRef.current.onOpenExcelModal(),
       onOpenExcelSource: (link) => inspectorCbRef.current.onOpenExcelSource(link),
@@ -969,6 +982,7 @@ interface DeckInspectorCallbacks {
   onDeleteSlides: (indexes: readonly number[]) => void
   onArrange: (how: Restack) => void
   onCrop: () => void
+  onEditImage: (id: string) => void
   onPlayVideo: (id: string) => void
   onOpenExcelModal: () => void
   onOpenExcelSource: (link: ExcelLink) => void
@@ -1032,6 +1046,7 @@ const DeckInspector = memo(function DeckInspector({
       onArrange={callbacks.onArrange}
       canArrange={canArrange}
       onCrop={croppable(selectedElement, snap.selectedIds.length) ? callbacks.onCrop : null}
+      onEditImage={callbacks.onEditImage}
       onPlayVideo={callbacks.onPlayVideo}
       excelLinks={excelLinks}
       onOpenExcelModal={callbacks.onOpenExcelModal}

@@ -573,8 +573,26 @@ function AutosaveChip() {
   const status = useAutosaveStatus((s) => s[activeId])
   // Following someone else's shared document: the file is theirs.
   const keeper = useCollab(() => keeperOf(activeId))
+  // A picture opened out of a document saves back into it.
+  const owner = useWorkspace((s) => {
+    const cur = s.tabs.find((t) => t.id === s.activeId)
+    return cur?.embeddedIn ? (s.tabs.find((t) => t.id === cur.embeddedIn)?.title ?? null) : null
+  })
   void duplicateTab
   if (!tab) return null
+  if (owner !== null) {
+    return (
+      <button
+        type="button"
+        className="autosave-chip"
+        title={shortcut(`Press ⌘S to put the picture back in “${owner}”.`)}
+        onClick={() => void useWorkspace.getState().save(tab.id)}
+      >
+        {tab.dirty ? <Save size={14} /> : <Check size={14} />}
+        <span>{tab.dirty ? `Save to ${owner}` : `In ${owner}`}</span>
+      </button>
+    )
+  }
   if (keeper !== null) {
     return (
       <span className="autosave-chip" role="status" title={`${keeper} has this document’s file and saves it. Your changes go to them as you make them.`}>

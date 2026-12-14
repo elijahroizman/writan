@@ -61,6 +61,10 @@ Open several pictures together, such as by selecting them in Finder or File Expl
 
 **Export as PDF…** at the bottom of the sidebar, or **File › Export as PDF**, makes one PDF with a page for each picture, in the sidebar's order, edits included. Writan asks where to save it, then opens it.
 
+## Pictures in documents
+
+To mark up, crop or turn a picture in a Word document, a slide or a Markdown file, double-click it, or select it and click **Edit** in the inspector. It opens in the Images editor in a tab of its own. Saving that tab (⌘S, or Ctrl+S on Windows and Linux) puts the edited picture back in the document, as one change that the document's undo takes back. The picture is never saved as a file of its own: **Save As** there saves a separate copy. A picture you cropped or turned keeps its width in the document and takes the new shape's height. In Markdown this works for a picture written into the text as a `data:` address; a picture file opens as itself, and saving it changes that file.
+
 ## PDF export and offline text recognition (OCR)
 
 Word documents, presentations, workbooks and Markdown notes export as vector PDFs. Their text can be selected and searched, their fonts are embedded, equations and charts stay sharp at any zoom, and web and `mailto:` links work.

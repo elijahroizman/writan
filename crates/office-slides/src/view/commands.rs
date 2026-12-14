@@ -1662,6 +1662,67 @@ impl SlidesView {
         self.insert_frame(f)
     }
 
+    /// Puts `bytes` in place of the picture `media` on every slide that shows it (inside groups
+    /// too), as one change that undo takes back whole. `reshape`, the new height over width when
+    /// the picture's shape changed (cropped or turned in the image editor): each frame keeps its
+    /// width, takes that height and loses its crop, which was made on the old shape. Returns the
+    /// new picture's media id, or `None` if no slide shows `media`.
+    pub fn replace_media(
+        &mut self,
+        media: &str,
+        bytes: impl Into<std::sync::Arc<[u8]>>,
+        content_type: &str,
+        reshape: Option<f64>,
+    ) -> Option<String> {
+        fn shows(frames: &[Frame], media: &str) -> bool {
+            frames.iter().any(|f| match &f.content {
+                FrameContent::Picture { image } => image.media == media,
+                FrameContent::Group { frames } => shows(frames, media),
+                _ => false,
+            })
+        }
+        fn replace(frames: &mut [Frame], media: &str, id: &str, reshape: Option<f64>) {
+            for f in frames {
+                match &mut f.content {
+                    FrameContent::Picture { image } if image.media == media => {
+                        image.media = id.to_string();
+                        let Some(ratio) = reshape else { continue };
+                        if let Some(x) = f.shape.xfrm.as_mut() {
+                            x.height = Emu(((x.width.0 as f64) * ratio).round().max(1.0) as i64);
+                            image.width = x.width;
+                            image.height = x.height;
+                        }
+                        if f.origin.get().and_then(office_core::formats::dml::read_src_rect).is_some_and(|c| c.iter().any(|x| *x != 0.0)) {
+                            let mut origin = f.origin.get().cloned().unwrap_or_else(|| Element::new(ns::P, "pic"));
+                            office_core::formats::dml::write_src_rect(origin.child_or_insert(ns::P, "blipFill"), [0.0; 4]);
+                            f.origin = Origin::new(origin);
+                        }
+                    }
+                    FrameContent::Group { frames } => replace(frames, media, id, reshape),
+                    _ => {}
+                }
+            }
+        }
+        let slides: Vec<usize> = self.slides().iter().enumerate().filter_map(|(i, s)| shows(&s.frames, media).then_some(i)).collect();
+        if slides.is_empty() {
+            return None;
+        }
+        let reshape = reshape.filter(|r| r.is_finite() && *r > 0.0);
+        let id = self.add_media(content_type, bytes);
+        let grouped = slides.len() > 1;
+        if grouped {
+            self.begin_group();
+        }
+        for slide in slides {
+            let id = id.clone();
+            self.change_slide(slide, None, |s| replace(&mut s.frames, media, &id, reshape));
+        }
+        if grouped {
+            self.end_group();
+        }
+        Some(id)
+    }
+
     /// Replaces the image bytes of every picture frame carrying `tag` in place (including inside groups), preserving position and size.
     pub fn update_linked_image(&mut self, tag: &str, bytes: impl Into<std::sync::Arc<[u8]>>, content_type: &str) -> bool {
         let matching_slides: Vec<usize> = self
