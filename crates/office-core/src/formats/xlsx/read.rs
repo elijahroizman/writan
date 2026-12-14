@@ -7,6 +7,7 @@ use crate::model::{Body, CellRef, Document, Fingerprint, InlineFlag, Kind, Origi
 use crate::opc::{rels::kind, Package, Properties};
 use crate::xml::{ns, stream, Attr, Element};
 use crate::{Error, Result};
+use quick_xml::escape::{resolve_xml_entity, unescape_with};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
 
@@ -723,14 +724,17 @@ fn try_scan_plain_row(
         if b[p..].starts_with(b"<f>") {
             p += 3;
             let fs = p;
-            while p < len && !matches!(b[p], b'<' | b'&' | b'\r') {
+            while p < len && !matches!(b[p], b'<' | b'\r') {
                 p += 1;
             }
             if !b[p..].starts_with(b"</f>") {
                 return None;
             }
             if p > fs {
-                formula = Some(Box::new(content[fs..p].to_owned()));
+                // Comparisons and quoted text are common in formulas. Decode them here so
+                // an escaped operator does not send the entire row back through the cursor.
+                let text = unescape_with(&content[fs..p], resolve_xml_entity).ok()?;
+                formula = Some(Box::new(text.into_owned()));
             }
             p += 4;
         } else if b[p..].starts_with(b"<f/>") {
@@ -1315,6 +1319,21 @@ mod tests {
                 (Err(_), Err(_)) => {}
                 _ => panic!("case {case}: element path {expected:?}, fast path {actual:?}: {content}"),
             }
+        }
+    }
+
+    #[test]
+    fn escaped_formula_text_matches_the_element_reader() {
+        let scope = [Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() }];
+        let table = Table { scope: &scope, strings: &[], duplicate: &[] };
+        let content = r#"<row><c><v>3</v></c><c t="str"><f>IF(A1&lt;&gt;0,&quot;a&amp;lt;&quot;,&#34;&#x41;&#34;)</f><v>a</v></c></row>"#;
+        let mut budget = TextBudget(MAX_SHARED_TEXT);
+        let (row, end) = try_scan_plain_row(content, 0, 0, 0, &table, &mut budget).unwrap();
+        assert_eq!(end, content.len());
+        assert_eq!(vec![row], by_elements(content, &scope, &[], &[]).unwrap());
+        for text in ["&custom;", "&#xG;", "&amp", "A1\r\n+B1", "<![CDATA[A1]]>"] {
+            let xml = format!("<row><c><f>{text}</f></c></row>");
+            assert!(try_scan_plain_row(&xml, 0, 0, 0, &table, &mut budget).is_none(), "{text}");
         }
     }
 
