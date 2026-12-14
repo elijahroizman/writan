@@ -2,8 +2,11 @@
 //!
 //! The host's relay keeps a code for each shared session and answers lookups for it: over HTTP
 //! at `GET /join/<code>` on the relay's port, and over UDP on `DISCOVERY_PORT`, where a guest
-//! broadcasts `writan-join 1 <code>`. Either answer is `{"session", "token", "port"}`, and the
-//! guest builds the same invite link it would have been sent before (`find`).
+//! broadcasts `writan-join 2 <code>`. Either answer is `{"session", "key", "id", "port"}`: the
+//! host's iroh endpoint and its UDP port, and a key to ask to join with (`p2p.rs`). The guest
+//! dials that endpoint at the address the answer came from, over QUIC, and waits there for the
+//! host to let them in, as over the internet. The answer holds no token, so finding a code doesn't
+//! let anyone in, and nothing of the document crosses the network unencrypted.
 //!
 //! A code here starts with 0, and the directory's (`directory.rs`) never do, so a guest knows where
 //! to look without asking both. That leaves a hundred thousand values, so wrong guesses are
@@ -20,12 +23,16 @@ use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use iroh::{EndpointAddr, EndpointId};
 use serde::{Deserialize, Serialize};
+
+use super::p2p::{self, DirectoryEntry};
 
 /// Where relays listen for broadcast lookups, and where a guest looks over TCP first.
 pub const DISCOVERY_PORT: u16 = 47811;
-/// The start of a UDP lookup.
-const ASK: &str = "writan-join 1 ";
+/// The start of a UDP lookup. Writan 1.x before encryption asked `writan-join 1`, whose answer
+/// held the relay's token.
+const ASK: &str = "writan-join 2 ";
 pub(crate) const WINDOW: Duration = Duration::from_secs(60);
 pub(crate) const MAX_MISSES_PER_IP: usize = 20;
 /// Cap on total retained miss records across all IPs so floods cannot grow memory unbounded.
@@ -42,14 +49,29 @@ const MAX_BLOCKED_IPS: usize = 256;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Found {
     pub session: String,
-    pub token: String,
+    /// What a guest asks to join with (`p2p.rs`). It lets them ask, not in.
+    pub key: String,
+    /// The host's iroh endpoint, which only the host can answer for.
+    pub id: EndpointId,
+    /// The endpoint's UDP port.
     pub port: u16,
+}
+
+impl Found {
+    /// The invite for `collab_connect_p2p`: the endpoint at `ip`, where the answer came from.
+    pub fn invite(self, ip: Ipv4Addr) -> Result<String, String> {
+        p2p::encode_invite(&DirectoryEntry {
+            addr: EndpointAddr::new(self.id).with_ip_addr(SocketAddr::from((ip, self.port))),
+            session: self.session,
+            key: self.key,
+        })
+    }
 }
 
 #[derive(Default)]
 pub struct Codes {
-    /// Code to (session, token).
-    by_code: HashMap<String, (String, String)>,
+    /// Code to what a lookup answers.
+    by_code: HashMap<String, Found>,
     /// Active (not yet blocked) per-IP wrong guesses in the current minute.
     per_ip: HashMap<IpAddr, Vec<(Instant, String)>>,
     /// Insertion order for `per_ip` so evicting the oldest unblocked IP is O(1).
@@ -84,20 +106,19 @@ pub(crate) fn random_code() -> Result<String, String> {
 }
 
 impl Codes {
-    /// A new code for a session, unlike any other here.
-    pub fn add(&mut self, session: &str, token: &str) -> Result<String, String> {
+    /// A new code for a session, unlike any other here, answered with `found`.
+    pub fn add(&mut self, found: Found) -> Result<String, String> {
         loop {
             let code = random_code()?;
             if !self.by_code.contains_key(&code) {
-                self.by_code
-                    .insert(code.clone(), (session.to_owned(), token.to_owned()));
+                self.by_code.insert(code.clone(), found);
                 return Ok(code);
             }
         }
     }
 
     pub fn remove_session(&mut self, session: &str) {
-        self.by_code.retain(|_, (s, _)| s != session);
+        self.by_code.retain(|_, f| f.session != session);
     }
 
     pub fn clear(&mut self) {
@@ -129,7 +150,7 @@ impl Codes {
 
     /// The session behind `code`, asked over TCP from `from`. `None` when there's none, or when
     /// too many wrong guesses came lately from `from`.
-    pub fn lookup(&mut self, code: &str, from: IpAddr, now: Instant) -> Option<(String, String)> {
+    pub fn lookup(&mut self, code: &str, from: IpAddr, now: Instant) -> Option<Found> {
         self.prune_expired(now);
         if let Some(&blocked_at) = self.blocked.get(&from) {
             if now.saturating_duration_since(blocked_at) < WINDOW {
@@ -174,12 +195,7 @@ impl Codes {
     /// The session behind `code`, asked over spoofable UDP broadcast from `from`. Enforces both
     /// the per-IP limit and a strict aggregate wrong-guess cap (`MAX_UDP_MISSES` per minute) so
     /// spoofed source addresses cannot brute-force the 5-digit code or evict TCP counters.
-    pub fn lookup_udp(
-        &mut self,
-        code: &str,
-        from: IpAddr,
-        now: Instant,
-    ) -> Option<(String, String)> {
+    pub fn lookup_udp(&mut self, code: &str, from: IpAddr, now: Instant) -> Option<Found> {
         self.prune_expired(now);
         if self.udp_misses.len() >= MAX_UDP_MISSES {
             return None;
@@ -205,10 +221,21 @@ impl Codes {
     }
 }
 
+/// An answer for `session`, for tests.
+#[cfg(test)]
+pub(crate) fn test_found(session: &str) -> Found {
+    Found {
+        session: session.to_owned(),
+        key: "key".into(),
+        id: iroh::SecretKey::from_bytes(&[7; 32]).public(),
+        port: 47812,
+    }
+}
+
 /// Answers `GET /join/<code>`. A request from a web page is refused, so a site can't look codes
 /// up: it has an `Origin`, or, for a page that rebinds its own name to this address, a `Host`
 /// that's a name rather than an address.
-pub fn serve_http(mut stream: TcpStream, codes: &SharedCodes, port: u16) {
+pub fn serve_http(mut stream: TcpStream, codes: &SharedCodes) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 2048];
     let request = loop {
@@ -245,13 +272,8 @@ pub fn serve_http(mut stream: TcpStream, codes: &SharedCodes, port: u16) {
         None
     };
     let response = match found {
-        Some((session, token)) => {
-            let body = serde_json::to_string(&Found {
-                session,
-                token,
-                port,
-            })
-            .unwrap_or_default();
+        Some(found) => {
+            let body = serde_json::to_string(&found).unwrap_or_default();
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -282,7 +304,7 @@ fn is_address(host: &[u8]) -> bool {
 
 /// Answers broadcast lookups on `socket` until `stop` is set. Only a code that's here gets an
 /// answer, so a guest hears from the one computer sharing it.
-pub fn serve_udp(socket: UdpSocket, codes: SharedCodes, port: u16, stop: Arc<AtomicBool>) {
+pub fn serve_udp(socket: UdpSocket, codes: SharedCodes, stop: Arc<AtomicBool>) {
     let _ = socket.set_read_timeout(Some(Duration::from_millis(250)));
     let mut buf = [0u8; 64];
     while !stop.load(Ordering::SeqCst) {
@@ -303,13 +325,8 @@ pub fn serve_udp(socket: UdpSocket, codes: SharedCodes, port: u16, stop: Arc<Ato
             .lock()
             .unwrap()
             .lookup_udp(code, from.ip(), Instant::now());
-        if let Some((session, token)) = found {
-            let reply = serde_json::to_string(&Found {
-                session,
-                token,
-                port,
-            })
-            .unwrap_or_default();
+        if let Some(found) = found {
+            let reply = serde_json::to_string(&found).unwrap_or_default();
             let _ = socket.send_to(reply.as_bytes(), from);
         }
     }
@@ -322,8 +339,8 @@ const CONNECT: Duration = Duration::from_millis(600);
 /// TCP lookups at once.
 const WORKERS: usize = 48;
 
-/// Finds the computer sharing `code` on the networks this one is on, and returns the invite
-/// link (`ws://<ip>:<port>/v1/<session>?token=<token>`).
+/// Finds the computer sharing `code` on the networks this one is on, and returns the
+/// `writan-p2p://` invite to its endpoint (`Found::invite`).
 ///
 /// It broadcasts the code over UDP, and at the same time asks `GET /join/<code>` of every
 /// address in each of this computer's /24 networks on `DISCOVERY_PORT`, since some networks
@@ -331,7 +348,8 @@ const WORKERS: usize = 48;
 /// and the system refused to reach the network (macOS before the person allows Writan on the
 /// local network: the broadcast, or every address, fails with "no route to host"), the error
 /// says so, so the page can wait for them. A single address that can't be reached says
-/// nothing: most of a network's addresses have nobody on them.
+/// nothing: most of a network's addresses have nobody on them. A computer whose Writan answers
+/// with a token, from before sharing on the network was encrypted, isn't joined.
 pub fn find(code: &str, lan: &[Ipv4Addr]) -> Result<String, String> {
     if !is_code(code) {
         return Err("A code is six digits.".into());
@@ -339,6 +357,7 @@ pub fn find(code: &str, lan: &[Ipv4Addr]) -> Result<String, String> {
     let (tx, rx) = channel::<(Ipv4Addr, Found)>();
     let done = Arc::new(AtomicBool::new(false));
     let refused = Arc::new(AtomicBool::new(false));
+    let outdated = Arc::new(AtomicBool::new(false));
     let deadline = Instant::now() + SEARCH;
 
     // UDP: the limited broadcast, each network's own (assuming /24), and this computer.
@@ -398,7 +417,7 @@ pub fn find(code: &str, lan: &[Ipv4Addr]) -> Result<String, String> {
     let refusals = Arc::new(AtomicUsize::new(0));
     for _ in 0..WORKERS {
         let (tx, done, queue) = (tx.clone(), done.clone(), queue.clone());
-        let (asked, refusals) = (asked.clone(), refusals.clone());
+        let (asked, refusals, outdated) = (asked.clone(), refusals.clone(), outdated.clone());
         let code = code.to_owned();
         std::thread::spawn(move || loop {
             if done.load(Ordering::SeqCst) || Instant::now() >= deadline {
@@ -408,10 +427,11 @@ pub fn find(code: &str, lan: &[Ipv4Addr]) -> Result<String, String> {
                 return;
             };
             match ask_tcp(host, &code) {
-                Ok(Some(found)) => {
+                Ok(Some(Ok(found))) => {
                     let _ = tx.send((host, found));
                     return;
                 }
+                Ok(Some(Err(Outdated))) => outdated.store(true, Ordering::SeqCst),
                 Err(e) if !host.is_loopback() && is_refusal(&e) => {
                     refusals.fetch_add(1, Ordering::SeqCst);
                 }
@@ -427,10 +447,7 @@ pub fn find(code: &str, lan: &[Ipv4Addr]) -> Result<String, String> {
     let answer = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     done.store(true, Ordering::SeqCst);
     match answer {
-        Ok((ip, found)) => Ok(format!(
-            "ws://{ip}:{}/v1/{}?token={}",
-            found.port, found.session, found.token
-        )),
+        Ok((ip, found)) => found.invite(ip),
         Err(_)
             if refused.load(Ordering::SeqCst) || {
                 let asked = asked.load(Ordering::SeqCst);
@@ -438,6 +455,9 @@ pub fn find(code: &str, lan: &[Ipv4Addr]) -> Result<String, String> {
             } =>
         {
             Err("Couldn't reach the network: no route to host".into())
+        }
+        Err(_) if outdated.load(Ordering::SeqCst) => {
+            Err("The person sharing has an older Writan. Ask them to update it.".into())
         }
         Err(_) => Err(
             "Nobody on your network is sharing with that code. Check it, and that you're both on the same network."
@@ -451,8 +471,11 @@ fn is_refusal(e: &std::io::Error) -> bool {
     cfg!(target_os = "macos") && e.raw_os_error() == Some(65)
 }
 
+/// An answer from a Writan that shares on the network without encryption.
+struct Outdated;
+
 /// Asks one address for the code. `Ok(None)` when it answered without it.
-fn ask_tcp(host: Ipv4Addr, code: &str) -> std::io::Result<Option<Found>> {
+fn ask_tcp(host: Ipv4Addr, code: &str) -> std::io::Result<Option<Result<Found, Outdated>>> {
     let mut s = TcpStream::connect_timeout(&(host, DISCOVERY_PORT).into(), CONNECT)?;
     s.set_read_timeout(Some(Duration::from_secs(2)))?;
     s.set_write_timeout(Some(Duration::from_secs(2)))?;
@@ -473,9 +496,15 @@ fn ask_tcp(host: Ipv4Addr, code: &str) -> std::io::Result<Option<Found>> {
     if !text.starts_with("HTTP/1.1 200") {
         return Ok(None);
     }
-    Ok(text
-        .split_once("\r\n\r\n")
-        .and_then(|(_, body)| serde_json::from_str(body).ok()))
+    let Some((_, body)) = text.split_once("\r\n\r\n") else {
+        return Ok(None);
+    };
+    if let Ok(found) = serde_json::from_str::<Found>(body) {
+        return Ok(Some(Ok(found)));
+    }
+    let old = serde_json::from_str::<serde_json::Value>(body)
+        .is_ok_and(|v| v.get("token").is_some() && v.get("key").is_none());
+    Ok(old.then_some(Err(Outdated)))
 }
 
 #[cfg(test)]
@@ -485,14 +514,14 @@ mod tests {
     #[test]
     fn collab_codes_are_six_digits_and_unique() {
         let mut codes = Codes::default();
-        let a = codes.add("s1", "t1").unwrap();
-        let b = codes.add("s2", "t2").unwrap();
+        let a = codes.add(test_found("s1")).unwrap();
+        let b = codes.add(test_found("s2")).unwrap();
         assert!(is_local(&a) && is_local(&b));
         assert!(!is_local("123456"));
         assert_ne!(a, b);
         let ip = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
         let now = Instant::now();
-        assert_eq!(codes.lookup(&a, ip, now), Some(("s1".into(), "t1".into())));
+        assert_eq!(codes.lookup(&a, ip, now), Some(test_found("s1")));
         codes.remove_session("s1");
         assert_eq!(codes.lookup(&a, ip, now), None);
         assert!(codes.lookup(&b, ip, now).is_some());
@@ -502,7 +531,7 @@ mod tests {
     #[test]
     fn collab_codes_stop_answering_after_many_wrong_guesses() {
         let mut codes = Codes::default();
-        let real = codes.add("s", "t").unwrap();
+        let real = codes.add(test_found("s")).unwrap();
         let wrong = if real == "000000" { "000001" } else { "000000" };
         let guesser = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 66));
         let guest = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 7));
@@ -526,7 +555,7 @@ mod tests {
         assert!(codes.lookup(&real, guesser, now + WINDOW).is_some());
         // Spoofed/other addresses flooding misses must NOT DoS legitimate guests looking up a valid code.
         let mut codes = Codes::default();
-        let real = codes.add("s", "t").unwrap();
+        let real = codes.add(test_found("s")).unwrap();
         let wrong = if real == "000000" { "000001" } else { "000000" };
         for i in 0..200 {
             let ip = IpAddr::V4(Ipv4Addr::new(10, 1, (i / 250) as u8, (i % 250) as u8));

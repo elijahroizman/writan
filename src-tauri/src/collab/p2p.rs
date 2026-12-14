@@ -1,4 +1,4 @@
-//! Sharing over the internet.
+//! Sharing over the internet, and on the local network.
 //!
 //! While something is shared over the internet, the app runs one `iroh` endpoint: QUIC, direct
 //! when hole punching works and through n0's public relays when it doesn't, encrypted end to end
@@ -17,16 +17,23 @@
 //! an earlier code stops working when the host makes a new one. A code works for as long as its
 //! document is shared: the host renews it in the directory every couple of minutes, so it also
 //! stops soon after the app does, crashed or not.
+//!
+//! Without the internet, the app runs a second endpoint that has no relays and asks no servers
+//! (`P2pHost::local`), and the relay's code lookup on the network (`codes.rs`) answers with that
+//! endpoint, the session and a key, in place of the directory. Everything after that is the same:
+//! QUIC between the two computers, and the host lets each guest in or not.
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use iroh::endpoint::{presets, Connection, Incoming, RecvStream, SendStream};
-use iroh::{Endpoint, EndpointAddr};
+use iroh::endpoint::{presets, Connection, Incoming, PortmapperConfig, RecvStream, SendStream};
+use iroh::{Endpoint, EndpointAddr, EndpointId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 
@@ -71,6 +78,12 @@ const MAX_WAITING: usize = 5;
 /// How often the host renews its codes. The directory keeps one for ten minutes, so a few can
 /// fail before it runs out.
 const RENEW: Duration = Duration::from_secs(120);
+/// The UDP port the local network's endpoint takes when it's free, so a firewall can allow it.
+/// The relay's TCP port and its lookups' UDP port are one below.
+pub const LOCAL_PORT: u16 = 47812;
+
+/// The last join request's number, across both endpoints, so the page's answer finds the one.
+static REQUESTS: AtomicU64 = AtomicU64::new(0);
 
 /// What the directory keeps for a code, as `endpointAddr`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -261,13 +274,13 @@ struct Inner {
     registering: usize,
     /// Guests waiting to be let in, by request id: the session and the host's answer.
     approvals: HashMap<String, (String, oneshot::Sender<bool>)>,
-    next: u64,
     closed: bool,
 }
 
 type Shared = Arc<Mutex<Inner>>;
 
-/// The app's endpoint, while something is shared over the internet.
+/// One of the app's endpoints: for the internet while something is shared there, or for the local
+/// network while something is shared only there.
 pub struct P2pHost {
     endpoint: Endpoint,
     inner: Shared,
@@ -293,6 +306,57 @@ impl P2pHost {
             return Err("Couldn't reach the internet relays.".into());
         }
         Ok(Self::with(endpoint, bridge, events))
+    }
+
+    /// The local network's endpoint: no relays, nothing asked of servers or the router, on
+    /// `LOCAL_PORT` when it's free. Guests find it through the relay's code lookup (`codes.rs`).
+    pub async fn local(bridge: RelayBridge, events: Arc<dyn HostEvents>) -> Result<Self, String> {
+        let bind = |port: u16| async move {
+            local_builder()
+                .alpns(vec![ALPN.to_vec()])
+                .clear_ip_transports()
+                .bind_addr(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
+                .map_err(|e| e.to_string())?
+                .bind()
+                .await
+                .map_err(|e| e.to_string())
+        };
+        let endpoint = match bind(LOCAL_PORT).await {
+            Ok(endpoint) => endpoint,
+            Err(_) => bind(0)
+                .await
+                .map_err(|e| format!("Couldn't start sharing: {e}"))?,
+        };
+        Ok(Self::with(endpoint, bridge, events))
+    }
+
+    /// The endpoint's id and its IPv4 port, for the code lookup's answer.
+    pub fn local_addr(&self) -> Result<(EndpointId, u16), String> {
+        let port = self
+            .endpoint
+            .bound_sockets()
+            .into_iter()
+            .find(SocketAddr::is_ipv4)
+            .map(|a| a.port())
+            .ok_or("Couldn't share on the network: no IPv4 socket.")?;
+        Ok((self.endpoint.id(), port))
+    }
+
+    /// Lets guests who found `session` on the network ask to join it with the key this returns.
+    pub fn add_local(&self, session: &str, token: &str) -> Result<String, String> {
+        let key = super::random_text(16)?;
+        self.inner.lock().unwrap().sessions.insert(
+            session.to_owned(),
+            Entry {
+                token: token.to_owned(),
+                code: String::new(),
+                key: key.clone(),
+                waiting: 0,
+                room: None,
+                seats: HashMap::new(),
+            },
+        );
+        Ok(key)
     }
 
     fn with(endpoint: Endpoint, bridge: RelayBridge, events: Arc<dyn HostEvents>) -> Self {
@@ -640,8 +704,7 @@ async fn admit(
     let (tx, rx) = oneshot::channel();
     let request = {
         let mut inner = inner.lock().unwrap();
-        inner.next += 1;
-        let id = format!("join-{}", inner.next);
+        let id = format!("join-{}", REQUESTS.fetch_add(1, Ordering::Relaxed) + 1);
         if !resuming {
             inner
                 .approvals
@@ -777,6 +840,12 @@ async fn relay(
     bridge.disconnect(id);
 }
 
+/// An endpoint for the local network only: no relays and no address lookup (`presets::Minimal`),
+/// and no asking the router to open a port to the internet (UPnP, PCP, NAT-PMP).
+fn local_builder() -> iroh::endpoint::Builder {
+    Endpoint::builder(presets::Minimal).portmapper_config(PortmapperConfig::Disabled)
+}
+
 /// A guest's connection to a host.
 pub struct P2pClient {
     tx: mpsc::UnboundedSender<Cmd>,
@@ -812,9 +881,10 @@ pub struct Guest {
 /// seat their agents join with (empty from a host that has none).
 pub type Joined = (P2pClient, String, String);
 
-/// Joins a session found in the directory. `on_frame` gets each relay message (text or binary),
-/// and `on_closed` why the connection ended. When `cancel` finishes first, the join is given up,
-/// and the host hears that.
+/// Joins a session found in the directory, or on the network. `on_frame` gets each relay message
+/// (text or binary), and `on_closed` why the connection ended. When `cancel` finishes first, the
+/// join is given up, and the host hears that. An invite without a relay, from the network, is
+/// dialed without asking any server, so it works with no internet.
 pub async fn connect(
     invite: DirectoryEntry,
     guest: Guest,
@@ -822,9 +892,13 @@ pub async fn connect(
     on_closed: impl FnOnce(String) + Send + 'static,
     cancel: impl Future<Output = ()>,
 ) -> Result<Joined, String> {
-    let endpoint = Endpoint::bind(presets::N0)
-        .await
-        .map_err(|e| format!("Couldn't connect over the internet: {e}"))?;
+    let local = invite.addr.relay_urls().next().is_none();
+    let endpoint = if local {
+        local_builder().bind().await
+    } else {
+        Endpoint::bind(presets::N0).await
+    }
+    .map_err(|e| format!("Couldn't connect: {e}"))?;
     connect_with(endpoint, invite, guest, on_frame, on_closed, cancel).await
 }
 
@@ -1122,6 +1196,88 @@ mod tests {
             host.shutdown();
             assert!(next(&mut rx).await.contains(r#""t":"end""#));
             assert_eq!(next(&mut rx).await, "<closed>");
+        });
+    }
+
+    /// Without the internet: the guest finds the code on the network, gets an invite with no
+    /// token, dials the local endpoint over QUIC without asking any server, and waits to be let in.
+    /// The relay turns away the plain WebSocket the old invite pointed at. Needs the usual ports.
+    #[test]
+    fn on_the_network_a_guest_finds_the_code_and_waits_to_be_let_in() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let Ok(server) = Server::start_app(&[crate::collab::codes::DISCOVERY_PORT]) else {
+                eprintln!("the relay's port is taken; skipped");
+                return;
+            };
+            server.register("doc", "tok", "hk");
+            let (h, _rx) = server.bridge().connect_async("doc");
+            server.bridge().handle(h, HOST_HELLO);
+            let events = Arc::new(Events::default());
+            let host = Arc::new(
+                P2pHost::local(server.bridge(), events.clone())
+                    .await
+                    .unwrap(),
+            );
+            let (id, port) = host.local_addr().unwrap();
+            let key = host.add_local("doc", "tok").unwrap();
+            let code = server
+                .add_code(crate::collab::codes::Found {
+                    session: "doc".into(),
+                    key: key.clone(),
+                    id,
+                    port,
+                })
+                .unwrap();
+
+            let found = tokio::task::spawn_blocking(move || crate::collab::codes::find(&code, &[]))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                found.starts_with(SCHEME) && !found.contains("tok"),
+                "{found}"
+            );
+            let invite = parse_invite(&found).unwrap();
+            assert_eq!(invite.key, key);
+            assert_eq!(invite.addr.relay_urls().count(), 0);
+
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let joining = tokio::spawn(connect(
+                invite,
+                person("Alex"),
+                move |f| {
+                    if let Frame::Text(t) = f {
+                        drop(tx.send(t.to_owned()));
+                    }
+                },
+                |_| {},
+                std::future::pending(),
+            ));
+            // Alex waits until the host says yes.
+            let request = loop {
+                let asked = events
+                    .requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r.2)
+                    .cloned();
+                if let Some((request, name, _)) = asked {
+                    assert_eq!(name, "Alex");
+                    break request;
+                }
+                assert!(!joining.is_finished(), "joined without being let in");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(!joining.is_finished(), "joined without being let in");
+            assert!(host.answer(&request, true));
+            let (client, token, seat) = joining.await.unwrap().unwrap();
+            assert_eq!(token, "tok");
+            assert!(!seat.is_empty());
+            assert!(client.send(GUEST_HELLO.into()));
+            assert!(next(&mut rx).await.contains(r#""t":"welcome""#));
+            host.shutdown();
         });
     }
 

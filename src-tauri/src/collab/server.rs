@@ -14,7 +14,8 @@
 //!
 //! The app starts a server when the first document is shared, and drops it when nothing is
 //! shared any more, which closes the port. Connections already open finish on
-//! their own.
+//! their own. The app's server takes WebSockets from this computer only (`Server::start_app`):
+//! guests on other computers reach its relay through `p2p.rs`, which is encrypted.
 
 use std::collections::HashMap;
 use std::io;
@@ -32,7 +33,7 @@ use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::http::StatusCode;
 use tungstenite::protocol::WebSocketConfig;
 
-use super::codes::{self, SharedCodes};
+use super::codes::{self, Found, SharedCodes};
 use super::mcp::{self, Mcp, SharedMcp};
 use super::relay::{ConnId, Outgoing, Policy, Relay, MAX_FRAME};
 use super::socket::{pump, runtime, Cmd, Incoming};
@@ -125,6 +126,16 @@ pub struct Server {
 impl Server {
     /// Listens on every interface, on the first of `ports` that's free (0 lets the system pick).
     pub fn start(policy: Policy, ports: &[u16]) -> io::Result<Server> {
+        Self::start_with(policy, ports, true)
+    }
+
+    /// The app's server: `start` with `Policy::Registered`, whose relay takes WebSockets only
+    /// from this computer. Join codes are still looked up from the network.
+    pub fn start_app(ports: &[u16]) -> io::Result<Server> {
+        Self::start_with(Policy::Registered, ports, false)
+    }
+
+    fn start_with(policy: Policy, ports: &[u16], remote: bool) -> io::Result<Server> {
         let mut last = io::Error::new(io::ErrorKind::InvalidInput, "no port to try");
         let listener = ports
             .iter()
@@ -160,7 +171,7 @@ impl Server {
                 state,
                 mcp,
                 codes,
-                port,
+                remote,
                 stop_rx,
                 done_tx,
             ));
@@ -172,7 +183,7 @@ impl Server {
                 let (codes, stop) = (codes.clone(), stop.clone());
                 std::thread::Builder::new()
                     .name("collab-discovery".into())
-                    .spawn(move || codes::serve_udp(socket, codes, port, stop))
+                    .spawn(move || codes::serve_udp(socket, codes, stop))
                     .ok()
             });
         Ok(Server {
@@ -200,9 +211,9 @@ impl Server {
             .register(session, token, host_key);
     }
 
-    /// A six-digit code guests can join `session` with, until it ends.
-    pub fn add_code(&self, session: &str, token: &str) -> Result<String, String> {
-        self.codes.lock().unwrap().add(session, token)
+    /// A six-digit code guests find `found.session` with, until it ends.
+    pub fn add_code(&self, found: Found) -> Result<String, String> {
+        self.codes.lock().unwrap().add(found)
     }
 
     /// For connections that aren't WebSockets (`p2p.rs`).
@@ -266,7 +277,7 @@ async fn accept(
     state: Shared,
     mcp: SharedMcp,
     codes: SharedCodes,
-    port: u16,
+    remote: bool,
     mut stop_rx: watch::Receiver<bool>,
     done_tx: std::sync::mpsc::SyncSender<()>,
 ) {
@@ -277,7 +288,7 @@ async fn accept(
                 let Ok((stream, _)) = res else { continue };
                 let _ = stream.set_nodelay(true);
                 let (state, mcp, codes) = (state.clone(), mcp.clone(), codes.clone());
-                tokio::spawn(serve(stream, state, mcp, codes, port));
+                tokio::spawn(serve(stream, state, mcp, codes, remote));
             }
         }
     }
@@ -355,12 +366,14 @@ fn session_from_path(path: &str) -> Option<&str> {
     (!id.is_empty() && !id.contains('/')).then_some(id)
 }
 
+/// One TCP connection. With `remote` false, a relay WebSocket from another computer is turned
+/// away.
 async fn serve(
     stream: AsyncTcpStream,
     state: Shared,
     mcp: SharedMcp,
     codes: SharedCodes,
-    port: u16,
+    remote: bool,
 ) {
     let by = Instant::now() + HELLO_TIMEOUT;
     match peek_path(&stream, by).await {
@@ -373,11 +386,18 @@ async fn serve(
         Some(p) if p.starts_with("/bridge/") => return bridge(stream, mcp, &p, by).await,
         Some(p) if p.starts_with("/join/") => {
             if let Some(s) = into_blocking_std(stream) {
-                tokio::task::spawn_blocking(move || codes::serve_http(s, &codes, port));
+                tokio::task::spawn_blocking(move || codes::serve_http(s, &codes));
             }
             return;
         }
         _ => {}
+    }
+    if !remote && !stream.peer_addr().is_ok_and(|a| a.ip().is_loopback()) {
+        let mut stream = stream;
+        let _ = stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await;
+        return;
     }
     let mut session = String::new();
     // tungstenite's callback type; its error is an HTTP response, which is big.
@@ -542,6 +562,31 @@ mod tests {
         assert_eq!(session_from_path("/v1/a/b"), None);
     }
 
+    /// The app's relay takes WebSockets from this computer only; another computer joins through
+    /// `p2p.rs`. Reaching this computer at its own network address counts as another computer.
+    #[test]
+    fn collab_the_apps_relay_turns_away_websockets_from_the_network() {
+        let server = Server::start_app(&[0]).unwrap();
+        server.register("doc", "tok", "hk");
+        let mut ws = open(server.port(), "doc");
+        send(
+            &mut ws,
+            json!({ "t": "hello", "v": 1, "token": "tok", "client": "c", "hostKey": "hk", "snapshot": { "name": "a", "kind": "docx", "bytes": "" } }),
+        );
+        assert_eq!(recv(&mut ws)["t"], "welcome");
+        let Some(ip) = super::super::lan_addresses().into_iter().next() else {
+            eprintln!("no network address; skipped");
+            return;
+        };
+        let url = format!("ws://{ip}:{}/v1/doc", server.port());
+        let err = tungstenite::connect(url).unwrap_err().to_string();
+        assert!(err.contains("403"), "{err}");
+        // Codes are still looked up from the network.
+        let code = server.add_code(codes::test_found("doc")).unwrap();
+        let (status, _, _) = http_at(ip, server.port(), &format!("/join/{code}"));
+        assert!(status.contains("200"), "{status}");
+    }
+
     /// One HTTP request; returns the status line, headers and body.
     fn http(
         port: u16,
@@ -550,15 +595,37 @@ mod tests {
         headers: &[(&str, &str)],
         body: &str,
     ) -> (String, String, String) {
+        http_to(
+            std::net::Ipv4Addr::LOCALHOST,
+            port,
+            method,
+            path,
+            headers,
+            body,
+        )
+    }
+
+    fn http_at(ip: std::net::Ipv4Addr, port: u16, path: &str) -> (String, String, String) {
+        http_to(ip, port, "GET", path, &[], "")
+    }
+
+    fn http_to(
+        ip: std::net::Ipv4Addr,
+        port: u16,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (String, String, String) {
         use std::io::{Read, Write};
-        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut s = TcpStream::connect((ip, port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut req = format!(
             "{method} {path} HTTP/1.1\r\nContent-Length: {}\r\n",
             body.len()
         );
         if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("host")) {
-            req.push_str(&format!("Host: 127.0.0.1:{port}\r\n"));
+            req.push_str(&format!("Host: {ip}:{port}\r\n"));
         }
         for (k, v) in headers {
             req.push_str(&format!("{k}: {v}\r\n"));
@@ -578,14 +645,16 @@ mod tests {
         let server = Server::start(Policy::Registered, &[0]).unwrap();
         let port = server.port();
         server.register("doc", "tok", "hk");
-        let code = server.add_code("doc", "tok").unwrap();
+        let code = server.add_code(codes::test_found("doc")).unwrap();
         let (status, _, body) = http(port, "GET", &format!("/join/{code}"), &[], "");
         assert!(status.contains("200"), "{status}");
+        // The endpoint to ask at and a key to ask with, never the relay's token.
         let found: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             found,
-            json!({ "session": "doc", "token": "tok", "port": port })
+            serde_json::to_value(codes::test_found("doc")).unwrap()
         );
+        assert!(!body.contains("tok"), "{body}");
         // A web page can't look codes up, and a wrong code finds nothing.
         let (status, _, _) = http(
             port,
@@ -623,17 +692,15 @@ mod tests {
             return;
         };
         server.register("doc", "tok", "hk");
-        let code = server.add_code("doc", "tok").unwrap();
-        let invite = codes::find(&code, &[]).unwrap();
+        let found = codes::test_found("doc");
+        let code = server.add_code(found.clone()).unwrap();
+        let invite = super::super::p2p::parse_invite(&codes::find(&code, &[]).unwrap()).unwrap();
         // Whichever answers first: localhost over TCP, or the broadcast from this computer's
-        // own network address.
-        let address = invite
-            .strip_prefix("ws://")
-            .and_then(|rest| {
-                rest.strip_suffix(&format!(":{}/v1/doc?token=tok", codes::DISCOVERY_PORT))
-            })
-            .unwrap_or_else(|| panic!("{invite}"));
-        assert!(address.parse::<std::net::Ipv4Addr>().is_ok(), "{invite}");
+        // own network address. Either way, at the endpoint's port.
+        assert_eq!((invite.session, invite.key), (found.session, found.key));
+        assert_eq!(invite.addr.id, found.id);
+        let ips: Vec<_> = invite.addr.ip_addrs().collect();
+        assert!(ips.len() == 1 && ips[0].port() == found.port, "{ips:?}");
         let wrong = if code == "000000" { "000001" } else { "000000" };
         assert!(codes::find(wrong, &[]).unwrap_err().contains("Nobody"));
     }
