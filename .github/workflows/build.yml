@@ -347,8 +347,8 @@ jobs:
           $stdoutFile = Join-Path $env:RUNNER_TEMP 'writan-version.out'
           $stderrFile = Join-Path $env:RUNNER_TEMP 'writan-version.err'
           $verProc = Start-Process -FilePath $installedExe -ArgumentList '--version' -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile -Wait -PassThru
-          $verOut = if (Test-Path $stdoutFile) { (Get-Content -Raw $stdoutFile).Trim() } else { '' }
-          $verErr = if (Test-Path $stderrFile) { (Get-Content -Raw $stderrFile).Trim() } else { '' }
+          $verOut = if (Test-Path $stdoutFile) { ((Get-Content -Raw $stdoutFile) ?? '').Trim() } else { '' }
+          $verErr = if (Test-Path $stderrFile) { ((Get-Content -Raw $stderrFile) ?? '').Trim() } else { '' }
           if ($verProc.ExitCode -ne 0 -or $verOut -ne "Writan $version") {
             throw "writan.exe --version failed (exit $($verProc.ExitCode)): stdout='$verOut' stderr='$verErr'"
           }
@@ -368,7 +368,7 @@ jobs:
             }
           }
 
-          $uninstallProc = Start-Process -FilePath $uninstaller -ArgumentList '/S', "_?=$installDir" -Wait -PassThru
+          $uninstallProc = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$installDir" -Wait -PassThru
           if ($uninstallProc.ExitCode -ne 0) {
             throw "Silent uninstall failed with exit code $($uninstallProc.ExitCode)"
           }
