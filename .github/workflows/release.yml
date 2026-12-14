@@ -1,6 +1,6 @@
 name: Release
 
-# A stable release. Builds the Windows (x64) installer, the macOS disk images (one for Apple
+# A stable release. Builds the Windows installers (x64 and ARM64), the macOS disk images (one for Apple
 # silicon, one for Intel), and the Linux packages for x86_64 and ARM64: a .deb for Debian and
 # Ubuntu, an .rpm for Fedora and a .pkg.tar.zst for Arch Linux (and Arch Linux ARM and Omarchy).
 # It attaches them to a GitHub Release. Push a tag like v1.0.0 to publish one. Running it from the

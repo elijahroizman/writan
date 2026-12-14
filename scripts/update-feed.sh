@@ -10,9 +10,9 @@
 # Fails, leaving the release a draft, if the release isn't a draft or a bundle or its signature
 # is missing.
 #
-# <name> is the version as the Windows installer's file name has it, when that isn't <version>: a
-# nightly 1.1.0-nightly.202611280930 has Writan_1.1.0-nightly-2026-11-28-0930_x64-setup.exe
-# (scripts/nightly.mjs names).
+# <name> is the version as the Windows installers' file names have it, when that isn't <version>: a
+# nightly 1.1.0-nightly.202611280930 has Writan_1.1.0-nightly-2026-11-28-0930_x64-setup.exe and
+# Writan_1.1.0-nightly-2026-11-28-0930_arm64-setup.exe (scripts/nightly.mjs names).
 #
 # Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/repo scripts/update-feed.sh <tag> <version> <out-dir> [<name>]
 set -euo pipefail
@@ -50,6 +50,7 @@ add() {
   done
 }
 add "Writan_${name}_x64-setup.exe" windows-x86_64 windows-x86_64-nsis
+add "Writan_${name}_arm64-setup.exe" windows-aarch64 windows-aarch64-nsis
 add Writan_aarch64.app.tar.gz darwin-aarch64 darwin-aarch64-app
 add Writan_x64.app.tar.gz darwin-x86_64 darwin-x86_64-app
 jq -n \
