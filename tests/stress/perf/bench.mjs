@@ -511,6 +511,40 @@ try {
       return { jumpMedianMs: times[Math.floor(times.length / 2)] }
     })
     console.log(JSON.stringify({ type, file, ...stats, errors: logs, failures }, null, 2))
+  } else if (type === 'pdf-copy') {
+    // Select more pages than the viewer keeps in memory. Time Copy until the app hands off
+    // the text, without writing a benchmark document to the user's clipboard.
+    const file = `${root}generated/large-document.pdf`
+    await open(page, file)
+    await page.waitForSelector('.page[data-loaded="true"] .text-layer[data-ready]', { timeout: 60000 })
+    await page.locator('.pdf-container').focus()
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.waitForSelector('.text-selected')
+    const copyMs = await page.evaluate(async () => {
+      let copied
+      const capture = (text) => {
+        copied = { text, end: performance.now() }
+      }
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => capture(text) } })
+      const data = new DataTransfer()
+      const event = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: data })
+      const start = performance.now()
+      document.activeElement.dispatchEvent(event)
+      if (!event.defaultPrevented) throw Error('The PDF viewer did not handle Copy')
+      if (data.getData('text/plain')) capture(data.getData('text/plain'))
+      while (!copied) {
+        if (performance.now() - start > 30000) throw Error('Copy did not finish')
+        await new Promise(requestAnimationFrame)
+      }
+      const tokens = copied.text.match(/pdfpage\d{3}row\d{2}/g) ?? []
+      if (tokens.length !== 150 * 18) throw Error(`Copied ${tokens.length} of 2700 rows`)
+      for (const [i, token] of tokens.entries()) {
+        const page = String(Math.floor(i / 18) + 1).padStart(3, '0')
+        if (token !== `pdfpage${page}row${String(i % 18).padStart(2, '0')}`) throw Error(`Unexpected copy order at ${token}`)
+      }
+      return copied.end - start
+    })
+    console.log(JSON.stringify({ type, file, copyMs, errors: logs, failures }, null, 2))
   } else if (type === 'pdf') {
     const file = target ?? `${root}generated/large-document.pdf`
     if (warm) await page.waitForTimeout(3000)
