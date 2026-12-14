@@ -542,6 +542,8 @@ pub fn run() {
             remote::client::shutdown();
             collab::end_on_exit();
             agent_launch::stop_all();
+            #[cfg(target_os = "macos")]
+            icon::refresh_dock_on_exit();
             analytics::wait_on_exit();
         }
         _ => {

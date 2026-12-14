@@ -261,7 +261,7 @@ An agent on this computer with Writan's MCP server can restyle Writan for you: a
 
 This all follows [T3 Code](https://github.com/pingdotgg/t3code)'s themes.
 
-**App icon** offers Dark (the default), Accent and Light, with the logo in the theme's accent color. On macOS, it updates the Dock icon and sets a custom icon on the app bundle so the choice stays in Finder and the Dock after you quit. On Windows, it updates the window icon and Writan's shortcuts in the Start menu, desktop and pinned taskbar. On Linux, it updates the window icon and writes user overrides under `~/.local/share/icons/hicolor`. The choice is saved and applied again after updates.
+**App icon** offers Dark (the default), Accent and Light, with the logo in the theme's accent color. On macOS, it updates the Dock icon and sets a custom icon on the app bundle so the choice stays in Finder and the Dock after you quit. When Writan is in the Dock, the Dock restarts once to drop the icon it cached, so it blinks for a moment. On Windows, it updates the window icon and Writan's shortcuts in the Start menu, desktop and pinned taskbar. On Linux, it updates the window icon and writes user overrides under `~/.local/share/icons/hicolor`. The choice is saved and applied again after updates.
 
 ### Changing the interface
 
