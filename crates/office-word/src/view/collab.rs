@@ -388,7 +388,9 @@ impl WordView {
             let Ok(i) = usize::try_from(i) else { return false };
             i.checked_add(n).is_some_and(|end| end <= list.len()) && blocks_fingerprint(&list[i..i + n]) == before
         };
-        if known && n == 1 && !fits(index) {
+        // Another copy changed the paragraph first, if only its markup (a list, say), which the
+        // fingerprint leaves out: merged, so neither change is lost without a word.
+        if known && n == 1 && (base.is_some() || !fits(index)) {
             // A change of this copy's made after its own earlier change to the same paragraph,
             // which merged with another copy's: it started from that earlier change.
             let base = base.or_else(|| {
@@ -1062,6 +1064,21 @@ mod tests {
         };
         assert!(listed(&room.views[0]) && listed(&room.views[1]));
         assert_eq!(room.views[1].collab_lost(), json!([]));
+    }
+
+    #[test]
+    fn changing_a_list_two_ways_at_once_tells_the_loser() {
+        let mut room = Room::new(&["Item A", "Target"], 2);
+        caret(&mut room.views[0], 1, 0);
+        room.views[0].list(Some(ListKind::Bullets));
+        room.sync();
+        caret(&mut room.views[0], 1, 0);
+        room.views[0].list(Some(ListKind::Numbers));
+        caret(&mut room.views[1], 1, 0);
+        room.views[1].list(None);
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[1].collab_lost().as_array().map(|a| a.len()), Some(1));
     }
 
     #[test]

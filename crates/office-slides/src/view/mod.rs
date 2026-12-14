@@ -85,6 +85,9 @@ pub enum SStep {
         index: usize,
         before: Vec<Paragraph>,
         after: Vec<Paragraph>,
+        /// The slide's part when the notes changed, which finds the slide again while shared
+        /// after others moved slides (`take_notes`).
+        part: Option<String>,
     },
     Design {
         before: Box<design::Design>,
