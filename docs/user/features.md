@@ -109,14 +109,14 @@ Your paired computers then appear under **Computers** in the folder sidebar, eac
 
 The connection is encrypted end to end. It goes straight between the computers when it can, and otherwise through a relay that can't read it. The computer with the files keeps serving them after Writan quits and after a restart, like the MCP server for agents.
 
-On a computer without the desktop app, such as a server, install the Linux package and run:
+On a computer without the desktop app, such as a server, install Writan with one command. It installs the Linux package with apt, dnf or pacman, which puts `writan` on the PATH and keeps it updated. `--systemd` also adds `writan.service`, which runs `writan serve` as you from boot. `writan serve` needs Writan 1.2 or later, so until 1.2 is released, `--nightly` installs the newest nightly build. Drop it after that.
 
 ```sh
-writan serve             # share your home folder, and serve it in the foreground
+curl -fsSL https://raw.githubusercontent.com/elijahroizman/writan/main/install.sh | sh -s -- --nightly --systemd
 writan pair 482913       # pair with the computer showing this code
 ```
 
-`writan pair` waits until the other computer allows it. Run `writan serve` under systemd or tmux to keep it running. `writan serve ~/reports` shares only that folder, and naming more folders later adds them. `writan serve --all` shares the whole home folder again. To stop sharing a folder or forget a computer there, edit `remote.json` in Writan's data folder (`~/.local/share/com.eliroizman.workspace` on Linux). `writan status` lists the shared folders and paired computers.
+Without `--systemd`, run `writan serve` to share your home folder and serve it in the foreground, under tmux for example. `writan pair` waits until the other computer allows it. `journalctl -u writan` shows the service's log, and `sudo systemctl disable --now writan` stops it. `writan serve ~/reports` shares only that folder, and naming more folders later adds them. `writan serve --all` shares the whole home folder again. To stop sharing a folder or forget a computer there, edit `remote.json` in Writan's data folder (`~/.local/share/com.eliroizman.workspace` on Linux). `writan status` lists the shared folders and paired computers.
 
 Agents on the computer with the files use its MCP server as usual. While Writan isn't open there, their calls go to a Writan on another computer that has a folder from it open, and they can work only on documents opened from their own computer. A path an agent gives is a path on its own computer, inside the shared folders.
 
