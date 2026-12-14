@@ -63,7 +63,8 @@ try {
   assert.match(last('ask').title, /changed/i)
   assert.equal(await page.locator('.dialog').count(), 0, 'Questions are system alerts, not the desktop box')
   assert.equal(files.get('Library Update.docx'), replacement)
-  assert.ok(last('state').tabs.find((t) => t.id === last('state').active).dirty)
+  // The editor reports dirty asynchronously, so wait for the state that says so.
+  await waitFor(() => last('state').tabs.find((t) => t.id === last('state').active)?.dirty, 'Dirty before save')
   files.set('Library Update.docx', original)
   const readsBeforeSave = shell.reads
   await send('save')
