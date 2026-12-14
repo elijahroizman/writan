@@ -114,6 +114,7 @@ function stop(child) {
     const tagged = withEnv(TAG, child.tag)
     empty = tagged.length ? 0 : empty + 1
     kill(tagged)
+    if (empty === 2) break
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
   }
   if (empty < 2) outlived.push(child.tag)
