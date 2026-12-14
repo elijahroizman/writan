@@ -4,7 +4,7 @@ import { Priority } from './engine/client'
 import type { OutlineItem, PageInfo } from './engine/protocol'
 import type { DocStore } from './engine/store'
 import { THUMB_WIDTH } from './engine/store'
-import { useDarkPage } from '../../engine/pageColors'
+import { usePdfDarkPage } from '../../engine/pageColors'
 
 /** Space around each thumbnail: padding, the page number, and the gap to the next one. */
 const ITEM_EXTRA = 8 + 6 + 14 + 6
@@ -222,7 +222,7 @@ const Thumb = memo(function Thumb({ store, index, page, priority }: { store: Doc
     () => store.thumb(indexRef.current),
   )
   // Drawn again in a dark page's colors when they change (engine/pageColors.ts).
-  const dark = useDarkPage()
+  const dark = usePdfDarkPage()
 
   useEffect(() => {
     const job = new AbortController()

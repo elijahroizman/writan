@@ -629,6 +629,7 @@ export default function MobileApp() {
         selected: appearance.light,
         darkSelection: appearance.dark,
         realPages: appearance.realPages,
+        pdfRealPages: appearance.pdfRealPages,
       },
       theme,
       autosave,
@@ -785,13 +786,13 @@ export default function MobileApp() {
             case 'preferences': {
               const prefs = value as unknown as {
                 theme: 'light' | 'dark' | 'system'
-                colors: { choices: ThemeDef[]; selected: string; darkSelection?: string; realPages: boolean }
+                colors: { choices: ThemeDef[]; selected: string; darkSelection?: string; realPages: boolean; pdfRealPages?: boolean }
                 autosave: boolean
                 name: string
                 detect: boolean
               }
               const a = useAppearance.getState()
-              const { choices, selected, realPages } = prefs.colors
+              const { choices, selected, realPages, pdfRealPages = false } = prefs.colors
               const custom = choices.filter((t) => t.custom)
               for (const t of a.custom) if (!custom.some((x) => x.id === t.id)) a.remove(t.id)
               for (const t of custom) {
@@ -802,6 +803,7 @@ export default function MobileApp() {
               if (a.light !== selected) a.use(selected, 'light')
               if (a.dark !== dark) a.use(dark, 'dark')
               if (a.realPages !== realPages) a.setRealPages(realPages)
+              if (a.pdfRealPages !== pdfRealPages) a.setPdfRealPages(pdfRealPages)
               if (s.themeMode !== prefs.theme) s.setThemeMode(prefs.theme)
               if (useSettings.getState().autosave.enabled !== prefs.autosave) useSettings.getState().setAutosave({ enabled: prefs.autosave })
               setDisplayName(prefs.name)
