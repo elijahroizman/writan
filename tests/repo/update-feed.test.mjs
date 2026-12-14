@@ -139,21 +139,46 @@ test('update-feed.sh uses the nightly label for both Windows installers', { skip
   assert.equal(res.feed.platforms['windows-aarch64-nsis'].url, `${base}/Writan_${label}_arm64-setup.exe`)
 })
 
-test('update-feed.sh fails when the Windows ARM64 installer or signature is missing', { skip: !canRun }, () => {
+test('update-feed.sh fails when the Windows ARM64 installer or signature is missing or empty', { skip: !canRun }, () => {
   const version = '1.2.0'
-  const files = [
+  const baseFiles = [
     `Writan_${version}_x64-setup.exe`,
     'Writan_aarch64.app.tar.gz',
     'Writan_x64.app.tar.gz',
   ]
-  const sigs = Object.fromEntries(files.map((f) => [`${f}.sig`, `sig:${f}`]))
-  const res = runUpdateFeed({
+  const armInstaller = `Writan_${version}_arm64-setup.exe`
+  const baseSigs = Object.fromEntries(baseFiles.map((f) => [`${f}.sig`, `sig:${f}`]))
+
+  // Missing installer and signature.
+  const missingBoth = runUpdateFeed({
     tag: `v${version}`,
     version,
-    assets: [...files, ...Object.keys(sigs)],
-    sigs,
+    assets: [...baseFiles, ...Object.keys(baseSigs)],
+    sigs: baseSigs,
   })
-  assert.notEqual(res.status, 0)
-  assert.match(res.stdout + res.stderr, /Writan_1\.2\.0_arm64-setup\.exe/)
-  assert.equal(res.feed, null)
+  assert.notEqual(missingBoth.status, 0)
+  assert.match(missingBoth.stdout + missingBoth.stderr, /Writan_1\.2\.0_arm64-setup\.exe/)
+  assert.equal(missingBoth.feed, null)
+
+  // Installer present, signature missing.
+  const missingSig = runUpdateFeed({
+    tag: `v${version}`,
+    version,
+    assets: [...baseFiles, armInstaller, ...Object.keys(baseSigs)],
+    sigs: baseSigs,
+  })
+  assert.notEqual(missingSig.status, 0)
+  assert.match(missingSig.stdout + missingSig.stderr, /Writan_1\.2\.0_arm64-setup\.exe/)
+  assert.equal(missingSig.feed, null)
+
+  // Installer present, signature empty.
+  const emptySig = runUpdateFeed({
+    tag: `v${version}`,
+    version,
+    assets: [...baseFiles, armInstaller, ...Object.keys(baseSigs), `${armInstaller}.sig`],
+    sigs: { ...baseSigs, [`${armInstaller}.sig`]: '' },
+  })
+  assert.notEqual(emptySig.status, 0)
+  assert.match(emptySig.stdout + emptySig.stderr, /Writan_1\.2\.0_arm64-setup\.exe/)
+  assert.equal(emptySig.feed, null)
 })
