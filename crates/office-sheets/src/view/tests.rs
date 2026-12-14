@@ -1268,6 +1268,19 @@ fn overwriting_circular_formula_with_plain_value_clears_circular() {
 }
 
 #[test]
+fn mixed_paste_recalculates_formulas_without_overwriting_plain_inputs() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    let start = Range::parse("A1").unwrap();
+    v.paste(0, start, "=1+1\t3\t4\t=SUM(A1:C1)\t=D1+B1", None);
+    let row = |v: &SheetsView| (0..5).map(|c| v.cell_info(0, CellRef::new(0, c)).display).collect::<Vec<_>>();
+    assert_eq!(row(&v), ["2", "3", "4", "9", "12"]);
+    v.paste(0, start, "5\t=A1*2\t7", None);
+    assert_eq!(row(&v), ["5", "10", "7", "22", "32"]);
+    assert!(v.undo());
+    assert_eq!(row(&v), ["2", "3", "4", "9", "12"]);
+}
+
+#[test]
 fn edits_recalculate_like_a_full_pass() {
     let mut v = SheetsView::blank(Kind::Sheets);
     let show = |v: &SheetsView, r: u32, c: u32| v.cell_info(0, CellRef::new(r, c)).display;
