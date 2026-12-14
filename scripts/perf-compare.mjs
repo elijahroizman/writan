@@ -70,6 +70,7 @@ const SCENARIOS = ios ? [
   { name: 'large sheet', type: 'xlsx', metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 1), ms('saveMs', 20), ...mem] },
   { name: 'formula workbook', type: 'formula-xlsx', metrics: [ms('firstPaintMs', 25), ms('localEditMedianMs', 2), ms('globalEditMedianMs', 8), ms('saveMs', 15), ...mem] },
   { name: 'large deck', type: 'pptx', metrics: [ms('firstPaintMs', 25), ms('switchMedianMs', 1), ms('editMedianMs', 1), ms('saveMs', 8), ...mem] },
+  { name: 'jump to first and last slides', type: 'pptx-navigation', metrics: [ms('jumpMedianMs', 8), ...mem] },
   // In WebKit a search races the text the viewer reads in the background, so its time varies up
   // to 5 times between runs of one build.
   { name: 'long PDF', type: 'pdf', metrics: [ms('firstPaintMs', 30), ...(webkit ? [] : [ms('searchMs', 40), ms('repeatSearchMs', 20)]), ...mem] },
