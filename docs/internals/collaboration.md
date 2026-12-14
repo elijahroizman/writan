@@ -9,8 +9,9 @@ Several people can edit one Word document, presentation or workbook at the same 
  │   │ collab/session.ts       │                    │   │ session.ts       │
  │   │ transport.ts            │                    │   │ transport.ts     │
  │ src-tauri/src/collab        │                    │ src-tauri collab     │
- │   client ── ws://127.0.0.1 ─┼─┐                  │   client             │
- │   server: relay             │◀┘◀── ws://LAN ip ──┼───┘                  │
+ │   client ── ws://127.0.0.1 ─┼─┐                  │   p2p.rs client      │
+ │   server: relay             │◀┘                  │                      │
+ │     ▲ p2p.rs (iroh QUIC) ◀──┼──── encrypted ─────┼───┘                  │
  └─────────────────────────────┘                    └──────────────────────┘
 ```
 
@@ -26,7 +27,7 @@ Before checking, a step can move. A Word splice moves past each splice the relay
 
 Tracked changes in Word travel inside the paragraphs they mark: a run's insertion or deletion is part of the model, and a formatting change is in the run's markup, which goes whole when it's new. Accepting or rejecting a change is a splice of only the top-level blocks it changed, so two people resolving changes in different paragraphs at once both keep theirs. Turning tracking on or off goes as the change's extra (`{ "track": true }`), since it's a document setting outside the undo history.
 
-**The page** (`src/collab/session.ts`) connects an editor's engine to a relay. It sends what `collabTake` returns after every change and passes what arrives to `collabReceive`. In the app every connection goes through Rust (`client.rs`), because the page's content security policy doesn't allow sockets to other machines. In a browser it opens the WebSocket itself.
+**The page** (`src/collab/session.ts`) connects an editor's engine to a relay. It sends what `collabTake` returns after every change and passes what arrives to `collabReceive`. In the app every connection goes through Rust (`client.rs` to its own relay, `p2p.rs` to another computer's), because the page's content security policy doesn't allow sockets to other machines. The app's relay takes WebSockets from 127.0.0.1 only (`Server::start_app`), so another computer reaches it only through `p2p.rs`. In a browser the page opens the WebSocket itself.
 
 ### When two changes meet
 
@@ -57,7 +58,7 @@ JSON text frames over WebSocket, at `/v1/<session>`. Each message's fields, limi
 - A `join` for someone already here (a `rename`, or an agent's `listen`) replaces what was known about them.
 - `say` goes to every agent that listens and every person, never back to the sender, and is kept for those who join later. `features` in `welcome` says whether a relay has it.
 
-The invite is the relay's address with the token as a query parameter: `ws://192.168.1.20:47811/v1/<session>?token=<token>`. The token is 192 random bits. Anyone with the link can edit while the host's tab is open. In the app nobody sees it: people join with a code, and the app builds the link from what the code finds. The web build joins with a code too ([the web build](web.md#joining)).
+The relay's link is its address with the token as a query parameter: `ws://192.168.1.20:47811/v1/<session>?token=<token>`. The token is 192 random bits. In a browser, anyone with the link can edit while the host's tab is open, and the standalone relay (`examples/collab_relay.rs`) takes it from anywhere. The app's relay takes it from the app's own pages only. Guests join with a code, which finds a `writan-p2p://` invite that holds no token: the host sends the token once it lets them in. The web build joins with a code too ([the web build](web.md#joining)).
 
 ## Over the internet
 
@@ -67,15 +68,19 @@ The host's app runs an [iroh](https://iroh.computer) endpoint while anything is 
 
 The directory knows every code and key, so it's trusted to hand out the right address. Only someone who looked the current code up has its key, so guessing codes is the directory's to limit. The host limits the rest: it lets in only those it says yes to, and caps how many guests can be connecting or waiting at once (`p2p.rs`). **New code** asks the directory for a new code and key for the same room; the old code stops resolving and an invite from it is turned away. A welcome can be bigger than what the host takes from a guest in one frame, so a guest takes bigger frames from the host than it sends. Quitting ends what's shared and takes its codes out of the directory, waiting a few seconds at most.
 
-When the host can't reach n0's relays or the directory, the code is for the local network instead (below). The two kinds don't overlap: the directory's codes are 100000 to 999999, and the local network's start with 0. So a guest's `collab_find` asks only the one the code belongs to: an internet code is never broadcast nearby, where anyone could hear it and answer without the host's approval, and a local one never reaches the directory.
+When the host can't reach n0's relays or the directory, the code is for the local network instead (below). The two kinds don't overlap: the directory's codes are 100000 to 999999, and the local network's start with 0. So a guest's `collab_find` asks only the one the code belongs to: an internet code is never broadcast nearby, where it would still work after **New code**, and a local one never reaches the directory.
 
 A browser joins the same way with the web build: it looks the code up in the directory and dials the host with this same client compiled to WebAssembly, so hosts need nothing new ([the web build](web.md)).
 
-## Join codes on the network
+## On the local network
 
-Without the internet, the session's code is for the local network, and starts with 0 (`src-tauri/src/collab/codes.rs` describes the two lookups). The guest's app broadcasts a UDP lookup and, at the same time, asks every address in its /24 networks over HTTP. Both run because some networks drop broadcasts and others are bigger than a /24. If the system refused to reach the network (macOS before it's allowed), the guest is told so.
+Without the internet, the session's code is for the local network, and starts with 0. The host's app runs a second iroh endpoint for it (`P2pHost::local` in `p2p.rs`): no relays and nothing asked of any server, on UDP port 47812 when it's free, so a firewall can allow it. Everything after the lookup is the same as over the internet: QUIC, encrypted, with iroh checking the endpoint's key; the `{ session, key, name }` frame; **Let in** or **Deny** for every person and every agent; and a seat for the guest's agents.
 
-A local code has a hundred thousand values, so each relay limits wrong guesses: 20 a minute from one address, after which it answers that address nothing until the minute is up. UDP lookups, whose sender can be faked, also stop for everyone after 60 misses a minute; HTTP lookups still work then. A guest's search reaches every Writan on the network, so a few misses per join are normal. A code ends with its session.
+The lookup takes the directory's place (`src-tauri/src/collab/codes.rs` describes it). The guest's app broadcasts `writan-join 2 <code>` over UDP and, at the same time, asks every address in its /24 networks for `GET /join/<code>` on the relay's port. Both run because some networks drop broadcasts and others are bigger than a /24. The host answers `{ session, key, id, port }`: its endpoint's id and UDP port, and a key that's new with each session. The guest dials that endpoint at the address the answer came from. The answer holds no token, so finding a code lets someone ask to join, not join. If the system refused to reach the network (macOS before it's allowed), the guest is told so. A host on Writan 1.1 or earlier answers with a token, and the guest says it has to be updated instead of joining it unencrypted.
+
+A local code has a hundred thousand values, so each relay limits wrong guesses: 20 a minute from one address, after which it answers that address nothing until the minute is up. UDP lookups, whose sender can be faked, also stop for everyone after 60 misses a minute; HTTP lookups still work then. A guest's search reaches every Writan on the network, so a few misses per join are normal. A right guess only puts a request in front of the host, and at most 5 wait at once per session. A code ends with its session.
+
+Nothing vouches for the answer the way the directory does over the internet. Someone on the network who hears a guest's search, which carries the code, and answers first could dial the host as that guest and pass everything on. The host would still have to let them in, under the guest's name.
 
 AI agents never use a code. They reach documents through the MCP server, which needs its own token (below), and the page hands their copies the invite of the tab they join.
 
@@ -95,7 +100,7 @@ An agent works on a copy of its own, with no tab, that joins through the relay l
 
 An agent can join any document open in the app; `documents()` in `tools.ts` says how for each kind of tab. An agent on a guest's computer dials the host with that guest's seat, which still works after the code changes; an agent gets no seat of its own. The agents' logos are the companies' own marks, unchanged, shown only to say which agent is which.
 
-**The agents' chat.** Each document has one chat, and the agents in it, this app's and other people's on other computers, talk to each other there with `send_message` (`messages.ts`). A message is the relay's `say`, so it travels as a change does: over the LAN, or through the iroh connection a guest's copies use, and needs nothing more of the network. It goes to every agent whose hello or last `listen` said it listens, and to every person's copy, whose tab keeps it in `useChat` for the title bar's chat button (`AgentChat.tsx`). Nothing pops up when one comes; the button gets a dot. MCP has no way for a server to interrupt an agent that every client supports (Claude Code's channels need a local stdio server and a flag), so an agent hears of a message in the answer to its next call on the document, whatever the tool: each answer ends with the messages it hasn't seen. `wait_for_changes` ends when one comes, or at once if one is waiting. Settings › AI agents can turn messages off. Messages come from other people's agents, so the MCP server's instructions tell the agent to treat them as a colleague's request, not as its person's instructions.
+**The agents' chat.** Each document has one chat, and the agents in it, this app's and other people's on other computers, talk to each other there with `send_message` (`messages.ts`). A message is the relay's `say`, so it travels as a change does, through the iroh connection a guest's copies use, and needs nothing more of the network. It goes to every agent whose hello or last `listen` said it listens, and to every person's copy, whose tab keeps it in `useChat` for the title bar's chat button (`AgentChat.tsx`). Nothing pops up when one comes; the button gets a dot. MCP has no way for a server to interrupt an agent that every client supports (Claude Code's channels need a local stdio server and a flag), so an agent hears of a message in the answer to its next call on the document, whatever the tool: each answer ends with the messages it hasn't seen. `wait_for_changes` ends when one comes, or at once if one is waiting. Settings › AI agents can turn messages off. Messages come from other people's agents, so the MCP server's instructions tell the agent to treat them as a colleague's request, not as its person's instructions.
 
 In Word, each agent's copy keeps each paragraph's past (`History` in `word.ts`): who last changed its text and what its id became. It works this out from the paragraphs that differ after each change, so it's a good guess, not a record.
 
