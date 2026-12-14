@@ -13,6 +13,7 @@ on:
       - 'public/**'
       - 'assets/third-party/**'
       - 'tests/mobile/**'
+      - 'tests/stress/perf/generate.py'
       - 'package*.json'
       - 'index.html'
       - 'tsconfig.json'
@@ -43,6 +44,8 @@ env:
 jobs:
   editors:
     runs-on: ubuntu-24.04
+    outputs:
+      rust-cachekey: ${{ steps.toolchain.outputs.cachekey }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -93,6 +96,72 @@ jobs:
           name: mobile-web
           path: dist-mobile/
           retention-days: 2
+
+  perf-main-web:
+    # Builds main's mobile web bundle on cheap Linux minutes in parallel with the PR builds so
+    # `Performance against main (iOS)` never has to compile JS/WASM on macOS on a cache miss.
+    name: Build main's iOS web bundle
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    outputs:
+      rust-cachekey: ${{ steps.toolchain.outputs.cachekey }}
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Main's wasm-bindgen version
+        id: base-wb
+        run: echo "version=$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' crates/Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - name: Restore main's document engines
+        id: engine
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+            src/lib/images/wasm
+            src/math/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ steps.base-wb.outputs.version }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+      - name: Use restored document engines
+        if: steps.engine.outputs.cache-hit == 'true'
+        run: |
+          touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/*
+          [ ! -d src/math/wasm ] || touch src/math/wasm/*
+      - name: Add wasm32 target
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: rustup target add wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          tool: wasm-bindgen@${{ steps.base-wb.outputs.version }}
+      - name: Optimize WebAssembly for distribution
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: ./.github/actions/install-binaryen
+        with:
+          save: false
+      - run: npm ci --no-audit --no-fund
+      - name: Build main's iOS web bundle
+        run: |
+          set -euo pipefail
+          node scripts/engine.mjs
+          node scripts/licenses.mjs
+          VITE_MOBILE=1 VITE_WEB=1 VITE_IOS=1 npx vite build --outDir dist-mobile
+          node scripts/ios/resources.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mobile-web-main
+          path: dist-mobile/
+          retention-days: 2
+
   sharing:
     name: iOS pairing and shared documents
     runs-on: ubuntu-24.04
@@ -109,18 +178,32 @@ jobs:
 
   core:
     runs-on: macos-26
+    outputs:
+      rust-cachekey: ${{ steps.toolchain.outputs.cachekey }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Restore built iOS core library
+        id: core-out
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/core/target/aarch64-apple-ios-sim/release/libwritan_ios.a
+            ios/App/App/writan_ios.swift
+            ios/App/App/writan_iosFFI.h
+          key: ios-core-out-v1-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-${{ hashFiles('ios/core/**', 'src-tauri/src/remote/proto.rs', 'scripts/ios/build-core.sh') }}
       - uses: actions/cache@v4
+        if: steps.core-out.outputs.cache-hit != 'true'
         with:
           path: |
             ios/core/target
             ios/core/bindings/target
           key: ios-core-${{ runner.arch }}-${{ hashFiles('ios/core/**/Cargo.lock', 'ios/core/**/Cargo.toml') }}
-      - run: bash scripts/ios/build-core.sh
+      - if: steps.core-out.outputs.cache-hit != 'true'
+        run: bash scripts/ios/build-core.sh
       - uses: actions/upload-artifact@v4
         with:
           name: ios-core
@@ -129,6 +212,7 @@ jobs:
             ios/App/App/writan_ios.swift
             ios/App/App/writan_iosFFI.h
           retention-days: 2
+
   ios:
     needs: [editors, core, sharing]
     runs-on: macos-26
@@ -136,17 +220,34 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Compute simulator build cache key
+        id: meta
+        run: |
+          set -euo pipefail
+          bash scripts/ios/sim-cache-key.sh HEAD "${{ runner.arch }}" "${{ env.NODE_VERSION }}" \
+            "${{ needs.editors.outputs.rust-cachekey }}" "${{ needs.core.outputs.rust-cachekey }}" >> "$GITHUB_OUTPUT"
+      - name: Restore cached simulator app
+        id: sim-cache
+        uses: actions/cache@v4
+        with:
+          path: Writan.zip
+          key: ${{ steps.meta.outputs.app-key }}
       - uses: actions/setup-node@v4
+        if: github.event_name == 'workflow_dispatch'
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
       - uses: actions/download-artifact@v4
+        if: steps.sim-cache.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
         with:
           name: mobile-web
           path: dist-mobile
-      - run: mv dist-mobile ios/App/App/public
+      - if: steps.sim-cache.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
+        run: mv dist-mobile ios/App/App/public
       - uses: dtolnay/rust-toolchain@stable
+        if: github.event_name == 'workflow_dispatch'
       - uses: actions/download-artifact@v4
+        if: steps.sim-cache.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
         with:
           name: ios-core
           path: ios
@@ -155,6 +256,7 @@ jobs:
           swiftc ios/App/App/SavedFolder.swift tests/mobile/locations.swift -o "$RUNNER_TEMP/locations"
           "$RUNNER_TEMP/locations"
       - name: Build for the ARM64 simulator
+        if: steps.sim-cache.outputs.cache-hit != 'true'
         run: |
           xcodebuild -quiet -project ios/App/App.xcodeproj -scheme App -configuration Release \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
@@ -210,3 +312,134 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           VERIFY_BUILD: ${{ steps.train.outputs.build }}
           VERSION: ${{ steps.train.outputs.version }}
+
+  perf-compare-ios:
+    # Runs the real iOS Simulator app for main and this pull request in alternating pairs on one
+    # macOS runner, and fails when launch, document open, typing, scrolling, saving, or peak
+    # physical memory gets clearly worse (scripts/perf-compare-ios.mjs).
+    name: Performance against main (iOS)
+    needs: [ios, core, perf-main-web]
+    if: github.event_name == 'pull_request'
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Compute main and PR cache keys
+        id: meta
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          read_meta() {
+            local prefix="$1" rev="$2"
+            while IFS='=' read -r k v; do
+              case "$k" in
+                xcode) printf -v "${prefix}_xcode" '%s' "$v" ;;
+                app-key) printf -v "${prefix}_app_key" '%s' "$v" ;;
+                native-hash) printf -v "${prefix}_native_hash" '%s' "$v" ;;
+                core-hash) printf -v "${prefix}_core_hash" '%s' "$v" ;;
+              esac
+            done < <(bash scripts/ios/sim-cache-key.sh "$rev" "${{ runner.arch }}" "${{ env.NODE_VERSION }}" \
+              "${{ needs.perf-main-web.outputs.rust-cachekey }}" "${{ needs.core.outputs.rust-cachekey }}")
+          }
+          read_meta base "$BASE_SHA"
+          read_meta head HEAD
+          echo "xcode=$base_xcode" >> "$GITHUB_OUTPUT"
+          echo "base-app-key=$base_app_key" >> "$GITHUB_OUTPUT"
+          echo "native-changed=$([ "$base_native_hash" = "$head_native_hash" ] && echo false || echo true)" >> "$GITHUB_OUTPUT"
+          echo "core-changed=$([ "$base_core_hash" = "$head_core_hash" ] && echo false || echo true)" >> "$GITHUB_OUTPUT"
+      - name: Download this PR's simulator app
+        uses: actions/download-artifact@v4
+        with:
+          name: Writan-simulator
+          path: ${{ runner.temp }}/ios-perf/this-zip
+      - name: Unpack this PR's simulator app
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ios-perf/this"
+          ditto -x -k "$RUNNER_TEMP/ios-perf/this-zip/Writan.zip" "$RUNNER_TEMP/ios-perf/this"
+      # Use the exact same relative cache path (`Writan.zip`) as the `ios` job so GitHub's cache
+      # version hash matches archives cached by main's own runs.
+      - name: Restore main's cached simulator app
+        id: main-sim
+        uses: actions/cache/restore@v4
+        with:
+          path: Writan.zip
+          key: ${{ steps.meta.outputs.base-app-key }}
+      - name: Unpack main's cached simulator app
+        if: steps.main-sim.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ios-perf/main"
+          ditto -x -k Writan.zip "$RUNNER_TEMP/ios-perf/main"
+          rm -f Writan.zip
+      - name: Download main's web bundle on cache miss
+        if: steps.main-sim.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: mobile-web-main
+          path: ${{ runner.temp }}/ios-perf/main-web
+      - name: Assemble main's simulator app when native iOS code is unchanged
+        if: steps.main-sim.outputs.cache-hit != 'true' && steps.meta.outputs.native-changed == 'false'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ios-perf/main"
+          ditto "$RUNNER_TEMP/ios-perf/this/App.app" "$RUNNER_TEMP/ios-perf/main/App.app"
+          rm -rf "$RUNNER_TEMP/ios-perf/main/App.app/public"
+          ditto "$RUNNER_TEMP/ios-perf/main-web" "$RUNNER_TEMP/ios-perf/main/App.app/public"
+          ditto -c -k --keepParent "$RUNNER_TEMP/ios-perf/main/App.app" Writan.zip
+      - name: Reuse PR's iOS core library for main when ios/core is unchanged
+        if: steps.main-sim.outputs.cache-hit != 'true' && steps.meta.outputs.native-changed == 'true' && steps.meta.outputs.core-changed == 'false'
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-core
+          path: ${{ runner.temp }}/ios-perf/main-core
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.main-sim.outputs.cache-hit != 'true' && steps.meta.outputs.native-changed == 'true' && steps.meta.outputs.core-changed == 'true'
+      - name: Build main's simulator app when native iOS code changed
+        if: steps.main-sim.outputs.cache-hit != 'true' && steps.meta.outputs.native-changed == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CORE_CHANGED: ${{ steps.meta.outputs.core-changed }}
+        run: |
+          set -euo pipefail
+          worktree="$RUNNER_TEMP/ios-perf/main-src"
+          cleanup() { git worktree remove --force "$worktree" 2>/dev/null || rm -rf "$worktree"; }
+          trap cleanup EXIT
+          git worktree add --detach "$worktree" "$BASE_SHA"
+          rm -rf "$worktree/ios/App/App/public"
+          ditto "$RUNNER_TEMP/ios-perf/main-web" "$worktree/ios/App/App/public"
+          if [ "$CORE_CHANGED" = true ]; then
+            bash "$worktree/scripts/ios/build-core.sh"
+          else
+            ditto "$RUNNER_TEMP/ios-perf/main-core" "$worktree/ios"
+          fi
+          xcodebuild -quiet -project "$worktree/ios/App/App.xcodeproj" -scheme App -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/ios-perf/main-build" ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build
+          mkdir -p "$RUNNER_TEMP/ios-perf/main"
+          ditto "$RUNNER_TEMP/ios-perf/main-build/Build/Products/Release-iphonesimulator/App.app" "$RUNNER_TEMP/ios-perf/main/App.app"
+          ditto -c -k --keepParent "$RUNNER_TEMP/ios-perf/main/App.app" Writan.zip
+      - name: Save main's simulator app cache
+        if: steps.main-sim.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: Writan.zip
+          key: ${{ steps.meta.outputs.base-app-key }}
+      - name: Remove temporary cache archive
+        if: steps.main-sim.outputs.cache-hit != 'true'
+        run: rm -f Writan.zip
+      - name: Cache PerfRunner UI test bundle
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/perf-runner
+          key: ios-perf-runner-v1-${{ runner.arch }}-${{ steps.meta.outputs.xcode }}-${{ hashFiles('ios/PerfRunner/**') }}
+      - name: Compare iOS performance with main
+        run: node scripts/perf-compare-ios.mjs --runner-dir="$RUNNER_TEMP/perf-runner" "$RUNNER_TEMP/ios-perf/main/App.app" "$RUNNER_TEMP/ios-perf/this/App.app"
