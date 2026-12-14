@@ -83,6 +83,7 @@ export function Dialogs() {
             <Button
               key={b.value}
               variant={b.primary ? (b.danger ? 'primary-danger' : 'primary') : b.danger ? 'danger' : 'default'}
+              data-cancel={b.value === current.cancelValue || undefined}
               onClick={() => answerDialog(current.id, b.value)}
             >
               {b.label}
