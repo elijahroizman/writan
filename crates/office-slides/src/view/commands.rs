@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::draw::{Boxed, Drawer, Map};
-use super::{find_frame, find_frame_mut, free_id, from_blocks, text_blocks, Editing, SStep, Sel, SlidesView};
+use super::{find_frame, find_frame_mut, from_blocks, new_frame_id, text_blocks, Editing, SStep, Sel, SlidesView};
 
 fn px_emu(v: f64) -> Emu {
     Emu((v * 9525.0).round() as i64)
@@ -328,9 +328,13 @@ impl SlidesView {
                 *self.slides_mut() = if undo { before.clone() } else { after.clone() };
                 self.touch_all();
             }
-            SStep::Notes { index, before, after } => {
+            SStep::Notes { index, before, after, named, .. } => {
                 let seed = self.notes_part_seed(*index);
                 crate::set_notes_in(&mut self.doc, *index, if undo { before.clone() } else { after.clone() }, seed.as_deref());
+                // Taken back on a slide that had no part: it has none again, as on the others.
+                if undo && *named {
+                    crate::unname_notes(&mut self.doc, *index);
+                }
                 self.touch(*index);
                 self.slides_meta_ver += 1;
             }
@@ -561,9 +565,11 @@ impl SlidesView {
         }
         let sel = self.sel.clone();
         let seed = self.notes_part_seed(index);
+        let named = self.slides().get(index).is_some_and(|s| s.part.is_none());
         crate::set_notes_in(&mut self.doc, index, after.clone(), seed.as_deref());
+        let part = self.slides().get(index).and_then(|s| s.part.clone());
         self.slides_meta_ver += 1;
-        self.record(vec![SStep::Notes { index, before, after }], sel, Some("notes"));
+        self.record(vec![SStep::Notes { index, before, after, part, named }], sel, Some("notes"));
     }
 
     pub fn set_transition(&mut self, indexes: &[usize], t: Option<crate::Transition>) {
@@ -782,8 +788,9 @@ impl SlidesView {
             })
             .unwrap_or_default();
         let mut new_ids = Vec::new();
+        let seed = self.frame_seed();
         self.change_slide(active, None, |s| {
-            let mut ids_alloc = IdAlloc::from_frames(&s.frames);
+            let mut ids_alloc = IdAlloc::from_frames(&s.frames, seed);
             let copies: Vec<Frame> = s
                 .frames
                 .iter()
@@ -947,8 +954,9 @@ impl SlidesView {
             }
         }
         let mut new_ids = Vec::new();
+        let seed = self.frame_seed();
         self.change_slide(active, None, |s| {
-            let mut ids_alloc = IdAlloc::from_frames(&s.frames);
+            let mut ids_alloc = IdAlloc::from_frames(&s.frames, seed);
             for mut f in frames {
                 renumber(&mut f, &mut ids_alloc);
                 f.placeholder = None;
@@ -1076,8 +1084,9 @@ impl SlidesView {
         let bt = boxes.iter().map(|(_, b)| b.y + b.h).fold(f64::MIN, f64::max);
         let active = self.sel.active;
         let mut gid = 0;
+        let seed = self.frame_seed();
         self.change_slide(active, None, |s| {
-            gid = free_id(&s.frames);
+            gid = new_frame_id(&s.frames, seed);
             let at = s.frames.iter().position(|f| ids.contains(&f.id)).unwrap_or(s.frames.len());
             let mut members = Vec::new();
             for f in s.frames.iter_mut().filter(|f| ids.contains(&f.id)) {
@@ -1335,8 +1344,9 @@ impl SlidesView {
     fn insert_frame(&mut self, mut frame: Frame) -> u32 {
         let active = self.sel.active;
         let mut id = 0;
+        let seed = self.frame_seed();
         self.change_slide(active, None, |s| {
-            id = free_id(&s.frames);
+            id = new_frame_id(&s.frames, seed);
             frame.id = id;
             if frame.name.is_empty() {
                 frame.name = format!("Shape {id}");
@@ -2474,7 +2484,7 @@ struct IdAlloc {
 }
 
 impl IdAlloc {
-    fn from_frames(frames: &[Frame]) -> Self {
+    fn from_frames(frames: &[Frame], seed: Option<u32>) -> Self {
         fn collect(frames: &[Frame], used: &mut BTreeSet<u32>) {
             for f in frames {
                 used.insert(f.id);
@@ -2485,7 +2495,7 @@ impl IdAlloc {
         }
         let mut used = BTreeSet::new();
         collect(frames, &mut used);
-        let next = free_id(frames);
+        let next = new_frame_id(frames, seed);
         Self { used, next }
     }
 

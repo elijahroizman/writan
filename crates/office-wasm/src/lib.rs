@@ -19,8 +19,8 @@ pub use js_sys as __js_sys;
 #[doc(hidden)]
 pub use serde_json as __serde_json;
 
-/// Generates the shared `collabStart`/`collabStop`/`collabTake`/`collabStage`/`collabReceive`/`collabPending`
-/// and `save` bindings (and, with `presence`, the `collabPresence`/`remoteOverlay` bindings) for
+/// Generates the shared `collabStart`/`collabStop`/`collabTake`/`collabStage`/`collabReceive`/`collabPending`,
+/// `collabLost`/`collabRestore`/`collabDismiss` and `save` bindings (and, with `presence`, the `collabPresence`/`remoteOverlay` bindings) for
 /// a WebAssembly document class: a struct with a `view` and a `host`.
 ///
 /// The bindings are exported by the crate that uses the macro, which must depend on
@@ -63,6 +63,25 @@ macro_rules! impl_wasm_doc_common {
             #[wasm_bindgen(js_name = collabPending)]
             pub fn collab_pending(&self) -> bool {
                 self.view.collab_pending()
+            }
+
+            /// Changes made here that another copy's change to the same thing beat, as JSON (see
+            /// the view's `collab_lost`).
+            #[wasm_bindgen(js_name = collabLost)]
+            pub fn collab_lost(&self) -> ::std::string::String {
+                self.view.collab_lost().to_string()
+            }
+
+            /// Puts lost change `id` back over what's there now; returns whether the document changed.
+            #[wasm_bindgen(js_name = collabRestore)]
+            pub fn collab_restore(&mut self, id: u32) -> bool {
+                self.view.collab_restore(u64::from(id))
+            }
+
+            /// Forgets lost change `id` without putting it back.
+            #[wasm_bindgen(js_name = collabDismiss)]
+            pub fn collab_dismiss(&mut self, id: u32) {
+                self.view.collab_dismiss(u64::from(id));
             }
 
             /// Starts or resets the local crash-recovery op journal at the current document state.

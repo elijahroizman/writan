@@ -522,6 +522,16 @@ pub(crate) fn set_notes_in(doc: &mut Document, slide_index: usize, paragraphs: V
     put_notes(doc, part, paragraphs);
 }
 
+/// Takes back what [`set_notes_in`] did to a slide that had no part: the part it named, and the
+/// notes under it.
+pub(crate) fn unname_notes(doc: &mut Document, slide_index: usize) {
+    let Body::Slides { slides, .. } = &mut doc.body else { return };
+    let Some(part) = slides.get_mut(slide_index).and_then(|s| s.part.take()) else { return };
+    let ppt = ppt_mut(doc);
+    ppt.notes.retain(|(s, _)| *s != part);
+    ppt.rebuild_indices();
+}
+
 fn put_notes(doc: &mut Document, part: String, paragraphs: Vec<Paragraph>) {
     let ppt = ppt_mut(doc);
     if let Some(&i) = ppt.notes_idx.get(&part) {

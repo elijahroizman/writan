@@ -2,7 +2,8 @@
 // shared from here, a person or someone's AI agent, to let in or not; and a note when someone
 // joins or leaves. A request stays until it's answered or they stop waiting. A note's clicks go
 // through it and it takes no focus, so it never gets in the way of typing; it goes away by itself
-// (session.ts `arrive`).
+// (session.ts `arrive`). Changes of this person's that someone else's beat show here too, above
+// the rest (LostChanges.tsx).
 
 import type { CSSProperties } from 'react'
 import { AGENTS, type AgentId } from './agents/identity'
@@ -10,7 +11,8 @@ import { Button } from '../components/ui'
 import { stripExtension } from '../lib/kinds'
 import { useWorkspace } from '../state/workspace'
 import { PeerAvatar } from './cursors'
-import { colorFor, letIn, useArrivals, useCollab } from './session'
+import { LostNotes } from './LostChanges'
+import { colorFor, letIn, useArrivals, useCollab, useLost } from './session'
 
 /** Everyone waiting to be let in, oldest first, with the tab they ask for. */
 function useRequests() {
@@ -21,7 +23,8 @@ function useRequests() {
 export function Arrivals() {
   const list = useArrivals()
   const requests = useRequests()
-  if (!list.length && !requests.length) return null
+  const lost = useLost((s) => Object.values(s).some((l) => l.length > 0))
+  if (!list.length && !requests.length && !lost) return null
   const tabs = useWorkspace.getState().tabs
   const titleOf = (tabId: string) => {
     const title = tabs.find((t) => t.id === tabId)?.title
@@ -29,6 +32,7 @@ export function Arrivals() {
   }
   return (
     <div className="arrivals">
+      <LostNotes />
       {requests.map((r) => {
         const color = r.agent && r.agent in AGENTS ? AGENTS[r.agent as AgentId].color : colorFor(r.name)
         const title = titleOf(r.tabId)

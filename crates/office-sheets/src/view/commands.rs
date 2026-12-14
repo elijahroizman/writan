@@ -87,7 +87,7 @@ impl SheetsView {
         self.record(vec![step], before);
     }
 
-    fn record(&mut self, steps: Vec<CStep>, before: SheetSel) {
+    pub(super) fn record(&mut self, steps: Vec<CStep>, before: SheetSel) {
         let recalculate = steps.iter().any(step_changes_values);
         let mut all_cells_only = true;
         let mut changed_cells: Vec<crate::CellKey> = Vec::new();
