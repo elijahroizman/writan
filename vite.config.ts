@@ -285,6 +285,19 @@ export default defineConfig({
     react(),
     systemOcrBuild(),
     ...(web && !ios ? [relayTransport()] : []),
+    // Home uses Inter on Linux and Windows. Fetch its Latin face with the shell so the
+    // buttons don't move when the font replaces the system fallback after first paint.
+    !web && ['linux', 'windows', 'win32'].includes(process.env.TAURI_ENV_PLATFORM ?? process.platform) && {
+      name: 'writan:preload-ui-font',
+      apply: 'build',
+      transformIndexHtml: {
+        order: 'pre',
+        handler(_, ctx) {
+          if (ctx.path !== '/index.html') return
+          return [{ tag: 'link', attrs: { rel: 'preload', as: 'font', type: 'font/woff2', crossorigin: '', href: '/node_modules/@fontsource-variable/inter/files/inter-latin-opsz-normal.woff2' } }]
+        },
+      },
+    },
     process.env.VITE_MOBILE === '1' && {
       name: 'mobile-viewport',
       transformIndexHtml: {
