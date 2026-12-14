@@ -36,6 +36,7 @@ jobs:
       properties: ${{ steps.filter.outputs.properties }}
       rust-cachekey: ${{ steps.rustc.outputs.cachekey }}
       engine-wasm-hit: ${{ steps.engine-lookup.outputs.cache-hit }}
+      base-engine-inputs: ${{ steps.base-inputs.outputs.hash }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -166,6 +167,21 @@ jobs:
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+      # On a miss the PR can still reuse individual bindings from its base, but only if the
+      # binding scripts and Binaryen pin are unchanged. Keep this last: it changes the checkout.
+      - name: Find a compatible base engine
+        id: base-engine
+        if: github.event_name == 'pull_request' && steps.engine-lookup.outcome == 'success' && steps.engine-lookup.outputs.cache-hit != 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE" HEAD -- scripts/engine.mjs scripts/wasm-tools.mjs .github/actions/install-binaryen/action.yml; then
+            git switch --detach "$BASE"
+            echo 'compatible=true' >> "$GITHUB_OUTPUT"
+          fi
+      - id: base-inputs
+        if: steps.base-engine.outputs.compatible == 'true'
+        run: echo "hash=${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}" >> "$GITHUB_OUTPUT"
 
   engine-wasm:
     # Builds the release document engine WASM once per run on a cache miss, saves it to cache for
@@ -196,6 +212,17 @@ jobs:
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+      - name: Restore base bindings for byte-for-byte checks after Cargo builds
+        if: steps.engine.outputs.cache-hit != 'true' && needs.changes.outputs.base-engine-inputs != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+            src/lib/images/wasm
+            src/math/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ needs.changes.outputs.base-engine-inputs }}
       - uses: swatinem/rust-cache@v2
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -211,6 +238,7 @@ jobs:
         if: steps.engine.outputs.cache-hit != 'true'
         env:
           WRITAN_REQUIRE_WASM_OPT: "1"
+          WRITAN_RECHECK_WASM: "1"
         run: node scripts/engine.mjs
       - name: Share built document engine with this run
         uses: actions/upload-artifact@v4
