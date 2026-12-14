@@ -15,6 +15,25 @@ const budget = (name, value, env) => {
   if (limit && value > limit) failures.push(`${name} ${Math.round(value)}ms over ${limit}ms`)
 }
 
+// Unlike the synchronous engine command, time real input through the DOM update and caret layout.
+async function wordTyping(page, text) {
+  await page.evaluate(() => {
+    let start
+    window.keySamples = []
+    document.addEventListener('beforeinput', () => { start = performance.now() }, true)
+    new MutationObserver(() => {
+      if (start == null) return
+      document.querySelector('.wp-caret')?.getBoundingClientRect()
+      window.keySamples.push(performance.now() - start)
+      start = null
+    }).observe(document.querySelector('.docx-viewport'), { childList: true, characterData: true, subtree: true })
+  })
+  await page.keyboard.type(text, { delay: 26 })
+  const keys = await page.evaluate(() => window.keySamples.sort((a,b) => a-b))
+  if (keys.length < 32) throw Error('Too few Word updates to measure typing')
+  return keys
+}
+
 function installPerfProbe() {
   const longTasks = []
   const rafGaps = []
@@ -147,6 +166,19 @@ if (type === 'restored-commands') {
   }, ['normal-notes.md', 'normal-document.docx', 'normal-paper.pdf'].map((file) => `${root}generated/${file}`))
 }
 await page.addInitScript(installPerfProbe)
+if (type === 'welcome' || type === 'join') {
+  // The shell can be visible for several frames before a dialog accepts keyboard input.
+  await page.addInitScript((welcome) => {
+    if (welcome) localStorage.setItem('workspace.setupDone', 'pending')
+    let start = welcome ? 0 : null
+    if (!welcome) document.addEventListener('click', () => { start = performance.now() }, { capture: true, once: true })
+    document.addEventListener('focusin', (event) => {
+      if (start === null || !event.target.matches(welcome ? '.welcome-go' : '.share-join input')) return
+      window.__dialogFocusMs = performance.now() - start
+      start = null
+    })
+  }, type === 'welcome')
+}
 page.on('crash', () => console.error('The page crashed.'))
 const infos = []
 page.on('console', (m) => {
@@ -161,7 +193,12 @@ try {
   const appMs = performance.now() - t0
   if (!phone) await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })
 
-  if (phone) {
+  if (type === 'welcome' || type === 'join') {
+    if (type === 'join') await page.getByRole('button', { name: 'Join a shared document…' }).click()
+    await page.waitForFunction(() => window.__dialogFocusMs !== undefined)
+    const focusMs = await page.evaluate(() => window.__dialogFocusMs)
+    console.log(JSON.stringify({ type, appMs, focusMs, errors: logs }))
+  } else if (phone) {
     // Exercise a production mobile bundle through the same controls as the phone.
     const button = (name) => page.getByRole('button', { name, exact: true }).first()
     const tap = (name) => button(name).click()
@@ -198,20 +235,7 @@ try {
       await tap('Edit')
       await button('Hide keyboard').waitFor()
     }
-    await page.evaluate(() => {
-      let start
-      window.keySamples = []
-      document.addEventListener('beforeinput', () => { start = performance.now() }, true)
-      new MutationObserver(() => {
-        if (start == null) return
-        document.querySelector('.wp-caret')?.getBoundingClientRect()
-        window.keySamples.push(performance.now() - start)
-        start = null
-      }).observe(document.querySelector('.docx-viewport'), { childList: true, characterData: true, subtree: true })
-    })
-    await page.keyboard.type('A new mobile document for the library. ', { delay: 26 })
-    const keys = await page.evaluate(() => window.keySamples.sort((a,b) => a-b))
-    if (keys.length < 32) throw Error('Too few Word updates to measure typing')
+    const keys = await wordTyping(page, 'A new mobile document for the library. ')
     if (shell) await shell.tool('Hide keyboard')
     else await tap('Hide keyboard')
     const scrollMs = await page.evaluate(async () => {
@@ -248,6 +272,16 @@ try {
     }
     console.log(JSON.stringify({ type, appMs, appearanceMs, openMs, medianKeyMs: keys[Math.floor(keys.length / 2)],
       p95KeyMs: keys[Math.floor(keys.length * .95)], scrollMs, saveMs, exportMs, errors: logs }))
+  } else if (type === 'docx-typing') {
+    await open(page, target ?? `${root}generated/table-document.docx`)
+    const content = page.locator('.docx-page-content').first()
+    await content.getByText('Quarterly budget').waitFor()
+    await page.locator('.wp-input').focus()
+    const text = 'Report for the finance committee: '
+    const keys = await wordTyping(page, text)
+    const drawn = await content.textContent()
+    if (!drawn.includes(text + 'Quarterly budget') || !drawn.includes('Project 20')) throw Error('Missing edited heading or table')
+    console.log(JSON.stringify({ type, medianKeyMs: keys[Math.floor(keys.length / 2)], p95KeyMs: keys[Math.floor(keys.length * 0.95)], errors: logs }))
   } else if (type === 'startup') {
     await page.waitForTimeout(2600)
     const startupMainThread = await finishProbe(page)
