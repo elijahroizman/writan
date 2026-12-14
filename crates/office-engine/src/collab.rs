@@ -86,6 +86,10 @@ struct Pending<S> {
     /// the last change from the relay applied under them.
     last: Vec<S>,
     last_seq: u64,
+    /// This copy's changes that were ahead of it, applied under `last` (by `serial`).
+    ahead: Vec<u64>,
+    /// Which of this copy's changes it is, for [`Lost::ahead`].
+    serial: u64,
 }
 
 /// A change made here that was dropped because another copy changed the same thing first: its
@@ -96,12 +100,17 @@ pub struct Lost<S> {
     /// The last change from the relay applied under the steps: what's been applied since
     /// ([`Replica::applied_since`]) moves where they were.
     pub seq: u64,
+    /// This copy's own changes that were applied under the steps too, though the relay ordered
+    /// them later.
+    ahead: Vec<u64>,
 }
 
 struct Applied<S> {
     seq: u64,
     client: String,
     steps: Vec<S>,
+    /// For this copy's own change, which (`Pending::serial`).
+    serial: Option<u64>,
 }
 
 /// One copy's part in a shared document.
@@ -121,6 +130,10 @@ pub struct Replica<S> {
     /// Changes made here that were dropped, oldest first.
     lost: VecDeque<Lost<S>>,
     lost_count: u64,
+    /// Changes made here so far, to number them (`Pending::serial`).
+    staged: u64,
+    /// The last change from the relay that `recent` no longer keeps.
+    forgotten: u64,
     /// The last lost change can take more: nothing made here has come back applied since. The
     /// changes made after one that's lost, lost to the same change, go with it as one.
     lost_open: bool,
@@ -139,6 +152,8 @@ impl<S: Step> Replica<S> {
             others: false,
             lost: VecDeque::new(),
             lost_count: 0,
+            staged: 0,
+            forgotten: 0,
             lost_open: false,
         }
     }
@@ -188,25 +203,30 @@ impl<S: Step> Replica<S> {
         self.lost.remove(at)
     }
 
-    /// The steps applied here from the relay after change `seq`, in order: what moved things
-    /// since a lost change's steps were made. Only as far back as this copy keeps them.
-    pub fn applied_since(&self, seq: u64) -> Vec<&S> {
-        self.recent.iter().filter(|a| a.seq > seq).flat_map(|a| a.steps.iter()).collect()
+    /// The steps applied here since a lost change's steps were, in order: what moved things
+    /// since. `None` once this copy no longer keeps them all.
+    pub fn applied_since(&self, lost: &Lost<S>) -> Option<Vec<&S>> {
+        if self.forgotten > lost.seq {
+            return None;
+        }
+        let since = self.recent.iter().filter(|a| a.seq > lost.seq && !a.serial.is_some_and(|n| lost.ahead.contains(&n)));
+        Some(since.flat_map(|a| a.steps.iter()).collect())
     }
 
-    fn note_lost(&mut self, steps: Vec<S>, seq: u64) {
+    fn note_lost(&mut self, steps: Vec<S>, seq: u64, ahead: Vec<u64>) {
         if steps.is_empty() {
             return;
         }
         if self.lost_open {
             if let Some(last) = self.lost.back_mut().filter(|l| l.seq == seq) {
                 last.steps.extend(steps);
+                last.ahead.extend(ahead);
                 return;
             }
         }
         self.lost_open = true;
         self.lost_count += 1;
-        self.lost.push_back(Lost { id: self.lost_count, steps, seq });
+        self.lost.push_back(Lost { id: self.lost_count, steps, seq, ahead });
         if self.lost.len() > LOST_KEPT {
             self.lost.pop_front();
         }
@@ -251,13 +271,13 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
         // Changes that stopped fitting when others' arrived are dropped here, never sent. What
         // they added to the layer's own tables stays here, so it still goes, on its own.
         if p.applied.is_none() {
-            let (lost, seq) = (std::mem::take(&mut p.last), p.last_seq);
+            let (lost, seq, ahead) = (std::mem::take(&mut p.last), p.last_seq, std::mem::take(&mut p.ahead));
             if p.extra.is_null() {
                 r.pending.pop_front();
             } else {
                 p.applied = Some(Vec::new());
             }
-            r.note_lost(lost, seq);
+            r.note_lost(lost, seq, ahead);
             continue;
         }
         let steps = p.applied.as_deref().unwrap_or_default();
@@ -292,7 +312,19 @@ fn stage_outbox<V: Shared>(v: &mut V, r: &mut Replica<V::Step>) {
         return;
     }
     let steps = std::mem::take(&mut r.outbox);
-    r.pending.push_back(Pending { id: String::new(), base: 0, sent: None, extra, applied: Some(steps), last: Vec::new(), last_seq: 0 });
+    r.staged += 1;
+    let serial = r.staged;
+    r.pending.push_back(Pending {
+        id: String::new(),
+        base: 0,
+        sent: None,
+        extra,
+        applied: Some(steps),
+        last: Vec::new(),
+        last_seq: 0,
+        ahead: Vec::new(),
+        serial,
+    });
 }
 
 /// Applies a change from the relay: `{ seq, client, id, base, steps }`. Returns whether the
@@ -319,16 +351,18 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
         let prev = r.seq;
         // This copy's own change, back from the relay: what it held here if it doesn't apply.
         let mut back = None;
+        let mut serial = None;
         if mine && r.pending.front().is_some_and(|p| p.sent.is_some() && p.id == id) {
             let p = r.pending.pop_front().expect("a pending change");
+            serial = Some(p.serial);
             back = Some(match before.remove(0) {
-                Some(steps) => (steps, prev),
-                None => (p.last, p.last_seq),
+                Some(steps) => (steps, prev, Vec::new()),
+                None => (p.last, p.last_seq, p.ahead),
             });
         }
         let applied = apply(v, &op["steps"], &mut r.media, Some(&since(&r.recent, base, &client)));
         match (&applied, back) {
-            (None, Some((steps, seq))) => r.note_lost(steps, seq),
+            (None, Some((steps, seq, ahead))) => r.note_lost(steps, seq, ahead),
             (Some(_), Some(_)) => r.lost_open = false,
             _ => {}
         }
@@ -336,9 +370,11 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
         let moved = if mine { Vec::new() } else { applied.clone().unwrap_or_default() };
         if let Some(steps) = applied {
             r.others |= !mine && !steps.is_empty();
-            r.recent.push_back(Applied { seq, client, steps });
+            r.recent.push_back(Applied { seq, client, steps, serial });
             if r.recent.len() > RECENT {
-                r.recent.pop_front();
+                if let Some(gone) = r.recent.pop_front() {
+                    r.forgotten = gone.seq;
+                }
             }
         }
         // The change out with the relay goes back on past what arrived since its base. Those
@@ -348,7 +384,8 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
         // it can't land on something that only looks like what it changed.
         let mut earlier: Vec<V::Step> = Vec::new();
         let mut lost = false;
-        for (p, old) in r.pending.iter_mut().zip(before) {
+        let serials: Vec<u64> = r.pending.iter().map(|p| p.serial).collect();
+        for (i, (p, old)) in r.pending.iter_mut().zip(before).enumerate() {
             p.applied = match &p.sent {
                 // Its steps are gone (now, or when an earlier arrival undid it), but what it
                 // set (a setting turned back on) still holds here: it's still to be sent, on
@@ -381,6 +418,7 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                     lost = true;
                     p.last = steps.clone();
                     p.last_seq = prev;
+                    p.ahead = serials[..i].to_vec();
                 }
             }
             earlier.extend(old.into_iter().flatten());

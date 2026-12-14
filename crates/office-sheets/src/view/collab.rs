@@ -190,8 +190,9 @@ impl SheetsView {
     pub fn collab_lost(&self) -> Value {
         let Some(r) = &self.replica else { return json!([]) };
         let item = |l: &Lost<CStep>| {
-            let since = r.applied_since(l.seq);
-            let sheet = |i: usize| self.map_sheet(i, &since).and_then(|i| self.sheets().get(i)).map(|s| s.name.clone());
+            let since = r.applied_since(l);
+            let sheet =
+                |i: usize| since.as_deref().and_then(|s| self.map_sheet(i, s)).and_then(|i| self.sheets().get(i)).map(|s| s.name.clone());
             match l.steps.as_slice() {
                 [CStep::Cells { sheet: i, cells }, ..] => {
                     let count: usize = l.steps.iter().map(|s| if let CStep::Cells { cells, .. } = s { cells.len() } else { 0 }).sum();
@@ -236,7 +237,7 @@ impl SheetsView {
     /// it changed more than cells, or a sheet that's gone, or nothing would change.
     fn put_back(&self, lost: &Lost<CStep>) -> Option<Vec<CStep>> {
         // Where its sheets are now: sheets added, removed or moved since move them.
-        let since = self.replica.as_ref()?.applied_since(lost.seq);
+        let since = self.replica.as_ref()?.applied_since(lost)?;
         // What each cell had here last, by sheet: a later step on a cell is the later word.
         let mut mine: Vec<(usize, CellValues)> = Vec::new();
         for step in &lost.steps {
@@ -824,6 +825,24 @@ mod tests {
         room.agree();
         assert_eq!(room.views[0].sheets()[1].value(CellRef::new(0, 0)), &Value::Text("second".into()));
         assert_eq!(room.views[0].sheets()[0].cell(CellRef::new(0, 0)), None);
+    }
+
+    #[test]
+    fn cells_arent_put_back_once_the_moves_since_are_forgotten() {
+        let mut room = Room::new(&book(), 2);
+        room.views[0].add_sheet();
+        room.sync();
+        room.views[0].set_input(0, CellRef::new(0, 0), "first");
+        room.views[1].set_input(0, CellRef::new(0, 0), "second");
+        room.sync();
+        room.views[0].move_sheet(0, 1);
+        room.sync();
+        for i in 0..520 {
+            room.views[0].set_input(0, CellRef::new(5, 0), &i.to_string());
+            room.sync();
+        }
+        assert_eq!(room.views[1].collab_lost()[0]["restore"], false);
+        assert!(!room.views[1].collab_restore(1));
     }
 
     #[test]

@@ -328,7 +328,7 @@ impl SlidesView {
                 *self.slides_mut() = if undo { before.clone() } else { after.clone() };
                 self.touch_all();
             }
-            SStep::Notes { index, before, after } => {
+            SStep::Notes { index, before, after, .. } => {
                 let seed = self.notes_part_seed(*index);
                 crate::set_notes_in(&mut self.doc, *index, if undo { before.clone() } else { after.clone() }, seed.as_deref());
                 self.touch(*index);
@@ -561,9 +561,10 @@ impl SlidesView {
         }
         let sel = self.sel.clone();
         let seed = self.notes_part_seed(index);
+        let part = self.slides().get(index).and_then(|s| s.part.clone());
         crate::set_notes_in(&mut self.doc, index, after.clone(), seed.as_deref());
         self.slides_meta_ver += 1;
-        self.record(vec![SStep::Notes { index, before, after }], sel, Some("notes"));
+        self.record(vec![SStep::Notes { index, before, after, part }], sel, Some("notes"));
     }
 
     pub fn set_transition(&mut self, indexes: &[usize], t: Option<crate::Transition>) {

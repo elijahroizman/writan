@@ -28,15 +28,25 @@ fn origin_text(o: &Origin) -> Option<String> {
     })
 }
 
-/// The markup of every origin in `x`, in order.
-fn origins<T: Serialize + ?Sized>(x: &T) -> Vec<String> {
-    let (_, found) = office_core::model::wire::collect(|| serde_json::to_writer(std::io::sink(), x));
-    found.iter().map(|e| origin_text(&Origin(Some(e.clone()))).unwrap_or_default()).collect()
+/// `x` as a change sends it, origins and all, without Word paragraph ids (see [`origin_text`]).
+fn sent<T: Serialize + ?Sized>(x: &T) -> String {
+    let json = office_core::model::wire::encode(&[], || serde_json::to_string(x).unwrap_or_default());
+    let mut out = String::with_capacity(json.len());
+    let mut rest = json.as_str();
+    // In the JSON, an attribute's quotes are escaped: `w14:paraId=\"1A2B3C4D\"`.
+    while let Some(at) = ["w14:paraId=\\\"", "w14:textId=\\\""].iter().filter_map(|k| rest.find(k).map(|i| (i, k.len()))).min() {
+        let (i, len) = at;
+        out.push_str(&rest[..i]);
+        rest = &rest[i + len..];
+        rest = rest.find("\\\"").map_or("", |j| &rest[j + 2..]);
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Whether two values are the same, origins included (the model's own equality leaves them out).
 pub fn same<T: Serialize + PartialEq + ?Sized>(a: &T, b: &T) -> bool {
-    a == b && origins(a) == origins(b)
+    a == b && sent(a) == sent(b)
 }
 
 /// The value both sides end up with: the side that changed it, or `None` when both did,
@@ -329,6 +339,17 @@ mod tests {
         let m = paragraph(&base, &ours, &para("bold plain!")).unwrap();
         assert_eq!(text(&m), "bold plain!");
         assert!(matches!(&m.content[0], Inline::Text(r) if r.props.bold == Some(true) && r.text == "bold"));
+    }
+
+    #[test]
+    fn origins_count_where_they_are() {
+        use office_core::model::Origin;
+        use office_core::xml::Element;
+        let mut with = para("x");
+        with.origin = Origin::new(Element::new("w", "p"));
+        let plain = para("x");
+        assert!(!same(&vec![with.clone(), plain.clone()], &vec![plain.clone(), with.clone()]));
+        assert!(same(&vec![with.clone(), plain.clone()], &vec![with, plain]));
     }
 
     #[test]
