@@ -265,6 +265,10 @@ export async function start(page) {
   await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })
   // Close the welcome tour if it shows.
   await page.waitForTimeout(500)
+  await checkPage(page)
+}
+
+export async function checkPage(page) {
   check('page identity', page.url() === BASE && /Writan|Workspace/i.test(await page.title()), `${page.url()} | ${await page.title()}`)
   check('app rendered without a framework overlay', await page.locator('.app').count() > 0 && await page.locator('vite-error-overlay').count() === 0)
 }
