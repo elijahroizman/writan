@@ -90,6 +90,11 @@ impl SheetsDoc {
         Ok(SheetsDoc { view, host, matches: Vec::new(), query: String::new() })
     }
 
+    #[wasm_bindgen(js_name = exportCsv)]
+    pub fn export_csv(&self) -> Result<Option<js_sys::Uint8Array>, JsError> {
+        Ok(self.view.export_csv().map_err(err)?.map(|bytes| byte_array(&bytes)))
+    }
+
     /// The sheets: `[{ name, hidden }]`.
     pub fn sheets(&self) -> String {
         #[derive(serde::Serialize)]
