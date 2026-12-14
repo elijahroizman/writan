@@ -2,7 +2,7 @@
 // a theme's CSS can't load files, the editor previews live and Cancel puts things back, Change
 // theme… picks one, and every selector the guide promises theme authors is in the app.
 import { readFileSync } from 'node:fs'
-import { launch, start, check, done } from './harness.mjs'
+import { launch, start, checkPage, check, done } from './harness.mjs'
 
 const source = readFileSync(new URL('../../../src/lib/themes.ts', import.meta.url), 'utf8')
 const hooks = [...source.slice(source.indexOf('THEME_CSS_HOOKS')).matchAll(/selector: '([^']+)'/g)].map((m) => m[1])
@@ -14,6 +14,13 @@ const init = () => {
 }
 // Wide enough for the folder sidebar, the sidebar and the inspector beside the document.
 const { browser, page, logs } = await launch({ tauri: false, viewport: { width: 1400, height: 820 }, init })
+// Built-in colors are applied before the app renders. Check that first render without
+// navigating a second time with start(), which would read the settings all over again.
+const reloadTheme = async () => {
+  await page.reload()
+  await page.waitForFunction(() => !!window.__workspace && !!document.querySelector('.app'), null, { timeout: 15000 })
+  await checkPage(page)
+}
 const vars = (...names) => page.evaluate((names) => names.map((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim()), names)
 /** HSL saturation of a computed rgb() color. */
 const saturation = (color) => {
@@ -65,8 +72,7 @@ try {
       await page.evaluate((id) => {
         localStorage.setItem('workspace.appearance', JSON.stringify({ v: 2, light: id, dark: id, custom: [] }))
       }, id)
-      await page.reload()
-      await start(page)
+      await reloadTheme()
       const [panel, chrome] = [await surface('--panel'), await surface('--chrome')]
       const off = Math.abs(((hue(panel) - want + 540) % 360) - 180)
       check(`${id} tints the ${mode} sidebars and title bar`, saturation(panel) > 0.12 && saturation(chrome) > 0.12 && off < 25, `${panel} ${chrome}`)
@@ -74,13 +80,11 @@ try {
   }
   // Someone using a built-in that's gone moves to Writan's own.
   await page.evaluate(() => localStorage.setItem('workspace.appearance', JSON.stringify({ light: 'ocean', dark: 'iris', custom: [] })))
-  await page.reload()
-  await start(page)
+  await reloadTheme()
   check('a retired built-in theme moves to Writan’s own', saturation(await surface('--panel')) < 0.05, await surface('--panel'))
   await page.evaluate(() => localStorage.setItem('workspace.appearance', JSON.stringify({ light: 'workspace', dark: 'workspace', custom: [] })))
   await page.evaluate(() => window.__workspace.useWorkspace.getState().setThemeMode('dark'))
-  await page.reload()
-  await start(page)
+  await reloadTheme()
   await look()
 
   // A document shows the workbench's selectors.
