@@ -486,6 +486,16 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     return ok
   }
 
+  /**
+   * Puts `bytes` in place of the picture `media` as one undoable change. `reshape`: the new height
+   * over width when the picture's shape changed. The new media id, or null if the picture is gone.
+   */
+  replaceMedia(media: string, bytes: Uint8Array, contentType: string, reshape?: number): string | null {
+    const id = this.doc.replaceMedia(media, bytes, contentType, reshape ?? 0) ?? null
+    if (id) this.refresh()
+    return id
+  }
+
   clearLinkTag(tag: string): boolean {
     const ok = this.doc.clearLinkTag(tag)
     if (ok) this.refresh()

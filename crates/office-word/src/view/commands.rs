@@ -2012,6 +2012,68 @@ impl WordView {
         self.set_image_size(Emu::from_pixels(w as f64 * k).0, Emu::from_pixels(h as f64 * k).0);
     }
 
+    /// Puts `bytes` in place of the picture `media` wherever the document shows it, as one change
+    /// that undo takes back whole. `reshape`, the new height over width when the picture's shape
+    /// changed (cropped or turned in the image editor): each copy keeps its width, takes that
+    /// height and loses its crop, which was made on the old shape. Returns the new picture's
+    /// media id, or `None` if no picture shows `media`.
+    pub fn replace_media(
+        &mut self,
+        media: &str,
+        bytes: impl Into<std::sync::Arc<[u8]>>,
+        content_type: &str,
+        reshape: Option<f64>,
+    ) -> Option<String> {
+        let mut stories = vec![StoryId::Body];
+        if let Some(w) = word(&self.doc) {
+            stories.extend((0..w.headers.len()).map(StoryId::Story));
+            stories.extend((0..w.notes.len()).map(StoryId::Note));
+        }
+        let found: Vec<(StoryId, Vec<(Path, usize)>)> = stories
+            .into_iter()
+            .map(|story| (story, find_all_images(self.blocks(story), &|img| img.media == media)))
+            .filter(|(_, found)| !found.is_empty())
+            .collect();
+        if found.is_empty() {
+            return None;
+        }
+        let reshaped = reshape.filter(|r| r.is_finite() && *r > 0.0);
+        let id = self.add_media(content_type, bytes);
+        let grouped = found.len() > 1;
+        if grouped {
+            self.begin_group();
+        }
+        let prev_story = self.story;
+        for (story, images) in found {
+            let mut splices = Vec::new();
+            for (path, i) in images {
+                let root = self.blocks_mut(story);
+                if let Some(s) = edit::change_para(root, &path, |p| {
+                    let Some(Inline::Image(img)) = p.content.get_mut(i) else { return };
+                    img.media = id.clone();
+                    let Some(ratio) = reshaped else { return };
+                    img.height = Emu(((img.width.0 as f64) * ratio).round().max(9525.0) as i64);
+                    if super::image_crop(img).is_some() {
+                        let mut r = img.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "r"));
+                        if let Some(fill) = find_mut(&mut r, ns::PIC, "blipFill") {
+                            office_core::formats::dml::write_src_rect(fill, [0.0; 4]);
+                            img.origin = Origin::new(r);
+                        }
+                    }
+                }) {
+                    splices.push(s);
+                }
+            }
+            self.story = story;
+            self.record(splices, None, None);
+        }
+        self.story = prev_story;
+        if grouped {
+            self.end_group();
+        }
+        Some(id)
+    }
+
     // ---- linked Excel ranges & charts ----
 
     /// Inserts a Word table populated from a linked Excel range, tagged in `w:tblPr/w:tblDescription`.
@@ -2710,13 +2772,18 @@ fn find_all_linked_tables(blocks: &[Block], tag: &str) -> Vec<(Path, Emu)> {
 }
 
 fn find_all_linked_images(blocks: &[Block], tag: &str) -> Vec<(Path, usize)> {
-    fn walk(blocks: &[Block], prefix: &mut Vec<u32>, tag: &str, out: &mut Vec<(Path, usize)>) {
+    find_all_images(blocks, &|img| img.description.as_deref() == Some(tag))
+}
+
+/// Every picture in the text, its paragraph's path and place in it, that `matches` picks.
+fn find_all_images(blocks: &[Block], matches: &dyn Fn(&Image) -> bool) -> Vec<(Path, usize)> {
+    fn walk(blocks: &[Block], prefix: &mut Vec<u32>, matches: &dyn Fn(&Image) -> bool, out: &mut Vec<(Path, usize)>) {
         for (i, b) in blocks.iter().enumerate() {
             match b {
                 Block::Paragraph(p) => {
                     for (ii, inline) in p.content.iter().enumerate() {
                         if let Inline::Image(img) = inline {
-                            if img.description.as_deref() == Some(tag) {
+                            if matches(img) {
                                 let mut path = prefix.clone();
                                 path.push(i as u32);
                                 out.push((Path(path), ii));
@@ -2728,7 +2795,7 @@ fn find_all_linked_images(blocks: &[Block], tag: &str) -> Vec<(Path, usize)> {
                     for (ri, row) in t.rows.iter().enumerate() {
                         for (ci, cell) in row.cells.iter().enumerate() {
                             prefix.extend([i as u32, ri as u32, ci as u32]);
-                            walk(&cell.blocks, prefix, tag, out);
+                            walk(&cell.blocks, prefix, matches, out);
                             prefix.truncate(prefix.len() - 3);
                         }
                     }
@@ -2738,7 +2805,7 @@ fn find_all_linked_images(blocks: &[Block], tag: &str) -> Vec<(Path, usize)> {
         }
     }
     let mut out = Vec::new();
-    walk(blocks, &mut Vec::new(), tag, &mut out);
+    walk(blocks, &mut Vec::new(), matches, &mut out);
     out
 }
 

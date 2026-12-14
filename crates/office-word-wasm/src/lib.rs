@@ -649,6 +649,14 @@ impl WordDoc {
         self.view.update_linked_image(tag, shared_bytes(bytes), content_type)
     }
 
+    /// Puts `bytes` in place of the picture `media` (an edit made in the image editor) as one
+    /// undoable change. `reshape` is the new height over width when the picture's shape changed,
+    /// 0 when it didn't. Returns the new picture's media id, or undefined if no picture shows `media`.
+    #[wasm_bindgen(js_name = replaceMedia)]
+    pub fn replace_media(&mut self, media: &str, bytes: &js_sys::Uint8Array, content_type: &str, reshape: f64) -> Option<String> {
+        self.view.replace_media(media, shared_bytes(bytes), content_type, (reshape > 0.0).then_some(reshape))
+    }
+
     /// Removes a link tag from its table or image without deleting the content.
     #[wasm_bindgen(js_name = clearLinkTag)]
     pub fn clear_link_tag(&mut self, tag: &str) -> bool {
