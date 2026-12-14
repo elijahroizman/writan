@@ -83,6 +83,11 @@ fn run(machine: Value) {
         println!("it shares no folder");
         return;
     };
+    let hidden = client::block(client::read(id.clone(), format!("{folder}/.ssh/config")));
+    println!(
+        "a hidden file in the shared folder: {:?}",
+        hidden.map(|b| b.len())
+    );
     let files =
         client::block(client::walk(id.clone(), folder, vec!["md".into()], 50)).expect("walk");
     println!("markdown files: {files:?}");

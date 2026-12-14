@@ -101,8 +101,9 @@ Type in **Find a file** to search every document under the folder by name. ⇧�
 
 Writan opens files that live on your other computers as if they were on this one, with no SSH, sync folder or upload. Both computers run Writan, or the other one runs `writan serve`.
 
-1. On the computer with the files, open **Settings › Other computers** and click **Add folder…**. Only the folders listed there are visible to other computers.
-2. Click **Add a computer** on either computer. It shows a six-digit code. Enter it on the other computer, or click **Pair** next to a computer listed as on your tailnet. The computer that showed the code asks once whether to allow it.
+1. Click **Add a computer** on either computer. It shows a six-digit code. Enter it on the other computer, or click **Pair** next to a computer listed as on your tailnet. The computer that showed the code asks once whether to allow it.
+
+A paired computer can open every folder in your home folder, except hidden ones like `~/.ssh` and the folders apps keep their settings in. To share less, open **Settings › Other computers** on the computer with the files, choose **Chosen folders** next to **Share**, and click **Add folder…**. Then only the folders listed there are visible to other computers.
 
 Your paired computers then appear under **Computers** in the folder sidebar, each with the folders it shares. Click a folder to open it in the sidebar. Its files open in tabs, autosave works as usual, and the other computer saves each change to its own disk. If someone changed the file there since you opened it, Writan doesn't write over it. **Forget** in **Settings › Other computers** removes a computer, and the **×** next to a folder stops sharing it. Either takes effect at once. Version history and **Show in Finder** work only for files on this computer.
 
@@ -111,11 +112,11 @@ The connection is encrypted end to end. It goes straight between the computers w
 On a computer without the desktop app, such as a server, install the Linux package and run:
 
 ```sh
-writan serve ~/reports   # share this folder, and serve it in the foreground
+writan serve             # share your home folder, and serve it in the foreground
 writan pair 482913       # pair with the computer showing this code
 ```
 
-`writan pair` waits until the other computer allows it. Run `writan serve` under systemd or tmux to keep it running. `writan serve` with more folders adds them. To stop sharing a folder or forget a computer there, edit `remote.json` in Writan's data folder (`~/.local/share/com.eliroizman.workspace` on Linux). `writan status` lists the shared folders and paired computers.
+`writan pair` waits until the other computer allows it. Run `writan serve` under systemd or tmux to keep it running. `writan serve ~/reports` shares only that folder, and naming more folders later adds them. `writan serve --all` shares the whole home folder again. To stop sharing a folder or forget a computer there, edit `remote.json` in Writan's data folder (`~/.local/share/com.eliroizman.workspace` on Linux). `writan status` lists the shared folders and paired computers.
 
 Agents on the computer with the files use its MCP server as usual. While Writan isn't open there, their calls go to a Writan on another computer that has a folder from it open, and they can work only on documents opened from their own computer. A path an agent gives is a path on its own computer, inside the shared folders.
 
@@ -277,7 +278,8 @@ writan a.pdf b.docx   # several files, each in a tab
 writan mcp            # the MCP server for AI agents, in the foreground
 writan status         # whether Writan and its MCP server are running, and the server's address
 writan status --json  # the same, for scripts and agents
-writan serve <folder>  # share a folder with your other computers (see Files on your other computers)
+writan serve          # share your home folder with your other computers (see Files on your other computers)
+writan serve <folder> # share only this folder
 writan pair <code>    # pair with the computer showing this code
 writan check deck.pptx         # the layout check's problems, one a line
 writan check deck.pptx --json  # the same, for scripts and agents
