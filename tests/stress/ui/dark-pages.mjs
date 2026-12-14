@@ -90,8 +90,22 @@ try {
   await page.waitForFunction(() => !document.querySelector('.view[data-active=true] [data-page-colors]'))
   check('turning dark pages off in Settings shows white pages', (await view.locator('.docx-page').first().evaluate((el) => getComputedStyle(el).backgroundColor)) === 'rgb(255, 255, 255)')
   check('the footer button follows Settings', (await page.getByRole('button', { name: 'Dark pages' }).getAttribute('aria-pressed')) === 'true')
+  /** How many "Dark PDF pages" commands the palette finds. */
+  const pdfCommands = async () => {
+    await page.keyboard.press('ControlOrMeta+k')
+    const palette = page.getByRole('dialog', { name: 'Command palette' })
+    await palette.waitFor()
+    await page.keyboard.type('Dark PDF')
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    const count = await palette.getByText('Dark PDF pages').count()
+    await page.keyboard.press('Escape')
+    await palette.waitFor({ state: 'detached' })
+    return count
+  }
+  check('the palette has no PDF command with dark pages off', (await pdfCommands()) === 0)
   await page.getByRole('button', { name: 'Dark pages' }).click()
   await view.locator('.docx-content-mount[data-page-colors]').waitFor()
+  check('the palette has the PDF command with dark pages on', (await pdfCommands()) === 1)
   check('the document is unchanged', await page.evaluate(() => !window.__workspace.useWorkspace.getState().tabs.find((t) => t.title === 'dark-pages')?.dirty))
 
   // ── PowerPoint
