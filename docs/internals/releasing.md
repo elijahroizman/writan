@@ -20,7 +20,7 @@ That SemVer version goes into `tauri.conf.json`, `latest.json`, and the packages
 | Tag | `v1.1.0-nightly-2026-11-28-0930` |
 | Release title | `Writan Nightly v1.1.0 2026-11-28 09:30 UTC` |
 | In the app | `Nightly v1.1.0 2026-11-28 09:30 UTC`, after "Writan " in the update panel's heading (`displayVersion` in `src/lib/versions.ts`) |
-| Files | `Writan_1.1.0-nightly-2026-11-28-0930_x64.dmg`, `…_aarch64.dmg`, `…_x64-setup.exe`, `…_arm64-setup.exe`, `…_amd64.deb`, `…_arm64.deb`, `…_x86_64.rpm`, `…_aarch64.rpm`, `…_x86_64.pkg.tar.zst`, `…_aarch64.pkg.tar.zst`, each with its `.sig`. Mac update bundles keep `Writan_aarch64.app.tar.gz` and `Writan_x64.app.tar.gz`. |
+| Files | `Writan_1.1.0-nightly-2026-11-28-0930_x64.dmg`, `…_aarch64.dmg`, and signed `…_x64-setup.exe`, `…_arm64-setup.exe`, `…_amd64.deb`, `…_arm64.deb`, `…_x86_64.rpm`, `…_aarch64.rpm`, `…_x86_64.pkg.tar.zst`, `…_aarch64.pkg.tar.zst`, each with its `.sig`. Mac update bundles keep `Writan_aarch64.app.tar.gz` and `Writan_x64.app.tar.gz`, each with its `.sig`. |
 
 Tags spell the time `0930` because git tags forbid spaces and colons; `scripts/nightly.mjs`, `src/lib/versions.ts`, and `src-tauri/src/update.rs` map both this and the older `v1.0.1-nightly.<stamp>` format back to SemVer.
 
