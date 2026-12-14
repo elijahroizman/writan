@@ -12,9 +12,11 @@ const encode = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url')
 const now = Math.floor(Date.now() / 1000)
 const token = encode({ alg: 'ES256', kid, typ: 'JWT' }) + '.' + encode({ iss, aud: 'appstoreconnect-v1', iat: now, exp: now + 600 })
 const signature = sign('sha256', Buffer.from(token), { key, dsaEncoding: 'ieee-p1363' }).toString('base64url')
-async function get(resource) {
+async function get(resource, body) {
   const result = await fetch('https://api.appstoreconnect.apple.com/v1/' + resource, {
-    headers: { Authorization: 'Bearer ' + token + '.' + signature },
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: 'Bearer ' + token + '.' + signature, 'Content-Type': 'application/json' },
+    body: body && JSON.stringify(body),
   })
   if (!result.ok) throw Error('App Store Connect returned ' + result.status)
   return result.json()
@@ -53,3 +55,14 @@ if (!Number.isSafeInteger(build) || !/^\d+(\.\d+){1,2}$/.test(version)) throw Er
 console.log('Preparing', bundle, version, 'build', build)
 appendFileSync(GITHUB_OUTPUT, 'version=' + version + '\nbuild=' + build + '\n')
 writeFileSync(path, key, { mode: 0o600 })
+// An ad hoc export only installs on devices in its profile. Register the requested test device first.
+const udid = process.env.DEVICE_UDID
+if (udid) {
+  if (!/^[0-9A-Fa-f-]{25,40}$/.test(udid)) throw Error('Invalid device UDID')
+  const { data: found } = await get('devices?filter[udid]=' + encodeURIComponent(udid))
+  if (found.length) console.log('Device already registered:', found[0].attributes.name)
+  else {
+    await get('devices', { data: { type: 'devices', attributes: { name: 'Writan test ' + udid.slice(-6), udid, platform: 'IOS' } } })
+    console.log('Registered device', udid)
+  }
+}
