@@ -82,8 +82,10 @@ struct Pending<S> {
     extra: Value,
     /// The steps as they're applied here, or `None` while they don't fit.
     applied: Option<Vec<S>>,
-    /// The steps as they were last applied here, once they stopped fitting: what's lost.
+    /// The steps as they were last applied here, once they stopped fitting: what's lost. And
+    /// the last change from the relay applied under them.
     last: Vec<S>,
+    last_seq: u64,
 }
 
 /// A change made here that was dropped because another copy changed the same thing first: its
@@ -91,6 +93,9 @@ struct Pending<S> {
 pub struct Lost<S> {
     pub id: u64,
     pub steps: Vec<S>,
+    /// The last change from the relay applied under the steps: what's been applied since
+    /// ([`Replica::applied_since`]) moves where they were.
+    pub seq: u64,
 }
 
 struct Applied<S> {
@@ -117,7 +122,7 @@ pub struct Replica<S> {
     lost: VecDeque<Lost<S>>,
     lost_count: u64,
     /// The last lost change can take more: nothing made here has come back applied since. The
-    /// changes made after one that's lost go with it, as one.
+    /// changes made after one that's lost, lost to the same change, go with it as one.
     lost_open: bool,
 }
 
@@ -176,26 +181,32 @@ impl<S: Step> Replica<S> {
         self.lost.iter()
     }
 
-    /// Forgets a lost change, returning its steps.
-    pub fn take_lost(&mut self, id: u64) -> Option<Vec<S>> {
+    /// Forgets a lost change.
+    pub fn take_lost(&mut self, id: u64) -> Option<Lost<S>> {
         let at = self.lost.iter().position(|l| l.id == id)?;
         self.lost_open &= at + 1 < self.lost.len();
-        self.lost.remove(at).map(|l| l.steps)
+        self.lost.remove(at)
     }
 
-    fn note_lost(&mut self, steps: Vec<S>) {
+    /// The steps applied here from the relay after change `seq`, in order: what moved things
+    /// since a lost change's steps were made. Only as far back as this copy keeps them.
+    pub fn applied_since(&self, seq: u64) -> Vec<&S> {
+        self.recent.iter().filter(|a| a.seq > seq).flat_map(|a| a.steps.iter()).collect()
+    }
+
+    fn note_lost(&mut self, steps: Vec<S>, seq: u64) {
         if steps.is_empty() {
             return;
         }
         if self.lost_open {
-            if let Some(last) = self.lost.back_mut() {
+            if let Some(last) = self.lost.back_mut().filter(|l| l.seq == seq) {
                 last.steps.extend(steps);
                 return;
             }
         }
         self.lost_open = true;
         self.lost_count += 1;
-        self.lost.push_back(Lost { id: self.lost_count, steps });
+        self.lost.push_back(Lost { id: self.lost_count, steps, seq });
         if self.lost.len() > LOST_KEPT {
             self.lost.pop_front();
         }
@@ -240,13 +251,13 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
         // Changes that stopped fitting when others' arrived are dropped here, never sent. What
         // they added to the layer's own tables stays here, so it still goes, on its own.
         if p.applied.is_none() {
-            let lost = std::mem::take(&mut p.last);
+            let (lost, seq) = (std::mem::take(&mut p.last), p.last_seq);
             if p.extra.is_null() {
                 r.pending.pop_front();
             } else {
                 p.applied = Some(Vec::new());
             }
-            r.note_lost(lost);
+            r.note_lost(lost, seq);
             continue;
         }
         let steps = p.applied.as_deref().unwrap_or_default();
@@ -281,7 +292,7 @@ fn stage_outbox<V: Shared>(v: &mut V, r: &mut Replica<V::Step>) {
         return;
     }
     let steps = std::mem::take(&mut r.outbox);
-    r.pending.push_back(Pending { id: String::new(), base: 0, sent: None, extra, applied: Some(steps), last: Vec::new() });
+    r.pending.push_back(Pending { id: String::new(), base: 0, sent: None, extra, applied: Some(steps), last: Vec::new(), last_seq: 0 });
 }
 
 /// Applies a change from the relay: `{ seq, client, id, base, steps }`. Returns whether the
@@ -305,15 +316,19 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
         }
         before.reverse();
         let mine = client == r.client;
+        let prev = r.seq;
         // This copy's own change, back from the relay: what it held here if it doesn't apply.
         let mut back = None;
         if mine && r.pending.front().is_some_and(|p| p.sent.is_some() && p.id == id) {
             let p = r.pending.pop_front().expect("a pending change");
-            back = Some(before.remove(0).unwrap_or(p.last));
+            back = Some(match before.remove(0) {
+                Some(steps) => (steps, prev),
+                None => (p.last, p.last_seq),
+            });
         }
         let applied = apply(v, &op["steps"], &mut r.media, Some(&since(&r.recent, base, &client)));
         match (&applied, back) {
-            (None, Some(steps)) => r.note_lost(steps),
+            (None, Some((steps, seq))) => r.note_lost(steps, seq),
             (Some(_), Some(_)) => r.lost_open = false,
             _ => {}
         }
@@ -359,10 +374,13 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                     apply(v, &body, &mut r.media, Some(&past))
                 }),
             };
-            lost |= p.applied.is_none();
+            // Only a change that stops fitting now takes those after it along: one that had
+            // stopped before was gone when they were made.
             if p.applied.is_none() {
                 if let Some(steps) = &old {
+                    lost = true;
                     p.last = steps.clone();
+                    p.last_seq = prev;
                 }
             }
             earlier.extend(old.into_iter().flatten());

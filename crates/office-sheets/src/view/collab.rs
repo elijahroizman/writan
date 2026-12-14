@@ -190,11 +190,12 @@ impl SheetsView {
     pub fn collab_lost(&self) -> Value {
         let Some(r) = &self.replica else { return json!([]) };
         let item = |l: &Lost<CStep>| {
-            let sheet = |i: usize| self.sheets().get(i).map(|s| s.name.clone());
+            let since = r.applied_since(l.seq);
+            let sheet = |i: usize| self.map_sheet(i, &since).and_then(|i| self.sheets().get(i)).map(|s| s.name.clone());
             match l.steps.as_slice() {
                 [CStep::Cells { sheet: i, cells }, ..] => {
                     let count: usize = l.steps.iter().map(|s| if let CStep::Cells { cells, .. } = s { cells.len() } else { 0 }).sum();
-                    json!({ "id": l.id, "what": "cells", "sheet": sheet(*i), "at": cells.first().map(|c| c.0.to_string()), "cells": count, "restore": self.put_back(&l.steps).is_some() })
+                    json!({ "id": l.id, "what": "cells", "sheet": sheet(*i), "at": cells.first().map(|c| c.0.to_string()), "cells": count, "restore": self.put_back(l).is_some() })
                 }
                 [CStep::Sheet { sheet: i, .. } | CStep::Charts { sheet: i, .. }, ..] => {
                     json!({ "id": l.id, "what": "sheet", "sheet": sheet(*i), "restore": false })
@@ -216,6 +217,8 @@ impl SheetsView {
                 for (at, _, cell) in cells {
                     put_cell(&mut self.sheets_mut()[*sheet], *at, cell.clone());
                 }
+                let at: Vec<CellRef> = cells.iter().map(|c| c.0).collect();
+                self.cells_changed(*sheet, &at);
             }
         }
         self.record(steps, before);
@@ -231,11 +234,14 @@ impl SheetsView {
 
     /// Steps that make a lost change's cells say what this copy had in them again: `None` when
     /// it changed more than cells, or a sheet that's gone, or nothing would change.
-    fn put_back(&self, lost: &[CStep]) -> Option<Vec<CStep>> {
+    fn put_back(&self, lost: &Lost<CStep>) -> Option<Vec<CStep>> {
+        // Where its sheets are now: sheets added, removed or moved since move them.
+        let since = self.replica.as_ref()?.applied_since(lost.seq);
         // What each cell had here last, by sheet: a later step on a cell is the later word.
         let mut mine: Vec<(usize, CellValues)> = Vec::new();
-        for step in lost {
+        for step in &lost.steps {
             let CStep::Cells { sheet, cells } = step else { return None };
+            let sheet = &self.map_sheet(*sheet, &since)?;
             let at = match mine.iter().position(|(s, _)| s == sheet) {
                 Some(at) => at,
                 None => {
@@ -796,6 +802,28 @@ mod tests {
         room.sync();
         room.agree();
         assert_eq!(room.views[0].sheets()[0].value(CellRef::new(1, 0)), &Value::Text("first".into()));
+    }
+
+    #[test]
+    fn putting_cells_back_finds_their_sheet_after_sheets_move() {
+        let mut room = Room::new(&book(), 2);
+        room.views[0].add_sheet();
+        room.sync();
+        room.views[0].set_input(0, CellRef::new(0, 0), "first");
+        room.views[1].set_input(0, CellRef::new(0, 0), "second");
+        room.sync();
+        // Sheet1 moves after the new sheet before the lost value is put back.
+        room.views[0].move_sheet(0, 1);
+        room.sync();
+        let names: Vec<String> = room.views[1].sheets().iter().map(|s| s.name.clone()).collect();
+        assert_eq!(room.views[1].collab_lost()[0]["sheet"], names[1].as_str());
+        let revision = room.views[1].revision();
+        assert!(room.views[1].collab_restore(1));
+        assert!(room.views[1].revision() > revision, "the grid draws again at once");
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[0].sheets()[1].value(CellRef::new(0, 0)), &Value::Text("second".into()));
+        assert_eq!(room.views[0].sheets()[0].cell(CellRef::new(0, 0)), None);
     }
 
     #[test]

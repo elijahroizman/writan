@@ -23,7 +23,7 @@ These need two people to do the same rare thing within the time a change takes t
 
 - **New Word lists at the same moment** can get the same numbering id on different copies. The copies then disagree about which list it is. A fix sends a list's definition with an identity of its own and maps it to a local id.
 - **New headers or footers at the same moment** can get the same story index. Same fix: name the story by section and slot, not by index.
-- **Notes typed while someone reorders slides** can land on the slide that took its place, since notes are found by index and, failing that, by their own fingerprint (empty notes all look alike). A fix sends the slide's identity with the notes step.
+- **Undoing notes while someone reorders slides** can land on the slide that took its place, since undo finds notes by index and, failing that, by their own fingerprint (empty notes all look alike). A notes change from another copy moves past the slides added or moved before it and is checked only there.
 - **Adding notes to a duplicated slide** names its part. Taking that change back leaves the name, which can make a concurrent deck change fail on that copy alone.
 - **A change of several Word splices** moves each one past others' changes on its own, not past its own earlier splices too. Its intent can be off near structural edits; the fingerprint check stops it landing on content that differs.
 - **Origin-only changes don't count as conflicts.** Fingerprints leave out each node's unread XML, so a stale text edit can replace a paragraph whose only change was in markup the model doesn't read.
