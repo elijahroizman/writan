@@ -114,6 +114,8 @@ pub async fn set_app_icon<R: tauri::Runtime>(
         let rgba = image.rgba().to_vec();
         let width = image.width();
         let height = image.height();
+        #[cfg(target_os = "linux")]
+        let image = window_icon(image, &rgba);
         for window in app.webview_windows().into_values() {
             window.set_icon(image.clone()).map_err(|e| e.to_string())?;
         }
@@ -242,6 +244,7 @@ fn apply_macos_icon(
                     if workspace.setIcon_forFile_options(image.as_deref(), &bundle_ns, opts) {
                         workspace.noteFileSystemChanged_(&bundle_ns);
                         touch_path(&bundle_path);
+                        refresh_dock_soon();
                         if let Some(ref sp) = state_path {
                             let next = MacBundleState {
                                 bundle: bundle_path.to_string_lossy().into_owned(),
@@ -260,6 +263,7 @@ fn apply_macos_icon(
                     if cleared || !bundle_path.join(MAC_ICON_FILE).exists() {
                         workspace.noteFileSystemChanged_(&bundle_ns);
                         touch_path(&bundle_path);
+                        refresh_dock_soon();
                         if let Some(ref sp) = state_path {
                             let _ = std::fs::remove_file(sp);
                         }
@@ -272,6 +276,105 @@ fn apply_macos_icon(
     // NSApplication accepts nil to restore the bundle's default icon.
     unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(image.as_deref()) };
     Ok(())
+}
+
+/// Counts bundle icon changes, so only the last of a quick run of them restarts the Dock.
+#[cfg(target_os = "macos")]
+static DOCK_CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The change the Dock last showed. Held while the Dock refreshes, so quitting waits for one
+/// that's under way.
+#[cfg(target_os = "macos")]
+static DOCK_SHOWN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+/// The Dock keeps its own picture of each tile's icon in `com.apple.dock.iconcache` and never
+/// reads a bundle's custom icon again: not on `noteFileSystemChanged`, a re-registration with
+/// Launch Services, a relaunch or a restart of the Dock. So once Writan quits, its tile shows the
+/// icon it had when it was added to the Dock (WRI-49). Deleting that cache and restarting the Dock
+/// is what makes it read the icon again. Waits for a quick run of changes to end, so the Dock
+/// restarts once; `refresh_dock_on_exit` covers quitting before then.
+#[cfg(target_os = "macos")]
+fn refresh_dock_soon() {
+    use std::sync::atomic::Ordering;
+    let change = DOCK_CHANGES.fetch_add(1, Ordering::SeqCst) + 1;
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        if DOCK_CHANGES.load(Ordering::SeqCst) == change {
+            refresh_dock(change);
+        }
+    });
+}
+
+/// Refreshes the Dock now when an icon change hasn't reached it yet, as Writan quits.
+#[cfg(target_os = "macos")]
+pub fn refresh_dock_on_exit() {
+    let change = DOCK_CHANGES.load(std::sync::atomic::Ordering::SeqCst);
+    refresh_dock(change);
+}
+
+#[cfg(target_os = "macos")]
+fn refresh_dock(change: u64) {
+    use std::process::{Command, Stdio};
+    let mut shown = DOCK_SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if *shown == change {
+        return;
+    }
+    // A Writan the Dock doesn't show (not kept in the Dock, not among recent apps) leaves it
+    // alone, and the change stays pending in case it's added before Writan quits.
+    let Some(id) = objc2_foundation::NSBundle::mainBundle().bundleIdentifier() else {
+        return;
+    };
+    let prefs = Command::new("/usr/bin/defaults")
+        .args(["export", "com.apple.dock", "-"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    if !prefs.is_ok_and(|out| dock_shows(&String::from_utf8_lossy(&out.stdout), &id.to_string())) {
+        return;
+    }
+    // Without the cache gone, a restarted Dock would show the same old icon.
+    let Some(cache) = darwin_user_cache_dir() else {
+        return;
+    };
+    match std::fs::remove_file(cache.join("com.apple.dock.iconcache")) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return,
+        _ => {}
+    }
+    let restarted = Command::new("/usr/bin/killall")
+        .arg("Dock")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if restarted.is_ok_and(|status| status.success()) {
+        *shown = change;
+    }
+}
+
+/// Whether the Dock's preferences (`defaults export com.apple.dock -`) hold a tile for this app,
+/// kept in the Dock or among its recent apps.
+#[cfg(any(target_os = "macos", test))]
+fn dock_shows(prefs: &str, bundle_id: &str) -> bool {
+    !bundle_id.is_empty() && prefs.contains(&format!("<string>{bundle_id}</string>"))
+}
+
+/// The per-user cache folder (`/var/folders/…/C/`) the Dock keeps its icon cache in.
+#[cfg(target_os = "macos")]
+fn darwin_user_cache_dir() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0u8; 1024];
+    let len = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_CACHE_DIR,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    if len == 0 || len > buf.len() {
+        return None;
+    }
+    buf.truncate(len - 1);
+    let dir = PathBuf::from(std::ffi::OsStr::from_bytes(&buf));
+    dir.is_absolute().then_some(dir)
 }
 
 // ---------------------------------------------------------------------------
@@ -476,6 +579,22 @@ fn sync_linux_hicolor(
         let _ = write_atomic(record, &json);
     }
     Ok(changed)
+}
+
+/// The largest window icon GTK sends to X11. GTK 3 drops an icon list over 262144 32-bit words,
+/// and a 512 px icon is 262146 with its size, so the window would get no icon and the taskbar
+/// would keep the launcher's. 256 px is more than any taskbar draws.
+#[cfg(target_os = "linux")]
+const LINUX_WINDOW_ICON: u32 = 256;
+
+#[cfg(target_os = "linux")]
+fn window_icon(image: tauri::image::Image<'static>, rgba: &[u8]) -> tauri::image::Image<'static> {
+    let (width, height) = (image.width(), image.height());
+    if width <= LINUX_WINDOW_ICON && height <= LINUX_WINDOW_ICON {
+        return image;
+    }
+    let side = LINUX_WINDOW_ICON;
+    tauri::image::Image::new_owned(resize_rgba(rgba, width, height, side, side), side, side)
 }
 
 #[cfg(target_os = "linux")]
@@ -930,6 +1049,22 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finds_the_app_in_the_dock_preferences() {
+        let prefs = r#"<dict>
+	<key>persistent-apps</key>
+	<array><dict><key>tile-data</key><dict>
+		<key>bundle-identifier</key>
+		<string>com.eliroizman.workspace</string>
+	</dict></dict></array>
+</dict>"#;
+        assert!(dock_shows(prefs, "com.eliroizman.workspace"));
+        // Another app whose ID starts the same isn't Writan.
+        assert!(!dock_shows(prefs, "com.eliroizman"));
+        assert!(!dock_shows(prefs, "com.apple.Safari"));
+        assert!(!dock_shows(prefs, ""));
     }
 
     #[test]
