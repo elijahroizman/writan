@@ -22,14 +22,16 @@ export interface DocumentPicture {
  */
 export type ReplacePicture = (key: string, bytes: Uint8Array, type: 'image/png' | 'image/jpeg', reshape?: number) => string | null
 
-/** Open picture tabs by document tab and picture key, so a second open shows the same tab. */
-const open = new Map<string, string>()
+/** Each open picture tab: its document's tab, and every key its picture has had there. */
+const open = new Map<string, { owner: string; versions: { key: string; shape: number | null }[] }>()
 
 /** Opens `picture` from the document in tab `owner` in the Images editor. */
 export async function editPicture(owner: string, picture: DocumentPicture, replace: ReplacePicture): Promise<void> {
   const ws = useWorkspace.getState()
-  const shown = open.get(`${owner}\n${picture.key}`)
-  if (shown && ws.tabs.some((t) => t.id === shown)) return ws.activate(shown)
+  for (const id of open.keys()) if (!ws.tabs.some((t) => t.id === id)) open.delete(id)
+  for (const [id, entry] of open) {
+    if (entry.owner === owner && entry.versions.some((v) => v.key === picture.key)) return ws.activate(id)
+  }
 
   // The Images editor writes PNG and JPEG; anything else opens as one of those.
   let bytes = picture.bytes
@@ -47,21 +49,22 @@ export async function editPicture(owner: string, picture: DocumentPicture, repla
   const ownerTitle = useWorkspace.getState().tabs.find((t) => t.id === owner)?.title
   if (!ownerTitle) return
 
-  let key = picture.key
-  let shape = aspect(bytes)
+  // Newest last. Undo in the document can bring back an older one, so saving looks for each in turn.
+  const versions = [{ key: picture.key, shape: aspect(bytes) }]
   const id = useWorkspace.getState().openPicture(owner, bytes, `Picture in ${ownerTitle}.${format === 'jpeg' ? 'jpg' : 'png'}`, (edited) => {
     const type = sniffPicture(edited) === 'jpeg' ? 'image/jpeg' : 'image/png'
-    const next = aspect(edited)
-    const reshape = next && shape && Math.abs(next - shape) > 0.005 * Math.max(next, shape) ? next : undefined
-    const now = replace(key, edited, type, reshape)
-    if (now === null) return false
-    open.delete(`${owner}\n${key}`)
-    key = now
-    shape = next
-    open.set(`${owner}\n${key}`, id)
-    return true
+    const shape = aspect(edited)
+    for (let i = versions.length - 1; i >= 0; i--) {
+      const was = versions[i]
+      const now = replace(was.key, edited, type, shape && was.shape && shape !== was.shape ? shape : undefined)
+      if (now !== null) {
+        versions.push({ key: now, shape })
+        return true
+      }
+    }
+    return false
   })
-  open.set(`${owner}\n${key}`, id)
+  open.set(id, { owner, versions })
 }
 
 /** Height over width, or null when the bytes don't say. */

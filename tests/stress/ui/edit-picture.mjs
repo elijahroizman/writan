@@ -84,6 +84,10 @@ try {
   assert.equal(after.widthEmu, before.widthEmu, 'the picture keeps its width')
   assert.ok(Math.abs(after.heightEmu - before.widthEmu * 2) < 2, `the turned picture is twice as tall as wide: ${JSON.stringify(after)}`)
   assert.equal((await tabs(page)).find((t) => t.id === word).dirty, true, 'the document has an unsaved change')
+  // Saving again with nothing new changes nothing in the document.
+  await page.keyboard.press(`${mod}+s`)
+  await page.waitForTimeout(300)
+  assert.equal((await page.evaluate(() => window.__docxEditor.state.image)).media, after.media, 'a second save adds nothing')
   await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), word)
   if (shots) await shot(page, join(shots, 'word-after.png'), `${view} .docx-page img`)
   await page.evaluate(() => window.__docxEditor.run({ cmd: 'undo' }))
@@ -91,6 +95,11 @@ try {
   assert.equal(undone?.media, before.media, 'one undo takes the whole edit back')
   assert.equal(undone?.heightEmu, before.heightEmu)
   // The picture tab still saves into the document after the undo: its picture is found by what it was.
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), wordPicture.id)
+  await turnAndSave(word)
+  const again = await page.evaluate(() => window.__docxEditor.state.image)
+  assert.ok(again.media !== before.media && again.media !== after.media, 'the picture saves again after an undo')
+  assert.ok(Math.abs(again.heightEmu - before.heightEmu) < 2, `turned twice, the picture is wide again: ${JSON.stringify(again)}`)
   await closePicture(wordPicture)
 
   // ── PowerPoint: the Edit button in the inspector.
@@ -123,20 +132,25 @@ try {
   await page.locator(`${view} .cm-content`).waitFor({ timeout: 15000 })
   const uri = `data:image/png;base64,${Buffer.from(png).toString('base64')}`
   await page.locator(`${view} .cm-content`).click()
-  await page.keyboard.insertText(`Before\n\n![chart](${uri})\n`)
+  // The same picture twice: double-clicking the second edits the second.
+  await page.keyboard.insertText(`Before\n\n![first](${uri})\n\n![chart](${uri})\n`)
   await page.locator(`${view} .canvas-bar button[title^="Edit with preview"]`).click()
-  const mdImg = page.locator(`${view} .md-preview img`).first()
+  const mdImg = page.locator(`${view} .md-preview img`).nth(1)
   await mdImg.waitFor({ timeout: 15000 })
   const source = () => page.evaluate(async (id) => new TextDecoder().decode(await window.__workspace.getEditor(id).getBytes()), notes)
   const mdBefore = await source()
   await mdImg.dblclick()
   const mdPicture = await turnAndSave(notes)
   const mdAfter = await source()
-  assert.ok(!mdAfter.includes(uri) && /!\[chart\]\(data:image\/png;base64,[^)]+\)/.test(mdAfter), 'the text holds the edited picture')
+  assert.ok(mdAfter.includes(`![first](${uri})`) && !mdAfter.includes(`![chart](${uri})`) && /!\[chart\]\(data:image\/png;base64,[^)]+\)/.test(mdAfter), 'the text holds the edited picture, in the second place only')
   await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), notes)
   await page.locator(`${view} .cm-content`).click()
   await page.keyboard.press(`${mod}+z`)
   assert.equal(await source(), mdBefore, 'one undo takes the whole edit back')
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), mdPicture.id)
+  await turnAndSave(notes)
+  const mdAgain = await source()
+  assert.ok(mdAgain !== mdBefore && mdAgain.includes(`![first](${uri})`), 'the picture saves again after an undo')
 
   // Closing the document closes its picture first (the document then asks about its own changes).
   await page.evaluate((id) => void window.__workspace.useWorkspace.getState().closeTab(id), notes)

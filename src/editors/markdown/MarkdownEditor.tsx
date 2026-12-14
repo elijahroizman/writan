@@ -120,6 +120,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   findOpenRef.current = findOpen
   const savedDoc = useRef<Text | null>(null)
   const viewRef = useRef<EditorView | null>(null)
+  /** Where pictures opened in the Images editor start in the source, kept up to date as it changes. */
+  const pictureSpots = useRef(new Set<{ pos: number }>())
   const sourceHost = useRef<HTMLDivElement>(null)
   const previewRef = useRef<HTMLDivElement>(null)
   const articleRef = useRef<HTMLElement>(null)
@@ -534,6 +536,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           syntaxHighlighting(highlight),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) {
+              for (const spot of pictureSpots.current) spot.pos = u.changes.mapPos(spot.pos, -1)
               file.update(u.changes)
               const saved = savedDoc.current
               const isDirty = saved ? u.state.doc.length !== saved.length || !u.state.doc.eq(saved) : true
@@ -621,7 +624,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     const img = (e.target as HTMLElement).closest('img')
     const raw = img?.dataset.writanSrc ?? img?.getAttribute('src') ?? ''
     const embedded = /^data:image\/[\w.+-]+;base64,/i.exec(raw)
-    if (embedded) {
+    const view = viewRef.current
+    if (embedded && img && view) {
       e.preventDefault()
       let bytes: Uint8Array
       try {
@@ -629,13 +633,24 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       } catch {
         return
       }
+      // This picture's place in the source: its block's first line, then the same picture before it in that block.
+      const block = img.closest<HTMLElement>('[data-line]')
+      const line = Number(block?.dataset.line)
+      const text = view.state.doc.toString()
+      let at = Number.isInteger(line) && line >= 0 && line < view.state.doc.lines ? view.state.doc.line(line + 1).from - 1 : -1
+      const same = block ? Array.from(block.querySelectorAll('img')).filter((i) => (i.dataset.writanSrc ?? i.getAttribute('src')) === raw) : [img]
+      for (let n = Math.max(0, same.indexOf(img)); n >= 0 && (at = text.indexOf(raw, at + 1)) >= 0; n--);
+      if (at < 0) return
+      const spot = { pos: at }
+      pictureSpots.current.add(spot)
       void editPicture(tab.id, { key: raw, bytes, name: 'picture' }, (key, edited, type) => {
-        const view = viewRef.current
-        const at = view?.state.doc.toString().indexOf(key) ?? -1
-        if (!view || at < 0) return null
+        const now = viewRef.current
+        if (!now || now.state.doc.sliceString(spot.pos, spot.pos + key.length) !== key) return null
         const next = `data:${type};base64,${toBase64(edited)}`
+        const from = spot.pos
         // Its own undo step, never joined to typing just before it.
-        view.dispatch({ changes: { from: at, to: at + key.length, insert: next }, annotations: isolateHistory.of('full') })
+        now.dispatch({ changes: { from, to: from + key.length, insert: next }, annotations: isolateHistory.of('full') })
+        spot.pos = from
         return next
       })
     } else if (raw && tab.path && !tab.path.startsWith('browser:') && !/^(https?:|blob:)/i.test(raw)) {
