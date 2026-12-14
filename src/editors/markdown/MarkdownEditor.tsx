@@ -644,7 +644,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       ensureSyntaxTree(view.state, doc.length, 1000)?.iterate({
         from,
         enter: (node) => {
-          if (node.name === 'URL' && node.node.parent?.name === 'Image' && doc.sliceString(node.from, node.to) === raw) found.push(node.from)
+          if (node.name !== 'URL' || node.node.parent?.name !== 'Image') return
+          // `![…](<data:…>)` puts the address in angle brackets.
+          const url = doc.sliceString(node.from, node.to)
+          if (url === raw) found.push(node.from)
+          else if (url === `<${raw}>`) found.push(node.from + 1)
         },
       })
       const at = found[Math.max(0, same.indexOf(img))]

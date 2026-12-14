@@ -1681,12 +1681,26 @@ impl SlidesView {
                 _ => false,
             })
         }
-        fn replace(frames: &mut [Frame], media: &str, id: &str, reshape: Option<f64>) {
+        /// The pictures showing `media` whose box comes from the layout (a placeholder's).
+        fn boxless<'a>(frames: &'a [Frame], media: &str, out: &mut Vec<&'a Frame>) {
+            for f in frames {
+                match &f.content {
+                    FrameContent::Picture { image } if image.media == media && f.shape.xfrm.is_none() => out.push(f),
+                    FrameContent::Group { frames } => boxless(frames, media, out),
+                    _ => {}
+                }
+            }
+        }
+        fn replace(frames: &mut [Frame], media: &str, id: &str, reshape: Option<f64>, boxes: &[(u32, Xfrm)]) {
             for f in frames {
                 match &mut f.content {
                     FrameContent::Picture { image } if image.media == media => {
                         image.media = id.to_string();
                         let Some(ratio) = reshape else { continue };
+                        // A picture in a placeholder needs a box of its own to change.
+                        if f.shape.xfrm.is_none() {
+                            f.shape.xfrm = boxes.iter().find(|(frame, _)| *frame == f.id).map(|(_, x)| x.clone());
+                        }
                         if let Some(x) = f.shape.xfrm.as_mut() {
                             x.height = Emu(((x.width.0 as f64) * ratio).round().max(1.0) as i64);
                             image.width = x.width;
@@ -1698,7 +1712,7 @@ impl SlidesView {
                             f.origin = Origin::new(origin);
                         }
                     }
-                    FrameContent::Group { frames } => replace(frames, media, id, reshape),
+                    FrameContent::Group { frames } => replace(frames, media, id, reshape, boxes),
                     _ => {}
                 }
             }
@@ -1715,24 +1729,13 @@ impl SlidesView {
         }
         for slide in slides {
             let id = id.clone();
-            // A picture in a placeholder takes its box from the layout: it needs a box of its own to change.
-            let boxes: Vec<(u32, Xfrm)> = match (reshape, self.slides().get(slide)) {
-                (Some(_), Some(s)) => s
-                    .frames
-                    .iter()
-                    .filter(|f| f.shape.xfrm.is_none() && matches!(&f.content, FrameContent::Picture { image } if image.media == media))
-                    .filter_map(|f| crate::resolve_xfrm(&self.doc, s, f).map(|x| (f.id, x)))
-                    .collect(),
-                _ => Vec::new(),
-            };
-            self.change_slide(slide, None, |s| {
-                for (frame, x) in boxes {
-                    if let Some(f) = s.frames.iter_mut().find(|f| f.id == frame) {
-                        f.shape.xfrm = Some(x);
-                    }
-                }
-                replace(&mut s.frames, media, &id, reshape)
-            });
+            let mut boxes = Vec::new();
+            if let (Some(_), Some(s)) = (reshape, self.slides().get(slide)) {
+                let mut frames = Vec::new();
+                boxless(&s.frames, media, &mut frames);
+                boxes = frames.into_iter().filter_map(|f| crate::resolve_xfrm(&self.doc, s, f).map(|x| (f.id, x))).collect();
+            }
+            self.change_slide(slide, None, |s| replace(&mut s.frames, media, &id, reshape, &boxes));
         }
         if grouped {
             self.end_group();

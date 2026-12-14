@@ -148,6 +148,11 @@ try {
   await page.locator(`${view} .cm-content`).click()
   await page.keyboard.press(`${mod}+z`)
   assert.equal(await source(), mdBefore, 'one undo takes the whole edit back')
+  // The picture the undo brought back is still the one in that tab.
+  await page.waitForFunction(([v, u]) => document.querySelectorAll(`${v} .md-preview img`)[1]?.getAttribute('src') === u, [view, uri], { timeout: 10000 })
+  await mdImg.dblclick()
+  await page.waitForFunction((id) => window.__workspace.useWorkspace.getState().activeId === id, mdPicture.id, { timeout: 10000 })
+  assert.equal(await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.filter((t) => t.embeddedIn).length), 1, 'no second tab for the same picture')
   await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), mdPicture.id)
   await turnAndSave(notes)
   const mdAgain = await source()
