@@ -989,10 +989,19 @@ jobs:
           touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*
           node scripts/engine.mjs
           npx vite build --outDir "$RUNNER_TEMP/perf-dists/this" --emptyOutDir
+      # The two builds share most assets. Compress them together with a 128 MiB window
+      # so zstd can match files across builds instead of deflating each file separately.
+      - name: Pack both builds
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/perf-dists"
+          tar --exclude='.*' --hard-dereference -cf - main this | zstd -q -3 --long=27 -o "$RUNNER_TEMP/perf-dists.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
           name: perf-dists
-          path: ${{ runner.temp }}/perf-dists
+          path: ${{ runner.temp }}/perf-dists.tar.zst
+          compression-level: 0
+          if-no-files-found: error
           # Long enough to rerun one comparison job the next week.
           retention-days: 7
 
@@ -1022,6 +1031,11 @@ jobs:
         with:
           name: perf-dists
           path: ${{ runner.temp }}/perf-dists
+      - name: Unpack both builds
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/perf-dists"
+          zstd -qdc perf-dists.tar.zst | tar -xf -
       - name: Playwright version
         id: playwright
         run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
@@ -1089,6 +1103,11 @@ jobs:
         with:
           name: perf-dists
           path: ${{ runner.temp }}/perf-dists
+      - name: Unpack both builds
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/perf-dists"
+          zstd -qdc perf-dists.tar.zst | tar -xf -
       - name: Compare with main
         run: node scripts/perf-compare.mjs --webkit "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
