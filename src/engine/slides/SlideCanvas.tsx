@@ -275,13 +275,14 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
     const word = spelling?.slide === engine.slides[st.active]?.id ? slideWordAt(spelling, at.x, at.y) : null
     if (word) {
       const { clientX: x, clientY: y } = e
-      const select = () => run({ cmd: 'selectText', id: Number(word.frame), anchor: [word.path, word.start], focus: [word.path, word.end] })
-      // The word is selected, as other apps do, so the correction replaces it.
-      select()
-      void spellingMenu(word.word, (w) => {
-        select()
-        run({ cmd: 'insertText', text: w })
-      }).then((items) => items.length && setMenu({ x, y, items }))
+      const anchor = [word.path, word.start]
+      const focus = [word.path, word.end]
+      // The word is selected, as other apps do. A word in a group can't be, as its text isn't
+      // edited in place, and the correction replaces the word wherever it is.
+      run({ cmd: 'selectText', id: Number(word.frame), anchor, focus })
+      void spellingMenu(word.word, (w) => run({ cmd: 'replaceText', id: Number(word.frame), anchor, focus, text: w })).then(
+        (items) => items.length && setMenu({ x, y, items }),
+      )
       return
     }
     if (!st.editing) {

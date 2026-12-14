@@ -5,6 +5,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PeerBox, together } from '../../collab/cursors'
 import { usePlaces } from '../../collab/state'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
+import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { isMac } from '../../lib/platform'
 import { useEngineSelector } from '../selector'
 import { darkHtml, useDarkPage } from '../pageColors'
@@ -801,6 +802,9 @@ function CellEditor({
   onCancel: () => void
 }) {
   const ref = useRef<HTMLTextAreaElement>(null)
+  // A formula isn't prose.
+  const prose = !value.startsWith('=')
+  const nativeSpelling = useFieldSpelling(ref, () => !ref.current?.value.startsWith('='), value)
   // Focused before the next key arrives, so a fast typist's second letter lands here.
   useLayoutEffect(() => {
     const el = ref.current!
@@ -816,7 +820,7 @@ function CellEditor({
       data-engine-input=""
       value={value}
       style={style}
-      spellCheck={false}
+      spellCheck={nativeSpelling && prose}
       onMouseDown={(e) => e.stopPropagation()}
       onFocus={(e) => hooks?.onFocus(e.currentTarget)}
       onSelect={(e) => hooks?.onCaret(e.currentTarget)}

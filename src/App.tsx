@@ -23,6 +23,7 @@ import { canShare } from './components/ShareButton'
 import { startFolderPalette } from './lib/folderFiles'
 import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind, usesOcr } from './lib/convertMeta'
 import { Dialogs } from './components/Dialogs'
+import { FloatingMenuHost } from './components/FloatingMenu'
 import { TitleBar } from './components/TitleBar'
 import { EditorSlot, loadEditor, OFFICE_KINDS } from './components/EditorSlot'
 import type { DocKind } from './lib/kinds'
@@ -1077,6 +1078,7 @@ export default function App() {
       )}
       <ArrivalsHost />
       <AskHost />
+      <FloatingMenuHost />
       <Dialogs />
       {dropHover && (
         <div className="drop-overlay">
