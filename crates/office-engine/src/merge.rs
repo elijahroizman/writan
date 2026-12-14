@@ -24,24 +24,35 @@ fn origin_text(o: &Origin) -> Option<String> {
         let mut e = e.clone();
         e.remove_attr(ns::W14, "paraId");
         e.remove_attr(ns::W14, "textId");
+        e.attrs.retain(|a| !(a.is_ns_decl() && ns::same(&a.value, ns::W14)));
         e.to_xml_string()
     })
 }
 
-/// `x` as a change sends it, origins and all, without Word paragraph ids (see [`origin_text`]).
-fn sent<T: Serialize + ?Sized>(x: &T) -> String {
-    let json = office_core::model::wire::encode(&[], || serde_json::to_string(x).unwrap_or_default());
-    let mut out = String::with_capacity(json.len());
-    let mut rest = json.as_str();
-    // In the JSON, an attribute's quotes are escaped: `w14:paraId=\"1A2B3C4D\"`.
-    while let Some(at) = ["w14:paraId=\\\"", "w14:textId=\\\""].iter().filter_map(|k| rest.find(k).map(|i| (i, k.len()))).min() {
-        let (i, len) = at;
-        out.push_str(&rest[..i]);
-        rest = &rest[i + len..];
-        rest = rest.find("\\\"").map_or("", |j| &rest[j + 2..]);
+/// `x` as a change sends it, origins and all (each in its place), for comparing: without the
+/// hashes of what was read (`readAs`), which differ from copy to copy, or the Word paragraph
+/// ids in origins (see [`origin_text`]).
+fn sent<T: Serialize + ?Sized>(x: &T) -> serde_json::Value {
+    fn clean(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(map) => {
+                if map.get("readAs").is_some_and(|r| r.is_number() || r.is_null()) {
+                    map.remove("readAs");
+                }
+                if let (1, Some(serde_json::Value::String(xml))) = (map.len(), map.get_mut("x")) {
+                    if let Ok(e) = office_core::xml::parse_element(xml) {
+                        *xml = origin_text(&Origin::new(e)).unwrap_or_default();
+                    }
+                }
+                map.values_mut().for_each(clean);
+            }
+            serde_json::Value::Array(list) => list.iter_mut().for_each(clean),
+            _ => {}
+        }
     }
-    out.push_str(rest);
-    out
+    let mut v = office_core::model::wire::encode(&[], || serde_json::to_value(x).unwrap_or_default());
+    clean(&mut v);
+    v
 }
 
 /// Whether two values are the same, origins included (the model's own equality leaves them out).
@@ -350,6 +361,30 @@ mod tests {
         let plain = para("x");
         assert!(!same(&vec![with.clone(), plain.clone()], &vec![plain.clone(), with.clone()]));
         assert!(same(&vec![with.clone(), plain.clone()], &vec![with, plain]));
+    }
+
+    #[test]
+    fn same_ignores_read_as_and_word_para_ids() {
+        use office_core::model::{Fingerprint, Origin, Slide};
+        use office_core::xml::parse_element;
+        let mut a = Slide { part: Some("ppt/slides/slide1.xml".into()), read_as: Fingerprint(Some(111)), ..Default::default() };
+        let mut b = a.clone();
+        b.read_as = Fingerprint(Some(222));
+        assert!(same(&a, &b));
+        b.read_as = Fingerprint(None);
+        assert!(same(&a, &b));
+        a.read_as = Fingerprint(None);
+        assert!(same(&a, &b));
+
+        let mut p1 = para("hi");
+        p1.origin = Origin::new(
+            parse_element(&format!(r#"<w:p xmlns:w="{}" xmlns:w14="{}" w14:paraId="1A2B3C4D" w14:textId="77777777"/>"#, ns::W, ns::W14))
+                .unwrap(),
+        );
+        let mut p2 = para("hi");
+        p2.origin = Origin::new(parse_element(&format!(r#"<w:p xmlns:w="{}"/>"#, ns::W)).unwrap());
+        assert_eq!(origin_text(&p1.origin), origin_text(&p2.origin));
+        assert!(same(&p1, &p2));
     }
 
     #[test]
