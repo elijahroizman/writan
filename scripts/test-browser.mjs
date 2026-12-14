@@ -77,6 +77,7 @@ const all = [
   'tests/stress/ui/word-spelling.mjs',
   'tests/stress/ui/editor-subscriptions.mjs',
   'tests/stress/ui/markdown-preview.mjs',
+  'tests/stress/ui/edit-picture.mjs',
   'tests/stress/ui/recovery-oplog.mjs',
   'tests/stress/ui/updater.mjs',
 ]

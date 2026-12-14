@@ -1454,6 +1454,49 @@ fn linked_excel_table_and_image_round_trip_update_and_unlink() {
 }
 
 #[test]
+fn an_edited_picture_replaces_the_old_one_in_one_undoable_step() {
+    let mut v = SlidesView::open(&deck(&[&[], &[]])).unwrap();
+    let id = v.insert_image(CLIPBOARD_PNG.to_vec(), "image/png", 200.0, 100.0, "Photo");
+    let frame = |v: &SlidesView| {
+        let f = super::find_frame(&v.slides()[0].frames, id).expect("the frame is there").clone();
+        let FrameContent::Picture { image } = &f.content else { panic!("a picture") };
+        (image.media.clone(), f.shape.xfrm.clone().expect("placed"))
+    };
+    let (media, _) = frame(&v);
+    v.crop_picture(id, [0.0, 0.0, 0.5, 0.0], Boxed { x: 10.0, y: 10.0, w: 100.0, h: 100.0, rot: 0.0, flip_h: false, flip_v: false });
+
+    let edited = v.replace_media(&media, CLIPBOARD_PNG.to_vec(), "image/png", None).expect("the picture was found");
+    let (now, xfrm) = frame(&v);
+    assert_eq!(now, edited);
+    assert!(
+        v.slides()[0].frames.iter().any(|f| f
+            .origin
+            .get()
+            .and_then(office_core::formats::dml::read_src_rect)
+            .is_some_and(|c| c.iter().any(|x| *x != 0.0))),
+        "the crop stays"
+    );
+
+    v.replace_media(&edited, CLIPBOARD_PNG.to_vec(), "image/png", Some(2.0)).expect("found again by its new id");
+    let (_, reshaped) = frame(&v);
+    assert_eq!((reshaped.width, reshaped.height.0), (xfrm.width, xfrm.width.0 * 2));
+    assert!(
+        !v.slides()[0].frames.iter().any(|f| f
+            .origin
+            .get()
+            .and_then(office_core::formats::dml::read_src_rect)
+            .is_some_and(|c| c.iter().any(|x| *x != 0.0))),
+        "the crop goes"
+    );
+
+    assert!(v.undo());
+    assert_eq!(frame(&v).0, edited);
+    assert!(v.undo());
+    assert_eq!(frame(&v).0, media);
+    assert!(v.replace_media("ppt/media/missing.png", vec![1], "image/png", None).is_none());
+}
+
+#[test]
 fn inline_latex_math_insert_update_undo_and_round_trip() {
     let mut host = FixedMeasurer::default();
     let mut v = SlidesView::open(&deck(&[&[]])).unwrap();
