@@ -11,6 +11,7 @@ import { track } from './analytics'
 import { showHidden } from './tileFit'
 import { isEngineCold, openClock, openFailed, openRead } from '../lib/analytics/documents'
 import { kindOf as usageKind } from '../lib/analytics/events'
+import { sniffPicture } from '../lib/images/formats'
 import { warmEditor } from '../components/editorLoader'
 
 export const HOME_TAB_ID = 'home'
@@ -48,6 +49,11 @@ export interface DocTab {
    * sidebar listing them in the order File › Export as PDF puts them, and each stays its own file.
    */
   group?: string
+  /**
+   * A picture opened out of the document in this tab (lib/editPicture.ts). It has no file:
+   * saving it puts the edited picture back in that document.
+   */
+  embeddedIn?: string
 }
 
 /** One tab in the tab bar: a document, or the pictures of a group. */
@@ -229,6 +235,8 @@ const edits = new Map<string, number>()
 /** Bytes last read by a tab, or a digest of its last successful write. */
 type DiskState = { bytes: Uint8Array } | { digest: string }
 const disk = new Map<string, DiskState>()
+/** How each picture tab opened out of a document saves (`openPicture`). */
+const pictureWriters = new Map<string, (bytes: Uint8Array) => boolean>()
 const saves = new Map<string, Promise<void>>()
 /** Serialize each tab, including Save As dialogs and changes to its destination. */
 const saving = new Map<string, Promise<unknown>>()
@@ -427,6 +435,12 @@ interface WorkspaceState {
    * tab is gone, or saved or edited (it's the user's now, so a rebuild must not overwrite it).
    */
   refreshUnsaved(id: string, bytes: Uint8Array): boolean
+  /**
+   * Open a picture from the document in tab `owner` as a tab of its own, with no file. Saving
+   * it calls `write` with the edited picture instead of writing a file; `write` answers false
+   * when the document no longer has the picture. Returns the new tab's id.
+   */
+  openPicture(owner: string, bytes: Uint8Array, name: string, write: (bytes: Uint8Array) => boolean): string
   /**
    * Load `bytes` into a tab's editor in place of what it has, keeping its file and unsaved
    * state: sharing starts everyone, the sharer too, from the same bytes. With `unsaved`, they
@@ -832,6 +846,15 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       return id
     },
 
+    openPicture: (owner, bytes, name, write) => {
+      const kind = kindFromPath(name)!
+      warmEditor(kind)
+      const id = newId()
+      pictureWriters.set(id, write)
+      addTab({ id, kind, title: stripExtension(name), path: null, bytes, loadId: 0, dirty: false, embeddedIn: owner })
+      return id
+    },
+
     refreshUnsaved: (id, bytes) => {
       const tab = get().tabs.find((t) => t.id === id)
       if (!tab || tab.path || tab.dirty) return false
@@ -892,6 +915,46 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     save: async (id, opts) => {
       const first = activeDoc(id)
       if (!first || !getEditor(first.id)) return false
+      if (pictureWriters.has(first.id) && !opts?.to) {
+        // A picture out of a document goes back into it, or, with Save As, to a file of its own apart from the tab.
+        while (saving.has(first.id)) await saving.get(first.id)
+        // Errors are shown inside the job, so a save waiting behind it waits for the message too.
+        const job = (async () => {
+          try {
+            const write = pictureWriters.get(first.id)
+            const editor = getEditor(first.id)
+            const tab = get().tabs.find((t) => t.id === first.id)
+            if (!write || !editor || !tab) return false
+            // Nothing new: putting the same picture back would only add an undo step to the document.
+            if (!tab.dirty && !opts?.saveAs) return true
+            editor.prepareSave?.()
+            const editsBefore = edits.get(tab.id) ?? 0
+            const bytes = await editor.getBytes()
+            if (opts?.saveAs) return await platform.saveBytesAs(`${tab.title}.${sniffPicture(bytes) === 'jpeg' ? 'jpg' : 'png'}`, bytes)
+            // Closed while the picture was encoded.
+            if (pictureWriters.get(tab.id) !== write) return false
+            if (!write(bytes)) {
+              const owner = get().tabs.find((t) => t.id === tab.embeddedIn)?.title
+              throw new Error(owner ? `“${owner}” no longer has this picture.` : 'Its document is closed.')
+            }
+            if ((edits.get(tab.id) ?? 0) === editsBefore) {
+              editor.markSaved?.()
+              set({ tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, dirty: false } : t)) })
+            }
+            return true
+          } catch (err) {
+            if (opts?.quiet) throw err
+            await platform.showError(err instanceof Error ? err.message : String(err))
+            return false
+          }
+        })()
+        saving.set(first.id, job.catch(() => {}))
+        try {
+          return await job
+        } finally {
+          saving.delete(first.id)
+        }
+      }
       const keeper = collabHooks.keeper(first.id)
       if (keeper !== null && !opts?.to) {
         if (!opts?.saveAs) {
@@ -1030,6 +1093,10 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       if (tabId === HOME_TAB_ID) return true
       const tab = get().tabs.find((t) => t.id === tabId)
       if (!tab) return true
+      // Pictures opened out of this document close first: saving one puts it back in.
+      for (const picture of get().tabs.filter((t) => t.embeddedIn === tabId)) {
+        if (!(await get().closeTab(picture.id))) return false
+      }
       // Autosaved tabs close without asking once their last changes are written. A tab following
       // someone else's shared document has nothing of its own to save once they have its changes.
       // (It waits even when nothing looks unsaved: an undo back to the start can still be on its way.)
@@ -1069,6 +1136,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const closedPaths = path ? [...get().closedPaths, path].slice(-20) : get().closedPaths
       edits.delete(tabId)
       disk.delete(tabId)
+      pictureWriters.delete(tabId)
       useWoken.setState((s) => {
         if (!(tabId in s)) return s
         const next = { ...s }
@@ -1112,6 +1180,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           loadId: 0,
           dirty: tab.dirty,
           group: undefined,
+          // A copy of a picture out of a document is a picture of its own.
+          embeddedIn: undefined,
         })
       } catch (err) {
         await platform.showError(String(err))
@@ -1120,8 +1190,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     closeOthers: async (id) => {
       // A picture in a group keeps its whole group.
-      const group = get().tabs.find((t) => t.id === id)?.group
-      for (const tab of get().tabs.filter((t) => t.id !== id && (!group || t.group !== group))) {
+      const { group, embeddedIn } = get().tabs.find((t) => t.id === id) ?? {}
+      // A picture out of a document keeps the document it goes back to.
+      for (const tab of get().tabs.filter((t) => t.id !== id && t.id !== embeddedIn && (!group || t.group !== group))) {
         if (!(await get().closeTab(tab.id))) return
       }
       set({ activeId: id, split: null, splitPanels: {} })

@@ -1538,6 +1538,60 @@ fn cropping_a_picture_put_in_here_shows_and_saves() {
 }
 
 #[test]
+fn an_edited_picture_replaces_the_old_one_in_one_undoable_step() {
+    // A 1×1 PNG.
+    let png = vec![
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f,
+        0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0, 0x05, 0x00, 0x01, 0xff,
+        0x89, 0x99, 0x3d, 0x1d, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["Before"])).unwrap();
+    v.layout(&mut host);
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 6)));
+    v.insert_image(png.clone(), "image/png", 200.0, 100.0);
+    let at = "Before".len() as u32;
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), at), focus: Pos::new(Path::top(0), at + "\u{FFFC}".len() as u32) });
+    v.crop_image([0.0, 0.0, 50.0, 0.0], 952_500, 952_500);
+    let before = v.state().image.expect("selected");
+    let picture = |v: &WordView| {
+        v.blocks(StoryId::Body)
+            .iter()
+            .find_map(|b| match b {
+                Block::Paragraph(p) => p.content.iter().find_map(|i| match i {
+                    office_core::model::Inline::Image(img) => Some(img.clone()),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .expect("the picture is there")
+    };
+
+    // The same shape: size and crop stay.
+    let edited = v.replace_media(&before.media, png.clone(), "image/png", None).expect("the picture was found");
+    let img = picture(&v);
+    assert_eq!(img.media, edited);
+    assert_eq!((img.width.0, img.height.0), (952_500, 952_500));
+    assert_eq!(image_crop(&img), Some([0.0, 0.0, 0.5, 0.0]));
+
+    // A new shape (cropped in the image editor): the width stays, the height follows, the crop goes.
+    v.replace_media(&edited, png, "image/jpeg", Some(0.5)).expect("found again by its new id");
+    let img = picture(&v);
+    assert_eq!((img.width.0, img.height.0), (952_500, 476_250));
+    assert_eq!(image_crop(&img), None);
+    assert_eq!(v.doc.media(&img.media).map(|m| m.content_type.as_str()), Some("image/jpeg"));
+    let back = WordView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(picture(&back).height.0, 476_250);
+
+    // Each edit is one undo.
+    assert!(v.undo());
+    assert_eq!(picture(&v).media, edited);
+    assert!(v.undo());
+    assert_eq!(picture(&v).media, before.media);
+    assert!(v.replace_media("word/media/missing.png", vec![1], "image/png", None).is_none());
+}
+
+#[test]
 fn linked_excel_table_and_image_round_trip_update_and_unlink() {
     let mut v = WordView::open(&doc_bytes(&["Intro"])).unwrap();
     let tag = format!("{EXCEL_LINK_PREFIX}tbl-1");

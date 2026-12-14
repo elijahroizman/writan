@@ -24,6 +24,7 @@ import {
   IndentDecrease,
   IndentIncrease,
   Italic,
+  Pencil,
   Link,
   List,
   ListOrdered,
@@ -88,6 +89,7 @@ import {
   useZoom,
 } from '../../engine/word/react'
 import { usePinchZoom } from '../../lib/pinch'
+import { editPicture } from '../../lib/editPicture'
 import { isMac, openExternal, shortcut } from '../../lib/platform'
 import { withKeys } from '../../state/shortcuts'
 import { registerEditor, useWorkspace } from '../../state/workspace'
@@ -412,6 +414,13 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
     const next = pictureCrop(editorRef.current)
     if (next) setCrop(next)
   }
+  // The selected picture, in the Images editor; saving there puts it back here as one change.
+  const editImage = () => {
+    const media = editorRef.current?.state.image?.media
+    const bytes = media && editorRef.current?.doc.media(media)
+    if (!media || !bytes) return
+    void editPicture(tab.id, { key: media, bytes, name: media }, (key, edited, type, reshape) => editorRef.current?.replaceMedia(key, edited, type, reshape) ?? null)
+  }
   const endCrop = (frame?: Rect, image?: Rect) => {
     const ed = editorRef.current
     setCrop(null)
@@ -495,6 +504,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
           host={host}
           onHeaderFooter={(position) => openHeaderFooter(editorRef.current, position)}
           onCrop={startCrop}
+          onEditImage={editImage}
           excelLinks={excelLinks}
           onOpenExcelModal={() => setExcelModalOpen(true)}
           onOpenExcelSource={openExcelSource}
@@ -514,7 +524,9 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
           setPeek(null)
         }}
         onDoubleClick={() => {
-          if (editorRef.current?.state.mathTag) openMathModal(true)
+          const state = editorRef.current?.state
+          if (state?.mathTag) openMathModal(true)
+          else if (state?.image && !state.linkTag) editImage()
         }}
         onClick={(e) => {
           // Clicking commented text shows its thread.
@@ -719,6 +731,7 @@ function Inspector({
   host,
   onHeaderFooter,
   onCrop,
+  onEditImage,
   excelLinks,
   onOpenExcelModal,
   onOpenExcelSource,
@@ -730,6 +743,7 @@ function Inspector({
   host: CommentEditor | null
   onHeaderFooter: (position: 'header' | 'footer') => void
   onCrop: () => void
+  onEditImage: () => void
   excelLinks: ExcelLinksController
   onOpenExcelModal: () => void
   onOpenExcelSource: (link: ExcelLink) => void
@@ -954,7 +968,7 @@ function Inspector({
         ),
         'header-footer': headerFooter?.editing && <HeaderFooterSection position={headerFooter.editing} />,
         equation: <MathInspectorSection mathTag={mathTag} onEdit={onEditMathModal} />,
-        image: <ImageSection onCrop={onCrop} />,
+        image: <ImageSection onCrop={onCrop} onEdit={onEditImage} />,
         table: <TableSection />,
         comments: (
           <CommentsSection store={comments} editor={host} canAdd={hasSelection}>
@@ -1134,11 +1148,13 @@ function HeaderFooterSection({ position }: { position: 'header' | 'footer' }) {
 
 const EMU_PER_INCH = 914400
 
-/** Shown while an image is selected: its size, which dragging a corner of the image also sets, and cropping. */
-function ImageSection({ onCrop }: { onCrop: () => void }) {
+/** Shown while an image is selected: its size, which dragging a corner of the image also sets, cropping, and editing it in the Images editor. */
+function ImageSection({ onCrop, onEdit }: { onCrop: () => void; onEdit: () => void }) {
   const editor = useDocxEditor()
   const image = useEditorState((s) => s.image)
   if (!editor || !image) return null
+  // A linked Excel chart is drawn again from its workbook, so editing it would be lost.
+  const linked = !!editor.state.linkTag
   const ratio = image.widthEmu ? image.heightEmu / image.widthEmu : 1
   const run = (command: Record<string, unknown> & { cmd: string }) => {
     editor.run(command)
@@ -1183,9 +1199,14 @@ function ImageSection({ onCrop }: { onCrop: () => void }) {
           Original size
         </Button>
       </div>
-      <Button variant="danger" block onMouseDown={(e) => e.preventDefault()} onClick={() => run({ cmd: 'delete', word: false })}>
-        <Trash2 size={14} /> Delete
-      </Button>
+      <div className="grid-2">
+        <Button disabled={linked} title={linked ? 'A linked Excel chart is updated from its workbook' : 'Edit in the Images editor'} onMouseDown={(e) => e.preventDefault()} onClick={onEdit}>
+          <Pencil size={14} /> Edit
+        </Button>
+        <Button variant="danger" onMouseDown={(e) => e.preventDefault()} onClick={() => run({ cmd: 'delete', word: false })}>
+          <Trash2 size={14} /> Delete
+        </Button>
+      </div>
     </Section>
   )
 }

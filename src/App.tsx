@@ -630,20 +630,29 @@ async function confirmDiscardAll(): Promise<boolean> {
   persistSession()
   sessionFrozen = true
   try {
+    const review = async (tabs: DocTab[]) => {
+      for (const tab of tabs) {
+        // Someone else's shared document: theirs to save, once they have what was done here, even
+        // when nothing looks unsaved (an undo back to the start can still be on its way).
+        const guest = collabHooks.keeper(tab.id) !== null
+        if (guest && (await collabHooks.settled(tab.id))) continue
+        if (!guest && !useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty) continue
+        useWorkspace.getState().activate(tab.id)
+        const choice = await platform.askSaveChanges(tab.title)
+        if (choice === 'cancel' || (choice === 'save' && (!(await useWorkspace.getState().save(tab.id)) || useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty))) return false
+      }
+      return true
+    }
+    // Pictures out of documents first: saving one changes its document, which comes after.
+    if (!(await review(useWorkspace.getState().tabs.filter((t) => t.embeddedIn)))) {
+      sessionFrozen = false
+      return false
+    }
     // Autosaved tabs just save; only the rest need asking about.
     await flushAutosave()
-    for (const tab of useWorkspace.getState().tabs) {
-      // Someone else's shared document: theirs to save, once they have what was done here, even
-      // when nothing looks unsaved (an undo back to the start can still be on its way).
-      const guest = collabHooks.keeper(tab.id) !== null
-      if (guest && (await collabHooks.settled(tab.id))) continue
-      if (!guest && !useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty) continue
-      useWorkspace.getState().activate(tab.id)
-      const choice = await platform.askSaveChanges(tab.title)
-      if (choice === 'cancel' || (choice === 'save' && (!(await useWorkspace.getState().save(tab.id)) || useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty))) {
-        sessionFrozen = false
-        return false
-      }
+    if (!(await review(useWorkspace.getState().tabs.filter((t) => !t.embeddedIn)))) {
+      sessionFrozen = false
+      return false
     }
     // Every unsaved tab was saved or discarded on purpose: nothing to bring back next launch.
     await loadRecovery()

@@ -297,6 +297,14 @@ impl SlidesDoc {
         self.view.insert_linked_image(tag, shared_bytes(bytes), content_type, width, height, name).to_string()
     }
 
+    /// Puts `bytes` in place of the picture `media` (an edit made in the image editor) as one
+    /// undoable change. `reshape` is the new height over width when the picture's shape changed,
+    /// 0 when it didn't. Returns the new picture's media id, or undefined if no slide shows `media`.
+    #[wasm_bindgen(js_name = replaceMedia)]
+    pub fn replace_media(&mut self, media: &str, bytes: &js_sys::Uint8Array, content_type: &str, reshape: f64) -> Option<String> {
+        self.view.replace_media(media, shared_bytes(bytes), content_type, (reshape > 0.0).then_some(reshape))
+    }
+
     /// Replaces the image bytes of a linked Excel chart across all slides; returns whether it was found.
     #[wasm_bindgen(js_name = updateLinkedImage)]
     pub fn update_linked_image(&mut self, tag: &str, bytes: &js_sys::Uint8Array, content_type: &str) -> bool {

@@ -1,0 +1,179 @@
+// A picture in a Word document, a slide or a Markdown file opens in the Images editor, and saving
+// there puts the edited picture back in the document as one change its undo takes back. No file
+// is written. SHOTS=dir saves the screenshots for a pull request.
+import assert from 'node:assert/strict'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { BASE, launch, shot, tabs } from './harness.mjs'
+
+const shots = process.env.SHOTS
+if (shots) mkdirSync(shots, { recursive: true })
+const { browser, page, logs } = await launch({ viewport: { width: 1400, height: 900 } })
+const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+const view = '.view[data-active="true"]'
+
+/** A wide picture, so turning it changes its shape. */
+const picture = () =>
+  page.evaluate(async () => {
+    const c = document.createElement('canvas')
+    c.width = 160
+    c.height = 80
+    const ctx = c.getContext('2d')
+    ctx.fillStyle = '#2f7de1'
+    ctx.fillRect(0, 0, 160, 80)
+    ctx.fillStyle = '#ffd60a'
+    ctx.fillRect(10, 10, 60, 30)
+    const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/png'))
+    return Array.from(new Uint8Array(await blob.arrayBuffer()))
+  })
+
+const pictureTab = async () => (await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.find((t) => t.embeddedIn))) ?? null
+const written = () => page.evaluate(() => window.__fake.writes.length)
+
+let firstOwner = null
+
+/** In the picture's tab: turn it right, then save it back into its document. */
+async function turnAndSave(owner) {
+  await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.some((t) => t.embeddedIn), null, { timeout: 15000 })
+  const tab = await pictureTab()
+  assert.equal(tab.embeddedIn, owner, 'the picture tab belongs to its document')
+  assert.equal(tab.path, null, 'the picture has no file')
+  await page.locator(`${view} button[title^="Turn right"]`).click()
+  await page.waitForFunction((id) => window.__workspace.useWorkspace.getState().tabs.find((t) => t.id === id)?.dirty, tab.id)
+  if (shots && owner === firstOwner) {
+    await shot(page, join(shots, 'picture-unsaved-titlebar.png'), '.titlebar')
+    await shot(page, join(shots, 'picture-unsaved.png'), `${view} .img-viewer`)
+  }
+  await page.keyboard.press(`${mod}+s`)
+  await page.waitForFunction((id) => window.__workspace.useWorkspace.getState().tabs.find((t) => t.id === id)?.dirty === false, tab.id, { timeout: 15000 })
+  return tab
+}
+
+async function closePicture(tab) {
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().closeTab(id), tab.id)
+  assert.equal(await pictureTab(), null)
+}
+
+try {
+  await page.goto(BASE, { waitUntil: 'domcontentloaded' })
+  await page.waitForFunction(() => window.__workspace, null, { timeout: 30000 })
+  const writesBefore = await written()
+
+  // ── Word: double-click the picture.
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('docx'))
+  await page.waitForFunction(() => !!window.__docxEditor, null, { timeout: 30000 })
+  const word = await page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
+  firstOwner = word
+  const png = await picture()
+  await page.evaluate((bytes) => {
+    const e = window.__docxEditor
+    e.doc.insertImage(new Uint8Array(bytes), 'image/png', 160, 80)
+    e.refresh()
+  }, png)
+  const img = page.locator(`${view} .docx-page img`).first()
+  await img.waitFor({ timeout: 15000 })
+  await img.click()
+  await page.waitForFunction(() => !!window.__docxEditor.state.image, null, { timeout: 10000 })
+  if (shots) await shot(page, join(shots, 'word-image-section.png'), `${view} .pane.right`)
+  const before = await page.evaluate(() => window.__docxEditor.state.image)
+  await img.dblclick()
+  const wordPicture = await turnAndSave(word)
+  if (shots) await shot(page, join(shots, 'picture-tab.png'), '.titlebar')
+  const after = await page.evaluate(() => window.__docxEditor.state.image)
+  assert.notEqual(after.media, before.media, 'Word shows the edited picture')
+  assert.equal(after.widthEmu, before.widthEmu, 'the picture keeps its width')
+  assert.ok(Math.abs(after.heightEmu - before.widthEmu * 2) < 2, `the turned picture is twice as tall as wide: ${JSON.stringify(after)}`)
+  assert.equal((await tabs(page)).find((t) => t.id === word).dirty, true, 'the document has an unsaved change')
+  // Saving again with nothing new changes nothing in the document.
+  await page.keyboard.press(`${mod}+s`)
+  await page.waitForTimeout(300)
+  assert.equal((await page.evaluate(() => window.__docxEditor.state.image)).media, after.media, 'a second save adds nothing')
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), word)
+  if (shots) await shot(page, join(shots, 'word-after.png'), `${view} .docx-page img`)
+  await page.evaluate(() => window.__docxEditor.run({ cmd: 'undo' }))
+  const undone = await page.evaluate(() => window.__docxEditor.state.image)
+  assert.equal(undone?.media, before.media, 'one undo takes the whole edit back')
+  assert.equal(undone?.heightEmu, before.heightEmu)
+  // The picture tab still saves into the document after the undo: its picture is found by what it was.
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), wordPicture.id)
+  await turnAndSave(word)
+  const again = await page.evaluate(() => window.__docxEditor.state.image)
+  assert.ok(again.media !== before.media && again.media !== after.media, 'the picture saves again after an undo')
+  assert.ok(Math.abs(again.heightEmu - before.heightEmu) < 2, `turned twice, the picture is wide again: ${JSON.stringify(again)}`)
+  await closePicture(wordPicture)
+
+  // ── PowerPoint: the Edit button in the inspector.
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('pptx'))
+  await page.waitForFunction(() => !!window.__slides, null, { timeout: 30000 })
+  const deck = await page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
+  const frame = await page.evaluate((bytes) => {
+    const e = window.__slides
+    const id = e.doc.insertImage(new Uint8Array(bytes), 'image/png', 160, 80, 'Picture')
+    e.refresh()
+    e.run({ cmd: 'selectFrames', ids: [Number(id)] })
+    return id
+  }, png)
+  const element = () => page.evaluate((id) => window.__slides.elements.find((x) => x.id === id), frame)
+  const slideBefore = await element()
+  if (shots) await shot(page, join(shots, 'slides-object-section.png'), `${view} .pane.right`)
+  await page.locator(`${view} button`, { hasText: /^Edit$/ }).click()
+  const slidePicture = await turnAndSave(deck)
+  const slideAfter = await element()
+  assert.notEqual(slideAfter.media, slideBefore.media, 'the slide shows the edited picture')
+  assert.ok(Math.abs(slideAfter.height - slideBefore.width * 2) < 1, `the frame takes the new shape: ${JSON.stringify(slideAfter)}`)
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), deck)
+  await page.evaluate(() => window.__slides.run({ cmd: 'undo' }))
+  assert.equal((await element()).media, slideBefore.media, 'one undo takes the whole edit back')
+  await closePicture(slidePicture)
+
+  // ── Markdown: a picture written into the text as a data: URI.
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('md'))
+  const notes = await page.evaluate(() => window.__workspace.useWorkspace.getState().activeId)
+  await page.locator(`${view} .cm-content`).waitFor({ timeout: 15000 })
+  const uri = `data:image/png;base64,${Buffer.from(png).toString('base64')}`
+  await page.locator(`${view} .cm-content`).click()
+  // The same picture twice, and once in code: double-clicking the second picture edits the second.
+  await page.keyboard.insertText(`Before\n\n![first](${uri})\n\n\`${uri}\` ![chart](${uri})\n`)
+  await page.locator(`${view} .canvas-bar button[title^="Edit with preview"]`).click()
+  const mdImg = page.locator(`${view} .md-preview img`).nth(1)
+  await mdImg.waitFor({ timeout: 15000 })
+  const source = () => page.evaluate(async (id) => new TextDecoder().decode(await window.__workspace.getEditor(id).getBytes()), notes)
+  const mdBefore = await source()
+  await mdImg.dblclick()
+  const mdPicture = await turnAndSave(notes)
+  const mdAfter = await source()
+  assert.ok(mdAfter.includes(`![first](${uri})`) && !mdAfter.includes(`![chart](${uri})`) && /!\[chart\]\(data:image\/png;base64,[^)]+\)/.test(mdAfter), 'the text holds the edited picture, in the second place only')
+  assert.ok(mdAfter.includes(`\`${uri}\``), 'the code is left as it was')
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), notes)
+  await page.locator(`${view} .cm-content`).click()
+  await page.keyboard.press(`${mod}+z`)
+  assert.equal(await source(), mdBefore, 'one undo takes the whole edit back')
+  // The picture the undo brought back is still the one in that tab.
+  await page.waitForFunction(([v, u]) => document.querySelectorAll(`${v} .md-preview img`)[1]?.getAttribute('src') === u, [view, uri], { timeout: 10000 })
+  await mdImg.dblclick()
+  await page.waitForFunction((id) => window.__workspace.useWorkspace.getState().activeId === id, mdPicture.id, { timeout: 10000 })
+  assert.equal(await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.filter((t) => t.embeddedIn).length), 1, 'no second tab for the same picture')
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), mdPicture.id)
+  await turnAndSave(notes)
+  const mdAgain = await source()
+  assert.ok(mdAgain !== mdBefore && mdAgain.includes(`![first](${uri})`), 'the picture saves again after an undo')
+  // The first picture, the same as the second was, opens in a tab of its own.
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), notes)
+  await page.locator(`${view} .md-preview img`).first().dblclick()
+  await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.filter((t) => t.embeddedIn).length === 2, null, { timeout: 10000 })
+  const other = (await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.filter((t) => t.embeddedIn))).find((t) => t.id !== mdPicture.id)
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().closeTab(id), other.id)
+
+  // Closing the document closes its picture first (the document then asks about its own changes).
+  await page.evaluate((id) => void window.__workspace.useWorkspace.getState().closeTab(id), notes)
+  await page.waitForFunction((id) => !window.__workspace.useWorkspace.getState().tabs.some((t) => t.id === id), mdPicture.id, { timeout: 10000 })
+
+  assert.equal(await written(), writesBefore, 'no file was written')
+  console.log('ok edit-picture')
+} catch (e) {
+  for (const l of logs) console.log(' ', l)
+  console.error(e)
+  await browser.close()
+  process.exit(1)
+}
+await browser.close()
