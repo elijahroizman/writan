@@ -1012,6 +1012,9 @@ test('LaTeX spelling sees prose, not commands, math, comments or names', () => {
   assert.equal(proseWords('\\href{http://exmaple.com}{a link} \\textcolor{red}{word}'), '{a link} {word}')
   assert.equal(proseWords('A \\$5 price \\% off'), 'A 5 price off')
   assert.equal(proseWords('line \\\\[2pt] next'), 'line [2pt] next')
+  // A comment between a command and its argument, or inside math, is still a comment.
+  assert.equal(proseWords('\\cite % why\n{knuth84} after'), 'after')
+  assert.equal(proseWords('$x % a $ sign\n+ y$ prose'), 'prose')
   // Math or code left open runs to the end.
   assert.equal(proseWords('text $x + y and more'), 'text')
 })

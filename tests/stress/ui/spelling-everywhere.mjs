@@ -106,12 +106,18 @@ try {
   const inCell = '.sg-editor + .field-spelling .field-squiggle'
   await page.waitForFunction((s) => document.querySelectorAll(s).length === 1, inCell)
   check('an Excel cell underlines the misspelled word', JSON.stringify(await marked(inCell)) === '["zzqcell"]')
+  // The cell's editor is opaque and stacked over the grid: the underlines go over it.
+  check('the underlines paint over the cell editor', await page.evaluate(() => {
+    const ed = document.querySelector('.sg-editor')
+    const copy = ed.nextElementSibling
+    return copy.classList.contains('field-spelling') && getComputedStyle(copy).zIndex === getComputedStyle(ed).zIndex
+  }))
   check('the formula bar underlines it too', JSON.stringify(await marked('.formula-input + .field-spelling .field-squiggle')) === '["zzqcell"]')
   const cellPick = await correct(inCell)
   check('an Excel correction replaces the word', cellPick === 'fixedcell' && (await editor.inputValue()) === 'A fixedcell value ', await editor.inputValue())
   await editor.press('Escape')
   await page.locator('.sg-scroller').first().click({ position: { x: 120, y: 80 } })
-  await page.keyboard.type('=zzqformula ')
+  await page.keyboard.type(' =zzqformula ')
   await editor.waitFor()
   await page.waitForTimeout(800)
   check('a formula is not checked', (await page.locator('.field-squiggle').count()) === 0)

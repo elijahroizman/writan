@@ -637,6 +637,8 @@ export const Grid = memo(function Grid({
 
   return (
     <div className="sg-scroller" ref={scroller} onContextMenu={(e) => {
+      // The cell being typed in keeps the web view's menu, with its spelling corrections.
+      if ((e.target as Element).closest('.sg-editor')) return
       e.preventDefault()
       const at = cellAt(e)
       if (!(inSel(at[0], range.r0, range.r1) && inSel(at[1], range.c0, range.c1))) select(at, at)
@@ -803,8 +805,8 @@ function CellEditor({
 }) {
   const ref = useRef<HTMLTextAreaElement>(null)
   // A formula isn't prose.
-  const prose = !value.startsWith('=')
-  const nativeSpelling = useFieldSpelling(ref, () => !ref.current?.value.startsWith('='), value)
+  const prose = !value.trimStart().startsWith('=')
+  const nativeSpelling = useFieldSpelling(ref, () => !ref.current?.value.trimStart().startsWith('='), value)
   // Focused before the next key arrives, so a fast typist's second letter lands here.
   useLayoutEffect(() => {
     const el = ref.current!
