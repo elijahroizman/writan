@@ -13,9 +13,10 @@ export const Priority = {
   visible: 10,
   tiles: 20,
   text: 30,
+  /** Find follows the visible page and its text, but precedes off-screen drawings and scan checks. */
+  search: 35,
   nearby: 40,
   thumbnails: 50,
-  search: 60,
   /** Recognizing text on scanned pages in the background. */
   ocr: 70,
 } as const
@@ -230,8 +231,9 @@ export interface Api {
   /**
    * Matches on the first of `keys` and on as many after it as fit in a short time. `searched` is
    * how many of `keys` were searched, in order: ask again for the rest.
+   * With `firstHit`, return after finding matches on one page, before searching another candidate.
    */
-  searchBatch(keys: number[], query: string, matchCase: boolean): { hits: { key: number; matches: Match[] }[]; searched: number }
+  searchBatch(keys: number[], query: string, matchCase: boolean, firstHit?: boolean): { hits: { key: number; matches: Match[] }[]; searched: number }
   outline(): OutlineItem[]
   rotate(keys: number[], quarterTurns: number): PageInfo[]
   move(key: number, to: number): PageInfo[]

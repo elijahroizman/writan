@@ -975,10 +975,11 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       let lastFlush = performance.now()
       // Pages the worker has their text for are ruled out quickly, so a batch can be long; the
       // worker answers for as many as it does in a short time, and the rest go in the next one.
-      const SEARCH_BATCH = 64
+      const SEARCH_BATCH = 256
       void (async () => {
         for (let start = 0; start < order.length; ) {
           if (job.signal.aborted) return
+          const firstHit = !hits.size
           const batchIndices = order.slice(start, start + SEARCH_BATCH)
           const batchPages: PageInfo[] = []
           const batchKeys: number[] = []
@@ -996,7 +997,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           const ownByKey = new Map<number, Match[]>()
           let searched = batchKeys.length
           try {
-            const res = await s.engine.call('searchBatch', [batchKeys, query, false], { priority: Priority.search, signal: job.signal })
+            const res = await s.engine.call('searchBatch', [batchKeys, query, false, firstHit], { priority: Priority.search, signal: job.signal })
             for (const item of res.hits) ownByKey.set(item.key, item.matches)
             searched = Math.max(1, Math.min(batchKeys.length, res.searched))
           } catch {
@@ -1023,7 +1024,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             if (found.length) hits.set(p.key, found)
             run.searched.add(p.key)
           }
-          if (performance.now() - lastFlush > 120) {
+          if ((firstHit && hits.size) || performance.now() - lastFlush > 120) {
             lastFlush = performance.now()
             showFound(run)
           }
