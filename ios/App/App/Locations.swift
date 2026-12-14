@@ -1,10 +1,6 @@
 import SwiftUI
 
-struct SavedFolder: Codable, Identifiable {
-    let id: UUID
-    let name: String
-    let bookmark: Data
-
+extension SavedFolder {
     // Resolve the app container afresh on each launch. Only external roots need bookmarks.
     static let documents = SavedFolder(id: UUID(), name: "Documents", bookmark: Data())
     var isDocuments: Bool { id == Self.documents.id }
@@ -13,16 +9,15 @@ struct SavedFolder: Codable, Identifiable {
         return try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
     }
 
-    func named(_ name: String) -> SavedFolder { SavedFolder(id: id, name: name, bookmark: bookmark) }
-
     static func load() -> [SavedFolder] {
         guard let data = UserDefaults.standard.data(forKey: "locations") else { return [] }
         return (try? JSONDecoder().decode([SavedFolder].self, from: data)) ?? []
     }
 
-    private static func bookmark(_ url: URL, id: UUID) throws -> SavedFolder {
-        try SavedFolder(id: id, name: url.lastPathComponent,
-                        bookmark: url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil))
+    private func refreshed(_ url: URL) throws -> SavedFolder {
+        var copy = self
+        copy.bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+        return copy
     }
 
     static func adding(_ url: URL, to current: [SavedFolder]) throws -> [SavedFolder] {
@@ -33,11 +28,12 @@ struct SavedFolder: Codable, Identifiable {
             var stale = false
             if let old = try? URL(resolvingBookmarkData: folder.bookmark, bookmarkDataIsStale: &stale),
                old.standardizedFileURL.path == url.standardizedFileURL.path {
-                let updated = try bookmark(url, id: folder.id).named(folder.name)
+                let updated = try folder.refreshed(url)
                 return current.map { $0.id == updated.id ? updated : $0 }
             }
         }
-        return current + [try bookmark(url, id: UUID())]
+        let folder = SavedFolder(id: UUID(), name: url.lastPathComponent, bookmark: Data())
+        return current + [try folder.refreshed(url)]
     }
 
     struct Entry: Identifiable {
@@ -91,7 +87,7 @@ struct SavedFolder: Codable, Identifiable {
         let root = try resolve(stale: &stale)
         let access = root.startAccessingSecurityScopedResource()
         defer { if access { root.stopAccessingSecurityScopedResource() } }
-        let updated = stale ? try Self.bookmark(root, id: id).named(name) : self
+        let updated = stale ? try refreshed(root) : self
         let url = components.reduce(root) { $0.appendingPathComponent($1, isDirectory: true) }
         let base = root.resolvingSymlinksInPath().path
         guard components.isEmpty || url.resolvingSymlinksInPath().path.hasPrefix(base + "/") else { throw CocoaError(.fileReadNoPermission) }
@@ -206,7 +202,7 @@ struct FolderContents: View {
             .alert("Couldn’t rename folder", isPresented: Binding(get: { renameError != nil }, set: { if !$0 { renameError = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(renameError ?? "") }
-            .navigationTitle(components.last ?? folder.name).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(components.last ?? folder.displayName).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(components.isEmpty ? "Close" : "Back") {
