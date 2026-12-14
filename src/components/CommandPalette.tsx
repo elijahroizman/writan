@@ -386,14 +386,19 @@ function commandItems(): PaletteItem[] {
       on: !useAppearance.getState().realPages,
       set: (on) => useAppearance.getState().setRealPages(!on),
     },
-    {
-      id: 'toggle:dark-pdf-pages',
-      label: 'Dark PDF pages',
-      icon: <Contrast size={14} />,
-      keywords: 'dark mode pdf page paper white real colors colours textbook',
-      on: !useAppearance.getState().pdfRealPages,
-      set: (on) => useAppearance.getState().setPdfRealPages(!on),
-    },
+    // Only while dark pages are on, as in Settings: off, PDFs are white anyway.
+    ...(useAppearance.getState().realPages
+      ? []
+      : [
+          {
+            id: 'toggle:dark-pdf-pages',
+            label: 'Dark PDF pages',
+            icon: <Contrast size={14} />,
+            keywords: 'dark mode pdf page paper white real colors colours textbook',
+            on: !useAppearance.getState().pdfRealPages,
+            set: (on: boolean) => useAppearance.getState().setPdfRealPages(!on),
+          },
+        ]),
   ]
   for (const { set, on, ...t } of toggles) items.push({ ...t, on, group: 'Commands', section: 'Settings', run: () => set(!on) })
   items.push({
