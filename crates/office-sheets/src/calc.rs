@@ -250,35 +250,21 @@ impl CalcEngine {
 
     /// Computes the exact set of formula cells that must be re-evaluated after `changed_cells`
     /// were modified (plus any volatiles, dynamic formulas, and previously circular formulas).
-    pub(crate) fn collect_dirty(&self, changed_cells: &[CellKey], previous_circular: &[(usize, CellRef)]) -> Vec<CellKey> {
-        let mut dirty_formulas: FxHashSet<CellKey> = FxHashSet::default();
-        let mut visited_cells: FxHashSet<CellKey> = FxHashSet::default();
+    pub(crate) fn collect_dirty(
+        &self,
+        changed_cells: &[CellKey],
+        previous_circular: &[(usize, CellRef)],
+    ) -> (Vec<CellKey>, FxHashSet<CellKey>) {
+        let mut visited = FxHashSet::default();
         let mut visited_rects: FxHashSet<(usize, Rect)> = FxHashSet::default();
-        let mut queue: Vec<CellKey> = Vec::with_capacity(changed_cells.len() + self.always_dirty.len() + previous_circular.len());
-
-        for &k in changed_cells {
-            if visited_cells.insert(k) {
-                queue.push(k);
-            }
-            if self.parsed.contains_key(&k) {
-                dirty_formulas.insert(k);
-            }
-        }
-        for &k in &self.always_dirty {
-            dirty_formulas.insert(k);
-            if visited_cells.insert(k) {
+        let mut queue = Vec::with_capacity(changed_cells.len() + self.always_dirty.len() + previous_circular.len());
+        let circular = previous_circular.iter().map(|&(s, at)| (s, at.row, at.col));
+        for k in changed_cells.iter().chain(&self.always_dirty).copied().chain(circular) {
+            if visited.insert(k) {
                 queue.push(k);
             }
         }
-        for &(s, at) in previous_circular {
-            let k = (s, at.row, at.col);
-            if self.parsed.contains_key(&k) {
-                dirty_formulas.insert(k);
-            }
-            if visited_cells.insert(k) {
-                queue.push(k);
-            }
-        }
+        let roots = queue.len();
 
         let mut head = 0;
         while head < queue.len() {
@@ -287,7 +273,7 @@ impl CalcEngine {
 
             if let Some(deps) = self.cell_deps.get(&cur) {
                 for &dep in deps {
-                    if dirty_formulas.insert(dep) && visited_cells.insert(dep) {
+                    if visited.insert(dep) {
                         queue.push(dep);
                     }
                 }
@@ -299,7 +285,7 @@ impl CalcEngine {
                         let (r0, r1, c0, c1) = rect;
                         if r >= r0 && r <= r1 && c >= c0 && c <= c1 && visited_rects.insert((s, rect)) {
                             for &dep in deps {
-                                if dirty_formulas.insert(dep) && visited_cells.insert(dep) {
+                                if visited.insert(dep) {
                                     queue.push(dep);
                                 }
                             }
@@ -309,9 +295,15 @@ impl CalcEngine {
             }
         }
 
-        let mut out: Vec<CellKey> = dirty_formulas.into_iter().collect();
-        out.sort_unstable();
-        out
+        // Reverse edges only lead to formulas. Drop any non-formula roots after following
+        // their edges, then reuse the queue and visited set as the evaluator's inputs.
+        for i in (0..roots).rev() {
+            if !self.parsed.contains_key(&queue[i]) {
+                visited.remove(&queue.swap_remove(i));
+            }
+        }
+        queue.sort_unstable();
+        (queue, visited)
     }
 
     /// Evaluates only `dirty_keys`, reading cached cell values from `doc` for all non-dirty cells.
@@ -327,12 +319,11 @@ impl CalcEngine {
         if self.parsed.is_empty() {
             return Vec::new();
         }
-        let dirty = self.collect_dirty(changed_cells, previous_circular);
+        let (dirty, dirty_set) = self.collect_dirty(changed_cells, previous_circular);
         if dirty.is_empty() && previous_circular.is_empty() {
             return Vec::new();
         }
 
-        let dirty_set: FxHashSet<CellKey> = dirty.iter().copied().collect();
         let ev = crate::evaluate_subset(
             doc,
             now,
