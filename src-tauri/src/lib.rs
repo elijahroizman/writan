@@ -464,6 +464,7 @@ pub fn run() {
             collab::agents_tailnet_set,
             remote::remote_status,
             remote::remote_set_folders,
+            remote::remote_share_all,
             remote::remote_set_name,
             remote::remote_forget,
             remote::remote_folders,

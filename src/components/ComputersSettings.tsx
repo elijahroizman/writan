@@ -1,4 +1,5 @@
-// Settings › Other computers: the folders this computer lets paired computers open, and pairing
+// Settings › Other computers: what this computer lets paired computers open (all folders by
+// default, or chosen ones), and pairing
 // with another computer by a code, a tailnet, or `writan pair` on a server (lib/remote.ts).
 
 import './share.css'
@@ -13,13 +14,14 @@ import {
   type PairEvent,
   setComputerName,
   setSharedFolders,
+  shareAllFolders,
   showPairing,
   stopPairing,
   type TailnetOffer,
   tailnetOffers,
   useRemote,
 } from '../lib/remote'
-import { Button, IconButton, Modal, SettingsRow, SettingsSection, Spinner, TextField } from './ui'
+import { Button, IconButton, Modal, Segmented, SettingsRow, SettingsSection, Spinner, TextField } from './ui'
 
 const message = (err: unknown) => String((err as Error)?.message ?? err)
 
@@ -32,7 +34,9 @@ export function ComputersPage() {
   }, [])
   if (!status) return <Spinner />
   const folders = status.folders
+  const all = status.allFolders
   const change = (next: string[]) => void setSharedFolders(next).catch((err) => showError(message(err), 'Couldn’t change the folders'))
+  const shareAll = (next: boolean) => void shareAllFolders(next).catch((err) => showError(message(err), 'Couldn’t change the folders'))
   const addFolder = async () => {
     const path = await pickFolder()
     if (path && !folders.includes(path)) change([...folders, path])
@@ -47,11 +51,13 @@ export function ComputersPage() {
     <>
       <SettingsSection
         title="This computer"
-        hint="Computers you pair with can open these folders."
+        hint={all ? 'Computers you pair with can open every folder in your home folder, except hidden ones.' : 'Computers you pair with can open these folders.'}
         actions={
-          <Button variant="quiet" onClick={() => void addFolder()}>
-            <Plus size={14} /> Add folder…
-          </Button>
+          !all && (
+            <Button variant="quiet" onClick={() => void addFolder()}>
+              <Plus size={14} /> Add folder…
+            </Button>
+          )
         }
       >
         <SettingsRow label="Name">
@@ -63,7 +69,18 @@ export function ComputersPage() {
             onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
           />
         </SettingsRow>
-        {folders.map((f) => (
+        <SettingsRow label="Share">
+          <Segmented
+            value={all ? 'all' : 'chosen'}
+            options={[
+              { value: 'all', label: 'All folders' },
+              { value: 'chosen', label: 'Chosen folders' },
+            ]}
+            onChange={(v) => shareAll(v === 'all')}
+          />
+        </SettingsRow>
+        {!all && !folders.length && <SettingsRow label="No folders yet" hint="Add one to share it." />}
+        {!all && folders.map((f) => (
           <SettingsRow key={f} label={tildify(f)}>
             <IconButton label="Stop sharing this folder" size="sm" onClick={() => change(folders.filter((x) => x !== f))}>
               <X size={14} />

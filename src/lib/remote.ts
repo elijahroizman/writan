@@ -16,6 +16,8 @@ export interface Machine {
 /** This computer's side: its name to others, the folders it lets them open, who's paired. */
 export interface RemoteStatus {
   name: string
+  /** It shares its whole home folder rather than only `folders`. */
+  allFolders: boolean
   folders: string[]
   machines: Machine[]
 }
@@ -108,6 +110,7 @@ const setStatus = (status: RemoteStatus) => {
 }
 
 export const setSharedFolders = (folders: string[]) => call<RemoteStatus>('remote_set_folders', { folders }).then(setStatus)
+export const shareAllFolders = (all: boolean) => call<RemoteStatus>('remote_share_all', { all }).then(setStatus)
 export const setComputerName = (name: string) => call<RemoteStatus>('remote_set_name', { name }).then(setStatus)
 export const forgetMachine = (id: string) => call<RemoteStatus>('remote_forget', { id }).then(setStatus)
 export const machineFolders = (id: string) => call<RemoteFolder[]>('remote_folders', { id })

@@ -12,7 +12,7 @@ const init = ({ id, docx }) => {
   const real = window.__TAURI_INTERNALS__.invoke
   const fake = window.__fake
   const files = new Map([['/home/eli/reports/notes.md', new TextEncoder().encode('# Report\n\nHello from bbb\n')]])
-  const remote = (window.__remote = { writes: [], sent: [], told: [], bridge: null, pairing: null, index: new Map(), files })
+  const remote = (window.__remote = { allFolders: true, writes: [], sent: [], told: [], bridge: null, pairing: null, index: new Map(), files })
   const strip = (p) => p.replace(/^remote:[^:]+:/, '')
   const emit = (channel, message) => {
     const i = remote.index.get(channel.id) ?? 0
@@ -51,7 +51,10 @@ const init = ({ id, docx }) => {
     }
     switch (cmd) {
       case 'remote_status':
-        return { name: 'prodesk', folders: ['/home/eli/notes'], machines: [{ id, name: 'bbb' }] }
+        return { name: 'prodesk', allFolders: remote.allFolders, folders: ['/home/eli/notes'], machines: [{ id, name: 'bbb' }] }
+      case 'remote_share_all':
+        remote.allFolders = args.all
+        return { name: 'prodesk', allFolders: remote.allFolders, folders: ['/home/eli/notes'], machines: [{ id, name: 'bbb' }] }
       case 'remote_folders':
         return [{ name: 'reports', path: `remote:${id}:/home/eli/reports` }]
       case 'remote_pair_show':
@@ -159,7 +162,17 @@ try {
   await page.getByRole('button', { name: /Other computers/ }).first().click()
   await page.waitForSelector('text=Add a computer')
   await picture('remote-settings', '.settings-column')
-  check('Settings lists the shared folder and the paired computer', (await page.locator('.settings-column').textContent())?.includes('~/notes') && (await page.locator('.settings-column').textContent())?.includes('bbb'))
+  const settingsText = async () => (await page.locator('.settings-column').textContent()) ?? ''
+  check('Settings shares all folders by default', (await page.getByRole('radio', { name: 'All folders' }).getAttribute('aria-checked')) === 'true')
+  check('and says the paired computer can open the home folder', (await settingsText()).includes('every folder in your home folder') && (await settingsText()).includes('bbb'))
+  check('without listing chosen folders', !(await settingsText()).includes('~/notes'))
+  await page.getByRole('radio', { name: 'Chosen folders' }).click()
+  await page.waitForSelector('.settings-column >> text=~/notes')
+  await picture('remote-settings-chosen', '.settings-column')
+  check('Chosen folders lists the shared folder and can add one', (await page.getByRole('button', { name: /Add folder/ }).count()) === 1)
+  await page.getByRole('radio', { name: 'All folders' }).click()
+  await page.waitForFunction(() => !document.querySelector('.settings-column')?.textContent?.includes('~/notes'))
+  check('and All folders shares them all again', await page.evaluate(() => window.__remote.allFolders === true))
   await page.getByRole('button', { name: 'Add a computer' }).click()
   await page.waitForSelector('.pair-dialog .share-code-digits')
   check('Add a computer shows this computer’s code', (await page.locator('.pair-dialog .share-code-digits').textContent()) === '482913')

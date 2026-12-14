@@ -5,7 +5,7 @@
 //! arrives, and every path against the shared folders when it's asked for, both read again each
 //! time, so forgetting a computer or a folder in the app takes effect at once.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use iroh::endpoint::{presets, Connection, RecvStream, SendStream};
@@ -14,7 +14,7 @@ use serde_json::json;
 use tokio::sync::Semaphore;
 
 use super::proto::{self, Hello, Request, Response, ALPN, MAX_BRIDGE, MAX_FILE, MAX_REQUEST};
-use super::{inside, Config};
+use super::Config;
 use crate::cli::plain_path;
 use crate::collab::mcp::{self, SharedMcp};
 use crate::collab::socket::Cmd;
@@ -128,7 +128,7 @@ async fn request(
     match req {
         Request::Bridge => bridge(send, recv, mcp, who).await,
         Request::Read { path } => {
-            let got = match inside(&config.folders, &path) {
+            let got = match config.serves(&path) {
                 Some(full) => tokio::task::spawn_blocking(move || std::fs::read(full))
                     .await
                     .map_err(|e| e.to_string())
@@ -164,7 +164,7 @@ async fn request(
                 Ok(Some(b)) => b,
                 _ => return,
             };
-            let result = match inside(&config.folders, &path) {
+            let result = match config.serves(&path) {
                 Some(full) => tokio::task::spawn_blocking(move || {
                     // One save at a time, so two can't both pass the digest check.
                     let _one = WRITES.lock().unwrap_or_else(|e| e.into_inner());
@@ -197,13 +197,21 @@ fn small(req: Request, config: &Config) -> Result<serde_json::Value, String> {
     match req {
         Request::Hello => Ok(json!(Hello {
             name: config.name.clone(),
-            folders: config.folders.clone(),
+            folders: config.shared(),
             version: env!("CARGO_PKG_VERSION").into(),
         })),
         Request::List { path } => {
-            let full = inside(&config.folders, &path).ok_or_else(|| not_shared(&path))?;
+            let full = config.serves(&path).ok_or_else(|| not_shared(&path))?;
             // Plain paths, without Windows' `\\?\` prefix, match the ones the app asks with.
-            let entries = crate::files::list_dir_sync(&plain_path(&full.to_string_lossy()))?;
+            let mut entries = crate::files::list_dir_sync(&plain_path(&full.to_string_lossy()))?;
+            if let Some(private) = config.private() {
+                // A link counts by where it leads, as opening it does.
+                entries.retain(|e| {
+                    let path = Path::new(&e.path);
+                    !private.covers(path)
+                        && !std::fs::canonicalize(path).is_ok_and(|to| private.covers(&to))
+                });
+            }
             Ok(json!(entries))
         }
         Request::Walk {
@@ -211,16 +219,18 @@ fn small(req: Request, config: &Config) -> Result<serde_json::Value, String> {
             extensions,
             limit,
         } => {
-            let full = inside(&config.folders, &root).ok_or_else(|| not_shared(&root))?;
-            Ok(json!(crate::files::walk_dir_sync(
+            let full = config.serves(&root).ok_or_else(|| not_shared(&root))?;
+            let private = config.private();
+            Ok(json!(crate::files::walk_dir_where(
                 &plain_path(&full.to_string_lossy()),
                 &extensions,
-                limit.min(20_000)
+                limit.min(20_000),
+                |dir| private.as_ref().is_some_and(|p| p.covers(dir)),
             )))
         }
         Request::Info { path } => {
             // A path outside the shared folders looks like one that isn't there.
-            let info = match inside(&config.folders, &path) {
+            let info = match config.serves(&path) {
                 Some(full) => crate::files::path_info(full.to_string_lossy().into_owned()),
                 None => crate::files::path_info(String::new()),
             };
