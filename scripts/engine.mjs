@@ -24,6 +24,9 @@ const root = join(dirname(script), '..')
 const crates = join(root, 'crates')
 const env = { ...process.env, CARGO_TARGET_DIR: resolve(crates, process.env.CARGO_TARGET_DIR ?? 'target') }
 const force = process.argv.includes('--force')
+// A base engine restored by CI shares the binding toolchain but not the sources. Always run
+// Cargo for every module; only reuse the post-processing of byte-identical Cargo outputs.
+const recheck = !force && process.env.WRITAN_RECHECK_WASM === '1'
 
 function resolveProfile() {
   if (process.argv.includes('--fast')) return 'wasm-fast'
@@ -125,10 +128,14 @@ function stampMatches(job, stamp) {
 }
 
 function isFresh(job) {
-  if (force) return false
+  if (force || recheck) return false
   const stamp = readStamp(job.stampPath)
   if (!stampMatches(job, stamp)) return false
   const changed = Math.max(job.shared, ...job.sources.map(source => newest(join(crates, source))))
+  return outputsMatch(job, stamp, changed)
+}
+
+function outputsMatch(job, stamp, changed) {
   for (const file of job.requiredFiles) {
     const full = join(job.out, file)
     if (!existsSync(full) || statSync(full).mtimeMs < changed) return false
@@ -218,7 +225,8 @@ async function build(staleJobs, workspaceJobs = staleJobs) {
     const rawWasm = join(target, 'wasm32-unknown-unknown', profile, job.name + '.wasm')
     const rawWasmSha256 = sha256File(rawWasm)
     const stamp = readStamp(job.stampPath)
-    if (staleSet.has(job.pkg) || !stamp || stamp.rawWasmSha256 !== rawWasmSha256 || !stampMatches(job, stamp)) {
+    if (!stampMatches(job, stamp) || stamp.rawWasmSha256 !== rawWasmSha256 ||
+        (staleSet.has(job.pkg) && (!recheck || !outputsMatch(job, stamp, 0)))) {
       toBind.push({ job, rawWasm, rawWasmSha256 })
     }
   }

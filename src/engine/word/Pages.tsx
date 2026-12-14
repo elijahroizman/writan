@@ -69,6 +69,35 @@ export function visiblePageIndex(tops: readonly number[], sizes: readonly [numbe
   return prevDist <= curDist ? k - 1 : k
 }
 
+/** Keep unchanged runs on either side of an edit so the browser needn't lay them out and paint them again. */
+function drawPage(el: HTMLDivElement, html: string) {
+  if (!el.firstChild) {
+    el.innerHTML = html
+    return
+  }
+  const template = document.createElement('template')
+  template.innerHTML = html
+  const next = template.content
+  let first: ChildNode | null = el.firstChild
+  while (first && next.firstChild?.isEqualNode(first)) {
+    first = first.nextSibling
+    next.firstChild.remove()
+  }
+  let end: ChildNode | null = null
+  let last = el.lastChild
+  while (first !== end && last && next.lastChild?.isEqualNode(last)) {
+    end = last
+    last = last.previousSibling
+    next.lastChild.remove()
+  }
+  while (first && first !== end) {
+    const old = first
+    first = old.nextSibling
+    old.remove()
+  }
+  el.insertBefore(next, end)
+}
+
 interface Props {
   engine: WordEngine
   zoom: number
@@ -149,7 +178,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
       const [, wasMedia, wasColors] = was?.split(':') ?? []
       const html = engine.paintHtml(i, was === undefined || !el.firstChild || wasMedia !== String(engine.mediaVersion) || wasColors !== colors)
       if (html !== null) {
-        el.innerHTML = html
+        drawPage(el, html)
         paintedNow = true
       }
       painted.current.set(i, sig)

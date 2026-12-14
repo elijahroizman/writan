@@ -15,6 +15,25 @@ const budget = (name, value, env) => {
   if (limit && value > limit) failures.push(`${name} ${Math.round(value)}ms over ${limit}ms`)
 }
 
+// Unlike the synchronous engine command, time real input through the DOM update and caret layout.
+async function wordTyping(page, text) {
+  await page.evaluate(() => {
+    let start
+    window.keySamples = []
+    document.addEventListener('beforeinput', () => { start = performance.now() }, true)
+    new MutationObserver(() => {
+      if (start == null) return
+      document.querySelector('.wp-caret')?.getBoundingClientRect()
+      window.keySamples.push(performance.now() - start)
+      start = null
+    }).observe(document.querySelector('.docx-viewport'), { childList: true, characterData: true, subtree: true })
+  })
+  await page.keyboard.type(text, { delay: 26 })
+  const keys = await page.evaluate(() => window.keySamples.sort((a,b) => a-b))
+  if (keys.length < 32) throw Error('Too few Word updates to measure typing')
+  return keys
+}
+
 function installPerfProbe() {
   const longTasks = []
   const rafGaps = []
@@ -151,6 +170,19 @@ const init =
 const phone = type === 'mobile' || type === 'ios'
 const { browser, page, logs } = await launch({ tauri: !phone, init, viewport: phone ? { width: 440, height: 956 } : undefined })
 await page.addInitScript(installPerfProbe)
+if (type === 'welcome' || type === 'join') {
+  // The shell can be visible for several frames before a dialog accepts keyboard input.
+  await page.addInitScript((welcome) => {
+    if (welcome) localStorage.setItem('workspace.setupDone', 'pending')
+    let start = welcome ? 0 : null
+    if (!welcome) document.addEventListener('click', () => { start = performance.now() }, { capture: true, once: true })
+    document.addEventListener('focusin', (event) => {
+      if (start === null || !event.target.matches(welcome ? '.welcome-go' : '.share-join input')) return
+      window.__dialogFocusMs = performance.now() - start
+      start = null
+    })
+  }, type === 'welcome')
+}
 page.on('crash', () => console.error('The page crashed.'))
 const infos = []
 page.on('console', (m) => {
@@ -165,7 +197,12 @@ try {
   const appMs = performance.now() - t0
   if (!phone) await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })
 
-  if (phone) {
+  if (type === 'welcome' || type === 'join') {
+    if (type === 'join') await page.getByRole('button', { name: 'Join a shared document…' }).click()
+    await page.waitForFunction(() => window.__dialogFocusMs !== undefined)
+    const focusMs = await page.evaluate(() => window.__dialogFocusMs)
+    console.log(JSON.stringify({ type, appMs, focusMs, errors: logs }))
+  } else if (phone) {
     // Exercise a production mobile bundle through the same controls as the phone.
     const button = (name) => page.getByRole('button', { name, exact: true }).first()
     const tap = (name) => button(name).click()
@@ -202,20 +239,7 @@ try {
       await tap('Edit')
       await button('Hide keyboard').waitFor()
     }
-    await page.evaluate(() => {
-      let start
-      window.keySamples = []
-      document.addEventListener('beforeinput', () => { start = performance.now() }, true)
-      new MutationObserver(() => {
-        if (start == null) return
-        document.querySelector('.wp-caret')?.getBoundingClientRect()
-        window.keySamples.push(performance.now() - start)
-        start = null
-      }).observe(document.querySelector('.docx-viewport'), { childList: true, characterData: true, subtree: true })
-    })
-    await page.keyboard.type('A new mobile document for the library. ', { delay: 26 })
-    const keys = await page.evaluate(() => window.keySamples.sort((a,b) => a-b))
-    if (keys.length < 32) throw Error('Too few Word updates to measure typing')
+    const keys = await wordTyping(page, 'A new mobile document for the library. ')
     if (shell) await shell.tool('Hide keyboard')
     else await tap('Hide keyboard')
     const scrollMs = await page.evaluate(async () => {
@@ -252,6 +276,16 @@ try {
     }
     console.log(JSON.stringify({ type, appMs, appearanceMs, openMs, medianKeyMs: keys[Math.floor(keys.length / 2)],
       p95KeyMs: keys[Math.floor(keys.length * .95)], scrollMs, saveMs, exportMs, errors: logs }))
+  } else if (type === 'docx-typing') {
+    await open(page, target ?? `${root}generated/table-document.docx`)
+    const content = page.locator('.docx-page-content').first()
+    await content.getByText('Quarterly budget').waitFor()
+    await page.locator('.wp-input').focus()
+    const text = 'Report for the finance committee: '
+    const keys = await wordTyping(page, text)
+    const drawn = await content.textContent()
+    if (!drawn.includes(text + 'Quarterly budget') || !drawn.includes('Project 20')) throw Error('Missing edited heading or table')
+    console.log(JSON.stringify({ type, medianKeyMs: keys[Math.floor(keys.length / 2)], p95KeyMs: keys[Math.floor(keys.length * 0.95)], errors: logs }))
   } else if (type === 'startup') {
     await page.waitForTimeout(2600)
     const startupMainThread = await finishProbe(page)
@@ -723,7 +757,10 @@ try {
     })
     await page.waitForSelector('.view[data-active="true"] .cm-content', { timeout: 15000 })
     const cm = page.locator('.view[data-active="true"] .cm-content').first()
-    await cm.click()
+    // Start in visible prose, rather than whichever list, fence or table is at the pane's centre.
+    const prose = cm.locator('.cm-line').filter({ hasText: /^(This section tracks|Paragraph 0:)/ }).first()
+    if (await prose.count()) await prose.click({ position: { x: 10, y: 9 } })
+    else await cm.click()
 
     await resetProbe(page)
     const keyRuns = []
@@ -735,11 +772,28 @@ try {
       keyRuns.push(performance.now() - t)
     }
     keyRuns.sort((a, b) => a - b)
-    await page.waitForFunction(
-      (marker) => document.querySelector('.view[data-active="true"] .md-body')?.textContent?.includes(marker),
-      mdMarker,
+    const waitForPreview = (marker) => page.waitForFunction(
+      (text) => {
+        const body = document.querySelector('.view[data-active="true"] .md-body')
+        return body?.textContent?.includes(text) && body.getBoundingClientRect().height > 0
+      },
+      marker,
       { timeout: 15000 },
     )
+    await waitForPreview(mdMarker)
+
+    // A burst times dispatch, usually before the preview timer even fires. Also time each
+    // key through the frame with its updated preview, including debounce and worker time.
+    const previewRuns = []
+    let marker = mdMarker
+    for (const ch of 'preview') {
+      marker += ch
+      const t = performance.now()
+      await page.keyboard.type(ch)
+      await waitForPreview(marker)
+      previewRuns.push(performance.now() - t)
+    }
+    previewRuns.sort((a, b) => a - b)
     const typingMT = await finishProbe(page)
 
     const scrollStats = await page.evaluate(async () => {
@@ -776,6 +830,7 @@ try {
           appMs,
           firstPaintMs,
           ...(mathPaintMs === null ? {} : { mathPaintMs }),
+          medianPreviewMs: previewRuns[Math.floor(previewRuns.length / 2)],
           medianKeyMs: keyRuns[Math.floor(keyRuns.length / 2)],
           p90KeyMs: keyRuns[Math.floor(keyRuns.length * 0.9)],
           p99KeyMs: keyRuns[Math.min(keyRuns.length - 1, Math.floor(keyRuns.length * 0.99))],

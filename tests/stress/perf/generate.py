@@ -134,6 +134,15 @@ for i, p in enumerate(pages[: 6 * 8]):
 with open(os.path.join(out, "equations-document.docx"), "wb") as f:
     f.write(docx("".join(eq_paras)))
 
+# A short report. Typing in its heading also exercises repainting a page full of cells and borders.
+borders = ''.join(f'<w:{side} w:val="single" w:sz="4" w:color="888888"/>' for side in ('top', 'bottom', 'left', 'right', 'insideH', 'insideV'))
+grid = '<w:gridCol w:w="2100"/>' * 4
+entries = [('Project', 'Planned', 'Actual', 'Remaining')] + [(f'Project {i}', '5000', str(100 * i), str(5000 - 100 * i)) for i in range(1, 21)]
+rows = ''.join('<w:tr>' + ''.join(f'<w:tc>{para(cell)}</w:tc>' for cell in entry) + '</w:tr>' for entry in entries)
+table = f'<w:tbl><w:tblPr><w:tblBorders>{borders}</w:tblBorders></w:tblPr><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>'
+with open(os.path.join(out, "table-document.docx"), "wb") as f:
+    f.write(docx(para('Quarterly budget') + table + para('Notes') + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' + para('Appendix')))
+
 # A large numeric/text grid for the spreadsheet viewport and input path.
 rows = []
 for r in range(1, 20_001):
