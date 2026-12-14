@@ -2,6 +2,7 @@ import DOMPurify from 'dompurify'
 import type { Heading, MarkdownBlock } from './renderCore'
 import { clearHighlightCache, renderMarkdownCore, slugify, splitFrontmatter } from './renderCore'
 import type { WorkerRenderResponse } from './render.worker'
+import { takeMarkdownWorker } from './startWorker'
 
 export type { Heading, MarkdownBlock }
 export { slugify, splitFrontmatter }
@@ -171,13 +172,7 @@ export function patchMarkdownArticle(
 
 // ── Lazy Web Worker for parsing and highlighting large documents off the main thread.
 
-/**
- * Documents up to this many characters render on the main thread, on first mount and on edits:
- * markdown-it and highlight.js take a few milliseconds for them, less than starting the worker
- * (its own copy of both libraries) and copying the text and result across. MarkdownEditor sends a
- * shorter note's edits to the worker too once a render of it is slow (a large code block).
- */
-export const SYNC_RENDER_LIMIT = 20_000
+export { SYNC_RENDER_LIMIT } from './startWorker'
 /** The worker shuts down after this long without a request, so a session of small notes doesn't keep it. */
 const WORKER_IDLE_MS = 30_000
 
@@ -216,7 +211,7 @@ function getWorker(): Worker | null {
   if (workerBroken || typeof Worker === 'undefined') return null
   if (!worker) {
     try {
-      worker = new Worker(new URL('./render.worker.ts', import.meta.url), { type: 'module' })
+      worker = takeMarkdownWorker()
       worker.onmessage = (event: MessageEvent<WorkerRenderResponse>) => {
         const { id, blocks, headings, minHeadingLevel } = event.data
         const job = pending.get(id)
