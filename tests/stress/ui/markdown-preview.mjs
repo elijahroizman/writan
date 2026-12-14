@@ -150,7 +150,7 @@ try {
 
   // Edit above both images and insert newlines so data-line shifts.
   const cm = page.locator('.view[data-active="true"] .cm-content')
-  await cm.click()
+  await cm.locator('.cm-line').filter({ hasText: 'Intro paragraph.' }).click()
   await page.keyboard.press('Home')
   await page.keyboard.type('EDITED_TOP')
   await page.keyboard.press('Enter')
