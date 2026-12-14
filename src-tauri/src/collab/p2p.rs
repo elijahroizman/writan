@@ -1229,10 +1229,12 @@ mod tests {
                 })
                 .unwrap();
 
-            let found = tokio::task::spawn_blocking(move || crate::collab::codes::find(&code, &[]))
-                .await
-                .unwrap()
-                .unwrap();
+            let asked = code.clone();
+            let found =
+                tokio::task::spawn_blocking(move || crate::collab::codes::find(&asked, &[]))
+                    .await
+                    .unwrap()
+                    .unwrap();
             assert!(
                 found.starts_with(SCHEME) && !found.contains("tok"),
                 "{found}"
@@ -1278,6 +1280,13 @@ mod tests {
             assert!(client.send(GUEST_HELLO.into()));
             assert!(next(&mut rx).await.contains(r#""t":"welcome""#));
             host.shutdown();
+
+            let wrong = if code == "000000" { "000001" } else { "000000" };
+            let missed =
+                tokio::task::spawn_blocking(move || crate::collab::codes::find(wrong, &[]))
+                    .await
+                    .unwrap();
+            assert!(missed.unwrap_err().contains("Nobody"));
         });
     }
 
