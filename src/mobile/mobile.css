@@ -1879,7 +1879,9 @@ body:has(.app.mobile) > .menu .menu-item {
 .mobile .dialog-actions {
   display: contents;
 }
-.mobile .dialog-actions .btn {
+/* Also over the desktop hover colours, which a tap leaves behind. */
+.mobile .dialog-actions .btn,
+.mobile .dialog-actions .btn:hover:not(:disabled) {
   width: 100%;
   min-height: 56px;
   margin: -8px 0 0;
@@ -1891,6 +1893,7 @@ body:has(.app.mobile) > .menu .menu-item {
   color: var(--accent-ink, var(--accent));
   font-size: 19px;
   font-weight: 400;
+  filter: none;
 }
 .mobile .dialog-actions .btn:nth-last-child(1 of :not([data-cancel])) {
   border-radius: 0 0 16px 16px;

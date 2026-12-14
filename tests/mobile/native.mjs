@@ -137,8 +137,9 @@ try {
     [['Don’t Save', true], ['Cancel', false], ['Save', false]],
   )
   assert.equal(question.cancel, 'cancel')
-  assert.ok(last('state').tabs.some((t) => t.id === recovered.id), 'Cancel keeps the document open')
-  assert.ok(messages.every((m) => m.event !== 'state' || !m.covered), 'A system alert leaves the header in place')
+  const states = messages.filter((m) => m.event === 'state')
+  assert.ok(states.every((m) => m.tabs.some((t) => t.id === recovered.id)), 'Cancel keeps the document open')
+  assert.ok(states.every((m) => !m.covered), 'A system alert leaves the header in place')
   shell.answers.push('discard')
   await send('close', recovered.id)
   await waitFor(() => !last('state').tabs.some((t) => t.id === recovered.id), 'Don’t Save closes')
