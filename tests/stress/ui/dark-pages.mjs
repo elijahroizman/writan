@@ -138,8 +138,8 @@ try {
   await page.getByRole('button', { name: /Appearance/ }).first().click()
   const pdfSetting = page.getByRole('switch', { name: 'Dark PDF pages' })
   check('Settings shows dark PDF pages on', (await pdfSetting.getAttribute('aria-checked')) === 'true')
-  await pdfSetting.click()
   await page.screenshot({ path: join(TMP, 'dark-pages-pdf-setting.png') })
+  await pdfSetting.click()
   await page.keyboard.press('Escape')
   await page.waitForFunction(() => !document.querySelector('.view[data-active=true] [data-page-colors]'))
   const corner = () =>
