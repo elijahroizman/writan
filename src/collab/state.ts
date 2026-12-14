@@ -159,7 +159,7 @@ export function lostDetail(l: Lost): string {
     case 'paragraph': {
       const text = (l.text ?? '').replace(/\s+/g, ' ').trim()
       const short = text.length > 40 ? `${text.slice(0, 40).trimEnd()}…` : text
-      return short ? `Someone changed “${short}” at the same moment.` : 'Someone changed that paragraph at the same moment.'
+      return `Someone changed the same paragraph at the same moment.${short ? ` Yours said “${short}”.` : ''}`
     }
     case 'header':
       return 'Someone changed that header or footer at the same moment.'

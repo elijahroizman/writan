@@ -111,4 +111,4 @@ Everything sharing doesn't do yet, including the rare cases where copies can dis
 
 ## Tests
 
-Each layer's `view/collab.rs` has a `Room`: copies of a document and a relay in memory, driven through concurrent edits. `tests/stress/ui/collab.mjs` shares documents between two browsers through the test relay; its header says how to run it.
+Each layer's `view/collab.rs` has a `Room`: copies of a document and a relay in memory, driven through concurrent edits. `tests/stress/ui/collab.mjs` shares documents between two browsers through the test relay; its header says how to run it. `tests/stress/ui/collab-conflicts.mjs` holds one browser's changes back on their way to the relay, so both people change the same paragraph, slide or cell at once, and checks what merges and the note for what doesn't.
