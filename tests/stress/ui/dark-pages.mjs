@@ -133,6 +133,37 @@ try {
   check('a see-through PDF picture still shows', pixels.logo[0] > 150 && pixels.logo[0] > pixels.logo[2] + 60, JSON.stringify(pixels.logo))
   await page.screenshot({ path: join(TMP, 'dark-pages-pdf.png') })
 
+  // Settings › Appearance › Dark PDF pages: off, PDFs are white while other documents stay dark.
+  await page.keyboard.press('Control+Comma')
+  await page.getByRole('button', { name: /Appearance/ }).first().click()
+  const pdfSetting = page.getByRole('switch', { name: 'Dark PDF pages' })
+  check('Settings shows dark PDF pages on', (await pdfSetting.getAttribute('aria-checked')) === 'true')
+  await pdfSetting.click()
+  await page.screenshot({ path: join(TMP, 'dark-pages-pdf-setting.png') })
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => !document.querySelector('.view[data-active=true] [data-page-colors]'))
+  const corner = () =>
+    view
+      .locator('canvas.page-base')
+      .first()
+      .evaluate((c) => [...c.getContext('2d').getImageData(Math.round(c.width * 0.03), Math.round(c.height * 0.97), 1, 1).data.slice(0, 3)])
+  await page.waitForFunction(() => {
+    const c = document.querySelector('.view[data-active=true] canvas.page-base')
+    return c && c.getContext('2d').getImageData(Math.round(c.width * 0.03), Math.round(c.height * 0.97), 1, 1).data[0] > 200
+  })
+  check('a PDF page is white with dark PDF pages off', lum(await corner()) > 0.9, JSON.stringify(await corner()))
+  check('a PDF has no page button with dark PDF pages off', (await page.getByRole('button', { name: 'Real page colors' }).count()) === 0)
+  await page.screenshot({ path: join(TMP, 'dark-pages-pdf-off.png') })
+  await open(page, sample('docx'))
+  await view.locator('.docx-content-mount[data-page-colors]').waitFor()
+  check('Word pages stay dark with dark PDF pages off', (await view.locator('.docx-page').first().evaluate((el) => getComputedStyle(el).backgroundColor)) === dark)
+  await page.keyboard.press('Control+Comma')
+  await page.getByRole('button', { name: /Appearance/ }).first().click()
+  await pdfSetting.click()
+  await page.keyboard.press('Escape')
+  await open(page, sample('pdf'))
+  await view.locator('.pdf-pages .page[data-page-colors]').first().waitFor()
+
   // ── Light mode: real pages, no button.
   await page.evaluate(() => window.__workspace.useWorkspace.getState().setThemeMode('light'))
   await page.waitForFunction(() => !document.querySelector('[data-page-colors]'))

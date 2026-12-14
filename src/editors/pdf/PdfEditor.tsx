@@ -1625,7 +1625,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             / {numPages}
           </span>
           <span className="sep" />
-          <PageColorsButton />
+          <PageColorsButton pdf />
           <IconButton label="Zoom out (⌘−)" size="sm" onClick={() => viewer.current?.step(-1)}>
             <Minus size={14} />
           </IconButton>

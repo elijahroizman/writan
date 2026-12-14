@@ -47,6 +47,21 @@ export function subscribePageColors(fn: () => void) {
 /** The dark page's colors for a component, which draws again when they change. */
 export const useDarkPage = () => useSyncExternalStore(subscribePageColors, darkPage)
 
+/** PDFs keep their real pages while other documents turn dark (a setting). */
+let pdfReal = false
+
+export function setPdfRealPages(real: boolean) {
+  if (real === pdfReal) return
+  pdfReal = real
+  for (const fn of listeners) fn()
+}
+
+/** A PDF's dark page colors, or null while PDFs show their real colors. */
+export const pdfDarkPage = () => (pdfReal ? null : current)
+
+/** A PDF's dark page colors for a component, which draws again when they change. */
+export const usePdfDarkPage = () => useSyncExternalStore(subscribePageColors, pdfDarkPage)
+
 /** One CSS color as the dark page shows it. */
 export function pageColor(css: string, role: PageRole, dark = current): string {
   if (!dark) return css

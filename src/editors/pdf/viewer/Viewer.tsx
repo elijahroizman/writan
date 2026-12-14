@@ -7,7 +7,7 @@ import type { DocStore } from '../engine/store'
 import type { Layout, ZoomMode } from './layout'
 import { clampZoom, computeLayout, fitZoom, mostVisible, pageAt, pageLeft, pagesIn, stepZoom } from './layout'
 import { PageRenderer } from './PageRenderer'
-import { useDarkPage } from '../../../engine/pageColors'
+import { usePdfDarkPage } from '../../../engine/pageColors'
 
 export interface ViewerHandle {
   /** Scroll to a page and make it the current page; `y` is points from the page's top. */
@@ -412,7 +412,7 @@ const PageView = memo(function PageView({
     (cb) => store.subscribeKey(page.key, cb),
     () => store.rev(page.key),
   )
-  const dark = useDarkPage()
+  const dark = usePdfDarkPage()
   const pageRef = useRef<HTMLDivElement>(null)
   const hostRef = useRef<HTMLDivElement>(null)
   const renderer = useRef<PageRenderer | null>(null)

@@ -86,6 +86,7 @@ function useRestore(page: SettingsPage): { changed: boolean; restore: () => void
   const light = useAppearance((a) => a.light)
   const dark = useAppearance((a) => a.dark)
   const realPages = useAppearance((a) => a.realPages)
+  const pdfRealPages = useAppearance((a) => a.pdfRealPages)
   const custom = useShortcuts((k) => k.custom)
   const d = DEFAULT_SETTINGS
   switch (page) {
@@ -93,12 +94,13 @@ function useRestore(page: SettingsPage): { changed: boolean; restore: () => void
       return { changed: s.recentDays !== d.recentDays, restore: () => s.setRecentDays(d.recentDays) }
     case 'appearance':
       return {
-        changed: mode !== 'system' || s.appIcon !== d.appIcon || light !== DEFAULT_THEME_ID || dark !== DEFAULT_THEME_ID || realPages,
+        changed: mode !== 'system' || s.appIcon !== d.appIcon || light !== DEFAULT_THEME_ID || dark !== DEFAULT_THEME_ID || realPages || pdfRealPages,
         restore: () => {
           useWorkspace.getState().setThemeMode('system')
           s.setAppIcon(d.appIcon)
           useAppearance.getState().use(DEFAULT_THEME_ID)
           useAppearance.getState().setRealPages(false)
+          useAppearance.getState().setPdfRealPages(false)
         },
       }
     case 'shortcuts':
@@ -1030,6 +1032,7 @@ function AppearancePage() {
   const omarchy = useAppearance((s) => s.omarchy)
   const themesDir = useAppearance((s) => s.themesDir)
   const realPages = useAppearance((s) => s.realPages)
+  const pdfRealPages = useAppearance((s) => s.pdfRealPages)
   const [adding, setAdding] = useState(false)
   const themes = allThemes(custom, published, omarchy)
   const current = themes.find((t) => t.id === (appearance === 'dark' ? dark : light)) ?? themes[0]
@@ -1044,6 +1047,12 @@ function AppearancePage() {
         <SettingsRow label="Dark pages in dark mode" hint="Word, PowerPoint, Excel and PDF pages turn dark, with their colors worked out to read. Off, they stay white, as they print.">
           <Switch label="Dark pages in dark mode" checked={!realPages} onChange={(on) => useAppearance.getState().setRealPages(!on)} />
         </SettingsRow>
+
+        {!realPages && (
+          <SettingsRow label="Dark PDF pages" hint="Off, PDFs stay white while other documents turn dark.">
+            <Switch label="Dark PDF pages" checked={!pdfRealPages} onChange={(on) => useAppearance.getState().setPdfRealPages(!on)} />
+          </SettingsRow>
+        )}
 
         <SettingsRow label="App icon" hint={!isTauri ? 'Changes the icon in the desktop app.' : isMac ? 'Shown in the Dock and Finder.' : 'Shown on the window, taskbar and launcher.'}>
           <ChoiceTiles
