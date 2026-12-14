@@ -793,7 +793,9 @@ mod relay_props {
 
 mod codes_props {
     use super::*;
-    use crate::collab::codes::{is_local, Codes, MAX_MISSES_PER_IP, MAX_MISSES_TRACKED, WINDOW};
+    use crate::collab::codes::{
+        is_local, test_found, Codes, MAX_MISSES_PER_IP, MAX_MISSES_TRACKED, WINDOW,
+    };
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::time::{Duration, Instant};
 
@@ -824,7 +826,7 @@ mod codes_props {
         ) {
             let start = Instant::now();
             let mut codes = Codes::default();
-            let real = codes.add("s", "t").unwrap();
+            let real = codes.add(test_found("s")).unwrap();
             for (from, code, ms) in flood {
                 if from != GUEST {
                     codes.lookup(&code, from, start + Duration::from_millis(ms));
@@ -843,7 +845,7 @@ mod codes_props {
                 }
             }
             let now = start + Duration::from_secs(59);
-            prop_assert_eq!(codes.lookup(&real, GUEST, now), Some(("s".into(), "t".into())));
+            prop_assert_eq!(codes.lookup(&real, GUEST, now), Some(test_found("s")));
             prop_assert!(codes.miss_count() <= MAX_MISSES_TRACKED);
         }
 
@@ -851,7 +853,7 @@ mod codes_props {
         fn one_address_gets_a_few_guesses_a_minute(extra in 0usize..30, from in ip()) {
             let start = Instant::now();
             let mut codes = Codes::default();
-            let real = codes.add("s", "t").unwrap();
+            let real = codes.add(test_found("s")).unwrap();
             let mut n = 0u32;
             let mut misses = 0;
             while misses < MAX_MISSES_PER_IP + extra {
@@ -868,7 +870,7 @@ mod codes_props {
             prop_assert_eq!(codes.lookup(&real, from, start + Duration::from_secs(1)), None);
             prop_assert_eq!(
                 codes.lookup(&real, from, start + WINDOW),
-                Some(("s".into(), "t".into()))
+                Some(test_found("s"))
             );
         }
 
@@ -878,7 +880,7 @@ mod codes_props {
             let now = Instant::now();
             let mut seen = std::collections::BTreeSet::new();
             for i in 0..n {
-                let code = codes.add(&format!("s{i}"), "t").unwrap();
+                let code = codes.add(test_found(&format!("s{i}"))).unwrap();
                 prop_assert!(is_local(&code));
                 prop_assert!(seen.insert(code.clone()), "{} twice", code);
             }
@@ -897,7 +899,7 @@ mod codes_props {
         fn a_flood_from_many_addresses_stays_bounded(n in MAX_MISSES_TRACKED..MAX_MISSES_TRACKED + 1500) {
             let now = Instant::now();
             let mut codes = Codes::default();
-            let real = codes.add("s", "t").unwrap();
+            let real = codes.add(test_found("s")).unwrap();
             let wrong = if real == "000000" { "000001" } else { "000000" };
             for i in 0..n {
                 let from = IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, (i >> 16) as u16, i as u16));
@@ -913,7 +915,7 @@ mod codes_props {
         use crate::collab::codes::MAX_UDP_MISSES;
         let now = Instant::now();
         let mut codes = Codes::default();
-        let real = codes.add("s", "t").unwrap();
+        let real = codes.add(test_found("s")).unwrap();
         let attacker = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 99));
         // Attacker exhausts its per-IP allowance.
         for i in 0..MAX_MISSES_PER_IP {

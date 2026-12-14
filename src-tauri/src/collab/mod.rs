@@ -7,7 +7,9 @@
 //!
 //! In the app, sharing also puts the session's code in the code directory (`directory.rs`), and
 //! guests anywhere reach the relay through an `iroh` connection to this app (`p2p.rs`). When that
-//! can't start, the code works on the local network only (`codes.rs`).
+//! can't start, the code works on the local network only (`codes.rs`), where guests reach the relay
+//! through a second `iroh` endpoint with no relays. Either way the connection is encrypted and
+//! the host lets each guest in. The relay itself takes WebSockets from this computer only.
 //!
 //! Each connection's messages reach the page on the channel it was opened with, as UTF-8 bytes,
 //! and then its end as `{ closed }` (`Frames`). Not as events: Tauri delivers an event as a
@@ -39,7 +41,6 @@ use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Emitter, Runtime};
 
 use p2p::{DirectoryEntry, HostEvents, P2pClient, P2pHost};
-use relay::Policy;
 use server::RelayBridge;
 use server::Server;
 
@@ -51,6 +52,10 @@ static SERVER: Mutex<Option<Server>> = Mutex::new(None);
 
 /// This app's `iroh` endpoint, while something is shared over the internet.
 static P2P_HOST: LazyLock<tokio::sync::Mutex<Option<Arc<P2pHost>>>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(None));
+
+/// This app's `iroh` endpoint for the local network, while something is shared only there.
+static LAN_HOST: LazyLock<tokio::sync::Mutex<Option<Arc<P2pHost>>>> =
     LazyLock::new(|| tokio::sync::Mutex::new(None));
 
 enum Conn {
@@ -84,7 +89,7 @@ impl Conn {
 /// The page's open connections, by the id the page knows them by.
 static CLIENTS: LazyLock<Mutex<HashMap<u32, Conn>>> = LazyLock::new(Default::default);
 static NEXT_CONN: AtomicU32 = AtomicU32::new(1);
-/// Internet joins still connecting or waiting to be let in, by the page's attempt number, for
+/// Joins still connecting or waiting to be let in, by the page's attempt number, for
 /// `collab_cancel_joins`; and the attempts up to which joins are given up, which can come first.
 static JOINING: LazyLock<Mutex<Joining>> = LazyLock::new(Default::default);
 
@@ -115,12 +120,14 @@ pub struct ShareInfo {
 pub struct Published {
     /// This machine's addresses on the local network, the likeliest first.
     pub addresses: Vec<String>,
-    /// For guests on the network: `ws://<first address>:<port>/v1/<session>?token=<token>`.
+    /// The relay's link, `ws://<first address>:<port>/v1/<session>?token=<token>`. The app's relay
+    /// takes it from this computer only; guests use the code.
     pub invite_url: String,
     /// Six digits a guest joins with: anywhere when `internet`, else on the network (`codes.rs`).
+    /// Either way guests wait for the host to let them in, as do their agents. It works until
+    /// sharing stops.
     pub code: String,
-    /// Whether the code is in the directory, for guests anywhere, who wait for the host to let
-    /// them in, as do their agents. It works until sharing stops.
+    /// Whether the code is in the directory, for guests anywhere.
     pub internet: bool,
     /// Why sharing over the internet didn't start, when it didn't.
     pub internet_error: Option<String>,
@@ -317,8 +324,8 @@ pub async fn collab_publish<R: Runtime>(
 }
 
 /// Gives `session` its code. Unless `internet` is false, the code goes in the directory, for
-/// guests anywhere, who wait for the host to let them in. When that fails (offline, say), the
-/// code is for the local network, as `internetError` says.
+/// guests anywhere. When that fails (offline, say), the code is for the local network, as
+/// `internetError` says. Guests wait for the host to let them in either way.
 async fn publish<R: Runtime>(
     app: &AppHandle<R>,
     session: &str,
@@ -340,17 +347,13 @@ async fn publish<R: Runtime>(
     };
     let (code, internet, internet_error) = match online {
         Some(Ok(code)) => (code, true, None),
-        // An internet code is never answered on the local network, where it would let anyone
-        // nearby in without the host's approval and after it's been replaced.
-        other => {
-            let slot = SERVER.lock().unwrap();
-            let server = slot.as_ref().ok_or("Sharing stopped before it started.")?;
-            (
-                server.add_code(session, token)?,
-                false,
-                other.and_then(Result::err),
-            )
-        }
+        // An internet code is never answered on the local network, where it would still work
+        // after it's been replaced.
+        other => (
+            share_nearby(app, session, token).await?,
+            false,
+            other.and_then(Result::err),
+        ),
     };
     let addresses: Vec<String> = lan_addresses().iter().map(Ipv4Addr::to_string).collect();
     let first = addresses.first().map_or("127.0.0.1", String::as_str);
@@ -390,6 +393,49 @@ async fn share_online<R: Runtime>(
     registered
 }
 
+/// Starts the local network's endpoint if need be, lets guests ask to join `session` there, and
+/// gives it a code the relay answers lookups for on the network.
+async fn share_nearby<R: Runtime>(
+    app: &AppHandle<R>,
+    session: &str,
+    token: &str,
+) -> Result<String, String> {
+    let bridge = SERVER
+        .lock()
+        .unwrap()
+        .as_ref()
+        .ok_or("Sharing stopped before it started.")?
+        .bridge();
+    let mut slot = LAN_HOST.lock().await;
+    if slot.is_none() {
+        let events = Arc::new(AppHostEvents { app: app.clone() });
+        *slot = Some(Arc::new(P2pHost::local(bridge, events).await?));
+    }
+    let host = slot.clone().expect("set above");
+    let added = (|| {
+        let (id, port) = host.local_addr()?;
+        let key = host.add_local(session, token)?;
+        let found = codes::Found {
+            session: session.to_owned(),
+            key,
+            id,
+            port,
+        };
+        let server = SERVER.lock().unwrap();
+        let server = server
+            .as_ref()
+            .ok_or("Sharing stopped before it started.")?;
+        server.add_code(found)
+    })();
+    if added.is_err() {
+        host.unregister(session);
+        if host.is_empty() {
+            slot.take().expect("checked").shutdown();
+        }
+    }
+    added
+}
+
 async fn p2p_host() -> Result<Arc<P2pHost>, String> {
     P2P_HOST
         .lock()
@@ -405,10 +451,11 @@ pub async fn collab_rotate_code(session: String) -> Result<CodeUpdate, String> {
     Ok(CodeUpdate { session, code })
 }
 
-/// Lets someone in, or doesn't, after `collab-join-request`.
+/// Lets someone in, or doesn't, after `collab-join-request`, from the internet or the network.
 #[tauri::command]
 pub async fn collab_approve_join(request: String, allow: bool) -> Result<(), String> {
-    if p2p_host().await?.answer(&request, allow) {
+    let hosts = [P2P_HOST.lock().await.clone(), LAN_HOST.lock().await.clone()];
+    if hosts.iter().flatten().any(|h| h.answer(&request, allow)) {
         Ok(())
     } else {
         Err("They stopped waiting.".into())
@@ -451,14 +498,14 @@ fn find_online(code: &str) -> Result<Option<String>, String> {
 /// The relay's server, started if it isn't running.
 fn running(slot: &mut Option<Server>) -> std::io::Result<&Server> {
     if slot.is_none() {
-        *slot = Some(Server::start(Policy::Registered, &[PORT, 0])?);
+        *slot = Some(Server::start_app(&[PORT, 0])?);
     }
     Ok(slot.as_ref().expect("started above"))
 }
 
 /// Stops sharing: everyone in the session is told and disconnected, and its code leaves the
 /// directory. When nothing else is shared, the relay stops listening, and when nothing is shared
-/// over the internet, so does this app's endpoint.
+/// over the internet or the network, so does that endpoint.
 #[tauri::command]
 pub async fn collab_unshare(session: String) {
     // The relay first, so guests over the internet get its `end` before the endpoint closes.
@@ -471,11 +518,13 @@ pub async fn collab_unshare(session: String) {
             }
         }
     }
-    let mut slot = P2P_HOST.lock().await;
-    if let Some(host) = slot.as_ref() {
-        host.unregister(&session);
-        if host.is_empty() {
-            slot.take().expect("checked").shutdown();
+    for host in [&*P2P_HOST, &*LAN_HOST] {
+        let mut slot = host.lock().await;
+        if let Some(host) = slot.as_ref() {
+            host.unregister(&session);
+            if host.is_empty() {
+                slot.take().expect("checked").shutdown();
+            }
         }
     }
 }
@@ -565,20 +614,33 @@ pub async fn collab_reset() {
     if let Some(server) = SERVER.lock().unwrap().take() {
         server.end_all();
     }
-    if let Some(host) = P2P_HOST.lock().await.take() {
-        host.shutdown();
+    for host in [&*P2P_HOST, &*LAN_HOST] {
+        if let Some(host) = host.lock().await.take() {
+            host.shutdown();
+        }
     }
 }
 
 /// On quit: everyone in a shared document hears that it ended, and its codes leave the directory.
-/// Waits a few seconds at most, and only when something is shared over the internet.
+/// Waits a few seconds at most, and only when something is shared over the internet or the
+/// network.
 pub fn end_on_exit() {
     if let Some(server) = SERVER.lock().unwrap().take() {
         server.end_all();
     }
-    let host = P2P_HOST.try_lock().ok().and_then(|mut slot| slot.take());
-    if let Some(host) = host {
-        tauri::async_runtime::block_on(async move { host.shutdown_and_wait().await });
+    let take = |slot: &tokio::sync::Mutex<Option<Arc<P2pHost>>>| {
+        slot.try_lock().ok().and_then(|mut slot| slot.take())
+    };
+    let (internet, nearby) = (take(&P2P_HOST), take(&LAN_HOST));
+    if internet.is_some() || nearby.is_some() {
+        let close = |host: Option<Arc<P2pHost>>| async move {
+            if let Some(host) = host {
+                host.shutdown_and_wait().await;
+            }
+        };
+        tauri::async_runtime::block_on(async move {
+            tokio::join!(close(internet), close(nearby));
+        });
     }
 }
 
@@ -607,7 +669,8 @@ pub async fn collab_connect(
     Ok(conn)
 }
 
-/// Joins a session found in the directory (`writan-p2p://…` from `collab_find`), as `name`, and
+/// Joins a session found in the directory or on the network (`writan-p2p://…` from `collab_find`),
+/// as `name`, and
 /// returns the connection's id, the session's token for the hello and the seat for this person's
 /// agents. If the host lets guests in themselves, this waits for them. `attempt` goes up with each
 /// join from the Join dialog, for `collab_cancel_joins`.
@@ -684,7 +747,7 @@ fn start_join(conn: u32, attempt: u32) -> Result<tokio::sync::oneshot::Receiver<
     Ok(cancelled)
 }
 
-/// Gives up the internet joins still connecting or waiting to be let in (the Join dialog closed).
+/// Gives up the joins still connecting or waiting to be let in (the Join dialog closed).
 #[tauri::command]
 pub fn collab_cancel_joins(up_to: u32) {
     let mut joining = JOINING.lock().unwrap();
@@ -739,6 +802,7 @@ pub fn collab_close(conn: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use relay::Policy;
 
     #[test]
     fn collab_ids_are_url_safe_and_long_enough() {

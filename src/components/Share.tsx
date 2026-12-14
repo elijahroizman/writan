@@ -355,7 +355,7 @@ export function JoinDialog() {
       >
         <div className="dialog-text">
           <h2 id="join-title">Join a shared document</h2>
-          <p>{isTauri ? 'Type the code the person sharing sees in their Share panel. Over the internet, you wait here for them to let you in.' : 'Paste the link the person sharing copied. You both need to be on the same network.'}</p>
+          <p>{isTauri ? 'Type the code the person sharing sees in their Share panel. You wait here for them to let you in.' : 'Paste the link the person sharing copied. You both need to be on the same network.'}</p>
         </div>
         <div className="share-body">
           <TextField

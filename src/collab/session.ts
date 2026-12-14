@@ -6,9 +6,10 @@
 // does the rest (crates/office-engine/src/collab.rs): it applies changes in that order, so the
 // copies agree, and drops a change that collides with an earlier one.
 //
-// The relay is on the host's computer. Guests on the network reach it over a WebSocket, and guests
-// from the internet through an iroh connection between the apps (transport.ts). Nothing here
-// depends on which: a cloud relay speaking the same messages only changes the invite's address.
+// The relay is on the host's computer. The host's own tab reaches it over a WebSocket, and guests,
+// on the network or the internet, through an encrypted iroh connection between the apps
+// (transport.ts). Nothing here depends on which: a cloud relay speaking the same messages only
+// changes the invite's address.
 
 import { stripExtension } from '../lib/kinds'
 import { isTauri, isWeb } from '../lib/platform'
@@ -204,7 +205,7 @@ interface Link {
   agent?: string
   owner?: string
   follows?: string
-  /** For a guest over the internet: what this app's agents join the same document with. */
+  /** For a guest through iroh: what this app's agents join the same document with. */
   seat?: string
   /** What the relay does beyond version 1 (`say`), from its welcome. */
   features: string[]
@@ -1091,8 +1092,8 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
         }
       },
     }
-    // Over the internet, the token comes once the host has let this copy in. An agent asks with
-    // its person's seat.
+    // Through iroh, the token comes once the host has let this copy in. An agent asks with its
+    // person's seat.
     const as = link.agent && invite.seat ? { seat: invite.seat, agent: link.agent } : undefined
     const opening = invite.p2p ? connectP2p(invite.url, link.name, events, as) : connect(invite.url, events).then((transport) => ({ transport, token: invite.token, seat: '' }))
     link.abort = (reason) => {
@@ -1127,7 +1128,7 @@ export function onOthersChange(id: string, f: (client: string) => void): () => v
 
 /**
  * Where this app connects to a shared tab's document, so an agent can join it too. A document
- * joined over the internet needs the seat the host gave this app, and the host lets the agent in
+ * joined with a code needs the seat the host gave this app, and the host lets the agent in
  * like a person; one from a host without seats (Writan 0.14) can't be joined.
  */
 export function inviteOf(tabId: string): Invite | null {
