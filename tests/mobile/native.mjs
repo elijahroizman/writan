@@ -50,10 +50,9 @@ try {
   const original = files.get('Library Update.docx')
   const replacement = Buffer.from('a newer version in Files').toString('base64')
   files.set('Library Update.docx', replacement)
-  await Promise.all([
-    send('save'),
-    page.getByRole('button', { name: 'Cancel', exact: true }).click(),
-  ])
+  await send('save')
+  assert.match(last('ask').title, /changed/i)
+  assert.equal(await page.locator('.dialog').count(), 0, 'Questions are system alerts, not the desktop box')
   assert.equal(files.get('Library Update.docx'), replacement)
   assert.ok(last('state').tabs.find((t) => t.id === last('state').active).dirty)
   files.set('Library Update.docx', original)
@@ -128,6 +127,21 @@ try {
   assert.ok(recovered, 'Restore unsaved tab')
   await send('activate', recovered.id)
   await page.locator('.docx-page-content').filter({ hasText: 'Recovered words' }).first().waitFor()
+  // Closing unsaved work asks through a system action sheet, over the host's own header.
+  messages.length = 0
+  await send('close', recovered.id)
+  const question = last('ask')
+  assert.match(question.title, /save the changes you made/)
+  assert.deepEqual(
+    question.buttons.map((b) => [b.label, !!b.danger]),
+    [['Don’t Save', true], ['Cancel', false], ['Save', false]],
+  )
+  assert.equal(question.cancel, 'cancel')
+  assert.ok(last('state').tabs.some((t) => t.id === recovered.id), 'Cancel keeps the document open')
+  assert.ok(messages.every((m) => m.event !== 'state' || !m.covered), 'A system alert leaves the header in place')
+  shell.answers.push('discard')
+  await send('close', recovered.id)
+  await waitFor(() => !last('state').tabs.some((t) => t.id === recovered.id), 'Don’t Save closes')
   // A blocked recovery store must not strand Home. An old Swift tab identifier
   // must fail cleanly without changing the active tab or swallowing the next open.
   await page.addInitScript(() => {

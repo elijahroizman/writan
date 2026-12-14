@@ -9,6 +9,8 @@ export async function attachShell(page, root) {
   const files = new Map([['Library Update.docx', await readFile('scripts/tour/Library Update.docx', 'base64')]])
   files.set('Photo.png', await readFile('src-tauri/icons/128x128.png', 'base64'))
   const writes = new Map()
+  // What the next system alerts answer. Without one, an alert is cancelled.
+  const answers = []
   const hash = (base64) => createHash('sha256').update(base64, 'base64').digest('hex')
   let reads = 0
   const errors = []
@@ -51,6 +53,8 @@ export async function attachShell(page, root) {
           return hash(updated)
         }
         break
+      case 'ask':
+        return answers.shift() ?? data.cancel
       case 'check':
         return { words: [] }
       case 'error':
@@ -79,5 +83,5 @@ export async function attachShell(page, root) {
     await waitFor(find, label)
     await send('tool', find().id)
   }
-  return { messages, files, errors, hash, last, send, waitFor, tool, get reads() { return reads } }
+  return { messages, files, errors, answers, hash, last, send, waitFor, tool, get reads() { return reads } }
 }
