@@ -32,6 +32,8 @@ struct ThemeChoices: Codable {
     var choices: [Palette]
     var selected: String
     var realPages: Bool
+    // Missing in preferences saved before PDFs had their own switch.
+    var pdfRealPages: Bool?
     // "selected" also decodes the single choice from build 38.
     var darkSelection: String?
     var darkID: String { darkSelection ?? selected }
@@ -76,6 +78,10 @@ struct AppearanceSettings: View {
                 ModePicker(mode: Binding(get: { model.theme }, set: { model.theme = $0; model.persistPreferences() }))
                 Toggle("Dark pages in dark mode", isOn: Binding(get: { !model.colors.realPages },
                     set: { model.colors.realPages = !$0; model.persistPreferences() }))
+                if !model.colors.realPages {
+                    Toggle("Dark PDF pages", isOn: Binding(get: { !(model.colors.pdfRealPages ?? false) },
+                        set: { model.colors.pdfRealPages = !$0; model.persistPreferences() }))
+                }
             }
             let colors = model.colors
             Section("App icon") {

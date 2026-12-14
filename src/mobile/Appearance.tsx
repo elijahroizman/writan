@@ -42,12 +42,13 @@ export default function Appearance({ back }: { back: () => void }) {
   const mode = useWorkspace((s) => s.themeMode)
   const custom = useAppearance((s) => s.custom)
   const real = useAppearance((s) => s.realPages)
+  const pdfReal = useAppearance((s) => s.pdfRealPages)
   const [adding, add] = useState(false)
   const [link, setLink] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const picker = useRef<HTMLInputElement>(null)
-  const { save, use: select, remove, setRealPages } = useAppearance.getState()
+  const { save, use: select, remove, setRealPages, setPdfRealPages } = useAppearance.getState()
   const close = () => {
     add(false)
     setError('')
@@ -125,6 +126,11 @@ export default function Appearance({ back }: { back: () => void }) {
               <Toggle checked={!real} change={(v) => setRealPages(!v)}>
                 Dark pages in dark mode
               </Toggle>
+              {!real && (
+                <Toggle checked={!pdfReal} change={(v) => setPdfRealPages(!v)}>
+                  Dark PDF pages
+                </Toggle>
+              )}
             </div>
             <h3>Themes</h3>
             <div className="m-theme-actions">

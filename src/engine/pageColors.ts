@@ -15,6 +15,8 @@ import { parseColor } from '../lib/themeRuntime'
 /** The colors pages are drawn with now, or null for their real colors. */
 let current: (DarkPage & { key: string }) | null = null
 const listeners = new Set<() => void>()
+/** PDF views, which also hear when PDFs switch between dark and real pages. */
+const pdfListeners = new Set<() => void>()
 
 /** Mapped colors by role and color. Cleared when the page colors change. */
 const mapped = new Map<string, string>()
@@ -33,7 +35,7 @@ export function setPageColors(next: { page: string; ink: string } | null) {
   if (key === (current?.key ?? null)) return
   current = page && ink && key ? { page, ink, key } : null
   mapped.clear()
-  for (const fn of listeners) fn()
+  for (const fn of [...listeners, ...pdfListeners]) fn()
 }
 
 /** The dark page's colors, or null while pages show their real colors. */
@@ -46,6 +48,26 @@ export function subscribePageColors(fn: () => void) {
 
 /** The dark page's colors for a component, which draws again when they change. */
 export const useDarkPage = () => useSyncExternalStore(subscribePageColors, darkPage)
+
+/** PDFs keep their real pages while other documents turn dark (a setting). */
+let pdfReal = false
+
+export function setPdfRealPages(real: boolean) {
+  if (real === pdfReal) return
+  pdfReal = real
+  for (const fn of pdfListeners) fn()
+}
+
+/** A PDF's dark page colors, or null while PDFs show their real colors. */
+export const pdfDarkPage = () => (pdfReal ? null : current)
+
+function subscribePdfPageColors(fn: () => void) {
+  pdfListeners.add(fn)
+  return () => void pdfListeners.delete(fn)
+}
+
+/** A PDF's dark page colors for a component, which draws again when they change. */
+export const usePdfDarkPage = () => useSyncExternalStore(subscribePdfPageColors, pdfDarkPage)
 
 /** One CSS color as the dark page shows it. */
 export function pageColor(css: string, role: PageRole, dark = current): string {
