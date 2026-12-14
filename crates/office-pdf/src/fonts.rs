@@ -237,7 +237,7 @@ struct ShapedEntry {
     small_caps: bool,
     spacing: u64,
     fast: bool,
-    shaped: ShapedText,
+    shaped: Rc<ShapedText>,
 }
 
 impl ShapedEntry {
@@ -278,20 +278,20 @@ struct Glyph {
     nominal_advance: f64,
 }
 
-#[derive(Clone)]
 struct Cluster {
     font: usize,
     size: f64,
-    glyphs: Vec<Glyph>,
+    glyphs: Range<usize>,
     actual_text: Option<String>,
 }
 
-#[derive(Clone)]
 pub(crate) struct ShapedText {
     pub width: f64,
     pub ascent: f64,
     pub descent: f64,
     clusters: Vec<Cluster>,
+    // Keep all clusters' glyphs together, rather than allocating once per character.
+    glyphs: Vec<Glyph>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -493,7 +493,14 @@ impl<'a> Fonts<'a> {
         best.map(|(idx, _)| idx)
     }
 
-    pub fn shape(&mut self, text: &str, spec: &FontSpec, rtl: Option<bool>, small_caps: bool, spacing: f64) -> Result<ShapedText, String> {
+    pub fn shape(
+        &mut self,
+        text: &str,
+        spec: &FontSpec,
+        rtl: Option<bool>,
+        small_caps: bool,
+        spacing: f64,
+    ) -> Result<Rc<ShapedText>, String> {
         self.shape_inner(text, spec, rtl, small_caps, spacing, true)
     }
 
@@ -505,9 +512,9 @@ impl<'a> Fonts<'a> {
         small_caps: bool,
         spacing: f64,
         allow_fast_path: bool,
-    ) -> Result<ShapedText, String> {
+    ) -> Result<Rc<ShapedText>, String> {
         if text.is_empty() {
-            return self.shape_uncached(text, spec, rtl, small_caps, spacing, allow_fast_path);
+            return self.shape_uncached(text, spec, rtl, small_caps, spacing, allow_fast_path).map(Rc::new);
         }
         let mut hasher = DefaultHasher::new();
         (text, &spec.families, spec.size.to_bits(), spec.bold, spec.italic, rtl, small_caps, spacing.to_bits(), allow_fast_path)
@@ -516,9 +523,9 @@ impl<'a> Fonts<'a> {
         if let Some(entry) =
             self.shaped.get(&hash).and_then(|list| list.iter().find(|e| e.matches(text, spec, rtl, small_caps, spacing, allow_fast_path)))
         {
-            return Ok(entry.shaped.clone());
+            return Ok(Rc::clone(&entry.shaped));
         }
-        let shaped = self.shape_uncached(text, spec, rtl, small_caps, spacing, allow_fast_path)?;
+        let shaped = Rc::new(self.shape_uncached(text, spec, rtl, small_caps, spacing, allow_fast_path)?);
         if self.shaped_entries >= SHAPED_ENTRIES || self.shaped_bytes + text.len() > SHAPED_TEXT_BYTES {
             self.shaped.clear();
             self.shaped_entries = 0;
@@ -536,7 +543,7 @@ impl<'a> Fonts<'a> {
             small_caps,
             spacing: spacing.to_bits(),
             fast: allow_fast_path,
-            shaped: shaped.clone(),
+            shaped: Rc::clone(&shaped),
         });
         Ok(shaped)
     }
@@ -550,7 +557,7 @@ impl<'a> Fonts<'a> {
         spacing: f64,
         allow_fast_path: bool,
     ) -> Result<ShapedText, String> {
-        let mut shaped = ShapedText { width: 0., ascent: 0., descent: 0., clusters: Vec::new() };
+        let mut shaped = ShapedText { width: 0., ascent: 0., descent: 0., clusters: Vec::new(), glyphs: Vec::new() };
         if text.is_empty() {
             return Ok(shaped);
         }
@@ -576,7 +583,6 @@ impl<'a> Fonts<'a> {
         shaped.ascent = ascent;
         shaped.descent = descent;
 
-        let mut clusters = Vec::new();
         // Fast path for plain ASCII LTR text covered by the primary font: skips bidi analysis,
         // grapheme clustering and per-character font probing.
         if ascii_covered {
@@ -587,10 +593,8 @@ impl<'a> Fonts<'a> {
                 spec.size,
                 false,
                 spacing,
-                &mut shaped.width,
-                &mut clusters,
+                &mut shaped,
             );
-            shaped.clusters = clusters;
             return Ok(shaped);
         }
 
@@ -653,15 +657,13 @@ impl<'a> Fonts<'a> {
                 runs.reverse();
             }
             for run in runs {
-                self.shape_run(text, run, spec.size, rtl, spacing, &mut shaped.width, &mut clusters);
+                self.shape_run(text, run, spec.size, rtl, spacing, &mut shaped);
             }
         }
-        shaped.clusters = clusters;
         Ok(shaped)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn shape_run(&mut self, text: &str, run: Run, size: f64, rtl: bool, spacing: f64, cursor: &mut f64, clusters: &mut Vec<Cluster>) {
+    fn shape_run(&mut self, text: &str, run: Run, size: f64, rtl: bool, spacing: f64, shaped: &mut ShapedText) {
         let FontSlot::Loaded(font) = &mut self.slots[run.style.font] else {
             unreachable!("shape_run called for unloaded font slot");
         };
@@ -701,6 +703,9 @@ impl<'a> Fonts<'a> {
             rustybuzz::shape_with_plan(&font.face, plan, buffer)
         };
         let infos = result.glyph_infos();
+        let ShapedText { width: cursor, clusters, glyphs, .. } = shaped;
+        clusters.reserve(infos.len());
+        glyphs.reserve(infos.len());
         let positions = result.glyph_positions();
         let mut boundaries: Vec<usize> = infos.iter().map(|info| info.cluster as usize).collect();
         boundaries.sort_unstable();
@@ -715,7 +720,7 @@ impl<'a> Fonts<'a> {
             let to = boundaries[boundaries.partition_point(|&offset| offset <= from)];
             let original = &input[if from == boundaries[0] { 0 } else { from }..to];
             let mut actual = end - start > 1 || original.chars().count() > 1 || run.style.caps == Caps::Synthetic;
-            let mut glyphs = Vec::with_capacity(end - start);
+            let glyph_start = glyphs.len();
             // Attach the Unicode to the advancing glyph rather than a zero-width mark.
             // Keep all shaped coordinates, and show the base first within the cluster.
             let base = positions[start..end].iter().position(|pos| pos.x_advance != 0).unwrap_or(0);
@@ -743,9 +748,14 @@ impl<'a> Fonts<'a> {
                 });
                 *cursor += adv;
             }
-            glyphs[..=base].rotate_right(1);
+            glyphs[glyph_start..=glyph_start + base].rotate_right(1);
             *cursor += original.chars().filter(|&ch| ch == ' ').count() as f64 * spacing;
-            clusters.push(Cluster { font: run.style.font, size, glyphs, actual_text: actual.then(|| original.to_owned()) });
+            clusters.push(Cluster {
+                font: run.style.font,
+                size,
+                glyphs: glyph_start..glyphs.len(),
+                actual_text: actual.then(|| original.to_owned()),
+            });
             start = end;
         }
     }
@@ -917,7 +927,7 @@ impl ShapedText {
             if let Some(actual) = cluster.actual_text.as_deref() {
                 flush_batch(content, batch.take(), sy, &mut active_font, names);
                 begin_actual_text(content, actual);
-                for glyph in &cluster.glyphs {
+                for glyph in &self.glyphs[cluster.glyphs.clone()] {
                     let id = FontId { face: cluster.font, encoding: glyph.encoding };
                     let key = (id, cluster.size);
                     if active_font != Some(key) {
@@ -933,7 +943,7 @@ impl ShapedText {
                 content.end_marked_content();
                 continue;
             }
-            for glyph in &cluster.glyphs {
+            for glyph in &self.glyphs[cluster.glyphs.clone()] {
                 let id = FontId { face: cluster.font, encoding: glyph.encoding };
                 let key = (id, cluster.size);
                 let gx = x + glyph.x * sx;
@@ -1018,8 +1028,7 @@ impl ShapedText {
                     font: c.font,
                     size_bits: c.size.to_bits(),
                     actual_text: c.actual_text.clone(),
-                    glyphs: c
-                        .glyphs
+                    glyphs: self.glyphs[c.glyphs.clone()]
                         .iter()
                         .map(|g| ShapedGlyphSnapshot {
                             encoding: g.encoding,
