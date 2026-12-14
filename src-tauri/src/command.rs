@@ -5,7 +5,7 @@
 //! writan --as docx report.pdf   open a PDF's Word copy (the right-click menus run this too)
 //! writan mcp        run the MCP server for agents in the foreground (the login item runs this)
 //! writan status     say whether the app and the server are running, and where
-//! writan serve      share folders with paired computers, on a computer without the app
+//! writan serve      share all folders, or some, with paired computers, without the app
 //! writan pair       pair with a computer showing a code
 //! writan check      list a document's layout problems, without opening a window (headless.rs)
 //! writan render     write each page or slide of a document as a picture, the same way
@@ -40,8 +40,9 @@ Usage:
   writan [file or folder]...   open files in tabs and a folder in the sidebar
   writan mcp                   run the MCP server for AI agents in the foreground
   writan status [--json]       show whether Writan and its MCP server are running, and where
-  writan serve <folder>...     share folders with your paired computers, in the foreground,
-                               on a computer without the app (a server, say)
+  writan serve [folder]...     share your home folder with your paired computers, or only
+                               these folders, in the foreground, on a computer without the
+                               app (a server, say). --all shares the home folder again.
   writan pair <code>           pair with the computer showing this code in
                                Settings › Other computers › Add a computer
   writan check <file> [--json] list a PowerPoint, Word or Excel file's layout problems
@@ -303,29 +304,53 @@ fn announce(config: &background::Config) {
         println!("Writan's MCP server is at {}", config.url());
     }
     let remote = crate::remote::Config::load();
-    if !remote.folders.is_empty() {
-        println!("Sharing with your paired computers:");
-        for f in &remote.folders {
-            println!("  {f}");
-        }
-    }
+    print_shared(&remote, "Sharing with your paired computers:");
     if remote.machines.is_empty() {
         println!("No computer is paired yet. In Writan on another computer, open Settings › Other computers › Add a computer, then run `writan pair <code>` here.");
     }
     let _ = std::io::stdout().flush();
 }
 
-/// `writan serve <folder>...`: shares the folders, and runs the server in the foreground on a
-/// computer without the app. Where a server already runs, it tells that one instead.
+/// Prints the folders this computer shares under `title`, if it shares any.
+fn print_shared(remote: &crate::remote::Config, title: &str) {
+    let folders = remote.shared();
+    if folders.is_empty() {
+        return;
+    }
+    println!("{title}");
+    for f in &folders {
+        if remote.all_folders() {
+            println!("  {f} (all folders)");
+        } else {
+            println!("  {f}");
+        }
+    }
+}
+
+/// `writan serve [folder]...`: shares all folders, or only the ones named, and runs the server in
+/// the foreground on a computer without the app. Where a server already runs, it tells that one
+/// instead.
 fn serve_files(args: &[String]) -> i32 {
     let mut remote = crate::remote::Config::load();
-    let folders: Vec<PathBuf> = args.iter().map(PathBuf::from).collect();
+    let all = args.iter().any(|a| a == "--all");
+    let folders: Vec<PathBuf> = args
+        .iter()
+        .filter(|a| *a != "--all")
+        .map(PathBuf::from)
+        .collect();
+    if all && !folders.is_empty() {
+        fail("give --all or folders, not both");
+        return 2;
+    }
+    if all {
+        remote.share_all(true);
+    }
     if let Err(e) = remote.share(&folders).and_then(|()| remote.save()) {
         fail(&e);
         return 1;
     }
-    if remote.folders.is_empty() {
-        fail("name a folder to share, like `writan serve ~/reports`");
+    if remote.shared().is_empty() {
+        fail("no folder is shared. Run `writan serve --all`, or name a folder, like `writan serve ~/reports`");
         return 2;
     }
     // Agents on this computer get an MCP server, unless the app turned them off here.
@@ -341,10 +366,7 @@ fn serve_files(args: &[String]) -> i32 {
     };
     if background::running(&config).is_some() {
         if background::reload_if_running() {
-            println!("Writan's server on this computer now shares:");
-            for f in &remote.folders {
-                println!("  {f}");
-            }
+            print_shared(&remote, "Writan's server on this computer now shares:");
             return 0;
         }
         fail("the server running here didn't answer");
@@ -371,7 +393,12 @@ fn pair(args: &[String]) -> i32 {
         Ok(machine) => {
             println!("Paired with {}.", machine.name);
             if !background::reload_if_running() {
-                println!("Run `writan serve <folder>` to share folders with it.");
+                let all = if crate::remote::Config::load().shared().is_empty() {
+                    " --all"
+                } else {
+                    ""
+                };
+                println!("Run `writan serve{all}` to share your folders with it, or `writan serve <folder>` to share chosen folders instead.");
             }
             0
         }
@@ -398,6 +425,8 @@ struct Status {
 struct SharingStatus {
     /// This computer's name, as its paired computers list it.
     name: String,
+    /// It shares its whole home folder, the one folder in `folders`.
+    all_folders: bool,
     /// The folders it shares with them.
     folders: Vec<String>,
     /// The computers it paired with.
@@ -455,7 +484,8 @@ fn status(json: bool) -> i32 {
             let remote = crate::remote::Config::load();
             SharingStatus {
                 name: remote.name.clone(),
-                folders: remote.folders.clone(),
+                all_folders: remote.all_folders(),
+                folders: remote.shared(),
                 computers: remote.machines.iter().map(|m| m.name.clone()).collect(),
             }
         },
@@ -502,7 +532,8 @@ fn describe(s: &Status) -> String {
     if !sh.folders.is_empty() {
         out += &format!("Shares as {}:\n", sh.name);
         for f in &sh.folders {
-            out += &format!("  {f}\n");
+            let all = if sh.all_folders { " (all folders)" } else { "" };
+            out += &format!("  {f}{all}\n");
         }
     }
     out
@@ -615,6 +646,7 @@ mod tests {
             },
             sharing: SharingStatus {
                 name: "bbb".into(),
+                all_folders: false,
                 folders: vec!["/home/e/reports".into()],
                 computers: vec!["macbook".into()],
             },
@@ -628,7 +660,10 @@ mod tests {
         );
         assert!(text.contains("Opens Writan for agents: no"), "{text}");
         assert!(text.contains("Computers:   macbook"), "{text}");
-        assert!(text.contains("Shares as bbb:\n  /home/e/reports"), "{text}");
+        assert!(
+            text.contains("Shares as bbb:\n  /home/e/reports\n"),
+            "{text}"
+        );
         let off = Status {
             mcp: McpStatus {
                 enabled: false,
@@ -641,5 +676,15 @@ mod tests {
             ..s
         };
         assert!(describe(&off).contains("MCP server:  off"));
+        let all = Status {
+            sharing: SharingStatus {
+                name: "bbb".into(),
+                all_folders: true,
+                folders: vec!["/home/e".into()],
+                computers: vec![],
+            },
+            ..off
+        };
+        assert!(describe(&all).contains("Shares as bbb:\n  /home/e (all folders)\n"));
     }
 }

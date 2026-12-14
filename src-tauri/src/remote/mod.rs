@@ -1,6 +1,7 @@
 //! Opening files on the person's other computers, as if they were on this one.
 //!
-//! A computer shares folders it chooses with the computers it has paired with. The server process
+//! A computer shares its home folder, or only the folders it chooses, with the computers it has
+//! paired with. The server process
 //! (`writan mcp`, or `writan serve` on a computer without the app; `collab/background.rs`) answers
 //! them over `iroh` (`host.rs`): QUIC, direct when it can be and through n0's relays when it can't,
 //! encrypted either way. iroh checks that each side holds the key its id names, so a computer lets
@@ -63,7 +64,7 @@ pub fn short(id: &EndpointId) -> String {
     id.to_string().chars().take(SHORT).collect()
 }
 
-/// `remote.json`: this computer's ids, the folders it shares and the computers it paired with.
+/// `remote.json`: this computer's ids, what it shares and the computers it paired with.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
@@ -77,6 +78,11 @@ pub struct Config {
     /// and the app online with one id at once.
     #[serde(default)]
     client_key: String,
+    /// Share the whole home folder rather than only `folders`. Missing in a `remote.json` from
+    /// before this choice, where `load` keeps what that computer already shared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    all_folders: Option<bool>,
+    /// The folders it shares when it doesn't share them all.
     #[serde(default)]
     pub folders: Vec<String>,
     #[serde(default)]
@@ -154,6 +160,12 @@ impl Config {
             config.client_key = new_key();
             changed = true;
         }
+        if config.all_folders.is_none() {
+            // A computer that already chose folders, or already let another one in while sharing
+            // nothing, keeps that. Anyone else shares all folders.
+            config.all_folders = Some(config.folders.is_empty() && config.machines.is_empty());
+            changed = true;
+        }
         if changed {
             let _ = config.save();
         }
@@ -184,9 +196,57 @@ impl Config {
         key_from(&self.client_key).expect("loaded with a key")
     }
 
+    /// Whether it shares all folders, which is the default.
+    pub fn all_folders(&self) -> bool {
+        self.all_folders.unwrap_or(true)
+    }
+
+    /// Shares all folders, or only `folders`.
+    pub fn share_all(&mut self, all: bool) {
+        self.all_folders = Some(all);
+    }
+
+    /// The folders paired computers can open: the home folder when it shares them all.
+    pub fn shared(&self) -> Vec<String> {
+        if !self.all_folders() {
+            return self.folders.clone();
+        }
+        crate::agents::home()
+            .map(|home| vec![crate::cli::plain_path(&home.to_string_lossy())])
+            .unwrap_or_default()
+    }
+
+    /// What sharing all folders leaves out. `None` when it shares chosen folders.
+    pub fn private(&self) -> Option<Private> {
+        if !self.all_folders() {
+            return None;
+        }
+        let home = std::fs::canonicalize(crate::agents::home().ok()?).ok()?;
+        // Where the settings folders really are, in case one is a link.
+        let settings = [home.join("Library"), home.join("AppData")]
+            .into_iter()
+            .chain(data_dir())
+            .filter_map(|d| std::fs::canonicalize(d).ok())
+            .map(|d| plain(&d))
+            .collect();
+        Some(Private {
+            home: plain(&home),
+            settings,
+        })
+    }
+
+    /// `path` with its links resolved, if paired computers may open it.
+    pub fn serves(&self, path: &str) -> Option<PathBuf> {
+        let full = inside(&self.shared(), path)?;
+        match self.private() {
+            Some(private) if private.covers(&full) => None,
+            _ => Some(full),
+        }
+    }
+
     /// Whether this computer's server has anything to serve.
     pub fn sharing(&self) -> bool {
-        !self.folders.is_empty() && !self.machines.is_empty()
+        !self.shared().is_empty() && !self.machines.is_empty()
     }
 
     /// Whether `id` may reach this computer's server.
@@ -207,7 +267,7 @@ impl Config {
         self.machines.push(machine);
     }
 
-    /// Adds folders to share, each once, by its full path.
+    /// Adds folders to share, each once, by its full path. Only these are shared after it.
     pub fn share(&mut self, folders: &[PathBuf]) -> Result<(), String> {
         for folder in folders {
             let full =
@@ -219,6 +279,9 @@ impl Config {
             if !self.folders.contains(&full) {
                 self.folders.push(full);
             }
+        }
+        if !folders.is_empty() {
+            self.share_all(false);
         }
         Ok(())
     }
@@ -259,12 +322,43 @@ pub fn inside(folders: &[String], path: &str) -> Option<PathBuf> {
         .then_some(full)
 }
 
+/// A path without Windows' `\\?\` prefix, as listings give them.
+fn plain(path: &Path) -> PathBuf {
+    PathBuf::from(crate::cli::plain_path(&path.to_string_lossy()))
+}
+
+/// What sharing all folders leaves out of the home folder: hidden files and folders, like
+/// `~/.ssh`, and the folders apps keep their settings in, which hold this computer's keys.
+pub struct Private {
+    home: PathBuf,
+    /// `~/Library`, `~/AppData` and Writan's data folder, with their links resolved.
+    settings: Vec<PathBuf>,
+}
+
+impl Private {
+    /// Whether it leaves out `path`, a path with its links resolved.
+    pub fn covers(&self, path: &Path) -> bool {
+        let path = plain(path);
+        let Ok(rest) = path.strip_prefix(&self.home) else {
+            return true;
+        };
+        let hidden = rest
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy().starts_with('.'));
+        let settings = ["Library", "AppData"].iter().any(|d| rest.starts_with(d))
+            || self.settings.iter().any(|d| path.starts_with(d));
+        hidden || settings
+    }
+}
+
 // ── The app's commands
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     name: String,
+    /// It shares the home folder, and not only `folders`.
+    all_folders: bool,
     folders: Vec<String>,
     machines: Vec<MachineInfo>,
 }
@@ -288,6 +382,7 @@ impl From<&Machine> for MachineInfo {
 fn status_of(config: &Config) -> Status {
     Status {
         name: config.name.clone(),
+        all_folders: config.all_folders(),
         folders: config.folders.clone(),
         machines: config.machines.iter().map(MachineInfo::from).collect(),
     }
@@ -312,6 +407,16 @@ pub async fn remote_set_folders(folders: Vec<String>) -> Result<Status, String> 
     config.folders.clear();
     let paths: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
     config.share(&paths)?;
+    config.save()?;
+    apply(&config).await?;
+    Ok(status_of(&config))
+}
+
+/// Shares all folders, or only the chosen ones.
+#[tauri::command]
+pub async fn remote_share_all(all: bool) -> Result<Status, String> {
+    let mut config = Config::load();
+    config.share_all(all);
     config.save()?;
     apply(&config).await?;
     Ok(status_of(&config))
@@ -407,6 +512,47 @@ mod tests {
             assert!(inside(&folders, &s(shared.join("link/secret.md"))).is_none());
             assert!(inside(&folders, &s(shared.join("link/new.md"))).is_none());
         }
+    }
+
+    #[test]
+    fn all_folders_is_the_default_for_new_sharing_only() {
+        let fresh: Config = serde_json::from_str("{}").unwrap();
+        assert!(fresh.all_folders());
+        let mut chosen = Config {
+            all_folders: Some(false),
+            folders: vec!["/home/e/reports".into()],
+            ..Config::default()
+        };
+        assert_eq!(chosen.shared(), ["/home/e/reports"]);
+        chosen.share_all(true);
+        assert_eq!(chosen.shared().len(), 1);
+        assert_ne!(chosen.shared(), ["/home/e/reports"]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut all = Config::default();
+        all.share(&[dir.path().to_path_buf()]).unwrap();
+        assert!(!all.all_folders(), "naming a folder shares only that one");
+        assert_eq!(all.shared().len(), 1);
+    }
+
+    #[test]
+    fn sharing_all_folders_leaves_out_hidden_and_settings_folders() {
+        let private = Private {
+            home: "/home/e".into(),
+            settings: vec!["/home/e/Writan data".into(), "/home/e/prefs".into()],
+        };
+        let covers = |p: &str| private.covers(Path::new(p));
+        assert!(!covers("/home/e"));
+        assert!(!covers("/home/e/reports/a.md"));
+        assert!(covers("/home/e/.ssh/id_ed25519"));
+        assert!(covers("/home/e/code/.git/config"));
+        assert!(covers("/home/e/Library/Preferences/x.plist"));
+        assert!(covers("/home/e/AppData/Roaming/x"));
+        assert!(covers("/home/e/Writan data/remote.json"));
+        assert!(
+            covers("/home/e/prefs/x.plist"),
+            "where a linked ~/Library leads"
+        );
+        assert!(covers("/etc/passwd"));
     }
 
     #[test]
