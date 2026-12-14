@@ -20,11 +20,15 @@ try {
   const draft = { ...parser.parseThemeFile(json), id: 'custom-sea', custom: true }
   const choices = JSON.parse(await readFile(resolve(root, 'palettes.json'), 'utf8'))
   assert.deepEqual(choices, JSON.parse(JSON.stringify(last('settings').colors.choices)))
-  const prefs = { name: '', detect: true, autosave: true, theme: 'dark', colors: { choices: [...choices,draft], selected: draft.id, realPages: true } }
+  // Keep autosave off while exercising manual save and conflict handling. Otherwise the
+  // 3 s autosave timer can write Library Update.docx and clear dirty before the conflict check.
+  const prefs = { name: '', detect: true, autosave: false, theme: 'dark', colors: { choices: [...choices, draft], selected: draft.id, realPages: true } }
   await send('preferences', prefs)
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.appearance')).dark), draft.id)
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.settings')).autosave.enabled), false)
   await send('preferences', { ...prefs, colors: { ...prefs.colors, darkSelection: 'clay' } })
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.appearance')).dark), 'clay')
+  const original = files.get('Library Update.docx')
   await send('open', ['local:/Library Update.docx'])
   await page.locator('.docx-page-content span').filter({ hasText: 'Harbour' }).first().waitFor()
   await tool('Edit')
@@ -39,6 +43,7 @@ try {
   })
   await page.keyboard.type('Hello Writan ')
   assert.equal(await page.evaluate(() => window.fieldChanges), 0, 'Typed text must not pass through the hidden field')
+  await waitFor(() => last('state').tabs.find((t) => t.id === last('state').active)?.dirty, 'Dirty after typing')
   await send('word', ['open'])
   await waitFor(() => last('wordState'), 'Word formatting')
   const previous = last('wordState')
@@ -56,7 +61,8 @@ try {
   await waitFor(() => last('state').typing && !last('state').covered, 'Resume')
   await tool('Insert')
   await page.getByRole('button', { name: 'Close', exact: true }).click()
-  const original = files.get('Library Update.docx')
+  assert.equal(messages.filter((m) => m.event === 'write').length, 0, 'Autosave is off, so nothing should write before Save')
+  assert.equal(files.get('Library Update.docx'), original)
   const replacement = Buffer.from('a newer version in Files').toString('base64')
   files.set('Library Update.docx', replacement)
   await send('save')
@@ -66,10 +72,12 @@ try {
   assert.ok(last('state').tabs.find((t) => t.id === last('state').active).dirty)
   files.set('Library Update.docx', original)
   const readsBeforeSave = shell.reads
+  const writesBeforeSave = messages.filter((m) => m.event === 'write').length
   await send('save')
-  await waitFor(() => messages.some((m) => m.event === 'write'), 'Save')
+  await waitFor(() => messages.filter((m) => m.event === 'write').length > writesBeforeSave, 'Save')
   assert.equal(last('write').expectedSha256, hash(original))
   assert.equal(shell.reads, readsBeforeSave, 'Saving should not send the existing document back into the canvas')
+  await waitFor(() => !last('state').tabs.find((t) => t.id === last('state').active)?.dirty, 'Clean after save')
   await waitFor(() => last('preview')?.stamp === hash(files.get('Library Update.docx')), 'Preview after save')
   assert.equal(last('preview').name, 'Library Update.docx')
   assert.ok(last('preview').data.startsWith('/9j/') && last('preview').data.length < 175000)
@@ -129,9 +137,11 @@ try {
   await page.reload()
   await waitFor(() => last('ready'), 'Reload')
   assert.equal(last('settings').colors.selected, draft.id)
-  await send('preferences', { ...prefs, theme: 'light', colors: {choices, selected: 'workspace', realPages: false} })
+  assert.equal(last('settings').autosave, false)
+  await send('preferences', { ...prefs, autosave: true, theme: 'light', colors: { choices, selected: 'workspace', realPages: false } })
   assert.equal(last('settings').colors.darkSelection, 'clay')
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.appearance')).light), 'workspace')
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.settings')).autosave.enabled), true)
   const recovered = last('state').tabs.find((t) => t.kind === 'docx' && !t.path && t.dirty)
   assert.ok(recovered, 'Restore unsaved tab')
   await send('activate', recovered.id)
