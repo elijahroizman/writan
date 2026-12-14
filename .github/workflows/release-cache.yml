@@ -123,9 +123,37 @@ jobs:
         env:
           WRITAN_REQUIRE_WASM_OPT: "1"
         run: node scripts/engine.mjs
+      # The WebKit comparison runs only on PRs, whose caches other PRs cannot read. Seed its
+      # two keys on main. On a hit this job needs neither archive, just the lookup.
+      - name: Playwright and macOS versions for CI
+        id: playwright
+        if: matrix.target == 'aarch64-apple-darwin' && github.ref == 'refs/heads/main'
+        run: |
+          echo "version=$(node -p "require('./package-lock.json').packages['node_modules/playwright'].version")" >> "$GITHUB_OUTPUT"
+          echo "macos=$(sw_vers -productVersion | cut -d. -f1)" >> "$GITHUB_OUTPUT"
+      - name: Node modules for the WebKit comparison
+        id: nm
+        if: steps.playwright.outcome == 'success'
+        uses: actions/cache@v4
+        with:
+          lookup-only: true
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
+      - name: Playwright WebKit for CI
+        id: pw-cache
+        if: steps.playwright.outcome == 'success'
+        uses: actions/cache@v4
+        with:
+          lookup-only: true
+          path: ~/Library/Caches/ms-playwright
+          key: ${{ runner.os }}${{ steps.playwright.outputs.macos }}-${{ runner.arch }}-playwright-webkit-${{ steps.playwright.outputs.version }}
       # Exact hits are never saved again, so only run npm ci / tauri build when their caches missed.
-      - if: steps.node.outputs.cache-hit != 'true' || steps.rust.outputs.cache-hit != 'true'
+      - if: >-
+          steps.node.outputs.cache-hit != 'true' || steps.rust.outputs.cache-hit != 'true' ||
+          (steps.playwright.outcome == 'success' && (steps.nm.outputs.cache-hit != 'true' || steps.pw-cache.outputs.cache-hit != 'true'))
         run: npm ci --prefer-offline --no-audit --no-fund
+      - if: steps.playwright.outcome == 'success' && steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install webkit
       # Warm the same Cargo release build build.yml's tauri-action runs, without re-running the
       # frontend build (beforeBuildCommand) or bundling/signing.
       - name: Warm Tauri release Cargo cache
