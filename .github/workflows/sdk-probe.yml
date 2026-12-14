@@ -9,13 +9,14 @@ jobs:
           xcodebuild -version; xcodebuild -showsdks; xcrun simctl list devicetypes | grep -i -E "duo|fold|ipad" || true
           sdk=$(xcrun --sdk iphonesimulator --show-sdk-path); echo "$sdk"
           mkdir out
+          find "$sdk/System/Library/Frameworks" -name "*.swiftinterface" | grep -E "/(SwiftUI|SwiftUICore|UIKit)\.framework/" | grep -v private | tee out/interfaces.txt
           for f in SwiftUI SwiftUICore UIKit; do
-            find "$sdk" -path "*$f.framework*" -name "arm64-apple-ios-simulator.swiftinterface" -exec cp {} out/$f.swiftinterface \; || true
+            src=$(grep "/$f.framework/" out/interfaces.txt | grep arm64 | head -1); [ -n "$src" ] && cp "$src" out/$f.swiftinterface
           done
           find "$sdk/System/Library/Frameworks/UIKit.framework" "$sdk/System/Library/Frameworks/UIKitCore.framework" -name "*.h" 2>/dev/null | xargs grep -l -i -E "ReservedRegion|Hinge|VerticalBar|Arrangement" > out/uikit-headers.txt || true
           for h in $(cat out/uikit-headers.txt); do cp "$h" out/; done
           ls -la out
-          for f in out/*.swiftinterface; do grep -n -i -E "reservedRegion|ReservedRegion|hinge|toolbarVertical|axisBehavior|ArrangementView|verticalBar|inspector\(|SceneReservedRegion" "$f" | head -200 > "$f.grep.txt"; done
+          for f in $(ls out/*.swiftinterface 2>/dev/null); do grep -n -i -E "reservedRegion|ReservedRegion|hinge|toolbarVertical|axisBehavior|ArrangementView|verticalBar|inspector\(|SceneReservedRegion" "$f" | head -200 > "$f.grep.txt"; done
           wc -l out/*.grep.txt
       - uses: actions/upload-artifact@v4
         with:
