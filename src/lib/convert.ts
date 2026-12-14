@@ -176,6 +176,15 @@ export async function convertTab(tab: DocTab, target: ConvertFormat, options: Co
     const bytes = await tabToPdf(tab)
     return { bytes, name }
   }
+  if (target === 'csv' && tab.kind === 'xlsx') {
+    signal?.throwIfAborted()
+    const editor = getEditor(tab.id)
+    if (editor?.exportCsv) {
+      editor.prepareSave?.()
+      const bytes = editor.exportCsv()
+      if (bytes) return { bytes, name }
+    }
+  }
   const srcBytes = await readTabBytes(tab)
   if (tab.kind === 'pdf') {
     const md = await pdfToMarkdown(srcBytes, getEditor(tab.id)?.getPassword?.() ?? '')

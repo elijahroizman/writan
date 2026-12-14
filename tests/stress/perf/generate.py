@@ -147,6 +147,8 @@ for r in range(1, 20_001):
     rows.append(f'<row r="{r}">{"".join(cells)}</row>')
 with open(os.path.join(out, "large-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows)))
+with open(os.path.join(out, "normal-sheet.xlsx"), "wb") as f:
+    f.write(xlsx("".join(rows[:250])))
 
 
 def make_png(width, height, seed):
