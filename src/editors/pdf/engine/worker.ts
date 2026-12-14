@@ -737,7 +737,7 @@ function withPageObjects(pagePtr: number, tp: number, g: PageGlyphs, [ox, oy, ax
   }
 }
 
-function statsForIndex(index: number): PageTextStats {
+function statsForIndex(index: number, searchKey?: number): PageTextStats {
   const pc = ctx().acquirePage(index)
   try {
     const tp = pc.getTextPage()
@@ -755,6 +755,7 @@ function statsForIndex(index: number): PageTextStats {
     // Scans often carry a little real text (a page number, a "downloaded from" line): measure how
     // much of the page it takes up, which only matters on a page that is mostly a picture.
     const textCoverage = imageCoverage >= 0.3 && nonWhitespaceCount >= 10 ? textArea(tp, count, pc.pagePtr) : 0
+    if (searchKey !== undefined) rememberForSearch(searchKey, pc, tp, count)
     return { index, charCount: count, nonWhitespaceCount, imageCoverage, textCoverage }
   } finally {
     pc.release()
@@ -843,7 +844,7 @@ function pageTextStatsBatch(keys: number[]): PageTextStats[] {
   const out: PageTextStats[] = []
   for (const key of keys) {
     if (out.length && performance.now() - started > BATCH_BUDGET_MS) break
-    out.push(statsForIndex(page(key).index))
+    out.push(statsForIndex(page(key).index, key))
   }
   return out
 }
@@ -1741,9 +1742,9 @@ async function search(key: number, query: string, matchCase: boolean): Promise<M
 }
 
 /**
- * Each page's text as PDFium searches it, folded (see searchFold), by key. A search reads the
- * text of every page; each search after that (one per letter typed) only asks PDFium about the
- * pages whose text can hold the query. Kept until the page changes, up to SEARCH_TEXT_BYTES.
+ * Folded text by page key (see searchFold). The viewer's scan check remembers some pages while
+ * they're open; Find fills in the rest and only asks PDFium for matches on possible pages.
+ * Kept until the page changes, up to SEARCH_TEXT_BYTES.
  */
 const searchTexts = new Map<number, string>()
 const SEARCH_TEXT_BYTES = 24 * 1024 * 1024
@@ -1770,16 +1771,16 @@ const pageModel = (key: number) => {
   return buildPageText(glyphs(key), [], p.size.width, p.size.height)
 }
 
-/** Whether a page has text objects with /ActualText beyond U+FFFF, which PDFium's text leaves out. */
-function hasActualTextExtras(index: number): boolean {
-  const pc = ctx().acquirePage(index)
+/** A marked page might have /ActualText beyond U+FFFF. Only a search needs to inspect the marks. */
+function mayHaveActualTextExtras(pagePtr: number, inspectMarks: boolean): boolean {
   const len = scratch(4)
   try {
-    const objects = mod.FPDFPage_CountObjects(pc.pagePtr)
+    const objects = mod.FPDFPage_CountObjects(pagePtr)
     for (let i = 0; i < objects; i++) {
-      const obj = mod.FPDFPage_GetObject(pc.pagePtr, i)
+      const obj = mod.FPDFPage_GetObject(pagePtr, i)
       if (mod.FPDFPageObj_GetType(obj) !== 1) continue
       const marks = mod.FPDFPageObj_CountMarks(obj)
+      if (marks && !inspectMarks) return true
       for (let m = 0; m < marks; m++) {
         const mark = mod.FPDFPageObj_GetMark(obj, m)
         if (!mark || !mod.FPDFPageObjMark_GetParamBlobValue(mark, 'ActualText', 0, 0, len)) continue
@@ -1794,7 +1795,6 @@ function hasActualTextExtras(index: number): boolean {
     return false
   } finally {
     free(len)
-    pc.release()
   }
 }
 
@@ -1835,46 +1835,73 @@ function searchModel(key: number, query: string, matchCase: boolean): Match[] {
   return out
 }
 
-/** The page's text, as FPDFText_FindStart searches it, folded. */
-function searchText(key: number): string {
-  const known = searchTexts.get(key)
-  if (known !== undefined) return known
-  const p = page(key)
-  const pc = ctx().acquirePage(p.index)
-  let text = ''
+function pdfiumText(tp: number, count: number): string {
+  if (count <= 0) return ''
+  const buf = scratch(2 * (count + 1))
   try {
-    const tp = pc.getTextPage()
-    const count = mod.FPDFText_CountChars(tp)
-    if (count > 0) {
-      const buf = scratch(2 * (count + 1))
-      try {
-        // UTF-16 units written, with the closing zero. Read as units, so nothing is replaced or cut short.
-        const units = Math.max(0, Math.min(count, mod.FPDFText_GetText(tp, 0, count, buf) - 1))
-        const view = new Uint16Array(heap().HEAPU8.buffer, buf, units)
-        const parts: string[] = []
-        for (let i = 0; i < units; i += 8192) parts.push(String.fromCharCode(...view.subarray(i, i + 8192)))
-        text = parts.join('')
-      } finally {
-        free(buf)
-      }
-    }
+    // UTF-16 units written, with the closing zero. Read as units, so nothing is replaced or cut short.
+    const units = Math.max(0, Math.min(count, mod.FPDFText_GetText(tp, 0, count, buf) - 1))
+    const view = new Uint16Array(heap().HEAPU8.buffer, buf, units)
+    const parts: string[] = []
+    for (let i = 0; i < units; i += 8192) parts.push(Reflect.apply(String.fromCharCode, null, view.subarray(i, i + 8192)))
+    return parts.join('')
   } finally {
-    pc.release()
+    free(buf)
   }
-  // PDFium's text turns English words round in a right-to-left line and leaves out characters
-  // beyond U+FFFF: such pages are searched in the text the selection reads (searchModel).
-  let folded = searchFold(text)
-  const model = [...text].some((c) => RTL_CODE(c.codePointAt(0)!)) || hasActualTextExtras(p.index) ? pageModel(key) : null
-  if (model) {
-    modelPages.add(key)
-    folded = searchFold(textOf(model))
-  }
+}
+
+function needsModel(text: string, pagePtr: number, inspectMarks: boolean): boolean {
+  // PDFium turns English words round in a right-to-left line and leaves out characters beyond U+FFFF.
+  for (let i = 0; i < text.length; i++) if (RTL_CODE(text.charCodeAt(i))) return true
+  return mayHaveActualTextExtras(pagePtr, inspectMarks)
+}
+
+function rememberFolded(key: number, folded: string) {
   searchTexts.set(key, folded)
   searchTextBytes += folded.length * 2
   for (const oldest of searchTexts.keys()) {
     if (searchTextBytes <= SEARCH_TEXT_BYTES) break
     forgetSearchText(oldest)
   }
+}
+
+// Scan detection has already opened this text page. Seed the search prefilter while it's open,
+// without building reading-order models, walking large drawings or displacing a search's entries.
+const PRELOAD_TEXT_BYTES = 1024 * 1024
+const PRELOAD_PAGES = 512
+function rememberForSearch(key: number, pc: PageCtx, tp: number, count: number) {
+  if (searchTexts.size >= PRELOAD_PAGES || searchTexts.has(key)) return
+  if (count <= 0 || count > 16_384 || searchTextBytes + count * 2 > PRELOAD_TEXT_BYTES) return
+  try {
+    if (mod.FPDFPage_CountObjects(pc.pagePtr) > 512) return
+    const text = pdfiumText(tp, count)
+    if (!needsModel(text, pc.pagePtr, false)) {
+      const folded = searchFold(text)
+      if (folded) rememberFolded(key, folded)
+    }
+  } catch {
+    // A failed prefilter must not interrupt scan detection. Find can try again on demand.
+  }
+}
+
+/** The page's text, as FPDFText_FindStart searches it, folded. */
+function searchText(key: number): string {
+  const known = searchTexts.get(key)
+  if (known !== undefined) return known
+  const pc = ctx().acquirePage(page(key).index)
+  let text: string
+  try {
+    const tp = pc.getTextPage()
+    text = pdfiumText(tp, mod.FPDFText_CountChars(tp))
+    if (needsModel(text, pc.pagePtr, true)) {
+      text = textOf(pageModel(key))
+      modelPages.add(key)
+    }
+  } finally {
+    pc.release()
+  }
+  const folded = searchFold(text)
+  rememberFolded(key, folded)
   return folded
 }
 
