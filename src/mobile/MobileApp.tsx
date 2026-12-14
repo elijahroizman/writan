@@ -1157,7 +1157,7 @@ export default function MobileApp() {
           </div>
         )
       )}
-      {!native && <Dialogs />}
+      {!native && <Dialogs sheet />}
     </div>
   )
 }

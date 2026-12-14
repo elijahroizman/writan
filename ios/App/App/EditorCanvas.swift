@@ -210,6 +210,8 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
     private var connecting = [String: Task<Void, Never>]()
     private lazy var checker = UITextChecker()
     private weak var asking: UIAlertController?
+    // Which page a question belongs to. A restarted canvas never sees an older page's question.
+    private var page = 0
     init(model: Workspace) { self.model = model }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -236,6 +238,7 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
         for guest in guests.values { Task { await guest.close() } }
         guests.removeAll()
         // The page that asked is gone.
+        page += 1
         asking?.dismiss(animated: false)
         assets.reset()
         Task { [outputs] in await outputs.reset() }
@@ -413,6 +416,11 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
     // (Don’t Save, Delete) is an action sheet from the bottom of an iPhone.
     private func ask(title: String, message: String?, kind: String, buttons: [[String: Any]], cancel: String,
                      answer: @escaping (String) -> Void) {
+        // The page waits for exactly one answer.
+        var answered = false
+        let once = { (value: String) in
+            if !answered { answered = true; answer(value) }
+        }
         let destructive = buttons.contains { $0["danger"] as? Bool == true }
         let sheet = destructive && kind != "error" && UIDevice.current.userInterfaceIdiom == .phone
         let alert = UIAlertController(title: title, message: message, preferredStyle: sheet ? .actionSheet : .alert)
@@ -421,18 +429,20 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
             let value = button["value"] as? String ?? ""
             let role: UIAlertAction.Style = value == cancel && !cancelled ? .cancel : button["danger"] as? Bool == true ? .destructive : .default
             if role == .cancel { cancelled = true }
-            let action = UIAlertAction(title: button["label"] as? String, style: role) { _ in answer(value) }
+            let action = UIAlertAction(title: button["label"] as? String, style: role) { _ in once(value) }
             alert.addAction(action)
             if button["primary"] as? Bool == true && role == .default { alert.preferredAction = action }
         }
         alert.view.tintColor = UIColor(model.accent)
         asking = alert
-        show(alert, waits: 20) { answer(cancel) }
+        show(alert, page: page, waits: 20) { once(cancel) }
     }
 
     // Closing from the More sheet dismisses that sheet as the question arrives. Wait for it to go,
-    // since anything presented on a sheet that's leaving leaves with it.
-    private func show(_ alert: UIAlertController, waits: Int, failed: @escaping () -> Void) {
+    // since anything presented on a sheet that's leaving leaves with it. A question that can't
+    // be shown is answered Cancel, so the page never waits forever.
+    private func show(_ alert: UIAlertController, page: Int, waits: Int, failed: @escaping () -> Void) {
+        guard page == self.page else { return }
         guard let root = model.web?.window?.rootViewController else { return failed() }
         var top = root
         var leaving = false
@@ -441,14 +451,18 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
             top = next
         }
         let expected = model.panel != nil || model.shareFile != nil || model.camera || model.welcome || model.picker
-        if waits > 0 && (leaving || (!expected && top !== root)) {
+        if leaving || (!expected && top !== root) {
+            guard waits > 0 else { return failed() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                guard let self else { return failed() }
-                show(alert, waits: waits - 1, failed: failed)
+                self?.show(alert, page: page, waits: waits - 1, failed: failed)
             }
             return
         }
         top.present(alert, animated: true)
+        // UIKit quietly skips a presentation it can't make.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak alert] in
+            if let alert, alert.presentingViewController == nil { failed() }
+        }
     }
 
     private var language: String {
