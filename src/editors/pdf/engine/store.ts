@@ -8,7 +8,7 @@ import type { PageOcrText } from '../ocr'
 import { fold } from '../ocr'
 import type { Annot, Bitmap, PageInfo } from './protocol'
 import { buildPageText, type PageText } from '../text/model'
-import { darkPage } from '../../../engine/pageColors'
+import { pdfDarkPage } from '../../../engine/pageColors'
 
 export const THUMB_WIDTH = 150
 
@@ -385,7 +385,7 @@ export class DocStore {
   loadThumb(index: number, signal: AbortSignal, priority: number = Priority.thumbnails, real = false): Promise<Thumb | null> {
     const page = this.pages[index]
     const rev = this.rev(page.key)
-    const dark = real ? null : darkPage()
+    const dark = real ? null : pdfDarkPage()
     const colors = dark?.key ?? ''
     const have = this.thumbs.get(String(page.key))
     if (have && have.rotation === page.rotation && have.rev === rev && have.colors === colors) return Promise.resolve(have)
@@ -426,7 +426,7 @@ export class DocStore {
     if (!this.hasThumbSubscribers()) return
     const page = this.pages[index]
     // Drawn in colors that have changed since.
-    if (!page || colors !== (darkPage()?.key ?? '')) return
+    if (!page || colors !== (pdfDarkPage()?.key ?? '')) return
     const rev = this.rev(page.key)
     const have = this.thumbs.get(String(page.key))
     if (have && have.rotation === page.rotation && have.rev === rev && have.colors === colors) return
@@ -466,7 +466,7 @@ export class DocStore {
     if (this.destroyed) return null
     const have = this.thumbs.get(String(key))
     if (have && have.rev > rev && have.colors === colors) return have
-    if (colors !== (darkPage()?.key ?? '')) return real ? { url: URL.createObjectURL(blob), rotation, rev, colors, uncached: true } : null
+    if (colors !== (pdfDarkPage()?.key ?? '')) return real ? { url: URL.createObjectURL(blob), rotation, rev, colors, uncached: true } : null
     const thumb: Thumb = { url: URL.createObjectURL(blob), rotation, rev, colors }
     this.thumbs.set(String(key), thumb, blob.size)
     this.emitThumb(key)

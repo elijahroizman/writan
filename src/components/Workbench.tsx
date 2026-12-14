@@ -441,12 +441,14 @@ export function UndoRedoButtons({
 
 /**
  * In dark mode, switches pages between dark and their real colors, to check how a document
- * prints (engine/pageColors.ts). Nothing in light mode, where pages are always real.
+ * prints (engine/pageColors.ts). Nothing in light mode, where pages are always real, or in a
+ * `pdf` while PDFs keep their real pages.
  */
-export function PageColorsButton() {
+export function PageColorsButton({ pdf }: { pdf?: boolean }) {
   const dark = useWorkspace((s) => s.theme === 'dark')
   const real = useAppearance((s) => s.realPages)
-  if (!dark) return null
+  const pdfReal = useAppearance((s) => !!pdf && s.pdfRealPages)
+  if (!dark || pdfReal) return null
   return (
     <>
       <IconButton label={real ? 'Dark pages' : 'Real page colors'} size="sm" active={real} onClick={() => useAppearance.getState().setRealPages(!real)}>

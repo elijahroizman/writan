@@ -10,12 +10,14 @@ import { isTauri, isWindows, joinPath, listen } from '../lib/platform'
 import type { Appearance, RoleColors, ThemeDef } from '../lib/themeRuntime'
 import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, OMARCHY_THEME_ID, PRESET_THEMES, RETIRED_THEME_IDS, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
 import type { OmarchyPalette } from '../lib/omarchy'
-import { setPageColors } from '../engine/pageColors'
+import { setPageColors, setPdfRealPages } from '../engine/pageColors'
 import { useWorkspace } from './workspace'
 
 const KEY = 'workspace.appearance'
 /** Whether documents show their real, white pages in dark mode. */
 const REAL_PAGES_KEY = 'workspace.realPages'
+/** Whether PDFs show their real, white pages in dark mode while other documents turn dark. */
+const PDF_REAL_PAGES_KEY = 'workspace.pdfRealPages'
 /** 2: the built-in themes became well-known ones (RETIRED_THEME_IDS went). */
 const VERSION = 2
 
@@ -41,6 +43,9 @@ interface AppearanceState {
   /** In dark mode, documents show their real white pages instead of dark ones (engine/pageColors.ts). */
   realPages: boolean
   setRealPages(real: boolean): void
+  /** PDFs keep their real pages in dark mode while other documents turn dark. */
+  pdfRealPages: boolean
+  setPdfRealPages(real: boolean): void
 }
 
 /** A stored theme's colors and css, keeping only what's valid. */
@@ -95,11 +100,19 @@ function load(): Pick<AppearanceState, 'light' | 'dark' | 'custom'> {
   }
 }
 
-function loadRealPages() {
+function loadFlag(key: string) {
   try {
-    return JSON.parse(localStorage.getItem(REAL_PAGES_KEY) || 'false') === true
+    return JSON.parse(localStorage.getItem(key) || 'false') === true
   } catch {
     return false
+  }
+}
+
+function saveFlag(key: string, on: boolean) {
+  try {
+    localStorage.setItem(key, JSON.stringify(on))
+  } catch (err) {
+    console.warn('Page colors weren’t saved', err)
   }
 }
 
@@ -118,14 +131,15 @@ export const useAppearance = create<AppearanceState>((set, get) => {
     themesDir: null,
     omarchy: null,
     preview: null,
-    realPages: loadRealPages(),
+    realPages: loadFlag(REAL_PAGES_KEY),
     setRealPages: (realPages) => {
       set({ realPages })
-      try {
-        localStorage.setItem(REAL_PAGES_KEY, JSON.stringify(realPages))
-      } catch (err) {
-        console.warn('Page colors weren’t saved', err)
-      }
+      saveFlag(REAL_PAGES_KEY, realPages)
+    },
+    pdfRealPages: loadFlag(PDF_REAL_PAGES_KEY),
+    setPdfRealPages: (pdfRealPages) => {
+      set({ pdfRealPages })
+      saveFlag(PDF_REAL_PAGES_KEY, pdfRealPages)
     },
     use: (id, mode) => {
       set(mode === 'light' ? { light: id } : mode === 'dark' ? { dark: id } : { light: id, dark: id })
@@ -339,6 +353,7 @@ function syncOmarchyIcon() {
 
 /** Dark pages in dark mode, in the theme's colors, unless the real pages are asked for. */
 function applyPageColors() {
+  setPdfRealPages(useAppearance.getState().pdfRealPages)
   const { mode } = shownTheme()
   if (mode !== 'dark' || useAppearance.getState().realPages) return setPageColors(null)
   const style = getComputedStyle(document.documentElement)
@@ -390,7 +405,7 @@ export function startAppearance() {
   apply()
   useWorkspace.subscribe((s, prev) => (s.theme !== prev.theme || s.themeMode !== prev.themeMode) && apply())
   useAppearance.subscribe((s, prev) => {
-    if (s.realPages !== prev.realPages) applyPageColors()
+    if (s.realPages !== prev.realPages || s.pdfRealPages !== prev.pdfRealPages) applyPageColors()
     if (s.light === prev.light && s.dark === prev.dark && s.custom === prev.custom && s.preview === prev.preview && s.published === prev.published && s.omarchy === prev.omarchy) return
     apply()
   })
