@@ -19,6 +19,30 @@ fn texts(items: &[Item]) -> Vec<String> {
 }
 
 #[test]
+fn export_csv_uses_live_values_without_marking_saved() {
+    let mut view = SheetsView::blank(Kind::Sheets);
+    view.set_input(0, CellRef::new(0, 0), "tea, coffee");
+    view.set_input(0, CellRef::new(0, 1), "=2+3");
+    let revision = view.revision();
+    assert_eq!(view.export_csv().unwrap().unwrap(), b"\xef\xbb\xbf\"tea, coffee\",5\r\n");
+    assert!(view.is_dirty());
+    assert_eq!(view.revision(), revision);
+    view.undo();
+    assert!(!String::from_utf8(view.export_csv().unwrap().unwrap()).unwrap().contains('5'));
+}
+
+#[test]
+fn export_csv_defers_sparse_expansion_and_missing_results() {
+    let mut view = SheetsView::blank(Kind::Sheets);
+    view.set_input(0, CellRef::new(0, 0), "=2+3");
+    view.sheets_mut()[0].cell_mut(CellRef::new(0, 0)).value = Value::Empty;
+    assert!(view.export_csv().unwrap().is_none());
+    let mut view = SheetsView::blank(Kind::Sheets);
+    view.sheets_mut()[0].set(CellRef::new(900_000, 0), Value::Number(1.));
+    assert!(view.export_csv().unwrap().is_none());
+}
+
+#[test]
 fn csv_opens_draws_edits_and_saves() {
     let mut host = FixedMeasurer::default();
     let mut v = SheetsView::open(b"name,qty\nApple,3\nPear,4\n", "fruit.csv").unwrap();
