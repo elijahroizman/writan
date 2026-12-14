@@ -380,6 +380,16 @@ pub async fn walk_dir(
 }
 
 pub(crate) fn walk_dir_sync(root: &str, extensions: &[String], limit: usize) -> Vec<String> {
+    walk_dir_where(root, extensions, limit, |_| false)
+}
+
+/// `walk_dir_sync` that doesn't go into the folders `skip` names.
+pub(crate) fn walk_dir_where(
+    root: &str,
+    extensions: &[String],
+    limit: usize,
+    skip: impl Fn(&Path) -> bool,
+) -> Vec<String> {
     let extensions: Vec<String> = extensions.iter().map(|e| e.to_lowercase()).collect();
     let mut out = Vec::new();
     let mut stack = vec![(PathBuf::from(root), 0usize)];
@@ -398,7 +408,7 @@ pub(crate) fn walk_dir_sync(root: &str, extensions: &[String], limit: usize) -> 
                 continue;
             };
             if kind.is_dir() {
-                if depth < 20 {
+                if depth < 20 && !skip(&entry.path()) {
                     subdirs.push(entry.path());
                 }
             } else if extension_matches(&name, &extensions) {
@@ -843,5 +853,12 @@ mod tests {
             10,
         );
         assert_eq!(walked.len(), 3);
+        let pruned = walk_dir_where(
+            dir.path().to_str().unwrap(),
+            &["md".to_string(), "pptx".to_string()],
+            10,
+            |d| d.ends_with("sub10"),
+        );
+        assert_eq!(pruned.len(), 2, "{pruned:?}");
     }
 }

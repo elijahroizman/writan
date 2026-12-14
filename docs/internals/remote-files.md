@@ -13,7 +13,7 @@ Every connection is iroh 1.5 QUIC, with n0's relays and address lookup (`presets
 - The host key belongs to the server process, which answers requests (`host.rs`). It listens on UDP port 47816 when that port is free, so a peer on the same tailnet or network can dial it directly.
 - The client key belongs to the app, which dials (`client.rs`).
 
-A computer lets in only the client ids of computers it paired with. Each request reloads `remote.json` and checks the connection's id and every path again, so **Forget** and removing a folder take effect at once. A path counts as inside a shared folder only after `canonicalize`, so a symlink can't lead out. A path that doesn't exist yet counts by its parent folder.
+A computer lets in only the client ids of computers it paired with. It shares its home folder unless the person chose folders (`allFolders` in `remote.json`). A `remote.json` from before that choice keeps sharing its chosen folders, or nothing if it already had a paired computer and no folder. With all folders shared, a path with a hidden part (a name starting with `.`), `~/Library`, `~/AppData` and Writan's data folder are left out (`Config::serves`), so a paired computer can't read this one's keys. Each request reloads `remote.json` and checks the connection's id and every path again, so **Forget** and removing a folder take effect at once. A path counts as inside a shared folder only after `canonicalize`, so a symlink can't lead out. A path that doesn't exist yet counts by its parent folder.
 
 Requests are JSON frames, a 4-byte big-endian length and the bytes, one stream each (`proto.rs`): `hello`, `list`, `walk`, `info`, `read`, `write` and `bridge`. A write carries the SHA-256 the app last read, and the host refuses it with the same conflict a local save gets when the file changed since. A request is at most 64 KB and a file at most 1 GiB.
 
@@ -21,7 +21,7 @@ Requests are JSON frames, a 4-byte big-endian length and the bytes, one stream e
 
 The same process that runs the MCP server for agents (`writan mcp`, `collab/background.rs`) serves files. It runs when agents are let in or when this computer shares a folder with at least one paired computer, and its login item restarts it after a reboot. `reconcile` starts and stops the host as `remote.json` changes; the app tells it to reload through `/control/<key>/reload`.
 
-`writan serve <folder>` adds the folder to `remote.json` and runs the same process in the foreground, for a computer without the desktop app. It needs the .deb's libraries but no display: none of `src-tauri` it reaches opens a web view. The engine and the agent tools run only in the page, so a headless computer can't run tools itself.
+`writan serve` shares what `remote.json` says, all folders by default. `writan serve <folder>` adds the folder and switches to chosen folders, and `writan serve --all` switches back. Either then runs the same process in the foreground, for a computer without the desktop app. It needs the .deb's libraries but no display: none of `src-tauri` it reaches opens a web view. The engine and the agent tools run only in the page, so a headless computer can't run tools itself.
 
 ## Pairing
 
@@ -35,7 +35,7 @@ Agents on the computer with the files connect to its MCP server as usual. When i
 
 ## Testing between two computers
 
-`src-tauri/examples/remote_peer.rs` plays the app's side without a window. It shows a code, allows whoever enters it, and then lists, reads, writes, checks a stale write and a path outside the shared folders, and answers the other computer's agents. On one computer, or two:
+`src-tauri/examples/remote_peer.rs` plays the app's side without a window. It shows a code, allows whoever enters it, and then lists, reads, writes, checks a stale write, a hidden file and a path outside the shared folders, and answers the other computer's agents. On one computer, or two:
 
 ```sh
 cd src-tauri && cargo build && cargo build --example remote_peer
