@@ -571,10 +571,11 @@ fn splice(mut root: Element, content: &str) -> Vec<u8> {
 }
 
 /// Streams a plain cell (no origin, not rich text) straight to XML without building an `Element` tree.
-fn write_plain_cell(cell: &SheetCell, row_1: u64, strings: &mut Strings, out: &mut String) {
+fn write_plain_cell(cell: &SheetCell, row_1: &str, strings: &mut Strings, out: &mut String) {
     out.push_str("<c r=\"");
     CellRef::write_column_name(cell.col, out);
-    let _ = write!(out, "{row_1}\"");
+    out.push_str(row_1);
+    out.push('"');
     if let Some(s) = cell.style {
         let _ = write!(out, " s=\"{s}\"");
     }
@@ -650,7 +651,7 @@ fn write_xlsx_number(n: f64, out: &mut String) {
     if n != 0.0 && (n.abs() >= 1e15 || n.abs() < 1e-6) {
         let _ = write!(out, "{n:E}");
     } else if n.is_finite() && n == n.trunc() && n.abs() < 1e15 {
-        let _ = write!(out, "{}", n as i64);
+        out.push_str(itoa::Buffer::new().format(n as i64));
     } else {
         let _ = write!(out, "{n}");
     }
@@ -678,10 +679,15 @@ fn write_sheet(sheet: &Sheet, part: &str, strings: &mut Strings, same: bool, dra
     for row in &sheet.rows {
         let row_1 = u64::from(row.index) + 1;
         if default_x && row.origin.get().is_none() {
+            // Every cell address in this row ends in the same digits.
+            let mut digits = itoa::Buffer::new();
+            let row_1 = digits.format(row_1);
+            rows.push_str("<row r=\"");
+            rows.push_str(row_1);
             if row.cells.is_empty() {
-                let _ = write!(rows, "<row r=\"{row_1}\"/>");
+                rows.push_str("\"/>");
             } else {
-                let _ = write!(rows, "<row r=\"{row_1}\">");
+                rows.push_str("\">");
                 for cell in &row.cells {
                     if cell.origin.get().is_none() && !matches!(cell.value, Value::Rich(_)) {
                         write_plain_cell(cell, row_1, strings, &mut rows);
