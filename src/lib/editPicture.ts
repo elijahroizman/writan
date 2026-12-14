@@ -13,6 +13,8 @@ export interface DocumentPicture {
   bytes: Uint8Array
   /** Its name in the document, for its format when the bytes don't say (a metafile). */
   name: string
+  /** Where it is, when its key alone can't say (the same picture twice in a Markdown file), kept up to date by the document. */
+  at?: { pos: number }
 }
 
 /**
@@ -23,14 +25,15 @@ export interface DocumentPicture {
 export type ReplacePicture = (key: string, bytes: Uint8Array, type: 'image/png' | 'image/jpeg', reshape?: number) => string | null
 
 /** Each open picture tab: its document's tab, and every key its picture has had there. */
-const open = new Map<string, { owner: string; versions: { key: string; shape: number | null }[] }>()
+const open = new Map<string, { owner: string; at?: { pos: number }; versions: { key: string; shape: number | null }[] }>()
 
 /** Opens `picture` from the document in tab `owner` in the Images editor. */
 export async function editPicture(owner: string, picture: DocumentPicture, replace: ReplacePicture): Promise<void> {
   const ws = useWorkspace.getState()
   for (const id of open.keys()) if (!ws.tabs.some((t) => t.id === id)) open.delete(id)
   for (const [id, entry] of open) {
-    if (entry.owner === owner && entry.versions.some((v) => v.key === picture.key)) return ws.activate(id)
+    const same = entry.versions[entry.versions.length - 1].key === picture.key && entry.at?.pos === picture.at?.pos
+    if (entry.owner === owner && same) return ws.activate(id)
   }
 
   // The Images editor writes PNG and JPEG; anything else opens as one of those.
@@ -64,7 +67,7 @@ export async function editPicture(owner: string, picture: DocumentPicture, repla
     }
     return false
   })
-  open.set(id, { owner, versions })
+  open.set(id, { owner, at: picture.at, versions })
 }
 
 /** Height over width, or null when the bytes don't say. */

@@ -132,8 +132,8 @@ try {
   await page.locator(`${view} .cm-content`).waitFor({ timeout: 15000 })
   const uri = `data:image/png;base64,${Buffer.from(png).toString('base64')}`
   await page.locator(`${view} .cm-content`).click()
-  // The same picture twice: double-clicking the second edits the second.
-  await page.keyboard.insertText(`Before\n\n![first](${uri})\n\n![chart](${uri})\n`)
+  // The same picture twice, and once in code: double-clicking the second picture edits the second.
+  await page.keyboard.insertText(`Before\n\n![first](${uri})\n\n\`${uri}\` ![chart](${uri})\n`)
   await page.locator(`${view} .canvas-bar button[title^="Edit with preview"]`).click()
   const mdImg = page.locator(`${view} .md-preview img`).nth(1)
   await mdImg.waitFor({ timeout: 15000 })
@@ -143,6 +143,7 @@ try {
   const mdPicture = await turnAndSave(notes)
   const mdAfter = await source()
   assert.ok(mdAfter.includes(`![first](${uri})`) && !mdAfter.includes(`![chart](${uri})`) && /!\[chart\]\(data:image\/png;base64,[^)]+\)/.test(mdAfter), 'the text holds the edited picture, in the second place only')
+  assert.ok(mdAfter.includes(`\`${uri}\``), 'the code is left as it was')
   await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), notes)
   await page.locator(`${view} .cm-content`).click()
   await page.keyboard.press(`${mod}+z`)
@@ -151,6 +152,12 @@ try {
   await turnAndSave(notes)
   const mdAgain = await source()
   assert.ok(mdAgain !== mdBefore && mdAgain.includes(`![first](${uri})`), 'the picture saves again after an undo')
+  // The first picture, the same as the second was, opens in a tab of its own.
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), notes)
+  await page.locator(`${view} .md-preview img`).first().dblclick()
+  await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.filter((t) => t.embeddedIn).length === 2, null, { timeout: 10000 })
+  const other = (await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.filter((t) => t.embeddedIn))).find((t) => t.id !== mdPicture.id)
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().closeTab(id), other.id)
 
   // Closing the document closes its picture first (the document then asks about its own changes).
   await page.evaluate((id) => void window.__workspace.useWorkspace.getState().closeTab(id), notes)
