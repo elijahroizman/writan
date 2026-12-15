@@ -29,6 +29,14 @@ export class PdfEngineClient {
     return res.bytes
   }
 
+  async renderSheetPages(docJson: string, pages: Uint8Array[], fontPack: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
+    const owned = pages.map(toTransferOwned)
+    const f = toTransferOwned(fontPack)
+    const res = await this.rpc.call({ kind: 'renderSheetPages', docJson, pages: owned, fontPack: f }, [...owned.map((p) => p.buffer), f.buffer], signal)
+    if (res.kind !== 'bytes') throw new Error('Unexpected response from PDF worker.')
+    return res.bytes
+  }
+
   async imagesToPdf(pagesJson: string, mediaPack: Uint8Array, fontPack: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
     const m = toTransferOwned(mediaPack)
     const f = toTransferOwned(fontPack)

@@ -190,7 +190,7 @@ export async function convertTab(tab: DocTab, target: ConvertFormat, options: Co
     return { bytes, name }
   }
   if (target === 'pdf') {
-    const bytes = await tabToPdf(tab)
+    const bytes = await tabToPdf(tab, undefined, signal)
     return { bytes, name }
   }
   if (target === 'md' && tab.kind === 'xlsx') {
@@ -261,7 +261,16 @@ export async function copyTabAsMarkdown(tabId?: string): Promise<string | null> 
 // ── PDF rendering per document kind
 
 /** Renders any supported open tab to PDF bytes. */
-export async function tabToPdf(tab: DocTab, title?: string): Promise<Uint8Array> {
+export async function tabToPdf(tab: DocTab, title?: string, signal?: AbortSignal): Promise<Uint8Array> {
+  if (tab.kind === 'xlsx') {
+    signal?.throwIfAborted()
+    const editor = getEditor(tab.id)
+    if (editor?.exportSheetPdf) {
+      editor.prepareSave?.()
+      const pdf = await editor.exportSheetPdf(fileNameForTab(tab), signal)
+      if (pdf) return pdf
+    }
+  }
   const docTitle = title ?? tab.title
   if (tab.kind === 'docx') {
     const editor = getEditor(tab.id)
@@ -284,7 +293,7 @@ export async function tabToPdf(tab: DocTab, title?: string): Promise<Uint8Array>
       return await pptxBytesToPdf(bytes, docTitle)
     case 'xlsx':
     case 'csv':
-      return await sheetBytesToPdf(bytes, fileNameForTab(tab))
+      return await sheetBytesToPdf(bytes, fileNameForTab(tab), signal)
     case 'md':
     case 'txt': {
       const docxBytes = await convertDocumentOffThread(bytes, fileNameForTab(tab), 'docx')
@@ -307,9 +316,9 @@ async function pptxBytesToPdf(bytes: Uint8Array, title?: string): Promise<Uint8A
   return await exportSlidesToPdf(bytes, title)
 }
 
-async function sheetBytesToPdf(bytes: Uint8Array, name: string): Promise<Uint8Array> {
+async function sheetBytesToPdf(bytes: Uint8Array, name: string, signal?: AbortSignal): Promise<Uint8Array> {
   const { exportSheetsToPdf } = await import('./pdf/exporter')
-  return await exportSheetsToPdf(bytes, name)
+  return await exportSheetsToPdf(bytes, name, signal)
 }
 
 async function imageBytesToPdf(bytes: Uint8Array, name: string): Promise<Uint8Array> {
@@ -380,4 +389,3 @@ async function pdfToMarkdown(bytes: Uint8Array, password = ''): Promise<string> 
     engine.destroy()
   }
 }
-
