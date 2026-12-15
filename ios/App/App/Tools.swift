@@ -26,8 +26,7 @@ struct DocumentBar: ToolbarContent {
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
-        // One item is Done while typing and Share otherwise.
-        ToolbarItem(id: "action", placement: .navigationBarTrailing) {
+        ToolbarItemGroup(placement: .navigationBarTrailing) {
             if model.editor.typing && model.keyboard {
                 Button { model.send("blur"); model.web?.endEditing(true) } label: {
                     Image(systemName: "checkmark").font(.headline)
@@ -41,12 +40,10 @@ struct DocumentBar: ToolbarContent {
                                 .onChange(of: proxy.frame(in: .global)) { model.shareAnchor = $0 }
                         })
                 }.accessibilityLabel(doc.shared ? "People" : "Share")
-            }
-        }
-        if !vertical {
-            ToolbarItem(id: "more", placement: .navigationBarTrailing) {
-                Button { model.panel = .more } label: { Image(systemName: "ellipsis") }
-                    .accessibilityLabel("More")
+                if !vertical {
+                    Button { model.panel = .more } label: { Image(systemName: "ellipsis") }
+                        .accessibilityLabel("More")
+                }
             }
         }
     }
@@ -159,12 +156,12 @@ struct ToolsBar: ToolbarContent {
 
     var body: some ToolbarContent {
         let tools = ToolSet(model: model)
-        if !model.sheets.isEmpty { ToolbarItem(id: "sheets", placement: .bottomBar) { tools.sheetMenu } }
-        ForEach(tools.primary) { tool in
-            ToolbarItem(id: tool.id, placement: .bottomBar) { tools.button(tool) }
+        ToolbarItemGroup(placement: .bottomBar) {
+            if !model.sheets.isEmpty { tools.sheetMenu }
+            ForEach(tools.primary) { tools.button($0) }
+            if !tools.palette.isEmpty { tools.paletteMenu }
+            if !tools.overflow.isEmpty { tools.overflowMenu }
         }
-        if !tools.palette.isEmpty { ToolbarItem(id: "palette", placement: .bottomBar) { tools.paletteMenu } }
-        if !tools.overflow.isEmpty { ToolbarItem(id: "overflow", placement: .bottomBar) { tools.overflowMenu } }
     }
 }
 
