@@ -4,7 +4,7 @@
 
 import { ArrowUp, Square, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { ask, ASK_AGENTS, closeAsk, connectedAgents, dismissAsk, lastAgent, stopAsk, useAsk, type Anchor, type Ask, type AskAgent } from '../collab/agents/ask'
+import { ask, closeAsk, connectedAgents, dismissAsk, lastAgent, stopAsk, useAsk, type Anchor, type Ask, type AskAgent } from '../collab/agents/ask'
 import { AGENTS } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import { useAi } from '../state/ai'
@@ -13,12 +13,16 @@ import { useWorkspace } from '../state/workspace'
 import { Spinner } from './ui'
 import './ask.css'
 
+/** Room for three agents' logos and a line of what to do. */
 const WIDTH = 420
+/** What each logo past three adds (ask.css: `.ask-agent` and the gap). */
+const LOGO = 30
 
 /** Fixed-position style for something at `anchor`, kept inside the document's pane where it's
- * wide enough, and inside the window. */
-function at(anchor: Anchor, width: number, height: number): CSSProperties {
+ * wide enough, and inside the window. Wider than WIDTH only where the pane has room. */
+function at(anchor: Anchor, wide: number, height: number): CSSProperties {
   const right = Math.min(window.innerWidth, anchor.paneRight)
+  const width = Math.min(wide, Math.max(WIDTH, right - anchor.paneLeft - 24))
   const left = Math.max(12, Math.max(anchor.paneLeft + 12, Math.min(anchor.left - 14, right - width - 12)))
   // Under the line, or above it when there's no room under.
   const below = anchor.bottom + 8
@@ -127,7 +131,7 @@ function AskBox({ tab, anchor }: { tab: string; anchor: Anchor }) {
     }
   }
 
-  const blocked = !on ? 'Let agents into your documents in Settings › AI agents first.' : agents && !agents.length ? `Connect ${ASK_AGENTS.map((a) => AGENTS[a].product).join(', ').replace(/, ([^,]*)$/, ' or $1')} in Settings › AI agents first.` : null
+  const blocked = !on ? 'Let agents into your documents in Settings › AI agents first.' : agents && !agents.length ? 'Connect an agent in Settings › AI agents first.' : null
 
   return (
     <div
@@ -135,7 +139,7 @@ function AskBox({ tab, anchor }: { tab: string; anchor: Anchor }) {
       className="ask-box"
       role="dialog"
       aria-label="Ask an agent"
-      style={at(anchor, WIDTH, height)}
+      style={at(anchor, WIDTH + LOGO * Math.max(0, (agents?.length ?? 0) - 3), height)}
     >
       {blocked ? (
         <div className="ask-blocked">
