@@ -4,7 +4,7 @@
 //! (`x14:conditionalFormatting`), which Excel uses for rules that refer to other sheets. All of
 //! them are ordered by priority: where two rules set the same thing, the higher one wins, and a
 //! rule with `stopIfTrue` ends the search when it applies. Nothing here changes the file; the
-//! rules stay in the worksheet's markup and are saved as read.
+//! rules stay in the worksheet's markup, where [`crate::rules`] adds, changes and deletes them.
 
 use std::cell::OnceCell;
 use std::collections::HashMap;

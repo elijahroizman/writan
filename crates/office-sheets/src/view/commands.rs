@@ -153,7 +153,7 @@ impl SheetsView {
     }
 
     /// Changes a whole sheet through `f` (rows and columns, widths, merges), as one step.
-    fn change_sheet(&mut self, sheet: usize, f: impl FnOnce(&mut SheetsView)) {
+    pub(super) fn change_sheet(&mut self, sheet: usize, f: impl FnOnce(&mut SheetsView)) {
         let Some(before) = self.sheets().get(sheet).cloned() else { return };
         let sel = self.sel;
         f(self);
@@ -208,7 +208,7 @@ impl SheetsView {
         })
     }
 
-    fn rewrite_names(&mut self, adjust: impl Fn(&str, &str) -> String) -> Option<CStep> {
+    pub(super) fn rewrite_names(&mut self, adjust: impl Fn(&str, &str) -> String) -> Option<CStep> {
         let before = crate::names(&self.doc).to_vec();
         let after: Vec<DefinedName> = before.iter().map(|d| DefinedName { formula: adjust(&d.name, &d.formula), ..d.clone() }).collect();
         if after == before {
@@ -239,7 +239,7 @@ impl SheetsView {
         });
     }
 
-    fn change_book_with_steps(&mut self, f: impl FnOnce(&mut SheetsView) -> Vec<CStep>) {
+    pub(super) fn change_book_with_steps(&mut self, f: impl FnOnce(&mut SheetsView) -> Vec<CStep>) {
         let before = self.sheets().to_vec();
         let sel = self.sel;
         let mut steps = f(self);
@@ -368,7 +368,7 @@ impl SheetsView {
             CStep::Part { name, before, after } => {
                 self.calc = None;
                 if let Some(pkg) = &mut self.doc.package {
-                    let _ = pkg.replace(name, if undo { before.clone() } else { after.clone() });
+                    super::rules::put_part(pkg, name, if undo { before } else { after });
                 }
             }
         }
@@ -1299,7 +1299,7 @@ fn rename_sheet_references(sheet: &mut Sheet, rename: &SheetRename<'_>) {
     }
 }
 
-fn rewrite_formula_nodes(
+pub(super) fn rewrite_formula_nodes(
     el: &mut Element,
     rewrite: &impl Fn(&str) -> Option<String>,
     is_formula: impl Fn(&Element) -> bool + Copy,
@@ -1675,6 +1675,11 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
 }
 
 /// A date as typed: `2026-01-31` or `1/31/2026`, with the format to show it in.
+/// A date as typed into a cell (`2026-01-31` or `1/31/2026`), and the format it was typed in.
+pub(crate) fn parse_typed_date(s: &str) -> Option<(crate::DateTime, &'static str)> {
+    parse_date(s)
+}
+
 fn parse_date(s: &str) -> Option<(crate::DateTime, &'static str)> {
     let parts: Vec<&str> = s.split(['-', '/']).collect();
     if parts.len() != 3 || !parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
@@ -1730,7 +1735,7 @@ fn shared_mark(origin: &Origin) -> Option<(String, bool)> {
 
 /// Puts `text` in the stored `<f>` of an array formula or a shared formula's leader, so the
 /// writer keeps its markup.
-fn set_formula_markup(origin: &mut Origin, text: &str) {
+pub(super) fn set_formula_markup(origin: &mut Origin, text: &str) {
     let Some(el) = origin.get() else { return };
     let Some(f) = el.child(ns::X, "f") else { return };
     if !matches!(f.attr("t"), Some("array" | "shared")) || f.text().is_empty() {

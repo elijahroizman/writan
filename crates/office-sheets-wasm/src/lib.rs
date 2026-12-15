@@ -4,6 +4,7 @@
 
 use office_core::model::ChartKind;
 use office_core::model::{CellRef, Kind, Range};
+use office_sheets::rules::{RuleSpec, ValidationSpec};
 use office_sheets::view::{ChartPatch, FormatPatch, SheetsView};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -64,6 +65,12 @@ enum Cmd {
     SetChart { sheet: usize, index: usize, patch: ChartPatch },
     MoveChart { sheet: usize, index: usize, x: f64, y: f64, w: f64, h: f64 },
     DeleteChart { sheet: usize, index: usize },
+    SetConditional { sheet: usize, id: Option<String>, rule: RuleSpec },
+    DeleteConditional { sheet: usize, id: String },
+    SetValidation { sheet: usize, range: R, rule: ValidationSpec },
+    ClearValidation { sheet: usize, range: R },
+    CreateTable { sheet: usize, range: R },
+    RenameTable { name: String, to: String },
 }
 
 #[wasm_bindgen]
@@ -170,6 +177,12 @@ impl SheetsDoc {
     #[wasm_bindgen(js_name = selectCell)]
     pub fn select_cell(&mut self, sheet: usize, ar: u32, ac: u32, fr: u32, fc: u32) {
         self.view.select(sheet, (ar, ac), (fr, fc));
+    }
+
+    /// A sheet's conditional formatting rules, highest priority first (see `RuleView`).
+    #[wasm_bindgen(js_name = conditionalRules)]
+    pub fn conditional_rules(&self, sheet: usize) -> String {
+        json(&self.view.conditional_rules(sheet))
     }
 
     /// A sheet's charts as the app draws them (see `ChartView`).
@@ -309,6 +322,18 @@ impl SheetsDoc {
             Cmd::SetChart { sheet, index, patch } => v.set_chart(sheet, index, &patch),
             Cmd::MoveChart { sheet, index, x, y, w, h } => v.move_chart(sheet, index, x, y, w, h),
             Cmd::DeleteChart { sheet, index } => v.delete_chart(sheet, index),
+            // These answer `{"error": "…"}` when they refuse, or the new table's name.
+            Cmd::SetConditional { sheet, id, rule } => out = refused(v.set_conditional(sheet, id.as_deref(), &rule)),
+            Cmd::DeleteConditional { sheet, id } => out = refused(v.delete_conditional(sheet, &id)),
+            Cmd::SetValidation { sheet, range, rule } => out = refused(v.set_validation(sheet, range.range(), &rule)),
+            Cmd::ClearValidation { sheet, range } => out = refused(v.clear_validation(sheet, range.range())),
+            Cmd::CreateTable { sheet, range } => {
+                out = match v.create_table(sheet, range.range()) {
+                    Ok(name) => serde_json::json!({ "name": name }),
+                    Err(e) => serde_json::json!({ "error": e }),
+                }
+            }
+            Cmd::RenameTable { name, to } => out = refused(v.rename_table(&name, &to)),
             Cmd::ReplaceAll { text } => {
                 let all = self.matches.clone();
                 let count = v.replace(&all, &self.query, &text);
@@ -322,6 +347,13 @@ impl SheetsDoc {
 office_wasm::impl_wasm_doc_common!(SheetsDoc);
 
 // ---- one range's history (office_sheets::view::history) ----
+
+fn refused(result: Result<(), String>) -> serde_json::Value {
+    match result {
+        Ok(()) => serde_json::Value::Null,
+        Err(e) => serde_json::json!({ "error": e }),
+    }
+}
 
 fn cells(r0: u32, c0: u32, r1: u32, c1: u32) -> Range {
     R { r0, c0, r1, c1 }.range()
