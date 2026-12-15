@@ -107,6 +107,10 @@
   overflow: hidden;
 }
 
+.sg-body.filling {
+  cursor: crosshair;
+}
+
 /* Dark pages in dark mode (src/engine/pageColors.ts): the cells' own colors are mapped where
    they're drawn. Charts keep theirs, on their white. */
 .sg-body[data-page-colors] {
@@ -116,6 +120,10 @@
 .sg-body[data-page-colors] .sg-editor {
   background: var(--page);
   color: var(--page-ink);
+}
+
+.sg-body[data-page-colors] .sg-fill-handle {
+  border-color: var(--page);
 }
 
 .sg-cells {
@@ -151,6 +159,33 @@
   border: 2px solid var(--accent, #4f8cff);
   margin: -1px 0 0 -1px;
   pointer-events: none;
+}
+
+.sg-fill-preview {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  border: 1.5px dashed var(--accent, #4f8cff);
+  background: color-mix(in srgb, var(--accent, #4f8cff) 6%, transparent);
+  pointer-events: none;
+}
+
+.sg-fill-handle {
+  position: absolute;
+  z-index: 2;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  box-sizing: border-box;
+  background: var(--accent, #4f8cff);
+  border: 1px solid #fff;
+  cursor: crosshair;
+}
+
+.sg-fill-handle::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
 }
 
 .sg-resize-guide {

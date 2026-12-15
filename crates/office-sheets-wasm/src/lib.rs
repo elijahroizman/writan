@@ -55,6 +55,8 @@ enum Cmd {
     DeleteSheet { sheet: usize },
     MoveSheet { from: usize, to: usize },
     Paste { sheet: usize, range: R, text: String, clipboard: Option<String> },
+    Autofill { sheet: usize, source: R, target: R },
+    AutofillDoubleClick { sheet: usize, source: R },
     Undo,
     Redo,
     MarkSaved,
@@ -301,6 +303,8 @@ impl SheetsDoc {
                     v.paste(sheet, range.range(), &text, clipboard);
                 }
             }
+            Cmd::Autofill { sheet, source, target } => out = serde_json::json!(v.autofill(sheet, source.range(), target.range())),
+            Cmd::AutofillDoubleClick { sheet, source } => out = serde_json::json!(v.autofill_double_click(sheet, source.range())),
             Cmd::Undo => out = serde_json::json!(v.undo()),
             Cmd::Redo => out = serde_json::json!(v.redo()),
             Cmd::MarkSaved => v.mark_saved(),
