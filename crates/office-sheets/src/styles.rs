@@ -4,8 +4,9 @@
 //!
 //! Reading resolves an index into a [`CellFormat`]; [`StyleSheet::add`] finds or makes the
 //! index for a format, adding only the fonts, fills, borders and formats that aren't there yet,
-//! and leaving everything else in the part (cell styles, differential formats for conditional
-//! formatting, extensions) as it was.
+//! and leaving everything else in the part (cell styles, extensions) as it was.
+//! [`StyleSheet::add_dxf`] does the same for the differential formats conditional formatting
+//! applies.
 
 use office_core::drawing::Color;
 use office_core::formats::xlsx::{read_color, write_color};
@@ -317,6 +318,48 @@ pub fn read_dxf(el: &Element) -> Dxf {
     d
 }
 
+/// A `dxf` element that says what `d` sets: font, then fill, then border, in schema order.
+/// Its number format isn't written; the inspector never makes one.
+pub(crate) fn write_dxf(d: &Dxf) -> Element {
+    let mut el = x("dxf");
+    let mut font = x("font");
+    let flag = |local: &str, on: bool| if on { x(local) } else { with_val(local, "0") };
+    if let Some(b) = d.bold {
+        font.push(flag("b", b));
+    }
+    if let Some(i) = d.italic {
+        font.push(flag("i", i));
+    }
+    if let Some(s) = d.strike {
+        font.push(flag("strike", s));
+    }
+    if let Some(u) = &d.underline {
+        font.push(match u.as_deref() {
+            Some("single") => x("u"),
+            Some(v) => with_val("u", v),
+            None => with_val("u", "none"),
+        });
+    }
+    if let Some(c) = &d.color {
+        font.push(write_color(c));
+    }
+    if font.elements().next().is_some() {
+        el.push(font);
+    }
+    if let Some(c) = &d.fill {
+        let mut bg = write_color(c);
+        bg.local = "bgColor".into();
+        el.push(x("fill").with_child(x("patternFill").with_child(bg)));
+    }
+    let b = &d.border;
+    if [&b.left, &b.right, &b.top, &b.bottom].iter().any(|s| s.style.is_some()) {
+        let mut border = write_border(b);
+        border.remove_children(ns::X, "diagonal");
+        el.push(border);
+    }
+    el
+}
+
 fn read_xf(el: &Element) -> Xf {
     let n = |k: &str| el.attr(k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
     let a = el.child(ns::X, "alignment");
@@ -544,6 +587,16 @@ impl StyleSheet {
     /// Differential format `index`, as conditional formatting refers to it.
     pub fn dxf(&self, index: usize) -> Option<&Dxf> {
         self.dxfs.get(index)
+    }
+
+    /// The index of a differential format that says `d`: one that already does, or a new one.
+    pub fn add_dxf(&mut self, d: &Dxf) -> usize {
+        find_or_push(&mut self.dxfs, d, &mut self.doc.root, "dxfs", write_dxf, &mut self.changed)
+    }
+
+    /// How many differential formats there are.
+    pub fn dxf_count(&self) -> usize {
+        self.dxfs.len()
     }
 
     /// What style index `index` says. An index past the end (a broken file) is the default.

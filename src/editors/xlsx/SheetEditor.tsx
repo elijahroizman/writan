@@ -49,6 +49,7 @@ import { showDialog } from '../../lib/dialogs'
 import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { usePinchZoom } from '../../lib/pinch'
 import { FormulaHelp } from './FormulaHelp'
+import { ConditionalSection, TableSection, ValidationSection } from './RulesPanel'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { registerOpenWorkbook, updateOpenWorkbookMeta } from '../../links/excelLinks'
@@ -1072,6 +1073,9 @@ const SheetInspector = memo(function SheetInspector({
             {chartNote && !csv && <p className="ed-empty">{chartNote}</p>}
           </Section>
         ),
+        table: <TableSection engine={engine} onRun={onRun} />,
+        conditional: <ConditionalSection engine={engine} onRun={onRun} />,
+        validation: <ValidationSection engine={engine} onRun={onRun} />,
         'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} />,
         sheet: !csv && <SheetMetaSection engine={engine} onRun={onRun} />,
         check: <CheckSection doc={{ kind: 'xlsx', engine }} />,

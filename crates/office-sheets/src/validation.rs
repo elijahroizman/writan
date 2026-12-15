@@ -1,7 +1,7 @@
 //! Data validation: which values a cell takes, the list it offers and what it says when it's
 //! chosen or refused. Rules come from `<dataValidations>` and from the 2010 extension list,
-//! where Excel keeps lists that refer to another sheet. They stay in the worksheet's markup
-//! and are saved as read.
+//! where Excel keeps lists that refer to another sheet. They stay in the worksheet's markup,
+//! where [`crate::rules`] sets and clears them.
 
 use office_core::model::{CellRef, Document, Range, Value};
 use office_core::xml::{ns, Element};
@@ -106,6 +106,11 @@ pub fn at(doc: &Document, sheet: usize, at: CellRef) -> Option<Validation> {
 }
 
 impl Validation {
+    /// The cells it covers.
+    pub fn ranges(&self) -> &[Range] {
+        &self.ranges
+    }
+
     fn eval(&self, book: &mut Stored, src: &str, at: CellRef) -> V {
         let tl = self.ranges.first().map(|r| r.start).unwrap_or_default();
         let Ok(text) = formula::shift(src, i64::from(at.row) - i64::from(tl.row), i64::from(at.col) - i64::from(tl.col)) else {

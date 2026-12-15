@@ -32,6 +32,7 @@ pub mod dates;
 pub mod eval;
 pub mod formula;
 pub mod numfmt;
+pub mod rules;
 pub mod styles;
 mod tables;
 pub mod validation;

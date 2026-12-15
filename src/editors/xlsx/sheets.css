@@ -153,3 +153,51 @@
   padding-left: 8px;
   color: var(--fg-muted);
 }
+
+/* Conditional formatting rules and the rule and validation forms. */
+.cf-rule {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  /* Room on the right, so the inspector's scrollbar doesn't cover the delete button. */
+  padding: 0 6px 0 8px;
+  border-radius: var(--radius-sm);
+}
+
+.cf-rule.on {
+  background: var(--block);
+}
+
+.cf-swatch {
+  width: 18px;
+  height: 14px;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.cf-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--fg);
+}
+
+.cf-range {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cf-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}

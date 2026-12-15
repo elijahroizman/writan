@@ -13,12 +13,16 @@
 //! formats. An index from before sharing started is the same on every copy and goes as it is,
 //! which keeps the file's own style entries exactly. A newer one goes as its [`CellFormat`],
 //! and the receiver finds or adds that format. A row's `s` and a column's `style` are indexes
-//! too, but nothing adds them, so they stay inside the markup as they are.
+//! too, but nothing adds them, so they stay inside the markup as they are. A conditional
+//! formatting rule's `dxfId` is an index into the style sheet's differential formats, which
+//! grow the same way, so a newer one goes as the format's markup (`dxfId="#<dxf…/>"`) and the
+//! receiver finds or adds it.
 //!
 //! A formula's result isn't part of the check: every copy works results out again after each
 //! change, but not between taking back a pending change and checking the next one.
 
 use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCell, SheetPicture, SheetRow};
+use office_core::xml::{ns, Element};
 use office_engine::collab::Lost;
 use office_engine::collab::{self, fingerprint, send_content, take_content, Replica, Shared};
 use serde::{Deserialize, Serialize};
@@ -144,6 +148,7 @@ impl SheetsView {
         self.replica = Some(Replica::new(client, &self.doc));
         self.journal = None;
         self.shared_styles = crate::excel(&self.doc).map_or(0, |x| x.styles.len());
+        self.shared_dxfs = crate::excel(&self.doc).map_or(0, |x| x.styles.dxf_count());
         self.history = Default::default();
     }
 
@@ -279,6 +284,7 @@ impl SheetsView {
             return;
         }
         self.shared_styles = crate::excel(&self.doc).map_or(0, |x| x.styles.len());
+        self.shared_dxfs = crate::excel(&self.doc).map_or(0, |x| x.styles.dxf_count());
         self.journal = Some(collab::Journal::new(&self.doc));
     }
 
@@ -408,8 +414,53 @@ impl SheetsView {
             pictures: s.pictures.clone(),
             size: s.size,
             part: s.part.clone(),
-            origin: s.origin.clone(),
+            origin: self.sent_origin(&s.origin),
         }
+    }
+
+    /// A sheet's markup with each newer `dxfId` as the format it names, which every copy reads alike.
+    fn sent_origin(&self, origin: &Origin) -> Origin {
+        let Some(root) = origin.get() else { return origin.clone() };
+        let newer = |e: &Element| e.attr("dxfId").and_then(|v| v.parse::<usize>().ok()).filter(|&i| i >= self.shared_dxfs);
+        let rules = || root.children_named(ns::X, "conditionalFormatting").flat_map(|cf| cf.children_named(ns::X, "cfRule"));
+        if !rules().any(|r| newer(r).is_some()) {
+            return origin.clone();
+        }
+        let styles = crate::excel(&self.doc).map(|x| &x.styles);
+        let mut root = root.clone();
+        for cf in root.elements_mut().filter(|e| e.is(ns::X, "conditionalFormatting")) {
+            for rule in cf.elements_mut().filter(|e| e.is(ns::X, "cfRule")) {
+                if let Some(d) = newer(rule).and_then(|i| styles?.dxf(i)) {
+                    rule.set_attr("", "dxfId", format!("#{}", crate::styles::write_dxf(d).to_xml_string()));
+                }
+            }
+        }
+        Origin::new(root)
+    }
+
+    /// A sent sheet's markup in this copy's terms: each format sent whole finds or takes an index.
+    fn real_origin(&mut self, origin: Origin) -> Origin {
+        let Some(root) = origin.get() else { return origin };
+        let sent = |e: &Element| e.attr("dxfId").is_some_and(|v| v.starts_with('#'));
+        if !root.children_named(ns::X, "conditionalFormatting").flat_map(|cf| cf.children_named(ns::X, "cfRule")).any(sent) {
+            return origin;
+        }
+        let mut root = root.clone();
+        for cf in root.elements_mut().filter(|e| e.is(ns::X, "conditionalFormatting")) {
+            for rule in cf.elements_mut().filter(|e| e.is(ns::X, "cfRule")) {
+                let Some(xml) = rule.attr("dxfId").and_then(|v| v.strip_prefix('#')).map(str::to_string) else { continue };
+                match office_core::xml::parse_element(&xml) {
+                    Ok(el) => {
+                        let i = crate::excel_mut(&mut self.doc).styles.add_dxf(&crate::styles::read_dxf(&el));
+                        rule.set_attr("", "dxfId", i.to_string());
+                    }
+                    Err(_) => {
+                        rule.remove_attr("", "dxfId");
+                    }
+                }
+            }
+        }
+        Origin::new(root)
     }
 
     fn sent_sheets(&self, sheets: &[Sheet]) -> Vec<SentSheet> {
@@ -425,7 +476,7 @@ impl SheetsView {
             pictures: s.pictures,
             size: s.size,
             part: s.part,
-            origin: s.origin,
+            origin: self.real_origin(s.origin),
             ..Default::default()
         };
         for r in s.rows {
@@ -540,12 +591,14 @@ impl SheetsView {
 
     fn take_part(&mut self, step: &Value) -> Option<CStep> {
         let name = step["name"].as_str()?.to_string();
-        let before = self.doc.package.as_ref()?.part(&name).ok()?.to_vec();
+        // A part the step adds isn't there yet, and one it removes ends up empty.
+        let pkg = self.doc.package.as_ref()?;
+        let before = if pkg.has(&name) { pkg.part(&name).ok()?.to_vec() } else { Vec::new() };
         if fingerprint(&collab::base64(&before)) != step["before"].as_str()? {
             return None;
         }
         let after = collab::unbase64(step["after"].as_str()?)?;
-        self.doc.package.as_mut()?.replace(&name, after.clone()).ok()?;
+        super::rules::put_part(self.doc.package.as_mut()?, &name, &after);
         Some(CStep::Part { name, before, after })
     }
 }
@@ -878,6 +931,63 @@ mod tests {
             assert!(!crate::format_of(&v.doc, 0, CellRef::new(0, 1)).font.bold, "copy {i}: B1 not bold");
         }
         room.agree();
+    }
+
+    #[test]
+    fn conditional_formats_go_by_content_not_index() {
+        use crate::rules::RuleSpec;
+        let mut room = Room::new(&book(), 2);
+        // Both copies add a rule with a new format at once, which gets the same local index.
+        let rule = |range: &str, fill: &str| RuleSpec {
+            range: range.into(),
+            kind: "cellIs".into(),
+            operator: "greaterThan".into(),
+            value1: "0".into(),
+            fill: Some(fill.into()),
+            ..Default::default()
+        };
+        room.views[0].set_conditional(0, None, &rule("A1", "FF0000")).unwrap();
+        room.views[1].set_conditional(0, None, &rule("B1", "00FF00")).unwrap();
+        room.sync();
+        // One sheet step wins; its rule keeps its own color on both copies.
+        let fill = |range: &str| if range == "A1" { "FF0000" } else { "00FF00" };
+        let kept = room.views[0].conditional_rules(0);
+        assert_eq!(kept.len(), 1);
+        for (i, v) in room.views.iter().enumerate() {
+            let rules = v.conditional_rules(0);
+            assert_eq!(rules, kept, "copy {i}");
+            assert_eq!(rules[0].spec.fill.as_deref(), Some(fill(&rules[0].spec.range)), "copy {i}");
+        }
+        let (loser, range) = if kept[0].spec.range == "A1" { (1, "B1") } else { (0, "A1") };
+        room.views[loser].set_conditional(0, None, &rule(range, fill(range))).unwrap();
+        room.sync();
+        for (i, v) in room.views.iter().enumerate() {
+            let rules = v.conditional_rules(0);
+            assert_eq!(rules.len(), 2, "copy {i}");
+            for r in rules {
+                assert_eq!(r.spec.fill.as_deref(), Some(fill(&r.spec.range)), "copy {i}");
+            }
+        }
+        room.agree();
+    }
+
+    #[test]
+    fn a_table_made_on_one_copy_reaches_the_other() {
+        let mut room = Room::new(&book(), 2);
+        room.views[0].set_input(0, CellRef::new(1, 0), "3");
+        room.views[0].create_table(0, Range { start: CellRef::new(0, 0), end: CellRef::new(1, 1) }).unwrap();
+        room.views[0].set_input(0, CellRef::new(4, 0), "=SUM(Table1[2])");
+        room.sync();
+        assert_eq!(room.views[1].cell_info(0, CellRef::new(0, 0)).table.map(|t| t.name).as_deref(), Some("Table1"));
+        assert_eq!(room.views[1].cell_info(0, CellRef::new(4, 0)).display, "3");
+        room.views[1].rename_table("Table1", "Sales").unwrap();
+        room.sync();
+        assert_eq!(room.views[0].cell_info(0, CellRef::new(4, 0)).input, "=SUM(Sales[2])");
+        assert_eq!(room.views[0].cell_info(0, CellRef::new(4, 0)).display, "3");
+        room.agree();
+        let a = room.views[0].save().unwrap();
+        let b = room.views[1].save().unwrap();
+        assert_eq!(part(&a, "xl/tables/table1.xml"), part(&b, "xl/tables/table1.xml"));
     }
 
     #[test]

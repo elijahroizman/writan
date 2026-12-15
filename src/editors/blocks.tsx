@@ -140,7 +140,7 @@ function MobileBlocks({kind,blocks}:{kind:SidebarKind;blocks:Partial<Record<stri
   const groups: Record<string,string> = kind==='pptx' ? {
     Theme:'design',Layout:'slide',Transition:'transition',Text:'text',Fill:'fill',Object:'object',Table:'table'
   } : kind==='xlsx' ? {
-    Cells:'cells',Alignment:'alignment',Grid:'rows-columns',Chart:'chart',Axes:'chart-axes',Series:'chart-series'
+    Cells:'cells',Alignment:'alignment',Grid:'rows-columns',Chart:'chart',Axes:'chart-axes',Series:'chart-series',Table:'table',Rules:'conditional',Validation:'validation'
   } : {Annotate:'annotate',Sign:'sign',Form:'form',Page:'page',Edit:'edit'}
   const names=Object.keys(groups).filter(name=>blocks[groups[name]])
   const current=names.includes(selected)?selected:names[0]
