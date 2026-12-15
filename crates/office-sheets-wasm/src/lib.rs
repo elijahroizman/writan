@@ -95,6 +95,11 @@ impl SheetsDoc {
         Ok(self.view.export_csv().map_err(err)?.map(|bytes| byte_array(&bytes)))
     }
 
+    #[wasm_bindgen(js_name = exportMarkdown)]
+    pub fn export_markdown(&self) -> Result<Option<js_sys::Uint8Array>, JsError> {
+        Ok(self.view.export_markdown().map_err(err)?.map(|s| byte_array(s.as_bytes())))
+    }
+
     /// The sheets: `[{ name, hidden }]`.
     pub fn sheets(&self) -> String {
         #[derive(serde::Serialize)]

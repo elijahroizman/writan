@@ -121,10 +121,17 @@ impl Value {
 /// A number in the shortest form that reads back the same, without an exponent for the sizes
 /// spreadsheets usually hold.
 pub fn format_number(n: f64) -> String {
+    let mut out = String::new();
+    write_number(n, &mut out);
+    out
+}
+
+pub(crate) fn write_number(n: f64, out: &mut String) {
+    use std::fmt::Write;
     if n.is_finite() && n == n.trunc() && n.abs() < 1e15 {
-        format!("{}", n as i64)
+        let _ = write!(out, "{}", n as i64);
     } else {
-        format!("{n}")
+        let _ = write!(out, "{n}");
     }
 }
 

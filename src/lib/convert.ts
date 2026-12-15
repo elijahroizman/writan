@@ -122,8 +122,18 @@ export async function readTabBytes(tab: DocTab): Promise<Uint8Array> {
   return new Uint8Array(0)
 }
 
+function liveMarkdown(tab: DocTab): Uint8Array | undefined {
+  if (tab.kind !== 'xlsx') return
+  const editor = getEditor(tab.id)
+  if (!editor?.exportMarkdown) return
+  editor.prepareSave?.()
+  return editor.exportMarkdown()
+}
+
 /** Converts an open tab into clean Markdown suitable for feeding to LLMs. */
 export async function tabToMarkdown(tab: DocTab): Promise<string> {
+  const live = liveMarkdown(tab)
+  if (live) return new TextDecoder().decode(live)
   const bytes = await readTabBytes(tab)
   if (tab.kind === 'pdf') return await pdfToMarkdown(bytes, getEditor(tab.id)?.getPassword?.() ?? '')
   return markdownOffThread(bytes, fileNameForTab(tab))
@@ -182,6 +192,11 @@ export async function convertTab(tab: DocTab, target: ConvertFormat, options: Co
   if (target === 'pdf') {
     const bytes = await tabToPdf(tab)
     return { bytes, name }
+  }
+  if (target === 'md' && tab.kind === 'xlsx') {
+    signal?.throwIfAborted()
+    const bytes = liveMarkdown(tab)
+    if (bytes) return { bytes, name }
   }
   if (target === 'csv' && tab.kind === 'xlsx') {
     signal?.throwIfAborted()
