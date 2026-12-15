@@ -60,6 +60,25 @@ fn check(rows: u32, cols: u32) {
 }
 
 #[test]
+fn plain_rows_keep_cell_addresses_and_numeric_precision() {
+    let mut doc = Document::new(Kind::Sheets);
+    let mut sheet = Sheet::new("Numbers");
+    let values = [-999_999_999_999_999.0, -0.0, 0.125, 1e15, 1e-7, 42.0];
+    for (col, n) in values.into_iter().enumerate() {
+        sheet.set(CellRef::new(999, col as u32 + 25), Value::Number(n));
+    }
+    doc.body = Body::Workbook { sheets: vec![sheet] };
+    let bytes = office_core::write(&doc, Kind::Sheets).unwrap();
+    let back = office_core::read(&bytes, Some("numbers.xlsx")).unwrap();
+    for (col, n) in values.into_iter().enumerate() {
+        assert_eq!(back.sheet_value(CellRef::new(999, col as u32 + 25)), Some(&Value::Number(n)));
+    }
+    let pkg = Package::read(&bytes).unwrap();
+    let xml = std::str::from_utf8(pkg.part("xl/worksheets/sheet1.xml").unwrap()).unwrap();
+    assert!(xml.contains(r#"<c r="Z1000"><v>-999999999999999</v></c><c r="AA1000"><v>0</v></c>"#));
+}
+
+#[test]
 fn fifty_thousand_cells() {
     check(10_000, 5);
 }
