@@ -9,26 +9,26 @@ struct WorkspaceView: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @Environment(\.horizontalSizeClass) private var width
+
+    // In regular width on iOS 17, Format and Insert open in a side inspector instead of a sheet.
+    private var sheetPanel: Binding<Panel?> {
+        Binding(get: { WordPanels.inspects(model.panel, width) ? nil : model.panel }, set: { model.panel = $0 })
+    }
+
     var body: some View {
         ZStack {
             model.background.ignoresSafeArea()
+            // The editor stays in one place whatever the window's size, so folding, unfolding and
+            // resizing keep the document, the cursor and the keyboard.
             if model.started {
-                VStack(spacing: 0) {
-                    if let doc = model.editor.current, !model.editor.covered, !model.editor.focus {
-                        DocumentHeader(model: model, doc: doc)
-                    }
-                    EditorCanvas(model: model).id(model.canvasID)
-                    if !model.home && !model.editor.covered && !model.editor.focus && !model.tools.isEmpty {
-                        EditorTools(model: model)
-                            .padding(.bottom, model.keyboard ? 10 : 6)
-                    }
-                }
-                // Keep WebKit visible to the compositor while it boots behind the library.
-                .allowsHitTesting(!model.home)
-                .accessibilityHidden(model.home)
+                EditorScreen(model: model)
+                    // Keep WebKit visible to the compositor while it boots behind the library.
+                    .allowsHitTesting(!model.home)
+                    .accessibilityHidden(model.home)
             }
             if model.home {
-                Library(model: model).background(model.background.ignoresSafeArea())
+                LibraryShell(model: model).background(model.background.ignoresSafeArea())
                     .transition(.opacity)
             }
             if model.loading || model.imports > 0 {
@@ -56,20 +56,12 @@ struct WorkspaceView: View {
         .sheet(item: $model.shareFile) { file in
             file.presentationDetents([.large]).presentationDragIndicator(.visible).interactiveDismissDisabled(false)
         }
-        .sheet(item: $model.panel, onDismiss: {
+        .sheet(item: sheetPanel, onDismiss: {
             if locationFailed {
                 locationFailed = false
                 model.error = "Can’t access this folder. Check its location in Files or remove it here and add it again."
             }
-            if model.findOnDismiss {
-                model.findOnDismiss = false
-                model.web?.becomeFirstResponder()
-                model.send("find")
-            }
-            if model.resumeWord {
-                model.resumeWord = false
-                model.send("word", ["resume"])
-            }
+            model.panelClosed()
         }) { panel in
             switch panel {
             case .format, .insert:
@@ -123,6 +115,101 @@ struct WorkspaceView: View {
     }
 }
 
+/// The open document with its title bar and tools.
+struct EditorScreen: View {
+    @ObservedObject var model: Workspace
+    @Environment(\.horizontalSizeClass) private var width
+    @State private var vertical = false
+
+    private var chrome: Bool { !model.home && !model.editor.covered && !model.editor.focus }
+    private var tools: Bool { chrome && !model.tools.isEmpty }
+    private var barState: String {
+        let doc = model.editor.current
+        return ([doc?.id ?? "", "\(doc?.shared ?? false)", "\(model.editor.typing && model.keyboard)", "\(vertical)"]
+            + (model.tools + model.sheets).map(\.state)).joined(separator: "|")
+    }
+
+    var body: some View {
+        FoldAvoiding {
+            NavigationStack {
+                EditorCanvas(model: model).id(model.canvasID)
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if tools && model.keyboard { EditorTools(model: model).padding(.bottom, 10) }
+                    }
+                    .background(model.background.ignoresSafeArea())
+                    .navigationBarTitleDisplayMode(.inline)
+                    // The Duo's side column draws a button once and misses later changes, so the
+                    // buttons come from a view whose identity changes with them, not from the canvas.
+                    .overlay {
+                        Color.clear.frame(width: 0, height: 0)
+                            .toolbar {
+                                if chrome, let doc = model.editor.current { DocumentBar(model: model, doc: doc, vertical: vertical) }
+                                if tools && !model.keyboard { ToolsBar(model: model) }
+                            }
+                            .id(barState)
+                    }
+                    .toolbar(chrome && model.editor.current != nil ? .visible : .hidden, for: .navigationBar)
+                    .toolbar(tools && !model.keyboard ? .visible : .hidden, for: .bottomBar)
+                    .modifier(WordPanels(model: model, width: width))
+                    .background {
+                        if #available(iOS 27.1, *) { VerticalBars(vertical: $vertical) }
+                    }
+            }
+        }
+    }
+}
+
+/// Format and Insert for Word documents: a side inspector in regular width on iOS 17, else a sheet.
+struct WordPanels: ViewModifier {
+    @ObservedObject var model: Workspace
+    let width: UserInterfaceSizeClass?
+
+    static func inspects(_ panel: Panel?, _ width: UserInterfaceSizeClass?) -> Bool {
+        guard #available(iOS 17, *) else { return false }
+        return width == .regular && (panel == .format || panel == .insert)
+    }
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 17, *) {
+            content.inspector(isPresented: Binding(get: { Self.inspects(model.panel, width) }, set: { shown in
+                if !shown && Self.inspects(model.panel, width) { model.panel = nil }
+            })) {
+                // Only while it shows: a hidden inspector's Done button still joins the editor's bar.
+                if Self.inspects(model.panel, width) {
+                    WordInspector(model: model, insert: model.panel == .insert)
+                        .id(model.panel)
+                        .inspectorColumnWidth(min: 320, ideal: 360, max: 440)
+                        .onDisappear { if model.panel != .format && model.panel != .insert { model.panelClosed() } }
+                }
+            }
+        } else { content }
+    }
+}
+
+/// Keeps the editor on one side of the fold while the Duo is partly open.
+struct FoldAvoiding<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if #available(iOS 27.1, *) {
+            GeometryReader { proxy in
+                content.padding(Self.insets(proxy.reservedRegions(kind: .division).first(where: \.isActive)?.frame, in: proxy.size))
+            }
+        } else { content }
+    }
+
+    /// A fold across the window keeps the editor above it, and a fold down the window keeps it on the leading side.
+    static func insets(_ fold: CGRect?, in size: CGSize) -> EdgeInsets {
+        guard let fold, !fold.isEmpty else { return EdgeInsets() }
+        if fold.width >= fold.height {
+            guard fold.minY > size.height / 4 else { return EdgeInsets() }
+            return EdgeInsets(top: 0, leading: 0, bottom: max(0, size.height - fold.minY), trailing: 0)
+        }
+        guard fold.minX > size.width / 4 else { return EdgeInsets() }
+        return EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: max(0, size.width - fold.minX))
+    }
+}
+
 extension View {
     @ViewBuilder func capsuleSurface(_ accent: Color? = nil, interactive: Bool = false) -> some View {
         if #available(iOS 26, *) {
@@ -157,100 +244,128 @@ struct Brand: View {
     }
 }
 
+/// Home, Browse and Sharing: system tabs in compact width, a sidebar in regular width.
+struct LibraryShell: View {
+    @ObservedObject var model: Workspace
+    @Environment(\.horizontalSizeClass) private var width
+    static let pages = ["Home", "Browse", "Sharing"]
+    static let symbols = ["Home": "house", "Browse": "folder", "Sharing": "person.2"]
+
+    var body: some View {
+        if width == .regular {
+            NavigationSplitView {
+                List(selection: Binding(get: { Optional(model.page) }, set: { if let page = $0 { model.page = page } })) {
+                    ForEach(Self.pages, id: \.self) { page in
+                        Label(page, systemImage: Self.symbols[page] ?? "folder").tag(page)
+                    }
+                }
+                .navigationTitle("Writan")
+            } detail: {
+                NavigationStack { Library(model: model, page: model.page).id(model.page) }
+            }
+            .tint(model.accent)
+        } else {
+            TabView(selection: $model.page) {
+                ForEach(Self.pages, id: \.self) { page in
+                    NavigationStack { Library(model: model, page: page) }
+                        .tabItem { Label(page, systemImage: Self.symbols[page] ?? "folder") }
+                        .tag(page)
+                }
+            }
+        }
+    }
+}
+
 struct Library: View {
     @ObservedObject var model: Workspace
-    @GestureState private var dragX: CGFloat?
+    let page: String
     @AppStorage("libraryGrid") private var grid = false
     @FocusState private var searchActive: Bool
     @State private var confirmingClear = false
     @State private var renaming: SavedFolder?
     @State private var folderName = ""
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                if model.page == "Home" { Brand(model: model) }
-                else { Text(model.page).font(.title2.bold()) }
-                Spacer()
-                Button { model.panel = .settings } label: {
-                    Image(systemName: "gearshape").roundSymbol()
-                }.accessibilityLabel("Settings")
-            }
-            .padding(.horizontal, 16).padding(.vertical, 6)
-            if model.page == "Home" {
-                HStack(spacing: 10) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField("Search files and actions", text: $model.search)
-                            .focused($searchActive).autocorrectionDisabled()
-                            .onChange(of: searchActive) { if $0 { model.searching = true } }
-                        if !model.search.isEmpty {
-                            Button { model.search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                                .accessibilityLabel("Clear search")
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if page == "Home" {
+                    HStack(spacing: 10) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                            TextField("Search files and actions", text: $model.search)
+                                .focused($searchActive).autocorrectionDisabled()
+                                .onChange(of: searchActive) { if $0 { model.searching = true } }
+                            if !model.search.isEmpty {
+                                Button { model.search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                                    .accessibilityLabel("Clear search")
+                            }
+                        }.padding(.horizontal, 12).frame(minHeight: 42)
+                            .background(Color(uiColor: .secondarySystemFill).opacity(0.65), in: RoundedRectangle(cornerRadius: 14))
+                        if model.searching {
+                            Button("Cancel") { searchActive = false; model.search = ""; model.searching = false }
+                                .foregroundStyle(model.accent)
                         }
-                    }.padding(.horizontal, 12).frame(minHeight: 42)
-                        .background(Color(uiColor: .secondarySystemFill).opacity(0.65), in: RoundedRectangle(cornerRadius: 14))
-                    if model.searching {
-                        Button("Cancel") { searchActive = false; model.search = ""; model.searching = false }
-                            .foregroundStyle(model.accent)
-                    }
-                }.padding(.horizontal, 18).padding(.bottom, 8)
-            }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if model.page == "Home" {
-                        homeContent
+                    }.padding(.bottom, 8)
+                }
+                if page == "Home" {
+                    homeContent
+                } else {
+                    if page == "Sharing" {
+                        action("Join with a code", "person.2") { model.panel = .join }
+                        action("Pair a computer", "laptopcomputer") { model.panel = .pair }
+                        section("Editing together")
+                        let joined = model.editor.tabs.filter(\.shared)
+                        if joined.isEmpty {
+                            Text("No shared documents open").foregroundStyle(.secondary).padding(.vertical, 8)
+                        }
+                        ForEach(joined) { doc in
+                            Button { model.send("activate", doc.id) } label: {
+                                Label { Text(doc.title) } icon: { doc.icon }.frame(minHeight: 48)
+                            }
+                        }
                     } else {
-                        if model.page == "Sharing" {
-                            action("Join with a code", "person.2") { model.panel = .join }
-                            action("Pair a computer", "laptopcomputer") { model.panel = .pair }
-                            section("Editing together")
-                            let joined = model.editor.tabs.filter(\.shared)
-                            if joined.isEmpty {
-                                Text("No shared documents open").foregroundStyle(.secondary).padding(.vertical, 8)
-                            }
-                            ForEach(joined) { doc in
-                                Button { model.send("activate", doc.id) } label: {
-                                    Label { Text(doc.title) } icon: { doc.icon }.frame(minHeight: 48)
-                                }
-                            }
-                        } else {
-                            section("Locations")
-                            action("Open in Files", "folder") { model.pickingFolder = false; model.picker = true }
-                            action("Documents", "folder.fill") {
-                                model.location = .documents
+                        section("Locations")
+                        action("Open in Files", "folder") { model.pickingFolder = false; model.picker = true }
+                        action("Documents", "folder.fill") {
+                            model.location = .documents
+                            model.panel = .location
+                        }
+                        ForEach(model.locations) { location in
+                            action(location.displayName, "folder.fill") {
+                                model.location = location
                                 model.panel = .location
-                            }
-                            ForEach(model.locations) { location in
-                                action(location.displayName, "folder.fill") {
-                                    model.location = location
-                                    model.panel = .location
-                                }.contextMenu {
-                                    Button { folderName = location.displayName; renaming = location } label: {
-                                        Label("Rename", systemImage: "pencil")
-                                    }
-                                    Button("Remove from Locations", role: .destructive) { model.removeLocation(location) }
+                            }.contextMenu {
+                                Button { folderName = location.displayName; renaming = location } label: {
+                                    Label("Rename", systemImage: "pencil")
                                 }
+                                Button("Remove from Locations", role: .destructive) { model.removeLocation(location) }
                             }
-                            action("Add folder", "folder.badge.plus") { model.pickingFolder = true; model.picker = true }
-                            ForEach(model.machines) { machine in
-                                ComputerLocations(model: model, machine: machine)
-                            }
+                        }
+                        action("Add folder", "folder.badge.plus") { model.pickingFolder = true; model.picker = true }
+                        ForEach(model.machines) { machine in
+                            ComputerLocations(model: model, machine: machine)
                         }
                     }
                 }
-                .padding(.horizontal, 18).padding(.bottom, 98)
             }
-            .scrollDismissesKeyboard(.interactively)
-            .overlay(alignment: .bottom) {
-                if !model.searching {
-                    dock.padding(.horizontal, 16).padding(.bottom, 7).padding(.top, 22)
-                        .background(LinearGradient(colors: [model.background.opacity(0), model.background.opacity(0.92), model.background],
-                                                   startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .bottom))
-                }
+            .padding(.horizontal, 18).padding(.bottom, 24)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .frame(maxWidth: .infinity)
+        .background(model.background.ignoresSafeArea())
+        .buttonStyle(.plain)
+        .navigationTitle(page == "Home" ? "Writan" : page)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button { model.panel = .settings } label: { Image(systemName: "gearshape") }
+                    .accessibilityLabel("Settings")
+                Button { model.camera = true } label: { Image(systemName: "camera") }
+                    .accessibilityLabel("Camera")
+                Button { model.showCreate() } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("New document")
             }
-        }.buttonStyle(.plain)
+        }
         .alert("Rename location", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { folder in
             TextField("Name", text: $folderName)
             Button("Rename") {
@@ -318,10 +433,16 @@ struct Library: View {
                         .foregroundStyle(.secondary).frame(width: 44, height: 44)
                 }.accessibilityLabel(grid ? "Show list" : "Show grid")
             }.padding(.top, 6)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: grid ? 2 : 1), spacing: grid ? 18 : 4) {
+            // More columns in a wide window.
+            LazyVGrid(columns: grid ? [GridItem(.adaptive(minimum: 150), spacing: 14)] : [GridItem(.flexible())], spacing: grid ? 18 : 4) {
                 ForEach(visible) { doc in
                     Button { model.send("open", [doc.id]) } label: { RecentRow(doc: doc, grid: grid) }
                         .contextMenu {
+                            if UIApplication.shared.supportsMultipleScenes {
+                                Button { openWindow(value: doc.id) } label: {
+                                    Label("Open in New Window", systemImage: "macwindow.badge.plus")
+                                }
+                            }
                             if model.opened[doc.id] != nil {
                                 Button { model.removeRecent(doc.id) } label: {
                                     Label("Remove from Recent", systemImage: "minus.circle")
@@ -356,74 +477,6 @@ struct Library: View {
         }
     }
 
-    private let pages = ["Home", "Browse", "Sharing"]
-    @Environment(\.layoutDirection) private var direction
-
-    private func select(_ index: Int) {
-        guard pages.indices.contains(index), model.page != pages[index] else { return }
-        model.page = pages[index]
-    }
-
-    private var tabs: some View {
-        GeometryReader { bounds in
-            let width = bounds.size.width / 3
-            let selected = CGFloat(pages.firstIndex(of: model.page) ?? 0)
-            let at = dragX.map { direction == .rightToLeft ? bounds.size.width - $0 : $0 }
-            let x = min(width * 2, max(0, (at ?? (selected + 0.5) * width) - width / 2))
-            ZStack(alignment: .leading) {
-                Group {
-                    Capsule().fill(Color.primary.opacity(dragX == nil ? 0.09 : 0.14))
-                        .overlay(Capsule().stroke(Color.white.opacity(dragX == nil ? 0 : 0.5), lineWidth: 1))
-                }
-                .frame(width: width, height: 46)
-                .scaleEffect(dragX != nil && !reduceMotion ? 1.08 : 1)
-                .animation(reduceMotion ? nil : .spring(response: 0.18, dampingFraction: 0.8), value: dragX != nil)
-                .offset(x: direction == .rightToLeft ? -x : x)
-                .animation(reduceMotion || dragX != nil ? nil : .spring(response: 0.25, dampingFraction: 0.84), value: x)
-                HStack(spacing: 0) {
-                    ForEach(pages.indices, id: \.self) { i in
-                        let active = pages[i] == model.page
-                        Image(systemName: ["house","folder","person.2"][i])
-                            .symbolVariant(active ? .fill : .none)
-                            .font(.system(size: 20, weight: .medium))
-                            .frame(width: width, height: 46).contentShape(Rectangle())
-                            .accessibilityLabel(pages[i]).accessibilityAddTraits(active ? [.isSelected, .isButton] : .isButton)
-                            .accessibilityAction { select(i) }
-                    }
-                }
-            }
-            .contentShape(Capsule())
-            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                .updating($dragX) { value, position, _ in
-                    if abs(value.location.y - 23) > 60 { position = nil }
-                    else if position != nil || abs(value.translation.width) > 3 { position = value.location.x }
-                }
-                .onEnded { value in
-                    guard width > 0, abs(value.location.y - 23) <= 60 else { return }
-                    let slot = min(2, max(0, Int(value.location.x / width)))
-                    select(direction == .rightToLeft ? 2 - slot : slot)
-                })
-        }.frame(height: 46).padding(4).capsuleSurface(interactive: true)
-    }
-
-    @ViewBuilder private var dock: some View {
-        if #available(iOS 26, *) {
-            GlassEffectContainer(spacing: 8) { dockItems }
-        } else { dockItems }
-    }
-
-    private var dockItems: some View {
-        HStack(spacing: 10) {
-            tabs
-            Button { model.camera = true } label: {
-                Image(systemName: "camera").font(.system(size: 21, weight: .medium)).frame(width: 54, height: 54).capsuleSurface(interactive: true)
-            }.accessibilityLabel("Camera")
-            Button { model.panel = .create } label: {
-                Image(systemName: "plus").font(.system(size: 22, weight: .medium)).foregroundStyle(.white)
-                    .frame(width: 54, height: 54).capsuleSurface(model.accent, interactive: true)
-            }.accessibilityLabel("New document")
-        }.frame(maxWidth: 420)
-    }
 }
 
 struct RecentExpiry: View {

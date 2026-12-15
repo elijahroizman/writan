@@ -14,6 +14,7 @@ import { fitPanels, useTileFit } from '../state/tileFit'
 import { AgentsPanel, useAgentsShown } from './AgentChat'
 import { usePartHistoryShown } from '../state/partHistory'
 import { Button, IconButton, KindIcon } from './ui'
+import { useWide } from '../mobile/wide'
 
 // A part's history loads the first time one opens.
 const PartHistory = lazy(() => import('./PartHistory'))
@@ -84,7 +85,7 @@ export function Resizer({ side }: { side: 'left' | 'right' | 'explorer' }) {
 }
 
 /** Which side panels each open tab's editor has, and which are open: the title bar's toggles follow the tab in front. */
-export const usePanels = create<Record<string, { left: boolean; right: boolean; leftOpen: boolean; rightOpen: boolean }>>(() => ({}))
+export const usePanels = create<Record<string, { left: boolean; right: boolean; leftOpen: boolean; rightOpen: boolean; docked?: boolean }>>(() => ({}))
 
 /** The docked footer row's right end, where an editor's CanvasBar goes. Undefined outside a Workbench. */
 const FootContext = createContext<HTMLElement | null | undefined>(undefined)
@@ -112,6 +113,7 @@ export function Workbench({
   leftFooter,
   mobileTitle,
   right,
+  dock,
   children,
 }: {
   tab: DocTab
@@ -120,6 +122,8 @@ export function Workbench({
   leftFooter?: ReactNode
   mobileTitle?: string
   right?: ReactNode
+  /** On a phone or tablet, the inspector is a column beside the document in a wide window instead of a sheet over it. */
+  dock?: boolean
   children: ReactNode
 }) {
   // In split view the panels start hidden, to leave room for both documents.
@@ -154,10 +158,12 @@ export function Workbench({
   const leftTitle = tab.kind === 'pptx' ? 'Slides' : tab.kind === 'xlsx' ? 'Sheets' : 'Outline'
   const rightTitle = mobileTitle ?? (tab.kind === 'pptx' ? 'Design' : 'Format')
   const [foot, setFoot] = useState<HTMLElement | null>(null)
+  const wide = useWide()
+  const docked = mobile && wide && !!dock && rightOpen
 
   useEffect(() => {
-    usePanels.setState({ [tab.id]: { left: left != null, right: right != null, leftOpen, rightOpen } })
-  }, [tab.id, left != null, right != null, leftOpen, rightOpen]) // eslint-disable-line react-hooks/exhaustive-deps
+    usePanels.setState({ [tab.id]: { left: left != null, right: right != null, leftOpen, rightOpen, docked } })
+  }, [tab.id, left != null, right != null, leftOpen, rightOpen, docked]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     useTileFit.setState((s) => ({ hidden: { ...s.hidden, [tab.id]: { left: hiddenLeft, right: hiddenRight } } }))
     return () =>
@@ -198,7 +204,7 @@ export function Workbench({
         </footer>
       </main>
       {rightOpen && (
-        <aside className="pane right" aria-label={history ? 'History' : agents ? 'Agents' : 'Inspector'}>
+        <aside className="pane right" aria-label={history ? 'History' : agents ? 'Agents' : 'Inspector'} data-docked={docked || undefined}>
           {mobile && <Heading title={rightTitle} apply={rightTitle==='Format' || rightTitle==='Chart'} close={()=>useWorkspace.getState().toggleRight()} />}
           <div className="sidebar-scroll">
             {history ? (
