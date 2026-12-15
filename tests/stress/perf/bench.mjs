@@ -891,14 +891,31 @@ try {
     }
     const searchMs = await find(normal ? 'Section heading on page 2' : 'quarterly revenue forecast', normal ? 8 : 30)
     const repeatSearchMs = await find(normal ? '3.3 Section heading' : 'pdfpage140row05', 1)
-    await page.waitForSelector(`.view[data-active="true"] .page[data-page-number="${normal ? 3 : 140}"] .text-selected`, { timeout: 15000 })
+    const targetPage = normal ? 3 : 140
+    await page.waitForSelector(`.view[data-active="true"] .page[data-page-number="${targetPage}"][data-loaded="true"] canvas.page-base`, { timeout: 15000 })
+    await page.waitForSelector(`.view[data-active="true"] .page[data-page-number="${targetPage}"] .text-selected`, { timeout: 15000 })
     await page.keyboard.press('Escape')
+    // Let neighbor-page renders triggered by jumping to the match settle before timing Highlight.
+    await page.waitForTimeout(250)
 
-    const highlight = page.getByRole('button', { name: 'Highlight', exact: true })
-    const tEdit = performance.now()
-    await highlight.click()
-    await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.some((t) => t.dirty), null, { timeout: 15000 })
-    const editMs = performance.now() - tEdit
+    const highlightEl = await page.getByRole('button', { name: 'Highlight', exact: true }).elementHandle()
+    const editMs = await page.evaluate(async (btn) => {
+      const ws = window.__workspace.useWorkspace
+      const start = performance.now()
+      const done = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Highlight did not mark tab dirty')), 15000)
+        const unsub = ws.subscribe((s) => {
+          if (s.tabs.some((t) => t.dirty)) {
+            clearTimeout(timer)
+            unsub()
+            resolve()
+          }
+        })
+      })
+      btn.click()
+      if (!ws.getState().tabs.some((t) => t.dirty)) await done
+      return performance.now() - start
+    }, highlightEl)
 
     const saveMs = await page.evaluate(async () => {
       const start = performance.now()
@@ -909,10 +926,18 @@ try {
     })
     const flat = page.getByText(/Save flattened copy/).first()
     await flat.scrollIntoViewIfNeeded()
-    const tFlat = performance.now()
-    await flat.click()
-    await page.waitForFunction(() => window.__fake.files.has('/tmp/perf-flattened.pdf'), null, { timeout: 30000 })
-    const exportMs = performance.now() - tFlat
+    const flatEl = await flat.elementHandle()
+    const exportMs = await page.evaluate(async (el) => {
+      const btn = el.closest('button') ?? el
+      const start = performance.now()
+      btn.click()
+      const deadline = start + 30000
+      while (!window.__fake.files.has('/tmp/perf-flattened.pdf')) {
+        if (performance.now() > deadline) throw new Error('Flattened PDF did not finish')
+        await new Promise((r) => setTimeout(r, 2))
+      }
+      return performance.now() - start
+    }, flatEl)
     const actionsMT = await finishProbe(page)
 
     const output = await page.evaluate(() => {
