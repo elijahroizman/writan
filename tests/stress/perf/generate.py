@@ -180,7 +180,7 @@ def rgb_pixels(width, height, seed, *, png=False):
     return raw
 
 
-def make_png(width, height, seed):
+def make_png(width, height, seed, level=6):
     """Build a valid deterministic RGB PNG using only stdlib zlib/struct."""
     raw = rgb_pixels(width, height, seed, png=True)
 
@@ -192,7 +192,7 @@ def make_png(width, height, seed):
     return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", ihdr)
-        + chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+        + chunk(b"IDAT", zlib.compress(bytes(raw), level))
         + chunk(b"IEND", b"")
     )
 
@@ -437,7 +437,7 @@ with open(os.path.join(out, "formula-workbook.xlsx"), "wb") as f:
 # 4. Heavy PowerPoint deck (120 slides, theme/master/layout, shapes, styled
 #    text, tables, embedded PNG images, speaker notes)
 # ---------------------------------------------------------------------------
-def build_large_deck():
+def build_large_deck(num_slides=120):
     P = "http://schemas.openxmlformats.org/presentationml/2006/main"
     A = "http://schemas.openxmlformats.org/drawingml/2006/main"
     PRES_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
@@ -454,7 +454,6 @@ def build_large_deck():
     R_IMAGE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
     R_NOTES = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide"
 
-    num_slides = 120
     num_images = 8
     palette = ("1F4E79", "2E75B6", "C55A11", "548235", "7030A0", "BF9000")
 
@@ -684,7 +683,9 @@ def build_large_deck():
 
 
 with open(os.path.join(out, "large-deck.pptx"), "wb") as f:
-    f.write(build_large_deck())
+    f.write(build_large_deck(120))
+with open(os.path.join(out, "normal-deck.pptx"), "wb") as f:
+    f.write(build_large_deck(12))
 
 
 # ---------------------------------------------------------------------------
@@ -1323,5 +1324,81 @@ with open(os.path.join(out, "media-pictures.docx"), "wb") as f:
     f.write(build_media_pictures_docx(_media_assets))
 with open(os.path.join(out, "media-pictures.pptx"), "wb") as f:
     f.write(build_media_pictures_pptx(_media_assets))
+
+
+# ---------------------------------------------------------------------------
+# 11. Photo-heavy 24-page PDF (embedded raster XObjects) and >1 MP PNGs
+#     for catching PDF viewer page-cache bloat and ImageSet thumbnail memory.
+# ---------------------------------------------------------------------------
+def build_photo_pdf():
+    num_pages = 24
+    num_photos = 12
+    img_w, img_h = 800, 600
+    objs = [None, None, None]
+    objs[2] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+
+    img_obj_nums = []
+    for k in range(num_photos):
+        raw = rgb_pixels(img_w, img_h, k + 70)
+        z = zlib.compress(bytes(raw), 1)
+        img_obj_nums.append(len(objs) + 1)
+        objs.append(
+            (
+                f"<< /Type /XObject /Subtype /Image /Width {img_w} /Height {img_h} "
+                f"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {len(z)} >>\nstream\n"
+            ).encode("ascii")
+            + z
+            + b"\nendstream"
+        )
+
+    page_nums = []
+    for p in range(1, num_pages + 1):
+        img_num = img_obj_nums[(p - 1) % num_photos]
+        pnum = len(objs) + 1
+        cnum = pnum + 1
+        page_nums.append(pnum)
+        cmds = (
+            f"BT /F1 14 Tf 48 744 Td (Photo Exhibit Page {p:02d} of {num_pages}) Tj ET\n"
+            f"q 516 0 0 387 48 320 cm /Im1 Do Q\n"
+            f"BT /F1 10 Tf 48 290 Td (Caption for photo page {p:02d}: raster cache and scrolling memory check.) Tj ET\n"
+        )
+        stream_bytes = zlib.compress(cmds.encode("latin-1"), 6)
+        objs.append(
+            (
+                f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                f"/Resources << /Font << /F1 3 0 R >> /XObject << /Im1 {img_num} 0 R >> >> "
+                f"/Contents {cnum} 0 R >>"
+            ).encode("ascii")
+        )
+        objs.append(
+            f"<< /Length {len(stream_bytes)} /Filter /FlateDecode >>\nstream\n".encode("ascii")
+            + stream_bytes
+            + b"\nendstream"
+        )
+
+    objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
+    kids = " ".join(f"{n} 0 R" for n in page_nums)
+    objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>".encode("ascii")
+    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(body))
+        body += f"{i} 0 obj\n".encode("ascii") + o + b"\nendobj\n"
+    xref_pos = len(body)
+    body += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii")
+    for off in offsets:
+        body += f"{off:010d} 00000 n \n".encode("ascii")
+    body += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    return bytes(body)
+
+
+with open(os.path.join(out, "photo-document.pdf"), "wb") as f:
+    f.write(build_photo_pdf())
+
+large_img_dir = os.path.join(out, "images-large")
+os.makedirs(large_img_dir, exist_ok=True)
+for idx in range(1, 7):
+    with open(os.path.join(large_img_dir, f"photo{idx:02d}.png"), "wb") as f:
+        f.write(make_png(1400, 1000, idx + 90, level=1))
 
 print(out)
