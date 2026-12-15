@@ -1,16 +1,20 @@
 // Compares the performance corpus between two production builds on one machine, so CI notices
-// when a pull request makes the app slower or heavier than main.
+// when a pull request makes the app slower, jankier, or heavier than main.
 //
 // Each scenario runs as pairs: one run on each build, in alternating order so neither build
-// always gets the warmer machine. Every scenario gets 2 pairs. One where a metric looks worse in
-// either pair gets 4 more. A metric is worse only when it is past its threshold in at least 2 of
-// every 3 pairs, so one slow run on a shared machine can't fail the job or hide a regression.
+// always gets the warmer machine. Every scenario gets 3 pairs. One where a metric crosses the
+// primary threshold in any pair, or crosses the tighter subtle threshold in at least 2 of 3 pairs,
+// gets 5 more pairs (8 total, 4 in each order). A metric fails when:
+//   - it crosses the primary threshold in at least 2 of every 3 attempted pairs (6 of 8), or
+//   - across at least 6 attempted pairs, it crosses the subtle threshold in all but at most one
+//     pair (7 of 8) and the medians also cross the subtle threshold.
+//
 // Memory is the PSS of the page's renderer processes, with Chromium on Linux only: what they
 // still hold after full collections at the end of the scenario, and their peak, sampled every
-// 100 ms. The peak depends on when the collector runs, so it only catches large spikes.
+// 50 ms. Main-thread long tasks and animation-frame gaps are compared in Chromium as well.
 //
 // Build both with VITE_TEST_HOOKS=1, then:
-//   node scripts/perf-compare.mjs [--webkit] [--mobile|--ios] <main's dist> <this dist>
+//   node scripts/perf-compare.mjs [--webkit] [--mobile|--ios] [--shard=k/n] <main's dist> <this dist>
 //
 // It runs Chromium, or WebKit with --webkit, which is the engine of the Mac app. PERF_BUDGET_*
 // limits apply to this build in Chromium only. WebKit and other systems than Linux compare
@@ -27,13 +31,25 @@ const args = process.argv.slice(2)
 const webkit = args.includes('--webkit')
 const ios = args.includes('--ios')
 const mobile = ios || args.includes('--mobile')
-const dirs = args.filter((a) => a !== '--webkit' && a !== '--mobile' && a !== '--ios').map((d) => resolve(d))
-if (dirs.length !== 2) throw new Error('Usage: node scripts/perf-compare.mjs [--webkit] [--mobile|--ios] <main dist> <this dist>')
-for (const d of dirs) if (!existsSync(`${d}/index.html`)) throw new Error(`Missing build: ${d}/index.html`)
+const shardArg = args.find((a) => a.startsWith('--shard='))?.slice(8)
+const listShardsArg = args.find((a) => a.startsWith('--list-shards='))?.slice(14)
+const dirs = args.filter((a) => !a.startsWith('--')).map((d) => resolve(d))
+
+let shard = null
+if (shardArg) {
+  const match = /^(\d+)\/(\d+)$/.exec(shardArg)
+  const index = Number(match?.[1])
+  const total = Number(match?.[2])
+  if (!match || index < 1 || total < 1 || index > total) {
+    throw new Error(`Invalid --shard=${shardArg}; expected k/n with 1 <= k <= n`)
+  }
+  shard = { index, total }
+}
+
 const fixtures = `${root}tests/stress/perf/generated/`
 const HOST = '127.0.0.1'
-const FIRST_PAIRS = 2
-const MORE_PAIRS = 4
+const FIRST_PAIRS = 3
+const MORE_PAIRS = 5
 const RUN_TIMEOUT_MS = 180_000
 const linux = process.platform === 'linux'
 const engine = webkit ? 'WebKit' : 'Chromium'
@@ -42,57 +58,140 @@ const allowed = webkit ? 1 : 0
 const os = { linux: 'Linux', darwin: 'macOS', win32: 'Windows' }[process.platform] ?? process.platform
 
 // In one pair, a metric is worse when this build's value is over `ratio` times main's and more
-// than `floor` above it. The floor is the smallest change a person could notice. WebKit on the
-// macOS runners varies about twice as much between runs of one build, so there a timing must be
-// at least 1.5 times main's and twice the floor above it.
-const ms = (key, floor, ratio = 1.25) => (webkit ? { key, unit: 'ms', ratio: Math.max(ratio, 1.5), floor: floor * 2 } : { key, unit: 'ms', ratio, floor })
+// than `floor` above it. A tighter subtle threshold catches consistent smaller regressions across
+// 7 of 8 alternating pairs (e.g. a +10-15% slowdown that misses the primary bar). WebKit on macOS
+// runners varies more between runs of one build, so its timing ratios and floors stay wider.
+const ms = (key, floor, ratio = 1.15) => {
+  const primaryRatio = webkit ? Math.max(ratio, 1.3) : ratio
+  const primaryFloor = webkit ? Math.round(floor * 1.5) : floor
+  const subtleRatio = webkit ? Math.max(1 + (ratio - 1) * 0.5, 1.2) : 1 + (ratio - 1) * 0.5
+  const subtleFloor = webkit ? floor : Math.max(0.5, Math.round(floor * 5) / 10)
+  return { key, unit: 'ms', ratio: primaryRatio, floor: primaryFloor, subtleRatio, subtleFloor }
+}
+const bytes = (key, floor, ratio = 1.02) => ({
+  key,
+  unit: 'B',
+  ratio,
+  floor,
+  subtleRatio: 1 + (ratio - 1) * 0.5,
+  subtleFloor: Math.round(floor * 0.5),
+})
 const mem = linux && !webkit
   ? [
-      { key: 'retainedMb', unit: 'MB', ratio: 1.1, floor: 10 },
-      { key: 'peakMb', unit: 'MB', ratio: 1.25, floor: 40 },
+      { key: 'retainedMb', unit: 'MB', ratio: 1.07, floor: 6, subtleRatio: 1.035, subtleFloor: 4 },
+      { key: 'peakMb', unit: 'MB', ratio: 1.12, floor: 15, subtleRatio: 1.04, subtleFloor: 10 },
     ]
   : []
+// Main-thread stall checks catch optimizations that trade total time for long UI freezes.
+// WebKit does not expose PerformanceObserver longtask entries and batches headless rAF frames.
+const mt = !webkit
+  ? [
+      ms('mainThread.total.longTaskTotalMs', 35, 1.25),
+      ms('mainThread.total.longTaskMaxMs', 25, 1.25),
+      ms('mainThread.total.rafMaxGapMs', 35, 1.35),
+    ]
+  : []
+
 // --mobile compares two build:mobile outputs. Desktop bundles have no phone UI.
 // --ios uses two build:ios bundles and the native message boundary. SwiftUI runs on-device only.
-const SCENARIOS = ios ? [
-  { name: 'iOS Word canvas', type: 'ios', metrics: [ms('appMs', 30), ms('openMs', 25), ms('medianKeyMs', 1), ms('p95KeyMs', 2), ms('scrollMs', 34), ms('saveMs', 15), ms('exportMs', 40), ...mem] },
+// Each desktop scenario carries a relative `weight` (1..4) so --shard=k/n packs shards to finish
+// in roughly equal wall-clock time.
+const ALL_SCENARIOS = ios ? [
+  { name: 'iOS Word canvas', type: 'ios', weight: 2, metrics: [ms('appMs', 20), ms('openMs', 20), ms('medianKeyMs', 1), ms('p95KeyMs', 2), ms('scrollMs', 25), ms('saveMs', 12), ms('exportMs', 30), ...mem] },
 ] : mobile ? [
-  { name: 'iPhone library and Word', type: 'mobile', metrics: [ms('appMs', 30), ms('appearanceMs', 30), ms('openMs', 25), ms('medianKeyMs', 1), ms('p95KeyMs', 2), ms('scrollMs', 34), ms('saveMs', 15), ms('exportMs', 40), ...mem] },
+  { name: 'iPhone library and Word', type: 'mobile', weight: 2, metrics: [ms('appMs', 20), ms('appearanceMs', 20), ms('openMs', 20), ms('medianKeyMs', 1), ms('p95KeyMs', 2), ms('scrollMs', 25), ms('saveMs', 12), ms('exportMs', 30), ...mem] },
 ] : [
-  { name: 'startup', type: 'startup', metrics: [{ key: 'encodedBytes', unit: 'B', ratio: 1.03, floor: 8192 }, ms('appMs', 30), ms('homeLayoutMs', 16), ...mem] },
-  { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 25), ms('medianKeyMs', 1), ms('scrollMs', 34, 1.5), ms('saveMs', 10), ...mem] },
-  { name: 'Word typing above a table', type: 'docx-typing', metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), ...mem] },
-  { name: 'edited Word document to PDF', type: 'docx-pdf', metrics: [ms('exportMs', 40), ...mem] },
-  { name: 'first workspace commands after restore', type: 'restored-commands', metrics: [ms('historyMs', 30), ms('convertMs', 30), ms('focusMs', 30), ...mem] },
-  { name: 'Word document with equations', type: 'docx', file: 'equations-document.docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 25), ms('medianKeyMs', 1), ms('scrollMs', 34, 1.5), ms('saveMs', 10), ...mem] },
-  { name: 'long Word document', type: 'docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 50), ms('medianKeyMs', 1), ms('pasteMs', 10), ms('scrollMs', 34, 1.5), ms('saveMs', 15), ...mem] },
-  { name: 'short note', type: 'markdown', file: 'normal-notes.md', metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 4, 1.5), ms('medianPreviewMs', 17), ...mem] },
-  { name: 'note with equations', type: 'markdown', file: 'equations-notes.md', metrics: [ms('firstPaintMs', 25), ms('mathPaintMs', 25), ms('medianKeyMs', 4, 1.5), ms('medianPreviewMs', 17), ...mem] },
-  { name: 'long note', type: 'markdown', metrics: [ms('firstPaintMs', 40), ms('medianKeyMs', 10, 1.5), ms('medianPreviewMs', 17), ...mem] },
-  { name: 'large sheet', type: 'xlsx', metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 1), ms('saveMs', 20), ...mem] },
-  { name: 'edited workbook to PDF', type: 'xlsx-pdf', metrics: [ms('exportMs', 30), ...mem] },
-  { name: '2,000-row workbook to PDF', type: 'xlsx-pdf', file: 'print-sheet.xlsx', metrics: [ms('exportMs', 40), ...mem] },
-  { name: 'edited workbook to Markdown', type: 'xlsx-markdown', metrics: [ms('exportMs', 15), ms('copyMs', 15), ...mem] },
-  { name: 'large edited workbook to Markdown', type: 'xlsx-markdown', file: 'large-sheet.xlsx', metrics: [ms('exportMs', 25), ms('copyMs', 25), ...mem] },
-  { name: 'edited workbook to CSV', type: 'xlsx-csv', metrics: [ms('csvMs', 15), ...mem] },
-  { name: 'large edited workbook to CSV', type: 'xlsx-csv', file: 'large-sheet.xlsx', metrics: [ms('csvMs', 25), ...mem] },
-  { name: 'formula workbook', type: 'formula-xlsx', metrics: [ms('firstPaintMs', 25), ms('localEditMedianMs', 2), ms('globalEditMedianMs', 8), ms('saveMs', 15), ...mem] },
-  { name: 'large deck', type: 'pptx', metrics: [ms('firstPaintMs', 25), ms('switchMedianMs', 1), ms('editMedianMs', 1), ms('saveMs', 8), ...mem] },
-  { name: 'jump to first and last slides', type: 'pptx-navigation', metrics: [ms('jumpMedianMs', 8), ...mem] },
+  // Startup, onboarding, dialogs, and restored workspace commands
+  { name: 'startup', type: 'startup', weight: 3, metrics: [bytes('encodedBytes', 4096), ms('appMs', 20), ms('homeLayoutMs', 14), ...mt, ...mem] },
+  { name: 'startup with multiple recent Office formats', type: 'startup-multi-recent', weight: 3, metrics: [bytes('encodedBytes', 16384), ms('appMs', 20), ms('homeLayoutMs', 14), ...mt, ...mem] },
+  { name: 'first launch to focused Continue', type: 'welcome', weight: 1, metrics: [ms('appMs', 20), ms('focusMs', 20), ...mem] },
+  { name: 'Home Join click to focused code field', type: 'join', weight: 1, metrics: [ms('appMs', 20), ms('focusMs', 20), ...mem] },
+  { name: 'first workspace commands after restore', type: 'restored-commands', weight: 2, metrics: [ms('historyMs', 20), ms('convertMs', 20), ms('focusMs', 20), ...mem] },
+
+  // Word: normal, equations, table typing, long, large paste, PDF & text exports
+  { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word document with equations', type: 'docx', file: 'equations-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word typing above a table', type: 'docx-typing', weight: 2, metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), ...mem] },
+  { name: 'long Word document', type: 'docx', weight: 3, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
+  { name: 'long Word document, large paste', type: 'big-paste', weight: 2, metrics: [ms('pasteMs', 15), ...mt, ...mem] },
+  { name: 'normal Word document to PDF', type: 'docx-pdf', file: 'normal-document.docx', weight: 1, metrics: [ms('exportMs', 20), ...mt, ...mem] },
+  { name: 'edited Word document to PDF', type: 'docx-pdf', weight: 2, metrics: [ms('exportMs', 25), ...mt, ...mem] },
+  { name: 'edited Word document to text', type: 'office-text', weight: 1, metrics: [ms('exportMs', 12), ...mt, ...mem] },
+
+  // Markdown: normal, equations, and long (open, live typing, preview, scroll, save, DOCX export)
+  { name: 'short note', type: 'markdown', file: 'normal-notes.md', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 3, 1.35), ms('p99KeyMs', 8, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 8), ms('exportMs', 15), ...mt, ...mem] },
+  { name: 'note with equations', type: 'markdown', file: 'equations-notes.md', weight: 2, metrics: [ms('firstPaintMs', 18), ms('mathPaintMs', 20), ms('medianKeyMs', 3, 1.35), ms('p99KeyMs', 8, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 8), ms('exportMs', 15), ...mt, ...mem] },
+  { name: 'long note', type: 'markdown', weight: 3, metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 6, 1.35), ms('p99KeyMs', 12, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 10), ms('exportMs', 20), ...mt, ...mem] },
+
+  // Spreadsheets: normal, large, formula cascades, PDF, Markdown, and CSV exports
+  { name: 'normal workbook', type: 'xlsx', file: 'normal-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'large sheet', type: 'xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },
+  { name: 'formula workbook', type: 'formula-xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 2), ms('localEditMedianMs', 2), ms('localEditP90Ms', 4, 1.35), ms('globalEditMedianMs', 6), ms('globalEditMaxMs', 12, 1.35), ms('saveMs', 12), ...mt, ...mem] },
+  { name: 'edited workbook to PDF', type: 'xlsx-pdf', weight: 2, metrics: [ms('exportMs', 20), ...mt, ...mem] },
+  { name: '2,000-row workbook to PDF', type: 'xlsx-pdf', file: 'print-sheet.xlsx', weight: 3, metrics: [ms('exportMs', 30), ...mt, ...mem] },
+  { name: 'edited workbook to Markdown', type: 'xlsx-markdown', weight: 1, metrics: [ms('exportMs', 12), ms('copyMs', 12), ...mt, ...mem] },
+  { name: 'large edited workbook to Markdown', type: 'xlsx-markdown', file: 'large-sheet.xlsx', weight: 2, metrics: [ms('exportMs', 20), ms('copyMs', 20), ...mt, ...mem] },
+  { name: 'edited workbook to CSV', type: 'xlsx-csv', weight: 1, metrics: [ms('csvMs', 12), ...mt, ...mem] },
+  { name: 'large edited workbook to CSV', type: 'xlsx-csv', file: 'large-sheet.xlsx', weight: 2, metrics: [ms('csvMs', 20), ...mt, ...mem] },
+
+  // Slides: normal, large, filmstrip jumps, and plain text exports
+  { name: 'normal deck', type: 'pptx', file: 'normal-deck.pptx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'large deck', type: 'pptx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'jump to first and last slides', type: 'pptx-navigation', weight: 2, metrics: [ms('jumpMedianMs', 6), ...mem] },
+  { name: 'normal deck to text', type: 'office-text', file: 'normal-deck.pptx', weight: 1, metrics: [ms('exportMs', 12), ...mt, ...mem] },
+  { name: 'edited deck to text', type: 'office-text', file: 'large-deck.pptx', weight: 1, metrics: [ms('exportMs', 15), ...mt, ...mem] },
+
+  // PDF viewer: open, search, scroll, copy, select, zoom, highlight/save/flatten, photo cache
   // In WebKit a search races the text the viewer reads in the background, so its time varies up
   // to 5 times between runs of one build.
-  { name: 'long PDF', type: 'pdf', metrics: [ms('firstPaintMs', 30), ...(webkit ? [] : [ms('searchMs', 40), ms('repeatSearchMs', 20)]), ...mem] },
-  { name: 'long PDF, copying all text', type: 'pdf-copy', metrics: [ms('copyMs', 40), ...mem] },
-  { name: 'normal PDF, selecting text', type: 'pdf-select', file: 'normal-paper.pdf', metrics: [ms('firstPaintMs', 30), ms('textMs', 30), ms('scrollMs', 34, 1.5), ms('selectMs', 40), ...mem] },
-  { name: 'normal PDF, zoom to sharp text', type: 'pdf-zoom', file: 'normal-paper.pdf', metrics: [ms('zoomMs', 34), ...mem] },
-  { name: 'PDF export', type: 'pdf-export', metrics: [ms('wordImageHeavy.ms', 40), ms('slidesLarge.ms', 40), ms('imagesBatch12.ms', 25), ...mem] },
-  { name: 'edited Word document to text', type: 'office-text', metrics: [ms('exportMs', 15), ...mem] },
-  { name: 'edited deck to text', type: 'office-text', file: 'large-deck.pptx', metrics: [ms('exportMs', 20), ...mem] },
-  { name: 'conversion', type: 'convert', metrics: [ms('docxToMd.ms', 30), ms('xlsxToMd.ms', 30), ms('mdToDocx.ms', 30), ms('pdfToDocx.ms', 40), ...mem] },
-  { name: 'TIFF and metafile pictures', type: 'media-pictures', metrics: [ms('docxPicturesMs', 30), ms('pptxPicturesMs', 30), ...mem] },
-  { name: 'first launch to focused Continue', type: 'welcome', metrics: [ms('focusMs', 30)] },
-  { name: 'Home Join click to focused code field', type: 'join', metrics: [ms('focusMs', 30)] },
+  { name: 'long PDF', type: 'pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ...(webkit ? [] : [ms('searchMs', 30), ms('repeatSearchMs', 15)]), ms('scrollMidMs', 30, 1.35), ms('scrollEndMs', 30, 1.35), ...mt, ...mem] },
+  { name: 'long PDF, copying all text', type: 'pdf-copy', weight: 2, metrics: [ms('copyMs', 30), ...mem] },
+  { name: 'normal PDF, selecting text', type: 'pdf-select', file: 'normal-paper.pdf', weight: 2, metrics: [ms('firstPaintMs', 20), ms('textMs', 20), ms('scrollMs', 25, 1.35), ms('selectMs', 30), ...mt, ...mem] },
+  { name: 'normal PDF, zoom to sharp text', type: 'pdf-zoom', file: 'normal-paper.pdf', weight: 2, metrics: [ms('zoomMs', 25), ...mem] },
+  { name: 'long PDF, zoom to sharp text', type: 'pdf-zoom', file: 'large-document.pdf', weight: 2, metrics: [ms('zoomMs', 25), ...mem] },
+  { name: 'normal PDF, highlight, save and flatten', type: 'pdf-edit', file: 'normal-paper.pdf', weight: 3, metrics: [ms('firstPaintMs', 20), ...(webkit ? [] : [ms('searchMs', 25), ms('repeatSearchMs', 15)]), ms('editMs', 20), ms('saveMs', 15), ms('exportMs', 18), ...mt, ...mem] },
+  { name: 'long PDF, highlight, save and flatten', type: 'pdf-edit', file: 'large-document.pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ...(webkit ? [] : [ms('searchMs', 30), ms('repeatSearchMs', 15)]), ms('editMs', 20), ms('saveMs', 15), ms('exportMs', 25), ...mt, ...mem] },
+  { name: 'photo-heavy PDF scrolling', type: 'photo-pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ms('scrollMedianMs', 25, 1.35), ms('scrollMaxMs', 35, 1.35), ...mt, ...mem] },
+
+  // Cross-format exports, conversions, media decoding, image gallery, and multi-tab close cleanup
+  { name: 'PDF export', type: 'pdf-export', weight: 3, metrics: [ms('wordNormal.ms', 20), ms('wordRepeat.ms', 12), ms('wordImageHeavy.ms', 30), ms('slidesLarge.ms', 30), ms('imagesBatch12.ms', 20), ...mt, ...mem] },
+  { name: 'conversion', type: 'convert', weight: 3, metrics: [ms('docxToMd.ms', 20), ms('xlsxToMd.ms', 20), ms('mdToDocx.ms', 20), ms('pdfToDocx.ms', 30), ...mt, ...mem] },
+  { name: 'TIFF and metafile pictures', type: 'media-pictures', weight: 3, metrics: [ms('docxPicturesMs', 25), ms('pptxPicturesMs', 25), ...mt, ...mem] },
+  { name: 'image set gallery', type: 'image-set', weight: 3, metrics: [ms('firstPaintMs', 20), ms('allThumbsMs', 30), ms('switchMedianMs', 15, 1.35), ms('closeMs', 20), ...mt, ...mem] },
+  { name: 'multi-tab switch and close memory', type: 'tab-lifecycle', weight: 3, metrics: [ms('openAllMs', 35), ms('switchMedianMs', 15, 1.35), ms('closeAllMs', 25), ...mt, ...mem] },
 ]
+
+/** Deterministically packs scenarios across `total` shards by estimated weight (LPT bin-packing). */
+function partitionScenarios(scenarios, total) {
+  const buckets = Array.from({ length: total }, () => ({ weight: 0, items: [] }))
+  const ranked = scenarios.map((s, idx) => ({ s, idx, weight: s.weight ?? 2 })).sort((a, b) => b.weight - a.weight || a.idx - b.idx)
+  for (const entry of ranked) {
+    let best = buckets[0]
+    for (let i = 1; i < buckets.length; i++) {
+      if (buckets[i].weight < best.weight) best = buckets[i]
+    }
+    best.weight += entry.weight
+    best.items.push(entry)
+  }
+  return buckets.map((b) => b.items.sort((a, b) => a.idx - b.idx).map((e) => e.s))
+}
+
+if (listShardsArg) {
+  const n = Number(listShardsArg)
+  if (!Number.isInteger(n) || n < 1) throw new Error(`Invalid --list-shards=${listShardsArg}`)
+  const parts = partitionScenarios(ALL_SCENARIOS, n)
+  for (const [i, items] of parts.entries()) {
+    const w = items.reduce((a, s) => a + (s.weight ?? 2), 0)
+    console.log(`Shard ${i + 1}/${n} (${items.length} scenarios, weight ${w}): ${items.map((s) => s.name).join(', ')}`)
+  }
+  process.exit(0)
+}
+
+if (dirs.length !== 2) throw new Error('Usage: node scripts/perf-compare.mjs [--webkit] [--mobile|--ios] [--shard=k/n] <main dist> <this dist>')
+for (const d of dirs) if (!existsSync(`${d}/index.html`)) throw new Error(`Missing build: ${d}/index.html`)
+
+const SCENARIOS = shard ? partitionScenarios(ALL_SCENARIOS, shard.total)[shard.index - 1] : ALL_SCENARIOS
+if (!SCENARIOS.length) throw new Error(`Shard ${shard.index}/${shard.total} has no scenarios`)
 
 const children = new Set()
 // Every process seen under a child, so the browser can be stopped even after the child exits.
@@ -189,7 +288,7 @@ async function bench(url, scenario, isHead) {
     ? setInterval(() => {
         watch(child)
         peakMb = Math.max(peakMb, pageMemoryMb(child.pid))
-      }, 100)
+      }, 50)
     : null
   // 'close' waits for the pipes too, so the output is complete. A process left holding the pipes
   // can delay it forever, so the deadline doesn't wait for it.
@@ -238,13 +337,15 @@ const median = (xs) => {
 
 /**
  * Per metric: the medians, the median change across pairs, and how many pairs were past the
- * threshold. It votes only when at least 2 of every 3 attempted pairs have the metric.
+ * primary and subtle thresholds. Votes only when at least 2 of every 3 attempted pairs have
+ * the metric.
  */
 function compare(r) {
   return r.metrics.map((m) => {
     const pairs = r.pairs.map(([b, h]) => [value(b, m.key), value(h, m.key)]).filter(([b, h]) => b !== null && h !== null)
     const worsePairs = pairs.filter(([b, h]) => h > b * m.ratio && h - b > m.floor).length
     const betterPairs = pairs.filter(([b, h]) => b > h * m.ratio && b - h > m.floor).length
+    const subtleWorsePairs = pairs.filter(([b, h]) => h > b * m.subtleRatio && h - b > m.subtleFloor).length
     const base = median(pairs.map(([b]) => b))
     const head = median(pairs.map(([, h]) => h))
     const change = pairs.every(([b]) => b > 0) ? median(pairs.map(([b, h]) => (h - b) / b)) : null
@@ -253,7 +354,27 @@ function compare(r) {
     const attempts = r.runs - r.replaced
     const enough = pairs.length > 0 && pairs.length * 3 >= attempts * 2
     const vote = (n) => enough && n * 3 >= attempts * 2
-    return { ...m, base, head, change, diff, pairs: pairs.length, worsePairs, missing: !enough, worse: vote(worsePairs), suspect: worsePairs > 0, better: vote(betterPairs) }
+    const primaryWorse = vote(worsePairs)
+    // Across the full expanded run (6+ attempts), catch consistent smaller regressions that stay
+    // above the subtle threshold in all but at most one pair (e.g. 7 of 8) and in the medians.
+    const medianPastSubtle = base !== null && head !== null && head > base * m.subtleRatio && head - base > m.subtleFloor
+    const subtleWorse = !primaryWorse && enough && attempts >= 6 && subtleWorsePairs >= attempts - 1 && medianPastSubtle
+    const suspect = worsePairs > 0 || subtleWorsePairs >= 2
+    return {
+      ...m,
+      base,
+      head,
+      change,
+      diff,
+      pairs: pairs.length,
+      worsePairs,
+      subtleWorsePairs,
+      missing: !enough,
+      worse: primaryWorse || subtleWorse,
+      subtleWorse,
+      suspect,
+      better: vote(betterPairs),
+    }
   })
 }
 
@@ -263,11 +384,12 @@ try {
     const generated = spawnSync('python3', ['tests/stress/perf/generate.py'], { cwd: root, stdio: 'inherit' })
     if (generated.status !== 0) throw new Error(`Generating the corpus failed (${generated.signal ?? `exit ${generated.status}`})`)
   }
-  const mainUrl = await serve(dirs[0], 4181)
-  const headUrl = await serve(dirs[1], 4182)
+  const basePort = Number(process.env.PERF_PORT_BASE) || 4181
+  const mainUrl = await serve(dirs[0], basePort)
+  const headUrl = await serve(dirs[1], basePort + 1)
   const results = SCENARIOS.map((s) => ({ ...s, pairs: [], problems: [], baseProblems: [], runs: 0, retries: 0, replaced: 0, recovered: false }))
   // One unmeasured start on each build, so the first scenario doesn't pay for cold caches. In
-  // WebKit a failure of this build there counts against startup's one allowed failure.
+  // WebKit a failure of this build there counts against the first scenario's one allowed failure.
   const warmUp = []
   for (const url of [mainUrl, headUrl]) {
     const { problem } = await bench(url, SCENARIOS[0], false)
@@ -321,7 +443,8 @@ try {
   }
 
   const fmt = (v, unit) => (v === null ? 'n/a' : unit === 'B' ? `${Math.round(v / 1024)} KB` : unit === 'MB' ? `${Math.round(v)} MB` : `${Math.round(v * 10) / 10} ms`)
-  const lines = [`## Performance against main, ${engine} on ${os}`, '', '| Scenario | Metric | main | this PR | Change | Pairs worse |', '| --- | --- | ---: | ---: | --- | ---: |']
+  const shardLabel = shard ? ` (shard ${shard.index}/${shard.total})` : ''
+  const lines = [`## Performance against main, ${engine} on ${os}${shardLabel}`, '', '| Scenario | Metric | main | this PR | Change | Pairs worse |', '| --- | --- | ---: | ---: | --- | ---: |']
   const regressions = []
   const failures = []
   const failedOnce = []
@@ -336,12 +459,14 @@ try {
       if (r.pairs.length && m.missing) failures.push(`${r.name}: ${m.key} is missing from too many runs`)
       const signed = (v, text) => `${v > 0 ? '+' : ''}${text}`
       const pct = m.change !== null ? signed(m.change, `${Math.round(m.change * 100)}%`) : m.diff !== null ? signed(m.diff, fmt(m.diff, m.unit)) : null
-      const change = m.worse ? `**${pct}, worse**` : m.better ? `${pct}, better` : pct === null ? '' : `${pct}, within noise`
-      if (m.worse) regressions.push(`${r.name} ${m.key}: ${fmt(m.base, m.unit)} on main, ${fmt(m.head, m.unit)} here`)
-      lines.push(`| ${r.name} | ${m.key} | ${fmt(m.base, m.unit)} | ${fmt(m.head, m.unit)} | ${change} | ${m.worsePairs} of ${r.runs - r.replaced} |`)
+      const change = m.subtleWorse ? `**${pct}, consistent slowdown**` : m.worse ? `**${pct}, worse**` : m.better ? `${pct}, better` : pct === null ? '' : `${pct}, within noise`
+      if (m.worse) regressions.push(`${r.name} ${m.key}: ${fmt(m.base, m.unit)} on main, ${fmt(m.head, m.unit)} here${m.subtleWorse ? ' (consistent across pairs)' : ''}`)
+      const attempts = r.runs - r.replaced
+      const count = m.subtleWorse ? `${m.subtleWorsePairs} of ${attempts} (subtle)` : `${m.worsePairs} of ${attempts}`
+      lines.push(`| ${r.name} | ${m.key} | ${fmt(m.base, m.unit)} | ${fmt(m.head, m.unit)} | ${change} | ${count} |`)
     }
   }
-  lines.push('', 'Change is the median change across pairs.' + (mem.length ? ' retainedMb is what the page’s renderer processes hold after full collections at the end. peakMb is their peak, sampled every 100 ms.' : ''), '')
+  lines.push('', 'Change is the median change across pairs.' + (mem.length ? ' retainedMb is what the page’s renderer processes hold after full collections at the end. peakMb is their peak, sampled every 50 ms.' : ''), '')
   if (outlived.length) failures.push(`processes of ${outlived.length} runs were still there after cleanup`)
   if (warmUp.length) lines.push(...warmUp.map((w) => w.replace(/\n/g, ' ')), '')
   if (failures.length) lines.push('Measurement failed:', '', ...failures.map((f) => `- ${f.replace(/\n/g, ' ')}`), '')
