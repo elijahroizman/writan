@@ -1031,9 +1031,10 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
 
   return {
     async getBytes() {
-      await ready
       // Unchanged (or every change undone): the file as it was, not re-encoded.
-      if (!edits.length || !work || !editable) return original
+      if (!edits.length || !editable) return original
+      await ready
+      if (!work) return original
       return encode(work, sniffed)
     },
     zoom(direction) {
