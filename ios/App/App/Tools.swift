@@ -23,12 +23,16 @@ struct DocumentBar: ToolbarContent {
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
-        ToolbarItemGroup(placement: .navigationBarTrailing) {
-            if model.editor.typing && model.keyboard {
+        // One item per button, each with its own identity. The Duo's side column keeps stale
+        // buttons when a group's contents change.
+        if model.editor.typing && model.keyboard {
+            ToolbarItem(id: "done", placement: .navigationBarTrailing) {
                 Button { model.send("blur"); model.web?.endEditing(true) } label: {
                     Image(systemName: "checkmark").font(.headline)
                 }.accessibilityLabel("Done")
-            } else {
+            }
+        } else {
+            ToolbarItem(id: "share", placement: .navigationBarTrailing) {
                 Button { if doc.shared { model.send("people") } else { model.panel = .share } } label: {
                     Image(systemName: doc.shared ? "person.2" : "square.and.arrow.up")
                         .background(GeometryReader { proxy in
@@ -37,6 +41,8 @@ struct DocumentBar: ToolbarContent {
                                 .onChange(of: proxy.frame(in: .global)) { model.shareAnchor = $0 }
                         })
                 }.accessibilityLabel(doc.shared ? "People" : "Share")
+            }
+            ToolbarItem(id: "more", placement: .navigationBarTrailing) {
                 Button { model.panel = .more } label: { Image(systemName: "ellipsis") }
                     .accessibilityLabel("More")
             }
@@ -82,8 +88,10 @@ struct ToolSet {
     func button(_ tool: Tool) -> some View {
         Button { model.use(tool) } label: {
             Group {
-                if let symbol = Self.symbols[tool.label] { Image(systemName: symbol) }
-                else { Text(["Format","Number format"].contains(tool.label) ? "Aa" : tool.label).lineLimit(1).minimumScaleFactor(0.75) }
+                // A symbol rather than text, so the Duo's side column can hold it.
+                if let symbol = Self.symbols[tool.label] ?? (["Format","Number format"].contains(tool.label) ? "textformat" : nil) {
+                    Image(systemName: symbol)
+                } else { Text(tool.label).lineLimit(1).minimumScaleFactor(0.75) }
             }
             .foregroundStyle(tool.selected || ["Edit","Present"].contains(tool.label) ? model.accent : Color.primary)
         }.disabled(tool.disabled).opacity(tool.disabled ? 0.35 : 1)
@@ -136,12 +144,12 @@ struct ToolsBar: ToolbarContent {
 
     var body: some ToolbarContent {
         let tools = ToolSet(model: model)
-        ToolbarItemGroup(placement: .bottomBar) {
-            if !model.sheets.isEmpty { tools.sheetMenu }
-            ForEach(tools.primary) { tools.button($0) }
-            if !tools.palette.isEmpty { tools.paletteMenu }
-            if !tools.overflow.isEmpty { tools.overflowMenu }
+        if !model.sheets.isEmpty { ToolbarItem(id: "sheets", placement: .bottomBar) { tools.sheetMenu } }
+        ForEach(tools.primary) { tool in
+            ToolbarItem(id: tool.id, placement: .bottomBar) { tools.button(tool) }
         }
+        if !tools.palette.isEmpty { ToolbarItem(id: "palette", placement: .bottomBar) { tools.paletteMenu } }
+        if !tools.overflow.isEmpty { ToolbarItem(id: "overflow", placement: .bottomBar) { tools.overflowMenu } }
     }
 }
 
