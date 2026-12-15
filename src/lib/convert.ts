@@ -150,6 +150,13 @@ interface ConvertOptions {
 export async function convertTab(tab: DocTab, target: ConvertFormat, options: ConvertOptions = {}): Promise<{ bytes: Uint8Array; name: string }> {
   const name = `${tab.title}.${TARGET_INFO[target].extension}`
   const { signal, onProgress } = options
+  if (target === 'txt' && (tab.kind === 'docx' || tab.kind === 'pptx')) {
+    signal?.throwIfAborted()
+    const editor = getEditor(tab.id)
+    editor?.prepareSave?.()
+    const bytes = editor?.plainText?.()
+    if (bytes) return { bytes, name }
+  }
   if (tab.kind === 'image' && target !== 'pdf') {
     const result = await recognizeImage(await readTabBytes(tab), fileNameForTab(tab), signal, onProgress)
     const { ocrResultsToPlainText, ocrResultsToMarkdown, ocrResultsToDocx } = await import('./ocr/toDocx')
