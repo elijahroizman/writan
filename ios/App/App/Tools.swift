@@ -26,16 +26,14 @@ struct DocumentBar: ToolbarContent {
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
-        // One item per button, each with its own identity. The Duo's side column keeps stale
-        // buttons when a group's contents change.
-        if model.editor.typing && model.keyboard {
-            ToolbarItem(id: "done", placement: .navigationBarTrailing) {
+        // The Duo's side column keeps stale buttons when the number of items changes, so the
+        // count stays the same: one item is Done while typing and Share otherwise.
+        ToolbarItem(id: "action", placement: .navigationBarTrailing) {
+            if model.editor.typing && model.keyboard {
                 Button { model.send("blur"); model.web?.endEditing(true) } label: {
                     Image(systemName: "checkmark").font(.headline)
                 }.accessibilityLabel("Done")
-            }
-        } else {
-            ToolbarItem(id: "share", placement: .navigationBarTrailing) {
+            } else {
                 Button { if doc.shared { model.send("people") } else { model.panel = .share } } label: {
                     Image(systemName: doc.shared ? "person.2" : "square.and.arrow.up")
                         .background(GeometryReader { proxy in
@@ -45,11 +43,11 @@ struct DocumentBar: ToolbarContent {
                         })
                 }.accessibilityLabel(doc.shared ? "People" : "Share")
             }
-            if !vertical {
-                ToolbarItem(id: "more", placement: .navigationBarTrailing) {
-                    Button { model.panel = .more } label: { Image(systemName: "ellipsis") }
-                        .accessibilityLabel("More")
-                }
+        }
+        if !vertical {
+            ToolbarItem(id: "more", placement: .navigationBarTrailing) {
+                Button { model.panel = .more } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("More")
             }
         }
     }

@@ -133,9 +133,11 @@ struct EditorScreen: View {
                     }
                     .background(model.background.ignoresSafeArea())
                     .navigationBarTitleDisplayMode(.inline)
+                    // Always the same items, hidden rather than removed: the Duo's side column keeps
+                    // stale buttons when items come and go.
                     .toolbar {
-                        if chrome, let doc = model.editor.current { DocumentBar(model: model, doc: doc, vertical: vertical) }
-                        if tools && !model.keyboard { ToolsBar(model: model) }
+                        DocumentBar(model: model, doc: model.editor.current ?? Document(id: "", kind: "docx", title: ""), vertical: vertical)
+                        ToolsBar(model: model)
                     }
                     .toolbar(chrome && model.editor.current != nil ? .visible : .hidden, for: .navigationBar)
                     .toolbar(tools && !model.keyboard ? .visible : .hidden, for: .bottomBar)
