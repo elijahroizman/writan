@@ -352,8 +352,8 @@ impl WordDoc {
     /// Lays only the first blocks of a large single-section document and answers its temporary
     /// page sizes. Answers `null` when progressive opening doesn't apply or adds nothing.
     #[wasm_bindgen(js_name = startProgressive)]
-    pub fn start_progressive(&mut self, max_blocks: u32) -> String {
-        if self.progressive || self.view.section_count() != 1 || self.view.body_block_count() <= max_blocks as usize {
+    pub fn start_progressive(&mut self, threshold: u32, max_blocks: u32) -> String {
+        if self.progressive || self.view.section_count() != 1 || self.view.body_block_count() <= threshold.max(max_blocks) as usize {
             return "null".into();
         }
         let mut m = JsMeasurer(&self.host);
