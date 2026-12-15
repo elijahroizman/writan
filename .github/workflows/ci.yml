@@ -36,6 +36,7 @@ jobs:
       properties: ${{ steps.filter.outputs.properties }}
       rust-cachekey: ${{ steps.rustc.outputs.cachekey }}
       engine-wasm-hit: ${{ steps.engine-lookup.outputs.cache-hit }}
+      base-engine-inputs: ${{ steps.base-inputs.outputs.hash }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -166,6 +167,21 @@ jobs:
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.rustc.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+      # On a miss the PR can still reuse individual bindings from its base, but only if the
+      # binding scripts and Binaryen pin are unchanged. Keep this last: it changes the checkout.
+      - name: Find a compatible base engine
+        id: base-engine
+        if: github.event_name == 'pull_request' && steps.engine-lookup.outcome == 'success' && steps.engine-lookup.outputs.cache-hit != 'true'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE" HEAD -- scripts/engine.mjs scripts/wasm-tools.mjs .github/actions/install-binaryen/action.yml; then
+            git switch --detach "$BASE"
+            echo 'compatible=true' >> "$GITHUB_OUTPUT"
+          fi
+      - id: base-inputs
+        if: steps.base-engine.outputs.compatible == 'true'
+        run: echo "hash=${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}" >> "$GITHUB_OUTPUT"
 
   engine-wasm:
     # Builds the release document engine WASM once per run on a cache miss, saves it to cache for
@@ -196,6 +212,17 @@ jobs:
             src/lib/images/wasm
             src/math/wasm
           key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/**', '!crates/target/**', '!crates/collab-wasm/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs', '.github/actions/install-binaryen/action.yml') }}
+      - name: Restore base bindings for byte-for-byte checks after Cargo builds
+        if: steps.engine.outputs.cache-hit != 'true' && needs.changes.outputs.base-engine-inputs != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            src/engine/wasm
+            src/lib/pdf/wasm
+            src/engine/ppt/wasm
+            src/lib/images/wasm
+            src/math/wasm
+          key: office-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ needs.changes.outputs.base-engine-inputs }}
       - uses: swatinem/rust-cache@v2
         if: steps.engine.outputs.cache-hit != 'true'
         with:
@@ -211,6 +238,7 @@ jobs:
         if: steps.engine.outputs.cache-hit != 'true'
         env:
           WRITAN_REQUIRE_WASM_OPT: "1"
+          WRITAN_RECHECK_WASM: "1"
         run: node scripts/engine.mjs
       - name: Share built document engine with this run
         uses: actions/upload-artifact@v4
@@ -883,6 +911,12 @@ jobs:
         with:
           path: node_modules
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
+      # Preserve the exact cache contents before Vite writes into node_modules. The second
+      # checkout cleans the workspace, and a different PR key still gets its own restore.
+      - name: Keep a clean copy of main's cached dependencies
+        id: pristine
+        if: steps.base-nm.outputs.cache-hit == 'true'
+        run: cp -a node_modules "$RUNNER_TEMP/perf-node-modules"
       - if: steps.base-nm.outputs.cache-hit != 'true'
         run: npm ci --no-audit --no-fund
       # main's own wasm-bindgen pin, in case this pull request changes it.
@@ -955,13 +989,18 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Reuse the same dependency archive locally
+        id: reuse
+        if: steps.pristine.outcome == 'success' && steps.base-nm.outputs.cache-matched-key == format('node-modules-{0}-{1}-node{2}-{3}', runner.os, runner.arch, env.NODE_VERSION, hashFiles('package.json', 'package-lock.json'))
+        run: mv -T "$RUNNER_TEMP/perf-node-modules" node_modules
       - name: Node modules
         id: nm
+        if: steps.reuse.outcome != 'success'
         uses: actions/cache/restore@v4
         with:
           path: node_modules
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
-      - if: steps.nm.outputs.cache-hit != 'true'
+      - if: steps.reuse.outcome != 'success' && steps.nm.outputs.cache-hit != 'true'
         run: npm ci --no-audit --no-fund
       - name: Download built document engine
         if: needs.engine-wasm.result == 'success'
@@ -989,10 +1028,19 @@ jobs:
           touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/* src/math/wasm/*
           node scripts/engine.mjs
           npx vite build --outDir "$RUNNER_TEMP/perf-dists/this" --emptyOutDir
+      # The two builds share most assets. Compress them together with a 128 MiB window
+      # so zstd can match files across builds instead of deflating each file separately.
+      - name: Pack both builds
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/perf-dists"
+          tar --exclude='.*' --hard-dereference -cf - main this | zstd -q -3 --long=27 -o "$RUNNER_TEMP/perf-dists.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
           name: perf-dists
-          path: ${{ runner.temp }}/perf-dists
+          path: ${{ runner.temp }}/perf-dists.tar.zst
+          compression-level: 0
+          if-no-files-found: error
           # Long enough to rerun one comparison job the next week.
           retention-days: 7
 
@@ -1022,6 +1070,11 @@ jobs:
         with:
           name: perf-dists
           path: ${{ runner.temp }}/perf-dists
+      - name: Unpack both builds
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/perf-dists"
+          zstd -qdc perf-dists.tar.zst | tar -xf -
       - name: Playwright version
         id: playwright
         run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
@@ -1089,6 +1142,11 @@ jobs:
         with:
           name: perf-dists
           path: ${{ runner.temp }}/perf-dists
+      - name: Unpack both builds
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/perf-dists"
+          zstd -qdc perf-dists.tar.zst | tar -xf -
       - name: Compare with main
         run: node scripts/perf-compare.mjs --webkit "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 

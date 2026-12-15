@@ -2,6 +2,7 @@ import { Sparkles } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PeerDots } from '../../collab/cursors'
 import { usePlaces } from '../../collab/state'
+import { panelWidth } from '../../components/Workbench'
 import { isMac } from '../../lib/platform'
 import { transitionLabel } from './transitions'
 import type { SlideInfo, SlidesEngine } from '../../engine/slides/engine'
@@ -16,6 +17,8 @@ const LIST_PAD_BOTTOM = 4
 const ITEM_PAD_Y = 8
 const ITEM_GAP = 2
 const OVERSCAN = 4
+
+const thumbnailWidth = (listWidth: number) => Math.max(80, Math.floor(listWidth - 26))
 
 /**
  * Left sidebar: virtualized slide strip, click to go, drag to reorder, right-click for more.
@@ -43,7 +46,9 @@ export const SlideStrip = memo(function SlideStrip({
   const listRef = useRef<HTMLDivElement>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
   const [drag, setDrag] = useState<{ from: number; target: number } | null>(null)
-  const [thumbWidth, setThumbWidth] = useState(196)
+  // Start at the saved panel width minus the pane (8px) and section (2 x 6px) padding.
+  // Measuring below still accounts for scrollbars and later resizes.
+  const [thumbWidth, setThumbWidth] = useState(() => thumbnailWidth(panelWidth('left') - 20))
   const [measured, setMeasured] = useState(false)
   const [view, setView] = useState({ top: 0, height: 900 })
   // Who's on which slide, while the presentation is shared.
@@ -71,7 +76,7 @@ export const SlideStrip = memo(function SlideStrip({
     const list = listRef.current!
     const syncWidth = () => {
       if (list.clientWidth === 0) return
-      setThumbWidth(Math.max(80, Math.floor(list.clientWidth - 26)))
+      setThumbWidth(thumbnailWidth(list.clientWidth))
       setMeasured(true)
     }
     syncWidth()

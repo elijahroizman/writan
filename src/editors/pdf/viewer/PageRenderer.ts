@@ -44,6 +44,7 @@ export class PageRenderer {
   /** The part of the page on screen, in page CSS pixels. */
   private visibleRect: Box | null = null
   private tileTimer = 0
+  private zoomFrame = 0
   private destroyed = false
   /** The thumbnail shown until the first drawing arrives. */
   private placeholder: HTMLImageElement | null = null
@@ -56,6 +57,7 @@ export class PageRenderer {
   ) {}
 
   update(params: RenderParams) {
+    const zoomed = this.params !== null && this.params.unit !== params.unit
     this.params = params
     const { page, rev, dark, unit, priority } = params
     const dpr = devicePixelRatioCapped()
@@ -88,7 +90,7 @@ export class PageRenderer {
           if (!isCancelled(err)) console.warn(err)
         })
     }
-    this.scheduleTiles()
+    this.scheduleTiles(zoomed)
   }
 
   /** Where the window is, relative to this page (CSS pixels). */
@@ -159,9 +161,19 @@ export class PageRenderer {
     base.style.transform = `translate(-50%, -50%) rotate(${turns * 90}deg)`
   }
 
-  private scheduleTiles() {
+  private scheduleTiles(zoomed = false) {
     window.clearTimeout(this.tileTimer)
-    this.tileTimer = window.setTimeout(() => this.updateTiles(), 50)
+    // A pinch has already finished when the zoom changes. Use the new viewport after layout
+    // without waiting for the scroll debounce, even if anchoring the zoom fires a scroll event.
+    if (zoomed) {
+      cancelAnimationFrame(this.zoomFrame)
+      this.zoomFrame = requestAnimationFrame(() => {
+        this.zoomFrame = 0
+        this.updateTiles()
+      })
+    } else if (!this.zoomFrame) {
+      this.tileTimer = window.setTimeout(() => this.updateTiles(), 50)
+    }
   }
 
   /** Tile ids that should be on screen now, with the page rectangle (points) each covers. */
@@ -261,6 +273,7 @@ export class PageRenderer {
   destroy() {
     this.destroyed = true
     window.clearTimeout(this.tileTimer)
+    cancelAnimationFrame(this.zoomFrame)
     this.baseJob?.abort()
     for (const job of this.tileJobs.values()) job.abort()
     this.tileJobs.clear()

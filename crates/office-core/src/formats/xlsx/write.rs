@@ -7,7 +7,7 @@ use crate::formats::common::{names_parts, origin_as, put_if_changed, rel_attr, O
 use crate::model::{format_number, Baseline, Body, CellRef, Document, Kind, Range, Run, Sheet, SheetCell, Value};
 use crate::opc::content_types::types;
 use crate::opc::{rels::kind, Package};
-use crate::xml::{ns, Element, Node, XmlDoc};
+use crate::xml::{ns, Attr, Element, Node, XmlDoc};
 use crate::{Error, Result};
 
 /// The children of `worksheet`, in schema order.
@@ -390,8 +390,8 @@ pub fn write(doc: &Document) -> Result<Package> {
             sst.set_attr("", "count", strings.uses.max(strings.items.len()).to_string());
             sst.set_attr("", "uniqueCount", strings.items.len().to_string());
             let scope = sst.attrs.clone();
-            let body: String = strings.items.iter().map(|si| si.to_xml_string_in(&scope)).collect();
-            out.pkg.put(&part, splice(sst, &body), types::XLSX_SHARED_STRINGS);
+            let xml = splice(sst, 0, |out| out.extend(strings.items.iter().map(|si| si.to_xml_string_in(&scope))));
+            out.pkg.put(&part, xml, types::XLSX_SHARED_STRINGS);
             ctx.relate(kind::SHARED_STRINGS, &part);
         }
     }
@@ -549,22 +549,23 @@ fn follow_sheet_positions(workbook: &mut Element, old: &[Option<String>], new: &
 /// Where the rows go in a sheet written as text; see [`splice`].
 const ROWS: &str = "office-core:rows";
 
-/// `root` as a part, with `content` (already XML) in place of the [`ROWS`] comment, or as the
-/// root's content if there's no such comment. Big sheets and string tables are written this
-/// way, a row or a string at a time, never as one tree.
-fn splice(mut root: Element, content: &str) -> Vec<u8> {
+/// Write rows or shared strings directly into the part, between the two sides of the
+/// marker. A second copy of a whole worksheet would grow the editor's WebAssembly memory.
+fn splice(mut root: Element, estimate: usize, write_body: impl FnOnce(&mut String)) -> Vec<u8> {
     let has_marker = crate::xml::stream::contains_comment(&root, ROWS);
     if !has_marker {
         root.children = vec![Node::Comment(ROWS.into())];
     }
     let text = String::from_utf8(XmlDoc::new(root).to_bytes()).expect("the writer writes UTF-8");
     const MARKER: &str = "<!--office-core:rows-->";
-    if let Some(at) = text.find(MARKER) {
-        let mut out = Vec::with_capacity(text.len() - MARKER.len() + content.len());
-        out.extend_from_slice(&text.as_bytes()[..at]);
-        out.extend_from_slice(content.as_bytes());
-        out.extend_from_slice(&text.as_bytes()[at + MARKER.len()..]);
-        out
+    if let Some((before, after)) = text.split_once(MARKER) {
+        let mut out = String::with_capacity(before.len() + estimate + after.len());
+        out.push_str(before);
+        write_body(&mut out);
+        out.push_str(after);
+        // The package holds every changed part until compression, not just this one.
+        out.shrink_to_fit();
+        out.into_bytes()
     } else {
         text.into_bytes()
     }
@@ -657,25 +658,8 @@ fn write_xlsx_number(n: f64, out: &mut String) {
     }
 }
 
-/// `drawing`: the sheet's drawing changed, to this relationship id or to none.
-fn write_sheet(sheet: &Sheet, part: &str, strings: &mut Strings, same: bool, drawing: Option<Option<String>>, out: &mut Out) -> Result<()> {
-    // Another package's sheet can't bring its drawings and comments (the parts its r:ids name)
-    // along; anything else about it can come.
-    let mut root = origin_as(&sheet.origin, ns::X, "worksheet").filter(|o| same || !names_parts(o)).unwrap_or_else(|| {
-        let mut ws = Element::new(ns::X, "worksheet");
-        ws.declare(None, ns::X);
-        ws.declare(Some("r"), ns::R);
-        ws
-    });
-    let mut data = root.child(ns::X, "sheetData").cloned().unwrap_or_else(|| Element::new(ns::X, "sheetData"));
-    data.children = vec![Node::Comment(ROWS.into())];
-    let mut scope: Vec<_> = root.attrs.iter().filter(|a| a.is_ns_decl()).cloned().collect();
-    scope.extend(data.attrs.iter().filter(|a| a.is_ns_decl()).cloned());
+fn write_rows(sheet: &Sheet, strings: &mut Strings, scope: &[Attr], rows: &mut String) {
     let default_x = scope.iter().rev().find(|a| a.prefix.is_none() && a.local == "xmlns").is_some_and(|a| a.value == ns::X);
-    root.place(data, WORKSHEET);
-
-    let est: usize = sheet.rows.iter().map(|r| 24 + r.cells.len() * 32).sum();
-    let mut rows = String::with_capacity(est);
     for row in &sheet.rows {
         let row_1 = u64::from(row.index) + 1;
         if default_x && row.origin.get().is_none() {
@@ -690,9 +674,9 @@ fn write_sheet(sheet: &Sheet, part: &str, strings: &mut Strings, same: bool, dra
                 rows.push_str("\">");
                 for cell in &row.cells {
                     if cell.origin.get().is_none() && !matches!(cell.value, Value::Rich(_)) {
-                        write_plain_cell(cell, row_1, strings, &mut rows);
+                        write_plain_cell(cell, row_1, strings, rows);
                     } else {
-                        rows.push_str(&write_cell(cell, CellRef::new(row.index, cell.col), strings).to_xml_string_in(&scope));
+                        rows.push_str(&write_cell(cell, CellRef::new(row.index, cell.col), strings).to_xml_string_in(scope));
                     }
                 }
                 rows.push_str("</row>");
@@ -717,8 +701,25 @@ fn write_sheet(sheet: &Sheet, part: &str, strings: &mut Strings, same: bool, dra
         }
         // A row's extensions come after its cells.
         r.children.extend(others);
-        rows.push_str(&r.to_xml_string_in(&scope));
+        rows.push_str(&r.to_xml_string_in(scope));
     }
+}
+
+/// `drawing`: the sheet's drawing changed, to this relationship id or to none.
+fn write_sheet(sheet: &Sheet, part: &str, strings: &mut Strings, same: bool, drawing: Option<Option<String>>, out: &mut Out) -> Result<()> {
+    // Another package's sheet can't bring its drawings and comments (the parts its r:ids name)
+    // along; anything else about it can come.
+    let mut root = origin_as(&sheet.origin, ns::X, "worksheet").filter(|o| same || !names_parts(o)).unwrap_or_else(|| {
+        let mut ws = Element::new(ns::X, "worksheet");
+        ws.declare(None, ns::X);
+        ws.declare(Some("r"), ns::R);
+        ws
+    });
+    let mut data = root.child(ns::X, "sheetData").cloned().unwrap_or_else(|| Element::new(ns::X, "sheetData"));
+    data.children = vec![Node::Comment(ROWS.into())];
+    let mut scope: Vec<_> = root.attrs.iter().filter(|a| a.is_ns_decl()).cloned().collect();
+    scope.extend(data.attrs.iter().filter(|a| a.is_ns_decl()).cloned());
+    root.place(data, WORKSHEET);
 
     let dimension = sheet.used_range().unwrap_or(Range { start: CellRef::new(0, 0), end: CellRef::new(0, 0) });
     let dim = root.child(ns::X, "dimension").and_then(|d| d.attr("ref")).and_then(Range::parse);
@@ -745,7 +746,9 @@ fn write_sheet(sheet: &Sheet, part: &str, strings: &mut Strings, same: bool, dra
         let margins = [("left", "0.7"), ("right", "0.7"), ("top", "0.75"), ("bottom", "0.75"), ("header", "0.3"), ("footer", "0.3")];
         root.place(margins.iter().fold(Element::new(ns::X, "pageMargins"), |el, (k, v)| el.with_attr("", k, *v)), WORKSHEET);
     }
-    out.pkg.put(part, splice(root, &rows), types::XLSX_SHEET);
+    let est: usize = sheet.rows.iter().map(|r| 24 + r.cells.len() * 32).sum();
+    let xml = splice(root, est, |rows| write_rows(sheet, strings, &scope, rows));
+    out.pkg.put(part, xml, types::XLSX_SHEET);
     Ok(())
 }
 
