@@ -654,6 +654,30 @@ try {
     if (scrollMs == null) failures.push('no page in view could be selected after scrolling')
     console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, textMs, scrollMs, selectMs, heapMb, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'xlsx-markdown') {
+    const file = target ?? `${root}generated/normal-sheet.xlsx`
+    await open(page, file)
+    await page.waitForSelector('.sg-cells > *', { timeout: 30000 })
+    const stats = await page.evaluate(async () => {
+      const { convert } = await window.__loadPdfOcrTestApi()
+      const { activeId } = window.__workspace.useWorkspace.getState()
+      const e = window.__sheets
+      e.run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: 'New|draft' })
+      window.__fake.savePath = '/draft.md'
+      const save = await window.__perfProbe.measure(() => convert.convertAndDeliver(activeId, 'md', 'save'))
+      const bytes = window.__fake.files.get('/draft.md')
+      const text = new TextDecoder().decode(bytes)
+      if (!save.result || !text.startsWith('| New\\|draft | 99 |') || !text.endsWith(`| ${e.geometryOf(0).info.content[0] * 97 + 20} |\n`)) {
+        throw new Error('Markdown export lost the edited first cell or the last row')
+      }
+      let copied
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (s) => { copied = s } } })
+      const copy = await window.__perfProbe.measure(() => convert.copyTabAsMarkdown(activeId))
+      if (copied !== text) throw new Error('Copied and saved Markdown differ')
+      return { exportMs: save.ms, copyMs: copy.ms, outputBytes: bytes.length, save: save.mainThread, copy: copy.mainThread }
+    })
+    const { save, copy, ...metrics } = stats
+    console.log(JSON.stringify({ type, file, appMs, ...metrics, mainThread: summarizeMainThread({ save, copy }), errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-csv') {
     const file = target ?? `${root}generated/normal-sheet.xlsx`
     await open(page, file)
