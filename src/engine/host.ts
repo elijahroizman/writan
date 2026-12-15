@@ -244,8 +244,6 @@ function releaseMeasurements() {
   totalCachedWidthBytes = 0
 }
 
-if (import.meta.env?.VITE_IOS === '1') window.addEventListener('writanMemoryWarning', releaseMeasurements)
-
 /** Called when a font the engine measured with finishes loading: lay out again. */
 export function onFontsChanged(f: () => void) {
   listeners.add(f)

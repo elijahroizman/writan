@@ -8,7 +8,6 @@ import type { SlidesEngine } from './engine'
 import { useDarkPage } from '../pageColors'
 import './slides.css'
 
-const mobile = import.meta.env.VITE_MOBILE === '1'
 const visibleCallbacks = new WeakMap<Element, (v: boolean) => void>()
 let sharedObserver: IntersectionObserver | null = null
 
@@ -52,9 +51,8 @@ export const SlideImage = memo(function SlideImage({ engine, index, revision, wi
           className="slide-surface"
           // zoom scales like a transform without making a layer of its own. Inside a rounded
           // overflow clip, WebKitGTK cuts a transformed layer a hair tighter and the preview's
-          // white background shows as a bright crescent at the corners. On a phone or tablet a
-          // transform instead: iPad text autosizing draws zoomed text at its unzoomed size.
-          style={{ width: engine.width, height: engine.height, ...(mobile ? { transform: `scale(${scale})` } : { zoom: scale }) }}
+          // white background shows as a bright crescent at the corners.
+          style={{ width: engine.width, height: engine.height, zoom: scale }}
           // Drawn per revision, so this changes only when the slide does.
           dangerouslySetInnerHTML={{ __html: shown.html }}
           data-revision={revision}

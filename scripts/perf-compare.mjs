@@ -14,7 +14,7 @@
 // 50 ms. Main-thread long tasks and animation-frame gaps are compared in Chromium as well.
 //
 // Build both with VITE_TEST_HOOKS=1, then:
-//   node scripts/perf-compare.mjs [--webkit] [--mobile|--ios] [--shard=k/n] <main's dist> <this dist>
+//   node scripts/perf-compare.mjs [--webkit] [--shard=k/n] <main's dist> <this dist>
 //
 // It runs Chromium, or WebKit with --webkit, which is the engine of the Mac app. PERF_BUDGET_*
 // limits apply to this build in Chromium only. WebKit and other systems than Linux compare
@@ -29,8 +29,6 @@ import { descendants, pageMemoryMb, withEnv } from '../tests/stress/perf/pss.mjs
 const root = fileURLToPath(new URL('../', import.meta.url))
 const args = process.argv.slice(2)
 const webkit = args.includes('--webkit')
-const ios = args.includes('--ios')
-const mobile = ios || args.includes('--mobile')
 const shardArg = args.find((a) => a.startsWith('--shard='))?.slice(8)
 const listShardsArg = args.find((a) => a.startsWith('--list-shards='))?.slice(14)
 const dirs = args.filter((a) => !a.startsWith('--')).map((d) => resolve(d))
@@ -92,15 +90,9 @@ const mt = !webkit
     ]
   : []
 
-// --mobile compares two build:mobile outputs. Desktop bundles have no phone UI.
-// --ios uses two build:ios bundles and the native message boundary. SwiftUI runs on-device only.
-// Each desktop scenario carries a relative `weight` (1..4) so --shard=k/n packs shards to finish
+// Each scenario carries a relative `weight` (1..4) so --shard=k/n packs shards to finish
 // in roughly equal wall-clock time.
-const ALL_SCENARIOS = ios ? [
-  { name: 'iOS Word canvas', type: 'ios', weight: 2, metrics: [ms('appMs', 20), ms('openMs', 20), ms('medianKeyMs', 1), ms('p95KeyMs', 2), ms('scrollMs', 25), ms('saveMs', 12), ms('exportMs', 30), ...mem] },
-] : mobile ? [
-  { name: 'iPhone library and Word', type: 'mobile', weight: 2, metrics: [ms('appMs', 20), ms('appearanceMs', 20), ms('openMs', 20), ms('medianKeyMs', 1), ms('p95KeyMs', 2), ms('scrollMs', 25), ms('saveMs', 12), ms('exportMs', 30), ...mem] },
-] : [
+const ALL_SCENARIOS = [
   // Startup, onboarding, dialogs, and restored workspace commands
   { name: 'startup', type: 'startup', weight: 3, metrics: [bytes('encodedBytes', 4096), ms('appMs', 20), ms('homeLayoutMs', 14), ...mt, ...mem] },
   { name: 'startup with multiple recent Office formats', type: 'startup-multi-recent', weight: 3, metrics: [bytes('encodedBytes', 16384), ms('appMs', 20), ms('homeLayoutMs', 14), ...mt, ...mem] },
@@ -187,7 +179,7 @@ if (listShardsArg) {
   process.exit(0)
 }
 
-if (dirs.length !== 2) throw new Error('Usage: node scripts/perf-compare.mjs [--webkit] [--mobile|--ios] [--shard=k/n] <main dist> <this dist>')
+if (dirs.length !== 2) throw new Error('Usage: node scripts/perf-compare.mjs [--webkit] [--shard=k/n] <main dist> <this dist>')
 for (const d of dirs) if (!existsSync(`${d}/index.html`)) throw new Error(`Missing build: ${d}/index.html`)
 
 const SCENARIOS = shard ? partitionScenarios(ALL_SCENARIOS, shard.total)[shard.index - 1] : ALL_SCENARIOS
@@ -380,10 +372,8 @@ function compare(r) {
 
 process.on('exit', stopAll)
 try {
-  if (!mobile) {
-    const generated = spawnSync('python3', ['tests/stress/perf/generate.py'], { cwd: root, stdio: 'inherit' })
-    if (generated.status !== 0) throw new Error(`Generating the corpus failed (${generated.signal ?? `exit ${generated.status}`})`)
-  }
+  const generated = spawnSync('python3', ['tests/stress/perf/generate.py'], { cwd: root, stdio: 'inherit' })
+  if (generated.status !== 0) throw new Error(`Generating the corpus failed (${generated.signal ?? `exit ${generated.status}`})`)
   const basePort = Number(process.env.PERF_PORT_BASE) || 4181
   const mainUrl = await serve(dirs[0], basePort)
   const headUrl = await serve(dirs[1], basePort + 1)

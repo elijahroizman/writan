@@ -9,7 +9,6 @@ import { PICTURE_EXTENSIONS, PICTURE_MIME, type PictureFormat } from './images/f
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 /** The web build for guests of a shared document (`npm run build:web`), opened from a link. */
-const mobile = import.meta.env.VITE_MOBILE === '1'
 export const isWeb = import.meta.env.VITE_WEB === '1'
 export const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent)
 export const isWindows = typeof navigator !== 'undefined' && /Win/.test(navigator.platform || navigator.userAgent)
@@ -91,7 +90,6 @@ export function joinPath(dir: string, rel: string): string {
 }
 
 export async function readFile(path: string): Promise<Uint8Array> {
-  if (mobile) return (await import('../mobile/files')).read(path)
   if (!isTauri) {
     const bytes = browserFiles.get(path)
     if (bytes) return bytes
@@ -107,7 +105,6 @@ export async function readFile(path: string): Promise<Uint8Array> {
 let casWriteSupported: boolean | null = null
 
 export async function supportsCasWrite(): Promise<boolean> {
-  if (mobile) return (await import('../mobile/device')).native
   if (!isTauri) return false
   if (casWriteSupported !== null) return casWriteSupported
   try {
@@ -128,7 +125,6 @@ export async function writeFile(
   bytes: Uint8Array,
   opts: { history?: boolean; label?: string; noClobber?: boolean; expectedSha256?: string } = {},
 ): Promise<string | undefined> {
-  if (mobile) return (await import('../mobile/files')).write(path, bytes, opts.expectedSha256)
   if (!isTauri) {
     if (opts.history) browserHistory(path, bytes, opts.label)
     browserFiles.set(path, bytes)
@@ -285,7 +281,6 @@ export async function pickFolder(): Promise<string | null> {
 }
 
 export async function pathExists(path: string): Promise<boolean> {
-  if (mobile) return (await import('../mobile/files')).exists(path)
   if (!isTauri) return browserFiles.has(path) || !!fsFake()?.isDir(path)
   const { invoke } = await core()
   const info = await invoke<{ exists: boolean }>('path_info', { path })
@@ -325,21 +320,14 @@ export async function pickPaths(): Promise<string[]> {
 }
 
 function pickFilesInBrowser(): Promise<OpenedFile[]> {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve) => {
     const input = document.createElement('input')
     input.type = 'file'
     input.multiple = true
     input.accept = ALL_EXTENSIONS.map((e) => '.' + e).join(',')
     input.onchange = async () => {
       const files = Array.from(input.files ?? [])
-      try {
-        if (!mobile) return resolve(await Promise.all(files.map(fileToOpened)))
-        const copies = []
-        for (const file of files) copies.push(await fileToOpened(file))
-        resolve(copies)
-      } catch (error) {
-        reject(error)
-      }
+      resolve(await Promise.all(files.map(fileToOpened)))
     }
     input.oncancel = () => resolve([])
     input.click()
@@ -380,7 +368,6 @@ export async function pickImages({ multiple = false } = {}): Promise<File[]> {
 
 export async function fileToOpened(file: File): Promise<OpenedFile> {
   const bytes = new Uint8Array(await file.arrayBuffer())
-  if (mobile) return (await import('../mobile/files')).importFile(file.name, bytes)
   const path = `browser:/${crypto.randomUUID()}/${file.name}`
   browserFiles.set(path, bytes)
   return { path, name: file.name, bytes }
@@ -390,7 +377,6 @@ export async function fileToOpened(file: File): Promise<OpenedFile> {
 export async function pickSavePath(suggestedName: string, kind: DocKind): Promise<string | null> {
   const ext = KINDS[kind].extensions[0]
   const name = suggestedName.toLowerCase().endsWith('.' + ext) ? suggestedName : `${suggestedName}.${ext}`
-  if (mobile) return (await import('../mobile/files')).available(name)
   if (!isTauri) return `browser:/${crypto.randomUUID()}/${name}`
   const { save } = await dialog()
   const path = await save({
@@ -592,10 +578,6 @@ export async function toggleMaximize(): Promise<void> {
 
 /** Save bytes somewhere the user picks (an exported picture). Resolves false when cancelled. */
 export async function saveBytesAs(name: string, bytes: Uint8Array): Promise<boolean> {
-  if (mobile) {
-    await (await import('../mobile/files')).send(name, bytes)
-    return true
-  }
   if (!isTauri) {
     download(name, bytes)
     return true
