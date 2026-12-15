@@ -538,11 +538,11 @@ pub struct AgentsInfo {
 }
 
 /// Lets AI agents in through Writan's MCP server, at `/mcp/<token>` on its own port, from a
-/// process that keeps running after Writan quits (`background.rs`). With `launch`, a call that
+/// process that can keep running after Writan quits (`background.rs`). With `background`, a call that
 /// comes while Writan is closed opens it. The page then connects to `/bridge/<bridgeKey>` to
 /// answer their tool calls.
 #[tauri::command]
-pub async fn agents_enable(token: String, launch: Option<bool>) -> Result<AgentsInfo, String> {
+pub async fn agents_enable(token: String, background: Option<bool>) -> Result<AgentsInfo, String> {
     if token.len() < 16
         || !token
             .bytes()
@@ -551,7 +551,7 @@ pub async fn agents_enable(token: String, launch: Option<bool>) -> Result<Agents
         return Err("That isn't a usable token.".into());
     }
     let config = tauri::async_runtime::spawn_blocking(move || {
-        background::enable(&token, launch.unwrap_or(true))
+        background::enable(&token, background.unwrap_or(false))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -568,10 +568,10 @@ pub async fn agents_disable() {
     let _ = tauri::async_runtime::spawn_blocking(background::disable).await;
 }
 
-/// Whether a call that comes while Writan is closed may open it.
+/// Whether MCP runs while Writan is closed and whether a call may open it.
 #[tauri::command]
-pub async fn agents_set_launch(on: bool) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || background::set_launch(on))
+pub async fn agents_set_background(on: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || background::set_background(on))
         .await
         .map_err(|e| e.to_string())?
 }

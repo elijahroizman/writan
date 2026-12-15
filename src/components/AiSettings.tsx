@@ -32,9 +32,9 @@ function masked(url: string) {
 export function AiPage() {
   const agents = useAi((s) => s.agents)
   const messages = useAi((s) => s.messages)
-  const launch = useAi((s) => s.launch)
+  const background = useAi((s) => s.background)
   const token = useAi((s) => s.token)
-  const { setAgents, setMessages, setLaunch, newAddress } = useAi.getState()
+  const { setAgents, setMessages, setBackground, newAddress } = useAi.getState()
   const status = useAgentsStatus()
   const on = agents && status.state === 'on'
   // Bumped after any row changes, so every row checks its agent again.
@@ -77,11 +77,11 @@ export function AiPage() {
         {isTauri && agents && (
           <div className="plugin-row">
             <span className="plugin-text">
-              <span className="settings-label">Let agents open Writan</span>
-              <span className="settings-hint">When Writan is closed, an agent that needs it opens it.</span>
+              <span className="settings-label">Run MCP in the background</span>
+              <span className="settings-hint">Keep MCP running after you quit and start it at login so agents can open Writan.</span>
             </span>
             <span className="plugin-control">
-              <Switch label="Let agents open Writan" checked={launch} onChange={setLaunch} />
+              <Switch label="Run MCP in the background" checked={background} onChange={setBackground} />
             </span>
           </div>
         )}
@@ -149,7 +149,7 @@ function CommandRow() {
       <span className="plugin-text">
         <span className="settings-label">Command line</span>
         <span className="settings-hint">
-          <code>writan status</code> shows this address. <code>writan mcp</code> runs the server, which also starts when you log in.
+          <code>writan status</code> shows this address. <code>writan mcp</code> runs the server in your terminal.
         </span>
       </span>
       {!usable && status.supported && !status.taken && (

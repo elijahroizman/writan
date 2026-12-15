@@ -459,7 +459,7 @@ pub fn run() {
             collab::collab_network_settings,
             collab::agents_enable,
             collab::agents_disable,
-            collab::agents_set_launch,
+            collab::agents_set_background,
             collab::agents_tailnet,
             collab::agents_tailnet_set,
             remote::remote_status,
