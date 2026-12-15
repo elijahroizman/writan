@@ -340,7 +340,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
           },
           ...(import.meta.env.VITE_MOBILE==='1'?{'mobile.review':()=>{
             setWordPanel('Review changes')
-            useWorkspace.getState().toggleRight('docx',tab.id)
+            if (!rightOpenRef.current) useWorkspace.getState().toggleRight('docx',tab.id)
           }}:{}),
           'docx.comment': () => {
             const h = hostRef.current
@@ -488,6 +488,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
       tab={tab}
       left={<Outline />}
       mobileTitle={wordPanel}
+      dock={wordPanel === 'Comments' || wordPanel === 'Review changes'}
       leftFooter={footer.length ? footer.map((f) => <span key={f}>{f}</span>) : undefined}
       right={import.meta.env.VITE_MOBILE === '1' ? (
         wordPanel==='Review changes' ? <Review done={()=>useWorkspace.getState().toggleRight()} author={trackAuthor()}/> : wordPanel==='Insert' ? <Insert close={()=>useWorkspace.getState().toggleRight()}
@@ -591,7 +592,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
         shared={shared} chart={()=>setExcelModalOpen(true)} comment={()=>{
           setWordPanel('Comments')
           if(host && editor?.state.hasSelection) comments.begin(host)
-          useWorkspace.getState().toggleRight()
+          if (!rightOpenRef.current) useWorkspace.getState().toggleRight()
         }} />}
       <CanvasBar>
         {import.meta.env.VITE_MOBILE === '1' ?
@@ -599,7 +600,8 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
             resumeTyping.current = typing
             ;(document.activeElement as HTMLElement)?.blur()
             setWordPanel(panel)
-            useWorkspace.getState().toggleRight()
+            // Beside a docked panel the tools stay usable: another panel takes its place, its own button closes it.
+            if (!rightOpenRef.current || panel === wordPanel) useWorkspace.getState().toggleRight()
           }}/> : (
           <>
         <UndoRedo />

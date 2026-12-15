@@ -32,6 +32,7 @@ import type { MenuEntry } from '../../components/ui'
 import { CenterState, IconButton, PopoverMenu, Section } from '../../components/ui'
 import type { PaintItem } from '../../engine/paint'
 import { useEngineSelector } from '../../engine/selector'
+import { useWide } from '../../mobile/wide'
 import type { Element, SlideInfo } from '../../engine/slides/engine'
 import { SlidesEngine } from '../../engine/slides/engine'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
@@ -859,13 +860,15 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 function MobileSlides({ engine, go }: { engine: SlidesEngine; go: (index: number) => void }) {
   const { slides, active } = useEngineSelector(engine, e => ({ slides: e.slides, active: e.state.active }), null)!
   const current = useRef<HTMLButtonElement>(null)
+  // In a wide window the slides are a column beside the slide, with bigger thumbnails.
+  const wide = useWide()
   useEffect(() => {
     current.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [active])
+  }, [active, wide])
   return <nav className="m-slides" aria-label="Slides">
     {slides.map((s, i) => (
       <button key={s.id} ref={active === i ? current : undefined} aria-current={active === i} onClick={() => go(i)}>
-        <SlideImage engine={engine} index={i} revision={s.revision} width={96} />
+        <SlideImage engine={engine} index={i} revision={s.revision} width={wide ? 176 : 96} />
         {i + 1}
       </button>
     ))}

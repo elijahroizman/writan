@@ -24,6 +24,7 @@ import * as platform from '../../lib/platform'
 import { onSameMachine } from '../../lib/remote'
 import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
 import { documentReady } from '../../lib/analytics/documents'
+import { useWide } from '../../mobile/wide'
 import { schedulePrintCleanup } from '../../lib/print'
 import { clearMarkdownMathCache, drawMath } from '../../math/markdownMath'
 import { codeLanguages } from './languages'
@@ -145,10 +146,13 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const findQuery = useRef('')
   const leftOpen = useWorkspace((s) => (s.split?.includes(tab.id) ? !!s.splitPanels[tab.id]?.left : s.leftOpen.md))
   const markDirty = useWorkspace((s) => s.markDirty)
-  const needsPreview = mode !== 'write' || leftOpen
+  // In a wide phone or tablet window, writing source shows the preview beside it.
+  const wide = useWide()
+  const shown: ViewMode = import.meta.env.VITE_MOBILE === '1' && wide && mode === 'write' ? 'split' : mode
+  const needsPreview = shown !== 'write' || leftOpen
 
-  const modeRef = useRef(mode)
-  modeRef.current = mode
+  const modeRef = useRef(shown)
+  modeRef.current = shown
   const needsPreviewRef = useRef(needsPreview)
   needsPreviewRef.current = needsPreview
   const tabPathRef = useRef(tab.path)
@@ -512,11 +516,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
 
   // Revalidate local images cheaply via stat when the user returns to the window.
   useEffect(() => {
-    if (!active || mode === 'write' || !tab.path || tab.path.startsWith('browser:')) return
+    if (!active || shown === 'write' || !tab.path || tab.path.startsWith('browser:')) return
     const onFocus = () => syncLocalImages(true)
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [active, mode, tab.path, syncLocalImages])
+  }, [active, shown, tab.path, syncLocalImages])
 
   /** Keep the preview aligned with the editor in split view (RAF-throttled, O(log N) binary search). */
   const syncFrame = useRef(0)
@@ -608,7 +612,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   useEffect(() => {
     const preview = previewRef.current
     const article = articleRef.current
-    if (!preview || !article || mode === 'write') return
+    if (!preview || !article || shown === 'write') return
     offsetsDirtyRef.current = true
     let frame = 0
     const onScroll = () => {
@@ -637,7 +641,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       preview.removeEventListener('toggle', onLayoutChange, true)
       cancelAnimationFrame(frame)
     }
-  }, [mode, updateActiveHeading])
+  }, [shown, updateActiveHeading])
 
   const onPreviewClick = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement
@@ -711,7 +715,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   }
 
   const goToHeading = (h: Heading) => {
-    if (mode !== 'write') {
+    if (shown !== 'write') {
       const el = previewRef.current?.querySelector<HTMLElement>(`#${CSS.escape(h.slug)}`)
       if (el && previewRef.current) previewRef.current.scrollTo({ top: el.offsetTop - 20, behavior: 'smooth' })
     }
@@ -898,7 +902,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
 
   return (
     <Workbench tab={tab} left={outline} right={inspector}>
-      <div className={`md-split mode-${mode}`}>
+      <div className={`md-split mode-${shown}`}>
         <div className="md-source" ref={sourceHost} />
         <div className="md-preview" ref={previewRef} onClick={onPreviewClick} onDoubleClick={onPreviewDoubleClick}>
           <article className="md-body" ref={articleRef} />
@@ -924,7 +928,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
               const v=viewRef.current
               if(v){v.dispatch(v.state.replaceSelection(token));v.focus()}
             }}>{token}</button>)}
-            <button aria-label="Preview" onClick={()=>setMode('read')}><Eye/></button>
+            {shown==='write' && <button aria-label="Preview" onClick={()=>setMode('read')}><Eye/></button>}
           </div>}
           </>
         ) : <ViewSwitch mode={mode} setMode={setMode} />}

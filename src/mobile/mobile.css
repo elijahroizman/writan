@@ -626,6 +626,22 @@
   padding: 0;
   z-index: 22;
 }
+/* Comments and review changes in a wide window: a column beside the document (Workbench `dock`). */
+.mobile .workbench .pane[data-docked] {
+  position: relative;
+  inset: auto;
+  margin: 0;
+  z-index: auto;
+  width: 360px;
+  max-height: none;
+  border-radius: 0;
+  box-shadow: none;
+  border-inline-start: 1px solid var(--line);
+  animation: none;
+}
+.mobile .workbench .pane[data-docked]:before {
+  display: none;
+}
 .mobile .m-sheet:not(.m-page):before,
 .mobile .workbench .pane:before {
   content: '';
@@ -1163,6 +1179,15 @@
 .mobile .md-split {
   padding: 0;
 }
+.mobile .md-split.mode-split {
+  gap: 0;
+}
+.mobile .md-split.mode-split :is(.md-source, .md-preview) {
+  border-radius: 0;
+}
+.mobile .md-split.mode-split .md-preview {
+  border-inline-start: 1px solid var(--line);
+}
 .mobile .md-body {
   font-size: 20px;
   line-height: 1.55;
@@ -1323,6 +1348,34 @@
   .mobile .m-grid:not(.m-list),
   .mobile .theme-grid {
     grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  }
+  /* A wide window (src/mobile/wide.ts) lists the slides in a column on the leading side. */
+  .mobile .workbench[data-kind='pptx'] .canvas-body {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    grid-auto-rows: auto;
+  }
+  .mobile .workbench[data-kind='pptx'] .canvas-body > * {
+    grid-column: 2;
+  }
+  .mobile .workbench[data-kind='pptx'] .m-slides {
+    grid-column: 1;
+    grid-row: 1 / span 9;
+    flex-direction: column;
+    align-items: stretch;
+    overflow: hidden auto;
+    gap: 14px;
+    padding: 14px 14px 14px 8px;
+    border-inline-end: 1px solid var(--line);
+  }
+  .mobile .workbench[data-kind='pptx'] .m-slides button {
+    grid-template-columns: 24px auto;
+    align-items: start;
+    gap: 2px;
+  }
+  .mobile .workbench[data-kind='pptx'] .m-slides .slide-preview {
+    order: 1;
   }
 }
 @media (max-width: 400px) {
