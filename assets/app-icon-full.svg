@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Writan on Windows and Linux: the mark from assets/app-icon.svg with its tile filling the
+       canvas (960 px of 1024, no shadow), as taskbar and launcher icons there do. The Apple grid
+       leaves a smaller tile that looks undersized next to other apps. Source for icon.ico and the
+       PNG sizes (see docs/internals/development.md). -->
+  <g transform="translate(32 32) scale(4.8)">
+    <rect width="200" height="200" rx="45" fill="#1C1C1C"/>
+    <g transform="translate(100 102) scale(1.12) translate(-100 -102)" stroke-linejoin="round">
+      <path d="M45 56 H67 L93 148 H71 Z" fill="#7FAAFF" stroke="#7FAAFF" stroke-width="4"/>
+      <path d="M133 56 H155 L129 148 H107 Z" fill="#2F66D8" stroke="#2F66D8" stroke-width="4"/>
+      <path d="M71 148 L89 88 H111 L129 148 H107 L100 124.7 L93 148 Z" fill="#1C1C1C" stroke="#1C1C1C" stroke-width="9"/>
+      <path d="M71 148 L89 88 H100 V124.7 L93 148 Z" fill="#4F8CFF" stroke="#4F8CFF" stroke-width="3"/>
+      <path d="M100 88 H111 L129 148 H107 L100 124.7 Z" fill="#3B74EA" stroke="#3B74EA" stroke-width="3"/>
+    </g>
+    <rect x="0.25" y="0.25" width="199.5" height="199.5" rx="44.75" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="0.5"/>
+  </g>
+</svg>

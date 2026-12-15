@@ -1,7 +1,8 @@
 // Runtime icon variants. Requires npm ci.
 // Render Logo itself so its geometry, colors and tile edges remain the source of truth, placed on
-// the same grid as assets/app-icon.svg (an 824 px tile with a shadow on a 1024 px canvas), so the
-// Dock and taskbar show a chosen icon at the size of the bundled one.
+// the grids of the bundled icons, so the Dock and taskbar show a chosen icon at their size:
+// - variants/*.png, for macOS: assets/app-icon.svg's 824 px tile with a shadow on a 1024 px canvas.
+// - variants/full/*.png, for Windows and Linux: assets/app-icon-full.svg's 960 px tile, no shadow.
 import { spawnSync } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -15,34 +16,43 @@ const source = await readFile(new URL('../src/components/ui.tsx', import.meta.ur
 // Load only the brand block, without the rest of the UI's browser dependencies.
 const brand = source.match(/export type LogoVariant\b[\s\S]*?(?=export function Wordmark\b)/)?.[0]
 if (!brand) throw new Error('Could not find Logo in src/components/ui.tsx')
-const { code } = await transformWithOxc(brand, 'logo.tsx', { jsx: { runtime: 'classic' } })
+// Logo draws the shapes and colors from src/lib/logo.ts; the brand's colors stand in for the theme's.
+const shapes = (await readFile(new URL('../src/lib/logo.ts', import.meta.url), 'utf8')).replace(/^export /gm, '')
+const { code } = await transformWithOxc(`${shapes}\n${brand}`, 'logo.tsx', { jsx: { runtime: 'classic' } })
 const { Logo } = await import(`data:text/javascript;base64,${Buffer.from(`import React from ${JSON.stringify(import.meta.resolve('react'))};\n${code}`).toString('base64')}`)
-const output = new URL('../src-tauri/icons/variants/', import.meta.url)
-await mkdir(output, { recursive: true })
+const grids = [
+  { output: new URL('../src-tauri/icons/variants/', import.meta.url), offset: 100, scale: 4.12, shadow: true },
+  { output: new URL('../src-tauri/icons/variants/full/', import.meta.url), offset: 32, scale: 4.8, shadow: false },
+]
 const work = await mkdtemp(join(tmpdir(), 'writan-icons-'))
 
 try {
-  for (const variant of ['dark', 'blue', 'light']) {
-    const logo = renderToStaticMarkup(React.createElement(Logo, { variant, size: 200 }))
-    // Logo's contents, with the shadow on its tile (the first rect), as in assets/app-icon.svg.
-    const inner = logo.replace(/^<svg[^>]*>|<\/svg>$/g, '').replace('<rect ', '<rect filter="url(#iconShadow)" ')
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  for (const { output, offset, scale, shadow } of grids) {
+    await mkdir(output, { recursive: true })
+    for (const variant of ['dark', 'blue', 'light']) {
+      // resvg has no custom properties: use each one's fallback, the brand's color.
+      const logo = renderToStaticMarkup(React.createElement(Logo, { variant, size: 200 })).replace(/var\(--[\w-]+,\s*(#[0-9a-fA-F]{3,8})\)/g, '$1')
+      // Logo's contents, with the shadow on its tile (the first rect), as in assets/app-icon.svg.
+      const inner = logo.replace(/^<svg[^>]*>|<\/svg>$/g, '')
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
     <filter id="iconShadow" x="-10%" y="-10%" width="120%" height="125%">
       <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000" flood-opacity="0.3"/>
     </filter>
   </defs>
-  <g transform="translate(100 100) scale(4.12)">${inner}</g>
+  <g transform="translate(${offset} ${offset}) scale(${scale})">${shadow ? inner.replace('<rect ', '<rect filter="url(#iconShadow)" ') : inner}</g>
 </svg>`
-    const file = join(work, `${variant}.svg`)
-    await writeFile(file, svg)
-    // The Tauri CLI renders with resvg, as it does for the bundled icons; its icon.png is 512 px.
-    const result = spawnSync('npx', ['tauri', 'icon', file, '-o', join(work, variant)], { encoding: 'utf8' })
-    if (result.error) throw result.error
-    if (result.status !== 0) throw new Error(result.stderr || `tauri icon exited with ${result.status}`)
-    const png = fileURLToPath(new URL(`${variant}.png`, output))
-    await copyFile(join(work, variant, 'icon.png'), png)
-    console.log(png)
+      const dir = join(work, `${offset}-${variant}`)
+      const file = `${dir}.svg`
+      await writeFile(file, svg)
+      // The Tauri CLI renders with resvg, as it does for the bundled icons; its icon.png is 512 px.
+      const result = spawnSync('npx', ['tauri', 'icon', file, '-o', dir], { encoding: 'utf8' })
+      if (result.error) throw result.error
+      if (result.status !== 0) throw new Error(result.stderr || `tauri icon exited with ${result.status}`)
+      const png = fileURLToPath(new URL(`${variant}.png`, output))
+      await copyFile(join(dir, 'icon.png'), png)
+      console.log(png)
+    }
   }
 } finally {
   await rm(work, { recursive: true, force: true })
