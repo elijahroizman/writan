@@ -78,6 +78,7 @@ const SCENARIOS = ios ? [
   // to 5 times between runs of one build.
   { name: 'long PDF', type: 'pdf', metrics: [ms('firstPaintMs', 30), ...(webkit ? [] : [ms('searchMs', 40), ms('repeatSearchMs', 20)]), ...mem] },
   { name: 'normal PDF, selecting text', type: 'pdf-select', file: 'normal-paper.pdf', metrics: [ms('firstPaintMs', 30), ms('textMs', 30), ms('scrollMs', 34, 1.5), ms('selectMs', 40), ...mem] },
+  { name: 'normal PDF, zoom to sharp text', type: 'pdf-zoom', file: 'normal-paper.pdf', metrics: [ms('zoomMs', 34), ...mem] },
   { name: 'PDF export', type: 'pdf-export', metrics: [ms('wordImageHeavy.ms', 40), ms('slidesLarge.ms', 40), ms('imagesBatch12.ms', 25), ...mem] },
   { name: 'edited Word document to text', type: 'office-text', metrics: [ms('exportMs', 15), ...mem] },
   { name: 'edited deck to text', type: 'office-text', file: 'large-deck.pptx', metrics: [ms('exportMs', 20), ...mem] },
