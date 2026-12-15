@@ -200,6 +200,35 @@
   DeleteRegKey HKCU "Software\Classes\Directory\Background\shell\Writan.Open"
 !macroend
 
+; One click, as in other apps' installers: opening the installer installs Writan
+; with only a progress window and then opens it. Tauri's template has this as
+; its passive mode, /P, which the updater uses. Its .onInit reads /P into
+; $PassiveMode and then inserts SetContext, so this SetContext, Tauri's own
+; (utils.nsh) plus one line, makes every install passive. un.onInit reads /P
+; after SetContext, so a manual uninstall keeps its pages.
+!macroundef SetContext
+!macro SetContext
+  !if "${INSTALLMODE}" == "currentUser"
+    SetShellVarContext current
+  !else if "${INSTALLMODE}" == "perMachine"
+    SetShellVarContext all
+  !endif
+
+  ${If} ${RunningX64}
+    !if "${ARCH}" == "x64"
+      SetRegView 64
+    !else if "${ARCH}" == "arm64"
+      SetRegView 64
+    !else
+      SetRegView 32
+    !endif
+  ${EndIf}
+
+  !ifndef __UNINSTALL__
+    StrCpy $PassiveMode 1
+  !endif
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   ; 0.9.x used a product-name registry key. Keep that install's directory,
   ; including custom locations. Reset the output path too: Tauri set it before
@@ -210,8 +239,8 @@
     StrCpy $INSTDIR $0
     SetOutPath $INSTDIR
   ${EndIf}
-  ; Passive and silent installs have no "close it?" question. The updater
-  ; passes /P and /UPDATE. A manual install still asks.
+  ; Every install but a silent one is passive (SetContext above), with no
+  ; "close it?" question: it closes Writan and opens it again at the end.
   ${If} $UpdateMode = 1
   ${OrIf} $PassiveMode = 1
   ${OrIf} ${Silent}
@@ -281,6 +310,12 @@
   !insertmacro WriteWritanMenus
   ; Restore only services allowed to run while Writan is closed.
   Exec '"$INSTDIR\${MAINBINARYNAME}.exe" mcp --login'
+  ; A one-click install opens Writan when it's done. An update reopens it
+  ; itself (/R), and a silent install leaves it closed.
+  ${IfNot} ${Silent}
+  ${AndIf} $UpdateMode <> 1
+    Exec '"$INSTDIR\${MAINBINARYNAME}.exe"'
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

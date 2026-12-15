@@ -17,6 +17,7 @@ mod icon;
 // compile them so the tests run, and nothing else references them.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod launch_services;
+#[cfg(target_os = "macos")]
 mod menu;
 pub mod ocr;
 mod omarchy;
@@ -36,8 +37,6 @@ pub mod system_ocr;
 mod tex;
 mod themes;
 mod update;
-#[cfg(windows)]
-mod window_chrome;
 
 use std::sync::Mutex;
 use std::time::Instant;
@@ -176,38 +175,20 @@ fn configure_webview2(window: &tauri::WebviewWindow) {
     });
 }
 
-/// The app's chrome colors, for the parts of the window Windows draws (title and menu bars).
-/// Other systems draw no bars of their own over the page.
+/// Dark or light for what Windows draws in the window: popup menus, dialogs and WebView2's own
+/// controls. `theme` is None when the app follows the system.
 #[tauri::command]
-fn set_window_chrome<R: tauri::Runtime>(
+fn set_window_theme<R: tauri::Runtime>(
     window: tauri::WebviewWindow<R>,
-    background: String,
-    text: String,
-    hot: String,
-    disabled: String,
     theme: Option<String>,
 ) -> Result<(), String> {
-    #[cfg(windows)]
-    return window_chrome::set(window, background, text, hot, disabled, theme);
-    #[cfg(target_os = "linux")]
-    {
-        // GTK uses this for the menu bar, its popups and native controls. The web page's own
-        // theme is already set; this keeps the native pieces from fighting it.
-        use tauri::Theme;
-        let theme = match theme.as_deref() {
-            Some("dark") => Some(Theme::Dark),
-            Some("light") => Some(Theme::Light),
-            _ => None,
-        };
-        let _ = window.set_theme(theme);
-        let _ = (background, text, hot, disabled);
-        Ok(())
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = (window, background, text, hot, disabled, theme);
-        Ok(())
-    }
+    use tauri::Theme;
+    let theme = match theme.as_deref() {
+        Some("dark") => Some(Theme::Dark),
+        Some("light") => Some(Theme::Light),
+        _ => None,
+    };
+    window.set_theme(theme).map_err(|e| e.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -254,9 +235,9 @@ pub fn run() {
     } else {
         builder
     };
-    // Linux draws its menu commands in the tab strip instead; attaching the GTK menu would
-    // take a second strip of window chrome. The frontend already owns Linux shortcuts there.
-    #[cfg(not(target_os = "linux"))]
+    // Windows and Linux draw their menu commands in the tab strip instead; a native menu would
+    // take a second strip of window chrome. The frontend already owns their shortcuts there.
+    #[cfg(target_os = "macos")]
     let builder = if headless {
         builder
     } else {
@@ -364,6 +345,9 @@ pub fn run() {
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window("main") {
                 configure_webview2(&window);
+                // The tab strip carries the menus and the window buttons, so the window is one
+                // strip tall at the top. Tauri keeps the shadow and the resize edges.
+                let _ = window.set_decorations(false);
             }
             #[cfg(target_os = "linux")]
             if let Some(window) = app.get_webview_window("main") {
@@ -417,12 +401,11 @@ pub fn run() {
             update::relaunch_in_place,
             update::linux_package,
             update::package_upgrade,
-            menu::set_menu_shortcuts,
             open_dialog::pick_paths,
             spelling::spell_check,
             spelling::spell_suggest,
             spelling::spell_learn,
-            set_window_chrome,
+            set_window_theme,
             icon::set_app_icon,
             plugins::installed_plugins,
             plugins::install_plugin,

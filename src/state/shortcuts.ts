@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { isMac, isTauri, isWindows } from '../lib/platform'
+import { isMac, isTauri } from '../lib/platform'
 
 /**
  * Every keyboard shortcut Writan knows about, and the user's changes to them.
@@ -326,12 +326,12 @@ export function toAccelerator(keys: string): string {
 }
 
 /**
- * Rebuild the native menu with the current keys (labels on Windows, real shortcuts on a Mac).
+ * Rebuild the Mac's menu bar with the current keys. Windows and Linux have no native menu.
  * `paused` takes every shortcut off the menu while Settings records new keys, so pressing ⌘W
  * to try it out doesn't close the tab.
  */
 export async function syncMenu({ paused = false } = {}) {
-  if (!isTauri || !(isMac || isWindows)) return
+  if (!isTauri || !isMac) return
   const custom = useShortcuts.getState().custom
   const accelerators: Record<string, string> = {}
   for (const s of SHORTCUTS) {

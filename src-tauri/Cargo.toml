@@ -85,11 +85,10 @@ webview2-com = "0.39"
 windows-core = "0.62"
 # Registers Writan's file types with Windows' Default Apps settings.
 windows-registry = "0.6"
-# The open dialog's "Open folder" button, title and menu bars in the app's colors, and HEIC
-# photos through WIC (heic/windows.rs).
+# The open dialog's "Open folder" button, the window's taskbar icon at its scale (icon.rs), and
+# HEIC photos through WIC (heic/windows.rs).
 windows = { version = "0.62", features = [
     "Win32_Foundation",
-    "Win32_Graphics_Dwm",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
@@ -99,10 +98,11 @@ windows = { version = "0.62", features = [
     "Win32_System_Console",
     "Win32_System_SystemServices",
     "Win32_System_Variant",
-    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
     # Text recognition in scanned pages and pictures (system_ocr/windows.rs).
     "Globalization",

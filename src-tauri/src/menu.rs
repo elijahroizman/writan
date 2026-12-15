@@ -1,12 +1,9 @@
-#![cfg_attr(target_os = "linux", allow(dead_code))]
-//! The native menu bar. Every custom item emits a `menu` event carrying its id;
+//! The macOS menu bar. Every custom item emits a `menu` event carrying its id;
 //! the frontend routes it to the active tab. Standard Edit items (undo, copy,
 //! paste…) are predefined so they go straight to the focused text field.
 //!
-//! On Windows, WebView2 keeps keystrokes to itself, so menu accelerators never
-//! fire while a document has focus. There the frontend handles every shortcut,
-//! and the menu only shows the keys next to each item (Win32 right-aligns the
-//! text after a tab).
+//! Windows and Linux have no native menu: File, View and Help are buttons in the
+//! tab strip (src/components/TitleBar.tsx), and the frontend handles every shortcut.
 //!
 //! Shortcuts changed in Settings arrive through `set_menu_shortcuts`, which
 //! rebuilds the menu with them.
@@ -36,27 +33,16 @@ fn item<R: Runtime>(
         Some(custom) => Some(custom.as_str()),
         None => default,
     };
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(accel) = accel {
-            // A shortcut the menu can't parse leaves the item without one rather than losing the menu.
-            if let Ok(built) = MenuItemBuilder::with_id(id, label)
-                .accelerator(accel)
-                .build(app)
-            {
-                return Ok(built);
-            }
+    if let Some(accel) = accel {
+        // A shortcut the menu can't parse leaves the item without one rather than losing the menu.
+        if let Ok(built) = MenuItemBuilder::with_id(id, label)
+            .accelerator(accel)
+            .build(app)
+        {
+            return Ok(built);
         }
-        MenuItemBuilder::with_id(id, label).build(app)
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let label = match accel {
-            Some(accel) => format!("{label}\t{}", accel.replace("CmdOrCtrl", "Ctrl")),
-            None => label.to_string(),
-        };
-        MenuItemBuilder::with_id(id, label).build(app)
-    }
+    MenuItemBuilder::with_id(id, label).build(app)
 }
 
 fn append_entries<'a, R: Runtime>(
@@ -85,18 +71,9 @@ pub fn set_menu_shortcuts<R: Runtime>(
     app: AppHandle<R>,
     shortcuts: Shortcuts,
 ) -> Result<(), String> {
-    // Linux's commands are in the web tab strip, which reads the same shortcut store itself;
-    // attaching a GTK menu would add back the window band it removed.
-    if cfg!(target_os = "linux") {
-        return Ok(());
-    }
     crate::frontend::remember_shortcuts(&shortcuts);
     let menu = build_with(&app, &shortcuts).map_err(|e| e.to_string())?;
     app.set_menu(menu).map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    if let Some(window) = tauri::Manager::get_webview_window(&app, "main") {
-        crate::window_chrome::menu_replaced(&window);
-    }
     Ok(())
 }
 
@@ -110,14 +87,6 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
             "Word, PowerPoint, PDF, Markdown and text files in one tabbed window.",
         ))
         .build();
-
-    let reveal_label = if cfg!(target_os = "macos") {
-        "Show in Finder"
-    } else if cfg!(windows) {
-        "Show in File Explorer"
-    } else {
-        "Show in Folder"
-    };
 
     let file_menu = append_entries(
         SubmenuBuilder::new(app, "File"),
@@ -152,32 +121,14 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
             Sep,
             Item("print", "Print…", Some("CmdOrCtrl+P")),
             Sep,
-            Item("reveal", reveal_label, None),
+            Item("reveal", "Show in Finder", None),
             Sep,
             Item("close-tab", "Close Tab", Some("CmdOrCtrl+W")),
             Item("reopen-tab", "Reopen Closed Tab", Some("CmdOrCtrl+Shift+T")),
         ],
     )?;
-    // Windows apps keep settings and Exit in the File menu; a Mac app has them in the app menu.
-    #[cfg(not(target_os = "macos"))]
-    let file_menu = append_entries(
-        file_menu,
-        app,
-        keys,
-        &[
-            Sep,
-            Item("settings", "Settings…", Some("CmdOrCtrl+,")),
-            Sep,
-            Item("quit", "Exit", Some("Alt+F4")),
-        ],
-    )?;
     let file_menu = file_menu.build()?;
 
-    let replace_accel = if cfg!(target_os = "macos") {
-        "Ctrl+H"
-    } else {
-        "CmdOrCtrl+H"
-    };
     let edit_menu = append_entries(
         SubmenuBuilder::new(app, "Edit")
             .undo()
@@ -193,7 +144,7 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
         &[
             Item("find", "Find…", Some("CmdOrCtrl+F")),
             // Word's keys: Control-H on a Mac, where ⌘H hides the app.
-            Item("replace", "Find and Replace…", Some(replace_accel)),
+            Item("replace", "Find and Replace…", Some("Ctrl+H")),
             Sep,
             Item("ask-agent", "Ask an Agent…", Some("CmdOrCtrl+J")),
         ],
@@ -214,11 +165,6 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
     )?
     .build()?;
 
-    let theme_accel = if cfg!(target_os = "macos") {
-        "Ctrl+Cmd+T"
-    } else {
-        "Ctrl+Alt+A"
-    };
     let view_menu = append_entries(
         SubmenuBuilder::new(app, "View")
             .item(&item(
@@ -260,7 +206,7 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
                 "Toggle Light/Dark",
                 Some("CmdOrCtrl+Shift+L"),
             ),
-            Item("change-theme", "Change Theme…", Some(theme_accel)),
+            Item("change-theme", "Change Theme…", Some("Ctrl+Cmd+T")),
             Sep,
         ],
     )?;
@@ -278,23 +224,8 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
     } else {
         view_menu
     };
-    #[cfg(target_os = "macos")]
-    let view_menu = view_menu.fullscreen();
-    #[cfg(not(target_os = "macos"))]
-    let view_menu = view_menu.item(&item(
-        app,
-        keys,
-        "toggle-fullscreen",
-        "Full Screen",
-        Some("F11"),
-    )?);
-    let view_menu = view_menu.build()?;
+    let view_menu = view_menu.fullscreen().build()?;
 
-    let (next_tab, prev_tab) = if cfg!(target_os = "macos") {
-        ("CmdOrCtrl+Shift+]", "CmdOrCtrl+Shift+[")
-    } else {
-        ("Ctrl+Tab", "Ctrl+Shift+Tab")
-    };
     let window_menu = append_entries(
         SubmenuBuilder::new(app, "Window")
             .minimize()
@@ -303,72 +234,55 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
         app,
         keys,
         &[
-            Item("next-tab", "Show Next Tab", Some(next_tab)),
-            Item("prev-tab", "Show Previous Tab", Some(prev_tab)),
+            Item("next-tab", "Show Next Tab", Some("CmdOrCtrl+Shift+]")),
+            Item("prev-tab", "Show Previous Tab", Some("CmdOrCtrl+Shift+[")),
         ],
     )?
     .build()?;
 
-    let menus: Vec<Submenu<R>> = if cfg!(target_os = "macos") {
-        let help_menu = append_entries(
-            SubmenuBuilder::new(app, "Help"),
-            app,
-            keys,
-            &[Item("join-shared", "Join a Shared Document…", None)],
-        )?
-        .build()?;
-        let app_menu = append_entries(
-            SubmenuBuilder::new(app, "Writan")
-                .about_with_text("About Writan", Some(about))
-                .separator(),
-            app,
-            keys,
-            &[
-                Item("settings", "Settings…", Some("CmdOrCtrl+,")),
-                Item("check-updates", "Check for Updates…", None),
-                Item("install-cli", "Install Command Line Tool…", None),
-            ],
-        )?
-        .separator()
-        .services()
-        .separator()
-        .hide_with_text("Hide Writan")
-        .hide_others()
-        .show_all()
-        .separator()
-        // Custom quit so unsaved tabs get a chance to prompt.
-        .item(&item(
-            app,
-            keys,
-            "quit",
-            "Quit Writan",
-            Some("CmdOrCtrl+Q"),
-        )?)
-        .build()?;
-        vec![
-            app_menu,
-            file_menu,
-            edit_menu,
-            view_menu,
-            window_menu,
-            help_menu,
-        ]
-    } else {
-        // No app menu: its Hide item would make the window vanish with no way back on Windows.
-        let help_menu = append_entries(
-            SubmenuBuilder::new(app, "Help"),
-            app,
-            keys,
-            &[
-                Item("check-updates", "Check for Updates…", None),
-                Item("join-shared", "Join a Shared Document…", None),
-            ],
-        )?
-        .separator()
-        .about_with_text("About Writan", Some(about))
-        .build()?;
-        vec![file_menu, edit_menu, view_menu, window_menu, help_menu]
-    };
+    let help_menu = append_entries(
+        SubmenuBuilder::new(app, "Help"),
+        app,
+        keys,
+        &[Item("join-shared", "Join a Shared Document…", None)],
+    )?
+    .build()?;
+    let app_menu = append_entries(
+        SubmenuBuilder::new(app, "Writan")
+            .about_with_text("About Writan", Some(about))
+            .separator(),
+        app,
+        keys,
+        &[
+            Item("settings", "Settings…", Some("CmdOrCtrl+,")),
+            Item("check-updates", "Check for Updates…", None),
+            Item("install-cli", "Install Command Line Tool…", None),
+        ],
+    )?
+    .separator()
+    .services()
+    .separator()
+    .hide_with_text("Hide Writan")
+    .hide_others()
+    .show_all()
+    .separator()
+    // Custom quit so unsaved tabs get a chance to prompt.
+    .item(&item(
+        app,
+        keys,
+        "quit",
+        "Quit Writan",
+        Some("CmdOrCtrl+Q"),
+    )?)
+    .build()?;
+    let menus: Vec<Submenu<R>> = vec![
+        app_menu,
+        file_menu,
+        edit_menu,
+        view_menu,
+        window_menu,
+        help_menu,
+    ];
     let refs: Vec<&dyn tauri::menu::IsMenuItem<R>> = menus
         .iter()
         .map(|m| m as &dyn tauri::menu::IsMenuItem<R>)

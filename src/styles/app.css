@@ -201,24 +201,40 @@ button {
   padding-left: 22px;
 }
 
-.titlebar.linux {
+.titlebar.frameless {
   padding-right: 4px;
   padding-left: 8px;
 }
 
 /* On Omarchy there are no window buttons at the right end. */
-.titlebar.linux.tiled {
+.titlebar.frameless.tiled {
   padding-right: 8px;
 }
 
-.linux-menubar {
+/* Windows puts its caption buttons flush with the top right corner, full height. */
+.titlebar.windows {
+  padding-right: 0;
+}
+
+.titlebar.windows > .window-controls {
+  align-self: stretch;
+  gap: 0;
+}
+
+.titlebar.windows .window-controls .window-control {
+  width: 46px;
+  height: 100%;
+  border-radius: 0;
+}
+
+.app-menubar {
   flex: none;
   display: flex;
   align-items: center;
   margin-right: 4px;
 }
 
-.linux-menu-button {
+.app-menu-button {
   height: 26px;
   padding: 0 8px;
   border: 0;
@@ -227,8 +243,8 @@ button {
   color: var(--fg-muted);
 }
 
-.linux-menu-button:hover,
-.linux-menu-button.open {
+.app-menu-button:hover,
+.app-menu-button.open {
   background: var(--hover);
   color: var(--fg);
 }

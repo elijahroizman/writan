@@ -1,7 +1,7 @@
 // The layout follows the window's size on every system: in a narrow window a side panel gives way
-// to the document (src/state/tileFit.ts), and on Linux File, View and Help fold into one button.
-// Omarchy, where Hyprland tiles the window, also loses the window buttons and the drag area.
-// macOS and Windows are the app's own chrome for them, picked by navigator.platform.
+// to the document (src/state/tileFit.ts), and on Linux and Windows File, View and Help fold into one
+// button. Omarchy, where Hyprland tiles the window, also loses the window buttons and the drag area.
+// The macOS and Windows runs pick their chrome by navigator.platform.
 import { resolve } from 'node:path'
 import { launch, start, open, check, done } from './harness.mjs'
 
@@ -16,8 +16,8 @@ const look = (page) =>
       canvas: Math.round(canvas?.getBoundingClientRect().width ?? 0),
       controls: shown('.window-controls'),
       drag: document.querySelectorAll('.titlebar[data-tauri-drag-region], .titlebar [data-tauri-drag-region]').length,
-      fileMenu: [...document.querySelectorAll('.linux-menu-button')].some((b) => b.textContent === 'File'),
-      menuButton: !!document.querySelector('.linux-menu-button[aria-label="Menu"]'),
+      fileMenu: [...document.querySelectorAll('.app-menu-button')].some((b) => b.textContent === 'File'),
+      menuButton: !!document.querySelector('.app-menu-button[aria-label="Menu"]'),
       mac: !!document.querySelector('.titlebar.mac'),
     }
   })
@@ -89,16 +89,41 @@ const panels = async (page, name) => {
   }
 }
 
-// macOS and Windows chrome: no in-window menus to fold, the same panels.
-for (const [name, platform] of [['macOS', 'MacIntel'], ['Windows', 'Win32']]) {
+// macOS: the traffic lights and the menu bar are the system's, the same panels.
+{
   const { browser, page, logs } = await launch({ viewport: { width: 950, height: 1050 } })
-  await page.addInitScript((p) => Object.defineProperty(Navigator.prototype, 'platform', { get: () => p, configurable: true }), platform)
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel', configurable: true }))
   try {
     await start(page)
     await openDoc(page)
     const now = await look(page)
-    check(`${name}: the app's own chrome`, now.mac === (name === 'macOS') && !now.controls && !now.fileMenu, JSON.stringify(now))
-    await panels(page, name)
+    check("macOS: the system's chrome", now.mac && !now.controls && !now.fileMenu, JSON.stringify(now))
+    await panels(page, 'macOS')
+  } finally {
+    await done(browser, logs)
+  }
+}
+
+// Windows: File, View and Help left of the tabs and the window buttons at the right, in one strip.
+{
+  const { browser, page, logs } = await launch({ viewport: { width: 950, height: 1050 } })
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'Win32', configurable: true }))
+  try {
+    await start(page)
+    await openDoc(page)
+    const now = await look(page)
+    check('Windows: menus and window buttons in the tab strip', !now.mac && now.controls && now.fileMenu && now.drag > 0, JSON.stringify(now))
+    const order = await page.evaluate(() => {
+      const left = (sel) => document.querySelector(sel)?.getBoundingClientRect().left ?? -1
+      const close = document.querySelector('.window-close')?.getBoundingClientRect()
+      return { menus: left('.app-menubar'), home: left('.tab-home'), closeRight: close && Math.round(window.innerWidth - close.right), closeTop: close && Math.round(close.top) }
+    })
+    check('Windows: the menus sit left of the Writan tab', order.menus >= 0 && order.menus < order.home, JSON.stringify(order))
+    check('Windows: Close is flush with the top right corner', order.closeRight === 0 && order.closeTop === 0, JSON.stringify(order))
+    await panels(page, 'Windows')
+    await resize(page, 480, 700)
+    const narrow = await look(page)
+    check('Windows: a narrow window folds File, View and Help into one button', narrow.menuButton && !narrow.fileMenu && narrow.controls, JSON.stringify(narrow))
   } finally {
     await done(browser, logs)
   }

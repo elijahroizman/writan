@@ -96,16 +96,18 @@ Non-obvious locations and design docs:
 
 ## The icon
 
-`assets/app-icon.svg` is the source of the bundled icons. After changing it, regenerate only the desktop sizes (omit mobile/Windows Store outputs):
+`assets/app-icon.svg` is the source of the macOS icon. It puts the tile on Apple's icon grid, with a shadow. `assets/app-icon-full.svg` is the same mark for Windows and Linux, with the tile filling the canvas as taskbar icons there do. After changing either, regenerate only the desktop sizes (omit mobile/Windows Store outputs):
 
 ```sh
-npx tauri icon assets/app-icon.svg -o /tmp/icons
-cp /tmp/icons/{32x32.png,128x128.png,128x128@2x.png,icon.icns,icon.ico,icon.png} src-tauri/icons/
+npx tauri icon assets/app-icon.svg -o /tmp/icons-mac
+cp /tmp/icons-mac/icon.icns src-tauri/icons/
+npx tauri icon assets/app-icon-full.svg -o /tmp/icons
+cp /tmp/icons/{32x32.png,128x128.png,128x128@2x.png,icon.ico,icon.png} src-tauri/icons/
 ```
 
 `public/favicon.svg` is the same mark, full bleed for small browser sizes.
 
-After changing `Logo` in `src/components/ui.tsx`, run `node scripts/app-icons.mjs` to regenerate the runtime icon variants in `src-tauri/icons/variants/*.png`.
+After changing `Logo` in `src/components/ui.tsx`, run `node scripts/app-icons.mjs` to regenerate the runtime icon variants: `src-tauri/icons/variants/*.png` for macOS and `src-tauri/icons/variants/full/*.png` for Windows and Linux.
 
 ## Windows installer hooks
 
