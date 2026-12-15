@@ -78,6 +78,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
   const currentRef = useRef(0)
   /** A page the user just edited or went to stays current until they scroll or click. */
   const held = useRef(false)
+  const revealing = useRef(false)
   /** A position from an earlier viewer to go back to, once there is a layout to put it in. */
   const restore = useRef(positionKey ? positions.get(positionKey) : undefined)
 
@@ -90,7 +91,9 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
     if (!el || !l.tops.length) return
     const top = el.scrollTop
     const bottom = top + el.clientHeight
-    const overscan = el.clientHeight
+    // Jumping between matches can otherwise allocate whole off-screen pages for each hit.
+    // Keep a margin around the destination and restore full prefetch for manual scrolling.
+    const overscan = revealing.current ? el.clientHeight / 4 : el.clientHeight
     const [first, last] = pagesIn(l, Math.max(0, top - overscan), bottom + overscan)
     setRange((r) => (r[0] === first && r[1] === last ? r : [first, last]))
     if (currentRef.current >= l.tops.length) held.current = false
@@ -119,6 +122,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
     el.addEventListener('scroll', onScroll, { passive: true })
     const release = () => {
       held.current = false
+      revealing.current = false
     }
     for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart']) el.addEventListener(type, release, { passive: true })
     const resize = new ResizeObserver(() => {
@@ -269,6 +273,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
   /** Make a page current and hold it there until the user scrolls or clicks in the viewer. */
   const select = (index: number) => {
     held.current = true
+    revealing.current = false
     if (currentRef.current === index) return
     currentRef.current = index
     setCurrent(index)
@@ -292,6 +297,7 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
         const l = layoutRef.current
         if (!el || index >= l.tops.length) return
         select(index)
+        revealing.current = true
         const top = l.tops[index] + box.y * l.unit
         const bottom = top + box.h * l.unit
         if (top < el.scrollTop + 40 || bottom > el.scrollTop + el.clientHeight - 100) el.scrollTop = top - el.clientHeight / 3
