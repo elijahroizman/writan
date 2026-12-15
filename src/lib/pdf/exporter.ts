@@ -1,5 +1,5 @@
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
-import type { ChartView, PictureView } from '../../engine/sheets/engine'
+import type { ChartView, PictureView, SheetsEngine } from '../../engine/sheets/engine'
 import type { WordEngine } from '../../engine/word/engine'
 import type { WordPdfSnapshot } from '../../engine/word/pdf'
 import { decodePicture, drawPicture, encodeCanvas, isOpaqueRgba } from '../images/decode'
@@ -1101,6 +1101,90 @@ function buildRowSlices(yForRow: (r: number) => number, rows: number, totalH: nu
   return slices
 }
 
+/**
+ * PDF export straight from the open workbook's live model: each page's cells are packed in Rust
+ * (see `printPage`) and drawn by the PDF worker, with no XLSX save/reopen and no whole-sheet
+ * display list or JSON. `undefined` wherever the workbook needs the full export path.
+ */
+export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, signal?: AbortSignal): Promise<Uint8Array | undefined> {
+  const revision = engine.revision
+  const check = () => {
+    signal?.throwIfAborted()
+    if (engine.disposed || engine.revision !== revision) throw new Error('The workbook changed during PDF export. Try again.')
+  }
+  check()
+  const { printHost } = await import('../../engine/host')
+  check()
+  const pages: PdfPageInput[] = []
+  const data: Uint8Array[] = []
+  const ids = new Set<number>()
+  let size = 0
+  let lastYield = performance.now()
+  for (const [i, sheet] of engine.sheets.entries()) {
+    if (sheet.hidden) continue
+    check()
+    const g = engine.geometryOf(i)
+    const [rows, cols] = g.info.content
+    if (!rows || !cols || g.info.heights.length || rows * cols > 1_000_000 || rows > 100_000 || !Number.isFinite(g.y(rows)) || g.y(rows) > 10_000_000) return
+    const usedW = Math.max(1, g.x(cols))
+    const usedH = Math.max(1, g.y(rows))
+    const scale = Math.min(PX_TO_PT, SHEET_CONTENT_W / usedW)
+    if (!Number.isFinite(scale) || scale <= 0 || g.info.defaultHeight > SHEET_CONTENT_H / scale) return
+    const slices = buildRowSlices((r) => g.y(r), rows, usedH, Math.max(1, SHEET_CONTENT_H / scale))
+    if (slices.length + pages.length > 4096) return
+    let first = 0
+    for (const [yStart, yEnd] of slices) {
+      check()
+      const end = Math.min(rows, Math.round(yEnd / g.info.defaultHeight))
+      if (g.y(first) !== yStart || g.y(end) !== yEnd) return
+      const result = engine.doc.printPage(i, first, end, printHost) as [Uint8Array, Uint32Array] | undefined
+      if (!result) return
+      const [bytes, used] = result
+      size += bytes.length
+      if (size > 64 * 1024 * 1024) return
+      for (const id of used) ids.add(id)
+      data.push(bytes)
+      first = end
+      pages.push({
+        widthPt: SHEET_PAGE_W,
+        heightPt: SHEET_PAGE_H,
+        scaleX: scale,
+        scaleY: scale,
+        offsetXPt: SHEET_PAGE_MARGIN,
+        offsetYPt: SHEET_PAGE_MARGIN - yStart * scale,
+        clipRectPx: [0, yStart, usedW, yEnd - yStart],
+        items: [],
+        svgs: [],
+      })
+      if ((first < rows || i + 1 < engine.sheets.length) && performance.now() - lastYield > 10) {
+        await new Promise<void>((r) => setTimeout(r, 0))
+        lastYield = performance.now()
+        check()
+      }
+    }
+  }
+  if (!pages.length) return
+  check()
+  const fresh = engine.doc.takeNewStyles()
+  if (fresh) engine.styles.add(JSON.parse(fresh))
+  const { all: styles, used } = buildStyleTable(engine.styles, ids)
+  const fontPack = await loadFontsForDocument(used, [])
+  signal?.throwIfAborted()
+  return pdfEngineClient.renderSheetPages(
+    JSON.stringify({ pages, styles, metadata: { title: name.replace(/\.[^.]+$/, '') || undefined, creator: 'Writan' } }),
+    data,
+    fontPack,
+    signal,
+  )
+}
+
+/** Sheet PDF pages are landscape letter with a small margin, whatever the export path. */
+const SHEET_PAGE_W = 792
+const SHEET_PAGE_H = 612
+const SHEET_PAGE_MARGIN = 28
+const SHEET_CONTENT_W = SHEET_PAGE_W - SHEET_PAGE_MARGIN * 2
+const SHEET_CONTENT_H = SHEET_PAGE_H - SHEET_PAGE_MARGIN * 2
+
 export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?: AbortSignal): Promise<Uint8Array> {
   const { SheetsEngine } = await import('../../engine/sheets/engine')
   const engine = await SheetsEngine.open(bytes.length ? bytes : null, name)
@@ -1108,11 +1192,11 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
     const visible = engine.sheets.map((s, i) => ({ s, i })).filter(({ s }) => !s.hidden)
     if (!visible.length) throw new Error('This workbook has no visible sheets.')
 
-    const pageW = 792
-    const pageH = 612
-    const margin = 28
-    const contentW = pageW - margin * 2
-    const contentH = pageH - margin * 2
+    const pageW = SHEET_PAGE_W
+    const pageH = SHEET_PAGE_H
+    const margin = SHEET_PAGE_MARGIN
+    const contentW = SHEET_CONTENT_W
+    const contentH = SHEET_CONTENT_H
 
     const ctx: CollectContext = { usedStyleIds: new Set(), texts: [], mediaKeys: new Set(), hasSvg: false }
     const extraMedia = new Map<string, Uint8Array>()
@@ -1308,4 +1392,3 @@ export async function exportImagesToPdf(images: ImagePdfPageSpec[], signal?: Abo
   const fontPack = ocrLayers.length ? await loadFontsForOcrLayers(ocrLayers) : packBlobs([])
   return await pdfEngineClient.imagesToPdf(JSON.stringify(pagesJson), packBlobs(mediaEntries), fontPack, signal)
 }
-

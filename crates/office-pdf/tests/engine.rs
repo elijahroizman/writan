@@ -705,3 +705,82 @@ fn maybe_save(filename: &str, bytes: &[u8]) {
         std::fs::write(std::path::PathBuf::from(dir).join(filename), bytes).unwrap();
     }
 }
+
+fn sheet_fonts(f: &HashMap<String, Vec<u8>>) -> HashMap<&str, &[u8]> {
+    f.iter().map(|(k, v)| (k.as_str(), v.as_slice())).collect()
+}
+
+fn pack_line(x1: f64, y1: f64, x2: f64, y2: f64) -> Vec<u8> {
+    let mut out = u32::MAX.to_le_bytes().to_vec();
+    for v in [x1, y1, x2, y2] {
+        out.extend(v.to_le_bytes());
+    }
+    out
+}
+
+fn pack_cell(style: u32, coords: [f64; 7], text: &str) -> Vec<u8> {
+    let mut out = style.to_le_bytes().to_vec();
+    for v in coords {
+        out.extend(v.to_le_bytes());
+    }
+    out.extend((text.len() as u32).to_le_bytes());
+    out.extend(text.as_bytes());
+    out
+}
+
+fn sheet_doc_with(items: Value) -> PdfDocumentInput {
+    doc(vec![page(items)], json!([{"font":"16px Arial","color":"#000","smallCaps":false}]))
+}
+
+fn sheet_doc() -> PdfDocumentInput {
+    sheet_doc_with(json!([]))
+}
+
+#[test]
+fn sheet_packed_lines_match_paint_items() {
+    let fonts = fonts();
+    let lines = [[0., 0., 150., 0.], [0., 20., 150., 20.], [12., 0., 12., 480.]];
+    let mut packed: Vec<u8> = lines.iter().flat_map(|&[x1, y1, x2, y2]| pack_line(x1, y1, x2, y2)).collect();
+    packed.extend(pack_cell(0, [10., 20., 80., 16., 3., 12., 65.], "row 0"));
+    let mut items: Vec<Value> =
+        lines.iter().map(|&[x1, y1, x2, y2]| json!({"t":"line","x1":x1,"y1":y1,"x2":x2,"y2":y2,"w":1,"color":"#e1e1e1"})).collect();
+    // The zero-rotation, unflipped clipping group the packed cell record stands in for.
+    items.push(json!({"t":"group","x":10.,"y":20.,"w":80.,"h":16.,"rot":0.,"fh":false,"fv":false,"clip":true,
+        "items":[{"t":"text","x":3.,"y":12.,"w":65.,"s":0,"text":"row 0"}]}));
+    let via_items = render_document_to_pdf(&sheet_doc_with(json!(items)), &HashMap::new(), &fonts).unwrap();
+    let via_packed =
+        office_pdf::render_sheet_pages(&sheet_doc(), &sheet_fonts(&fonts), |index| (index == 0).then(|| packed.clone())).unwrap();
+    assert_eq!(via_items, via_packed);
+}
+
+#[test]
+fn sheet_packed_cells_draw_their_text() {
+    let fonts = fonts();
+    let mut packed = pack_line(0., 0., 150., 0.);
+    packed.extend(pack_cell(0, [10., 20., 80., 16., 3., 12., 65.], "row 0"));
+    packed.extend(pack_cell(0, [10., 40., 80., 16., 3., 12., 65.], "hello"));
+    let bytes = office_pdf::render_sheet_pages(&sheet_doc(), &sheet_fonts(&fonts), |index| (index == 0).then(|| packed.clone())).unwrap();
+    let pdf = loaded(&bytes);
+    let extracted = pdf.extract_text(&[1]).unwrap();
+    assert!(extracted.contains("row 0"), "{extracted:?}");
+    assert!(extracted.contains("hello"), "{extracted:?}");
+}
+
+#[test]
+fn sheet_pages_reject_truncated_or_missing_records() {
+    let fonts = fonts();
+    let valid = pack_cell(0, [10., 20., 80., 16., 3., 12., 65.], "row 0");
+    for end in 1..valid.len() {
+        let truncated = valid[..end].to_vec();
+        assert!(
+            office_pdf::render_sheet_pages(&sheet_doc(), &sheet_fonts(&fonts), |index| (index == 0).then(|| truncated.clone())).is_err(),
+            "len {end}"
+        );
+    }
+    let mut invalid_utf8 = pack_cell(0, [10., 20., 80., 16., 3., 12., 65.], "ab");
+    let n = invalid_utf8.len();
+    invalid_utf8[n - 1] = 0xff;
+    assert!(office_pdf::render_sheet_pages(&sheet_doc(), &sheet_fonts(&fonts), |index| (index == 0).then(|| invalid_utf8.clone())).is_err());
+    // A page the closure can't produce is an error, never a silent blank page.
+    assert!(office_pdf::render_sheet_pages(&sheet_doc(), &sheet_fonts(&fonts), |_| None).is_err());
+}

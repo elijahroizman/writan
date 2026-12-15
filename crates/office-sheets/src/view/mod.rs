@@ -7,6 +7,7 @@ mod charts;
 mod collab;
 mod commands;
 pub mod history;
+mod print;
 
 use std::collections::HashMap;
 
@@ -745,8 +746,22 @@ impl SheetsView {
 
     /// Draws a block of a sheet: rows `r0..r1`, columns `c0..c1` (ends excluded), in grid pixels.
     pub fn paint(&mut self, host: &mut dyn Measurer, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32) -> GridPaint {
-        self.grid(sheet);
         let gridlines = self.show_gridlines(sheet);
+        self.paint_inner(host, sheet, r0..r1, c0..c1, gridlines)
+    }
+
+    /// [`SheetsView::paint`] with the gridlines chosen by the caller: the print path draws its
+    /// own page-spanning lines instead of the block's.
+    fn paint_inner(
+        &mut self,
+        host: &mut dyn Measurer,
+        sheet: usize,
+        rows: std::ops::Range<u32>,
+        cols: std::ops::Range<u32>,
+        gridlines: bool,
+    ) -> GridPaint {
+        let (r0, mut r1, c0, mut c1) = (rows.start, rows.end, cols.start, cols.end);
+        self.grid(sheet);
         if !self.cf_cache.contains_key(&sheet) {
             let r = crate::conditional::Rules::read(&self.doc, sheet, self.now);
             self.cf_cache.insert(sheet, r);
@@ -761,7 +776,8 @@ impl SheetsView {
         }) else {
             return GridPaint { items: Vec::new() };
         };
-        let (r1, c1) = (r1.min(grid.rows), c1.min(grid.cols));
+        r1 = r1.min(grid.rows);
+        c1 = c1.min(grid.cols);
         let mut items = Vec::new();
         if gridlines {
             let (x0, x1, y0, y1) = (grid.x(c0), grid.x(c1), grid.y(r0), grid.y(r1));
