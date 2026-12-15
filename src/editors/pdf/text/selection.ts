@@ -95,9 +95,19 @@ export class TextSelection {
     const ends = this.ends()
     if (!ends) return []
     const out = []
+    const { store } = this.host
     for (let index = ends[0].page; index <= ends[1].page; index++) {
-      if (!this.host.store.pages[index]) break
-      const text = this.host.store.textOf(index) ?? (await this.host.store.getText(index))
+      if (!store.pages[index]) break
+      let text = store.textOf(index)
+      if (!text) {
+        const current = store.getText(index)
+        // Let the worker read one page ahead while we put this one in reading order. The next
+        // iteration still asks the store, in case OCR or a page edit invalidated the request.
+        if (index < ends[1].page && store.pages[index + 1] && !store.textOf(index + 1)) {
+          void store.getText(index + 1).catch(() => {})
+        }
+        text = await current
+      }
       const [start, end] = this.rangeOn(index) ?? [0, 0]
       const s = Math.max(0, start)
       const e = Math.min(text.size, end)
