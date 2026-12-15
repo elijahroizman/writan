@@ -137,3 +137,41 @@ const jsAssets = (urls) => [...new Set(urls.filter((u) => /\/assets\/[^/]+\.js$/
     await done(browser, logs)
   }
 }
+
+// 5. Close a large note before its editor arrives. The unclaimed worker must not outlive
+// the tab, and the next open should hand just one worker to the editor.
+{
+  const { browser, page, logs } = await launch({ tauri: true, init: mdRecents })
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  try {
+    await page.route(/\/MarkdownEditor-[^/]+\.js$/, async (route) => {
+      await gate
+      await route.continue()
+    })
+    await start(page)
+    const path = '/notes/Large.md'
+    await page.evaluate((file) => {
+      window.__fake.files.set(file, new TextEncoder().encode('# Large note\n\n' + 'An ordinary paragraph.\n\n'.repeat(4000)))
+    }, path)
+    const workers = []
+    page.on('worker', (worker) => {
+      if (worker.url().includes('render.worker')) workers.push(worker)
+    })
+    const nextWorker = () => page.waitForEvent('worker', (worker) => worker.url().includes('render.worker'))
+    const [first] = await Promise.all([nextWorker(), open(page, path)])
+    const closeNote = () => page.evaluate(() => {
+      const ws = window.__workspace.useWorkspace.getState()
+      return ws.closeTab(ws.activeId)
+    })
+    await Promise.all([first.waitForEvent('close'), closeNote()])
+    const [second] = await Promise.all([nextWorker(), open(page, path)])
+    release()
+    await page.locator('.md-body h1', { hasText: 'Large note' }).waitFor()
+    check('early close stops the worker and reopening uses one worker', workers.length === 2, `workers=${workers.length}`)
+    await Promise.all([second.waitForEvent('close'), closeNote()])
+  } finally {
+    release()
+    await done(browser, logs)
+  }
+}
