@@ -123,6 +123,11 @@ struct EditorScreen: View {
 
     private var chrome: Bool { !model.home && !model.editor.covered && !model.editor.focus }
     private var tools: Bool { chrome && !model.tools.isEmpty }
+    private var barState: String {
+        let doc = model.editor.current
+        return ([doc?.id ?? "", "\(doc?.shared ?? false)", "\(model.editor.typing && model.keyboard)", "\(vertical)"]
+            + (model.tools + model.sheets).map(\.state)).joined(separator: "|")
+    }
 
     var body: some View {
         FoldAvoiding {
@@ -133,9 +138,15 @@ struct EditorScreen: View {
                     }
                     .background(model.background.ignoresSafeArea())
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        if chrome, let doc = model.editor.current { DocumentBar(model: model, doc: doc, vertical: vertical) }
-                        if tools && !model.keyboard { ToolsBar(model: model) }
+                    // The Duo's side column draws a button once and misses later changes, so the
+                    // buttons come from a view whose identity changes with them, not from the canvas.
+                    .overlay {
+                        Color.clear.frame(width: 0, height: 0)
+                            .toolbar {
+                                if chrome, let doc = model.editor.current { DocumentBar(model: model, doc: doc, vertical: vertical) }
+                                if tools && !model.keyboard { ToolsBar(model: model) }
+                            }
+                            .id(barState)
                     }
                     .toolbar(chrome && model.editor.current != nil ? .visible : .hidden, for: .navigationBar)
                     .toolbar(tools && !model.keyboard ? .visible : .hidden, for: .bottomBar)

@@ -28,6 +28,7 @@ struct Tool: Identifiable, Decodable, Equatable {
     let selected: Bool
     let disabled: Bool
     let color: String?
+    var state: String { "\(id) \(selected) \(disabled)" }
 }
 
 struct EditorState: Decodable, Equatable {
