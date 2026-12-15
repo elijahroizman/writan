@@ -142,23 +142,27 @@ fn common_level(a: &Path, b: &Path) -> usize {
 pub fn insert_text(root: &mut Vec<Block>, sel: &Selection, text: &str, props: Option<&RunProps>) -> Edit {
     let mut edit = delete(root, sel);
     let mut at = edit.selection.clone().map(|s| s.focus).unwrap_or_else(|| sel.focus.clone());
-    let mut parts = text.split('\n');
-    let first = parts.next().unwrap_or("");
-    if !first.is_empty() {
-        if let Some(s) = change_para(root, &at.path, |p| text::insert_text(p, at.offset, first, props)) {
-            push(&mut edit.splices, s);
-        }
-        at.offset += first.len() as u32;
-    }
-    for part in parts {
-        let e = split_para(root, &at, None);
-        edit.splices.extend(e.splices);
-        at = e.selection.map(|s| s.focus).unwrap_or(at);
-        if !part.is_empty() {
-            if let Some(s) = change_para(root, &at.path, |p| text::insert_text(p, at.offset, part, props)) {
-                push(&mut edit.splices, s);
+    if !text.is_empty() {
+        if let Some(mut p) = para(root, &at.path).cloned() {
+            // Split the evolving paragraph, not the block list: a paste near the start of a
+            // long story should move its tail once, not once per line, including on undo.
+            let mut inserted = Vec::with_capacity(1);
+            for (i, line) in text.split('\n').enumerate() {
+                if i != 0 {
+                    let (head, tail) = text::split(&p, at.offset);
+                    inserted.push(Block::Paragraph(head));
+                    p = tail;
+                    at.offset = 0;
+                }
+                text::insert_text(&mut p, at.offset, line, props);
+                at.offset += line.len() as u32;
             }
-            at.offset += part.len() as u32;
+            let index = at.path.block();
+            if !inserted.is_empty() {
+                at.path = at.path.sibling(index + inserted.len() as u32);
+            }
+            inserted.push(Block::Paragraph(p));
+            push(&mut edit.splices, replace(root, at.path.container(), index, 1, inserted));
         }
     }
     edit.selection = Some(Selection::caret(at));
@@ -388,6 +392,31 @@ mod tests {
         let e = insert_text(&mut root, &Selection::caret(at(1, 0)), "a\nb\n", None);
         assert_eq!(texts(&root), vec!["one", "a", "b", "two"]);
         assert_eq!(e.selection.unwrap().focus, at(3, 0));
+    }
+
+    #[test]
+    fn multi_line_paste_in_a_cell_preserves_the_tail_and_replays() {
+        let table = Table::from_text(&[vec!["leftRIGHT".into(), "other".into()]], Default::default());
+        let mut root = vec![Block::Table(table), Block::Paragraph(Paragraph::text("after"))];
+        let before = root.clone();
+        let start = Pos::new(Path(vec![0, 0, 0, 0]), 4);
+        let props = RunProps { bold: Some(true), ..Default::default() };
+        let e = insert_text(&mut root, &Selection::caret(start), "one\n\nthree", Some(&props));
+        let cell = blocks_at(&root, &[0, 0, 0]).unwrap();
+        assert_eq!(texts(cell), ["leftone", "", "threeRIGHT"]);
+        assert_eq!(e.selection.unwrap().focus, Pos::new(Path(vec![0, 0, 0, 2]), 5));
+        let Block::Paragraph(p) = &cell[2] else { panic!() };
+        assert_eq!(p.runs().next().unwrap().props.bold, Some(true));
+        assert_eq!(p.runs().nth(1).unwrap().props.bold, None);
+        let after = root.clone();
+        for splice in e.splices.iter().rev() {
+            splice.undo(&mut root);
+        }
+        assert_eq!(root, before);
+        for splice in &e.splices {
+            splice.apply(&mut root);
+        }
+        assert_eq!(root, after);
     }
 
     #[test]
