@@ -25,7 +25,6 @@ const ok = {
   'keysFromEvent': 'function keysFromEvent(e) { return `${e.shiftKey ? "⇧" : ""}${key}` }',
   'withKeys in IconButton': `const b = <IconButton label={on ? 'Hide' : withKeys('Replace', 'replace')} />`,
   'withKeys in shortcut()': `const b = <button title={shortcut(withKeys('Link', 'docx.link'))} />`,
-  'plugin keyLabel()': `const b = keyLabel('Redo', isMac ? '\\u21e7\\u2318Z' : '\\u2318Y')`,
   'comments': `// ⌘K opens it\n/** ⇧⌘N */ const x = 1`,
 }
 for (const [name, code] of Object.entries(ok)) {

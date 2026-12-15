@@ -59,11 +59,10 @@ jobs:
               exit 1
             fi
           else
-            # Downloaded plugins (not bundled with the app, not the template) without a release yet.
+            # Downloaded plugins (not the template) without a release yet.
             for dir in plugins/*/; do
               id="$(basename "$dir")"
               [ -f "$dir/plugin.json" ] && [ "$id" != template ] || continue
-              [ "$(node -p "!!require('./$dir/plugin.json').bundled")" = false ] || continue
               gh release view "plugin-$id-$(versionOf "$id")" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || list="$list $id"
             done
           fi

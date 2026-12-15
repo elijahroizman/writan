@@ -1,8 +1,6 @@
-// Every plugin Writan knows about.
-// Built-in plugins ship with the app and are always on. Word, PowerPoint, PDF, Markdown and text
-// have their editors in src/editors. Images is built in too, but its viewer is a plugin bundle
-// (`"bundled": true` in plugins/images/plugin.json): the app build copies it to /plugins/images/
-// and PluginEditor loads it from there.
+// Every document type Writan knows about, grouped into built-in sets and optional plugins.
+// Built-in sets (Office, PDF, Markdown, Plain text, Images) ship with the app in src/editors
+// and are always on.
 // Optional plugins are off until turned on in Settings or the setup screen. A `download` plugin
 // is fetched as a signed archive from the Writan GitHub release (see src-tauri/src/plugins.rs
 // and plugins/README.md). LaTeX is the only one.
@@ -10,7 +8,6 @@
 import type { ComponentType } from 'react'
 import { FileCode2, FileSpreadsheet, FileText, FileType2, Image as ImageIcon, NotepadText, Presentation, Sheet, Sigma } from 'lucide-react'
 import latex from '../../plugins/latex/plugin.json'
-import images from '../../plugins/images/plugin.json'
 
 export interface KindInfo {
   id: string
@@ -185,7 +182,7 @@ export const PLUGINS: PluginInfo[] = [
     id: 'images',
     name: 'Images',
     description: 'View PNG, JPEG, HEIC, WebP, AVIF, GIF, BMP, TIFF, SVG, EMF and WMF pictures, mark up copies, and recognize text offline.',
-    homepage: 'https://github.com/elijahroizman/writan/tree/main/plugins/images',
+    homepage: 'https://github.com/elijahroizman/writan',
     license: 'MIT, LGPL-3.0',
     source: { type: 'builtin' },
     kinds: [
@@ -194,7 +191,7 @@ export const PLUGINS: PluginInfo[] = [
         prose: 'image',
         label: 'Image',
         short: 'Image',
-        extensions: images.extensions,
+        extensions: ['png', 'jpg', 'jpeg', 'heic', 'heif', 'webp', 'avif', 'gif', 'bmp', 'tif', 'tiff', 'ico', 'svg', 'emf', 'wmf'],
         color: 'var(--kind-image)',
         icon: ImageIcon,
         untitled: 'Untitled Image',

@@ -4,7 +4,7 @@
 
 - [What each editor can do](user/features.md), including sharing, AI agents and files on your other computers
 - [Keyboard shortcuts](user/keyboard-shortcuts.md)
-- [Plugins: images and LaTeX](user/plugins.md)
+- [Plugins: LaTeX](user/plugins.md)
 - [Updating, and the Linux repositories](user/updating.md)
 - [What it doesn't do yet](user/limitations.md)
 - [Privacy and usage data](../PRIVACY.md)
