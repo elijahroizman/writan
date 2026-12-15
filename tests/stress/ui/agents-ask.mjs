@@ -28,7 +28,7 @@ const { browser, page, logs } = await launch({
     window.__askNative = {
       listen: async (event, f) => event === 'agent-run-ended' && listeners.push(f),
       invoke: async (cmd, args) => {
-        if (cmd === 'agents_installed') return { mcp: args.agent !== 'antigravity', skill: true, present: true }
+        if (cmd === 'agents_installed') return { mcp: ['claude', 'codex', 'grok', 'hermes', 'pi'].includes(args.agent), skill: true, present: true }
         if (cmd === 'agents_launch') {
           if (window.__launchError) throw window.__launchError
           // Finding the command can take a while (a login shell); the run counts from then on.
@@ -56,8 +56,8 @@ const { browser, page, logs } = await launch({
 })
 await page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), `ws://127.0.0.1:${PORT}`)
 
-/** The agent: an MCP client at the address Writan launched it with. */
-async function agentAt(url) {
+/** The agent: an MCP client at `url`, named as its MCP client names itself. */
+async function agentAt(url, client = 'claude-code') {
   let session = null
   let id = 0
   const post = async (body) => {
@@ -69,7 +69,7 @@ async function agentAt(url) {
     if (res.headers.get('mcp-session-id')) session = res.headers.get('mcp-session-id')
     return res.status === 202 ? null : res.json()
   }
-  await post({ jsonrpc: '2.0', id: ++id, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '1' } } })
+  await post({ jsonrpc: '2.0', id: ++id, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: client, version: '1' } } })
   await post({ jsonrpc: '2.0', method: 'notifications/initialized' })
   return {
     call: async (name, args = {}) => {
@@ -101,7 +101,9 @@ try {
   check('⌘J opens the box', await box.isVisible())
   await box.getByRole('radio', { name: 'Codex' }).waitFor()
   const offered = await box.getByRole('radio').evaluateAll((r) => r.map((x) => x.getAttribute('aria-label')))
-  check('it offers only the connected agents', offered.join() === 'Claude Code,Codex', offered.join())
+  check('it offers only the connected agents', offered.join() === 'Claude Code,Codex,Grok Build,Hermes Agent,Pi', offered.join())
+  const room = await box.locator('.ask-input').evaluate((el) => el.getBoundingClientRect().width)
+  check('with five logos, the text still has room', room >= 240, String(room))
   await page.keyboard.type('Make this a table')
   await page.keyboard.press('Escape')
   await box.waitFor({ state: 'hidden' })
@@ -203,13 +205,40 @@ try {
   check('a run stopped while its command is found never starts', (await launches()).length === 2 && (await page.locator('.ask-note').count()) === 0)
   await page.evaluate(() => (window.__launchDelay = 0))
 
+  // Grok Build, Hermes Agent and Pi, like Antigravity, can't be given an address for one run:
+  // each comes at the address it was set up with, under its own MCP client name, and is known as
+  // the run's agent when it joins.
+  for (const [id, product, name, client] of [['pi', 'Pi', 'Pi', 'pi'], ['grok', 'Grok Build', 'Grok', 'grok-shell-writan'], ['hermes', 'Hermes Agent', 'Hermes', 'hermes-agent']]) {
+    const before = (await launches()).length
+    await page.keyboard.press('Control+J')
+    await box.waitFor()
+    await box.getByRole('radio', { name: product }).click()
+    await page.keyboard.type('Shorten this')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction((n) => window.__launches.length === n, before + 1)
+    const run = (await launches())[before]
+    check(`${product} starts`, run.agent === id, JSON.stringify(run))
+    const agent = await agentAt(`http://127.0.0.1:${PORT}/mcp/agents-test-token`, client)
+    await agent.call('read_document', { document: tab })
+    await agent.call('format_text', { document: tab, from: 2, italic: true })
+    await tag.waitFor()
+    check(`joining the document makes ${name} the run’s agent`, (await tag.innerText()).includes(name))
+    await note.waitFor({ state: 'hidden' })
+    check('with the stop button on its caret', (await page.getByRole('button', { name: `Stop ${name}` }).count()) === 1)
+    await end(run.run, { reply: 'Shortened it.' })
+    await tag.waitFor({ state: 'hidden' })
+    await page.waitForFunction(() => !(window.__collab?.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId]?.peers ?? []).some((p) => p.agent))
+    check('and its run’s end takes it out', !(await peers()).some((p) => p.agent) && (await note.innerText()).includes('Shortened it.'))
+    await page.getByRole('button', { name: 'Close', exact: true }).click()
+  }
+
   // Closing the document stops its agent.
   await page.keyboard.press('Control+J')
   await box.waitFor()
   await page.keyboard.type('Shorten this')
   await page.keyboard.press('Enter')
-  await page.waitForFunction(() => window.__launches.length === 3)
-  const l4 = (await launches())[2]
+  await page.waitForFunction(() => window.__launches.length === 6)
+  const l4 = (await launches())[5]
   // Closed without asking about saving it.
   await page.evaluate((tab) => {
     const ws = window.__workspace.useWorkspace
@@ -231,8 +260,8 @@ try {
   await box.waitFor()
   await page.keyboard.type('Make it shorter')
   await page.keyboard.press('Enter')
-  await page.waitForFunction(() => window.__launches.length === 4)
-  const l5 = (await launches())[3]
+  await page.waitForFunction(() => window.__launches.length === 7)
+  const l5 = (await launches())[6]
   check('the prompt has the words picked in the shape', /slide 1, shape "[^"]+" “[^”]+”, typing, this text:\n“Presentation title”/.test(l5.prompt), l5.prompt)
 } catch (err) {
   check('ran to the end', false, String(err?.stack ?? err))
