@@ -277,16 +277,23 @@ export const SlideCanvas = memo(function SlideCanvas({ engine, scale, padding = 
       const { clientX: x, clientY: y } = e
       const anchor = [word.path, word.start]
       const focus = [word.path, word.end]
-      // The word is selected, as other apps do. A word in a group can't be, as its text isn't
-      // edited in place, and the correction replaces the word wherever it is.
-      run({ cmd: 'selectText', id: Number(word.frame), anchor, focus })
       const slide = engine.slides[st.active]?.id
-      // Only while the word is still where it was: typing may have moved it since.
+      // Only while the same whole word is still where it was: typing may have changed it since.
+      const letter = (c: string | undefined) => !!c && /[\p{L}\p{M}\p{N}]/u.test(c)
       const stillThere = () =>
         engine.slides[engine.state.active]?.id === slide &&
         (JSON.parse(engine.doc.slideText()) as { frame: string; path: number[]; text: string }[]).some(
-          (t) => t.frame === word.frame && t.path.join() === word.path.join() && t.text.slice(word.start, word.end) === word.word,
+          (t) =>
+            t.frame === word.frame &&
+            t.path.join() === word.path.join() &&
+            t.text.slice(word.start, word.end) === word.word &&
+            !letter(t.text[word.start - 1]) &&
+            !letter(t.text[word.end]),
         )
+      if (!stillThere()) return
+      // The word is selected, as other apps do. A word in a group can't be, as its text isn't
+      // edited in place, and the correction replaces the word wherever it is.
+      run({ cmd: 'selectText', id: Number(word.frame), anchor, focus })
       void spellingMenu(word.word, (w) => stillThere() && run({ cmd: 'replaceText', id: Number(word.frame), anchor, focus, text: w })).then(
         (items) => items.length && setMenu({ x, y, items }),
       )
