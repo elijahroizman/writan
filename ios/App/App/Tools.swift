@@ -6,6 +6,9 @@ import WebKit
 struct DocumentBar: ToolbarContent {
     let model: Workspace
     let doc: Document
+    /// The Duo's side column. The title opens the same menu, so the column leaves out More
+    /// and never shows it beside the system's own overflow button.
+    let vertical: Bool
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .navigationBarLeading) {
@@ -42,11 +45,26 @@ struct DocumentBar: ToolbarContent {
                         })
                 }.accessibilityLabel(doc.shared ? "People" : "Share")
             }
-            ToolbarItem(id: "more", placement: .navigationBarTrailing) {
-                Button { model.panel = .more } label: { Image(systemName: "ellipsis") }
-                    .accessibilityLabel("More")
+            if !vertical {
+                ToolbarItem(id: "more", placement: .navigationBarTrailing) {
+                    Button { model.panel = .more } label: { Image(systemName: "ellipsis") }
+                        .accessibilityLabel("More")
+                }
             }
         }
+    }
+}
+
+/// Reports whether the system puts the bars in a side column, as on the Duo's outer screen.
+@available(iOS 27.1, *)
+struct VerticalBars: View {
+    @Environment(\.toolbarVerticalEdge) private var edge
+    @Binding var vertical: Bool
+
+    var body: some View {
+        Color.clear
+            .onAppear { vertical = edge != nil }
+            .onChange(of: edge != nil) { vertical = $0 }
     }
 }
 
