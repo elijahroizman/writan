@@ -1127,6 +1127,23 @@ impl MovedRange<'_> {
     }
 }
 
+/// The formula with table `old` called `new`: `Sales[Amount]` and a bare `Sales` both follow.
+/// `None` when the formula doesn't name the table, or can't be read.
+pub fn rename_table(src: &str, old: &str, new: &str) -> Option<String> {
+    let toks = lex(src).ok()?;
+    let mut out: Option<String> = None;
+    for (i, (tok, span)) in toks.iter().enumerate().rev() {
+        let len = match tok {
+            Tok::Table(r) if r.table.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(old)) => old.len(),
+            // A name on its own, not a function's.
+            Tok::Ident(word) if word.eq_ignore_ascii_case(old) && !matches!(toks.get(i + 1), Some((Tok::Open, _))) => word.len(),
+            _ => continue,
+        };
+        out.get_or_insert_with(|| src.to_string()).replace_range(span.start..span.start + len, new);
+    }
+    out
+}
+
 /// The formula as it reads copied `rows` down and `cols` across: relative references move,
 /// absolute ones (`$A$1`) stay. A reference moved off the sheet becomes `#REF!`.
 pub fn shift(src: &str, rows: i64, cols: i64) -> Result<String, String> {
