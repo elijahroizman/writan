@@ -156,6 +156,15 @@ const init =
     ? () => {
         localStorage.setItem('workspace.engineTiming', '1')
         localStorage.setItem('workspace.recents', JSON.stringify([{ path: '/notes/Ideas.md', kind: 'md', openedAt: Date.now() }]))
+        // Home can be visible before its font arrives. Track the last layout of the first
+        // New button, whose width follows its label, without forcing a layout to read it.
+        const mounted = new MutationObserver(() => {
+          const button = document.querySelector('.home-new-btn')
+          if (!button) return
+          mounted.disconnect()
+          new ResizeObserver(() => { window.__homeLayoutMs = performance.now() }).observe(button)
+        })
+        mounted.observe(document, { childList: true, subtree: true })
       }
     : () => localStorage.setItem('workspace.engineTiming', '1')
 const phone = type === 'mobile' || type === 'ios'
@@ -310,10 +319,13 @@ try {
   } else if (type === 'startup') {
     await page.waitForTimeout(2600)
     const startupMainThread = await finishProbe(page)
+    const homeLayoutMs = await page.evaluate(() => window.__homeLayoutMs)
+    if (!homeLayoutMs) failures.push('Home did not lay out its New buttons')
     const resources = await page.evaluate(() => performance.getEntriesByType('resource').map((r) => ({ encoded: r.encodedBodySize, transfer: r.transferSize })))
     const out = {
       type,
       appMs,
+      homeLayoutMs,
       resources: resources.length,
       encodedBytes: resources.reduce((a, r) => a + r.encoded, 0),
       transferBytes: resources.reduce((a, r) => a + r.transfer, 0),
@@ -558,6 +570,40 @@ try {
       return { jumpMedianMs: times[Math.floor(times.length / 2)] }
     })
     console.log(JSON.stringify({ type, file, ...stats, errors: logs, failures }, null, 2))
+  } else if (type === 'pdf-copy') {
+    // Select more pages than the viewer keeps in memory. Time Copy until the app hands off
+    // the text, without writing a benchmark document to the user's clipboard.
+    const file = `${root}generated/large-document.pdf`
+    await open(page, file)
+    await page.waitForSelector('.page[data-loaded="true"] .text-layer[data-ready]', { timeout: 60000 })
+    await page.locator('.pdf-container').focus()
+    await page.keyboard.press('ControlOrMeta+a')
+    await page.waitForSelector('.text-selected')
+    const copyMs = await page.evaluate(async () => {
+      let copied
+      const capture = (text) => {
+        copied = { text, end: performance.now() }
+      }
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text) => capture(text) } })
+      const data = new DataTransfer()
+      const event = new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: data })
+      const start = performance.now()
+      document.activeElement.dispatchEvent(event)
+      if (!event.defaultPrevented) throw Error('The PDF viewer did not handle Copy')
+      if (data.getData('text/plain')) capture(data.getData('text/plain'))
+      while (!copied) {
+        if (performance.now() - start > 30000) throw Error('Copy did not finish')
+        await new Promise(requestAnimationFrame)
+      }
+      const tokens = copied.text.match(/pdfpage\d{3}row\d{2}/g) ?? []
+      if (tokens.length !== 150 * 18) throw Error(`Copied ${tokens.length} of 2700 rows`)
+      for (const [i, token] of tokens.entries()) {
+        const page = String(Math.floor(i / 18) + 1).padStart(3, '0')
+        if (token !== `pdfpage${page}row${String(i % 18).padStart(2, '0')}`) throw Error(`Unexpected copy order at ${token}`)
+      }
+      return copied.end - start
+    })
+    console.log(JSON.stringify({ type, file, copyMs, errors: logs, failures }, null, 2))
   } else if (type === 'pdf') {
     const file = target ?? `${root}generated/large-document.pdf`
     if (warm) await page.waitForTimeout(3000)
@@ -740,6 +786,30 @@ try {
     if (scrollMs == null) failures.push('no page in view could be selected after scrolling')
     console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, textMs, scrollMs, selectMs, heapMb, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'xlsx-markdown') {
+    const file = target ?? `${root}generated/normal-sheet.xlsx`
+    await open(page, file)
+    await page.waitForSelector('.sg-cells > *', { timeout: 30000 })
+    const stats = await page.evaluate(async () => {
+      const { convert } = await window.__loadPdfOcrTestApi()
+      const { activeId } = window.__workspace.useWorkspace.getState()
+      const e = window.__sheets
+      e.run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: 'New|draft' })
+      window.__fake.savePath = '/draft.md'
+      const save = await window.__perfProbe.measure(() => convert.convertAndDeliver(activeId, 'md', 'save'))
+      const bytes = window.__fake.files.get('/draft.md')
+      const text = new TextDecoder().decode(bytes)
+      if (!save.result || !text.startsWith('| New\\|draft | 99 |') || !text.endsWith(`| ${e.geometryOf(0).info.content[0] * 97 + 20} |\n`)) {
+        throw new Error('Markdown export lost the edited first cell or the last row')
+      }
+      let copied
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (s) => { copied = s } } })
+      const copy = await window.__perfProbe.measure(() => convert.copyTabAsMarkdown(activeId))
+      if (copied !== text) throw new Error('Copied and saved Markdown differ')
+      return { exportMs: save.ms, copyMs: copy.ms, outputBytes: bytes.length, save: save.mainThread, copy: copy.mainThread }
+    })
+    const { save, copy, ...metrics } = stats
+    console.log(JSON.stringify({ type, file, appMs, ...metrics, mainThread: summarizeMainThread({ save, copy }), errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-csv') {
     const file = target ?? `${root}generated/normal-sheet.xlsx`
     await open(page, file)

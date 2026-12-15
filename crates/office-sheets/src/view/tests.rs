@@ -37,9 +37,47 @@ fn export_csv_defers_sparse_expansion_and_missing_results() {
     view.set_input(0, CellRef::new(0, 0), "=2+3");
     view.sheets_mut()[0].cell_mut(CellRef::new(0, 0)).value = Value::Empty;
     assert!(view.export_csv().unwrap().is_none());
+    assert!(view.export_markdown().unwrap().is_none());
     let mut view = SheetsView::blank(Kind::Sheets);
     view.sheets_mut()[0].set(CellRef::new(900_000, 0), Value::Number(1.));
     assert!(view.export_csv().unwrap().is_none());
+    assert!(view.export_markdown().unwrap().is_none());
+}
+
+#[test]
+fn export_markdown_uses_live_values_without_marking_saved() {
+    let mut view = SheetsView::blank(Kind::Sheets);
+    view.set_input(0, CellRef::new(0, 0), "tea|coffee");
+    view.set_input(0, CellRef::new(0, 1), "=2+3");
+    view.set_input(0, CellRef::new(2, 1), "a\r\nb");
+    let revision = view.revision();
+    assert_eq!(view.export_markdown().unwrap().unwrap(), "| tea\\|coffee | 5 |\n| --- | --- |\n|  |  |\n|  | a<br>b |\n");
+    assert!(view.is_dirty());
+    assert_eq!(view.revision(), revision);
+}
+
+#[test]
+fn export_markdown_counts_repeated_text_and_defers_rich_cells() {
+    let mut view = SheetsView::blank(Kind::Sheets);
+    let text = Value::Text("x".repeat(24_000).into());
+    for row in 0..100 {
+        view.sheets_mut()[0].set(CellRef::new(row, 0), text.clone());
+    }
+    assert!(view.export_markdown().unwrap().is_none());
+    let mut view = SheetsView::blank(Kind::Sheets);
+    view.sheets_mut()[0].set(CellRef::new(0, 0), Value::Rich(vec![office_core::model::Run::default()].into()));
+    assert!(view.export_markdown().unwrap().is_none());
+}
+
+#[test]
+fn export_markdown_bounds_all_visible_rectangles() {
+    let mut view = SheetsView::blank(Kind::Sheets);
+    view.sheets_mut()[0].set(CellRef::new(999, 299), Value::Number(1.));
+    view.sheets_mut().push(Sheet::new("Second"));
+    view.sheets_mut()[1].set(CellRef::new(999, 299), Value::Number(1.));
+    assert!(view.export_markdown().unwrap().is_none());
+    view.sheets_mut()[1].hidden = true;
+    assert!(view.export_markdown().unwrap().is_some());
 }
 
 #[test]

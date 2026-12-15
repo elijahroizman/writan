@@ -129,7 +129,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   private visiblePageListeners = new Set<() => void>()
   private revisionList: { revision: number; list: Revision[] } | null = null
   private progressive = false
-  private progressiveTimer: number | null = null
+  private cancelProgressive: (() => void) | null = null
   private lastPaginationVersion = -1
 
   /** Lays the document out again once the math font arrives. */
@@ -320,25 +320,29 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   finishProgressive() {
     if (!this.progressive) return
     this.progressive = false
-    if (this.progressiveTimer !== null) window.clearTimeout(this.progressiveTimer)
-    this.progressiveTimer = null
+    this.cancelProgressive?.()
     const sizes = this.doc.layoutComplete()
     if (sizes !== 'null') this.refresh(true, sizes)
   }
 
-  /** Lets the first progressive pages paint, then lays out the rest of the document. */
+  /** Give the prefix a frame on screen before laying out the rest of the document. */
   progressivePainted() {
-    if (!this.progressive || this.progressiveTimer !== null) return
-    this.scheduleProgressive()
-  }
-
-  private scheduleProgressive() {
-    // Give the partial pages a real chance to reach the screen before the rest of a large
-    // document takes the main thread again. An edit or close cancels this timer.
-    this.progressiveTimer = window.setTimeout(() => {
-      this.progressiveTimer = null
-      this.finishProgressive()
-    }, 400)
+    if (!this.progressive || this.cancelProgressive) return
+    const finish = () => this.finishProgressive()
+    // Frames can stop in a hidden view. Keep the old deadline as a fallback.
+    const timer = window.setTimeout(finish, 400)
+    // The first callback precedes paint and the next can run before that paint reaches the
+    // screen after a slow open. Leave a frame to interact with the prefix before paginating.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(finish)
+      })
+    })
+    this.cancelProgressive = () => {
+      cancelAnimationFrame(frame)
+      window.clearTimeout(timer)
+      this.cancelProgressive = null
+    }
   }
 
   /** Draws a page directly as escaped HTML, with any new styles synced, for the screen. `null` when unchanged. */
@@ -435,7 +439,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   }
 
   protected override beforeDispose() {
-    if (this.progressiveTimer !== null) window.clearTimeout(this.progressiveTimer)
+    this.cancelProgressive?.()
     this.visiblePageListeners.clear()
   }
 }

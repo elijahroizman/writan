@@ -59,7 +59,7 @@ const SCENARIOS = ios ? [
 ] : mobile ? [
   { name: 'iPhone library and Word', type: 'mobile', metrics: [ms('appMs', 30), ms('appearanceMs', 30), ms('openMs', 25), ms('medianKeyMs', 1), ms('p95KeyMs', 2), ms('scrollMs', 34), ms('saveMs', 15), ms('exportMs', 40), ...mem] },
 ] : [
-  { name: 'startup', type: 'startup', metrics: [{ key: 'encodedBytes', unit: 'B', ratio: 1.03, floor: 8192 }, ms('appMs', 30), ...mem] },
+  { name: 'startup', type: 'startup', metrics: [{ key: 'encodedBytes', unit: 'B', ratio: 1.03, floor: 8192 }, ms('appMs', 30), ms('homeLayoutMs', 16), ...mem] },
   { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 25), ms('medianKeyMs', 1), ms('scrollMs', 34, 1.5), ms('saveMs', 10), ...mem] },
   { name: 'Word typing above a table', type: 'docx-typing', metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), ...mem] },
   { name: 'edited Word document to PDF', type: 'docx-pdf', metrics: [ms('exportMs', 40), ...mem] },
@@ -70,6 +70,8 @@ const SCENARIOS = ios ? [
   { name: 'note with equations', type: 'markdown', file: 'equations-notes.md', metrics: [ms('firstPaintMs', 25), ms('mathPaintMs', 25), ms('medianKeyMs', 4, 1.5), ms('medianPreviewMs', 17), ...mem] },
   { name: 'long note', type: 'markdown', metrics: [ms('firstPaintMs', 40), ms('medianKeyMs', 10, 1.5), ms('medianPreviewMs', 17), ...mem] },
   { name: 'large sheet', type: 'xlsx', metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 1), ms('saveMs', 20), ...mem] },
+  { name: 'edited workbook to Markdown', type: 'xlsx-markdown', metrics: [ms('exportMs', 15), ms('copyMs', 15), ...mem] },
+  { name: 'large edited workbook to Markdown', type: 'xlsx-markdown', file: 'large-sheet.xlsx', metrics: [ms('exportMs', 25), ms('copyMs', 25), ...mem] },
   { name: 'edited workbook to CSV', type: 'xlsx-csv', metrics: [ms('csvMs', 15), ...mem] },
   { name: 'large edited workbook to CSV', type: 'xlsx-csv', file: 'large-sheet.xlsx', metrics: [ms('csvMs', 25), ...mem] },
   { name: 'formula workbook', type: 'formula-xlsx', metrics: [ms('firstPaintMs', 25), ms('localEditMedianMs', 2), ms('globalEditMedianMs', 8), ms('saveMs', 15), ...mem] },
@@ -78,6 +80,7 @@ const SCENARIOS = ios ? [
   // In WebKit a search races the text the viewer reads in the background, so its time varies up
   // to 5 times between runs of one build.
   { name: 'long PDF', type: 'pdf', metrics: [ms('firstPaintMs', 30), ...(webkit ? [] : [ms('searchMs', 40), ms('repeatSearchMs', 20)]), ...mem] },
+  { name: 'long PDF, copying all text', type: 'pdf-copy', metrics: [ms('copyMs', 40), ...mem] },
   { name: 'normal PDF, selecting text', type: 'pdf-select', file: 'normal-paper.pdf', metrics: [ms('firstPaintMs', 30), ms('textMs', 30), ms('scrollMs', 34, 1.5), ms('selectMs', 40), ...mem] },
   { name: 'normal PDF, zoom to sharp text', type: 'pdf-zoom', file: 'normal-paper.pdf', metrics: [ms('zoomMs', 34), ...mem] },
   { name: 'PDF export', type: 'pdf-export', metrics: [ms('wordImageHeavy.ms', 40), ms('slidesLarge.ms', 40), ms('imagesBatch12.ms', 25), ...mem] },

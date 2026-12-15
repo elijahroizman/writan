@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use office_core::convert::{plain_text, to_kind};
+use office_core::markdown::{escape_pipe_cell, normalize_markdown, sheets_to_markdown};
 use office_core::model::{
     Block, Body, BreakKind, Document, Frame, FrameContent, Inline, Kind, Link, ParaProps, Paragraph, Run, RunProps, Slide, Strike, Table,
     Value,
@@ -159,7 +160,7 @@ pub fn document_to_markdown(doc: &Document) -> office_core::Result<String> {
     let raw = match &doc.body {
         Body::Flow { blocks } => word_to_markdown(doc, blocks),
         Body::Slides { slides, .. } => slides_to_markdown(doc, slides),
-        Body::Workbook { sheets } => sheets_to_markdown(sheets)?,
+        Body::Workbook { sheets } => return sheets_to_markdown(sheets),
     };
     Ok(normalize_markdown(&raw))
 }
@@ -826,10 +827,6 @@ fn table_to_markdown(doc: Option<&Document>, table: &Table) -> String {
     out.trim_end().to_string()
 }
 
-fn escape_pipe_cell(s: &str) -> String {
-    s.trim().replace('|', "\\|").replace('\r', "").replace('\n', "<br>")
-}
-
 // ── Slides → Markdown
 
 fn slides_to_markdown(doc: &Document, slides: &[Slide]) -> String {
@@ -984,72 +981,6 @@ fn slide_para_inline_markdown(p: &Paragraph) -> String {
         }
     }
     out
-}
-
-// ── Sheets → Markdown
-
-fn sheets_to_markdown(sheets: &[office_core::model::Sheet]) -> office_core::Result<String> {
-    let visible: Vec<_> = sheets.iter().filter(|s| !s.hidden).collect();
-    let multi = visible.len() > 1;
-    let mut out = String::new();
-    for sheet in visible {
-        let rows = sheet.to_text_rows()?;
-        if multi {
-            out.push_str(&format!("## {}\n\n", sheet.name));
-        }
-        if rows.is_empty() {
-            continue;
-        }
-        let max_cols = rows.iter().map(Vec::len).max().unwrap_or(0);
-        if max_cols == 0 {
-            continue;
-        }
-        let write_row = |out: &mut String, row: &[String]| {
-            out.push('|');
-            for c in 0..max_cols {
-                let cell = row.get(c).map(|s| escape_pipe_cell(s)).unwrap_or_default();
-                out.push(' ');
-                out.push_str(&cell);
-                out.push_str(" |");
-            }
-            out.push('\n');
-        };
-        write_row(&mut out, &rows[0]);
-        out.push('|');
-        for _ in 0..max_cols {
-            out.push_str(" --- |");
-        }
-        out.push('\n');
-        for r in rows.iter().skip(1) {
-            write_row(&mut out, r);
-        }
-        out.push('\n');
-    }
-    Ok(out)
-}
-
-fn normalize_markdown(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut blank_run = 0usize;
-    for raw_line in s.replace("\r\n", "\n").replace('\r', "\n").lines() {
-        let line = raw_line.trim_end();
-        if line.is_empty() {
-            blank_run += 1;
-            if blank_run <= 1 && !out.is_empty() {
-                out.push('\n');
-            }
-        } else {
-            blank_run = 0;
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    let trimmed = out.trim_end_matches('\n');
-    if trimmed.is_empty() {
-        String::new()
-    } else {
-        format!("{trimmed}\n")
-    }
 }
 
 // ── Markdown / Plain Text → Word
