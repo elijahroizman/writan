@@ -322,7 +322,7 @@ function apply() {
   applyCss(theme.css)
   void applyBackground(theme)
   applyPageColors()
-  if (isTauri && isWindows) void paintWindowChrome()
+  if (isTauri && isWindows) void syncWindowTheme()
   syncOmarchyIcon()
 }
 
@@ -360,44 +360,11 @@ function applyPageColors() {
   setPageColors({ page: style.getPropertyValue('--page').trim(), ink: style.getPropertyValue('--page-ink').trim() })
 }
 
-let colorProbeCtx: CanvasRenderingContext2D | null = null
-/** "#rrggbb" for a CSS color, resolved without mutating the DOM. */
-function hexOf(color: string) {
-  let raw = color.trim()
-  const varMatch = /^var\((--[^,)]+)(?:,\s*([^)]+))?\)$/.exec(raw)
-  if (varMatch) {
-    raw = getComputedStyle(document.documentElement).getPropertyValue(varMatch[1]).trim() || (varMatch[2]?.trim() ?? '')
-  }
-  const hex = /^#([0-9a-f]{6})$/i.exec(raw)
-  if (hex) return `#${hex[1].toLowerCase()}`
-  colorProbeCtx ??= document.createElement('canvas').getContext('2d')
-  if (colorProbeCtx) {
-    colorProbeCtx.fillStyle = '#000000'
-    colorProbeCtx.fillStyle = raw
-    const out = colorProbeCtx.fillStyle
-    if (out.startsWith('#')) return out.toLowerCase()
-    const m = out.match(/\d+(\.\d+)?/g)?.map(Number)
-    if (m && m.length >= 3) {
-      return `#${m
-        .slice(0, 3)
-        .map((v) => Math.round(v).toString(16).padStart(2, '0'))
-        .join('')}`
-    }
-  }
-  return '#000000'
-}
-
-/** Windows draws the title and menu bars itself; give them the tab bar's colors so the top of the window is one band. */
-async function paintWindowChrome() {
+/** Popup menus, dialogs and WebView2's own controls on Windows follow the app's light or dark. */
+async function syncWindowTheme() {
   const { themeMode } = useWorkspace.getState()
   const { invoke } = await import('@tauri-apps/api/core')
-  await invoke('set_window_chrome', {
-    background: hexOf('var(--chrome)'),
-    text: hexOf('var(--fg)'),
-    hot: hexOf('var(--field-hover)'),
-    disabled: hexOf('var(--fg-faint)'),
-    theme: themeMode === 'system' ? null : themeMode,
-  }).catch((err) => console.warn('Window colors', err))
+  await invoke('set_window_theme', { theme: themeMode === 'system' ? null : themeMode }).catch((err) => console.warn('Window theme', err))
 }
 
 /** Applies now, and again whenever the appearance or the theme changes. */

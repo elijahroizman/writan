@@ -3,6 +3,10 @@
 //! The app sends its own PNG when the color theme tints the logo (src/lib/app-icon.ts draws it);
 //! otherwise one of the three bundled looks is used.
 //!
+//! On Windows the taskbar and Alt+Tab show the window's big icon, which Tauri's `set_icon` leaves
+//! alone (it sets only the small one), so `set_windows_icons` sets both. A button that shows a
+//! Writan shortcut's icon gets it again once the shortcut has changed (`refresh_taskbar_buttons`).
+//!
 //! Beyond updating the live Dock or window icon, each desktop OS also persists the choice so it
 //! stays after Writan quits:
 //! - macOS sets (or clears) a custom icon on the `.app` bundle via `NSWorkspace`, without touching
@@ -35,11 +39,24 @@ const STATE_FILE: &str = "app-icon.json";
 #[cfg(not(target_os = "macos"))]
 static SYNC: Mutex<()> = Mutex::new(());
 
+/// A bundled look, on the grid of the bundled icons: Apple's inset tile with a shadow on macOS, a
+/// tile filling the canvas on Windows and Linux (scripts/app-icons.mjs draws both).
+#[cfg(target_os = "macos")]
 fn png(variant: &str) -> Result<&'static [u8], String> {
     match variant {
         "dark" => Ok(include_bytes!("../icons/variants/dark.png")),
         "blue" => Ok(include_bytes!("../icons/variants/blue.png")),
         "light" => Ok(include_bytes!("../icons/variants/light.png")),
+        _ => Err(format!("Unknown app icon: {variant}")),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn png(variant: &str) -> Result<&'static [u8], String> {
+    match variant {
+        "dark" => Ok(include_bytes!("../icons/variants/full/dark.png")),
+        "blue" => Ok(include_bytes!("../icons/variants/full/blue.png")),
+        "light" => Ok(include_bytes!("../icons/variants/full/light.png")),
         _ => Err(format!("Unknown app icon: {variant}")),
     }
 }
@@ -115,10 +132,17 @@ pub async fn set_app_icon<R: tauri::Runtime>(
         let width = image.width();
         let height = image.height();
         #[cfg(target_os = "linux")]
-        let image = window_icon(image, &rgba);
-        for window in app.webview_windows().into_values() {
-            window.set_icon(image.clone()).map_err(|e| e.to_string())?;
+        {
+            let image = window_icon(image, &rgba);
+            for window in app.webview_windows().into_values() {
+                window.set_icon(image.clone()).map_err(|e| e.to_string())?;
+            }
         }
+        #[cfg(windows)]
+        let windows = {
+            let _ = image;
+            set_windows_icons(&app, &rgba, width, height)?
+        };
         if !tauri::is_dev() {
             if let Some(config_dir) = config_dir {
                 let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -131,6 +155,9 @@ pub async fn set_app_icon<R: tauri::Runtime>(
                 .await;
             }
         }
+        // After the shortcuts have the new icon: the taskbar takes it from them.
+        #[cfg(windows)]
+        refresh_taskbar_buttons(&app, windows);
         Ok(())
     }
 }
@@ -643,6 +670,155 @@ fn persist_linux_icon(
 // Windows: content-hashed `.ico` + updating existing Writan shortcuts
 // ---------------------------------------------------------------------------
 
+/// The icons Writan made and set on its windows, as raw `HICON`s, freed once replaced.
+#[cfg(windows)]
+static WINDOW_ICONS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+/// Sets the small (caption) and big (taskbar, Alt+Tab) icons on every window, each drawn at the
+/// size Windows shows it at the window's scale, so neither is a blurry shrink of 512 px. Returns
+/// the windows, for `refresh_taskbar_buttons`.
+#[cfg(windows)]
+fn set_windows_icons<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<Vec<isize>, String> {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateIconFromResourceEx, DestroyIcon, SendMessageW, HICON, ICON_BIG, ICON_SMALL,
+        LR_DEFAULTCOLOR, WM_SETICON,
+    };
+
+    let mut made = Vec::new();
+    let mut result = Ok(());
+    let mut windows = Vec::new();
+    for window in app.webview_windows().into_values() {
+        let Ok(hwnd) = window.hwnd() else { continue };
+        let hwnd = HWND(hwnd.0 as _);
+        windows.push(hwnd.0 as isize);
+        let dpi = match unsafe { GetDpiForWindow(hwnd) } {
+            0 => 96,
+            dpi => dpi,
+        };
+        for (kind, logical) in [(ICON_SMALL, 16), (ICON_BIG, 32)] {
+            let size = (logical * dpi).div_ceil(96);
+            let dib = encode_ico_dib(&resize_rgba(rgba, width, height, size, size), size);
+            let icon = unsafe {
+                CreateIconFromResourceEx(
+                    &dib,
+                    true,
+                    0x0003_0000,
+                    size as i32,
+                    size as i32,
+                    LR_DEFAULTCOLOR,
+                )
+            };
+            match icon {
+                Ok(icon) => {
+                    made.push(icon.0 as isize);
+                    unsafe {
+                        SendMessageW(
+                            hwnd,
+                            WM_SETICON,
+                            Some(WPARAM(kind as usize)),
+                            Some(LPARAM(icon.0 as isize)),
+                        )
+                    };
+                }
+                Err(err) => result = Err(err.to_string()),
+            }
+        }
+    }
+    let old = std::mem::replace(
+        &mut *WINDOW_ICONS.lock().unwrap_or_else(|e| e.into_inner()),
+        made,
+    );
+    for icon in old {
+        let _ = unsafe { DestroyIcon(HICON(icon as _)) };
+    }
+    result.map(|()| windows)
+}
+
+/// The taskbar draws a Writan button with the icon of the Writan shortcut (Start menu, desktop or
+/// pinned) that has its app ID, read once when the button appears, and doesn't look again when
+/// `persist_windows_icon` changes the shortcut. Moving the window to another app ID and back makes
+/// the taskbar build the button again. The ID it ends on is the one the installer gives Writan's
+/// shortcuts, so the button stays with a pinned Writan.
+#[cfg(windows)]
+fn refresh_taskbar_buttons<R: tauri::Runtime>(app: &tauri::AppHandle<R>, windows: Vec<isize>) {
+    let app_id = app.config().identifier.clone();
+    let app = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("taskbar-icon".into())
+        .spawn(move || {
+            let set = |id: String| {
+                let windows = windows.clone();
+                let _ = app.run_on_main_thread(move || {
+                    for hwnd in windows {
+                        set_window_app_id(hwnd, &id);
+                    }
+                });
+            };
+            // Explorer takes a moment to read a changed shortcut's icon: half a second after the
+            // change, a button built again could still get the old one; three seconds after, it
+            // got the new one (Windows 11 24H2). The taskbar has to see the window leave before
+            // it comes back.
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            set(format!("{app_id}.icon"));
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            set(app_id);
+        });
+}
+
+/// Sets a window's AppUserModelID, as Microsoft's sample does: the value in a PROPVARIANT that
+/// owns a CoTaskMem string, which `PropVariantClear` frees after the store copies it.
+#[cfg(windows)]
+fn set_window_app_id(hwnd: isize, id: &str) {
+    use windows::Win32::Foundation::{HWND, PROPERTYKEY};
+    use windows::Win32::System::Com::CoTaskMemAlloc;
+    use windows::Win32::System::Com::StructuredStorage::{
+        PropVariantClear, PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+    };
+    use windows::Win32::System::Variant::VT_LPWSTR;
+    use windows::Win32::UI::Shell::PropertiesSystem::{
+        IPropertyStore, SHGetPropertyStoreForWindow,
+    };
+    use windows_core::{GUID, PWSTR};
+
+    const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3),
+        pid: 5,
+    };
+
+    let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(HWND(hwnd as _)) else {
+            return;
+        };
+        let text = CoTaskMemAlloc(wide.len() * 2) as *mut u16;
+        if text.is_null() {
+            return;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), text, wide.len());
+        let mut value = PROPVARIANT {
+            Anonymous: PROPVARIANT_0 {
+                Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
+                    vt: VT_LPWSTR,
+                    Anonymous: PROPVARIANT_0_0_0 {
+                        pwszVal: PWSTR(text),
+                    },
+                    ..Default::default()
+                }),
+            },
+        };
+        let _ = store.SetValue(&PKEY_APP_USER_MODEL_ID, &value);
+        let _ = store.Commit();
+        let _ = PropVariantClear(&mut value);
+    }
+}
+
 #[cfg(any(windows, test))]
 const WIN_ICONS_DIR: &str = "app-icons";
 #[cfg(any(windows, test))]
@@ -827,7 +1003,8 @@ fn persist_windows_icon(
     };
     use windows::Win32::UI::Shell::{
         FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, SHChangeNotify,
-        SHGetKnownFolderPath, ShellLink, KNOWN_FOLDER_FLAG, SHCNE_UPDATEITEM, SHCNF_PATHW,
+        SHGetKnownFolderPath, ShellLink, KNOWN_FOLDER_FLAG, SHCNE_UPDATEITEM, SHCNF_FLUSH,
+        SHCNF_PATHW,
     };
     use windows_core::{Interface, PCWSTR};
 
@@ -953,9 +1130,10 @@ fn persist_windows_icon(
                 .is_ok()
                 && persist.Save(PCWSTR(lnk_wide.as_ptr()), true).is_ok()
             {
+                // Flush: Explorer has read the new icon before the taskbar is asked to.
                 SHChangeNotify(
                     SHCNE_UPDATEITEM,
-                    SHCNF_PATHW,
+                    SHCNF_PATHW | SHCNF_FLUSH,
                     Some(lnk_wide.as_ptr() as *const core::ffi::c_void),
                     None,
                 );

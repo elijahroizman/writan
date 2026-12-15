@@ -11,8 +11,8 @@
 //!   agent that only has Writan's MCP tools. An agent with a shell can already do what the person
 //!   can, including writing `STATE_FILE`, so the dialog is a check that the person asked for it.
 //! - A badge this file puts on every page from the folder says the interface is changed.
-//! - The way back doesn't need the changed interface: View › Use Writan's Own Interface (macOS and
-//!   Windows), Shift held while Writan starts, `writan --default-frontend`, and the badge.
+//! - The way back doesn't need the changed interface: View › Use Writan's Own Interface (macOS),
+//!   Shift held while Writan starts, `writan --default-frontend`, and the badge.
 //! - The folder has to say it was built for this version (`writan-frontend.json`). After an
 //!   update Writan starts with its own interface and says why.
 //! - A page from the folder that doesn't put anything in `#root` within `START_TIMEOUT` is
@@ -26,7 +26,9 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+#[cfg(target_os = "macos")]
+use std::sync::OnceLock;
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -532,14 +534,17 @@ pub fn back_to_own<R: Runtime>(app: &AppHandle<R>) {
 }
 
 /// Whether a changed interface is in use, for the native menu.
+#[cfg(target_os = "macos")]
 pub fn in_use() -> bool {
     ON.load(Ordering::SeqCst)
 }
 
+#[cfg(target_os = "macos")]
 static MENU_SHORTCUTS: OnceLock<Mutex<std::collections::HashMap<String, String>>> = OnceLock::new();
 
 /// The shortcuts the menu was last built with, so it can be built again with or without the item
 /// that goes back to Writan's own interface.
+#[cfg(target_os = "macos")]
 pub fn remember_shortcuts(keys: &std::collections::HashMap<String, String>) {
     *MENU_SHORTCUTS
         .get_or_init(Default::default)
@@ -548,7 +553,7 @@ pub fn remember_shortcuts(keys: &std::collections::HashMap<String, String>) {
 }
 
 fn rebuild_menu<R: Runtime>(app: &AppHandle<R>) {
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
         let keys = MENU_SHORTCUTS
             .get_or_init(Default::default)
@@ -560,7 +565,7 @@ fn rebuild_menu<R: Runtime>(app: &AppHandle<R>) {
             let _ = crate::menu::set_menu_shortcuts(app2, keys);
         });
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     let _ = app;
 }
 

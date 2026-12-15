@@ -1,7 +1,7 @@
 import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, Menu, Minus, PanelLeft, PanelRight, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
-import { isLinux, isMac, isOmarchy, isTauri, revealInFinder, revealLabel, shortcut } from '../lib/platform'
+import { isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel, shortcut } from '../lib/platform'
 import { NARROW_TITLEBAR, useTileFit } from '../state/tileFit'
 import { displayPath, isRemotePath } from '../lib/remote'
 import { enabledKinds, usePlugins } from '../state/plugins'
@@ -98,13 +98,15 @@ const dragRegion = isOmarchy ? {} : { 'data-tauri-drag-region': true }
 const closeEntry = (id: string, group?: string) => (group ? useWorkspace.getState().closeGroup(group) : useWorkspace.getState().closeTab(id))
 
 
-/** Linux has no system menu bar or native caption once the window is frameless. These controls
- * keep the same one-strip chrome as a Mac, with the menu commands still discoverable. */
-function LinuxMenuButton({ label, open, setOpen }: { label: string; open: boolean; setOpen: (at: { x: number; y: number } | null) => void }) {
+/** Windows and Linux windows are frameless, with no native menu bar or caption. The menus and the
+ * window buttons sit in the tab strip, so the top of the window is one strip, as on a Mac. */
+const frameless = isTauri && (isWindows || isLinux)
+
+function AppMenuButton({ label, open, setOpen }: { label: string; open: boolean; setOpen: (at: { x: number; y: number } | null) => void }) {
   return (
     <button
       type="button"
-      className={`linux-menu-button ${open ? 'open' : ''}`}
+      className={`app-menu-button ${open ? 'open' : ''}`}
       onClick={(e) => {
         if (open) setOpen(null)
         else {
@@ -118,7 +120,7 @@ function LinuxMenuButton({ label, open, setOpen }: { label: string; open: boolea
   )
 }
 
-function LinuxWindowControls() {
+function WindowControls() {
   const [maximized, setMaximized] = useState(false)
   useEffect(() => {
     let unlisten: (() => void) | undefined
@@ -155,7 +157,7 @@ function commandItem(id: string, label: string, separatorBefore = false) {
   }
 }
 
-function linuxMenuItems() {
+function appMenuItems() {
   return {
     file: [
       commandItem('new-tab', 'New Tab'),
@@ -305,13 +307,13 @@ export function TitleBar() {
   }, [activate, moveTab])
 
   return (
-    <header className={`titlebar ${isMac && isTauri ? 'mac' : ''} ${isLinux && isTauri ? 'linux' : ''} ${isOmarchy ? 'tiled' : ''} ${fullscreen ? 'fullscreen' : ''}`} {...dragRegion}>
-      {isLinux && isTauri && (
-        <div className="linux-menubar">
+    <header className={`titlebar ${isMac && isTauri ? 'mac' : ''} ${frameless ? 'frameless' : ''} ${frameless && isWindows ? 'windows' : ''} ${isOmarchy ? 'tiled' : ''} ${fullscreen ? 'fullscreen' : ''}`} {...dragRegion}>
+      {frameless && (
+        <div className="app-menubar">
           {narrow ? (
             <IconButton
               label="Menu"
-              className={`linux-menu-button ${menuMenu ? 'open' : ''}`}
+              className={`app-menu-button ${menuMenu ? 'open' : ''}`}
               onClick={(e) => {
                 const r = e.currentTarget.getBoundingClientRect()
                 setMenuMenu(menuMenu ? null : { x: r.left, y: r.bottom + 6 })
@@ -321,9 +323,9 @@ export function TitleBar() {
             </IconButton>
           ) : (
             <>
-              <LinuxMenuButton label="File" open={appMenu?.kind === 'file'} setOpen={(at) => setAppMenu(at && { kind: 'file', ...at })} />
-              <LinuxMenuButton label="View" open={appMenu?.kind === 'view'} setOpen={(at) => setAppMenu(at && { kind: 'view', ...at })} />
-              <LinuxMenuButton label="Help" open={appMenu?.kind === 'help'} setOpen={(at) => setAppMenu(at && { kind: 'help', ...at })} />
+              <AppMenuButton label="File" open={appMenu?.kind === 'file'} setOpen={(at) => setAppMenu(at && { kind: 'file', ...at })} />
+              <AppMenuButton label="View" open={appMenu?.kind === 'view'} setOpen={(at) => setAppMenu(at && { kind: 'view', ...at })} />
+              <AppMenuButton label="Help" open={appMenu?.kind === 'help'} setOpen={(at) => setAppMenu(at && { kind: 'help', ...at })} />
             </>
           )}
         </div>
@@ -400,7 +402,7 @@ export function TitleBar() {
         <PanelToggles />
       </div>
       {/* Hyprland has no minimize, tiles instead of maximizing, and closes with Super+W. */}
-      {isLinux && isTauri && !isOmarchy && <LinuxWindowControls />}
+      {frameless && !isOmarchy && <WindowControls />}
       {menuMenu && (
         <PopoverMenu
           anchor={menuMenu}
@@ -411,7 +413,7 @@ export function TitleBar() {
           }))}
         />
       )}
-      {appMenu && <PopoverMenu anchor={appMenu} onClose={() => setAppMenu(null)} items={linuxMenuItems()[appMenu.kind]} />}
+      {appMenu && <PopoverMenu anchor={appMenu} onClose={() => setAppMenu(null)} items={appMenuItems()[appMenu.kind]} />}
       {tabMenu && tabs.find((t) => t.id === tabMenu.id)?.group && (
         <PopoverMenu
           anchor={tabMenu}

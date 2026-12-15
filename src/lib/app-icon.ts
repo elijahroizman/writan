@@ -1,7 +1,7 @@
 import { LOGO_PATHS, LOGO_SHADES } from './logo'
 import type { AppIcon } from '../state/settings'
 import { useSettings } from '../state/settings'
-import { isTauri } from './platform'
+import { isMac, isTauri } from './platform'
 
 /** The theme's logo colors, or null when it shows the brand's own (the bundled icons have them). */
 function themeShades() {
@@ -11,8 +11,9 @@ function themeShades() {
 }
 
 /**
- * The icon in the theme's colors, as a base64 PNG laid out like the bundled ones: a 512 px canvas
- * with the tile inset for the macOS icon grid and a soft shadow under it.
+ * The icon in the theme's colors, as a base64 PNG laid out like the bundled ones on a 512 px
+ * canvas: on a Mac the tile inset for the macOS icon grid with a soft shadow under it, elsewhere
+ * the tile filling the canvas (assets/app-icon-full.svg).
  */
 async function drawIcon(variant: AppIcon, c: NonNullable<ReturnType<typeof themeShades>>): Promise<string> {
   const look = {
@@ -21,7 +22,9 @@ async function drawIcon(variant: AppIcon, c: NonNullable<ReturnType<typeof theme
     light: { tile: '#F5F5F7', left: c.left, right: c.right, front: c.front, back: c.back, ring: 'stroke="#CFCFD4" stroke-width="2"' },
   }[variant]
   const sheet = (d: string, color: string, width: number) => `<path d="${d}" fill="${color}" stroke="${color}" stroke-width="${width}"/>`
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="412" height="412" viewBox="0 0 200 200">
+  // The tile's size and place on the canvas.
+  const [at, side] = isMac ? [50, 412] : [16, 480]
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${side}" height="${side}" viewBox="0 0 200 200">
 <rect x="0.5" y="0.5" width="199" height="199" rx="43.5" fill="${look.tile}" ${look.ring}/>
 <g transform="translate(100 102) scale(1.12) translate(-100 -102)" stroke-linejoin="round">
 ${sheet(LOGO_PATHS.left, look.left, 4)}${sheet(LOGO_PATHS.right, look.right, 4)}${sheet(LOGO_PATHS.gap, look.tile, 9)}${sheet(LOGO_PATHS.front, look.front, 3)}${sheet(LOGO_PATHS.back, look.back, 3)}
@@ -35,10 +38,12 @@ ${sheet(LOGO_PATHS.left, look.left, 4)}${sheet(LOGO_PATHS.right, look.right, 4)}
     canvas.width = canvas.height = 512
     const ctx = canvas.getContext('2d')
     if (!ctx) throw new Error('No canvas')
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.3)'
-    ctx.shadowBlur = 24
-    ctx.shadowOffsetY = 8
-    ctx.drawImage(image, 50, 50, 412, 412)
+    if (isMac) {
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.3)'
+      ctx.shadowBlur = 24
+      ctx.shadowOffsetY = 8
+    }
+    ctx.drawImage(image, at, at, side, side)
     return canvas.toDataURL('image/png').slice('data:image/png;base64,'.length)
   } finally {
     URL.revokeObjectURL(url)
