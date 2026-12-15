@@ -133,11 +133,9 @@ struct EditorScreen: View {
                     }
                     .background(model.background.ignoresSafeArea())
                     .navigationBarTitleDisplayMode(.inline)
-                    // Always the same items, hidden rather than removed: the Duo's side column keeps
-                    // stale buttons when items come and go.
                     .toolbar {
-                        DocumentBar(model: model, doc: model.editor.current ?? Document(id: "", kind: "docx", title: ""), vertical: vertical)
-                        ToolsBar(model: model)
+                        if chrome, let doc = model.editor.current { DocumentBar(model: model, doc: doc, vertical: vertical) }
+                        if tools && !model.keyboard { ToolsBar(model: model) }
                     }
                     .toolbar(chrome && model.editor.current != nil ? .visible : .hidden, for: .navigationBar)
                     .toolbar(tools && !model.keyboard ? .visible : .hidden, for: .bottomBar)
@@ -165,10 +163,13 @@ struct WordPanels: ViewModifier {
             content.inspector(isPresented: Binding(get: { Self.inspects(model.panel, width) }, set: { shown in
                 if !shown && Self.inspects(model.panel, width) { model.panel = nil }
             })) {
-                WordInspector(model: model, insert: model.panel == .insert)
-                    .id(model.panel)
-                    .inspectorColumnWidth(min: 320, ideal: 360, max: 440)
-                    .onDisappear { if model.panel != .format && model.panel != .insert { model.panelClosed() } }
+                // Only while it shows: a hidden inspector's Done button still joins the editor's bar.
+                if Self.inspects(model.panel, width) {
+                    WordInspector(model: model, insert: model.panel == .insert)
+                        .id(model.panel)
+                        .inspectorColumnWidth(min: 320, ideal: 360, max: 440)
+                        .onDisappear { if model.panel != .format && model.panel != .insert { model.panelClosed() } }
+                }
             }
         } else { content }
     }
