@@ -29,16 +29,17 @@ struct WindowRoot: View {
     @State private var window: String?
 
     var body: some View {
-        Group {
-            if let window { WindowContent(window: window, file: file) }
+        if let window {
+            WindowContent(window: window, file: file)
+                .onDisappear { Workspace.release(window) }
+        } else {
+            // A view with no content never appears, so claim the window from a placeholder.
+            Color.clear.onAppear {
+                let claimed = Workspace.claim(stored)
+                stored = claimed
+                window = claimed
+            }
         }
-        .onAppear {
-            guard window == nil else { return }
-            let claimed = Workspace.claim(stored)
-            stored = claimed
-            window = claimed
-        }
-        .onDisappear { if let window { Workspace.release(window) } }
     }
 }
 
