@@ -18,8 +18,8 @@ export interface AiSettings {
   /** Agents here can message the other agents in a document, theirs or other people's, and get
    * their messages. On unless turned off. */
   messages: boolean
-  /** An agent's call while Writan is closed opens it. On unless turned off. */
-  launch: boolean
+  /** Serve MCP after quit and at login so agents can open Writan. Off until turned on. */
+  background: boolean
 }
 
 function newToken() {
@@ -34,25 +34,25 @@ function load(): { state: AiSettings; hadStored: boolean } {
     const hasToken = typeof v.token === 'string' && /^[\w-]{16,}$/.test(v.token)
     const token = hasToken ? v.token! : newToken()
     return {
-      state: { agents: typeof v.agents === 'boolean' ? v.agents : isTauri, token, messages: v.messages !== false, launch: v.launch !== false },
+      state: { agents: typeof v.agents === 'boolean' ? v.agents : isTauri, token, messages: v.messages !== false, background: v.background === true },
       hadStored: raw !== null && hasToken && typeof v.agents === 'boolean',
     }
   } catch {
-    return { state: { agents: isTauri, token: newToken(), messages: true, launch: true }, hadStored: false }
+    return { state: { agents: isTauri, token: newToken(), messages: true, background: false }, hadStored: false }
   }
 }
 
 interface AiState extends AiSettings {
   setAgents(on: boolean): void
   setMessages(on: boolean): void
-  setLaunch(on: boolean): void
+  setBackground(on: boolean): void
   /** A new secret: agents set up with the old address can't connect any more. */
   newAddress(): void
 }
 
 function save(s: AiSettings) {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ agents: s.agents, token: s.token, messages: s.messages, launch: s.launch }))
+    localStorage.setItem(KEY, JSON.stringify({ agents: s.agents, token: s.token, messages: s.messages, background: s.background }))
   } catch {
     // Not kept; agents are off again next time.
   }
@@ -70,8 +70,8 @@ export const useAi = create<AiState>((set, get) => ({
     set({ messages })
     save(get())
   },
-  setLaunch: (launch) => {
-    set({ launch })
+  setBackground: (background) => {
+    set({ background })
     save(get())
   },
   newAddress: () => {

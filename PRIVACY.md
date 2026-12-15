@@ -109,7 +109,7 @@ The document goes from computer to computer, encrypted end to end. When the comp
 
 ### AI agents
 
-When Settings › AI agents lets agents in, which is the default, Writan listens for agents such as Claude Code and Codex on port 47811, or another port if that one is taken. An agent needs the secret address Writan gives it when you set it up. An agent can read and change the Word documents, presentations and workbooks you have open. What it does with them, including what it sends to its own provider, is up to the agent.
+When Settings › AI agents lets agents in, which is the default, Writan listens for agents such as Claude Code and Codex on port 47815, or another port if that one is taken. By default, the desktop app stops listening for agents when you quit. **Run MCP in the background** keeps the server running after you quit, starts it at login and lets agents open Writan. An agent needs the secret address Writan gives it when you set it up. An agent can read and change the Word documents, presentations and workbooks you have open. What it does with them, including what it sends to its own provider, is up to the agent.
 
 An agent can also ask Writan to download a picture from a web address to put in a document.
 

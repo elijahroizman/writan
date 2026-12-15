@@ -73,13 +73,21 @@ Options:
 pub fn run() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
+        Some("mcp") if args.get(2).is_some_and(|a| a == "--desktop") => {
+            Some(background::serve(background::Start::Desktop, |_| {}))
+        }
+        Some("mcp") if args.get(2).is_some_and(|a| a == "--login") => {
+            Some(background::serve(background::Start::Managed, |_| {}))
+        }
         Some("mcp") => {
             attach_console();
             Some(serve_mcp())
         }
         // Login items written before `writan mcp` existed. Remove in the release after 1.2.
         Some(background::LEGACY_FLAG) => {
-            Some(background::serve(|_| background::renew_login_item()))
+            Some(background::serve(background::Start::Managed, |_| {
+                background::renew_login_item()
+            }))
         }
         Some(command @ ("check" | "render")) => {
             attach_console();
@@ -284,14 +292,24 @@ fn serve_mcp() -> i32 {
         );
         return 1;
     };
-    if background::running(&config).is_some() {
+    if let Some(health) = background::running(&config) {
+        // A file host has the port but no MCP. Serve it for the life of this command.
+        if config.enabled && health.mcp == Some(false) {
+            let Some(mut stream) = background::attach(&config) else {
+                fail("couldn't connect to Writan's file host");
+                return 1;
+            };
+            announce(&config);
+            let _ = std::io::Read::read(&mut stream, &mut [0]);
+            return 0;
+        }
         fail(&format!(
             "the MCP server is already running at {}",
             config.url()
         ));
         return 1;
     }
-    let code = background::serve(announce);
+    let code = background::serve(background::Start::Foreground, announce);
     if code != 0 {
         fail(&format!("couldn't listen on 127.0.0.1:{}", config.port));
     }
@@ -373,7 +391,7 @@ fn serve_files(args: &[String]) -> i32 {
         return 1;
     }
     background::set_headless();
-    let code = background::serve(announce);
+    let code = background::serve(background::Start::Foreground, announce);
     if code != 0 {
         fail(&format!("couldn't listen on 127.0.0.1:{}", config.port));
     }
@@ -459,7 +477,9 @@ struct McpStatus {
 fn status(json: bool) -> i32 {
     let pid = app_pid();
     let config = background::Config::load();
-    let health = config.as_ref().and_then(background::running);
+    let health = config
+        .as_ref()
+        .and_then(|c| background::running(c).filter(|h| h.mcp.unwrap_or(c.enabled)));
     let tailnet_url = match (&config, &health) {
         (Some(c), Some(_)) => tailnet::status(c.port)
             .url
@@ -478,7 +498,7 @@ fn status(json: bool) -> i32 {
             version: health.map(|h| h.version),
             url: config.as_ref().filter(|c| c.enabled).map(|c| c.url()),
             tailnet_url,
-            opens_writan: config.as_ref().is_some_and(|c| c.enabled && c.launch),
+            opens_writan: config.as_ref().is_some_and(|c| c.opens_writan()),
         },
         sharing: {
             let remote = crate::remote::Config::load();
