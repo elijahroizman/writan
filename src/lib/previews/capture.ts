@@ -64,9 +64,8 @@ async function draw(tabId: string, w: Watched) {
     return
   }
   const drawn = performance.now()
-  const blob = await encode(canvas)
   const { width, height } = canvas
-  canvas.width = canvas.height = 0
+  const blob = await encode(canvas).finally(() => { canvas.width = canvas.height = 0 })
   performance.measure('preview-draw', { start: started, end: drawn, detail: path })
   performance.measure('preview-encode', { start: drawn, end: performance.now(), detail: path })
   if (!blob) return

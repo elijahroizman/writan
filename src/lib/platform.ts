@@ -320,14 +320,18 @@ export async function pickPaths(): Promise<string[]> {
 }
 
 function pickFilesInBrowser(): Promise<OpenedFile[]> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const input = document.createElement('input')
     input.type = 'file'
     input.multiple = true
     input.accept = ALL_EXTENSIONS.map((e) => '.' + e).join(',')
     input.onchange = async () => {
       const files = Array.from(input.files ?? [])
-      resolve(await Promise.all(files.map(fileToOpened)))
+      try {
+        resolve(await Promise.all(files.map(fileToOpened)))
+      } catch (error) {
+        reject(error)
+      }
     }
     input.oncancel = () => resolve([])
     input.click()
