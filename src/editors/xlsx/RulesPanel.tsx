@@ -347,22 +347,26 @@ const NO_RULE: ValidationSpec = {
 }
 
 export const ValidationSection = memo(function ValidationSection({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
-  const { rule, selection, csv, sheet } = useEngineSelector(
-    engine,
-    (e) => ({ rule: e.cell?.validationRule ?? null, selection: a1(e.range), csv: e.state.csv, sheet: e.state.sheet }),
-    { rule: null as ValidationSpec | null, selection: 'A1', csv: false, sheet: 0 },
-  )
+  // Only whether it's a CSV file: the selection is read inside, so moving between cells doesn't
+  // draw the block again while it's closed.
+  const csv = useEngineSelector(engine, (e) => e.state.csv, false)
   return (
-    <Section title="Data validation" collapsible defaultOpen={false} actions={<span className="block-count">{selection}</span>}>
-      {csv ? (
-        <p className="ed-empty">CSV files hold only cells. Save as an Excel workbook to add validation.</p>
-      ) : (
-        // A new form for each selection and each saved change.
-        <ValidationForm key={`${sheet}|${selection}|${JSON.stringify(rule)}`} engine={engine} rule={rule} onRun={onRun} />
-      )}
+    <Section title="Data validation" collapsible defaultOpen={false}>
+      {csv ? <p className="ed-empty">CSV files hold only cells. Save as an Excel workbook to add validation.</p> : <ValidationRule engine={engine} onRun={onRun} />}
     </Section>
   )
 })
+
+/** The selected cells' validation, mounted only while the block is open. */
+function ValidationRule({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
+  const { rule, selection, sheet } = useEngineSelector(
+    engine,
+    (e) => ({ rule: e.cell?.validationRule ?? null, selection: a1(e.range), sheet: e.state.sheet }),
+    { rule: null as ValidationSpec | null, selection: 'A1', sheet: 0 },
+  )
+  // A new form for each selection and each saved change.
+  return <ValidationForm key={`${sheet}|${selection}|${JSON.stringify(rule)}`} engine={engine} rule={rule} onRun={onRun} />
+}
 
 function ValidationForm({ engine, rule, onRun }: { engine: SheetsEngine; rule: ValidationSpec | null; onRun: Run }) {
   const [spec, setSpec] = useState<ValidationSpec>(rule ?? NO_RULE)
