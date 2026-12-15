@@ -1,6 +1,6 @@
 // The page's side of Writan's MCP server (src-tauri/src/collab/mcp.rs). Agents' `tools/list` and
 // `tools/call` arrive here over a WebSocket to the server, which only this computer can open, and
-// the answers go back the same way. In the app the server runs on its own and keeps running after
+// the answers go back the same way. In the app the server runs on its own and can keep running after
 // Writan quits (background.rs); in the browser it's the standalone relay's. The connection goes
 // through transport.ts like a shared document's. The page also sends the server its list of
 // tools, which the server gives agents while Writan is closed.
@@ -101,9 +101,9 @@ async function sendTools(to: Transport | null) {
 
 /**
  * Lets agents in: starts the MCP server with `token` in its URL, and connects this page to it.
- * With `launch`, an agent's call while Writan is closed opens it.
+ * With `background`, an agent's call while Writan is closed opens it.
  */
-export async function startAgents(token: string, launch = true): Promise<void> {
+export async function startAgents(token: string, background = false): Promise<void> {
   stopBridge()
   const mine = generation
   useAgentsStatus.setState({ state: 'starting', message: null })
@@ -114,7 +114,7 @@ export async function startAgents(token: string, launch = true): Promise<void> {
       // Queued at once, so a switch flipped while this waits comes after it.
       const info = await inOrder(async (invoke) => {
         await resetNative()
-        return invoke<{ port: number; bridgeKey: string }>('agents_enable', { token, launch })
+        return invoke<{ port: number; bridgeKey: string }>('agents_enable', { token, background })
       })
       base = `127.0.0.1:${info.port}`
       key = info.bridgeKey
@@ -179,23 +179,25 @@ export async function stopAgents(): Promise<void> {
 interface Followed {
   agents: boolean
   token: string
-  launch: boolean
+  background: boolean
   messages: boolean
 }
 
 /** Keeps agents' access as Settings › AI has it: on at launch if it was on, and following the
  * switches and the address from then on. Returns the undo. */
 export function followAiSettings(settings: { getState(): Followed; subscribe(f: (s: Followed, prev: Followed) => void): () => void }): () => void {
-  const { agents, token, launch } = settings.getState()
-  if (agents) void startAgents(token, launch)
+  const { agents, token, background } = settings.getState()
+  if (agents) void startAgents(token, background)
   return settings.subscribe((s, prev) => {
     if (s.agents !== prev.agents || s.token !== prev.token) {
-      if (s.agents) void startAgents(s.token, s.launch)
+      if (s.agents) void startAgents(s.token, s.background)
       else if (prev.agents) void stopAgents()
       return
     }
-    if (s.agents && s.launch !== prev.launch && isTauri) {
-      void inOrder((invoke) => invoke('agents_set_launch', { on: s.launch })).catch(() => {})
+    if (s.agents && isTauri && s.background !== prev.background) {
+      void inOrder((invoke) => invoke('agents_set_background', { on: s.background })).catch((err) => {
+        useAgentsStatus.setState({ state: 'error', message: String(err) })
+      })
     }
     // Messages off takes their tools out of the list.
     if (s.messages !== prev.messages) void sendTools(bridge)
