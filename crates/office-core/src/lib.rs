@@ -19,6 +19,7 @@ mod error;
 pub mod formats;
 pub(crate) mod fx;
 pub mod layer;
+pub mod markdown;
 pub mod model;
 pub mod opc;
 pub mod units;
