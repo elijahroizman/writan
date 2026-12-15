@@ -186,7 +186,8 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
         e.readingWidth = readingWidth(innerWidth)
         doc.setReadingWidth(e.readingWidth)
       }
-      const progressiveSizes = progressive ? doc.startProgressive(100) : 'null'
+      // Keep short documents on a single layout pass, but draw a smaller prefix before first paint.
+      const progressiveSizes = progressive ? doc.startProgressive(100, 32) : 'null'
       e.progressive = progressiveSizes !== 'null'
       e.refresh(true, e.progressive ? progressiveSizes : undefined)
       t('layout')
