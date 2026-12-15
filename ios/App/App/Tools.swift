@@ -26,8 +26,7 @@ struct DocumentBar: ToolbarContent {
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
         }
-        // The Duo's side column keeps stale buttons when the number of items changes, so the
-        // count stays the same: one item is Done while typing and Share otherwise.
+        // One item is Done while typing and Share otherwise.
         ToolbarItem(id: "action", placement: .navigationBarTrailing) {
             if model.editor.typing && model.keyboard {
                 Button { model.send("blur"); model.web?.endEditing(true) } label: {
