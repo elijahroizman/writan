@@ -183,11 +183,21 @@ async function run({ highlight, answer, undoRedo = false, pdf = original }) {
     await page.waitForTimeout(500)
     await page.keyboard.press('ControlOrMeta+Shift+z')
     await page.waitForTimeout(500)
+    assert.ok(await page.evaluate(() => window.__workspace.useWorkspace.getState().save()))
   }
   await page.evaluate((a) => (window.__fake.saveAnswer = a), answer)
   await page.getByRole('button', { name: /Save flattened copy/ }).first().click()
   await page.waitForFunction(() => window.__fake.saveDialogs > 0 || document.querySelector('.dialog'))
   await page.waitForTimeout(500)
+  if (undoRedo) {
+    const intact = await page.evaluate(async () => {
+      const s = window.__workspace.useWorkspace.getState()
+      const bytes = await window.__workspace.getEditor(s.activeId).getBytes()
+      const saved = window.__fake.files.get('/docs/two.pdf').bytes
+      return bytes.length > 0 && bytes.length === saved.length && bytes.every((byte, i) => byte === saved[i])
+    })
+    assert.ok(intact, 'flattening must not detach or replace the saved PDF')
+  }
   const result = await page.evaluate(() => ({
     dialog: document.querySelector('.dialog')?.textContent ?? null,
     writes: window.__fake.writes,
@@ -210,6 +220,7 @@ try {
   }
   {
     const r = await run({ highlight: [0, 1], answer: '/docs/flat.pdf', undoRedo: true })
+    assert.match(r.file('/docs/two.pdf').toString('latin1'), /\/Subtype\s*\/Highlight\b/)
     assert.equal(r.dialog, null, `flattening failed: ${r.dialog}`)
     const flat = r.file('/docs/flat.pdf')
     assert.ok(flat, 'flattened copy was not written')
