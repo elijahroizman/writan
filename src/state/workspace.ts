@@ -116,6 +116,8 @@ export interface EditorHandle {
   exportCsv?(): Uint8Array | undefined
   /** Password used to unlock an encrypted PDF, if any. */
   getPassword?: () => string
+  /** UTF-8 text from the live document, without an Office save and re-open. */
+  plainText?(): Uint8Array | undefined
   /** Commit pending input before taking the save snapshot. */
   prepareSave?(): void
   /** Content revision, excluding caret and selection changes. */

@@ -931,6 +931,31 @@ try {
     })
     console.log(JSON.stringify({ type, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'office-text') {
+    const file = target ?? `${root}generated/normal-document.docx`
+    const slides = file.endsWith('.pptx')
+    await open(page, file)
+    await page.waitForSelector(slides ? '.sc-slide .slide-surface > *' : '.docx-page-content span', { timeout: 30000 })
+    if (!slides) await page.waitForFunction(() => !window.__docxEditor.progressive)
+    const stats = await page.evaluate(async (slides) => {
+      const { convert } = await window.__loadPdfOcrTestApi()
+      const { activeId } = window.__workspace.useWorkspace.getState()
+      const editor = slides ? window.__slides : window.__docxEditor
+      if (slides) {
+        editor.run({ cmd: 'insertTextBox' })
+        editor.run({ cmd: 'beginEdit', id: Number(editor.elements.at(-1).id), x: null, y: null })
+      }
+      editor.run({ cmd: 'insertText', text: 'Unsaved draft' })
+      window.__fake.savePath = '/draft.txt'
+      const phase = await window.__perfProbe.measure(() => convert.convertAndDeliver(activeId, 'txt', 'save'))
+      const bytes = window.__fake.files.get('/draft.txt')
+      const text = new TextDecoder().decode(bytes)
+      if (!phase.result || !text.includes('Unsaved draft') || !text.includes(slides ? 'Key 120.1.4' : 'token005x7')) {
+        throw new Error('Plain text export lost the edit or the source text')
+      }
+      return { exportMs: phase.ms, outputBytes: bytes.length, mainThread: phase.mainThread }
+    }, slides)
+    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ export: stats.mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'convert') {
     const docxFile = `${root}generated/large-document.docx`
     const xlsxFile = `${root}generated/formula-workbook.xlsx`

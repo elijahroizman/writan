@@ -288,6 +288,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
     () =>
       registerEditor(tab.id, {
         getRevision: () => `${editorRef.current?.revision}:${comments.getEditVersion()}`,
+        plainText: () => editorRef.current?.doc.plainText(),
         getBytes: async () => {
           const ed = editorRef.current
           const h = hostRef.current

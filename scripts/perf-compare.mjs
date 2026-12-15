@@ -79,6 +79,8 @@ const SCENARIOS = ios ? [
   { name: 'long PDF', type: 'pdf', metrics: [ms('firstPaintMs', 30), ...(webkit ? [] : [ms('searchMs', 40), ms('repeatSearchMs', 20)]), ...mem] },
   { name: 'normal PDF, selecting text', type: 'pdf-select', file: 'normal-paper.pdf', metrics: [ms('firstPaintMs', 30), ms('textMs', 30), ms('scrollMs', 34, 1.5), ms('selectMs', 40), ...mem] },
   { name: 'PDF export', type: 'pdf-export', metrics: [ms('wordImageHeavy.ms', 40), ms('slidesLarge.ms', 40), ms('imagesBatch12.ms', 25), ...mem] },
+  { name: 'edited Word document to text', type: 'office-text', metrics: [ms('exportMs', 15), ...mem] },
+  { name: 'edited deck to text', type: 'office-text', file: 'large-deck.pptx', metrics: [ms('exportMs', 20), ...mem] },
   { name: 'conversion', type: 'convert', metrics: [ms('docxToMd.ms', 30), ms('xlsxToMd.ms', 30), ms('mdToDocx.ms', 30), ms('pdfToDocx.ms', 40), ...mem] },
   { name: 'TIFF and metafile pictures', type: 'media-pictures', metrics: [ms('docxPicturesMs', 30), ms('pptxPicturesMs', 30), ...mem] },
   { name: 'first launch to focused Continue', type: 'welcome', metrics: [ms('focusMs', 30)] },

@@ -171,31 +171,67 @@ fn reading_order(frames: &[Frame]) -> Vec<&Frame> {
     v
 }
 
-fn slides_to_blocks(slides: &[Slide]) -> Vec<Block> {
-    fn frame_blocks(f: &Frame, out: &mut Vec<Block>) {
+enum SlideBlock<'a> {
+    Paragraph(&'a Paragraph),
+    Table(&'a Table),
+    Picture(&'a Image),
+    PageBreak,
+}
+
+// Plain text needs the same order as Word conversion but none of the cloned frames or XML.
+fn visit_slide_blocks(slides: &[Slide], mut emit: impl FnMut(SlideBlock<'_>)) {
+    fn visit(f: &Frame, emit: &mut impl FnMut(SlideBlock<'_>)) {
         match &f.content {
-            FrameContent::Shape { text: Some(body), .. } => out.extend(body.paragraphs.iter().cloned().map(Block::Paragraph)),
-            FrameContent::Table { table } => out.push(Block::Table(table.clone())),
-            FrameContent::Picture { image } => {
-                out.push(Block::Paragraph(Paragraph { content: vec![Inline::Image(image.clone())], ..Default::default() }))
+            FrameContent::Shape { text: Some(body), .. } => {
+                for p in &body.paragraphs {
+                    emit(SlideBlock::Paragraph(p));
+                }
             }
-            FrameContent::Group { frames } => reading_order(frames).into_iter().for_each(|f| frame_blocks(f, out)),
+            FrameContent::Table { table } => emit(SlideBlock::Table(table)),
+            FrameContent::Picture { image } => emit(SlideBlock::Picture(image)),
+            FrameContent::Group { frames } => {
+                for child in reading_order(frames) {
+                    visit(child, emit);
+                }
+            }
             _ => {}
         }
     }
-    let mut blocks = Vec::new();
     for (i, slide) in slides.iter().filter(|s| !s.hidden).enumerate() {
         if i > 0 {
-            blocks.push(Block::Paragraph(Paragraph {
-                content: vec![Inline::Break { kind: BreakKind::Page, origin: Default::default() }],
-                ..Default::default()
-            }));
+            emit(SlideBlock::PageBreak);
         }
         for f in reading_order(&slide.frames) {
-            frame_blocks(f, &mut blocks);
+            visit(f, &mut emit);
         }
     }
+}
+
+fn slides_to_blocks(slides: &[Slide]) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    visit_slide_blocks(slides, |block| {
+        blocks.push(match block {
+            SlideBlock::Paragraph(p) => Block::Paragraph(p.clone()),
+            SlideBlock::Table(t) => Block::Table(t.clone()),
+            SlideBlock::Picture(image) => Block::Paragraph(Paragraph { content: vec![Inline::Image(image.clone())], ..Default::default() }),
+            SlideBlock::PageBreak => Block::Paragraph(Paragraph {
+                content: vec![Inline::Break { kind: BreakKind::Page, origin: Default::default() }],
+                ..Default::default()
+            }),
+        })
+    });
     blocks
+}
+
+/// Plain text in reading order, with a blank line between visible slides.
+pub fn slides_text(slides: &[Slide]) -> String {
+    let mut lines = Vec::new();
+    visit_slide_blocks(slides, |block| match block {
+        SlideBlock::Paragraph(p) => lines.push(p.plain_text()),
+        SlideBlock::Table(t) => lines.extend(table_lines(t)),
+        SlideBlock::Picture(_) | SlideBlock::PageBreak => lines.push(String::new()),
+    });
+    lines.join("\n").replace('\u{c}', "")
 }
 
 /// Margins on a 16:9 slide, and a box filling the rest.
@@ -528,7 +564,7 @@ fn sheets_to_slides(sheets: &[Sheet]) -> Result<Body> {
 pub fn plain_text(doc: &Document) -> Result<String> {
     Ok(match &doc.body {
         Body::Flow { blocks } => blocks_text(blocks),
-        Body::Slides { slides, .. } => blocks_text(&slides_to_blocks(slides)).replace('\u{c}', ""),
+        Body::Slides { slides, .. } => slides_text(slides),
         Body::Workbook { sheets } => sheets
             .iter()
             .map(|s| Ok(s.to_text_rows()?.into_iter().map(|r| r.join("\t")).collect::<Vec<_>>().join("\n")))
@@ -586,6 +622,7 @@ mod tests {
         let back = to_kind(&sheets, Kind::Word).unwrap();
         assert!(plain_text(&back).unwrap().contains("k\tv\nn\t2"));
         let from_slides = to_kind(&slides, Kind::Word).unwrap();
+        assert_eq!(slides_text(s), plain_text(&from_slides).unwrap().replace('\u{c}', ""));
         assert_eq!(plain_text(&from_slides).unwrap().replace('\u{c}', ""), "Report\nIntro\nk\tv\nn\t2\n\nPage two");
         assert!(plain_text(&to_kind(&sheets, Kind::Slides).unwrap()).unwrap().contains("n\t2"));
     }
