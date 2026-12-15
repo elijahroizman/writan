@@ -21,6 +21,13 @@ const host = process.env.TAURI_DEV_HOST
 const web = process.env.VITE_WEB === '1'
 /** A build for macOS or Windows: Tauri passes the platform to `npm run build` (src/lib/ocr/system.ts). */
 const systemOcr = !web && ['darwin', 'windows'].includes(process.env.TAURI_ENV_PLATFORM ?? '')
+const interLatinUnicodeRange = (() => {
+  const css = readFileSync(new URL('./node_modules/@fontsource-variable/inter/opsz.css', import.meta.url), 'utf8')
+  const block = /@font-face\s*{[^}]*inter-latin-opsz-normal[^}]*}/.exec(css)?.[0]
+  const range = /unicode-range:\s*([^;]+)/.exec(block ?? '')?.[1]?.trim()
+  if (!range) throw new Error('The Inter Latin font face is missing its unicode range.')
+  return range
+})()
 
 /**
  * macOS and Windows read scans with the system's own text recognition (src/lib/ocr/system.ts), so
@@ -285,6 +292,26 @@ export default defineConfig({
     react(),
     systemOcrBuild(),
     ...(web && !ios ? [relayTransport()] : []),
+    // Home uses Inter on Linux and Windows. Start its Latin face with the shell so the
+    // buttons don't move when the font replaces the system fallback after first paint.
+    !web && {
+      name: 'writan:preload-ui-font',
+      apply: 'build',
+      transformIndexHtml: {
+        order: 'pre',
+        handler(_, ctx) {
+          if (ctx.path !== '/index.html') return
+          const preload = { tag: 'link', attrs: { rel: 'preload', as: 'font', type: 'font/woff2', crossorigin: '', href: '/node_modules/@fontsource-variable/inter/files/inter-latin-opsz-normal.woff2' } }
+          return [
+            { tag: 'template', attrs: { id: 'writan-inter-preload' }, children: [preload] },
+            {
+              tag: 'script',
+              children: `(()=>{const p=navigator.platform||navigator.userAgent;if(!/Win/.test(p)&&!(/Linux/.test(p)&&!/Android/.test(navigator.userAgent)))return;const link=document.getElementById('writan-inter-preload').content.firstElementChild;const face=new FontFace('Inter Variable','url("'+link.href+'") format("woff2-variations")',{style:'normal',weight:'100 900',display:'swap',unicodeRange:${JSON.stringify(interLatinUnicodeRange)}});document.fonts.add(face);face.load()})()`,
+            },
+          ]
+        },
+      },
+    },
     process.env.VITE_MOBILE === '1' && {
       name: 'mobile-viewport',
       transformIndexHtml: {

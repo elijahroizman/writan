@@ -503,6 +503,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         getRevision: () => engine.revision,
         getBytes: async () => { flushDraft(); return engine.save() },
         exportCsv: () => engine.doc.exportCsv(),
+        exportMarkdown: () => engine.doc.exportMarkdown(),
         preview: async () => (await import('../../lib/previews/draw')).sheetPreview(engine),
         busy: () => draft.current !== null,
         markSaved: () => {
