@@ -35,6 +35,7 @@ interface Tile {
 export class PageRenderer {
   private base: HTMLCanvasElement | null = null
   private baseRotation = 0
+  private basePhoto = false
   private baseSig = ''
   private contentSig = ''
   private baseJob: AbortController | null = null
@@ -68,6 +69,11 @@ export class PageRenderer {
     if (sig !== this.baseSig) {
       if (this.base && page.rotation !== this.baseRotation) this.rotateStale(page.rotation - this.baseRotation, page)
       if (contentSig.split(':')[1] !== this.contentSig.split(':')[1]) this.dropTiles(() => true)
+      // A missed revision, pending draw or different view needs a complete bitmap.
+      const previous = `${page.key}:0:${rev - 1}::${baseScale.toFixed(5)}`
+      const highlight = this.base && !this.basePhoto && !dark && page.rotation === 0 && this.baseSig === previous && this.pageEl.dataset.loaded === 'true'
+        && this.base.width === Math.round(page.width * baseScale) && this.base.height === Math.round(page.height * baseScale)
+        ? this.store.addedHighlight(page.key, rev) : undefined
       this.baseSig = sig
       this.contentSig = contentSig
       this.baseJob?.abort()
@@ -76,10 +82,12 @@ export class PageRenderer {
       this.pageEl.dataset.loaded = 'false'
       if (!this.base) this.standIn(page)
       this.store.engine
-        .call('render', [page.key, baseScale, null, dark && { page: dark.page, ink: dark.ink }], { priority, signal: job.signal })
+        .call('render', [page.key, baseScale, null, dark && { page: dark.page, ink: dark.ink }, highlight], { priority, signal: job.signal })
         .then((bitmap) => {
           if (job.signal.aborted || this.destroyed) return discardBitmap(bitmap)
-          this.showBase(bitmap, page.rotation)
+          if (highlight && this.base) drawBitmap(this.base, bitmap)
+          else this.showBase(bitmap, page.rotation)
+          this.basePhoto = !!bitmap.photo
           this.pageEl.dataset.loaded = 'true'
           this.pageEl.dispatchEvent(new CustomEvent('pagerendered', { bubbles: true, detail: { key: page.key, rev } }))
           if (this.params && this.wantedTiles().size === 0) this.dropTiles(() => true)

@@ -71,6 +71,7 @@ export interface Band {
 export interface Bitmap {
   width: number
   height: number
+  photo?: boolean
   bands: Band[]
 }
 
@@ -205,7 +206,7 @@ export interface Api {
    * Render `rect` (display points; whole page when omitted) at `scale` device pixels per point.
    * With `dark`, for a dark page: every color but the pictures' turned over (engine/pageColors.ts).
    */
-  render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null): Bitmap
+  render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null, highlight?: Box): Bitmap
   /** Render a single-channel luminance buffer for OCR without main-thread canvas readback. */
   renderGrayscale(key: number, scale: number, rect: Box | null): GrayBitmap
   /** Every character's code, box and direction, for the selection (text/model.ts). */
