@@ -156,6 +156,15 @@ const init =
     ? () => {
         localStorage.setItem('workspace.engineTiming', '1')
         localStorage.setItem('workspace.recents', JSON.stringify([{ path: '/notes/Ideas.md', kind: 'md', openedAt: Date.now() }]))
+        // Home can be visible before its font arrives. Track the last layout of the first
+        // New button, whose width follows its label, without forcing a layout to read it.
+        const mounted = new MutationObserver(() => {
+          const button = document.querySelector('.home-new-btn')
+          if (!button) return
+          mounted.disconnect()
+          new ResizeObserver(() => { window.__homeLayoutMs = performance.now() }).observe(button)
+        })
+        mounted.observe(document, { childList: true, subtree: true })
       }
     : () => localStorage.setItem('workspace.engineTiming', '1')
 const phone = type === 'mobile' || type === 'ios'
@@ -285,10 +294,13 @@ try {
   } else if (type === 'startup') {
     await page.waitForTimeout(2600)
     const startupMainThread = await finishProbe(page)
+    const homeLayoutMs = await page.evaluate(() => window.__homeLayoutMs)
+    if (!homeLayoutMs) failures.push('Home did not lay out its New buttons')
     const resources = await page.evaluate(() => performance.getEntriesByType('resource').map((r) => ({ encoded: r.encodedBodySize, transfer: r.transferSize })))
     const out = {
       type,
       appMs,
+      homeLayoutMs,
       resources: resources.length,
       encodedBytes: resources.reduce((a, r) => a + r.encoded, 0),
       transferBytes: resources.reduce((a, r) => a + r.transfer, 0),
