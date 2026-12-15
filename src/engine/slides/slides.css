@@ -12,10 +12,6 @@
   transform-origin: 0 0;
   overflow: hidden;
   pointer-events: none;
-  /* iPadOS text autosizing sets the font size inside a zoomed thumbnail back to its unzoomed
-     size, so the text draws ten times too big. A value of 100% doesn't stop it; none does. */
-  -webkit-text-size-adjust: none;
-  text-size-adjust: none;
 }
 
 .slide-surface > *,
