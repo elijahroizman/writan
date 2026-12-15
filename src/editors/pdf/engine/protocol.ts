@@ -246,7 +246,7 @@ export interface Api {
   extract(keys: number[]): ArrayBuffer
   save(): ArrayBuffer
   /** A copy with form fields and annotations made part of the page, so they can't be changed. */
-  flatten(): ArrayBuffer
+  flatten(saved?: ArrayBuffer): ArrayBuffer
   /** Bytes of WebAssembly memory in use, for diagnostics. */
   memory(): number
 }
