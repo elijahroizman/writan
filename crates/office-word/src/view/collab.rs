@@ -753,6 +753,32 @@ mod tests {
     }
 
     #[test]
+    fn multi_line_paste_shifts_the_following_caret_and_survives_recovery() {
+        let mut room = Room::new(&["abcd", "after"], 2);
+        caret(&mut room.views[0], 0, 2);
+        caret(&mut room.views[1], 1, 3);
+        room.views[0].paste("ONE\n\ntwo", None);
+        room.sync();
+        assert_eq!(room.agree(), ["abONE", "", "twocd", "after"]);
+        assert_eq!(room.views[1].sel.focus, Pos::new(Path::top(3), 3));
+        assert_eq!(room.views[0].paragraph_states(), room.views[1].paragraph_states());
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(room.agree(), ["abcd", "after"]);
+
+        let b = bytes(&["abcd", "after"]);
+        let mut v = WordView::open(&b).unwrap();
+        v.recovery_start();
+        caret(&mut v, 0, 2);
+        v.paste("ONE\n\ntwo", None);
+        let collab::JournalTake::Delta(op) = v.recovery_take() else { panic!() };
+        let mut recovered = WordView::open(&b).unwrap();
+        assert!(recovered.recovery_apply(&op));
+        assert_eq!(texts(&recovered), ["abONE", "", "twocd", "after"]);
+        assert_eq!(recovered.paragraph_states(), v.paragraph_states());
+    }
+
+    #[test]
     fn others_see_the_caret_and_selection_where_they_are() {
         let mut host = office_engine::measure::FixedMeasurer::default();
         let mut room = Room::new(&["One", "Two words"], 2);
