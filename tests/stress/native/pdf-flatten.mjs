@@ -78,7 +78,7 @@ function savedHighlights() {
 const browser = kind === 'chromium' && process.env.WRITAN_BROWSER_CDP ? await acquireBrowser({ engine: 'chromium' }) : await pw[kind].launch()
 
 async function run({ highlight, answer, undoRedo = false, pdf = original }) {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 })
   page.setDefaultTimeout(20000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
@@ -145,9 +145,38 @@ async function run({ highlight, answer, undoRedo = false, pdf = original }) {
     // A triple-click selects the page's line of 24pt text at 72, 700; the Highlight tool highlights it.
     const box = await page.locator('.text-layer').nth(index).boundingBox()
     const u = box.width / 612
+    await page.waitForFunction((i) => document.querySelectorAll('.page')[i]?.dataset.loaded === 'true', index)
+    await page.evaluate((i) => {
+      const el = document.querySelectorAll('.page')[i]
+      window.redrawn = null
+      el.addEventListener('pagerendered', (e) => { window.redrawn = e.detail.key }, { once: true })
+    }, index)
     await page.mouse.click(box.x + 100 * u, box.y + (792 - 708) * u, { clickCount: 3 })
     if (!before) await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs[0].dirty)
     await page.waitForFunction(() => !document.querySelector('.text-selected'))
+    // Compare the whole page with a fresh drawing, including the bands outside the edit.
+    await page.waitForFunction(() => window.redrawn != null)
+    const same = await page.evaluate(async (i) => {
+      const actual = document.querySelectorAll('.page')[i].querySelector('canvas.page-base')
+      const { width, height } = actual
+      const engine = [...window.__pdfEngines][0]
+      const scale = Number(actual.closest('.page').style.getPropertyValue('--u')) * devicePixelRatio
+      const bitmap = await engine.call('render', [window.redrawn, scale, null])
+      const expected = document.createElement('canvas')
+      expected.width = width
+      expected.height = height
+      const ctx = expected.getContext('2d')
+      for (const band of bitmap.bands) {
+        if (band.image) {
+          ctx.drawImage(band.image, 0, band.y)
+          band.image.close()
+        } else ctx.putImageData(new ImageData(new Uint8ClampedArray(band.data), width, band.height), 0, band.y)
+      }
+      const a = new Uint32Array(actual.getContext('2d').getImageData(0, 0, width, height).data.buffer)
+      const b = new Uint32Array(ctx.getImageData(0, 0, width, height).data.buffer)
+      return bitmap.height === height && bitmap.bands.length > 1 && a.every((pixel, j) => pixel === b[j])
+    }, index)
+    assert.ok(same, 'the highlighted page must match a full redraw')
   }
   if (undoRedo) {
     await page.keyboard.press('ControlOrMeta+z')

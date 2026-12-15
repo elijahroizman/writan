@@ -6,7 +6,7 @@ import type { PdfEngine } from './client'
 import { Cancelled, isCancelled, Priority } from './client'
 import type { PageOcrText } from '../ocr'
 import { fold } from '../ocr'
-import type { Annot, Bitmap, PageInfo } from './protocol'
+import type { Annot, Bitmap, Box, PageInfo } from './protocol'
 import { buildPageText, type PageText } from '../text/model'
 import { pdfDarkPage } from '../../../engine/pageColors'
 
@@ -98,6 +98,7 @@ export class DocStore {
   pages: PageInfo[] = []
   /** Bumped when a page's content changes (annotations), so its renders are redone. */
   private revs = new Map<number, number>()
+  private lastHighlight?: { key: number; rev: number; box: Box }
   /** Bumped when OCR text for a page is added or cleared. */
   private ocrRevs = new Map<number, number>()
   private revTickValue = 0
@@ -198,6 +199,7 @@ export class DocStore {
 
   setPages(pages: PageInfo[]) {
     this.pages = pages
+    this.lastHighlight = undefined
     this.emit()
     this.emitRev()
   }
@@ -243,11 +245,18 @@ export class DocStore {
     return this.ocrRevs.get(key) ?? 0
   }
 
+  addedHighlight(key: number, rev: number) {
+    const last = this.lastHighlight
+    return last?.key === key && last.rev === rev ? last.box : undefined
+  }
+
   /** A page's drawing changed (annotation added, moved, removed, form filled). */
-  touch(index: number) {
+  touch(index: number, highlight?: Box) {
     const page = this.pages[index]
     if (!page) return
-    this.revs.set(page.key, this.rev(page.key) + 1)
+    const rev = this.rev(page.key) + 1
+    this.revs.set(page.key, rev)
+    this.lastHighlight = highlight ? { key: page.key, rev, box: highlight } : undefined
     this.emitKey(page.key)
     this.emitThumb(page.key)
     this.emitRev()
