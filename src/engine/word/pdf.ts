@@ -10,7 +10,7 @@ export interface WordPdfSnapshot {
 /** Capture print drawings before the exporter yields: the tab can change or close meanwhile. */
 export function wordPdfSnapshot(editor: WordEngine | null): WordPdfSnapshot | undefined {
   // These views differ from the paper layout of a freshly opened document.
-  if (!editor || editor.disposed || editor.readingWidth || !editor.state.markup || editor.state.headerFooter) return
+  if (!editor || editor.disposed || !editor.state.markup || editor.state.headerFooter) return
   editor.finishProgressive()
   const pages: WordPdfSnapshot['pages'] = []
   const media: WordPdfSnapshot['media'] = new Map()

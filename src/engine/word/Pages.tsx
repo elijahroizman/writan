@@ -7,7 +7,6 @@ import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
 import { shrinkPicture } from '../../lib/pictures'
 import { isMac, openExternal, shortcut } from '../../lib/platform'
-import { wordSelection } from '../../mobile/wordSelection'
 import { spellingMenu } from '../../lib/spelling'
 import { dimming, useFocus } from '../../state/focus'
 import { PeerCaret, PeerSelection, together } from '../../collab/cursors'
@@ -23,9 +22,9 @@ import { pageWindow } from './pageWindow'
 import { useDarkPage } from '../pageColors'
 
 /** Space above the first page and between pages, before zoom. */
-const TOP = import.meta.env.VITE_MOBILE === '1' ? 0 : 24
+const TOP = 24
 const GAP = 16
-const SIDE = import.meta.env.VITE_MOBILE === '1' ? 0 : 24
+const SIDE = 24
 /** Pages this far beyond the screen stay drawn; further ones are dropped. */
 const KEEP = 3
 
@@ -310,7 +309,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
     input.style.left = pageX(page, x)
     input.style.top = `${(tops[page] ?? 0) + cy * zoom}px`
     input.style.height = `${h * zoom}px`
-    input.style.fontSize = `${Math.max(import.meta.env.VITE_MOBILE === '1' ? 16 : 10, h * zoom * 0.75)}px`
+    input.style.fontSize = `${Math.max(10, h * zoom * 0.75)}px`
   }
 
   /** Scrolls the caret into view. */
@@ -360,10 +359,6 @@ export function Pages({ engine, zoom, scroller }: Props) {
       resize.current = { corner: handle.dataset.corner!, startX: e.clientX, startY: e.clientY, w: img.widthEmu, h: img.heightEmu, ratio: img.heightEmu / Math.max(1, img.widthEmu) }
       return
     }
-    if (import.meta.env.VITE_MOBILE === '1' && spellingAt(engine, e.clientX, e.clientY)) {
-      onContextMenu(e)
-      return
-    }
     const at = pagePoint(e.clientX, e.clientY)
     const area = engine.doc.headerFooterAt(at.page, at.y)
     const note = engine.doc.noteAt(at.page, at.y) ?? null
@@ -384,11 +379,6 @@ export function Pages({ engine, zoom, scroller }: Props) {
   }
   const pointer = useRef({ zoom, pagePoint, run })
   pointer.current = { zoom, pagePoint, run }
-  useEffect(() => {
-    if (import.meta.env.VITE_MOBILE !== '1' || !mountRef.current) return
-    return wordSelection(mountRef.current, () => scrollerRef.current(),
-      (x, y) => pointer.current.pagePoint(x, y), command => pointer.current.run(command, false))
-  }, [])
   useEffect(() => {
     let moveRaf = 0
     let pendingMove: { clientX: number; clientY: number } | null = null
@@ -694,10 +684,6 @@ export function Pages({ engine, zoom, scroller }: Props) {
             selection band would reach above the picture by the line's spacing. */}
         {!overlay.image &&
           overlay.rects.map((r, k) => (r[0] >= winStart && r[0] <= winEnd ? <div key={k} className="wp-sel" style={place(r[0], r[1], r[2], r[3], r[4])} /> : null))}
-        {import.meta.env.VITE_MOBILE === '1' && !overlay.image && overlay.rects.length > 0 &&
-          [overlay.rects[0], overlay.rects[overlay.rects.length - 1]].map(([page, x, y, w, h], end) => (
-            <div key={end} className={end ? 'wp-grip wp-end' : 'wp-grip wp-start'} style={place(page, x + (end ? w : 0), y, 0, h)} />
-          ))}
         {remote.map(({ place: { peer }, o }) => o.rects.map((r, k) => <PeerSelection key={`${peer.client}:${k}`} peer={peer} style={place(r[0], r[1], r[2], r[3], r[4])} />))}
         {peerCarets.map(({ peers, moves, item: pc }) => (
           <PeerCaret key={peers[0].client} peers={peers} moves={moves} style={{ ...place(pc[0], pc[1], pc[2], 0, pc[3]), width: undefined }} />

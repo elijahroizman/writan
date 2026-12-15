@@ -1,4 +1,3 @@
-import {Heading,Segments} from '../../mobile/Controls'
 import { Calendar, Check, Image as ImageIcon, PenLine, Plus, Type, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
@@ -235,10 +234,7 @@ export function SignaturePad({ kind, onClose }: { kind: SavedSignature['kind']; 
   return (
     <Modal onClose={() => onClose(null)} placement="top" dim="light" layer="dialog">
       <div className="dialog signature-dialog" role="dialog" aria-modal="true" aria-label={`New ${what}`}>
-        {import.meta.env.VITE_MOBILE==='1'?<>
-          <Heading title="Signature" close={()=>onClose(null)}/>
-          <Segments options={['Draw','Type','Photo']} value={mode==='image'?'Photo':mode==='type'?'Type':'Draw'} change={v=>setMode(v==='Photo'?'image':v==='Type'?'type':'draw')}/>
-        </>:<div className="signature-head">
+        <div className="signature-head">
           <h2>New {what}</h2>
           <Segmented
             value={mode}
@@ -249,7 +245,7 @@ export function SignaturePad({ kind, onClose }: { kind: SavedSignature['kind']; 
               { value: 'image', label: 'Picture', icon: <ImageIcon size={13} /> },
             ]}
           />
-        </div>}
+        </div>
         <div className="signature-canvas-wrap">
           <canvas
             ref={canvas}
@@ -286,7 +282,7 @@ export function SignaturePad({ kind, onClose }: { kind: SavedSignature['kind']; 
               el.addEventListener('pointercancel', up)
             }}
           />
-          {mode === 'draw' && !drawn && <span className="signature-placeholder">{import.meta.env.VITE_MOBILE==='1'?'Sign here':'Sign here with the trackpad or mouse'}</span>}
+          {mode === 'draw' && !drawn && <span className="signature-placeholder">Sign here with the trackpad or mouse</span>}
           {mode === 'image' && !image && (
             <Button className="signature-placeholder-btn" onClick={() => void pickImage()}>
               <ImageIcon size={14} /> Choose a picture of your {what}…
@@ -334,14 +330,13 @@ export function SignaturePad({ kind, onClose }: { kind: SavedSignature['kind']; 
             {mode === 'image' && image && <Button onClick={() => void pickImage()}>Another picture…</Button>}
           </div>
         </div>
-        {import.meta.env.VITE_MOBILE==='1'?<button className="m-apply" disabled={!ready} onClick={save}>Use signature</button>:<>
         <p className="signature-note faint">Kept on this computer only, for signing PDFs in Writan.</p>
         <div className="dialog-actions">
           <Button onClick={() => onClose(null)}>Cancel</Button>
           <Button variant="primary" disabled={!ready} onClick={save}>
             Save {what}
           </Button>
-        </div></>}
+        </div>
       </div>
     </Modal>
   )

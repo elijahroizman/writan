@@ -40,11 +40,11 @@ export function NotesPane({ slide, onChange }: { slide: Pick<SlideInfo, 'id' | '
   return (
     <div className="notes-pane">
       <div className="notes-head" aria-hidden>
-        {import.meta.env.VITE_MOBILE==='1'?'Speaker notes':'Notes'}
+        Notes
       </div>
       <textarea
         aria-label="Speaker notes"
-        placeholder={import.meta.env.VITE_MOBILE==='1'?'Tap to add notes':'Click to add speaker notes'}
+        placeholder="Click to add speaker notes"
         ref={box}
         value={text}
         spellCheck={nativeSpelling}

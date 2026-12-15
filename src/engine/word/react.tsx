@@ -8,7 +8,7 @@ import { CenterState } from '../../components/ui'
 import { pickImages } from '../../lib/platform'
 import { useEngineSelector } from '../selector'
 import type { WordEngine, WordState } from './engine'
-import { WordEngine as Engine, readingWidth } from './engine'
+import { WordEngine as Engine } from './engine'
 import { insertImageFile, Pages } from './Pages'
 import './pages.css'
 
@@ -34,7 +34,6 @@ class ZoomStore {
   /** The zoom that fits the page across the view, never above 100%. */
   fit() {
     if (!this.viewWidth) return 1
-    if (import.meta.env.VITE_MOBILE === '1') return Math.min(1.45, this.viewWidth / this.pageWidth)
     return Math.max(0.25, Math.min(1, (this.viewWidth - 48) / this.pageWidth))
   }
   set(z: number) {
@@ -314,14 +313,6 @@ function Viewport({ className, children }: { className?: string; children: React
     if (!el) return
     const update = () => {
       if (el.clientWidth === 0) return
-      if (import.meta.env.VITE_MOBILE === '1' && engine?.readingWidth) {
-        const width = readingWidth(el.clientWidth)
-        if (width !== engine.readingWidth) {
-          engine.readingWidth = width
-          engine.doc.setReadingWidth(width)
-          engine.refresh(true)
-        }
-      }
       zoom.resize(el.clientWidth, Math.max(...(engine?.sizes.map((s) => s[0]) ?? [794])))
     }
     update()
@@ -472,10 +463,6 @@ export function useZoom() {
   return {
     zoom: z,
     setZoom: (v: number) => zoom.set(v),
-    fitPage: (view: number, page: number) => {
-      zoom.resize(view, page)
-      zoom.setAuto()
-    },
     zoomIn: () => zoom.set(ZOOM_STEPS.find((s) => s > z + 0.001) ?? z),
     zoomOut: () => zoom.set([...ZOOM_STEPS].reverse().find((s) => s < z - 0.001) ?? z),
     auto: () => zoom.setAuto(),
