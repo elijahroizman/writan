@@ -71,7 +71,7 @@ const PAGES: PageDef[] = [
   { id: 'ai', group: 'Collaboration', label: 'AI agents', icon: <Bot {...ic} />, keywords: 'ai agents mcp claude code codex address messages background login' },
   // Files on the person's other computers need the app, which reaches them.
   ...(isTauri ? [{ id: 'computers' as const, group: 'Collaboration', label: 'Other computers', icon: <Monitor {...ic} />, keywords: 'other computers machines remote server pair pairing code tailscale tailnet folders files serve' }] : []),
-  { id: 'plugins', group: 'App', label: 'Plugins', icon: <Puzzle {...ic} />, keywords: 'plugins extras latex tex images formats' },
+  { id: 'plugins', group: 'App', label: 'Plugins', icon: <Puzzle {...ic} />, keywords: 'plugins extras latex tex formats' },
   { id: 'updates', group: 'App', label: 'Updates', icon: <Download {...ic} />, keywords: 'updates stable nightly channel' },
   { id: 'about', group: 'App', label: 'About', icon: <Info {...ic} />, keywords: 'about version licenses open source privacy' },
 ]

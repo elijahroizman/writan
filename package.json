@@ -4,7 +4,7 @@
   "version": "1.1.0",
   "type": "module",
   "scripts": {
-    "predev": "node scripts/engine.mjs --fast && node scripts/licenses.mjs && npm run plugins:bundled",
+    "predev": "node scripts/engine.mjs --fast && node scripts/licenses.mjs",
     "dev": "vite",
     "build": "node scripts/engine.mjs && node scripts/licenses.mjs && node scripts/typecheck.mjs && vite build",
     "build:web": "node scripts/engine.mjs --web && node scripts/licenses.mjs && tsc-rs --noEmit -p . && VITE_WEB=1 vite build --outDir dist-web",
@@ -20,8 +20,7 @@
     "app:build": "tauri build --bundles app,dmg",
     "licenses": "node scripts/licenses.mjs",
     "plugin:new": "node scripts/new-plugin.mjs",
-    "plugins": "npm run plugins:bundled && vite build --config plugins/latex/vite.config.ts",
-    "plugins:bundled": "vite build --config plugins/images/vite.config.ts",
+    "plugins": "vite build --config plugins/latex/vite.config.ts",
     "perf": "node scripts/perf.mjs",
     "frontend": "node scripts/frontend.mjs",
     "build:ios": "node scripts/engine.mjs && node scripts/licenses.mjs && tsc-rs --noEmit -p . && VITE_MOBILE=1 VITE_WEB=1 VITE_IOS=1 vite build --outDir dist-mobile && node scripts/ios/resources.mjs",

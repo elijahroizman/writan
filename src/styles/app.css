@@ -2174,11 +2174,6 @@ button.section-title:hover {
   display: grid;
 }
 
-/* Under a plugin's own toolbar along the top (the Images viewer's), which it would cover in a narrow window. */
-.plugin-editor .find-bar {
-  top: 58px;
-}
-
 /* Shared progress bar used by extensions, setup and the standalone TeX installer. */
 .plugin-progress {
   align-self: stretch;

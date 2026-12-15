@@ -1,10 +1,9 @@
-import { build, defineConfig } from 'vite'
+import { defineConfig } from 'vite'
 import type { Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, extname, join, normalize, relative, resolve } from 'node:path'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { extname, join, normalize, resolve } from 'node:path'
 
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
 /** The commit being built, so agents can fetch the source that matches the app (`frontendKit`). */
@@ -64,10 +63,8 @@ function relayTransport(): Plugin {
 }
 
 /**
- * Plugins are built apart from the app (`npm run plugins`, into plugins/<id>/dist).
- * Download plugins are fetched when turned on. Ones with `"bundled": true` (Images) are
- * copied into the app (see bundledPlugins). The dev and preview servers serve both at
- * /plugins/<id>/.
+ * Optional plugins are built apart from the app (`npm run plugins`, into plugins/<id>/dist)
+ * and fetched when turned on. The dev and preview servers serve them at /plugins/<id>/.
  */
 function servePlugins(): Plugin {
   const types: Record<string, string> = { '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png', '.wasm': 'application/wasm' }
@@ -83,149 +80,6 @@ function servePlugins(): Plugin {
     name: 'workspace:serve-plugins',
     configureServer: (server) => void server.middlewares.use(middleware),
     configurePreviewServer: (server) => void server.middlewares.use(middleware),
-  }
-}
-
-function sha256File(filePath: string): string {
-  return createHash('sha256').update(readFileSync(filePath)).digest('hex')
-}
-
-function listFilesRecursive(dir: string, ignore?: Set<string>, base = dir): string[] {
-  if (!existsSync(dir)) return []
-  const files: string[] = []
-  for (const name of readdirSync(dir).sort()) {
-    if (name.startsWith('.') || ignore?.has(name)) continue
-    const full = join(dir, name)
-    const st = statSync(full)
-    if (st.isDirectory()) files.push(...listFilesRecursive(full, ignore, base))
-    else if (st.isFile()) files.push(relative(base, full).replaceAll('\\', '/'))
-  }
-  return files
-}
-
-function collectModulePaths(result: unknown): string[] {
-  const outputs = Array.isArray(result) ? result : [result]
-  const found = new Set<string>()
-  for (const out of outputs) {
-    const chunks = (out as { output?: Array<{ moduleIds?: string[]; modules?: Record<string, unknown> }> })?.output
-    if (!Array.isArray(chunks)) continue
-    for (const chunk of chunks) {
-      for (const id of [...(chunk.moduleIds ?? []), ...Object.keys(chunk.modules ?? {})]) {
-        if (!id || id.startsWith('\0')) continue
-        const clean = id.split('?', 1)[0]
-        if (existsSync(clean) && statSync(clean).isFile()) found.add(clean)
-      }
-    }
-  }
-  return [...found]
-}
-
-interface PluginBuildCache {
-  inputs: Record<string, string>
-  pluginFiles: string[]
-  outputs: Record<string, string>
-}
-
-function isPluginCacheFresh(cacheFile: string, pluginDir: string, distDir: string, ignore: Set<string>): boolean {
-  if (!existsSync(cacheFile) || !existsSync(distDir)) return false
-  try {
-    const cache = JSON.parse(readFileSync(cacheFile, 'utf8')) as PluginBuildCache
-    if (!cache?.inputs || !Array.isArray(cache.pluginFiles) || !cache.outputs) return false
-    const currentPluginFiles = listFilesRecursive(pluginDir, ignore)
-    if (currentPluginFiles.length !== cache.pluginFiles.length || currentPluginFiles.some((f, i) => f !== cache.pluginFiles[i])) {
-      return false
-    }
-    for (const [filePath, expectedHash] of Object.entries(cache.inputs)) {
-      if (!existsSync(filePath) || sha256File(filePath) !== expectedHash) return false
-    }
-    const currentOutputs = listFilesRecursive(distDir)
-    const expectedOutputs = Object.keys(cache.outputs).sort()
-    if (currentOutputs.length !== expectedOutputs.length || currentOutputs.some((f, i) => f !== expectedOutputs[i])) {
-      return false
-    }
-    for (const [rel, expectedHash] of Object.entries(cache.outputs)) {
-      if (sha256File(join(distDir, rel)) !== expectedHash) return false
-    }
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** Builds each bundled plugin (`"bundled": true` in its plugin.json) when stale and copies it into the app at /plugins/<id>/. */
-function bundledPlugins(): Plugin {
-  let outDir = 'dist'
-  return {
-    name: 'workspace:bundled-plugins',
-    apply: 'build',
-    configResolved: (config) => void (outDir = resolve(config.root, config.build.outDir)),
-    async closeBundle() {
-      const repoRoot = import.meta.dirname
-      const pluginsRoot = join(repoRoot, 'plugins')
-      const cacheDir = join(repoRoot, 'node_modules', '.cache')
-      const sharedFiles = [
-        ...listFilesRecursive(join(pluginsRoot, 'shared')).map((rel) => join(pluginsRoot, 'shared', rel)),
-        join(repoRoot, 'src', 'plugins', 'api.ts'),
-        join(repoRoot, 'tsconfig.json'),
-        join(pluginsRoot, 'tsconfig.json'),
-        join(repoRoot, 'package.json'),
-        join(repoRoot, 'package-lock.json'),
-        join(repoRoot, 'node_modules', '.package-lock.json'),
-        join(repoRoot, 'vite.config.ts'),
-      ].filter((p) => existsSync(p))
-      const force = process.env.WRITAN_FORCE_PLUGINS === '1'
-      const skip = new Set(['dist', 'node_modules'])
-
-      const bundled = readdirSync(pluginsRoot).filter((id) => {
-        const manifest = join(pluginsRoot, id, 'plugin.json')
-        return existsSync(manifest) && Boolean((JSON.parse(readFileSync(manifest, 'utf8')) as { bundled?: boolean }).bundled)
-      })
-
-      await Promise.all(
-        bundled.map(async (id) => {
-          const pluginDir = join(pluginsRoot, id)
-          const distDir = join(pluginDir, 'dist')
-          const cacheFile = join(cacheDir, `writan-plugin-${id}.json`)
-          if (force || !isPluginCacheFresh(cacheFile, pluginDir, distDir, skip)) {
-            const loadedModules = new Set<string>()
-            const trackModules = (): Plugin => ({
-              name: 'workspace:track-plugin-modules',
-              load(id) {
-                if (!id || id.startsWith('\0')) return null
-                const clean = id.split('?', 1)[0]
-                if (existsSync(clean) && statSync(clean).isFile()) loadedModules.add(clean)
-                return null
-              },
-            })
-            const result = await build({
-              configFile: join(pluginDir, 'vite.config.ts'),
-              plugins: [trackModules()],
-              worker: { plugins: () => [trackModules()] },
-            })
-            const pluginFiles = listFilesRecursive(pluginDir, skip)
-            const inputSet = new Set<string>([
-              ...sharedFiles,
-              ...pluginFiles.map((rel) => join(pluginDir, rel)),
-              ...loadedModules,
-              ...collectModulePaths(result),
-            ])
-            const inputs: Record<string, string> = {}
-            for (const filePath of [...inputSet].sort()) {
-              inputs[filePath] = sha256File(filePath)
-            }
-            const outputs: Record<string, string> = {}
-            for (const rel of listFilesRecursive(distDir)) {
-              outputs[rel] = sha256File(join(distDir, rel))
-            }
-            mkdirSync(dirname(cacheFile), { recursive: true })
-            const tmp = `${cacheFile}.tmp-${process.pid}`
-            writeFileSync(tmp, JSON.stringify({ inputs, pluginFiles, outputs }))
-            renameSync(tmp, cacheFile)
-          }
-          cpSync(distDir, join(outDir, 'plugins', id), { recursive: true })
-        }),
-      )
-    },
   }
 }
 
@@ -323,7 +177,6 @@ export default defineConfig({
       },
     },
     servePlugins(),
-    ...(process.env.VITE_MOBILE === '1' ? [] : [bundledPlugins()]),
     ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()]),
   ],
   define: { __APP_VERSION__: JSON.stringify(version), __SYSTEM_OCR__: JSON.stringify(systemOcr) },

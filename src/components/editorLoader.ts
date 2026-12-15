@@ -24,6 +24,7 @@ const EDITOR_LOADERS: Record<string, () => Promise<EditorModule>> = {
   pptx: () => import('../editors/pptx/PptxEditor'),
   xlsx: () => import('../editors/xlsx/SheetEditor'),
   csv: () => import('../editors/xlsx/SheetEditor'),
+  image: () => import('../editors/image/ImageEditor'),
 }
 
 const loadPluginEditorModule = () => import('../plugins/PluginEditor')
@@ -48,9 +49,9 @@ export function cachedEditor(kind: string): ComponentType<EditorProps> | null {
 }
 
 /**
- * Loads the editor module for `kind` (or PluginEditor for plugin-backed kinds such as images and
- * LaTeX). For Office kinds, starts fetching the format's WASM module and base fonts in parallel
- * unless `warmEngine: false` is passed (used by idle preloading before its active-tab guard).
+ * Loads the editor module for `kind` (or PluginEditor for optional plugins such as LaTeX). For
+ * Office kinds, starts fetching the format's WASM module and base fonts in parallel unless
+ * `warmEngine: false` is passed (used by idle preloading before its active-tab guard).
  */
 export function loadEditor(kind: string, { warmEngine = true }: { warmEngine?: boolean } = {}): Promise<EditorModule> {
   const engineKind = warmEngine ? engineKindOf(kind) : null

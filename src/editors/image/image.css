@@ -1,5 +1,19 @@
-/* The Images plugin. Writan's own variables (--canvas, --raised, --fg…) and buttons
-   (.icon-btn, .btn) work here because plugins render in its page. */
+.img-editor {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  background: var(--canvas);
+}
+
+.img-editor-host {
+  position: absolute;
+  inset: 0;
+}
+
+/* Under the viewer's own toolbar along the top, which it would cover in a narrow window. */
+.img-editor .find-bar {
+  top: 58px;
+}
 
 .img-viewer {
   position: absolute;

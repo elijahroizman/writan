@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { parseAst } from 'rolldown/parseAst' // Vite's own bundler ships this TS/JSX parser.
 
 const MAC = /[⌘⌥⇧⌃]/
-// Functions that pass their text through shortcut(); the images plugin's keyLabel() calls context.shortcut().
-const CONVERTERS = new Set(['shortcut', 'keyLabel'])
+// Functions that pass their text through shortcut().
+const CONVERTERS = new Set(['shortcut'])
 // JSX props whose component passes the text through shortcut().
 const SINK_PROPS = { IconButton: ['label'], CommandButton: ['label'], Kbd: ['keys'], ZoomControls: ['resetLabel'] }
 // Object fields and defaults that hold keys, not text: menu items render `shortcut` with <Kbd>; the SHORTCUTS
