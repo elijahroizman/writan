@@ -2117,17 +2117,19 @@ function printShownMarks(pagePtr: number) {
 }
 
 /**
- * Save, open the result as a second document, bake every page's annotations and form fields
+ * Open a saved snapshot as a second document, bake every page's annotations and form fields
  * into its content (what prints, plus marks shown on screen; hidden ones go), and save that.
  * The open document is untouched.
  */
-async function flatten(): Promise<ArrayBuffer> {
-  const bytes = await save()
+async function flatten(saved?: ArrayBuffer): Promise<ArrayBuffer> {
+  const bytes = saved ?? await save()
   const copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
   try {
     const c = internals.cache.getContext(FLAT_ID)
     if (!c) throw new Error('Couldn’t make the copy')
     for (let i = 0; i < copy.pageCount; i++) {
+      // Read the page dictionary first. PDFium has nothing to flatten without annotations.
+      if (mod.EPDFPage_GetAnnotCountRaw(c.docPtr, i) === 0) continue
       const pc = c.acquirePage(i)
       try {
         printShownMarks(pc.pagePtr)
