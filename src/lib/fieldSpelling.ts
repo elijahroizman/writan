@@ -38,6 +38,12 @@ export function watchFieldSpelling(field: Field, enabled: () => boolean = () => 
   const place = () => {
     const parent = field.parentElement
     if (!parent) return
+    // The field can move without changing size, when the box it's placed in does.
+    if (field.offsetParent !== watched) {
+      if (watched) resized.unobserve(watched)
+      watched = field.offsetParent
+      if (watched) resized.observe(watched)
+    }
     if (copy.parentElement !== parent) field.after(copy)
     const s = getComputedStyle(field)
     for (const k of COPIED) copy.style[k] = s[k]
@@ -123,14 +129,14 @@ export function watchFieldSpelling(field: Field, enabled: () => boolean = () => 
     field.focus()
     field.setSelectionRange(hit.from, hit.to)
     void spellingMenu(hit.word, (correction) => {
-      if (field.value !== before) return
+      if (stopped || field.value !== before) return
       const value = before.slice(0, hit.from) + correction + before.slice(hit.to)
       // Through the native setter, so React's onChange sees the change.
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')?.set?.call(field, value)
       field.dispatchEvent(new Event('input', { bubbles: true }))
       field.focus()
       field.setSelectionRange(hit.from + correction.length, hit.from + correction.length)
-    }).then((items) => items.length && showFloatingMenu({ x: e.clientX, y: e.clientY, items }))
+    }).then((items) => !stopped && items.length && showFloatingMenu({ x: e.clientX, y: e.clientY, items }))
   }
   const onCaret = () => {
     // The caret left a word that was being typed, or the text was set without typing.
@@ -140,6 +146,7 @@ export function watchFieldSpelling(field: Field, enabled: () => boolean = () => 
 
   // A field that changes size moves its words.
   const resized = new ResizeObserver(() => copy.isConnected && place())
+  let watched: Element | null = null
   resized.observe(field)
   field.addEventListener('input', onInput)
   field.addEventListener('scroll', onScroll)

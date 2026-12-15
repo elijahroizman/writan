@@ -534,7 +534,15 @@ export function PopoverMenu({
   return createPortal(
     <>
       <div className="menu-backdrop" onMouseDown={onClose} onContextMenu={(e) => (e.preventDefault(), onClose())} />
-      <div className="menu" ref={ref} style={{ left: pos.x, top: pos.y }} role="menu" onKeyDown={onMenuKey}>
+      <div
+        className="menu"
+        ref={ref}
+        style={{ left: pos.x, top: pos.y }}
+        role="menu"
+        onKeyDown={onMenuKey}
+        // A context menu leaves focus where it was: a click on an item doesn't take it from the field.
+        onMouseDown={managesFocus ? undefined : (e) => e.preventDefault()}
+      >
         {items.map((item, i) => (
           <div key={i}>
             {item.separatorBefore && <div className="menu-sep" />}

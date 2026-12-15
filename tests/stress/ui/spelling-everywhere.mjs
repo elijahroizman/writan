@@ -130,8 +130,14 @@ try {
   await field.click()
   await page.waitForFunction(() => document.querySelectorAll('.field-squiggle').length === 1)
   check('a PDF form field underlines the misspelled word', JSON.stringify(await marked('.field-squiggle')) === '["zzqform"]')
+  await field.evaluate((el) => {
+    window.__fieldBlurs = 0
+    el.addEventListener('blur', () => window.__fieldBlurs++)
+  })
   const fieldPick = await correct('.field-squiggle')
   check('a PDF form field correction replaces the word', fieldPick === 'fixedform' && (await field.inputValue()) === 'A fixedform answer', await field.inputValue())
+  // Picking it doesn't take focus from the field, which would save the typo first.
+  check('the PDF form field keeps focus through a correction', await page.evaluate(() => window.__fieldBlurs === 0), `${await page.evaluate(() => window.__fieldBlurs)} blurs`)
 
   // ── LaTeX: prose only.
   await open(page, tex)
