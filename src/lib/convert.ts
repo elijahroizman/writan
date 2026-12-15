@@ -262,8 +262,19 @@ export async function copyTabAsMarkdown(tabId?: string): Promise<string | null> 
 
 /** Renders any supported open tab to PDF bytes. */
 export async function tabToPdf(tab: DocTab, title?: string): Promise<Uint8Array> {
-  const bytes = await readTabBytes(tab)
   const docTitle = title ?? tab.title
+  if (tab.kind === 'docx') {
+    const editor = getEditor(tab.id)
+    if (editor?.wordPdfSnapshot) {
+      editor.prepareSave?.()
+      const snapshot = editor.wordPdfSnapshot()
+      if (snapshot) {
+        const { exportWordToPdf } = await import('./pdf/exporter')
+        return exportWordToPdf(snapshot, docTitle)
+      }
+    }
+  }
+  const bytes = await readTabBytes(tab)
   switch (tab.kind) {
     case 'pdf':
       return bytes

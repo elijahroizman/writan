@@ -281,6 +281,31 @@ try {
     }
     console.log(JSON.stringify({ type, appMs, appearanceMs, openMs, medianKeyMs: keys[Math.floor(keys.length / 2)],
       p95KeyMs: keys[Math.floor(keys.length * .95)], scrollMs, saveMs, exportMs, errors: logs }))
+  } else if (type === 'docx-pdf') {
+    const file = target ?? `${root}generated/large-document.docx`
+    await open(page, file)
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
+    await page.waitForFunction(() => !window.__docxEditor.progressive)
+    await page.locator('.wp-input').focus()
+    await page.keyboard.type('Unsaved draft ')
+    const stats = await page.evaluate(async () => {
+      const { convert, PdfEngine, pdfText } = await window.__loadPdfOcrTestApi()
+      const ws = window.__workspace.useWorkspace.getState()
+      const tab = ws.tabs.find((t) => t.id === ws.activeId)
+      const phase = await window.__perfProbe.measure(() => convert.tabToPdf(tab))
+      const reader = await PdfEngine.create()
+      try {
+        const { pages } = await reader.call('open', [phase.result.slice().buffer, ''])
+        const first = pages[0]
+        const glyphs = await reader.call('glyphs', [first.key])
+        const text = pdfText.textOf(pdfText.buildPageText(glyphs, [], first.width, first.height))
+        if (pages.length !== window.__docxEditor.sizes.length || !text.includes('Unsaved draft')) throw Error('Missing PDF pages or unsaved edit')
+      } finally {
+        reader.destroy()
+      }
+      return { exportMs: phase.ms, outputBytes: phase.result.length, mainThread: phase.mainThread }
+    })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ export: stats.mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'docx-typing') {
     await open(page, target ?? `${root}generated/table-document.docx`)
     const content = page.locator('.docx-page-content').first()

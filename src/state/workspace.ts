@@ -13,6 +13,7 @@ import { isEngineCold, openClock, openFailed, openRead } from '../lib/analytics/
 import { kindOf as usageKind } from '../lib/analytics/events'
 import { sniffPicture } from '../lib/images/formats'
 import { warmEditor } from '../components/editorLoader'
+import type { WordPdfSnapshot } from '../engine/word/pdf'
 
 export const HOME_TAB_ID = 'home'
 
@@ -120,6 +121,8 @@ export interface EditorHandle {
   getPassword?: () => string
   /** UTF-8 text from the live document, without an Office save and re-open. */
   plainText?(): Uint8Array | undefined
+  /** Print-layout snapshot for PDF export; other views use the saved document. */
+  wordPdfSnapshot?(): WordPdfSnapshot | undefined
   /** Commit pending input before taking the save snapshot. */
   prepareSave?(): void
   /** Content revision, excluding caret and selection changes. */

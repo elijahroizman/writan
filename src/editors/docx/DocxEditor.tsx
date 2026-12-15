@@ -57,6 +57,7 @@ import { CheckSection } from '../../check/CheckSection'
 import type { CommentEditor } from '../../engine/word/comments'
 import { commentEditor } from '../../engine/word/comments'
 import { readingWidth, type WordEngine } from '../../engine/word/engine'
+import { wordPdfSnapshot } from '../../engine/word/pdf'
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { LinkExcelModal } from '../../links/LinkExcelModal'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
@@ -289,6 +290,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
       registerEditor(tab.id, {
         getRevision: () => `${editorRef.current?.revision}:${comments.getEditVersion()}`,
         plainText: () => editorRef.current?.doc.plainText(),
+        wordPdfSnapshot: () => wordPdfSnapshot(editorRef.current),
         getBytes: async () => {
           const ed = editorRef.current
           const h = hostRef.current
