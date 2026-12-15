@@ -924,7 +924,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     try {
       commitInk()
       await queue.current
-      const bytes = new Uint8Array(await call((s) => s.engine.call('flatten', [], { priority: Priority.action })))
+      // Transferring the saved buffer itself would detach the editor's clean copy.
+      const saved = !history.current.dirty && !fieldsDirty.current ? cleanBytes.current : null
+      const bytes = new Uint8Array(await call((s) => s.engine.call('flatten', [saved?.slice().buffer], { priority: Priority.action })))
       const path = await platform.pickSavePath(`${tab.title} (flattened)`, 'pdf')
       if (path) await platform.writeFile(path, bytes)
     } catch (err) {
