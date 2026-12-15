@@ -1155,8 +1155,11 @@ pub fn rename_table(src: &str, old: &str, new: &str) -> Option<String> {
             // An error (`#NAME?`, `#DIV/0!`, `#N/A`).
             b'#' => {
                 i += 1;
-                while b.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'_' | b'?' | b'!')) {
-                    i += 1;
+                // Not a spill reference's `#` (`A1#/Sales`): an error starts with a letter.
+                if b.get(i).is_some_and(u8::is_ascii_alphabetic) {
+                    while b.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'_' | b'?' | b'!')) {
+                        i += 1;
+                    }
                 }
             }
             // A number, with its exponent (`1E+5`).
@@ -1180,16 +1183,20 @@ pub fn rename_table(src: &str, old: &str, new: &str) -> Option<String> {
                     continue;
                 }
                 let start = i;
+                // A whole column (`A:A`, `A : A`), which reads like a name but isn't one.
+                let column = reference(src, start, None).filter(|(r, len)| r.start.row.is_none() && b.get(start + len) != Some(&b'['));
+                if let Some((_, len)) = column {
+                    i = start + len;
+                    continue;
+                }
                 while let Some(c) = src[i..].chars().next().filter(|&c| ident(c)) {
                     i += c.len_utf8();
                 }
-                // Not a sheet (`Sales!A1`), a function (`SALES(`), a name on a sheet or in another
-                // workbook (`Sheet1!Sales`, `[1]Sales`) or a column (`$A:$A`, `A:A`).
+                // Not a sheet (`Sales!A1`), a function (`SALES(`) or a name on a sheet or in another
+                // workbook (`Sheet1!Sales`, `[1]Sales`, `$A` of `$A:$A`).
                 let after = b.get(i).copied();
                 let before = start.checked_sub(1).map(|j| b[j]);
-                if !matches!(before, Some(b']' | b'!' | b'$' | b':'))
-                    && !matches!(after, Some(b'!' | b'(' | b':'))
-                    && src[start..i].to_uppercase() == old
+                if !matches!(before, Some(b']' | b'!' | b'$')) && !matches!(after, Some(b'!' | b'(')) && src[start..i].to_uppercase() == old
                 {
                     hits.push(start..i);
                 }
@@ -1274,6 +1281,11 @@ mod tests {
         {
             assert_eq!(rename_table(formula, table, "T"), None, "{formula}");
         }
+        // Tables on either side of the range operator, and a spill reference divided by one.
+        assert_eq!(
+            rename_table("SUM(Sales[A]:Sales[B])+SUM(A1:Sales)+SUM(Sales:Z10)+A1#/Sales", "Sales", "T").as_deref(),
+            Some("SUM(T[A]:T[B])+SUM(A1:T)+SUM(T:Z10)+A1#/T")
+        );
     }
 
     #[test]
