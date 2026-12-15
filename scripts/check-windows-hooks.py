@@ -24,12 +24,24 @@ Unicode true
 !macro SetLnkAppUserModelId path
   DetailPrint "App ID for ${path}"
 !macroend
+!include x64.nsh
+!define INSTALLMODE "currentUser"
+!define ARCH "x64"
+; Tauri's utils.nsh defines SetContext before the hooks replace it.
+!macro SetContext
+!macroend
 Var UpdateMode
 Var PassiveMode
 Name "Writan hook compile check"
 OutFile "hooks.exe"
 RequestExecutionLevel user
 !include "''' + str(hooks) + r'''"
+Function .onInit
+  !insertmacro SetContext
+FunctionEnd
+Function un.onInit
+  !insertmacro SetContext
+FunctionEnd
 Section
   StrCpy $UpdateMode 1
   StrCpy $PassiveMode 1
