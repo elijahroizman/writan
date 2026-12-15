@@ -59,7 +59,7 @@ const SCENARIOS = ios ? [
 ] : mobile ? [
   { name: 'iPhone library and Word', type: 'mobile', metrics: [ms('appMs', 30), ms('appearanceMs', 30), ms('openMs', 25), ms('medianKeyMs', 1), ms('p95KeyMs', 2), ms('scrollMs', 34), ms('saveMs', 15), ms('exportMs', 40), ...mem] },
 ] : [
-  { name: 'startup', type: 'startup', metrics: [{ key: 'encodedBytes', unit: 'B', ratio: 1.03, floor: 8192 }, ms('appMs', 30), ...mem] },
+  { name: 'startup', type: 'startup', metrics: [{ key: 'encodedBytes', unit: 'B', ratio: 1.03, floor: 8192 }, ms('appMs', 30), ms('homeLayoutMs', 16), ...mem] },
   { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', metrics: [ms('firstPaintMs', 25), ms('fullLayoutMs', 25), ms('medianKeyMs', 1), ms('scrollMs', 34, 1.5), ms('saveMs', 10), ...mem] },
   { name: 'Word typing above a table', type: 'docx-typing', metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), ...mem] },
   { name: 'first workspace commands after restore', type: 'restored-commands', metrics: [ms('historyMs', 30), ms('convertMs', 30), ms('focusMs', 30), ...mem] },
