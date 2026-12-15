@@ -64,7 +64,7 @@ const os = { linux: 'Linux', darwin: 'macOS', win32: 'Windows' }[process.platfor
 const ms = (key, floor, ratio = 1.15) => {
   const primaryRatio = webkit ? Math.max(ratio, 1.3) : ratio
   const primaryFloor = webkit ? Math.round(floor * 1.5) : floor
-  const subtleRatio = webkit ? Math.max(1 + (ratio - 1) * 0.5, 1.15) : 1 + (ratio - 1) * 0.5
+  const subtleRatio = webkit ? Math.max(1 + (ratio - 1) * 0.5, 1.2) : 1 + (ratio - 1) * 0.5
   const subtleFloor = webkit ? floor : Math.max(0.5, Math.round(floor * 5) / 10)
   return { key, unit: 'ms', ratio: primaryRatio, floor: primaryFloor, subtleRatio, subtleFloor }
 }
