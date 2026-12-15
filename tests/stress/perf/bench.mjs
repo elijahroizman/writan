@@ -610,6 +610,45 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, search: searchMT, scroll: scrollMT })
     console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, searchMs, repeatSearchMs, ...rest, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-zoom') {
+    // Above the whole-page resolution, zoom stretches the old drawing until sharp tiles arrive.
+    const file = target ?? `${root}generated/normal-paper.pdf`
+    await open(page, file)
+    await page.waitForSelector('.page[data-page-number="1"][data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const zoomMs = await page.evaluate(async () => {
+      const scroller = document.querySelector('.view[data-active="true"] .pdf-container')
+      const paper = scroller.querySelector('.page[data-page-number="1"]')
+      const view = scroller.getBoundingClientRect()
+      const x = view.left + view.width / 2
+      const y = view.top + view.height / 2
+      const dpr = Math.min(devicePixelRatio, 2)
+      // A tile from the previous zoom can still cover the centre, but at the wrong resolution.
+      const sharp = () =>
+        [...paper.querySelectorAll('canvas.page-tile')].some((tile) => {
+          const r = tile.getBoundingClientRect()
+          return r.left <= x && r.right > x && r.top <= y && r.bottom > y && Math.abs(r.width * dpr - tile.width) < 2
+        })
+      const waitForTile = async (before) => {
+        const start = performance.now()
+        do {
+          await new Promise(requestAnimationFrame)
+          if (performance.now() - start > 10000) throw Error('The zoomed page did not sharpen')
+        } while (paper.offsetWidth === before || !sharp())
+      }
+      // Six wheel notches reach the tiled range even at 1x. Time one more step from the zoom bar.
+      const width = paper.offsetWidth
+      for (let i = 0; i < 6; i++) {
+        scroller.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: -100, clientX: x, clientY: y, cancelable: true }))
+      }
+      await waitForTile(width)
+      const before = paper.offsetWidth
+      const button = document.querySelector('.view[data-active="true"] button[aria-label^="Zoom in"]')
+      const start = performance.now()
+      button.click()
+      await waitForTile(before)
+      return performance.now() - start
+    })
+    console.log(JSON.stringify({ type, file, zoomMs, errors: logs, failures }, null, 2))
   } else if (type === 'pdf-select') {
     // A normal paper: open it, wait for its text, scroll to the middle, and drag a selection down
     // a column and into the next. Works with any build: the old text layer or the new one.
