@@ -289,6 +289,13 @@ impl WordDoc {
         Ok(WordDoc { view, host, matches: Vec::new(), drawn: Default::default(), progressive: false })
     }
 
+    /// All body text, even when only the first pages have been laid out.
+    #[wasm_bindgen(js_name = plainText)]
+    pub fn plain_text(&self) -> js_sys::Uint8Array {
+        let office_core::model::Body::Flow { blocks } = &self.view.doc.body else { unreachable!() };
+        byte_array(office_core::model::blocks_text(blocks).as_bytes())
+    }
+
     #[wasm_bindgen(js_name = setReadingWidth)]
     pub fn set_reading_width(&mut self, width: u32) {
         self.view.set_reading_width(width);

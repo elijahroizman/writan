@@ -2,7 +2,7 @@
 // Safe to run inside a Web Worker or synchronously on the main thread.
 
 import hljs from 'highlight.js/lib/common'
-import MarkdownIt from 'markdown-it'
+import MarkdownIt, { type Env } from 'markdown-it'
 import anchor from 'markdown-it-anchor'
 // @ts-expect-error: no bundled types
 import taskLists from 'markdown-it-task-lists'
@@ -22,6 +22,7 @@ export interface Heading {
 export interface MarkdownBlock {
   line: number | null
   rawHtml: string
+  standaloneParagraph?: boolean
 }
 
 export interface MarkdownCoreResult {
@@ -238,7 +239,7 @@ function htmlBlockBalanceDelta(html: string): number {
 
 /** Parse and render Markdown into independent top-level blocks (merging unbalanced raw HTML spans). */
 export function renderMarkdownCore(source: string): MarkdownCoreResult {
-  const env = {}
+  const env: Env = {}
   const { data: frontmatter, body } = splitFrontmatter(source)
   const tokens = md.parse(body, env)
   const headings: Heading[] = []
@@ -287,7 +288,17 @@ export function renderMarkdownCore(source: string): MarkdownCoreResult {
       if (mdDepth <= 0 && htmlDepth === 0) break
     }
     const rawHtml = md.renderer.render(tokens.slice(start, i), md.options, env)
-    if (rawHtml) blocks.push({ line, rawHtml })
+    if (rawHtml) {
+      const block: MarkdownBlock = { line, rawHtml }
+      // Only a single top-level paragraph can be reparsed without its neighbours. A reference
+      // definition elsewhere affects inline links, and editing invalid YAML can make it valid.
+      const first = tokens[start]
+      if (!env.references && !source.startsWith('---') && first.type === 'paragraph_open' && i === start + 3 &&
+          first.map && first.map[1] === first.map[0] + 1) {
+        block.standaloneParagraph = true
+      }
+      blocks.push(block)
+    }
   }
 
   return { blocks, headings, minHeadingLevel: headings.length ? minHeadingLevel : 1, frontmatter }

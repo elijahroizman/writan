@@ -112,8 +112,12 @@ export interface RecentFile {
 /** What every editor exposes to the shell (save, find, zoom, print). */
 export interface EditorHandle {
   getBytes(): Promise<Uint8Array>
+  /** CSV export from live values; `undefined` defers to the conversion worker. */
+  exportCsv?(): Uint8Array | undefined
   /** Password used to unlock an encrypted PDF, if any. */
   getPassword?: () => string
+  /** UTF-8 text from the live document, without an Office save and re-open. */
+  plainText?(): Uint8Array | undefined
   /** Commit pending input before taking the save snapshot. */
   prepareSave?(): void
   /** Content revision, excluding caret and selection changes. */

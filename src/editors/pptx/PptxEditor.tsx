@@ -611,6 +611,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     () =>
       registerEditor(tab.id, {
         getRevision: () => engine.slidesVersion,
+        plainText: () => engine.doc.plainText(),
         getBytes: async () => excelLinksRef.current.writeToBytes(engine.save()),
         preview: async () => (await import('../../lib/previews/draw')).slidesPreview(engine),
         markSaved: () => {

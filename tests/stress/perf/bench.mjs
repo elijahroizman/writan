@@ -15,6 +15,25 @@ const budget = (name, value, env) => {
   if (limit && value > limit) failures.push(`${name} ${Math.round(value)}ms over ${limit}ms`)
 }
 
+// Unlike the synchronous engine command, time real input through the DOM update and caret layout.
+async function wordTyping(page, text) {
+  await page.evaluate(() => {
+    let start
+    window.keySamples = []
+    document.addEventListener('beforeinput', () => { start = performance.now() }, true)
+    new MutationObserver(() => {
+      if (start == null) return
+      document.querySelector('.wp-caret')?.getBoundingClientRect()
+      window.keySamples.push(performance.now() - start)
+      start = null
+    }).observe(document.querySelector('.docx-viewport'), { childList: true, characterData: true, subtree: true })
+  })
+  await page.keyboard.type(text, { delay: 26 })
+  const keys = await page.evaluate(() => window.keySamples.sort((a,b) => a-b))
+  if (keys.length < 32) throw Error('Too few Word updates to measure typing')
+  return keys
+}
+
 function installPerfProbe() {
   const longTasks = []
   const rafGaps = []
@@ -141,6 +160,11 @@ const init =
     : () => localStorage.setItem('workspace.engineTiming', '1')
 const phone = type === 'mobile' || type === 'ios'
 const { browser, page, logs } = await launch({ tauri: !phone, init, viewport: phone ? { width: 440, height: 956 } : undefined })
+if (type === 'restored-commands') {
+  await page.addInitScript((paths) => {
+    localStorage.setItem('workspace.session', JSON.stringify({ paths, active: paths[1] }))
+  }, ['normal-notes.md', 'normal-document.docx', 'normal-paper.pdf'].map((file) => `${root}generated/${file}`))
+}
 await page.addInitScript(installPerfProbe)
 if (type === 'welcome' || type === 'join') {
   // The shell can be visible for several frames before a dialog accepts keyboard input.
@@ -211,20 +235,7 @@ try {
       await tap('Edit')
       await button('Hide keyboard').waitFor()
     }
-    await page.evaluate(() => {
-      let start
-      window.keySamples = []
-      document.addEventListener('beforeinput', () => { start = performance.now() }, true)
-      new MutationObserver(() => {
-        if (start == null) return
-        document.querySelector('.wp-caret')?.getBoundingClientRect()
-        window.keySamples.push(performance.now() - start)
-        start = null
-      }).observe(document.querySelector('.docx-viewport'), { childList: true, characterData: true, subtree: true })
-    })
-    await page.keyboard.type('A new mobile document for the library. ', { delay: 26 })
-    const keys = await page.evaluate(() => window.keySamples.sort((a,b) => a-b))
-    if (keys.length < 32) throw Error('Too few Word updates to measure typing')
+    const keys = await wordTyping(page, 'A new mobile document for the library. ')
     if (shell) await shell.tool('Hide keyboard')
     else await tap('Hide keyboard')
     const scrollMs = await page.evaluate(async () => {
@@ -261,6 +272,16 @@ try {
     }
     console.log(JSON.stringify({ type, appMs, appearanceMs, openMs, medianKeyMs: keys[Math.floor(keys.length / 2)],
       p95KeyMs: keys[Math.floor(keys.length * .95)], scrollMs, saveMs, exportMs, errors: logs }))
+  } else if (type === 'docx-typing') {
+    await open(page, target ?? `${root}generated/table-document.docx`)
+    const content = page.locator('.docx-page-content').first()
+    await content.getByText('Quarterly budget').waitFor()
+    await page.locator('.wp-input').focus()
+    const text = 'Report for the finance committee: '
+    const keys = await wordTyping(page, text)
+    const drawn = await content.textContent()
+    if (!drawn.includes(text + 'Quarterly budget') || !drawn.includes('Project 20')) throw Error('Missing edited heading or table')
+    console.log(JSON.stringify({ type, medianKeyMs: keys[Math.floor(keys.length / 2)], p95KeyMs: keys[Math.floor(keys.length * 0.95)], errors: logs }))
   } else if (type === 'startup') {
     await page.waitForTimeout(2600)
     const startupMainThread = await finishProbe(page)
@@ -278,6 +299,23 @@ try {
     if (byteBudget && out.encodedBytes > byteBudget) failures.push(`startup encodedBytes ${out.encodedBytes} over ${byteBudget}`)
     console.log(JSON.stringify({ ...out, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'restored-commands') {
+    await page.waitForSelector('.view[data-active="true"] .docx-page-content span')
+    // First use of each workspace command after restore. The dialogs must take the
+    // keyboard from the document, and Escape must work as soon as the controls appear.
+    const command = async (id, selector, ready = selector) => {
+      const start = performance.now()
+      await page.evaluate((id) => window.__fake.emit('menu', id), id)
+      await page.waitForFunction((selector) => document.querySelector(selector) !== null, ready)
+      const ms = performance.now() - start
+      await page.keyboard.press('Escape')
+      await page.locator(selector).waitFor({ state: 'detached' })
+      return ms
+    }
+    const historyMs = await command('version-history', '.vh', '.vh:focus')
+    const convertMs = await command('convert-file', '.convert-dialog', '.convert-dialog [role="listbox"]:focus')
+    const focusMs = await command('focus-mode', '.focus-hud')
+    console.log(JSON.stringify({ type, appMs, historyMs, convertMs, focusMs, errors: logs }))
   } else if (type === 'formula-xlsx') {
     const file = target ?? `${root}generated/formula-workbook.xlsx`
     if (warm) await page.waitForTimeout(3000)
@@ -572,6 +610,45 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, search: searchMT, scroll: scrollMT })
     console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, searchMs, repeatSearchMs, ...rest, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-zoom') {
+    // Above the whole-page resolution, zoom stretches the old drawing until sharp tiles arrive.
+    const file = target ?? `${root}generated/normal-paper.pdf`
+    await open(page, file)
+    await page.waitForSelector('.page[data-page-number="1"][data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const zoomMs = await page.evaluate(async () => {
+      const scroller = document.querySelector('.view[data-active="true"] .pdf-container')
+      const paper = scroller.querySelector('.page[data-page-number="1"]')
+      const view = scroller.getBoundingClientRect()
+      const x = view.left + view.width / 2
+      const y = view.top + view.height / 2
+      const dpr = Math.min(devicePixelRatio, 2)
+      // A tile from the previous zoom can still cover the centre, but at the wrong resolution.
+      const sharp = () =>
+        [...paper.querySelectorAll('canvas.page-tile')].some((tile) => {
+          const r = tile.getBoundingClientRect()
+          return r.left <= x && r.right > x && r.top <= y && r.bottom > y && Math.abs(r.width * dpr - tile.width) < 2
+        })
+      const waitForTile = async (before) => {
+        const start = performance.now()
+        do {
+          await new Promise(requestAnimationFrame)
+          if (performance.now() - start > 10000) throw Error('The zoomed page did not sharpen')
+        } while (paper.offsetWidth === before || !sharp())
+      }
+      // Six wheel notches reach the tiled range even at 1x. Time one more step from the zoom bar.
+      const width = paper.offsetWidth
+      for (let i = 0; i < 6; i++) {
+        scroller.dispatchEvent(new WheelEvent('wheel', { ctrlKey: true, deltaY: -100, clientX: x, clientY: y, cancelable: true }))
+      }
+      await waitForTile(width)
+      const before = paper.offsetWidth
+      const button = document.querySelector('.view[data-active="true"] button[aria-label^="Zoom in"]')
+      const start = performance.now()
+      button.click()
+      await waitForTile(before)
+      return performance.now() - start
+    })
+    console.log(JSON.stringify({ type, file, zoomMs, errors: logs, failures }, null, 2))
   } else if (type === 'pdf-select') {
     // A normal paper: open it, wait for its text, scroll to the middle, and drag a selection down
     // a column and into the next. Works with any build: the old text layer or the new one.
@@ -638,6 +715,24 @@ try {
     if (scrollMs == null) failures.push('no page in view could be selected after scrolling')
     console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, textMs, scrollMs, selectMs, heapMb, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'xlsx-csv') {
+    const file = target ?? `${root}generated/normal-sheet.xlsx`
+    await open(page, file)
+    await page.waitForSelector('.sg-cells > *', { timeout: 30000 })
+    const stats = await page.evaluate(async () => {
+      const { convert } = await window.__loadPdfOcrTestApi()
+      const ws = window.__workspace.useWorkspace.getState()
+      const tab = ws.tabs.find((t) => t.id === ws.activeId)
+      const e = window.__sheets
+      e.run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: 'New, draft' })
+      const csv = await window.__perfProbe.measure(() => convert.convertTab(tab, 'csv'))
+      const text = new TextDecoder().decode(csv.result.bytes)
+      if (!text.startsWith('"New, draft",99,') || !text.endsWith(`${e.geometryOf(0).info.content[0] * 97 + 20}\r\n`)) {
+        throw new Error('CSV did not include the edited first cell and the last row')
+      }
+      return { csvMs: csv.ms, outputBytes: csv.result.bytes.length, mainThread: csv.mainThread }
+    })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ csv: stats.mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'xlsx') {
     const file = target ?? `${root}generated/large-sheet.xlsx`
     if (warm) await page.waitForTimeout(3000)
@@ -729,7 +824,10 @@ try {
     })
     await page.waitForSelector('.view[data-active="true"] .cm-content', { timeout: 15000 })
     const cm = page.locator('.view[data-active="true"] .cm-content').first()
-    await cm.click()
+    // Start in visible prose, rather than whichever list, fence or table is at the pane's centre.
+    const prose = cm.locator('.cm-line').filter({ hasText: /^(This section tracks|Paragraph 0:)/ }).first()
+    if (await prose.count()) await prose.click({ position: { x: 10, y: 9 } })
+    else await cm.click()
 
     await resetProbe(page)
     const keyRuns = []
@@ -741,11 +839,28 @@ try {
       keyRuns.push(performance.now() - t)
     }
     keyRuns.sort((a, b) => a - b)
-    await page.waitForFunction(
-      (marker) => document.querySelector('.view[data-active="true"] .md-body')?.textContent?.includes(marker),
-      mdMarker,
+    const waitForPreview = (marker) => page.waitForFunction(
+      (text) => {
+        const body = document.querySelector('.view[data-active="true"] .md-body')
+        return body?.textContent?.includes(text) && body.getBoundingClientRect().height > 0
+      },
+      marker,
       { timeout: 15000 },
     )
+    await waitForPreview(mdMarker)
+
+    // A burst times dispatch, usually before the preview timer even fires. Also time each
+    // key through the frame with its updated preview, including debounce and worker time.
+    const previewRuns = []
+    let marker = mdMarker
+    for (const ch of 'preview') {
+      marker += ch
+      const t = performance.now()
+      await page.keyboard.type(ch)
+      await waitForPreview(marker)
+      previewRuns.push(performance.now() - t)
+    }
+    previewRuns.sort((a, b) => a - b)
     const typingMT = await finishProbe(page)
 
     const scrollStats = await page.evaluate(async () => {
@@ -782,6 +897,7 @@ try {
           appMs,
           firstPaintMs,
           ...(mathPaintMs === null ? {} : { mathPaintMs }),
+          medianPreviewMs: previewRuns[Math.floor(previewRuns.length / 2)],
           medianKeyMs: keyRuns[Math.floor(keyRuns.length / 2)],
           p90KeyMs: keyRuns[Math.floor(keyRuns.length * 0.9)],
           p99KeyMs: keyRuns[Math.min(keyRuns.length - 1, Math.floor(keyRuns.length * 0.99))],
@@ -854,6 +970,31 @@ try {
     })
     console.log(JSON.stringify({ type, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'office-text') {
+    const file = target ?? `${root}generated/normal-document.docx`
+    const slides = file.endsWith('.pptx')
+    await open(page, file)
+    await page.waitForSelector(slides ? '.sc-slide .slide-surface > *' : '.docx-page-content span', { timeout: 30000 })
+    if (!slides) await page.waitForFunction(() => !window.__docxEditor.progressive)
+    const stats = await page.evaluate(async (slides) => {
+      const { convert } = await window.__loadPdfOcrTestApi()
+      const { activeId } = window.__workspace.useWorkspace.getState()
+      const editor = slides ? window.__slides : window.__docxEditor
+      if (slides) {
+        editor.run({ cmd: 'insertTextBox' })
+        editor.run({ cmd: 'beginEdit', id: Number(editor.elements.at(-1).id), x: null, y: null })
+      }
+      editor.run({ cmd: 'insertText', text: 'Unsaved draft' })
+      window.__fake.savePath = '/draft.txt'
+      const phase = await window.__perfProbe.measure(() => convert.convertAndDeliver(activeId, 'txt', 'save'))
+      const bytes = window.__fake.files.get('/draft.txt')
+      const text = new TextDecoder().decode(bytes)
+      if (!phase.result || !text.includes('Unsaved draft') || !text.includes(slides ? 'Key 120.1.4' : 'token005x7')) {
+        throw new Error('Plain text export lost the edit or the source text')
+      }
+      return { exportMs: phase.ms, outputBytes: bytes.length, mainThread: phase.mainThread }
+    }, slides)
+    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ export: stats.mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'convert') {
     const docxFile = `${root}generated/large-document.docx`
     const xlsxFile = `${root}generated/formula-workbook.xlsx`

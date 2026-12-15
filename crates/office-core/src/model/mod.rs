@@ -353,18 +353,20 @@ impl Extensions {
     }
 }
 
+pub(crate) fn table_lines(table: &Table) -> impl Iterator<Item = String> + '_ {
+    table.rows.iter().map(|row| {
+        let cells: Vec<String> = row.cells.iter().filter(|c| !c.covered).map(|c| c.plain_text().replace('\n', " ")).collect();
+        cells.join("\t")
+    })
+}
+
 /// Blocks' text, paragraphs on their own lines, table cells separated by tabs.
 pub fn blocks_text(blocks: &[Block]) -> String {
     let mut lines = Vec::new();
     for b in blocks {
         match b {
             Block::Paragraph(p) => lines.push(p.plain_text()),
-            Block::Table(t) => {
-                for row in &t.rows {
-                    let cells: Vec<String> = row.cells.iter().filter(|c| !c.covered).map(|c| c.plain_text().replace('\n', " ")).collect();
-                    lines.push(cells.join("\t"));
-                }
-            }
+            Block::Table(t) => lines.extend(table_lines(t)),
             Block::Raw { .. } => {}
         }
     }

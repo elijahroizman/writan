@@ -10,6 +10,7 @@ import { kindOf } from '../lib/analytics/events'
 import { trackError } from '../lib/analytics/usage'
 import { ensureTabLoaded, useWoken, useWorkspace } from '../state/workspace'
 import { cachedEditor, loadEditor, type EditorProps } from './editorLoader'
+import { warmMarkdownWorker } from '../editors/markdown/startWorker'
 
 export { loadEditor, loadedEditors, OFFICE_KINDS, warmEditor, type EditorProps } from './editorLoader'
 
@@ -70,6 +71,12 @@ export const EditorSlot = memo(function EditorSlot({ tab, active, pane }: Editor
     if (shown && tab.deferred) void ensureTabLoaded(tab.id)
     if (shown && !tab.deferred) editorShown(tab.id)
   }, [shown, tab.deferred, tab.id])
+
+  useEffect(() => {
+    if (shown && tab.kind === 'md' && tab.bytes && !error && !cachedEditor('md')) {
+      return warmMarkdownWorker(tab.bytes.byteLength)
+    }
+  }, [shown, tab.kind, tab.bytes, error])
 
   useEffect(() => {
     if (!shown || tab.deferred || Editor) return
