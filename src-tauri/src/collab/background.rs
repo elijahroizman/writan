@@ -1,7 +1,9 @@
 //! Writan's MCP server for AI agents (`mcp.rs`) in a process of its own (`writan mcp`, see
-//! `command.rs`), so agents reach the same address whether Writan is open or not.
+//! `command.rs`), with a stable address for agents.
 //!
-//! The app starts it when agents are let in (`enable`), and it keeps running after Writan quits.
+//! The app starts it when agents are let in (`enable`), and keeps a control connection open.
+//! When the app exits, even unexpectedly, the connection closes and the server stops serving MCP
+//! unless the person turned on background access.
 //! It listens on 127.0.0.1 only, on a port that stays the same (`PORT`, or one picked once if
 //! something else has it), so every agent has one address: `http://127.0.0.1:<port>/mcp/<token>`.
 //! Agents on the person's other devices reach it through Tailscale (`tailnet.rs`).
@@ -13,8 +15,8 @@
 //! `tools/list` with the list the page last sent, kept in `mcp-tools.json`, and a tool call opens
 //! Writan if Settings › AI agents allows it.
 //!
-//! A login item starts the server when the person logs in, so agents find it after a restart. A
-//! newer app replaces an older server. Turning agents off stops it and removes the login item.
+//! A login item starts the server for background access or folder sharing after a restart.
+//! A newer app replaces an older server.
 //!
 //! The same process serves the folders this computer shares with its paired computers
 //! (`remote/host.rs`). It runs while agents are let in or folders are shared, and serves MCP only
@@ -80,9 +82,10 @@ pub struct Config {
     pub token: String,
     /// The page's key to `/bridge/<key>`, and the app's to `/control/<key>/…`.
     pub key: String,
-    /// A call that comes while Writan is closed may open it.
-    pub launch: bool,
-    /// Agents are let in. A server started while they aren't quits at once.
+    /// Keep serving MCP when the desktop app isn't running. Off for older settings too.
+    #[serde(default)]
+    pub background: bool,
+    /// Agents are let in.
     pub enabled: bool,
 }
 
@@ -103,6 +106,14 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
 }
 
 impl Config {
+    fn at_login(&self, sharing: bool) -> bool {
+        sharing || self.opens_writan()
+    }
+
+    pub fn opens_writan(&self) -> bool {
+        self.enabled && self.background
+    }
+
     /// The address agents on this computer use.
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/mcp/{}", self.port, self.token)
@@ -194,6 +205,8 @@ pub struct Health {
     pub version: String,
     exe: String,
     proof: String,
+    #[serde(default)]
+    pub mcp: Option<bool>,
 }
 
 /// Proves the server holds `key` without sending it: a hash of the key and the app's nonce.
@@ -205,19 +218,29 @@ fn proof(key: &str, nonce: &str) -> String {
         .collect()
 }
 
-/// Sends a request with no body to the server on `port` and returns the body of a 200 answer.
-fn ask(port: u16, method: &str, path: &str) -> Option<String> {
+fn request(port: u16, method: &str, path: &str) -> Option<TcpStream> {
     let addr = ([127, 0, 0, 1], port).into();
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
     stream
         .set_write_timeout(Some(Duration::from_secs(3)))
         .ok()?;
+    let connection = if path.ends_with("/attach") {
+        "keep-alive"
+    } else {
+        "close"
+    };
     write!(
         stream,
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: {connection}\r\n\r\n"
     )
     .ok()?;
+    Some(stream)
+}
+
+/// Sends a request with no body to the server on `port` and returns the body of a 200 answer.
+fn ask(port: u16, method: &str, path: &str) -> Option<String> {
+    let mut stream = request(port, method, path)?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer).ok()?;
     let (head, body) = answer.split_once("\r\n\r\n")?;
@@ -249,6 +272,31 @@ fn control(config: &Config, action: &str) -> bool {
         .is_some()
 }
 
+/// Keep the native app's connection until process exit, across page reloads and bridge changes.
+/// Attach before dropping the old socket.
+fn attach_app(config: &Config) -> Option<()> {
+    static APP: Mutex<Option<TcpStream>> = Mutex::new(None);
+    let stream = attach(config)?;
+    *APP.lock().unwrap() = Some(stream);
+    Some(())
+}
+
+/// The server must have just proved it holds the key (`health`). The connection lets agents
+/// in while the app or an explicit foreground `writan mcp` is running.
+pub(crate) fn attach(config: &Config) -> Option<TcpStream> {
+    let path = format!("/control/{}/attach", config.key);
+    let mut stream = request(config.port, "POST", &path)?;
+    let mut response = [0; ATTACHED.len()];
+    stream.read_exact(&mut response).ok()?;
+    if response != ATTACHED {
+        return None;
+    }
+    stream.set_read_timeout(None).ok()?;
+    Some(stream)
+}
+
+const ATTACHED: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+
 fn port_free(port: u16) -> bool {
     TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
@@ -256,11 +304,11 @@ fn port_free(port: u16) -> bool {
 /// Starts this build's server and waits until it answers.
 fn start(config: &Config, exe: &Path) -> Result<(), String> {
     let mut cmd = Command::new(exe);
-    cmd.arg(COMMAND);
+    cmd.args([COMMAND, "--desktop"]);
     spawn_detached(cmd).map_err(|e| format!("Couldn't start the MCP server: {e}"))?;
     let by = Instant::now() + Duration::from_secs(10);
     while Instant::now() < by {
-        if health(config).is_some() {
+        if health(config).is_some() && attach_app(config).is_some() {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -268,9 +316,9 @@ fn start(config: &Config, exe: &Path) -> Result<(), String> {
     Err("The MCP server didn't start.".into())
 }
 
-/// Lets agents in: keeps `token` and `launch` for the server, and makes sure this build's server
+/// Lets agents in: keeps `token` and `background` for the server, and makes sure this build's server
 /// runs. Returns what it runs with.
-pub fn enable(token: &str, launch: bool) -> Result<Config, String> {
+pub fn enable(token: &str, background: bool) -> Result<Config, String> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let old = Config::load();
     let key = match old
@@ -285,7 +333,7 @@ pub fn enable(token: &str, launch: bool) -> Result<Config, String> {
         port: old.as_ref().map_or(PORT, |c| c.port),
         token: token.to_owned(),
         key,
-        launch,
+        background,
         enabled: true,
     };
     config.save()?;
@@ -298,20 +346,28 @@ fn new_config() -> Result<Config, String> {
         port: PORT,
         token: super::random_text(24)?,
         key: super::random_text(24)?,
-        launch: false,
+        background: false,
         enabled: false,
     })
 }
 
-/// Makes sure this build's server runs with `config`, which is saved, and starts at login.
+fn update_login(config: &Config, exe: &Path) {
+    login_item(
+        config
+            .at_login(crate::remote::Config::load().sharing())
+            .then_some(exe),
+    );
+}
+
+/// Makes sure this build's server runs with `config`, which is saved.
 fn run_current(mut config: Config) -> Result<Config, String> {
     let exe = executable()?;
     let running = health(&config);
     let current = running
         .as_ref()
         .is_some_and(|h| h.version == VERSION && Path::new(&h.exe) == exe);
-    if current && control(&config, "reload") {
-        login_item(Some(&exe));
+    update_login(&config, &exe);
+    if current && attach_app(&config).is_some() {
         return Ok(config);
     }
     if running.is_some() {
@@ -330,7 +386,6 @@ fn run_current(mut config: Config) -> Result<Config, String> {
         config.save()?;
     }
     start(&config, &exe)?;
-    login_item(Some(&exe));
     Ok(config)
 }
 
@@ -343,7 +398,8 @@ pub fn disable() {
     };
     config.enabled = false;
     let _ = config.save();
-    if crate::remote::Config::load().sharing() && control(&config, "reload") {
+    if crate::remote::Config::load().sharing() {
+        let _ = run_current(config);
         return;
     }
     control(&config, "stop");
@@ -384,19 +440,18 @@ pub fn renew_login_item() {
         return;
     }
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if Config::load().is_some_and(|c| c.enabled) {
-        if let Ok(exe) = executable() {
-            login_item(Some(&exe));
-        }
+    if let (Some(config), Ok(exe)) = (Config::load(), executable()) {
+        update_login(&config, &exe);
     }
 }
 
-/// Whether a call that comes while Writan is closed may open it.
-pub fn set_launch(on: bool) -> Result<(), String> {
+/// Keep serving MCP after quit and at login so agents can open Writan.
+pub fn set_background(on: bool) -> Result<(), String> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut config = Config::load().ok_or("Agents aren't let in.")?;
-    config.launch = on;
+    config.background = on;
     config.save()?;
+    update_login(&config, &executable()?);
     if config.enabled && !control(&config, "reload") {
         return Err("The MCP server didn't answer.".into());
     }
@@ -450,7 +505,7 @@ fn login_item(exe: Option<&Path>) {
                 "/t",
                 "REG_SZ",
                 "/d",
-                &format!("\"{}\" {COMMAND}", exe.display()),
+                &format!("\"{}\" {COMMAND} --login", exe.display()),
                 "/f",
             ]),
             None => cmd.args(["delete", RUN, "/v", VALUE, "/f"]),
@@ -499,6 +554,7 @@ fn launch_agent(exe: &Path) -> String {
 	<array>
 		<string>{}</string>
 		<string>{COMMAND}</string>
+		<string>--login</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -524,7 +580,7 @@ fn autostart_entry(exe: &Path) -> String {
     }
     let quoted = quoted.replace('\\', "\\\\").replace('%', "%%");
     format!(
-        "[Desktop Entry]\nType=Application\nName=Writan MCP server\nComment=Lets AI agents reach Writan\nExec=\"{quoted}\" {COMMAND}\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
+        "[Desktop Entry]\nType=Application\nName=Writan MCP server\nComment=Lets AI agents reach Writan\nExec=\"{quoted}\" {COMMAND} --login\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n"
     )
 }
 
@@ -546,9 +602,20 @@ fn opener(launch: bool) -> Option<Opener> {
     launch.then(|| Arc::new(open_app) as Opener)
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Start {
+    /// Wait for the app to attach before accepting agent requests.
+    Desktop,
+    /// Follow the saved settings and the number of attached clients.
+    #[default]
+    Managed,
+    /// An explicit `writan mcp` or `writan serve` from the terminal.
+    Foreground,
+}
+
 /// Runs the server until the app stops it. Returns the process's exit code: 0 when agents aren't
 /// let in, 1 when something else has the port. `listening` runs once it has the port.
-pub fn serve(listening: impl FnOnce(&Config)) -> i32 {
+pub fn serve(start: Start, listening: impl FnOnce(&Config)) -> i32 {
     let Some(config) = Config::load()
         .filter(|c| c.enabled || headless() || crate::remote::Config::load().sharing())
     else {
@@ -562,13 +629,28 @@ pub fn serve(listening: impl FnOnce(&Config)) -> i32 {
         return 1;
     };
     listening(&config);
-    let mcp: SharedMcp = Arc::new(Mutex::new(config.enabled.then(|| new_mcp(&config))));
+    let mcp: SharedMcp = Arc::new(Mutex::new(None));
     let key: Arc<str> = config.key.into();
     runtime().block_on(async move {
         if listener.set_nonblocking(true).is_err() {
             return 1;
         }
-        reconcile(&mcp).await;
+        let mut server = SERVER.lock().await;
+        server.start = start;
+        server.reconcile(&mcp).await;
+        drop(server);
+        if start == Start::Desktop {
+            // The app may have quit before it could attach.
+            let mcp = mcp.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(REQUEST_TIMEOUT).await;
+                let mut server = SERVER.lock().await;
+                if server.start == Start::Desktop {
+                    server.start = Start::Managed;
+                    server.reconcile(&mcp).await;
+                }
+            });
+        }
         let Ok(listener) = AsyncTcpListener::from_std(listener) else {
             return 1;
         };
@@ -594,51 +676,66 @@ fn new_mcp(config: &Config) -> Mcp {
     if headless() {
         state.set_closed_message(HEADLESS_CLOSED);
     } else {
-        state.set_opener(opener(config.launch));
+        state.set_opener(opener(config.opens_writan()));
     }
     state
 }
 
-/// The file host, while this computer shares folders.
-static HOST: LazyLock<tokio::sync::Mutex<Option<crate::remote::host::Host>>> =
-    LazyLock::new(Default::default);
+#[derive(Default)]
+struct Server {
+    start: Start,
+    attachments: usize,
+    host: Option<crate::remote::host::Host>,
+}
 
-/// Brings the server in line with the settings: MCP on or off, folders served or not. Quits when
-/// there's nothing left to do.
-async fn reconcile(mcp: &SharedMcp) {
-    let config = Config::load();
-    let enabled = config.as_ref().is_some_and(|c| c.enabled);
-    {
-        let mut guard = mcp.lock().unwrap();
-        match (&config, guard.as_mut()) {
-            (Some(c), Some(m)) if c.enabled => {
-                m.set_token(&c.token);
-                if !headless() {
-                    m.set_opener(opener(c.launch));
+static SERVER: LazyLock<tokio::sync::Mutex<Server>> = LazyLock::new(Default::default);
+
+impl Server {
+    fn serves_mcp(&self, config: &Config) -> bool {
+        config.enabled
+            && (config.background
+                || self.attachments > 0
+                || self.start == Start::Foreground
+                || headless())
+    }
+
+    /// Brings the server in line with the settings: MCP on or off, folders served or not. Quits when
+    /// there's nothing left to do.
+    async fn reconcile(&mut self, mcp: &SharedMcp) {
+        let config = Config::load();
+        let enabled = config.as_ref().is_some_and(|c| self.serves_mcp(c));
+        {
+            let mut guard = mcp.lock().unwrap();
+            match (&config, guard.as_mut()) {
+                (Some(c), Some(m)) if enabled => {
+                    m.set_token(&c.token);
+                    if !headless() {
+                        m.set_opener(opener(c.opens_writan()));
+                    }
+                }
+                (Some(c), None) if enabled => *guard = Some(new_mcp(c)),
+                // Agents' sessions and the pages' bridges end with it.
+                _ => *guard = None,
+            }
+        }
+        let sharing = crate::remote::Config::load().sharing() || headless();
+        crate::remote::host::recheck();
+        let host = &mut self.host;
+        match (sharing, host.is_some()) {
+            (true, false) => match crate::remote::host::Host::start(mcp.clone()).await {
+                Ok(h) => *host = Some(h),
+                Err(e) => eprintln!("writan: {e}"),
+            },
+            (false, true) => {
+                if let Some(h) = host.take() {
+                    h.stop().await;
                 }
             }
-            (Some(c), None) if c.enabled => *guard = Some(new_mcp(c)),
-            // Agents' sessions and the pages' bridges end with it.
-            _ => *guard = None,
+            _ => {}
         }
-    }
-    let sharing = crate::remote::Config::load().sharing() || headless();
-    crate::remote::host::recheck();
-    let mut host = HOST.lock().await;
-    match (sharing, host.is_some()) {
-        (true, false) => match crate::remote::host::Host::start(mcp.clone()).await {
-            Ok(h) => *host = Some(h),
-            Err(e) => eprintln!("writan: {e}"),
-        },
-        (false, true) => {
-            if let Some(h) = host.take() {
-                h.stop().await;
-            }
+        if !enabled && !sharing && self.start != Start::Desktop {
+            std::process::exit(0);
         }
-        _ => {}
-    }
-    if !enabled && !sharing {
-        std::process::exit(0);
     }
 }
 
@@ -658,9 +755,8 @@ async fn connection(stream: AsyncTcpStream, mcp: SharedMcp, key: Arc<str>) {
     }
 }
 
-/// `/health/<nonce>`, which says this is Writan's server, and the app's `/control/<key>/reload` and
-/// `/control/<key>/stop`. Like the MCP address, a request a web page sends (with `Origin`) is
-/// refused.
+/// The server's health check and the app's attach, reload and stop controls. Like the MCP
+/// address, a request a web page sends (with `Origin`) is refused.
 async fn controls(
     mut stream: AsyncTcpStream,
     mcp: &SharedMcp,
@@ -692,13 +788,30 @@ async fn controls(
             serde_json::json!({
                 "app": "writan-mcp",
                 "version": VERSION,
+                "mcp": mcp.lock().unwrap().is_some(),
                 "exe": executable().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
                 "proof": proof(key, &p["/health/".len()..]),
             })
             .to_string(),
         ),
+        (_, Some("attach")) => {
+            {
+                let mut server = SERVER.lock().await;
+                server.start = Start::Managed;
+                server.attachments += 1;
+                server.reconcile(mcp).await;
+            }
+            if stream.write_all(ATTACHED).await.is_ok() {
+                // EOF also covers a crash, forced quit or update, with no polling.
+                let _ = stream.read(&mut buf).await;
+            }
+            let mut server = SERVER.lock().await;
+            server.attachments -= 1;
+            server.reconcile(mcp).await;
+            return;
+        }
         (_, Some("reload")) => {
-            reconcile(mcp).await;
+            SERVER.lock().await.reconcile(mcp).await;
             Some(String::new())
         }
         (_, Some("stop")) => {
@@ -730,6 +843,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_launch_permission_does_not_opt_in_to_background_mcp() {
+        let mut config: Config = serde_json::from_str(
+            r#"{"port":47815,"token":"token","key":"key","launch":true,"enabled":true}"#,
+        )
+        .unwrap();
+        let mut server = Server::default();
+        assert!(!config.at_login(false));
+        assert!(!config.opens_writan());
+        assert!(!server.serves_mcp(&config));
+        server.attachments = 1;
+        assert!(server.serves_mcp(&config));
+        server.attachments = 0;
+        assert!(!server.serves_mcp(&config));
+
+        config.background = true;
+        assert!(config.at_login(false));
+        assert!(config.opens_writan());
+        assert!(server.serves_mcp(&config));
+        config.enabled = false;
+        assert!(!config.at_login(false));
+        assert!(!config.opens_writan());
+        assert!(!server.serves_mcp(&config));
+    }
+
+    #[test]
+    fn folder_sharing_starts_only_the_file_host_but_explicit_mcp_works() {
+        let mut config = new_config().unwrap();
+        config.enabled = true;
+        assert!(config.at_login(true));
+        let mut server = Server::default();
+        assert!(!server.serves_mcp(&config));
+        server.start = Start::Foreground;
+        assert!(server.serves_mcp(&config));
+        assert!(!config.opens_writan());
+    }
+
+    #[test]
     fn the_identifier_is_the_apps() {
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
@@ -750,9 +900,10 @@ mod tests {
             plist.contains("<string>/Applications/A &amp; B.app/Contents/MacOS/writan</string>")
         );
         assert!(plist.contains("<string>mcp</string>"));
+        assert!(plist.contains("<string>--login</string>"));
         let entry = autostart_entry(Path::new("/opt/My $Apps/100%/writan"));
         assert!(
-            entry.contains("Exec=\"/opt/My \\\\$Apps/100%%/writan\" mcp\n"),
+            entry.contains("Exec=\"/opt/My \\\\$Apps/100%%/writan\" mcp --login\n"),
             "{entry}"
         );
     }

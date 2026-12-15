@@ -1,7 +1,7 @@
 //! Writan's MCP server: how an AI agent (Claude Code, Codex, Antigravity, Grok, Hermes, Pi…) joins
 //! the documents open in Writan, shared or not, and edits them alongside people.
 //!
-//! The app serves it from a process of its own that keeps running after Writan quits
+//! The app serves it from a process of its own that can keep running after Writan quits
 //! (`background.rs`), at `/mcp/<token>`. The standalone relay (`examples/collab_relay.rs`) serves
 //! it on its own port (`server.rs`) for the browser build. Either way it speaks MCP's Streamable
 //! HTTP transport: each JSON-RPC message is a POST, answered with one JSON response. This file
@@ -84,7 +84,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// What an agent is told when Writan is closed and the server may not open it.
 const CLOSED: &str =
-    "Writan is closed. Ask your person to open it, or to let agents open it in Settings › AI agents.";
+    "Writan is closed. Ask your person to open it, or to turn on Run MCP in the background in Settings › AI agents.";
 
 /// Opens Writan, for a call that came while it was closed.
 pub type Opener = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;

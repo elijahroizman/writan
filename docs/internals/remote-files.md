@@ -19,7 +19,7 @@ Requests are JSON frames, a 4-byte big-endian length and the bytes, one stream e
 
 ## The server process
 
-The same process that runs the MCP server for agents (`writan mcp`, `collab/background.rs`) serves files. It runs when agents are let in or when this computer shares a folder with at least one paired computer, and its login item restarts it after a reboot. `reconcile` starts and stops the host as `remote.json` changes; the app tells it to reload through `/control/<key>/reload`.
+The same process that runs the MCP server for agents (`writan mcp`, `collab/background.rs`) serves files. Sharing a folder with at least one paired computer keeps this process running after quit and starts it at login. It serves MCP while the app is closed only if background MCP is on or the server was started manually. `reconcile` starts and stops the host as `remote.json` changes; the app tells it to reload through `/control/<key>/reload`.
 
 `writan serve` shares what `remote.json` says, all folders by default. `writan serve <folder>` adds the folder and switches to chosen folders, and `writan serve --all` switches back. Either then runs the same process in the foreground, for a computer without the desktop app. `install.sh` at the top of the repository installs the package on a server with apt, dnf or pacman, and with `--systemd` adds `/etc/systemd/system/writan.service`, which runs `writan serve` as the person who ran it. It needs the .deb's libraries but no display: none of `src-tauri` it reaches opens a web view. The engine and the agent tools run only in the page, so a headless computer can't run tools itself.
 
