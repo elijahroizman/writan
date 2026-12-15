@@ -3,6 +3,7 @@
 //! widths and row heights, number formats, fills and borders, merged cells, formulas worked out
 //! again after each change, and sheets.
 
+mod autofill;
 mod charts;
 mod collab;
 mod commands;

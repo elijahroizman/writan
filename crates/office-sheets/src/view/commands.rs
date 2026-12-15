@@ -132,7 +132,7 @@ impl SheetsView {
         }
     }
 
-    fn cell_changes(&mut self, sheet: usize, cells: &[CellRef], mut f: impl FnMut(&mut SheetsView, CellRef)) -> Option<CStep> {
+    pub(super) fn cell_changes(&mut self, sheet: usize, cells: &[CellRef], mut f: impl FnMut(&mut SheetsView, CellRef)) -> Option<CStep> {
         let mut steps = Vec::with_capacity(cells.len());
         for &at in cells {
             let old = self.sheets().get(sheet).and_then(|s| s.cell(at)).cloned();

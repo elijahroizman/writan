@@ -70,6 +70,7 @@ const all = [
   'tests/stress/ui/updater-linux.mjs',
   'tests/stress/native/pdf-page-select.mjs',
   'tests/stress/ui/sheet-rename.mjs',
+  'tests/stress/ui/sheets-autofill.mjs',
   'tests/stress/ui/reload.mjs',
   'tests/stress/ui/hidden-sheets.mjs',
   'tests/stress/ui/row-header-menu.mjs',

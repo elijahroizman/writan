@@ -59,6 +59,7 @@ export interface EditorHooks {
 }
 
 type Box = { x: number; y: number; w: number; h: number }
+type CellRange = { r0: number; c0: number; r1: number; c1: number }
 type ClipboardData = { text: string; spreadsheet: string | null }
 
 const MemoChartSvg = memo(ChartSvg)
@@ -119,9 +120,13 @@ export const Grid = memo(function Grid({
   const drag = useRef<
     | null
     | { kind: 'cells' | 'cols' | 'rows' | 'point'; from: [number, number] }
+    | { kind: 'fill'; source: CellRange; startX: number; startY: number; moved: boolean }
     | { kind: 'resizeCol' | 'resizeRow'; index: number; start: number; size: number }
     | { kind: 'chart'; index: number; handle: string; x: number; y: number; box: Box }
   >(null)
+  const [fillTarget, setFillTarget] = useState<CellRange | null>(null)
+  const fillTargetRef = useRef<CellRange | null>(null)
+  const [filling, setFilling] = useState(false)
   // A chart being moved or resized: its box so far, in grid pixels.
   const [chartDrag, setChartDrag] = useState<{ index: number; box: Box } | null>(null)
   const chartBox = useRef<Box | null>(null)
@@ -318,6 +323,45 @@ export const Grid = memo(function Grid({
     select([e.shiftKey ? st.anchor[0] : r, 0], [r, g.info.cols - 1])
     drag.current = { kind: 'rows', from: [r, 0] }
   }
+  const onFillHandleDown = (e: React.MouseEvent) => {
+    if (e.button !== 0 || engine.readOnly) return
+    e.preventDefault()
+    e.stopPropagation()
+    onSelectChart?.(null)
+    inputRef.current?.focus({ preventScroll: true })
+    const source = { ...engine.range }
+    if (e.detail >= 2) {
+      if (e.detail === 2) engine.run({ cmd: 'autofillDoubleClick', sheet, source })
+      return
+    }
+    drag.current = { kind: 'fill', source, startX: e.clientX, startY: e.clientY, moved: false }
+    fillTargetRef.current = null
+    setFillTarget(null)
+    setFilling(true)
+  }
+  const fillTargetAt = (e: { clientX: number; clientY: number }, source: CellRange, curG: typeof g, curZ: number): CellRange | null => {
+    const rect = cellsRef.current?.getBoundingClientRect()
+    if (!rect) return null
+    const px = (e.clientX - rect.left) / curZ
+    const py = (e.clientY - rect.top) / curZ
+    const r = Math.max(0, Math.min(curG.info.rows - 1, curG.rowAt(py)))
+    const c = Math.max(0, Math.min(curG.info.cols - 1, curG.colAt(px)))
+    if (r >= source.r0 && r <= source.r1 && c >= source.c0 && c <= source.c1) return null
+    const srcLeft = curG.x(source.c0)
+    const srcRight = curG.x(source.c1 + 1)
+    const srcTop = curG.y(source.r0)
+    const srcBottom = curG.y(source.r1 + 1)
+    const dx = px < srcLeft ? srcLeft - px : px > srcRight ? px - srcRight : 0
+    const dy = py < srcTop ? srcTop - py : py > srcBottom ? py - srcBottom : 0
+    if (dy >= dx) {
+      if (r > source.r1) return { r0: source.r0, c0: source.c0, r1: r, c1: source.c1 }
+      if (r < source.r0) return { r0: r, c0: source.c0, r1: source.r1, c1: source.c1 }
+      return null
+    }
+    if (c > source.c1) return { r0: source.r0, c0: source.c0, r1: source.r1, c1: c }
+    if (c < source.c0) return { r0: source.r0, c0: c, r1: source.r1, c1: source.c1 }
+    return null
+  }
   const dragCtxRef = useRef<{ z: number; sheet: number; g: typeof g; cellAt: typeof cellAt; select: typeof select; onPoint: typeof onPoint }>({
     z,
     sheet,
@@ -331,12 +375,51 @@ export const Grid = memo(function Grid({
     let raf = 0
     let lastCell: [number, number] | null = null
     let lastEvent: MouseEvent | null = null
-    const flushDrag = () => {
+    const sameRange = (a: CellRange | null, b: CellRange | null) =>
+      a === b || (!!a && !!b && a.r0 === b.r0 && a.c0 === b.c0 && a.r1 === b.r1 && a.c1 === b.c1)
+    const flushDrag = (fromUp = false) => {
       raf = 0
       const e = lastEvent
       const d = drag.current
       if (!e || !d) return
       const { z: curZ, g: curG, cellAt: curCellAt, select: curSelect, onPoint: curOnPoint } = dragCtxRef.current
+      if (d.kind === 'fill') {
+        if (!d.moved) {
+          if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 4) return
+          d.moved = true
+        }
+        let scrolled = false
+        if (!fromUp) {
+          const sc = scroller.current
+          if (sc) {
+            const sr = sc.getBoundingClientRect()
+            const edge = 28
+            let sy = 0
+            let sx = 0
+            if (e.clientY > sr.bottom - edge) sy = Math.min(48, Math.max(6, (e.clientY - (sr.bottom - edge)) * 0.45))
+            else if (e.clientY < sr.top + HEAD_H + edge) sy = -Math.min(48, Math.max(6, (sr.top + HEAD_H + edge - e.clientY) * 0.45))
+            if (e.clientX > sr.right - edge) sx = Math.min(48, Math.max(6, (e.clientX - (sr.right - edge)) * 0.45))
+            else if (e.clientX < sr.left + HEAD_W + edge) sx = -Math.min(48, Math.max(6, (sr.left + HEAD_W + edge - e.clientX) * 0.45))
+            if (sy !== 0) {
+              const prev = sc.scrollTop
+              sc.scrollTop = prev + sy
+              if (sc.scrollTop !== prev) scrolled = true
+            }
+            if (sx !== 0) {
+              const prev = sc.scrollLeft
+              sc.scrollLeft = prev + sx
+              if (sc.scrollLeft !== prev) scrolled = true
+            }
+          }
+        }
+        const next = fillTargetAt(e, d.source, curG, curZ)
+        if (!sameRange(fillTargetRef.current, next)) {
+          fillTargetRef.current = next
+          setFillTarget(next)
+        }
+        if (scrolled && !fromUp) raf = requestAnimationFrame(() => flushDrag(false))
+        return
+      }
       if (d.kind === 'resizeCol' || d.kind === 'resizeRow') {
         const delta = ((d.kind === 'resizeCol' ? e.clientX : e.clientY) - d.start) / curZ
         setResize({ kind: d.kind === 'resizeCol' ? 'col' : 'row', index: d.index, size: Math.max(4, d.size + delta) })
@@ -385,18 +468,41 @@ export const Grid = memo(function Grid({
     const move = (e: MouseEvent) => {
       if (!drag.current) return
       lastEvent = e
-      if (!raf) raf = requestAnimationFrame(flushDrag)
+      if (!raf) raf = requestAnimationFrame(() => flushDrag(false))
+    }
+    const cancelFill = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || drag.current?.kind !== 'fill') return
+      e.preventDefault()
+      e.stopPropagation()
+      if (raf) {
+        cancelAnimationFrame(raf)
+        raf = 0
+      }
+      drag.current = null
+      lastEvent = null
+      fillTargetRef.current = null
+      setFillTarget(null)
+      setFilling(false)
     }
     const up = () => {
       if (raf) {
         cancelAnimationFrame(raf)
-        flushDrag()
+        flushDrag(true)
       }
       lastCell = null
       lastEvent = null
       const d = drag.current
       drag.current = null
       const { sheet: curSheet } = dragCtxRef.current
+      if (d?.kind === 'fill') {
+        const target = fillTargetRef.current
+        fillTargetRef.current = null
+        setFillTarget(null)
+        setFilling(false)
+        if (target) engine.run({ cmd: 'autofill', sheet: curSheet, source: d.source, target })
+        inputRef.current?.focus({ preventScroll: true })
+        return
+      }
       if (d?.kind === 'chart') {
         const b = chartBox.current
         chartBox.current = null
@@ -415,10 +521,12 @@ export const Grid = memo(function Grid({
     }
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
+    window.addEventListener('keydown', cancelFill, true)
     return () => {
       if (raf) cancelAnimationFrame(raf)
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
+      window.removeEventListener('keydown', cancelFill, true)
     }
   }, [engine])
 
@@ -428,6 +536,11 @@ export const Grid = memo(function Grid({
   }
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return
+    if (drag.current?.kind === 'fill') {
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
     // Keys typed before the cell editor took focus still belong to it.
     if (editing !== null) {
       const move = e.key === 'Enter' ? (e.shiftKey ? 'up' : 'down') : e.key === 'Tab' ? (e.shiftKey ? 'left' : 'right') : null
@@ -510,6 +623,10 @@ export const Grid = memo(function Grid({
   // Typing on a cell starts editing it with what was typed.
   // (A native listener: React's onBeforeInput comes from textInput, without an inputType.)
   const onBeforeInput = (ev: InputEvent) => {
+    if (drag.current?.kind === 'fill') {
+      ev.preventDefault()
+      return
+    }
     if (ev.inputType === 'historyUndo' || ev.inputType === 'historyRedo') {
       ev.preventDefault()
       engine.run({ cmd: ev.inputType === 'historyUndo' ? 'undo' : 'redo' })
@@ -666,10 +783,31 @@ export const Grid = memo(function Grid({
             </div>
           ))}
         </div>
-        <div className="sg-body" data-page-colors={dark ? '' : undefined} style={{ width: g.width * z, height: g.height * z }} onMouseDown={onCellsDown}>
+        <div className={`sg-body${filling ? ' filling' : ''}`} data-page-colors={dark ? '' : undefined} style={{ width: g.width * z, height: g.height * z }} onMouseDown={onCellsDown}>
           <div className="sg-cells" ref={cellsRef} style={{ width: g.width, height: g.height, transform: `scale(${z})` }} />
           <div className="sg-sel" style={{ left: selX, top: selY, width: selW, height: selH }} />
           <div className="sg-cur" style={{ left: curX, top: curY, width: curW, height: curH }} />
+          {fillTarget && (
+            <div
+              className="sg-fill-preview"
+              data-fill-preview=""
+              style={{
+                left: g.x(fillTarget.c0) * z,
+                top: g.y(fillTarget.r0) * z,
+                width: (g.x(fillTarget.c1 + 1) - g.x(fillTarget.c0)) * z,
+                height: (g.y(fillTarget.r1 + 1) - g.y(fillTarget.r0)) * z,
+              }}
+            />
+          )}
+          {editing === null && !engine.readOnly && selectedChart === null && (
+            <div
+              className="sg-fill-handle"
+              data-fill-handle=""
+              aria-label="Fill handle"
+              style={{ left: selX + selW, top: selY + selH }}
+              onMouseDown={onFillHandleDown}
+            />
+          )}
           {peerRanges.map(({ peers, moves, item: [pr0, pc0, pr1, pc1] }) => (
             <PeerBox
               key={peers[0].client}
