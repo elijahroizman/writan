@@ -119,6 +119,7 @@ struct WorkspaceView: View {
 struct EditorScreen: View {
     @ObservedObject var model: Workspace
     @Environment(\.horizontalSizeClass) private var width
+    @State private var vertical = false
 
     private var chrome: Bool { !model.home && !model.editor.covered && !model.editor.focus }
     private var tools: Bool { chrome && !model.tools.isEmpty }
@@ -133,12 +134,15 @@ struct EditorScreen: View {
                     .background(model.background.ignoresSafeArea())
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
-                        if chrome, let doc = model.editor.current { DocumentBar(model: model, doc: doc) }
+                        if chrome, let doc = model.editor.current { DocumentBar(model: model, doc: doc, vertical: vertical) }
                         if tools && !model.keyboard { ToolsBar(model: model) }
                     }
                     .toolbar(chrome && model.editor.current != nil ? .visible : .hidden, for: .navigationBar)
                     .toolbar(tools && !model.keyboard ? .visible : .hidden, for: .bottomBar)
                     .modifier(WordPanels(model: model, width: width))
+                    .background {
+                        if #available(iOS 27.1, *) { VerticalBars(vertical: $vertical) }
+                    }
             }
         }
     }
