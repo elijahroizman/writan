@@ -1152,6 +1152,27 @@ pub fn rename_table(src: &str, old: &str, new: &str) -> Option<String> {
                 i += 1;
             }
             b'[' => i = bracket_end(b, i).unwrap_or(b.len()),
+            // An error (`#NAME?`, `#DIV/0!`, `#N/A`).
+            b'#' => {
+                i += 1;
+                while b.get(i).is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'/' | b'_' | b'?' | b'!')) {
+                    i += 1;
+                }
+            }
+            // A number, with its exponent (`1E+5`).
+            b'0'..=b'9' => {
+                while b.get(i).is_some_and(|c| c.is_ascii_digit() || *c == b'.') {
+                    i += 1;
+                }
+                if b.get(i).is_some_and(|c| matches!(c, b'e' | b'E'))
+                    && b.get(i + 1).is_some_and(|c| c.is_ascii_digit() || matches!(c, b'+' | b'-'))
+                {
+                    i += 2;
+                    while b.get(i).is_some_and(u8::is_ascii_digit) {
+                        i += 1;
+                    }
+                }
+            }
             _ => {
                 let c = src[i..].chars().next().unwrap();
                 if !(c.is_alphabetic() || c == '_' || c == '\\') {
@@ -1162,11 +1183,14 @@ pub fn rename_table(src: &str, old: &str, new: &str) -> Option<String> {
                 while let Some(c) = src[i..].chars().next().filter(|&c| ident(c)) {
                     i += c.len_utf8();
                 }
-                // Not a sheet (`Sales!A1`), a function (`SALES(`) or a name after an external
-                // workbook's number (`[1]Sales`).
+                // Not a sheet (`Sales!A1`), a function (`SALES(`), a name on a sheet or in another
+                // workbook (`Sheet1!Sales`, `[1]Sales`) or a column (`$A:$A`, `A:A`).
                 let after = b.get(i).copied();
-                let external = start > 0 && b[start - 1] == b']';
-                if !external && !matches!(after, Some(b'!' | b'(')) && src[start..i].to_uppercase() == old {
+                let before = start.checked_sub(1).map(|j| b[j]);
+                if !matches!(before, Some(b']' | b'!' | b'$' | b':'))
+                    && !matches!(after, Some(b'!' | b'(' | b':'))
+                    && src[start..i].to_uppercase() == old
+                {
                     hits.push(start..i);
                 }
             }
@@ -1244,6 +1268,12 @@ mod tests {
         assert_eq!(rename_table("SUM(VENTESÉTÉ)", "VentesÉté", "Ventes").as_deref(), Some("SUM(Ventes)"));
         // Not text, sheets, functions, columns or other names.
         assert_eq!(rename_table("\"Sales\"&Sales!A1&SALES(1)&T[Sales]&'Sales'!A1&SalesTax", "Sales", "Stock"), None);
+        assert_eq!(rename_table("Sheet1!Sales+'Sheet 1'!Sales+[1]Sheet1!Sales", "Sales", "Stock"), None);
+        for (formula, table) in
+            [("IF(#NAME?,#N/A,#DIV/0!)", "NAME"), ("#N/A", "N"), ("#DIV/0!", "DIV"), ("1E+5+2e3", "E"), ("SUM($A:$A)+SUM(A:A)", "A")]
+        {
+            assert_eq!(rename_table(formula, table, "T"), None, "{formula}");
+        }
     }
 
     #[test]

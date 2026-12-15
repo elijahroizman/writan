@@ -233,7 +233,9 @@ function RuleForm({ spec: initial, isNew, onSave, onCancel }: { spec: RuleSpec; 
     const c = CHOICES.find((x) => x.value === value)
     if (!c) return
     const colors = c.spec.kind === 'colorScale' ? (spec.colors.length >= 2 ? spec.colors : ['F8696B', 'FFEB84', '63BE7B']) : c.spec.kind === 'dataBar' ? [spec.colors[0] ?? '638EC6'] : []
-    set({ ...c.spec, colors })
+    // A format rule picked after a scale or bar starts with Excel's light red; Top starts at 10.
+    const format = !['colorScale', 'dataBar'].includes(c.spec.kind ?? '') && !spec.fill && !spec.color && !spec.bold ? LIGHT_RED : {}
+    set({ ...c.spec, colors, ...format, rank: spec.rank || 10 })
   }
   const text = (label: string, key: 'value1' | 'value2' | 'text' | 'range', placeholder?: string) => (
     <TextField
@@ -345,10 +347,10 @@ const NO_RULE: ValidationSpec = {
 }
 
 export const ValidationSection = memo(function ValidationSection({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
-  const { rule, selection, csv } = useEngineSelector(
+  const { rule, selection, csv, sheet } = useEngineSelector(
     engine,
-    (e) => ({ rule: e.cell?.validationRule ?? null, selection: a1(e.range), csv: e.state.csv }),
-    { rule: null as ValidationSpec | null, selection: 'A1', csv: false },
+    (e) => ({ rule: e.cell?.validationRule ?? null, selection: a1(e.range), csv: e.state.csv, sheet: e.state.sheet }),
+    { rule: null as ValidationSpec | null, selection: 'A1', csv: false, sheet: 0 },
   )
   return (
     <Section title="Data validation" collapsible defaultOpen={false} actions={<span className="block-count">{selection}</span>}>
@@ -356,7 +358,7 @@ export const ValidationSection = memo(function ValidationSection({ engine, onRun
         <p className="ed-empty">CSV files hold only cells. Save as an Excel workbook to add validation.</p>
       ) : (
         // A new form for each selection and each saved change.
-        <ValidationForm key={`${selection}|${JSON.stringify(rule)}`} engine={engine} rule={rule} onRun={onRun} />
+        <ValidationForm key={`${sheet}|${selection}|${JSON.stringify(rule)}`} engine={engine} rule={rule} onRun={onRun} />
       )}
     </Section>
   )
@@ -373,7 +375,8 @@ function ValidationForm({ engine, rule, onRun }: { engine: SheetsEngine; rule: V
       value={spec[key]}
       placeholder={placeholder}
       spellCheck={key === 'prompt' || key === 'error'}
-      onChange={(e) => set({ [key]: e.currentTarget.value })}
+      // Typing an error message means the alert should show.
+      onChange={(e) => set({ [key]: e.currentTarget.value, ...(key === 'error' && { showError: true }) })}
       onKeyDown={(e) => keepKeys(e, apply)}
     />
   )
@@ -381,7 +384,7 @@ function ValidationForm({ engine, rule, onRun }: { engine: SheetsEngine; rule: V
   const example = spec.kind === 'date' ? ['2026-01-01', '2026-12-31'] : ['1', '10']
   return (
     <div className="cf-form">
-      <SelectField value={spec.kind} options={ALLOW} onChange={(kind) => set({ kind })} />
+      <SelectField value={spec.kind} options={ALLOW} onChange={(kind) => set({ kind, ...(spec.kind === 'any' && { showError: true }) })} />
       {spec.kind === 'list' && (
         <>
           {field('Choices', 'value1', 'Yes, No or =$A$1:$A$5')}
@@ -408,7 +411,7 @@ function ValidationForm({ engine, rule, onRun }: { engine: SheetsEngine; rule: V
         <>
           <Segmented
             value={spec.errorStyle || 'stop'}
-            onChange={(errorStyle) => set({ errorStyle })}
+            onChange={(errorStyle) => set({ errorStyle, showError: true })}
             options={[
               { value: 'stop', label: 'Refuse' },
               { value: 'warning', label: 'Warn' },
