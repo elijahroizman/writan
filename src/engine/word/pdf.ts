@@ -1,0 +1,44 @@
+import type { PaintItem, StyleSheet } from '../paint'
+import type { WordEngine } from './engine'
+
+export interface WordPdfSnapshot {
+  pages: ReturnType<WordEngine['paintStandalone']>[]
+  styles: Pick<StyleSheet, 'style'>
+  media: Map<string, { bytes: Uint8Array; type: string }>
+}
+
+/** Capture print drawings before the exporter yields: the tab can change or close meanwhile. */
+export function wordPdfSnapshot(editor: WordEngine | null): WordPdfSnapshot | undefined {
+  // These views differ from the paper layout of a freshly opened document.
+  if (!editor || editor.disposed || editor.readingWidth || !editor.state.markup || editor.state.headerFooter) return
+  editor.finishProgressive()
+  const pages: WordPdfSnapshot['pages'] = []
+  const media: WordPdfSnapshot['media'] = new Map()
+  const ids = new Map<number, number>()
+  const styles: ReturnType<StyleSheet['style']>[] = []
+  const collect = (items: PaintItem[]) => {
+    for (const item of items) {
+      if (item.t === 'group') collect(item.items)
+      if (item.t === 'text') {
+        // Standalone items belong to this snapshot. Don't export unused styles accumulated while editing.
+        let id = ids.get(item.s)
+        if (id === undefined) {
+          id = styles.length
+          ids.set(item.s, id)
+          styles.push(editor.styles.style(item.s))
+        }
+        item.s = id
+      }
+      if (item.t === 'image' && !media.has(item.media)) {
+        const bytes = editor.doc.media(item.media)
+        if (bytes) media.set(item.media, { bytes, type: editor.doc.mediaType(item.media) ?? '' })
+      }
+    }
+  }
+  for (let i = 0; i < editor.sizes.length; i++) {
+    const page = editor.paintStandalone(i)
+    collect(page.items)
+    pages.push(page)
+  }
+  return { pages, media, styles: { style: (id) => styles[id] } }
+}
