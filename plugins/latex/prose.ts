@@ -23,6 +23,12 @@ const SKIP_ENVS = new Set([
   'tikzpicture', 'pgfpicture', 'filecontents', 'filecontents*',
 ])
 
+/** Of those, the ones whose content TeX reads as it's written, where `%` starts no comment. */
+const VERBATIM_ENVS = new Set(['verbatim', 'verbatim*', 'Verbatim', 'lstlisting', 'minted', 'comment', 'alltt', 'filecontents', 'filecontents*'])
+
+/** Commands whose argument is an address, where `%` is part of it. */
+const ADDRESS = new Set(['url', 'href'])
+
 /** Environments with braced arguments after their name that aren't prose (a table's columns). */
 const ENV_ARGS: Record<string, number> = { tabular: 1, 'tabular*': 2, tabularx: 2, tabulary: 2, array: 1, longtable: 1, minipage: 1, multicols: 1, wrapfigure: 2, thebibliography: 1 }
 
@@ -56,26 +62,31 @@ export function latexProse(text: string, from = 0): string {
     const line = text.indexOf('\n', j)
     return line < 0 ? n : line
   }
-  /** The end of the group opening at `j`, past its closing bracket. */
-  const group = (j: number, open: string, close: string) => {
+  /** After spaces, line breaks and comments, as between a command and its arguments. */
+  const skipGap = (j: number) => {
+    let s = skipSpace(j)
+    while (text[s] === '%') s = skipSpace(comment(s))
+    return s
+  }
+  /** The end of the group opening at `j`, past its closing bracket. `%` is literal in an address. */
+  const group = (j: number, open: string, close: string, comments = true) => {
     let depth = 0
     for (let k = j; k < n; k++) {
       const c = text[k]
       if (c === '\\') k++
-      else if (c === '%') k = comment(k)
+      else if (c === '%' && comments) k = comment(k)
       else if (c === open) depth++
       else if (c === close && --depth === 0) return k + 1
     }
     return n
   }
   /** Past any bracketed arguments and the first `braces` braced ones, and comments between them. */
-  const args = (j: number, braces: number) => {
+  const args = (j: number, braces: number, comments = true) => {
     for (;;) {
-      let s = skipSpace(j)
-      while (text[s] === '%') s = skipSpace(comment(s))
+      const s = skipGap(j)
       if (text[s] === '[') j = group(s, '[', ']')
       else if (braces > 0 && text[s] === '{') {
-        j = group(s, '{', '}')
+        j = group(s, '{', '}', comments)
         braces--
       } else return j
     }
@@ -118,19 +129,22 @@ export function latexProse(text: string, from = 0): string {
           const close = text.indexOf(text[end], end + 1)
           end = close < 0 ? n : close + 1
         } else if (name === 'begin' || name === 'end') {
-          const s = skipSpace(end)
+          const s = skipGap(end)
           if (text[s] === '{') {
             end = group(s, '{', '}')
             const env = text.slice(s + 1, end - 1).trim()
-            if (name === 'begin' && SKIP_ENVS.has(env)) {
+            if (name === 'begin' && VERBATIM_ENVS.has(env)) {
               const close = text.indexOf(`\\end{${env}}`, end)
               end = close < 0 ? n : close + env.length + 6
+            } else if (name === 'begin' && SKIP_ENVS.has(env)) {
+              // Math: up to its \end, where comments are still comments.
+              end = mathEnd(end, `\\end{${env}}`)
             } else if (name === 'begin') {
               end = args(end, Object.hasOwn(ENV_ARGS, env) ? ENV_ARGS[env] : 0)
             }
           }
         } else if (Object.hasOwn(ARGS, name)) {
-          end = args(end, ARGS[name])
+          end = args(end, ARGS[name], !ADDRESS.has(name))
         }
       }
       mask(i, end)
