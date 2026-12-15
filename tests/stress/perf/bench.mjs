@@ -151,6 +151,8 @@ const finishProbe = (page) => page.evaluate(() => window.__perfProbe?.finish())
 
 // The startup budget is for a session whose files are all Markdown: it must not load the Office
 // engine. (A new install with no files at all warms it, expecting an Office file first.)
+// `startup-multi-recent` seeds multiple recent Office formats so CI catches warming more than
+// the single most recent format.
 const init =
   type === 'startup'
     ? () => {
@@ -166,7 +168,27 @@ const init =
         })
         mounted.observe(document, { childList: true, subtree: true })
       }
-    : () => localStorage.setItem('workspace.engineTiming', '1')
+    : type === 'startup-multi-recent'
+      ? () => {
+          localStorage.setItem('workspace.engineTiming', '1')
+          localStorage.setItem(
+            'workspace.recents',
+            JSON.stringify([
+              { path: '/docs/Report.docx', kind: 'docx', openedAt: Date.now() },
+              { path: '/sheets/Budget.xlsx', kind: 'xlsx', openedAt: Date.now() - 60_000 },
+              { path: '/decks/Review.pptx', kind: 'pptx', openedAt: Date.now() - 120_000 },
+              { path: '/notes/Ideas.md', kind: 'md', openedAt: Date.now() - 180_000 },
+            ]),
+          )
+          const mounted = new MutationObserver(() => {
+            const button = document.querySelector('.home-new-btn')
+            if (!button) return
+            mounted.disconnect()
+            new ResizeObserver(() => { window.__homeLayoutMs = performance.now() }).observe(button)
+          })
+          mounted.observe(document, { childList: true, subtree: true })
+        }
+      : () => localStorage.setItem('workspace.engineTiming', '1')
 const phone = type === 'mobile' || type === 'ios'
 const { browser, page, logs } = await launch({ tauri: !phone, init, viewport: phone ? { width: 440, height: 956 } : undefined })
 if (type === 'restored-commands') {
@@ -225,7 +247,153 @@ try {
       })
       await shell.tool('Edit')
       await shell.waitFor(() => shell.last('state').typing, 'Editing')
-    } else {
+    } else if (type === 'image-set') {
+    // Opens 6 small (<1 MP, native <img>) and 6 large (>1 MP, decoded thumbnail) PNGs together,
+    // scrolls the virtualized sidebar, switches images, and closes the set so retainedMb checks cleanup.
+    const smallFiles = Array.from({ length: 6 }, (_, i) => `${root}generated/images/img${String(i + 1).padStart(2, '0')}.png`)
+    const largeFiles = Array.from({ length: 6 }, (_, i) => `${root}generated/images-large/photo${String(i + 1).padStart(2, '0')}.png`)
+    const imageFiles = [...smallFiles, ...largeFiles]
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, imageFiles)
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.image-set-thumb img')].some((img) => img.complete && img.naturalWidth > 0),
+      null,
+      { timeout: 30000 },
+    )
+    const firstPaintMs = performance.now() - tOpen
+
+    const stats = await page.evaluate(async () => {
+      const probe = window.__perfProbe
+      const scroller = document.querySelector('.image-set-pane .sidebar-scroll')
+      if (!scroller) throw Error('Missing .image-set-pane .sidebar-scroll')
+      const waitMountedImgs = async () => {
+        const deadline = performance.now() + 20000
+        while (performance.now() < deadline) {
+          const items = [...document.querySelectorAll('.image-set-item')]
+          const imgs = items.map((el) => el.querySelector('.image-set-thumb img'))
+          if (items.length > 0 && imgs.every((img) => img && img.complete && img.naturalWidth > 0)) return items.length
+          await new Promise((r) => setTimeout(r, 15))
+        }
+        throw Error('ImageSet thumbnails did not finish decoding')
+      }
+      const thumbsPhase = await probe.measure(async () => {
+        await waitMountedImgs()
+        scroller.scrollTop = scroller.scrollHeight
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+        await waitMountedImgs()
+        scroller.scrollTop = 0
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      })
+      const ws = window.__workspace.useWorkspace
+      const ids = ws.getState().tabs.map((t) => t.id)
+      const switchPhase = await probe.measure(async () => {
+        const times = []
+        for (const id of [ids[0], ids[5], ids[6], ids[11], ids[2], ids[8]].filter(Boolean)) {
+          const t = performance.now()
+          ws.getState().activate(id)
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+          times.push(performance.now() - t)
+        }
+        return times.sort((a, b) => a - b)
+      })
+      const closePhase = await probe.measure(async () => {
+        const group = ws.getState().tabs[0]?.group
+        if (group) await ws.getState().closeGroup(group)
+        else for (const tab of [...ws.getState().tabs]) await ws.getState().closeTab(tab.id)
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      })
+      if (ws.getState().tabs.length !== 0) throw Error('ImageSet tabs did not close')
+      const sw = switchPhase.result
+      return {
+        allThumbsMs: thumbsPhase.ms,
+        switchMedianMs: sw[Math.floor(sw.length / 2)],
+        closeMs: closePhase.ms,
+        phases: { thumbs: thumbsPhase.mainThread, switch: switchPhase.mainThread, close: closePhase.mainThread },
+      }
+    })
+    const openMT = await finishProbe(page)
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
+    console.log(JSON.stringify({ type, appMs, firstPaintMs, ...rest, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'tab-lifecycle') {
+    // Opens one normal file in each major editor, switches between all tabs, then closes every
+    // tab so retainedMb catches leaks left behind after documents close.
+    const docs = [
+      { file: `${root}generated/normal-document.docx`, ready: '.view[data-active="true"] .docx-page-content span' },
+      { file: `${root}generated/normal-sheet.xlsx`, ready: '.view[data-active="true"] .sg-cells > *' },
+      { file: `${root}generated/normal-deck.pptx`, ready: '.view[data-active="true"] .sc-slide .slide-surface > *' },
+      { file: `${root}generated/normal-paper.pdf`, ready: '.view[data-active="true"] .page[data-loaded="true"] canvas.page-base' },
+    ]
+    await resetProbe(page)
+    const tOpen = performance.now()
+    for (const doc of docs) {
+      await open(page, doc.file)
+      await page.waitForSelector(doc.ready, { timeout: 60000 })
+    }
+    const openAllMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+
+    const stats = await page.evaluate(async () => {
+      const probe = window.__perfProbe
+      const ws = window.__workspace.useWorkspace
+      const ids = ws.getState().tabs.map((t) => t.id)
+      if (ids.length !== 4) throw Error(`Expected 4 open tabs, found ${ids.length}`)
+      const switchPhase = await probe.measure(async () => {
+        const times = []
+        for (let round = 0; round < 2; round++) {
+          for (const id of ids) {
+            const t = performance.now()
+            ws.getState().activate(id)
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+            times.push(performance.now() - t)
+          }
+        }
+        return times.sort((a, b) => a - b)
+      })
+      const closePhase = await probe.measure(async () => {
+        ws.setState({ tabs: ws.getState().tabs.map((t) => ({ ...t, dirty: false })) })
+        for (const tab of [...ws.getState().tabs]) await ws.getState().closeTab(tab.id)
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      })
+      if (ws.getState().tabs.length !== 0) throw Error('Tabs did not all close')
+      const sw = switchPhase.result
+      return {
+        switchMedianMs: sw[Math.floor(sw.length / 2)],
+        switchMaxMs: sw[sw.length - 1],
+        closeAllMs: closePhase.ms,
+        phases: { switch: switchPhase.mainThread, close: closePhase.mainThread },
+      }
+    })
+    // Allow cleanup timers and blob URL revocations to settle before retainedMb is sampled.
+    await page.waitForTimeout(300)
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
+    console.log(JSON.stringify({ type, appMs, openAllMs, ...rest, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'big-paste') {
+    // Pastes 2,500 paragraphs into the 300-page Word document to catch quadratic reflow regressions.
+    const file = target ?? `${root}generated/large-document.docx`
+    await open(page, file)
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
+    await page.waitForFunction(() => !window.__docxEditor?.progressive, null, { timeout: 30000 })
+    const stats = await page.evaluate(async () => {
+      const e = window.__docxEditor
+      const beforePages = e.state.page.total
+      const pasteText = Array.from(
+        { length: 2500 },
+        (_, i) => `Pasted paragraph ${i + 1}: Deterministic multi-paragraph paste payload exercising reflow and incremental pagination across lines.`,
+      ).join('\n')
+      const pastePhase = await window.__perfProbe.measure(() => {
+        e.run({ cmd: 'paste', text: pasteText })
+      })
+      if (e.state.page.total <= beforePages) throw Error('Large paste did not expand the document')
+      return { pasteMs: pastePhase.ms, pages: e.state.page.total, mainThread: pastePhase.mainThread }
+    })
+    console.log(JSON.stringify({ type, file, appMs, pasteMs: stats.pasteMs, pages: stats.pages, mainThread: summarizeMainThread({ paste: stats.mainThread }), errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else {
       await tap('Create a document')
       await tap('Close')
       await tap('Settings')
@@ -316,7 +484,7 @@ try {
     const drawn = await content.textContent()
     if (!drawn.includes(text + 'Quarterly budget') || !drawn.includes('Project 20')) throw Error('Missing edited heading or table')
     console.log(JSON.stringify({ type, medianKeyMs: keys[Math.floor(keys.length / 2)], p95KeyMs: keys[Math.floor(keys.length * 0.95)], errors: logs }))
-  } else if (type === 'startup') {
+  } else if (type === 'startup' || type === 'startup-multi-recent') {
     await page.waitForTimeout(2600)
     const startupMainThread = await finishProbe(page)
     const homeLayoutMs = await page.evaluate(() => window.__homeLayoutMs)
@@ -332,7 +500,7 @@ try {
       mainThread: summarizeMainThread({ startup: startupMainThread }),
       errors: logs,
     }
-    const byteBudget = Number(process.env.PERF_BUDGET_STARTUP_BYTES)
+    const byteBudget = type === 'startup' ? Number(process.env.PERF_BUDGET_STARTUP_BYTES) : 0
     if (byteBudget && out.encodedBytes > byteBudget) failures.push(`startup encodedBytes ${out.encodedBytes} over ${byteBudget}`)
     console.log(JSON.stringify({ ...out, failures }, null, 2))
     if (failures.length) process.exitCode = 1
@@ -650,20 +818,29 @@ try {
 
     const stats = await page.evaluate(async () => {
       const probe = window.__perfProbe
-      const scroller = document.querySelector('.view[data-active="true"] .pdf-stage')
+      const scroller = document.querySelector('.view[data-active="true"] .pdf-container')
+      const waitVisibleCanvas = async () => {
+        const view = scroller.getBoundingClientRect()
+        const ready = () =>
+          [...scroller.querySelectorAll('.page[data-loaded="true"]')].some((p) => {
+            const r = p.getBoundingClientRect()
+            return r.top < view.bottom && r.bottom > view.top && p.querySelector('canvas.page-base')
+          })
+        const deadline = performance.now() + 10000
+        while (!ready() && performance.now() < deadline) await new Promise((r) => requestAnimationFrame(r))
+        return ready()
+      }
       const scrollPhase = await probe.measure(async () => {
         let scrollMidMs = null
         let scrollEndMs = null
         if (scroller) {
           const tMid = performance.now()
           scroller.scrollTop = scroller.scrollHeight * 0.5
-          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-          scrollMidMs = performance.now() - tMid
+          if (scroller.scrollTop > 0 && (await waitVisibleCanvas())) scrollMidMs = performance.now() - tMid
 
           const tEnd = performance.now()
           scroller.scrollTop = scroller.scrollHeight * 0.95
-          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-          scrollEndMs = performance.now() - tEnd
+          if (await waitVisibleCanvas()) scrollEndMs = performance.now() - tEnd
         }
         return { scrollMidMs, scrollEndMs }
       })
@@ -677,9 +854,129 @@ try {
         scrollMT: scrollPhase.mainThread,
       }
     })
+    if (stats.scrollMidMs == null || stats.scrollEndMs == null) failures.push('the PDF did not scroll or draw visible pages')
     const { scrollMT, ...rest } = stats
     const mainThread = summarizeMainThread({ open: openMT, search: searchMT, scroll: scrollMT })
     console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, searchMs, repeatSearchMs, ...rest, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-edit') {
+    // Search, highlight a match, save the annotated PDF, and export a flattened copy.
+    // Exercises PDF annotation redraw, save queuing, flatten speed, and annotation peak memory.
+    const file = target ?? `${root}generated/normal-paper.pdf`
+    const normal = file.endsWith('normal-paper.pdf')
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] .text-layer[data-ready]', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+
+    if (process.platform === 'darwin') await page.evaluate(() => window.__fake.emit('menu', 'find'))
+    else await page.keyboard.press('Control+f')
+    const input = page.locator('.view[data-active="true"] .find-bar input, .find-bar input').first()
+    await input.waitFor({ state: 'visible', timeout: 10000 })
+    await resetProbe(page)
+    const find = async (q, count) => {
+      const t = performance.now()
+      await input.fill(q)
+      await page.waitForFunction(
+        (n) => {
+          const b = document.querySelector('.view[data-active="true"] .find-bar, .find-bar')
+          return b && !b.hasAttribute('data-searching') && new RegExp(`\\bof\\s+${n}\\b`).test(b.querySelector('.count')?.textContent ?? '')
+        },
+        count,
+        { timeout: 30000 },
+      )
+      return performance.now() - t
+    }
+    const searchMs = await find(normal ? 'Section heading on page 2' : 'quarterly revenue forecast', normal ? 8 : 30)
+    const repeatSearchMs = await find(normal ? '3.3 Section heading' : 'pdfpage140row05', 1)
+    await page.waitForSelector(`.view[data-active="true"] .page[data-page-number="${normal ? 3 : 140}"] .text-selected`, { timeout: 15000 })
+    await page.keyboard.press('Escape')
+
+    const highlight = page.getByRole('button', { name: 'Highlight', exact: true })
+    const tEdit = performance.now()
+    await highlight.click()
+    await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.some((t) => t.dirty), null, { timeout: 15000 })
+    const editMs = performance.now() - tEdit
+
+    const saveMs = await page.evaluate(async () => {
+      const start = performance.now()
+      const ok = await window.__workspace.useWorkspace.getState().save()
+      if (!ok || !window.__fake.writes.length) throw Error('PDF save failed')
+      window.__fake.savePath = '/tmp/perf-flattened.pdf'
+      return performance.now() - start
+    })
+    const flat = page.getByText(/Save flattened copy/).first()
+    await flat.scrollIntoViewIfNeeded()
+    const tFlat = performance.now()
+    await flat.click()
+    await page.waitForFunction(() => window.__fake.files.has('/tmp/perf-flattened.pdf'), null, { timeout: 30000 })
+    const exportMs = performance.now() - tFlat
+    const actionsMT = await finishProbe(page)
+
+    const output = await page.evaluate(() => {
+      const f = window.__fake
+      const saved = f.files.get(f.writes[0].path)
+      const flattened = f.files.get('/tmp/perf-flattened.pdf')
+      const decode = (bytes) => new TextDecoder('latin1').decode(bytes)
+      if (!saved?.length || !/\/Subtype\s*\/Highlight\b/.test(decode(saved))) throw Error('Saved PDF is missing the Highlight annotation')
+      if (!flattened?.length || !decode(flattened.subarray(0, 8)).startsWith('%PDF-')) throw Error('Flattened copy is not a valid PDF')
+      return { savedBytes: saved.length, outputBytes: flattened.length }
+    })
+    const mainThread = summarizeMainThread({ open: openMT, actions: actionsMT })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, searchMs, repeatSearchMs, editMs, saveMs, exportMs, ...output, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'photo-pdf') {
+    // Scrolls across a 24-page raster photo PDF to catch viewer page-cache bloat and scroll stalls.
+    const file = target ?? `${root}generated/photo-document.pdf`
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+
+    const stats = await page.evaluate(async () => {
+      const probe = window.__perfProbe
+      const scroller = document.querySelector('.view[data-active="true"] .pdf-container')
+      if (!scroller) throw Error('Missing .pdf-container')
+      const waitVisible = async () => {
+        const view = scroller.getBoundingClientRect()
+        const ready = () =>
+          [...scroller.querySelectorAll('.page[data-loaded="true"]')].some((p) => {
+            const r = p.getBoundingClientRect()
+            return r.top < view.bottom && r.bottom > view.top && p.querySelector('canvas.page-base')
+          })
+        const deadline = performance.now() + 10000
+        while (!ready() && performance.now() < deadline) await new Promise((r) => requestAnimationFrame(r))
+        return ready()
+      }
+      const scrollPhase = await probe.measure(async () => {
+        const times = []
+        for (const frac of [0.2, 0.4, 0.6, 0.8, 0.95]) {
+          const t = performance.now()
+          scroller.scrollTop = scroller.scrollHeight * frac
+          if (!(await waitVisible())) throw Error(`Photo PDF page at ${frac} did not paint`)
+          times.push(performance.now() - t)
+          await new Promise((r) => setTimeout(r, 120))
+        }
+        return times.sort((a, b) => a - b)
+      })
+      const times = scrollPhase.result
+      return {
+        pages: document.querySelectorAll('.view[data-active="true"] .page').length,
+        loadedPages: document.querySelectorAll('.view[data-active="true"] .page[data-loaded="true"]').length,
+        canvasCount: document.querySelectorAll('.view[data-active="true"] canvas.page-base').length,
+        scrollMedianMs: times[Math.floor(times.length / 2)],
+        scrollMaxMs: times[times.length - 1],
+        heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        scrollMT: scrollPhase.mainThread,
+      }
+    })
+    const { scrollMT, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, scroll: scrollMT })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, ...rest, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-zoom') {
     // Above the whole-page resolution, zoom stretches the old drawing until sharp tiles arrive.
@@ -884,6 +1181,14 @@ try {
         }
         return runs.sort((a, b) => a - b)
       })
+      const scrollPhase = await probe.measure(async () => {
+        const box = document.querySelector('.view[data-active="true"] .sg-scroller')
+        if (!box) return null
+        const t = performance.now()
+        box.scrollTop = box.scrollHeight * 0.5
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+        return box.scrollTop > 0 ? performance.now() - t : null
+      })
       const savePhase = await probe.measure(() => e.save())
       const runs = typingPhase.result
       return {
@@ -892,15 +1197,18 @@ try {
         medianKeyMs: runs[Math.floor(runs.length / 2)],
         p90KeyMs: runs[Math.floor(runs.length * 0.9)],
         p99KeyMs: runs[Math.min(runs.length - 1, Math.floor(runs.length * 0.99))],
+        scrollMs: scrollPhase.result,
         saveMs: savePhase.ms,
         savedBytes: savePhase.result.byteLength,
         heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
         phases: {
           typing: typingPhase.mainThread,
+          scroll: scrollPhase.mainThread,
           save: savePhase.mainThread,
         },
       }
     })
+    if (stats.scrollMs == null) failures.push('the spreadsheet did not scroll')
     const { phases, ...rest } = stats
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     budget('ready', readyMs, 'PERF_BUDGET_OPEN_MS')
@@ -1012,7 +1320,19 @@ try {
       }
     })
     const { scrollMT, ...rest } = scrollStats
-    const mainThread = summarizeMainThread({ open: openMT, typing: typingMT, scroll: scrollMT })
+    const extra = await page.evaluate(async () => {
+      const ws = window.__workspace.useWorkspace.getState()
+      const tab = ws.tabs.find((t) => t.id === ws.activeId)
+      const saved = await window.__perfProbe.measure(() => window.__workspace.getEditor(tab.id).getBytes())
+      if (!new TextDecoder().decode(saved.result).includes('writanmdperfpreview')) throw Error('Markdown save lost the typed text')
+      const { convert } = await window.__loadPdfOcrTestApi()
+      const exp = await window.__perfProbe.measure(() => convert.convertTab(tab, 'docx'))
+      const out = exp.result?.bytes
+      if (!out?.length || out[0] !== 0x50 || out[1] !== 0x4b) throw Error('Markdown to DOCX did not return a valid ZIP')
+      return { saveMs: saved.ms, exportMs: exp.ms, savedBytes: saved.result.byteLength, outputBytes: out.byteLength, save: saved.mainThread, convert: exp.mainThread }
+    })
+    const { save: saveMT, convert: convertMT, ...extraMetrics } = extra
+    const mainThread = summarizeMainThread({ open: openMT, typing: typingMT, scroll: scrollMT, save: saveMT, convert: convertMT })
     console.log(
       JSON.stringify(
         {
@@ -1026,6 +1346,7 @@ try {
           p90KeyMs: keyRuns[Math.floor(keyRuns.length * 0.9)],
           p99KeyMs: keyRuns[Math.min(keyRuns.length - 1, Math.floor(keyRuns.length * 0.99))],
           ...rest,
+          ...extraMetrics,
           mainThread,
           errors: logs,
           failures,
@@ -1036,10 +1357,11 @@ try {
     )
     if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-export') {
+    const normalWordFile = `${root}generated/normal-document.docx`
     const wordFile = `${root}generated/image-heavy.docx`
     const slidesFile = `${root}generated/large-deck.pptx`
     const imageFiles = Array.from({ length: 12 }, (_, i) => `${root}generated/images/img${String(i + 1).padStart(2, '0')}.png`)
-    const stats = await page.evaluate(async ({ wordFile, slidesFile, imageFiles }) => {
+    const stats = await page.evaluate(async ({ normalWordFile, wordFile, slidesFile, imageFiles }) => {
       const api = await window.__loadPdfOcrTestApi()
       const probe = window.__perfProbe
       const readBytes = async (p) => {
@@ -1049,11 +1371,19 @@ try {
       }
       const isPdf = (bytes) => bytes.length > 100 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46
 
-      const [wordBytes, slidesBytes, imgBuffers] = await Promise.all([
+      const [normalWordBytes, wordBytes, slidesBytes, imgBuffers] = await Promise.all([
+        readBytes(normalWordFile),
         readBytes(wordFile),
         readBytes(slidesFile),
         Promise.all(imageFiles.map((p, idx) => readBytes(p).then((bytes) => ({ bytes, nameOrMime: `img${idx + 1}.png` })))),
       ])
+
+      const normalFirstPhase = await probe.measure(() => api.exporter.exportWordToPdf(normalWordBytes, 'normal-document.docx'))
+      if (!isPdf(normalFirstPhase.result)) throw new Error('exportWordToPdf (normal) did not return valid PDF bytes')
+
+      // Repeat export immediately to ensure decoded WOFF2 fonts stay cached between exports.
+      const normalRepeatPhase = await probe.measure(() => api.exporter.exportWordToPdf(normalWordBytes, 'normal-document.docx'))
+      if (!isPdf(normalRepeatPhase.result)) throw new Error('exportWordToPdf (repeat) did not return valid PDF bytes')
 
       const wordPhase = await probe.measure(() => api.exporter.exportWordToPdf(wordBytes, 'image-heavy.docx'))
       if (!isPdf(wordPhase.result)) throw new Error('exportWordToPdf did not return valid PDF bytes')
@@ -1065,6 +1395,18 @@ try {
       if (!isPdf(imagesPhase.result)) throw new Error('exportImagesToPdf did not return valid PDF bytes')
 
       return {
+        wordNormal: {
+          ms: Math.round(normalFirstPhase.ms * 10) / 10,
+          inputBytes: normalWordBytes.byteLength,
+          outputBytes: normalFirstPhase.result.byteLength,
+          mainThread: normalFirstPhase.mainThread,
+        },
+        wordRepeat: {
+          ms: Math.round(normalRepeatPhase.ms * 10) / 10,
+          inputBytes: normalWordBytes.byteLength,
+          outputBytes: normalRepeatPhase.result.byteLength,
+          mainThread: normalRepeatPhase.mainThread,
+        },
         wordImageHeavy: {
           ms: Math.round(wordPhase.ms * 10) / 10,
           inputBytes: wordBytes.byteLength,
@@ -1085,9 +1427,11 @@ try {
         },
         heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
       }
-    }, { wordFile, slidesFile, imageFiles })
+    }, { normalWordFile, wordFile, slidesFile, imageFiles })
 
     const mainThread = summarizeMainThread({
+      wordNormal: stats.wordNormal.mainThread,
+      wordRepeat: stats.wordRepeat.mainThread,
       wordImageHeavy: stats.wordImageHeavy.mainThread,
       slidesLarge: stats.slidesLarge.mainThread,
       imagesBatch12: stats.imagesBatch12.mainThread,
@@ -1097,10 +1441,11 @@ try {
   } else if (type === 'office-text') {
     const file = target ?? `${root}generated/normal-document.docx`
     const slides = file.endsWith('.pptx')
+    const normalDeck = file.endsWith('normal-deck.pptx')
     await open(page, file)
     await page.waitForSelector(slides ? '.sc-slide .slide-surface > *' : '.docx-page-content span', { timeout: 30000 })
     if (!slides) await page.waitForFunction(() => !window.__docxEditor.progressive)
-    const stats = await page.evaluate(async (slides) => {
+    const stats = await page.evaluate(async ({ slides, normalDeck }) => {
       const { convert } = await window.__loadPdfOcrTestApi()
       const { activeId } = window.__workspace.useWorkspace.getState()
       const editor = slides ? window.__slides : window.__docxEditor
@@ -1113,11 +1458,12 @@ try {
       const phase = await window.__perfProbe.measure(() => convert.convertAndDeliver(activeId, 'txt', 'save'))
       const bytes = window.__fake.files.get('/draft.txt')
       const text = new TextDecoder().decode(bytes)
-      if (!phase.result || !text.includes('Unsaved draft') || !text.includes(slides ? 'Key 120.1.4' : 'token005x7')) {
+      const sentinel = slides ? (normalDeck ? 'Key 12.1.4' : 'Key 120.1.4') : 'token005x7'
+      if (!phase.result || !text.includes('Unsaved draft') || !text.includes(sentinel)) {
         throw new Error('Plain text export lost the edit or the source text')
       }
       return { exportMs: phase.ms, outputBytes: bytes.length, mainThread: phase.mainThread }
-    }, slides)
+    }, { slides, normalDeck })
     console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ export: stats.mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'convert') {
     const docxFile = `${root}generated/large-document.docx`
@@ -1263,6 +1609,152 @@ try {
     const heapMb = await page.evaluate(() => (performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null))
     const mainThread = summarizeMainThread({ docx: docxMT, pptx: pptxMT })
     console.log(JSON.stringify({ type, appMs, docxPicturesMs, pptxPicturesMs, docxImages, pptxImages, heapMb, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'image-set') {
+    // Opens 6 small (<1 MP, native <img>) and 6 large (>1 MP, decoded thumbnail) PNGs together,
+    // scrolls the virtualized sidebar, switches images, and closes the set so retainedMb checks cleanup.
+    const smallFiles = Array.from({ length: 6 }, (_, i) => `${root}generated/images/img${String(i + 1).padStart(2, '0')}.png`)
+    const largeFiles = Array.from({ length: 6 }, (_, i) => `${root}generated/images-large/photo${String(i + 1).padStart(2, '0')}.png`)
+    const imageFiles = [...smallFiles, ...largeFiles]
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, imageFiles)
+    await page.waitForFunction(
+      () => [...document.querySelectorAll('.image-set-thumb img')].some((img) => img.complete && img.naturalWidth > 0),
+      null,
+      { timeout: 30000 },
+    )
+    const firstPaintMs = performance.now() - tOpen
+
+    const stats = await page.evaluate(async () => {
+      const probe = window.__perfProbe
+      const scroller = document.querySelector('.image-set-pane .sidebar-scroll')
+      if (!scroller) throw Error('Missing .image-set-pane .sidebar-scroll')
+      const waitMountedImgs = async () => {
+        const deadline = performance.now() + 20000
+        while (performance.now() < deadline) {
+          const items = [...document.querySelectorAll('.image-set-item')]
+          const imgs = items.map((el) => el.querySelector('.image-set-thumb img'))
+          if (items.length > 0 && imgs.every((img) => img && img.complete && img.naturalWidth > 0)) return items.length
+          await new Promise((r) => setTimeout(r, 15))
+        }
+        throw Error('ImageSet thumbnails did not finish decoding')
+      }
+      const thumbsPhase = await probe.measure(async () => {
+        await waitMountedImgs()
+        scroller.scrollTop = scroller.scrollHeight
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+        await waitMountedImgs()
+        scroller.scrollTop = 0
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      })
+      const ws = window.__workspace.useWorkspace
+      const ids = ws.getState().tabs.map((t) => t.id)
+      const switchPhase = await probe.measure(async () => {
+        const times = []
+        for (const id of [ids[0], ids[5], ids[6], ids[11], ids[2], ids[8]].filter(Boolean)) {
+          const t = performance.now()
+          ws.getState().activate(id)
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+          times.push(performance.now() - t)
+        }
+        return times.sort((a, b) => a - b)
+      })
+      const closePhase = await probe.measure(async () => {
+        const group = ws.getState().tabs[0]?.group
+        if (group) await ws.getState().closeGroup(group)
+        else for (const tab of [...ws.getState().tabs]) await ws.getState().closeTab(tab.id)
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      })
+      if (ws.getState().tabs.length !== 0) throw Error('ImageSet tabs did not close')
+      const sw = switchPhase.result
+      return {
+        allThumbsMs: thumbsPhase.ms,
+        switchMedianMs: sw[Math.floor(sw.length / 2)],
+        closeMs: closePhase.ms,
+        phases: { thumbs: thumbsPhase.mainThread, switch: switchPhase.mainThread, close: closePhase.mainThread },
+      }
+    })
+    const openMT = await finishProbe(page)
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
+    console.log(JSON.stringify({ type, appMs, firstPaintMs, ...rest, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'tab-lifecycle') {
+    // Opens one normal file in each major editor, switches between all tabs, then closes every
+    // tab so retainedMb catches leaks left behind after documents close.
+    const docs = [
+      { file: `${root}generated/normal-document.docx`, ready: '.view[data-active="true"] .docx-page-content span' },
+      { file: `${root}generated/normal-sheet.xlsx`, ready: '.view[data-active="true"] .sg-cells > *' },
+      { file: `${root}generated/normal-deck.pptx`, ready: '.view[data-active="true"] .sc-slide .slide-surface > *' },
+      { file: `${root}generated/normal-paper.pdf`, ready: '.view[data-active="true"] .page[data-loaded="true"] canvas.page-base' },
+    ]
+    await resetProbe(page)
+    const tOpen = performance.now()
+    for (const doc of docs) {
+      await open(page, doc.file)
+      await page.waitForSelector(doc.ready, { timeout: 60000 })
+    }
+    const openAllMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+
+    const stats = await page.evaluate(async () => {
+      const probe = window.__perfProbe
+      const ws = window.__workspace.useWorkspace
+      const ids = ws.getState().tabs.map((t) => t.id)
+      if (ids.length !== 4) throw Error(`Expected 4 open tabs, found ${ids.length}`)
+      const switchPhase = await probe.measure(async () => {
+        const times = []
+        for (let round = 0; round < 2; round++) {
+          for (const id of ids) {
+            const t = performance.now()
+            ws.getState().activate(id)
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+            times.push(performance.now() - t)
+          }
+        }
+        return times.sort((a, b) => a - b)
+      })
+      const closePhase = await probe.measure(async () => {
+        ws.setState({ tabs: ws.getState().tabs.map((t) => ({ ...t, dirty: false })) })
+        for (const tab of [...ws.getState().tabs]) await ws.getState().closeTab(tab.id)
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      })
+      if (ws.getState().tabs.length !== 0) throw Error('Tabs did not all close')
+      const sw = switchPhase.result
+      return {
+        switchMedianMs: sw[Math.floor(sw.length / 2)],
+        switchMaxMs: sw[sw.length - 1],
+        closeAllMs: closePhase.ms,
+        phases: { switch: switchPhase.mainThread, close: closePhase.mainThread },
+      }
+    })
+    // Allow cleanup timers and blob URL revocations to settle before retainedMb is sampled.
+    await page.waitForTimeout(300)
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
+    console.log(JSON.stringify({ type, appMs, openAllMs, ...rest, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'big-paste') {
+    // Pastes 2,500 paragraphs into the 300-page Word document to catch quadratic reflow regressions.
+    const file = target ?? `${root}generated/large-document.docx`
+    await open(page, file)
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
+    await page.waitForFunction(() => !window.__docxEditor?.progressive, null, { timeout: 30000 })
+    const stats = await page.evaluate(async () => {
+      const e = window.__docxEditor
+      const beforePages = e.state.page.total
+      const pasteText = Array.from(
+        { length: 2500 },
+        (_, i) => `Pasted paragraph ${i + 1}: Deterministic multi-paragraph paste payload exercising reflow and incremental pagination across lines.`,
+      ).join('\n')
+      const pastePhase = await window.__perfProbe.measure(() => {
+        e.run({ cmd: 'paste', text: pasteText })
+      })
+      if (e.state.page.total <= beforePages) throw Error('Large paste did not expand the document')
+      return { pasteMs: pastePhase.ms, pages: e.state.page.total, mainThread: pastePhase.mainThread }
+    })
+    console.log(JSON.stringify({ type, file, appMs, pasteMs: stats.pasteMs, pages: stats.pages, mainThread: summarizeMainThread({ paste: stats.mainThread }), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else {
     const file = target ?? `${root}generated/large-document.docx`
