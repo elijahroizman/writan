@@ -13,6 +13,9 @@
 //! | Claude Code | `claude -p`, the prompt on stdin | `--allowedTools mcp__writan` | `--mcp-config` |
 //! | Codex | `codex exec -`, the prompt on stdin | `default_tools_approval_mode="approve"` | `-c mcp_servers.writan.url` |
 //! | Antigravity | `agy --print=<prompt>` | `--settings` `mcp(writan/*)` | none: its configured one |
+//! | Grok Build | `grok --prompt-file <file>`, the prompt in a file | `--allow` `MCPTool(writan__*)` | none: its configured one |
+//! | Hermes Agent | `hermes chat --query-file - --quiet`, the prompt on stdin | nothing: it trusts a server's tools unless set otherwise | none: its configured one |
+//! | Pi | `pi --print`, the prompt on stdin | nothing: Pi asks before no tool | none: its configured one |
 //!
 //! Nothing here knows about documents, so a later feature can start several agents with it.
 
@@ -68,6 +71,9 @@ struct Run {
     /// None while Writan is still finding its command.
     pid: Option<u32>,
     stopped: Arc<Mutex<bool>>,
+    /// Its prompt file, if it has one. Quitting removes it: Writan can exit before the run's
+    /// `wait` drops it.
+    file: Option<PathBuf>,
 }
 
 /// How to start one agent's run.
@@ -77,6 +83,8 @@ pub(crate) struct Plan {
     args: Vec<String>,
     /// The prompt, when it goes on stdin.
     stdin: Option<String>,
+    /// The prompt, when it goes in a file whose path is the last argument.
+    file: Option<String>,
 }
 
 /// The command line for `agent`, with Writan's server at `url` (which already says the run).
@@ -99,6 +107,7 @@ pub(crate) fn plan(agent: &str, url: &str, prompt: &str) -> Result<Plan, String>
                     config.to_string(),
                 ],
                 stdin: Some(prompt.to_owned()),
+                file: None,
             })
         }
         "codex" => Ok(Plan {
@@ -114,6 +123,7 @@ pub(crate) fn plan(agent: &str, url: &str, prompt: &str) -> Result<Plan, String>
                 "-".into(),
             ],
             stdin: Some(prompt.to_owned()),
+            file: None,
         }),
         "antigravity" => Ok(Plan {
             program: "agy",
@@ -125,6 +135,37 @@ pub(crate) fn plan(agent: &str, url: &str, prompt: &str) -> Result<Plan, String>
                 format!("--print={prompt}"),
             ],
             stdin: None,
+            file: None,
+        }),
+        "grok" => Ok(Plan {
+            program: "grok",
+            args: vec![
+                "--allow".into(),
+                format!("MCPTool({NAME}__*)"),
+                // It reads no prompt from stdin. Not in an argument either: Windows can't pass
+                // the prompt's line breaks to npm's `grok.cmd`.
+                "--prompt-file".into(),
+            ],
+            stdin: None,
+            file: Some(prompt.to_owned()),
+        }),
+        "hermes" => Ok(Plan {
+            program: "hermes",
+            // Quiet prints only the reply on stdout.
+            args: vec![
+                "chat".into(),
+                "--query-file".into(),
+                "-".into(),
+                "--quiet".into(),
+            ],
+            stdin: Some(prompt.to_owned()),
+            file: None,
+        }),
+        "pi" => Ok(Plan {
+            program: "pi",
+            args: vec!["--print".into()],
+            stdin: Some(prompt.to_owned()),
+            file: None,
         }),
         _ => Err("Writan can't start that agent.".into()),
     }
@@ -284,6 +325,7 @@ fn launch(
             Run {
                 pid: None,
                 stopped: stopped.clone(),
+                file: None,
             },
         );
     }
@@ -328,6 +370,27 @@ fn launch(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    // Taken away when the run ends, or here when it doesn't start. Recorded under the lock
+    // stop_all takes, before the check below, so quitting removes it too.
+    let file = match plan.file.as_deref() {
+        Some(text) if !*stopped.lock().unwrap() => match prompt_file(&run, text) {
+            Ok(file) => {
+                cmd.arg(&file.0);
+                if let Some(r) = RUNS.lock().unwrap().as_mut().and_then(|r| r.get_mut(&run)) {
+                    r.file = Some(file.0.clone());
+                }
+                Some(file)
+            }
+            Err(e) => {
+                forget(&run);
+                return Err(format!(
+                    "Couldn't write the prompt for {}: {e}",
+                    plan.program
+                ));
+            }
+        },
+        _ => None,
+    };
     // Stopped while the command was being found: it never starts.
     if *stopped.lock().unwrap() {
         forget(&run);
@@ -366,14 +429,46 @@ fn launch(
             });
         }
     }
-    std::thread::spawn(move || wait(app, run, child, stopped));
+    std::thread::spawn(move || wait(app, run, child, stopped, file));
     Ok(())
 }
 
-fn wait(app: AppHandle, run: String, mut child: Child, stopped: Arc<Mutex<bool>>) {
+/// A run's prompt, in a file only this person can read, taken away when it's dropped.
+struct PromptFile(PathBuf);
+
+impl Drop for PromptFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn prompt_file(run: &str, text: &str) -> std::io::Result<PromptFile> {
+    // `run` is letters, digits and dashes (launch).
+    let path = std::env::temp_dir().join(format!("writan-ask-{run}.txt"));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut f = options.open(&path)?;
+    let file = PromptFile(path);
+    std::io::Write::write_all(&mut f, text.as_bytes())?;
+    Ok(file)
+}
+
+fn wait(
+    app: AppHandle,
+    run: String,
+    mut child: Child,
+    stopped: Arc<Mutex<bool>>,
+    file: Option<PromptFile>,
+) {
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
     let status = child.wait();
+    drop(file);
     let reply = out.join().map(|b| tail(&b)).unwrap_or_default();
     let error = err.join().map(|b| tail(&b)).unwrap_or_default();
     if let Some(runs) = RUNS.lock().unwrap().as_mut() {
@@ -414,22 +509,25 @@ pub fn agents_stop(run: String) -> bool {
 /// Stops every run, when Writan quits: an agent can't work in a document that's gone.
 pub fn stop_all() {
     QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
-    let pids: Vec<u32> = RUNS
+    let (pids, files): (Vec<Option<u32>>, Vec<Option<PathBuf>>) = RUNS
         .lock()
         .unwrap()
         .as_ref()
         .map(|r| {
             // One still finding its command doesn't start (launch).
             r.values()
-                .filter_map(|r| {
+                .map(|r| {
                     *r.stopped.lock().unwrap() = true;
-                    r.pid
+                    (r.pid, r.file.clone())
                 })
-                .collect()
+                .unzip()
         })
         .unwrap_or_default();
-    for pid in pids {
+    for pid in pids.into_iter().flatten() {
         kill(pid);
+    }
+    for file in files.into_iter().flatten() {
+        let _ = std::fs::remove_file(file);
     }
 }
 
@@ -515,6 +613,55 @@ mod tests {
     }
 
     #[test]
+    fn grok_allows_only_writans_tools_with_the_prompt_in_a_file() {
+        let p = plan("grok", URL, "-rm everything\nand this").unwrap();
+        assert_eq!(p.program, "grok");
+        assert_eq!(p.stdin, None);
+        assert_eq!(p.args, ["--allow", "MCPTool(writan__*)", "--prompt-file"]);
+        assert_eq!(p.file.as_deref(), Some("-rm everything\nand this"));
+    }
+
+    #[test]
+    fn a_prompt_file_is_private_and_goes_when_dropped() {
+        let run = format!("test-{}", std::process::id());
+        let file = prompt_file(&run, "line one\nline two").unwrap();
+        let path = file.0.clone();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "line one\nline two"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        // A file already there, maybe put there by someone else, is never written to.
+        assert!(prompt_file(&run, "other").is_err());
+        drop(file);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn hermes_and_pi_get_the_prompt_on_stdin() {
+        let h = plan("hermes", URL, "--make this a table").unwrap();
+        assert_eq!(h.program, "hermes");
+        assert_eq!(h.args, ["chat", "--query-file", "-", "--quiet"]);
+        assert_eq!(h.stdin.as_deref(), Some("--make this a table"));
+        assert_eq!(h.file, None);
+        let p = plan("pi", URL, "--make this a table").unwrap();
+        assert_eq!(p.program, "pi");
+        assert_eq!(p.args, ["--print"]);
+        assert_eq!(p.stdin.as_deref(), Some("--make this a table"));
+        for p in [h, p] {
+            assert!(!p
+                .args
+                .iter()
+                .any(|a| a.contains("yolo") || a.contains("approve")));
+        }
+    }
+
+    #[test]
     fn a_stop_before_the_launch_is_kept_for_it() {
         assert!(!agents_stop("early-1".into()));
         assert!(stopped_early("early-1"));
@@ -524,7 +671,7 @@ mod tests {
 
     #[test]
     fn refuses_other_agents_and_addresses() {
-        assert!(plan("pi", URL, "x").is_err());
+        assert!(plan("cursor", URL, "x").is_err());
         assert!(plan("claude", "http://x/\"; rm -rf /", "x").is_err());
         assert!(plan("claude", "https://example.com/mcp", "x").is_err());
     }
