@@ -88,6 +88,58 @@ export interface CellInfo {
   merged: boolean
   /** The cell's data validation: the list it offers and its input message. */
   validation?: { list: string[] | null; promptTitle: string | null; prompt: string | null }
+  /** The same rule as the inspector edits it. */
+  validationRule?: ValidationSpec
+  /** The table the cell is in. */
+  table?: { name: string; range: string }
+}
+
+/** A conditional formatting rule as the inspector edits it (`rules::RuleSpec` in Rust). */
+export interface RuleSpec {
+  /** The cells it applies to: `A2:A20 C2:C20`. */
+  range: string
+  /** The `cfRule` type: `cellIs`, `containsText`, `top10`, `colorScale`… */
+  kind: string
+  operator: string
+  /** Values as typed (`10`, `Done`, `=B1`), or for `expression` the formula. */
+  value1: string
+  value2: string
+  text: string
+  rank: number
+  percent: boolean
+  bottom: boolean
+  below: boolean
+  /** `RRGGBB`. */
+  fill: string | null
+  color: string | null
+  bold: boolean
+  /** A color scale's colors, lowest first, or a data bar's one color. */
+  colors: string[]
+}
+
+/** A rule on a sheet: `id` finds it again; `editable` is false for kinds Writan can only delete. */
+export interface RuleView extends RuleSpec {
+  id: string
+  editable: boolean
+}
+
+/** Data validation as the inspector edits it (`rules::ValidationSpec` in Rust). */
+export interface ValidationSpec {
+  range: string
+  /** `any`, `list`, `whole`, `decimal`, `date`, `textLength` or `custom`. */
+  kind: string
+  operator: string
+  value1: string
+  value2: string
+  allowBlank: boolean
+  dropdown: boolean
+  promptTitle: string
+  prompt: string
+  /** Whether a value that doesn't fit is refused or warned about. */
+  showError: boolean
+  errorStyle: string
+  errorTitle: string
+  error: string
 }
 
 /** Why a cell's data validation refuses what was typed, and how firmly. */
@@ -177,6 +229,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   private geometry = new Map<number, { revision: number; g: Geometry }>()
   private chartCache = new Map<number, { revision: number; charts: ChartView[] }>()
   private pictureCache = new Map<number, { revision: number; pictures: PictureView[] }>()
+  private ruleCache = new Map<number, { revision: number; rules: RuleView[] }>()
 
   private constructor(doc: SheetsDoc, release: () => void) {
     super(doc, release, 'x', {
@@ -271,6 +324,15 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** Why typing `text` into a cell would be refused by its data validation, or null. */
   validate(sheet: number, row: number, col: number, text: string): Refusal | null {
     return JSON.parse(this.doc.validate(sheet, row, col, text)) as Refusal | null
+  }
+
+  /** A sheet's conditional formatting rules, highest priority first, read once per change. */
+  rulesOf(sheet: number): RuleView[] {
+    const hit = this.ruleCache.get(sheet)
+    if (hit && hit.revision === this.revision) return hit.rules
+    const rules = JSON.parse(this.doc.conditionalRules(sheet)) as RuleView[]
+    this.ruleCache.set(sheet, { revision: this.revision, rules })
+    return rules
   }
 
   /** A sheet's charts, worked out once per change. */

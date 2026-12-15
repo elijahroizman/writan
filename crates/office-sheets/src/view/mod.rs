@@ -8,6 +8,7 @@ mod collab;
 mod commands;
 pub mod history;
 mod print;
+mod rules;
 
 use std::collections::HashMap;
 
@@ -28,7 +29,9 @@ use serde::Serialize;
 pub use crate::check::CheckedCells;
 use crate::{format_of, CellFormat, Sheets};
 pub use charts::{ChartPatch, ChartView, PictureView, SeriesView};
+pub(crate) use commands::parse_typed_date;
 pub use commands::{ClipboardRange, FormatPatch};
+pub use rules::{valid_table_name, TableView};
 
 /// A picked range: where it started and where it's been extended to.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Serialize)]
@@ -187,6 +190,8 @@ pub struct SheetsView {
     /// While shared: style indexes below this were in the workbook when sharing started, so every
     /// copy has them (see `collab`).
     pub(crate) shared_styles: usize,
+    /// How many differential formats every copy had when sharing started (see `collab`).
+    pub(crate) shared_dxfs: usize,
     /// Another copy changed the document since it was saved here, while shared. Their changes
     /// aren't in the undo history, which [`Self::is_dirty`] otherwise goes by.
     pub(crate) others_changed: bool,
@@ -228,6 +233,12 @@ pub struct CellInfo {
     /// The cell's data validation: its list and input message.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub validation: Option<crate::validation::ValidationInfo>,
+    /// The same rule as the inspector edits it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub validation_rule: Option<crate::rules::ValidationSpec>,
+    /// The table the cell is in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<TableView>,
 }
 
 /// Excel's default font and size, when the style sheet says nothing.
@@ -300,6 +311,7 @@ impl SheetsView {
             has_formulas,
             calc,
             shared_styles: 0,
+            shared_dxfs: 0,
             others_changed: false,
             replica: None,
             journal: None,
@@ -1222,6 +1234,7 @@ impl SheetsView {
         };
         let theme = self.doc.theme.clone();
         let css = |c: &office_core::drawing::Color| c.resolve(&|n| theme.as_ref()?.scheme_color(n)).rgb.hex();
+        let rule = crate::validation::at(&self.doc, sheet, at);
         CellInfo {
             address: format!("{}{}", CellRef::column_name(at.col), at.row + 1),
             input,
@@ -1239,7 +1252,9 @@ impl SheetsView {
             valign: f.alignment.vertical.clone(),
             wrap: f.alignment.wrap,
             merged: s.is_some_and(|s| s.merges.iter().any(|m| m.contains(at))),
-            validation: crate::validation::at(&self.doc, sheet, at).map(|v| v.info(&self.doc, sheet, at, self.now)),
+            validation: rule.as_ref().map(|v| v.info(&self.doc, sheet, at, self.now)),
+            validation_rule: rule.map(|v| v.spec(crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default())),
+            table: self.table_at(sheet, at),
         }
     }
 
