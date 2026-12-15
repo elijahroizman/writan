@@ -69,6 +69,8 @@ const SCENARIOS = ios ? [
   { name: 'note with equations', type: 'markdown', file: 'equations-notes.md', metrics: [ms('firstPaintMs', 25), ms('mathPaintMs', 25), ms('medianKeyMs', 4, 1.5), ms('medianPreviewMs', 17), ...mem] },
   { name: 'long note', type: 'markdown', metrics: [ms('firstPaintMs', 40), ms('medianKeyMs', 10, 1.5), ms('medianPreviewMs', 17), ...mem] },
   { name: 'large sheet', type: 'xlsx', metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 1), ms('saveMs', 20), ...mem] },
+  { name: 'edited workbook to Markdown', type: 'xlsx-markdown', metrics: [ms('exportMs', 15), ms('copyMs', 15), ...mem] },
+  { name: 'large edited workbook to Markdown', type: 'xlsx-markdown', file: 'large-sheet.xlsx', metrics: [ms('exportMs', 25), ms('copyMs', 25), ...mem] },
   { name: 'edited workbook to CSV', type: 'xlsx-csv', metrics: [ms('csvMs', 15), ...mem] },
   { name: 'large edited workbook to CSV', type: 'xlsx-csv', file: 'large-sheet.xlsx', metrics: [ms('csvMs', 25), ...mem] },
   { name: 'formula workbook', type: 'formula-xlsx', metrics: [ms('firstPaintMs', 25), ms('localEditMedianMs', 2), ms('globalEditMedianMs', 8), ms('saveMs', 15), ...mem] },

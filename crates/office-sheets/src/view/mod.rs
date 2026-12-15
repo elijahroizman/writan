@@ -305,22 +305,28 @@ impl SheetsView {
         }
     }
 
-    /// Export from the current values, without writing and reopening the workbook. Leave
-    /// unusually large expansions and formulas needing evaluation to the conversion worker.
-    pub fn export_csv(&self) -> office_core::Result<Option<Vec<u8>>> {
+    /// Whether the current values can be exported as they are: a Sheets workbook with no
+    /// formula still missing its result.
+    fn can_export_values(&self) -> bool {
         if self.kind != Kind::Sheets {
-            return Ok(None);
+            return false;
         }
-        let sheets = self.sheets();
-        if self.has_formulas
-            && sheets
+        !(self.has_formulas
+            && self
+                .sheets()
                 .iter()
                 .flat_map(|s| &s.rows)
                 .flat_map(|r| &r.cells)
-                .any(|c| (c.value.is_empty() || matches!(&c.value, Value::Text(t) if t.is_empty())) && crate::cell_has_formula(c))
-        {
+                .any(|c| (c.value.is_empty() || matches!(&c.value, Value::Text(t) if t.is_empty())) && crate::cell_has_formula(c)))
+    }
+
+    /// Export from the current values, without writing and reopening the workbook. Leave
+    /// unusually large expansions and formulas needing evaluation to the conversion worker.
+    pub fn export_csv(&self) -> office_core::Result<Option<Vec<u8>>> {
+        if !self.can_export_values() {
             return Ok(None);
         }
+        let sheets = self.sheets();
         if let Some(sheet) = sheets.iter().find(|s| !s.hidden).or(sheets.first()) {
             // Sparse rows and repeated shared strings can each make a small file expand many times.
             let mut fields = sheet.rows.last().map_or(0, |r| u64::from(r.index) + 1);
@@ -344,6 +350,43 @@ impl SheetsView {
             }
         }
         office_core::formats::csv::write(&self.doc).map(Some)
+    }
+
+    /// Export all visible sheets from live values when the tables are small enough to write on the editor thread.
+    pub fn export_markdown(&self) -> office_core::Result<Option<String>> {
+        if !self.can_export_values() {
+            return Ok(None);
+        }
+        // Markdown pads every row to the widest one, across all visible sheets. Keep large expansions on the worker.
+        let mut fields = 0u64;
+        let mut text = 0usize;
+        for sheet in self.sheets().iter().filter(|s| !s.hidden) {
+            text = text.saturating_add(sheet.name.len());
+            if text > 2 * 1024 * 1024 {
+                return Ok(None);
+            }
+            let Some(used) = sheet.used_range() else { continue };
+            fields = fields.saturating_add((u64::from(used.end.row) + 2).saturating_mul(u64::from(used.end.col) + 1));
+            if fields > 500_000 {
+                return Ok(None);
+            }
+            for cell in sheet.rows.iter().flat_map(|r| &r.cells) {
+                let bytes = match &cell.value {
+                    Value::Text(s) => s.len(),
+                    Value::Error(s) => s.len(),
+                    Value::Rich(_) => return Ok(None),
+                    Value::Number(n) if !n.is_finite() => return Ok(None),
+                    // Plain decimal notation can take over 320 bytes for a subnormal f64.
+                    Value::Number(n) if n.abs() >= 1e15 || (*n != 0. && n.abs() < 1e-6) => 350,
+                    _ => 0,
+                };
+                text = text.saturating_add(bytes);
+                if text > 2 * 1024 * 1024 {
+                    return Ok(None);
+                }
+            }
+        }
+        office_core::markdown::sheets_to_markdown(self.sheets()).map(Some)
     }
 
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {

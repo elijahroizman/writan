@@ -114,6 +114,8 @@ export interface EditorHandle {
   getBytes(): Promise<Uint8Array>
   /** CSV export from live values; `undefined` defers to the conversion worker. */
   exportCsv?(): Uint8Array | undefined
+  /** Markdown export from live values; `undefined` defers to the conversion worker. */
+  exportMarkdown?(): Uint8Array | undefined
   /** Password used to unlock an encrypted PDF, if any. */
   getPassword?: () => string
   /** UTF-8 text from the live document, without an Office save and re-open. */
