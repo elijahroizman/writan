@@ -1,5 +1,7 @@
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
 import type { ChartView, PictureView } from '../../engine/sheets/engine'
+import type { WordEngine } from '../../engine/word/engine'
+import type { WordPdfSnapshot } from '../../engine/word/pdf'
 import { decodePicture, drawPicture, encodeCanvas, isOpaqueRgba } from '../images/decode'
 import { isVector, PICTURE_MIME, pictureFormat, rasterDimensions } from '../images/formats'
 import { callMediaWorker } from '../images/mediaClient'
@@ -415,6 +417,8 @@ async function resolveImageDimensions(bytes: Uint8Array, mime: string): Promise<
   return { width: rgba.width, height: rgba.height }
 }
 
+type PaintStyles = Pick<StyleSheet, 'style'>
+
 interface CollectContext {
   usedStyleIds: Set<number>
   texts: string[]
@@ -435,7 +439,7 @@ function walkItems(items: PaintItem[], ctx: CollectContext) {
   }
 }
 
-function buildStyleTable(styleSheet: StyleSheet, usedStyleIds: Set<number>): { all: PaintStyleInput[]; used: PaintStyleInput[] } {
+function buildStyleTable(styleSheet: PaintStyles, usedStyleIds: Set<number>): { all: PaintStyleInput[]; used: PaintStyleInput[] } {
   let maxId = -1
   for (const id of usedStyleIds) if (id > maxId) maxId = id
   const fallback: PaintStyleInput = { font: '16px "Liberation Sans", sans-serif', color: '#000000', smallCaps: false }
@@ -609,7 +613,7 @@ interface PendingTextOverlay {
 
 function collectPendingTextOverlays(
   items: PaintItem[],
-  styleSheet: StyleSheet,
+  styleSheet: PaintStyles,
   overlayCache: Map<string, TextOverlayMeta>,
   seen: Set<string>,
   pending: PendingTextOverlay[],
@@ -647,7 +651,7 @@ function collectPendingTextOverlays(
 
 function applyTextOverlays(
   items: PaintItem[],
-  styleSheet: StyleSheet,
+  styleSheet: PaintStyles,
   ctx: CollectContext,
   overlayCache: Map<string, TextOverlayMeta>,
 ): PdfPaintItem[] {
@@ -694,7 +698,7 @@ function applyTextOverlays(
 
 async function prepareTextOverlays(
   items: PaintItem[],
-  styleSheet: StyleSheet,
+  styleSheet: PaintStyles,
   ctx: CollectContext,
   extraMedia: Map<string, Uint8Array>,
   overlayCache = new Map<string, TextOverlayMeta>(),
@@ -947,23 +951,26 @@ function bucketItemsBySlices(items: readonly PdfPaintItem[], slices: ReadonlyArr
   return buckets
 }
 
-export async function exportWordToPdf(bytes: Uint8Array, title?: string, signal?: AbortSignal): Promise<Uint8Array> {
-  const { WordEngine } = await import('../../engine/word/engine')
-  const engine = await WordEngine.open(bytes.length ? bytes : null)
+export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, title?: string, signal?: AbortSignal): Promise<Uint8Array> {
+  let word: WordPdfSnapshot | WordEngine
+  if ('pages' in source) {
+    word = source
+  } else {
+    const { WordEngine } = await import('../../engine/word/engine')
+    word = await WordEngine.open(source.length ? source : null)
+  }
   try {
-    // Exporting needs every page, not just the prefix a large document opened with.
-    engine.finishProgressive()
-    const sizes = engine.sizes
-    if (!sizes.length) throw new Error('This document has no pages to export.')
+    const count = 'pages' in word ? word.pages.length : word.sizes.length
+    const styleSheet = word.styles
     const ctx: CollectContext = { usedStyleIds: new Set(), texts: [], mediaKeys: new Set(), hasSvg: false }
     const extraMedia = new Map<string, Uint8Array>()
     const overlayCache = new Map<string, TextOverlayMeta>()
     const pages: PdfPageInput[] = []
-    for (let i = 0; i < sizes.length; i++) {
+    for (let i = 0; i < count; i++) {
       signal?.throwIfAborted?.()
-      const p = engine.paintStandalone(i)
+      const p = 'pages' in word ? word.pages[i] : word.paintStandalone(i)
       walkItems(p.items, ctx)
-      const items = await prepareTextOverlays(p.items, engine.styles, ctx, extraMedia, overlayCache, signal)
+      const items = await prepareTextOverlays(p.items, styleSheet, ctx, extraMedia, overlayCache, signal)
       pages.push({
         widthPt: p.width * PX_TO_PT,
         heightPt: p.height * PX_TO_PT,
@@ -976,13 +983,14 @@ export async function exportWordToPdf(bytes: Uint8Array, title?: string, signal?
       })
     }
     if (!pages.length) throw new Error('This document has no pages to export.')
-    const { all: styles, used } = buildStyleTable(engine.styles, ctx.usedStyleIds)
+    const { all: styles, used } = buildStyleTable(styleSheet, ctx.usedStyleIds)
     const [{ pack: mediaPack, hasSvg }, fontPack] = await Promise.all([
       resolveMediaPack(
         ctx.mediaKeys,
         (id) => {
-          const b = engine.doc.media(id)
-          return b ? { bytes: b, type: engine.doc.mediaType(id) ?? '' } : null
+          if ('pages' in word) return word.media.get(id) ?? null
+          const b = word.doc.media(id)
+          return b ? { bytes: b, type: word.doc.mediaType(id) ?? '' } : null
         },
         extraMedia,
         signal,
@@ -1000,7 +1008,7 @@ export async function exportWordToPdf(bytes: Uint8Array, title?: string, signal?
     const result = pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
     return import.meta.env?.VITE_IOS === '1' ? result : await result
   } finally {
-    engine.dispose()
+    if ('dispose' in word) word.dispose()
   }
 }
 
