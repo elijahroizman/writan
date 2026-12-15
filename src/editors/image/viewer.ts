@@ -6,13 +6,44 @@
 // back byte for byte. Only PNG and JPEG can be written, so the others open for viewing, with a
 // button that makes a JPEG or PNG copy to mark up.
 
-import { canAutoFocusEditor } from '../../src/lib/editorFocus'
-import { decodePicture, isOpaque } from '../../src/lib/images/decode'
-import { formatFromHint, PICTURE_MIME, sniffPicture, type PictureFormat } from '../../src/lib/images/formats'
-import type { ImageOcrResult, PluginEditor, PluginEditorContext, SearchResult } from '../../src/plugins/api'
+import { canAutoFocusEditor } from '../../lib/editorFocus'
+import { decodePicture, isOpaque } from '../../lib/images/decode'
+import { formatFromHint, PICTURE_MIME, sniffPicture, type PictureFormat } from '../../lib/images/formats'
+import { getPackMeta } from '../../lib/ocr/catalog'
+import { useOcrPacks } from '../../lib/ocr/packs'
+import { isMac, saveBytesAs, shortcut, showError } from '../../lib/platform'
+import { schedulePrintCleanup } from '../../lib/print'
 import type { IconName } from './icons'
 import { icon } from './icons'
-import css from './images.css?inline'
+
+export interface ImageSearchResult {
+  count: number
+  /** Index of the selected match; -1 for none. */
+  current: number
+  /** Still reading the text in the picture: the count isn't known yet. */
+  pending?: boolean
+}
+
+export interface ImageViewerOptions {
+  bytes: Uint8Array | null
+  title: () => string
+  path: string | null
+  active: boolean
+  onChange(): void
+  onOpenCopy(document: { bytes: Uint8Array; name: string }): void
+  onSearchChanged(result: ImageSearchResult): void
+}
+
+export interface ImageViewer {
+  getBytes(): Promise<Uint8Array>
+  zoom(direction: 'in' | 'out' | 'reset'): void
+  setActive(active: boolean): void
+  focus(): void
+  print(): Promise<void>
+  recognizeText(): void
+  search(query: string, step: 1 | -1 | 0): ImageSearchResult
+  destroy(): void
+}
 
 type Tool = 'pan' | 'highlight' | 'pen' | 'line' | 'arrow' | 'box' | 'crop'
 /** The tools that draw in a colour. */
@@ -25,6 +56,18 @@ type Edit =
   | { type: 'box'; color: string; width: number; rect: Rect }
   | { type: 'crop'; rect: Rect }
   | { type: 'rotate'; turns: 1 | -1 }
+
+interface RecognizedText {
+  text: string
+  markdown: string
+  /** The size of the picture that was read; `find`'s boxes are in its pixels. */
+  width: number
+  height: number
+  /** Where `query` is in the picture: for each match, one box per line it spans. */
+  find(query: string): Rect[][]
+  saveDocx(): Promise<boolean>
+  saveSearchablePdf(signal?: AbortSignal): Promise<boolean>
+}
 
 const COLORS = [
   { value: '#ffd60a', name: 'Yellow' },
@@ -39,9 +82,6 @@ const HIGHLIGHT_ALPHA = 0.38
 const MIN_ZOOM = 0.02
 const MAX_ZOOM = 16
 const JPEG_QUALITY = 0.92
-const isMac = /Mac|iPhone|iPad/.test(navigator.platform)
-
-let styled = false
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string) {
   const node = document.createElement(tag)
@@ -65,6 +105,44 @@ const PHOTOS = new Set<PictureFormat>(['heic', 'webp', 'avif'])
 const READABLE = new Set<PictureFormat>(['png', 'jpeg', 'webp', 'gif', 'bmp'])
 /** A drawing smaller than this is drawn this big along its longer side, so it's sharp to look at closely. */
 const VECTOR_SIZE = 2048
+
+function selectedOcrLanguages() {
+  return useOcrPacks.getState().selectedLangs.map((code) => getPackMeta(code)?.name ?? code)
+}
+
+async function recognizePicture(
+  image: { bytes: Uint8Array; mime: string },
+  title: () => string,
+  { signal, onProgress }: { signal?: AbortSignal; onProgress?(message: string): void },
+): Promise<RecognizedText> {
+  const [{ recognizeImage, saveOcrCopy }, { ocrResultsToPlainText, ocrResultsToMarkdown, ocrResultsToDocx }, { pageText, searchPageText }] = await Promise.all([
+    import('../../lib/convert'),
+    import('../../lib/ocr/toDocx'),
+    import('../pdf/ocr'),
+  ])
+  const result = await recognizeImage(image.bytes, image.mime, signal, onProgress)
+  signal?.throwIfAborted()
+  const pages = [result.page]
+  const { widthPx: width, heightPx: height } = result.page
+  // Found the way a scanned PDF page is: the same folding of case, quotes and dashes.
+  const words = pageText(result.page, { width, height })
+  return {
+    text: ocrResultsToPlainText(pages),
+    markdown: ocrResultsToMarkdown(pages),
+    width,
+    height,
+    find: (query) => searchPageText(words, query).map((m) => m.boxes),
+    saveDocx: async () => {
+      const name = title()
+      return saveOcrCopy(`${name} (OCR).docx`, await ocrResultsToDocx(pages, name))
+    },
+    saveSearchablePdf: async (buildSignal) => {
+      const pdf = await result.buildSearchablePdf(buildSignal)
+      buildSignal?.throwIfAborted()
+      return saveOcrCopy(`${title()} (OCR).pdf`, pdf, buildSignal)
+    },
+  }
+}
 
 function encode(c: HTMLCanvasElement, format: 'png' | 'jpeg'): Promise<Uint8Array> {
   return new Promise((resolve, reject) => {
@@ -180,18 +258,10 @@ function clampRect(r: Rect, width: number, height: number): Rect {
   return { x, y, w: Math.max(0, Math.min(width, Math.round(r.x + r.w)) - x), h: Math.max(0, Math.min(height, Math.round(r.y + r.h)) - y) }
 }
 
-export function mountViewer(element: HTMLElement, context: PluginEditorContext): PluginEditor {
-  if (!styled) {
-    styled = true
-    const style = document.createElement('style')
-    style.dataset.workspacePlugin = 'images'
-    style.textContent = css
-    document.head.appendChild(style)
-  }
-
-  const original = context.bytes ?? new Uint8Array()
+export function mountViewer(element: HTMLElement, options: ImageViewerOptions): ImageViewer {
+  const original = options.bytes ?? new Uint8Array()
   // The bytes say what they are; the file's name, when they don't (an SVG after a long comment).
-  const name = context.path ?? context.title
+  const name = options.path ?? options.title()
   const sniffed = sniffPicture(original)
   const format = sniffed ?? formatFromHint(name)
   const editable = sniffed === 'png' || sniffed === 'jpeg'
@@ -224,7 +294,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   let zoom: number | null = null
   let scale = 1
   let selection: Rect | null = null
-  let active = true
+  let active = options.active
   let destroyed = false
   let note: { text: string; timer: number } | null = null
 
@@ -366,7 +436,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     }
     // Marks leave the words where they were; a crop or a turn moves them, so read again.
     if ((findText && findText.geometry !== geometry()) || (findJob && findJob.geometry !== geometry())) forgetFindText()
-    context.onChange()
+    options.onChange()
     refreshToolbar()
   }
 
@@ -524,8 +594,12 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   }
 
   async function saveCopy(as: 'png' | 'jpeg') {
-    if (!work || !context.saveFile) return
-    await context.saveFile({ bytes: await encode(work, as), name: `${context.title}.${as === 'png' ? 'png' : 'jpg'}` })
+    if (!work) return
+    try {
+      await saveBytesAs(`${options.title()}.${as === 'png' ? 'png' : 'jpg'}`, await encode(work, as))
+    } catch (err) {
+      await showError(err instanceof Error ? err.message : String(err))
+    }
   }
 
   /** A photo with see-through parts is copied as a PNG. Reading every pixel takes a moment. */
@@ -539,9 +613,9 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   }
 
   async function editCopy() {
-    if (!work || !context.openDocument) return
+    if (!work) return
     checkOpacity()
-    context.openDocument({ bytes: await encode(work, copyAs), name: `${context.title}.${copyAs === 'jpeg' ? 'jpg' : 'png'}` })
+    options.onOpenCopy({ bytes: await encode(work, copyAs), name: `${options.title()}.${copyAs === 'jpeg' ? 'jpg' : 'png'}` })
   }
 
   const ocrPanel = el('section', 'img-ocr-panel')
@@ -558,7 +632,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   ocrText.setAttribute('aria-label', 'Recognized text')
   const ocrActions = el('div', 'img-ocr-actions')
   let ocrJob: AbortController | undefined
-  let ocrResult: ImageOcrResult | undefined
+  let ocrResult: RecognizedText | undefined
   /** The languages `ocrResult` was read in. */
   let ocrLangs = ''
   const ocrAction = (label: string, action: () => void) => {
@@ -594,21 +668,21 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
 
   async function deliver(action: () => Promise<boolean | void>) {
     try {
-      if (await action() !== false) showOcrStatus('Done.')
+      if ((await action()) !== false) showOcrStatus('Done.')
     } catch (err) {
       showOcrStatus(err instanceof Error ? err.message : String(err))
     }
   }
 
   async function runOcr(searchable = false, reuse = false) {
-    const service = context.imageOcr
-    if (!service || ocrJob || destroyed) return
+    if (ocrJob || destroyed) return
     const job = new AbortController()
     ocrJob = job
     ocrPanel.hidden = false
-    ocrLanguages.textContent = service.selectedLanguages().join(', ')
+    const languages = selectedOcrLanguages()
+    ocrLanguages.textContent = languages.join(', ')
     showOcrStatus('Preparing picture…')
-    const langs = service.selectedLanguages().join()
+    const langs = languages.join()
     if (!reuse && ocrLangs !== langs) ocrResult = undefined
     refreshOcrActions()
     try {
@@ -619,8 +693,9 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
         const started = revision
         const useOriginal = format && READABLE.has(format) && !edits.length
         const bytes = useOriginal ? original : await encode(work, 'png')
-        const result = await service.recognize(
+        const result = await recognizePicture(
           { bytes, mime: useOriginal ? PICTURE_MIME[format] : PICTURE_MIME.png },
+          options.title,
           { signal: job.signal, onProgress: showOcrStatus },
         )
         if (revision !== started) throw new Error('The picture changed. Recognize the text again.')
@@ -645,7 +720,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
 
   // ── Find (⌘F): Writan's find bar asks, the matches are drawn over the picture
 
-  type FindText = { geometry: string; langs: string; result: ImageOcrResult }
+  type FindText = { geometry: string; langs: string; result: RecognizedText }
   /** The text found in, read from the picture with its crops and turns but not its marks. */
   let findText: FindText | undefined
   let findJob: (AbortController & { geometry: string }) | undefined
@@ -670,7 +745,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     return { bytes, mime: PICTURE_MIME.png }
   }
 
-  function findResult(): SearchResult {
+  function findResult(): ImageSearchResult {
     // Waiting to read again after a turn counts as reading.
     return { count: matches.length, current: currentMatch, pending: (!!findJob || !!rereadTimer) && !!findQuery.trim() }
   }
@@ -725,7 +800,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     if (findQuery.trim()) {
       // Turning a few times in a row reads once, at the end.
       rereadTimer = window.setTimeout(readForFind, 600)
-      context.searchChanged?.(findResult())
+      options.onSearchChanged(findResult())
     }
   }
 
@@ -733,9 +808,8 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
   function readForFind() {
     window.clearTimeout(rereadTimer)
     rereadTimer = 0
-    const service = context.imageOcr
-    if (!service || destroyed || findJob) return
-    const langs = service.selectedLanguages().join()
+    if (destroyed || findJob) return
+    const langs = selectedOcrLanguages().join()
     if (findText && findText.geometry === geometry() && findText.langs === langs) return
     const job = Object.assign(new AbortController(), { geometry: geometry() })
     findJob = job
@@ -745,7 +819,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
         await ready
         job.signal.throwIfAborted()
         if (!work || !source) throw new Error('Open a picture to find text in it.')
-        const result = await service.recognize(await plainPicture(), { signal: job.signal })
+        const result = await recognizePicture(await plainPicture(), options.title, { signal: job.signal })
         if (findJob !== job) return
         findJob = undefined
         useFindText({ geometry: job.geometry, langs, result })
@@ -756,17 +830,17 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
         flash(err instanceof Error ? err.message : String(err))
       } finally {
         updateStatus()
-        if (findJob === undefined && !destroyed && findQuery.trim()) context.searchChanged?.(findResult())
+        if (findJob === undefined && !destroyed && findQuery.trim()) options.onSearchChanged(findResult())
       }
     })()
   }
 
-  function search(query: string, step: 1 | -1 | 0): SearchResult {
+  function search(query: string, step: 1 | -1 | 0): ImageSearchResult {
     if (step === 0) {
       findQuery = query
       currentMatch = 0
       // Opening Find starts reading, so the words are there by the time they're typed.
-      if (context.imageOcr) readForFind()
+      readForFind()
       rematch()
     } else if (matches.length) {
       currentMatch = (currentMatch + step + matches.length) % matches.length
@@ -790,7 +864,6 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     return b
   }
   const divider = () => el('span', 'img-divider')
-  const keyLabel = (label: string, keys: string) => context.shortcut ? `${label} (${context.shortcut(keys)})` : label
 
   const tools: { id: Tool; icon: IconName; label: string }[] = [
     { id: 'pan', icon: 'hand', label: 'Move around (drag), double-click to zoom' },
@@ -821,23 +894,23 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     })
     menu.appendChild(item)
   }
-  if (context.saveFile) {
-    menuItem('Save a copy as PNG…', () => void saveCopy('png'))
-    menuItem('Save a copy as JPEG…', () => void saveCopy('jpeg'))
-  }
-  if (context.imageOcr) {
-    menuItem('Show Recognized Text', () => void runOcr())
-    menuItem('Save as Searchable PDF', () => void runOcr(true))
-  }
+  menuItem('Save a copy as PNG…', () => void saveCopy('png'))
+  menuItem('Save a copy as JPEG…', () => void saveCopy('jpeg'))
+  menuItem('Show Recognized Text', () => void runOcr())
+  menuItem('Save as Searchable PDF', () => void runOcr(true))
   menuItem('Print…', () => void print())
 
   const editButton = el('button', 'btn img-text-btn')
   if (editable) {
     for (const t of tools) toolbar.appendChild(button(`tool-${t.id}`, t.icon, t.label, () => setTool(t.id)))
     toolbar.append(divider(), button('rotate-left', 'rotateLeft', 'Turn left', () => rotate(-1)), button('rotate-right', 'rotateRight', 'Turn right', () => rotate(1)))
-    toolbar.append(divider(), button('undo', 'undo', keyLabel('Undo', '\u2318Z'), undo), button('redo', 'redo', keyLabel('Redo', isMac ? '\u21e7\u2318Z' : '\u2318Y'), redo))
+    toolbar.append(
+      divider(),
+      button('undo', 'undo', shortcut('Undo (\u2318Z)'), undo),
+      button('redo', 'redo', shortcut(isMac ? 'Redo (\u21e7\u2318Z)' : 'Redo (\u2318Y)'), redo),
+    )
     toolbar.append(swatches, cropBar, divider())
-  } else if (format && context.openDocument) {
+  } else if (format) {
     editButton.type = 'button'
     editButton.addEventListener('click', () => void editCopy())
     labelEditButton()
@@ -848,7 +921,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     editButton.textContent = `Edit a ${kind} copy`
     editButton.title = `Open a ${kind} copy in a new tab to mark up and save.`
   }
-  toolbar.append(button('copy', 'copy', keyLabel('Copy', '\u2318C'), () => void copy()), button('more', 'more', 'More', toggleMenu))
+  toolbar.append(button('copy', 'copy', shortcut('Copy (\u2318C)'), () => void copy()), button('more', 'more', 'More', toggleMenu))
   root.appendChild(menu)
   function toggleMenu() {
     menu.hidden = !menu.hidden
@@ -929,7 +1002,13 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
     const img = el('img', 'img-print')
     img.src = work.toDataURL('image/png')
     await img.decode().catch(() => {})
-    await context.print(img)
+    const printRoot = document.getElementById('print-root')!
+    const printPage = document.createElement('div')
+    printPage.className = 'print-page'
+    printPage.appendChild(img)
+    printRoot.replaceChildren(printPage)
+    schedulePrintCleanup()
+    window.print()
   }
 
   // ── Open
@@ -941,7 +1020,7 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
       if (destroyed) return
       showWork(source)
       refreshToolbar()
-      if (canAutoFocusEditor()) root.focus({ preventScroll: true })
+      if (active && canAutoFocusEditor()) root.focus({ preventScroll: true })
       // Once the picture is up, so it doesn't wait for this.
       if (!checkedOpacity) (window.requestIdleCallback ?? ((fn: () => void) => window.setTimeout(fn, 200)))(() => destroyed || checkOpacity())
     } catch (err) {
@@ -965,9 +1044,12 @@ export function mountViewer(element: HTMLElement, context: PluginEditorContext):
       active = on
       if (!on) menu.hidden = true
     },
+    focus() {
+      root.focus({ preventScroll: true })
+    },
     print,
-    recognizeText: context.imageOcr ? () => void runOcr() : undefined,
-    search: context.imageOcr ? search : undefined,
+    recognizeText: () => void runOcr(),
+    search,
     destroy() {
       destroyed = true
       ocrJob?.abort()

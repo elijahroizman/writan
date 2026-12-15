@@ -35,16 +35,11 @@ for (const id of ids) {
     const name = imported[1]
     const entry = entryOf(id)
 
-    const builtIn = /source: \{ type: 'builtin' \}/.test(entry)
+    assert.ok(!json.bundled, `${id} should not be bundled; built-in editors live in src/editors/`)
     const config = `--config plugins/${id}/vite.config.ts`
-    if (json.bundled) {
-      assert.ok(builtIn, `${id} is bundled, so its catalog source must be builtin`)
-      assert.ok(scripts['plugins:bundled'].includes(config), `${id} is bundled, so the plugins:bundled script must build it`)
-    } else {
-      assert.match(entry, new RegExp(`source: \\{ type: 'download', version: ${name}\\.version, size: ${name}\\.size \\}`), `${id} is downloaded, so its catalog source must take version and size from plugin.json`)
-      assert.ok(scripts.plugins.includes(config) && !scripts['plugins:bundled'].includes(config), `${id} is downloaded, so the plugins script must build it, not plugins:bundled`)
-      assert.ok(json.size > 0, `plugins/${id}/plugin.json needs the zip's size`)
-    }
+    assert.match(entry, new RegExp(`source: \\{ type: 'download', version: ${name}\\.version, size: ${name}\\.size \\}`), `${id} is downloaded, so its catalog source must take version and size from plugin.json`)
+    assert.ok(scripts.plugins.includes(config), `${id} is downloaded, so the plugins script must build it`)
+    assert.ok(json.size > 0, `plugins/${id}/plugin.json needs the zip's size`)
 
     for (const [, kind] of entry.matchAll(/color: 'var\(--kind-([\w-]+)\)'/g)) {
       assert.match(css, new RegExp(`--kind-${kind}:`), `src/styles/app.css has no --kind-${kind}`)
@@ -57,6 +52,25 @@ for (const id of ids) {
     for (const ext of extensions) assert.ok(associations.has(ext), `src-tauri/tauri.conf.json has no file association for .${ext}`)
   })
 }
+
+test('every built-in kind has a loader in editorLoader.ts and a color in app.css', () => {
+  const loader = read('src/components/editorLoader.ts')
+  for (const [, id] of catalog.matchAll(/\n  \{\n    id: '([\w-]+)',/g)) {
+    const entry = entryOf(id)
+    if (!/source: \{ type: 'builtin' \}/.test(entry)) continue
+    for (const [, kind] of entry.matchAll(/color: 'var\(--kind-([\w-]+)\)'/g)) {
+      assert.match(css, new RegExp(`--kind-${kind}:`), `src/styles/app.css has no --kind-${kind}`)
+    }
+    for (const [, kindId] of entry.matchAll(/\n      \{\n        id: '([\w-]+)',/g)) {
+      assert.match(loader, new RegExp(`\\b${kindId}:\\s*\\(\\) => import\\(`), `src/components/editorLoader.ts has no loader for built-in kind '${kindId}'`)
+    }
+    if (id === 'images') {
+      const extensions = [...entry.matchAll(/extensions: (\[[^\]]*\])/g)].flatMap(([, list]) => [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]))
+      assert.ok(extensions.length, `built-in ${id}'s catalog entry has no extensions`)
+      for (const ext of extensions) assert.ok(associations.has(ext), `src-tauri/tauri.conf.json has no file association for .${ext}`)
+    }
+  }
+})
 
 test('src/plugins/api.ts has no imports, so plugins can compile against it', () => {
   assert.doesNotMatch(read('src/plugins/api.ts'), /^\s*import\s/m)

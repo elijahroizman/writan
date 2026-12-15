@@ -1,4 +1,4 @@
-// Toolbar icons: Lucide's (ISC), as plain SVG since the plugin doesn't use React.
+// Toolbar icons: Lucide's (ISC), as plain SVG for the canvas viewer's DOM toolbar.
 
 type Node = [tag: string, attributes: Record<string, string>]
 
