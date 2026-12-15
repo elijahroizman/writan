@@ -1,7 +1,18 @@
 name: Writan iOS
 on:
+  # A pull request builds the app only when it changes the iPhone and iPad app itself.
+  # Changes to the shared editors are built after they merge.
   pull_request:
-    paths: &mobile
+    paths:
+      - 'ios/**'
+      - 'src/mobile/**'
+      - 'src-tauri/src/remote/proto.rs'
+      - 'scripts/ios/**'
+      - 'tests/mobile/**'
+      - '.github/workflows/ios.yml'
+  push:
+    branches: [main]
+    paths:
       - 'ios/**'
       - 'src/**'
       - 'src-tauri/src/remote/proto.rs'
@@ -19,9 +30,6 @@ on:
       - 'vite.config.ts'
       - '.github/workflows/ios.yml'
       - '.github/actions/install-binaryen/**'
-  push:
-    branches: [main]
-    paths: *mobile
   workflow_dispatch:
     inputs:
       upload:
