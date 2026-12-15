@@ -61,7 +61,7 @@ const TexInstall = lazy(() => import('./components/TexInstall').then((m) => ({ d
 const TexRemove = lazy(() => import('./components/TexInstall').then((m) => ({ default: m.TexRemove })))
 const JoinDialog = preloadable(() => import('./components/Share').then((m) => ({ default: m.JoinDialog })))
 const RenderReportDialog = lazy(() => import('./components/RenderReportDialog').then((m) => ({ default: m.RenderReportDialog })))
-const ImageSetSidebar = lazy(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
+const ImageSetSidebar = preloadable(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
 const FocusMode = preloadable(() => import('./components/FocusMode').then((m) => ({ default: m.FocusMode })))
 const Arrivals = lazy(() => import('./collab/Arrivals').then((m) => ({ default: m.Arrivals })))
 const AskLayer = lazy(() => import('./components/AskBox'))
@@ -212,11 +212,7 @@ const ImageSet = memo(function ImageSet({ group, members, activeId }: { group: s
   if (active && !shown) setShown(true)
   return (
     <div className="view image-set" data-active={active} inert={!active}>
-      {shown && (
-        <Suspense fallback={null}>
-          <ImageSetSidebar group={group} members={members} activeId={activeId} />
-        </Suspense>
-      )}
+      {shown && <ImageSetSidebar group={group} members={members} activeId={activeId} />}
       <div className="image-set-views">
         {members.map((tab) => (
           <EditorSlot key={tab.id} tab={tab} active={tab.id === activeId} />
