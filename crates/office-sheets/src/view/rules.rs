@@ -56,6 +56,11 @@ fn new_worksheet() -> Element {
     ws
 }
 
+/// Whether two table or column names are the same name: case doesn't count, in any script.
+fn same_name(a: &str, b: &str) -> bool {
+    a.to_uppercase() == b.to_uppercase()
+}
+
 /// A table name Excel takes: a letter, `_` or `\` first, then letters, digits, `_` and `.`,
 /// and nothing that reads as a cell (`A1`, `R1C1`, `R`, `C`).
 pub fn valid_table_name(name: &str) -> bool {
@@ -222,7 +227,7 @@ impl SheetsView {
             let base = if shown.trim().is_empty() { format!("Column{}", i + 1) } else { shown.trim().to_string() };
             let mut name = base.clone();
             let mut n = 2;
-            while columns.iter().any(|c| c.eq_ignore_ascii_case(&name)) {
+            while columns.iter().any(|c| same_name(c, &name)) {
                 name = format!("{base}{n}");
                 n += 1;
             }
@@ -287,9 +292,17 @@ impl SheetsView {
         steps.push(CStep::Part { name: table_part, before: Vec::new(), after: table_bytes });
         // The sheet: its part, its list of tables and the header cells, which Excel needs to
         // hold the column names exactly.
+        let header = Range { start: range.start, end: CellRef::new(range.start.row, range.end.col) };
+        // Shared formulas whose leader is a header cell keep working: each follower gets its text.
+        let followers = super::commands::move_formula_edits(&before, Some(header), None);
         {
             let s = &mut self.sheets_mut()[sheet];
             s.part = Some(sheet_part);
+            for (at, formula) in followers {
+                let cell = s.cell_mut(at);
+                cell.formula = Some(Box::new(formula));
+                super::commands::drop_formula_markup(&mut cell.origin);
+            }
             let mut root = s.origin.get().cloned().unwrap_or_else(new_worksheet);
             let mut parts = root.child(ns::X, "tableParts").cloned().unwrap_or_else(|| x("tableParts"));
             parts.push(x("tablePart").with_attr(ns::R, "id", rid));
@@ -326,14 +339,15 @@ impl SheetsView {
         if !valid_table_name(new) {
             return Err("A table name starts with a letter and has only letters, digits, _ and periods".into());
         }
-        if !new.eq_ignore_ascii_case(old) && self.names_in_use().contains(&new.to_lowercase()) {
+        if !same_name(new, old) && self.names_in_use().contains(&new.to_lowercase()) {
             return Err("Another table or name is called that".into());
         }
         let Some(pkg) = &self.doc.package else { return Err("That table is gone".into()) };
-        let found =
-            self.sheets().iter().flat_map(|s| tables::parts(pkg, s)).any(|(_, part)| {
-                pkg.xml_shared(&part).is_ok_and(|x| x.root.attr("displayName").is_some_and(|n| n.eq_ignore_ascii_case(old)))
-            });
+        let found = self
+            .sheets()
+            .iter()
+            .flat_map(|s| tables::parts(pkg, s))
+            .any(|(_, part)| pkg.xml_shared(&part).is_ok_and(|x| x.root.attr("displayName").is_some_and(|n| same_name(n, old))));
         if !found {
             return Err("That table is gone".into());
         }
@@ -395,7 +409,7 @@ fn rename_table_parts(doc: &mut office_core::model::Document, old: &str, new: &s
         let Ok(mut xml) = pkg.xml(&name) else { continue };
         let mut changed = false;
         if media == Some(TABLE_TYPE) {
-            if xml.root.attr("displayName").is_some_and(|n| n.eq_ignore_ascii_case(old)) {
+            if xml.root.attr("displayName").is_some_and(|n| same_name(n, old)) {
                 xml.root.set_attr("", "displayName", new);
                 xml.root.set_attr("", "name", new);
                 changed = true;
@@ -404,7 +418,7 @@ fn rename_table_parts(doc: &mut office_core::model::Document, old: &str, new: &s
                 e.is(ns::X, "calculatedColumnFormula") || e.is(ns::X, "totalsRowFormula")
             });
         } else if let Some(source) = xml.root.child_mut(ns::X, "cacheSource").and_then(|c| c.child_mut(ns::X, "worksheetSource")) {
-            if source.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(old)) {
+            if source.attr("name").is_some_and(|n| same_name(n, old)) {
                 source.set_attr("", "name", new);
                 changed = true;
             }
@@ -529,9 +543,22 @@ mod tests {
         assert!(sheet.contains(r#"<cfRule type="colorScale" priority="3"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FFF8696B"/><color rgb="FF63BE7B"/></colorScale></cfRule>"#), "{sheet}");
         assert!(sheet.contains(r#"<cfRule type="dataBar" priority="2"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF638EC6"/></dataBar></cfRule>"#), "{sheet}");
         assert!(sheet.contains(r#"operator="containsText" text="a&quot;b"><formula>NOT(ISERROR(SEARCH("a""b",A1)))</formula>"#), "{sheet}");
+        // A new color for a scale keeps its thresholds.
+        let mut root = v.sheets()[0].origin.get().unwrap().clone();
+        let scale = root.descendant(ns::X, "colorScale").unwrap().clone();
+        let mut custom = scale.clone();
+        custom.elements_mut().next().unwrap().set_attr("", "type", "num");
+        custom.elements_mut().next().unwrap().set_attr("", "val", "2");
+        let cf = root.elements_mut().find(|e| e.local == "conditionalFormatting").unwrap();
+        *cf.elements_mut().next().unwrap().elements_mut().next().unwrap() = custom;
+        v.sheets_mut()[0].origin = office_core::model::Origin::new(root);
+        let id = v.conditional_rules(0).into_iter().find(|r| r.spec.kind == "colorScale").unwrap();
+        v.set_conditional(0, Some(&id.id), &RuleSpec { colors: vec!["000000".into(), "FFFFFF".into()], ..id.spec }).unwrap();
+        let sheet = part(&v.save().unwrap(), "xl/worksheets/sheet1.xml");
+        assert!(sheet.contains(r#"<colorScale><cfvo type="num" val="2"/><cfvo type="max"/><color rgb="FF000000"/>"#), "{sheet}");
         let kinds: Vec<_> = v.conditional_rules(0).into_iter().map(|r| (r.spec.kind, r.spec.colors, r.spec.text)).collect();
         assert_eq!(kinds[0], ("containsText".to_string(), vec![], "a\"b".to_string()));
-        assert_eq!(kinds[2].1, vec!["F8696B".to_string(), "63BE7B".into()]);
+        assert_eq!(kinds[2].1, vec!["000000".to_string(), "FFFFFF".into()]);
     }
 
     #[test]
@@ -543,6 +570,14 @@ mod tests {
         let mut v = SheetsView::open(&bytes, "bars.xlsx").unwrap();
         let listed: Vec<_> = v.conditional_rules(0).into_iter().map(|r| (r.id, r.spec.kind, r.editable)).collect();
         assert_eq!(listed, vec![("m0".to_string(), "dataBar".to_string(), true), ("m1".into(), "iconSet".into(), false)]);
+        // A new color keeps the bar's 2010 settings.
+        let bar = v.conditional_rules(0).remove(0).spec;
+        v.set_conditional(0, Some("m0"), &RuleSpec { colors: vec!["FF0000".into()], ..bar }).unwrap();
+        let sheet = part(&v.save().unwrap(), "xl/worksheets/sheet1.xml");
+        assert!(
+            sheet.contains(r#"<color rgb="FFFF0000"/>"#) && sheet.contains(r#"<x14:dataBar minLength="0" maxLength="100">"#),
+            "{sheet}"
+        );
         v.delete_conditional(0, "m0").unwrap();
         let sheet = part(&v.save().unwrap(), "xl/worksheets/sheet1.xml");
         assert!(!sheet.contains("dataBar") && !sheet.contains("extLst"), "{sheet}");
@@ -557,6 +592,7 @@ mod tests {
             value1: "Yes, No".into(),
             allow_blank: true,
             dropdown: true,
+            show_error: true,
             error_style: "stop".into(),
             ..Default::default()
         };
@@ -572,6 +608,7 @@ mod tests {
             value1: "1".into(),
             value2: "10".into(),
             prompt: "1 to 10".into(),
+            show_error: true,
             ..Default::default()
         };
         v.set_validation(0, range("B2:B3"), &whole).unwrap();
@@ -596,6 +633,28 @@ mod tests {
         assert!(back.validation_spec(0, at("C1")).is_some());
         let long = ValidationSpec { kind: "list".into(), value1: vec!["choice"; 40].join(","), ..Default::default() };
         assert!(back.set_validation(0, range("D1"), &long).is_err());
+    }
+
+    #[test]
+    fn clearing_the_first_cell_keeps_the_rest_comparing_to_their_own_row() {
+        let mut v = numbers();
+        for (cell, n) in [("B1", "5"), ("B2", "5"), ("B3", "5")] {
+            v.set_input(0, at(cell), n);
+        }
+        let more = ValidationSpec {
+            kind: "decimal".into(),
+            operator: "greaterThan".into(),
+            value1: "=A1".into(),
+            show_error: true,
+            ..Default::default()
+        };
+        v.set_validation(0, range("B1:B3"), &more).unwrap();
+        // A2 holds 5: 6 fits in B2, 4 doesn't.
+        assert!(v.refusal(0, at("B2"), "4").is_some());
+        v.clear_validation(0, range("B1")).unwrap();
+        assert_eq!(v.validation_spec(0, at("B2")).map(|s| (s.range, s.value1)), Some(("B2:B3".into(), "=A2".into())));
+        assert!(v.refusal(0, at("B2"), "4").is_some());
+        assert!(v.refusal(0, at("B2"), "6").is_none());
     }
 
     #[test]
@@ -641,6 +700,21 @@ mod tests {
         back.set_input(0, at("G2"), "x");
         assert_eq!(back.create_table(0, range("G1:G2")).unwrap(), "Table2");
         assert!(part(&back.save().unwrap(), "xl/tables/table2.xml").contains(r#"id="2" name="Table2""#));
+    }
+
+    #[test]
+    fn a_header_that_leads_a_shared_formula_leaves_its_followers_working() {
+        use crate::conditional::tests::book;
+        let cells = r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="shared" si="0" ref="B1:B3">A1+1</f><v>2</v></c></row><row r="2"><c r="A2"><v>10</v></c><c r="B2"><f t="shared" si="0"/><v>11</v></c></row><row r="3"><c r="A3"><v>20</v></c><c r="B3"><f t="shared" si="0"/><v>21</v></c></row>"#;
+        let doc = book(cells, "", "", "");
+        let bytes = office_core::Compiler::new().with_layer(crate::Sheets).write(&doc, Kind::Sheets).unwrap();
+        let mut v = SheetsView::open(&bytes, "shared.xlsx").unwrap();
+        assert_eq!(v.cell_info(0, at("B3")).input, "=A3+1");
+        v.create_table(0, range("A1:B3")).unwrap();
+        let mut back = SheetsView::open(&v.save().unwrap(), "shared.xlsx").unwrap();
+        assert_eq!(back.cell_info(0, at("B3")).input, "=A3+1");
+        back.set_input(0, at("A3"), "30");
+        assert_eq!(back.cell_info(0, at("B3")).display, "31");
     }
 
     #[test]

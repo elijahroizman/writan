@@ -135,6 +135,8 @@ export interface ValidationSpec {
   dropdown: boolean
   promptTitle: string
   prompt: string
+  /** Whether a value that doesn't fit is refused or warned about. */
+  showError: boolean
   errorStyle: string
   errorTitle: string
   error: string
