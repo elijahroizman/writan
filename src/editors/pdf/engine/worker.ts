@@ -440,7 +440,7 @@ function darken(map: PixelMap, px: Uint8ClampedArray, width: number, rows: numbe
   }
 }
 
-async function render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null): Promise<Bitmap> {
+async function render(key: number, scale: number, rect: Box | null, dark?: DarkPage | null, highlight?: Box): Promise<Bitmap> {
   const p = page(key)
   const r = rect ?? { x: 0, y: 0, w: p.size.width, h: p.size.height }
   const width = Math.max(1, Math.round(r.w * scale))
@@ -449,7 +449,7 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
   const sy = height / r.h
   // A page that's one photo (a scan) is a picture: a dark page leaves it as it is.
   const photo = await drawnPhoto(key, p, width, height, [sx, 0, 0, sy, -sx * r.x, -sy * r.y])
-  if (photo) return { width, height, bands: [{ y: 0, height, image: photo.transferToImageBitmap() }] }
+  if (photo) return { width, height, photo: true, bands: [{ y: 0, height, image: photo.transferToImageBitmap() }] }
   const bandRows = Math.max(1, Math.min(height, Math.floor(BAND_PIXELS / width)))
   const stride = width * 4
   const pc = ctx().acquirePage(p.index)
@@ -465,6 +465,13 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
   try {
     for (let y = 0; y < height; y += bandRows) {
       const rows = Math.min(bandRows, height - y)
+      // A new highlight only changes the bands crossing its quads. Keep the original
+      // band boundaries and matrix so text at the edges rasterizes exactly as before.
+      if (highlight && !form && !rect && !dark) {
+        const top = Math.floor(highlight.y * sy) - 2
+        const bottom = Math.ceil((highlight.y + highlight.h) * sy) + 2
+        if (y + rows <= top || y >= bottom) continue
+      }
       const bitmap = mod.FPDFBitmap_CreateEx(width, rows, 4 /* BGRA */, buffer, stride)
       try {
         mod.FPDFBitmap_FillRect(bitmap, 0, 0, width, rows, 0xffffffff)

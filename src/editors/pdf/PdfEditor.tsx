@@ -392,7 +392,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   const call = useCallback(<T,>(fn: (s: DocStore) => Promise<T>) => fn(storeRef.current!), [])
   const indexOfKey = (key: number) => storeRef.current?.pages.findIndex((p) => p.key === key) ?? -1
-  const touch = (key: number) => storeRef.current?.touch(indexOfKey(key))
+  const touch = (key: number, highlight?: Box) => storeRef.current?.touch(indexOfKey(key), highlight)
   const setDocPages = (p: PageInfo[]) => storeRef.current!.setPages(p)
 
   const undo = useCallback(() => run(async () => void (await history.current.undo(), refreshDirty())), [run, refreshDirty])
@@ -529,7 +529,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     return perform(
       async () => {
         id = await call((s) => s.engine.call('createAnnotation', [key, annot, image ?? null], { priority: Priority.action }))
-        touch(key)
+        const { origin, size } = annot.rect
+        touch(key, annot.type === PdfAnnotationSubtype.HIGHLIGHT ? { ...origin, w: size.width, h: size.height } : undefined)
         if (select) {
           setTool('select')
           setSelected({ key, id })
