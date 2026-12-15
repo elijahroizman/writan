@@ -14,13 +14,13 @@ import type { AgentId } from './identity'
 import { useAgentsStatus } from './status'
 
 /** The agents Writan can start: the ones whose command line runs a job with no window and lets
- * Writan allow its own tools for that run (agent_launch.rs). */
-export const ASK_AGENTS = ['claude', 'codex', 'antigravity'] as const satisfies readonly AgentId[]
+ * it use Writan's tools without asking (agent_launch.rs). */
+export const ASK_AGENTS = ['claude', 'codex', 'antigravity', 'grok', 'hermes', 'pi'] as const satisfies readonly AgentId[]
 export type AskAgent = (typeof ASK_AGENTS)[number]
 
 /** Agents that can't be given an address of their own for one run, so their session is known by
  * which agent it is and when it came. */
-const NO_RUN_ADDRESS: ReadonlySet<string> = new Set<AskAgent>(['antigravity'])
+const NO_RUN_ADDRESS: ReadonlySet<string> = new Set<AskAgent>(['antigravity', 'grok', 'hermes', 'pi'])
 
 /** Where on screen the box opens: the selection's line, in window pixels, and the document's
  * pane it stays inside of. */
