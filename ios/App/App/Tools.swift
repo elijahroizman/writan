@@ -1,15 +1,18 @@
 import SwiftUI
 import WebKit
 
-struct DocumentHeader: View {
-    @ObservedObject var model: Workspace
+/// The document's title bar, as system toolbar items. On the Duo's outer screen the system can
+/// move them into the side column.
+struct DocumentBar: ToolbarContent {
+    let model: Workspace
     let doc: Document
 
-    var body: some View {
-        HStack(spacing: 4) {
-            Button { model.send("home") } label: {
-                Image(systemName: "chevron.left").roundSymbol()
-            }.accessibilityLabel("Home")
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .navigationBarLeading) {
+            Button { model.send("home") } label: { Image(systemName: "chevron.left") }
+                .accessibilityLabel("Home")
+        }
+        ToolbarItem(placement: .principal) {
             Button { model.panel = .more } label: {
                 HStack(spacing: 5) {
                     Text(doc.title).font(.headline).lineLimit(1).truncationMode(.middle)
@@ -17,34 +20,35 @@ struct DocumentHeader: View {
                     else if model.editor.status == "error" { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red) }
                     else if doc.dirty { Circle().fill(model.accent).frame(width: 6, height: 6).accessibilityLabel("Unsaved") }
                     Image(systemName: "chevron.down").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-            }
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+        ToolbarItemGroup(placement: .navigationBarTrailing) {
             if model.editor.typing && model.keyboard {
                 Button { model.send("blur"); model.web?.endEditing(true) } label: {
-                    Image(systemName: "checkmark").font(.headline).foregroundStyle(.white)
-                        .frame(width: 36, height: 36).capsuleSurface(model.accent).frame(width: 44, height: 44)
+                    Image(systemName: "checkmark").font(.headline)
                 }.accessibilityLabel("Done")
             } else {
-                ZStack {
-                    Color.clear.frame(width: 88, height: 36).capsuleSurface()
-                    HStack(spacing: 0) {
-                        Button { if doc.shared { model.send("people") } else { model.panel = .share } } label: {
-                            Image(systemName: doc.shared ? "person.2" : "square.and.arrow.up").frame(width: 44, height: 44)
-                        }.accessibilityLabel(doc.shared ? "People" : "Share")
-                        Button { model.panel = .more } label: {
-                            Image(systemName: "ellipsis").font(.headline).frame(width: 44, height: 44)
-                        }.accessibilityLabel("More")
-                    }
-                }
+                Button { if doc.shared { model.send("people") } else { model.panel = .share } } label: {
+                    Image(systemName: doc.shared ? "person.2" : "square.and.arrow.up")
+                        .background(GeometryReader { proxy in
+                            Color.clear
+                                .onAppear { model.shareAnchor = proxy.frame(in: .global) }
+                                .onChange(of: proxy.frame(in: .global)) { model.shareAnchor = $0 }
+                        })
+                }.accessibilityLabel(doc.shared ? "People" : "Share")
+                Button { model.panel = .more } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("More")
             }
         }
-        .buttonStyle(.plain).padding(.horizontal, 10).padding(.vertical, 3)
     }
 }
 
-struct EditorTools: View {
-    @ObservedObject var model: Workspace
-    private static let symbols = [
+/// The editor's tools, from the page's own tool bar.
+@MainActor
+struct ToolSet {
+    let model: Workspace
+    static let symbols = [
         "Undo":"arrow.uturn.backward", "Outline":"list.bullet.indent", "Insert":"plus", "Comments":"bubble.left",
         "Edit":"square.and.pencil", "Hide keyboard":"keyboard.chevron.compact.down", "Bold":"bold",
         "Italic":"italic", "Underline":"underline", "Formula":"sum", "Rows and columns":"arrow.up.arrow.down",
@@ -56,22 +60,109 @@ struct EditorTools: View {
         "Turn left":"rotate.left", "Turn right":"rotate.right", "Copy":"doc.on.doc", "More":"ellipsis",
         "Highlight":"highlighter", "Draw":"pencil.tip", "Text":"textformat", "Sign":"signature"
     ]
-    private var image: Bool { model.tools.contains { $0.label == "Pan" } }
-    private var primary: [Tool] {
-        if !image { return model.tools }
+    var image: Bool { model.tools.contains { $0.label == "Pan" } }
+    var primary: [Tool] {
+        if !image {
+            // The iPad keyboard's shortcut bar has Bold, Italic and Underline while typing.
+            guard model.keyboard && DocumentWebView.showsShortcutBar else { return model.tools }
+            let shortcuts = ["Bold", "Italic", "Underline"]
+            guard shortcuts.allSatisfy({ label in model.tools.contains { $0.label == label } }) else { return model.tools }
+            return model.tools.filter { !shortcuts.contains($0.label) }
+        }
         let labels = model.tools.contains { $0.label == "Crop" } ? ["Cancel","Crop"] : ["Pan","Highlight","Draw","Select crop","Undo"]
         return labels.compactMap { label in model.tools.first { $0.label == label } }
     }
-    private var palette: [Tool] { model.tools.filter { $0.color != nil } }
-    private var overflow: [Tool] {
+    var palette: [Tool] { model.tools.filter { $0.color != nil } }
+    var overflow: [Tool] {
         guard image else { return [] }
         return model.tools.filter { $0.color == nil && !primary.contains($0) }
     }
+    var sheetTitle: String { model.sheets.first(where: \.selected)?.label ?? "Sheets" }
 
-    private var sheetTitle: String { model.sheets.first(where: \.selected)?.label ?? "Sheets" }
+    func button(_ tool: Tool) -> some View {
+        Button { model.use(tool) } label: {
+            Group {
+                if let symbol = Self.symbols[tool.label] { Image(systemName: symbol) }
+                else { Text(["Format","Number format"].contains(tool.label) ? "Aa" : tool.label).lineLimit(1).minimumScaleFactor(0.75) }
+            }
+            .foregroundStyle(tool.selected || ["Edit","Present"].contains(tool.label) ? model.accent : Color.primary)
+        }.disabled(tool.disabled).opacity(tool.disabled ? 0.35 : 1)
+            .accessibilityLabel(tool.label).accessibilityAddTraits(tool.selected ? .isSelected : [])
+    }
+
+    var sheetMenu: some View {
+        Menu {
+            ForEach(model.sheets) { sheet in
+                Button { model.send("tool", sheet.id) } label: {
+                    if sheet.selected { Label(sheet.label, systemImage: "checkmark") }
+                    else { Text(sheet.label) }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(sheetTitle).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.caption2)
+            }.frame(maxWidth: 86, minHeight: 44)
+        }.accessibilityLabel("Worksheets").accessibilityValue(sheetTitle)
+    }
+
+    var paletteMenu: some View {
+        Menu {
+            ForEach(palette) { tool in
+                Button { model.send("tool", tool.id) } label: {
+                    Label(tool.label, systemImage: tool.selected ? "checkmark" : "circle.fill")
+                }
+            }
+        } label: {
+            Circle().fill(Color(hex: palette.first(where: \.selected)?.color ?? "#aaaaaa"))
+                .frame(width: 22, height: 22).overlay(Circle().stroke(.secondary, lineWidth: 0.5))
+        }.accessibilityLabel("Ink colour")
+    }
+
+    var overflowMenu: some View {
+        Menu {
+            ForEach(overflow) { tool in
+                Button { model.send("tool", tool.id) } label: {
+                    Label(tool.label, systemImage: tool.selected ? "checkmark" : Self.symbols[tool.label] ?? "ellipsis")
+                }.disabled(tool.disabled)
+            }
+        } label: { Image(systemName: "ellipsis") }.accessibilityLabel("More image tools")
+    }
+}
+
+/// The tools as a system bottom bar while the keyboard is down.
+struct ToolsBar: ToolbarContent {
+    let model: Workspace
+
+    var body: some ToolbarContent {
+        let tools = ToolSet(model: model)
+        ToolbarItemGroup(placement: .bottomBar) {
+            if !model.sheets.isEmpty { tools.sheetMenu }
+            ForEach(tools.primary) { tools.button($0) }
+            if !tools.palette.isEmpty { tools.paletteMenu }
+            if !tools.overflow.isEmpty { tools.overflowMenu }
+        }
+    }
+}
+
+/// The same tools above the keyboard while typing, where the system bottom bar can't go.
+struct EditorTools: View {
+    @ObservedObject var model: Workspace
 
     var body: some View {
-        let width = CGFloat(primary.count + (overflow.isEmpty ? 0 : 1) + (palette.isEmpty ? 0 : 1)) * 44 + (model.sheets.isEmpty ? 0 : 90)
+        let tools = ToolSet(model: model)
+        let width = CGFloat(tools.primary.count + (tools.overflow.isEmpty ? 0 : 1) + (tools.palette.isEmpty ? 0 : 1)) * 44 + (model.sheets.isEmpty ? 0 : 90)
+        let buttons = HStack(spacing: 0) {
+            if !model.sheets.isEmpty { tools.sheetMenu.frame(width: 86) }
+            ForEach(tools.primary) { tool in
+                tools.button(tool).font(.system(size: 18, weight: .medium))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(tool.selected ? model.accent.opacity(0.12) : .clear, in: Capsule())
+                    .contentShape(Rectangle())
+            }
+            if !tools.palette.isEmpty { tools.paletteMenu.frame(maxWidth: .infinity, minHeight: 44) }
+            if !tools.overflow.isEmpty { tools.overflowMenu.frame(maxWidth: .infinity, minHeight: 44) }
+        }.buttonStyle(.plain)
         ViewThatFits(in: .horizontal) {
             buttons.frame(minWidth: width)
             ScrollView(.horizontal, showsIndicators: false) { buttons.frame(width: width) }.frame(height: 44)
@@ -79,73 +170,6 @@ struct EditorTools: View {
         .padding(.leading, model.sheets.isEmpty ? 6 : 15).padding(.trailing, 6).padding(.vertical, 3)
         .frame(maxWidth: min(width + 60, 438))
         .capsuleSurface().padding(.horizontal, 10)
-    }
-    private var buttons: some View {
-        HStack(spacing: 0) {
-            if !model.sheets.isEmpty {
-                Menu {
-                    ForEach(model.sheets) { sheet in
-                        Button { model.send("tool", sheet.id) } label: {
-                            if sheet.selected { Label(sheet.label, systemImage: "checkmark") }
-                            else { Text(sheet.label) }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(sheetTitle).font(.subheadline.weight(.medium)).lineLimit(1).truncationMode(.middle)
-                        Image(systemName: "chevron.down").font(.caption2)
-                    }.frame(width: 86, height: 44)
-                }.accessibilityLabel("Worksheets").accessibilityValue(sheetTitle)
-            }
-            ForEach(primary) { tool in
-                Button {
-                    if model.editor.current?.kind == "docx", ["Format","Insert"].contains(tool.label) {
-                        model.resumeWord = model.editor.typing
-                        model.word = nil
-                        model.send("word", ["open"])
-                        model.panel = tool.label == "Insert" ? .insert : .format
-                    } else {
-                        if tool.label == "Edit" { model.web?.becomeFirstResponder() }
-                        model.send("tool", tool.id)
-                    }
-                } label: {
-                    Group {
-                        if let symbol = Self.symbols[tool.label] { Image(systemName: symbol) }
-                        else { Text(["Format","Number format"].contains(tool.label) ? "Aa" : tool.label).lineLimit(1).minimumScaleFactor(0.75) }
-                    }
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(tool.selected || ["Edit","Present"].contains(tool.label) ? model.accent : Color.primary)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .background(tool.selected ? model.accent.opacity(0.12) : .clear, in: Capsule())
-                    .contentShape(Rectangle())
-                }.disabled(tool.disabled).opacity(tool.disabled ? 0.35 : 1)
-                    .accessibilityLabel(tool.label).accessibilityAddTraits(tool.selected ? .isSelected : [])
-            }
-            if !palette.isEmpty {
-                Menu {
-                    ForEach(palette) { tool in
-                        Button { model.send("tool", tool.id) } label: {
-                            Label(tool.label, systemImage: tool.selected ? "checkmark" : "circle.fill")
-                        }
-                    }
-                } label: {
-                    Circle().fill(Color(hex: palette.first(where: \.selected)?.color ?? "#aaaaaa"))
-                        .frame(width: 22, height: 22).overlay(Circle().stroke(.secondary, lineWidth: 0.5))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }.accessibilityLabel("Ink colour")
-            }
-            if !overflow.isEmpty {
-                Menu {
-                    ForEach(overflow) { tool in
-                        Button { model.send("tool", tool.id) } label: {
-                            Label(tool.label, systemImage: tool.selected ? "checkmark" : Self.symbols[tool.label] ?? "ellipsis")
-                        }.disabled(tool.disabled)
-                    }
-                } label: {
-                    Image(systemName: "ellipsis").frame(maxWidth: .infinity, minHeight: 44)
-                }.accessibilityLabel("More image tools")
-            }
-        }.buttonStyle(.plain)
     }
 }
 

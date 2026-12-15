@@ -601,7 +601,9 @@ export default function MobileApp() {
     return () => window.removeEventListener('writanPresent', show)
   }, [])
   // A native alert sits over the editor, so the host keeps its header and tools underneath.
-  const covered = presenting || !!sheet || (dialog && !native) || !!panels?.leftOpen || !!panels?.rightOpen
+  // A panel docked beside the document in a wide window leaves the document and its tools usable.
+  const panelSheet = !!panels?.leftOpen || (!!panels?.rightOpen && !panels.docked)
+  const covered = presenting || !!sheet || (dialog && !native) || panelSheet
   useEffect(() => (native ? askNatively() : undefined), [])
   useEffect(() => {
     if (!native) return
@@ -953,7 +955,7 @@ export default function MobileApp() {
             {tabs.map((t) => t.deferred && t.id !== id ? null : (
               <EditorSlot key={t.id} tab={t} active={t.id === id} />
             ))}
-            {(panels?.leftOpen || panels?.rightOpen) && <button className="m-dismiss" aria-label="Dismiss panel" onClick={dismissPanel} />}
+            {panelSheet && <button className="m-dismiss" aria-label="Dismiss panel" onClick={dismissPanel} />}
           </div>
         </Capture.Provider>
       </div>

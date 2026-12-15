@@ -48,6 +48,37 @@ enum Panel: String, Identifiable {
 
 @MainActor
 final class Workspace: ObservableObject {
+    /// "main" for the window Writan always had. Every other window has its own storage.
+    let window: String
+    private static var windows = Set<String>()
+    private static let preferencesChanged = Notification.Name("WritanPreferencesChanged")
+    private var preferenceObserver: NSObjectProtocol?
+
+    static func claim(_ stored: String) -> String {
+        let id = !stored.isEmpty && !windows.contains(stored) ? stored : windows.contains("main") ? UUID().uuidString : "main"
+        windows.insert(id)
+        return id
+    }
+
+    static func release(_ window: String) { windows.remove(window) }
+
+    static func forget(_ window: String) {
+        guard window != "main" else { return }
+        UserDefaults.standard.removeObject(forKey: "hasOpenDocuments." + window)
+        if #available(iOS 17, *), let id = UUID(uuidString: window) {
+            WKWebsiteDataStore.remove(forIdentifier: id) { _ in }
+        }
+    }
+
+    private var openKey: String { window == "main" ? "hasOpenDocuments" : "hasOpenDocuments." + window }
+
+    /// The page storage for this window: open tabs, drafts and undo history.
+    var dataStore: WKWebsiteDataStore {
+        guard window != "main" else { return .default() }
+        if #available(iOS 17, *), let id = UUID(uuidString: window) { return WKWebsiteDataStore(forIdentifier: id) }
+        return .nonPersistent()
+    }
+
     @Published var editor = EditorState()
     @Published var tools: [Tool] = []
     @Published var sheets: [Tool] = []
@@ -63,6 +94,8 @@ final class Workspace: ObservableObject {
     private var revision = 0
     @Published var panel: Panel?
     @Published var shareFile: ShareFile?
+    /// Where the Share button is on screen, so a popover can point at it.
+    var shareAnchor: CGRect?
     @Published var machines = Computers.load()
     @Published var joining = false
     @Published var joinError = ""
@@ -166,7 +199,25 @@ final class Workspace: ObservableObject {
         }.sorted { ($0.date ?? 0) > ($1.date ?? 0) }
     }
 
-    init() {
+    init(window: String = "main") {
+        self.window = window
+        loadPreferences()
+        // Load the canvas on launch only when a previous session needs recovery.
+        started = UserDefaults.standard.bool(forKey: openKey)
+        if started { monitorOpening() }
+        refresh()
+        // Settings changed in another window apply here too.
+        preferenceObserver = NotificationCenter.default.addObserver(forName: Self.preferencesChanged, object: nil, queue: .main) { [weak self] note in
+            let sender = ObjectIdentifier(note.object as AnyObject)
+            Task { @MainActor in
+                guard let self, sender != ObjectIdentifier(self) else { return }
+                self.loadPreferences()
+                if self.ready { self.syncPreferences() }
+            }
+        }
+    }
+
+    private func loadPreferences() {
         theme = UserDefaults.standard.string(forKey: "appearance") ?? "system"
         if let data = UserDefaults.standard.data(forKey: "mobileColors"),
            var preferences = try? JSONDecoder().decode(ThemeChoices.self, from: data) {
@@ -176,10 +227,6 @@ final class Workspace: ObservableObject {
         name = UserDefaults.standard.string(forKey: "mobileName") ?? ""
         detect = UserDefaults.standard.object(forKey: "mobileDetect") as? Bool ?? true
         autosave = UserDefaults.standard.object(forKey: "mobileAutosave") as? Bool ?? true
-        // Load the canvas on launch only when a previous session needs recovery.
-        started = UserDefaults.standard.bool(forKey: "hasOpenDocuments")
-        if started { monitorOpening() }
-        refresh()
     }
 
     func persistPreferences() {
@@ -193,6 +240,7 @@ final class Workspace: ObservableObject {
         defaults.set(try? JSONEncoder().encode(saved), forKey: "mobileColors")
         apply(colors)
         if ready { syncPreferences() }
+        NotificationCenter.default.post(name: Self.preferencesChanged, object: self)
     }
 
     private func syncPreferences() {
@@ -387,7 +435,7 @@ final class Workspace: ObservableObject {
             }
             if next.current == nil && !next.covered && !home { refresh() }
             if next.tabs.isEmpty != editor.tabs.isEmpty || !ready {
-                UserDefaults.standard.set(!next.tabs.isEmpty, forKey: "hasOpenDocuments")
+                UserDefaults.standard.set(!next.tabs.isEmpty, forKey: openKey)
             }
             let closedLast = !editor.tabs.isEmpty && next.tabs.isEmpty && !next.covered
             if editor != next { editor = next }
@@ -407,7 +455,10 @@ final class Workspace: ObservableObject {
             guard data["id"] as? String == editor.active else { return }
             let buttons = try decode([Tool].self, data["tools"] ?? [])
             let worksheets = try decode([Tool].self, data["sheets"] ?? [])
-            if tools != buttons { tools = buttons }
+            if tools != buttons {
+                tools = buttons
+                (web as? DocumentWebView)?.showShortcuts(buttons) { [weak self] in self?.use($0) }
+            }
             if sheets != worksheets { sheets = worksheets }
         case "wordState":
             if data["id"] as? String == editor.active { word = try decode(WordState.self, data) }
@@ -443,6 +494,65 @@ final class Workspace: ObservableObject {
             error = data["message"] as? String
         default: break
         }
+    }
+}
+
+// Actions shared by the tool bars, the keyboard's shortcut bar and the keyboard commands.
+extension Workspace {
+    func use(_ tool: Tool) {
+        if editor.current?.kind == "docx", ["Format","Insert"].contains(tool.label) {
+            resumeWord = editor.typing
+            word = nil
+            send("word", ["open"])
+            panel = tool.label == "Insert" ? .insert : .format
+        } else {
+            if tool.label == "Edit" { web?.becomeFirstResponder() }
+            send("tool", tool.id)
+        }
+    }
+
+    var canSave: Bool { editor.current.map { !$0.shared } ?? false }
+
+    func save() {
+        guard let doc = editor.current, !doc.shared else { return }
+        if doc.path == nil { panel = .save } else { panel = nil; send("save") }
+    }
+
+    func find() {
+        guard editor.current != nil, editor.canFind else { return }
+        if panel != nil {
+            findOnDismiss = true
+            panel = nil
+        } else {
+            web?.becomeFirstResponder()
+            send("find")
+        }
+    }
+
+    func closeDocument() {
+        guard let doc = editor.current else { return }
+        panel = nil
+        send("close", doc.id)
+    }
+
+    /// What a closed panel asked for: Find, or the Word editor's selection back.
+    func panelClosed() {
+        if findOnDismiss {
+            findOnDismiss = false
+            web?.becomeFirstResponder()
+            send("find")
+        }
+        if resumeWord {
+            resumeWord = false
+            send("word", ["resume"])
+        }
+    }
+
+    func showCreate() { panel = .create }
+
+    func showPicker() {
+        pickingFolder = false
+        picker = true
     }
 }
 

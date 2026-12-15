@@ -8,8 +8,32 @@ import CryptoKit
 private let origin = URL(string: "capacitor://localhost/")!
 
 // The toolbar is already hosted by SwiftUI. Suppress WebKit's additional form navigation row.
-private final class DocumentWebView: WKWebView {
+final class DocumentWebView: WKWebView {
     override var inputAccessoryView: UIView? { nil }
+    private var systemShortcuts: [UIBarButtonItemGroup]?
+
+    // The iPad keyboard's shortcut bar shows Bold, Italic and Underline in place of its own
+    // Undo, Redo and Paste, since Undo is already in Writan's tool bar.
+    func showShortcuts(_ tools: [Tool], use: @escaping (Tool) -> Void) {
+        // WebKit's content view, not the web view, is the first responder while typing.
+        guard let content = scrollView.subviews.first(where: { NSStringFromClass(type(of: $0)).hasPrefix("WKContent") }) else { return }
+        let item = content.inputAssistantItem
+        if systemShortcuts == nil { systemShortcuts = item.leadingBarButtonGroups }
+        let symbols = ["Bold": "bold", "Italic": "italic", "Underline": "underline"]
+        let buttons = tools.compactMap { tool -> UIBarButtonItem? in
+            guard let symbol = symbols[tool.label] else { return nil }
+            let button = UIBarButtonItem(image: UIImage(systemName: symbol), primaryAction: UIAction { _ in use(tool) })
+            button.accessibilityLabel = tool.label
+            button.isSelected = tool.selected
+            button.isEnabled = !tool.disabled
+            return button
+        }
+        item.leadingBarButtonGroups = buttons.count == 3
+            ? [UIBarButtonItemGroup(barButtonItems: buttons, representativeItem: nil)]
+            : systemShortcuts ?? []
+    }
+
+    static var showsShortcutBar: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 }
 
 struct EditorCanvas: UIViewRepresentable {
@@ -17,6 +41,7 @@ struct EditorCanvas: UIViewRepresentable {
     func makeCoordinator() -> CanvasBridge { CanvasBridge(model: model) }
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        config.websiteDataStore = model.dataStore
         config.setURLSchemeHandler(context.coordinator.assets, forURLScheme: "capacitor")
         let failureHandler = WKUserScript(source: """
             window.addEventListener("unhandledrejection", () => {
@@ -407,8 +432,13 @@ final class CanvasBridge: NSObject, WKNavigationDelegate, WKScriptMessageHandler
         guard var controller = model.web?.window?.rootViewController else { return }
         while let presented = controller.presentedViewController, !presented.isBeingDismissed { controller = presented }
         let activity = ShareFile(url: file).activity()
-        activity.popoverPresentationController?.sourceView = controller.view
-        activity.popoverPresentationController?.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.maxY - 20, width: 1, height: 1)
+        let view: UIView = controller.view
+        // Point at the Share button, or where the title bar's trailing buttons are.
+        let anchor = model.shareAnchor.map { view.convert($0, from: nil) }.flatMap { view.bounds.intersects($0) ? $0 : nil }
+            ?? CGRect(x: view.bounds.maxX - 70, y: view.safeAreaInsets.top + 4, width: 44, height: 44)
+        activity.popoverPresentationController?.sourceView = view
+        activity.popoverPresentationController?.sourceRect = anchor
+        activity.popoverPresentationController?.permittedArrowDirections = [.up, .down]
         controller.present(activity, animated: true)
     }
 
