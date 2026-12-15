@@ -15,7 +15,7 @@ const PX_TO_PT = 72 / 96
  * Pictures prepared at once. Converting one holds its decoded pixels (about 96 MB for a 24 MP
  * photo) until it's encoded again, so each one more at once adds that much to peak memory.
  */
-const MEDIA_CONCURRENCY = import.meta.env?.VITE_IOS === '1' ? 1 : 2
+const MEDIA_CONCURRENCY = 2
 /** Text drawn at once by the browser: each is one line's small canvas. */
 const TEXT_CONCURRENCY = Math.min(6, Math.max(2, typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4))
 
@@ -1003,10 +1003,7 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
       styles,
       metadata: { title: title || undefined, creator: 'Writan' },
     })
-    // All inputs now belong to the PDF worker. Release the temporary Office
-    // document in finally before the worker builds its own copy on iPhone.
-    const result = pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
-    return import.meta.env?.VITE_IOS === '1' ? result : await result
+    return await pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
   } finally {
     if ('dispose' in word) word.dispose()
   }
@@ -1059,10 +1056,7 @@ export async function exportSlidesToPdf(bytes: Uint8Array, title?: string, signa
       styles,
       metadata: { title: title || undefined, creator: 'Writan' },
     })
-    // All inputs now belong to the PDF worker. Release the temporary Office
-    // document in finally before the worker builds its own copy on iPhone.
-    const result = pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
-    return import.meta.env?.VITE_IOS === '1' ? result : await result
+    return await pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
   } finally {
     engine.dispose()
   }
@@ -1318,10 +1312,7 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
       styles,
       metadata: { title: name.replace(/\.[^.]+$/, '') || undefined, creator: 'Writan' },
     })
-    // All inputs now belong to the PDF worker. Release the temporary Office
-    // document in finally before the worker builds its own copy on iPhone.
-    const result = pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
-    return import.meta.env?.VITE_IOS === '1' ? result : await result
+    return await pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
   } finally {
     engine.dispose()
   }

@@ -46,8 +46,6 @@ function systemOcrBuild(): Plugin {
     },
   }
 }
-const ios = process.env.VITE_IOS === '1' && process.env.VITE_MOBILE === '1'
-
 // Scope relay URL handling to the generated bindings. Never override the
 // browser's global WebSocket or Request constructors.
 function relayTransport(): Plugin {
@@ -145,7 +143,7 @@ export default defineConfig({
   plugins: [
     react(),
     systemOcrBuild(),
-    ...(web && !ios ? [relayTransport()] : []),
+    ...(web ? [relayTransport()] : []),
     // Home uses Inter on Linux and Windows. Start its Latin face with the shell so the
     // buttons don't move when the font replaces the system fallback after first paint.
     !web && {
@@ -166,16 +164,6 @@ export default defineConfig({
         },
       },
     },
-    process.env.VITE_MOBILE === '1' && {
-      name: 'mobile-viewport',
-      transformIndexHtml: {
-        order: 'pre',
-        handler(html) {
-          const phone = html.replace('initial-scale=1.0', 'initial-scale=1.0, viewport-fit=cover')
-          return ios ? phone.replace('/src/main.tsx', '/src/mobile/ios.tsx') : phone
-        },
-      },
-    },
     servePlugins(),
     ...(web ? [] : changedFrontend ? [frontendManifest()] : [frontendKit()]),
   ],
@@ -184,9 +172,9 @@ export default defineConfig({
   resolve: {
     alias: {
       // Joining over the internet from a browser: iroh in WebAssembly, built only for the web build.
-      'virtual:collab-wasm': resolve(import.meta.dirname, web && !ios ? 'src/collab/wasm/collab_wasm.js' : 'src/collab/webJoinStub.ts'),
+      'virtual:collab-wasm': resolve(import.meta.dirname, web ? 'src/collab/wasm/collab_wasm.js' : 'src/collab/webJoinStub.ts'),
       // The web build has its own shell, so desktop App.tsx is never bundled into dist-web.
-      'virtual:app-shell': resolve(import.meta.dirname, process.env.VITE_MOBILE === '1' ? 'src/mobile/MobileApp.tsx' : web ? 'src/web/WebApp.tsx' : 'src/App.tsx'),
+      'virtual:app-shell': resolve(import.meta.dirname, web ? 'src/web/WebApp.tsx' : 'src/App.tsx'),
     },
   },
   server: {

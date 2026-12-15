@@ -191,7 +191,6 @@ fn set_window_theme<R: tauri::Runtime>(
     window.set_theme(theme).map_err(|e| e.to_string())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let process_start = Instant::now();
     let perf_startup_file = std::env::var("WRITAN_PERF_STARTUP_FILE")
@@ -493,7 +492,7 @@ pub fn run() {
     app.run(|app, event| match event {
         // Finder: double-click, "Open With", or dropping files on the Dock icon. The `writan`
         // command opens a request file for `--as docx` (`cli::read_request`).
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => {
             let paths = urls
                 .into_iter()

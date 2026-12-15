@@ -338,7 +338,7 @@ export const previewHooks = {
 
 /** Files left Recent, so their previews go (`null`: all of them). */
 function forgetPreviews(paths: string[] | null) {
-  if (import.meta.env?.VITE_IOS === '1' || (paths && !paths.length)) return
+  if (paths && !paths.length) return
   void import('../lib/previews/store').then((m) => m.forgetPreviews(paths)).catch(() => {})
 }
 
@@ -512,11 +512,6 @@ function load<T>(key: string, fallback: T): T {
 
 /** Recents from the last session, without kinds this build no longer opens. */
 function loadRecents(): RecentFile[] {
-  // The native library owns retention and removal, including before WebKit starts.
-  if (import.meta.env?.VITE_IOS === '1') {
-    localStorage.removeItem(STORAGE.recents)
-    return []
-  }
   const saved = load<RecentFile[]>(STORAGE.recents, [])
   if (!Array.isArray(saved)) return []
   const recents = saved.filter((r) => r && typeof r.kind === 'string' && isKnownKind(r.kind))
@@ -555,7 +550,6 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
   }
 
   const addRecents = (items: { path: string; kind: DocKind }[]) => {
-    if (import.meta.env?.VITE_IOS === '1') return
     const valid = items.filter((item) => !item.path.startsWith('browser:'))
     if (!valid.length) return
     let recents = get().recents
@@ -1016,7 +1010,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             }
             const history = useSettings.getState().history
             let writtenDigest: string | undefined
-            if (savePath === tab.path && disk.has(tab.id) && (await platform.supportsCasWrite())) {
+            if (platform.isTauri && savePath === tab.path && disk.has(tab.id) && (await platform.supportsCasWrite())) {
               const known = disk.get(tab.id)!
               const expectedSha256 = 'digest' in known ? known.digest : await digest(known.bytes)
               try {
@@ -1336,13 +1330,12 @@ export function persistSession() {
   localStorage.setItem(STORAGE.session, serialized)
 }
 
-export async function restoreSession(startOnHome = false) {
-  const session = startOnHome ? { ...initialSession, active: null, activeTab: HOME_TAB_ID } : initialSession
+export async function restoreSession() {
   try {
-    await reopen(session)
+    await reopen(initialSession)
   } finally {
     try {
-      await recover(session)
+      await recover(initialSession)
     } finally {
       sessionRestored = true
       persistSession()

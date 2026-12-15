@@ -1,6 +1,5 @@
-import { MessageSquare } from 'lucide-react'
 import {
-  Image, Type, Palette, ArrowDown,
+  ArrowDown,
   ArrowUp,
   BringToFront,
   ChevronLeft,
@@ -32,7 +31,6 @@ import type { MenuEntry } from '../../components/ui'
 import { CenterState, IconButton, PopoverMenu, Section } from '../../components/ui'
 import type { PaintItem } from '../../engine/paint'
 import { useEngineSelector } from '../../engine/selector'
-import { useWide } from '../../mobile/wide'
 import type { Element, SlideInfo } from '../../engine/slides/engine'
 import { SlidesEngine } from '../../engine/slides/engine'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
@@ -56,7 +54,6 @@ import { Inspector } from './Inspector'
 import { NotesPane } from './Notes'
 import { PresentMode } from './PresentMode'
 import type { PickMode } from './SlideStrip'
-import { SlideImage } from '../../engine/slides/SlideImage'
 import { SlideStrip } from './SlideStrip'
 import { NEW_SLIDE_TEMPLATES, templateLabel } from './templates'
 import type { Deck } from './types'
@@ -557,8 +554,8 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
 
   // ── Speaker notes. In a short window they give way to the slide, until they're asked for there
   // (state/tileFit.ts). Hiding them there leaves them on for a taller window.
-  const [notesOn, setNotesOn] = useState(import.meta.env.VITE_MOBILE !== '1')
-  const short = useTileFit((s) => import.meta.env.VITE_MOBILE !== '1' && s.height < SHORT_WINDOW)
+  const [notesOn, setNotesOn] = useState(true)
+  const short = useTileFit((s) => s.height < SHORT_WINDOW)
   const [notesWhenShort, setNotesWhenShort] = useState(false)
   const notesOpen = notesOn && (!short || notesWhenShort)
   const toggleNotes = () => {
@@ -788,7 +785,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         <SlideCanvas
           engine={engine}
           scale={scale}
-          padding={import.meta.env.VITE_MOBILE === '1' ? 12 : 40}
+          padding={40}
           active={active}
           onContextMenu={canvasCb.onContextMenu}
           viewportRef={viewportRef}
@@ -798,7 +795,6 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           frameOverlay={frameOverlay}
         />
       </div>
-      {import.meta.env.VITE_MOBILE === '1' && <MobileSlides engine={engine} go={barCb.go}/>}
       {notesOpen && <DeckNotesPane engine={engine} />}
       <FindBar
         open={!!findOpen}
@@ -813,14 +809,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
         current={matchIndex}
         placeholder="Find in slides"
       />
-      {import.meta.env.VITE_MOBILE==='1'?<CanvasBar>
-        <button aria-label="Add slide" onClick={()=>engine.run({cmd:'addSlide', after:engine.state.active, layout:null})}><Plus/></button>
-        <button aria-label="Add text" onClick={()=>engine.run({cmd:'insertTextBox'})}><Type/></button>
-        <button aria-label="Add photo" onClick={()=>void insertImage()}><Image/></button>
-        <button aria-label="Design" onClick={()=>useWorkspace.getState().toggleRight()}><Palette/></button>
-        <button aria-label="Speaker notes" aria-pressed={notesOpen} onClick={toggleNotes}><MessageSquare/></button>
-        <button className="m-selected" aria-label="Present" onClick={()=>present(engine.state.active)}><Play/></button>
-      </CanvasBar>:<DeckCanvasBar engine={engine} scale={scale} notesOpen={notesOpen} callbacks={barCb} />}
+      <DeckCanvasBar engine={engine} scale={scale} notesOpen={notesOpen} callbacks={barCb} />
       {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}
       {crop && <CropOverlay src={crop.src} frame={crop.frame} image={crop.image} onDone={endCrop} onCancel={() => endCrop()} />}
       <LinkExcelModal open={excelModalOpen} onClose={() => setExcelModalOpen(false)} controller={excelLinks} targetLabel="Slides" />
@@ -855,25 +844,6 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       )}
     </Workbench>
   )
-}
-
-function MobileSlides({ engine, go }: { engine: SlidesEngine; go: (index: number) => void }) {
-  const { slides, active } = useEngineSelector(engine, e => ({ slides: e.slides, active: e.state.active }), null)!
-  const current = useRef<HTMLButtonElement>(null)
-  // In a wide window the slides are a column beside the slide, with bigger thumbnails.
-  const wide = useWide()
-  useEffect(() => {
-    current.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [active, wide])
-  return <nav className="m-slides" aria-label="Slides">
-    {slides.map((s, i) => (
-      <button key={s.id} ref={active === i ? current : undefined} aria-current={active === i} onClick={() => go(i)}>
-        <SlideImage engine={engine} index={i} revision={s.revision} width={wide ? 176 : 96} />
-        {i + 1}
-      </button>
-    ))}
-
-  </nav>
 }
 
 const DeckSidebar = memo(function DeckSidebar({
