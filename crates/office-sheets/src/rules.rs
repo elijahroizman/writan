@@ -509,19 +509,24 @@ pub fn set_rule(root: &mut Element, id: Option<&str>, spec: &RuleSpec, dxf: Opti
                 Some(v) => el.with_attr("", "stopIfTrue", v),
                 None => el,
             };
+            let kept = recolored(&old, &el, &spec.kind);
             // Same cells: the rule stays where it is among its neighbors.
             if old_sqref.as_deref().and_then(parse_ranges).is_some_and(|r| r == ranges) {
                 if let Some(twin) = ext_id(&old) {
-                    remove_twin(root, &twin);
+                    match &kept {
+                        Some(_) => recolor_twin(root, &twin, spec.colors.first().map(String::as_str)),
+                        None => remove_twin(root, &twin),
+                    }
                 }
                 let (i, j) = find_main(root, id).ok_or("That rule is gone")?;
                 if let Node::Element(cf) = &mut root.children[i] {
-                    cf.children[j] = Node::Element(el);
+                    cf.children[j] = Node::Element(kept.unwrap_or(el));
                 }
                 return Ok(());
             }
+            // Other cells: a data bar's twin goes, since it names the old ones.
             remove_rule(root, id);
-            el
+            kept.filter(|k| ext_id(k).is_none()).unwrap_or(el)
         }
         None => {
             let el = rule_element(spec, at, dxf, 1)?;
@@ -531,6 +536,41 @@ pub fn set_rule(root: &mut Element, id: Option<&str>, spec: &RuleSpec, dxf: Opti
     };
     insert_after_own(root, x("conditionalFormatting").with_attr("", "sqref", sq).with_child(rule));
     Ok(())
+}
+
+/// `old` with `fresh`'s colors, when both are the same kind of scale or bar with as many
+/// colors: the thresholds and settings the inspector doesn't show stay as they were.
+fn recolored(old: &Element, fresh: &Element, kind: &str) -> Option<Element> {
+    if !matches!(kind, "colorScale" | "dataBar") || old.attr("type") != Some(kind) {
+        return None;
+    }
+    let colors = |e: &Element| -> Option<Vec<Element>> {
+        Some(e.elements().find(|b| b.local == kind)?.elements().filter(|c| c.local == "color").cloned().collect())
+    };
+    let (new, before) = (colors(fresh)?, colors(old)?);
+    if new.len() != before.len() {
+        return None;
+    }
+    let mut el = old.clone();
+    let body = el.elements_mut().find(|b| b.local == kind)?;
+    for (slot, color) in body.elements_mut().filter(|c| c.local == "color").zip(new) {
+        *slot = color;
+    }
+    Some(el)
+}
+
+/// Gives a data bar's 2010 twin the bar's new color, where it has one of its own.
+fn recolor_twin(root: &mut Element, id: &str, hex: Option<&str>) {
+    let Some(rgb) = hex.and_then(|h| Rgb::parse(h.trim_start_matches('#'))) else { return };
+    let Some(ext_lst) = root.child_mut(ns::X, "extLst") else { return };
+    for list in ext_lst.elements_mut().flat_map(Element::elements_mut).filter(|l| l.local == "conditionalFormattings") {
+        for rule in list.elements_mut().flat_map(Element::elements_mut).filter(|e| e.local == "cfRule" && e.attr("id") == Some(id)) {
+            for fill in rule.elements_mut().flat_map(Element::elements_mut).filter(|e| e.local == "fillColor") {
+                fill.attrs.retain(|a| a.is_ns_decl());
+                fill.set_attr("", "rgb", format!("FF{}", rgb.hex()));
+            }
+        }
+    }
 }
 
 /// Moves every rule one priority down, to make room for a new first one.
@@ -576,18 +616,53 @@ fn subtract(r: Range, cut: Range) -> Vec<Range> {
     out
 }
 
-fn without(sqref: &str, cut: Range) -> Option<String> {
+/// `sqref` without the cells of `cut`, and how far its first cell moved, which relative
+/// references in its formulas count from. `None` if it didn't change.
+fn without(sqref: &str, cut: Range) -> Option<(String, (i64, i64))> {
     let ranges: Vec<Range> = sqref.split_whitespace().filter_map(|r| Range::parse(r.trim_start_matches('$'))).collect();
-    let left: Vec<Range> = ranges.iter().flat_map(|r| subtract(*r, cut)).collect();
-    (left != ranges).then(|| self::sqref(&left))
+    let left: Vec<Range> = ranges
+        .iter()
+        .flat_map(|r| {
+            let mut pieces = subtract(*r, cut);
+            pieces.sort_by_key(|p| (p.start.row, p.start.col));
+            pieces
+        })
+        .collect();
+    if left == ranges {
+        return None;
+    }
+    let moved = match (ranges.first(), left.first()) {
+        (Some(a), Some(b)) => (i64::from(b.start.row) - i64::from(a.start.row), i64::from(b.start.col) - i64::from(a.start.col)),
+        _ => (0, 0),
+    };
+    Some((self::sqref(&left), moved))
+}
+
+/// Moves a validation's relative references to count from its new first cell.
+fn rebase(dv: &mut Element, (rows, cols): (i64, i64)) {
+    if (rows, cols) == (0, 0) {
+        return;
+    }
+    for f in dv.elements_mut().filter(|e| matches!(e.local.as_str(), "formula1" | "formula2")) {
+        // In the 2010 extension the formula is in an `xm:f` inside.
+        let nested = f.elements().any(|e| e.local == "f");
+        let target = match nested {
+            true => f.elements_mut().find(|e| e.local == "f").unwrap(),
+            false => f,
+        };
+        if let Ok(next) = crate::formula::shift(&target.text(), rows, cols) {
+            target.children = vec![Node::Text(next)];
+        }
+    }
 }
 
 /// Takes data validation off the cells of `cut`, in both places Excel keeps it.
 pub fn clear_validation(root: &mut Element, cut: Range) {
     if let Some(list) = root.child_mut(ns::X, "dataValidations") {
         for dv in list.elements_mut().filter(|e| e.is(ns::X, "dataValidation")) {
-            if let Some(next) = dv.attr("sqref").and_then(|s| without(s, cut)) {
+            if let Some((next, moved)) = dv.attr("sqref").and_then(|s| without(s, cut)) {
                 dv.set_attr("", "sqref", next);
+                rebase(dv, moved);
             }
         }
         list.children.retain(
@@ -603,11 +678,14 @@ pub fn clear_validation(root: &mut Element, cut: Range) {
     if let Some(ext_lst) = root.child_mut(ns::X, "extLst") {
         for list in ext_lst.elements_mut().flat_map(Element::elements_mut).filter(|l| l.local == "dataValidations") {
             for dv in list.elements_mut().filter(|e| e.local == "dataValidation") {
-                for s in dv.elements_mut().filter(|e| e.local == "sqref") {
-                    if let Some(next) = without(&s.text(), cut) {
-                        s.children = vec![Node::Text(next)];
-                    }
-                }
+                let Some(moved) = dv.elements_mut().find(|e| e.local == "sqref").and_then(|s| {
+                    let (next, moved) = without(&s.text(), cut)?;
+                    s.children = vec![Node::Text(next)];
+                    Some(moved)
+                }) else {
+                    continue;
+                };
+                rebase(dv, moved);
             }
         }
         prune_ext(root);
@@ -631,6 +709,9 @@ pub struct ValidationSpec {
     pub dropdown: bool,
     pub prompt_title: String,
     pub prompt: String,
+    /// Whether a value that doesn't fit is refused or warned about. A rule read with its alert
+    /// off keeps it off; the inspector turns it on for a new one.
+    pub show_error: bool,
     /// `stop`, `warning` or `information`.
     pub error_style: String,
     pub error_title: String,
@@ -665,6 +746,7 @@ impl crate::validation::Validation {
             dropdown: self.dropdown,
             prompt_title: self.prompt_title.clone().unwrap_or_default(),
             prompt: self.prompt.clone().unwrap_or_default(),
+            show_error: self.show_error,
             error_style: self.error_style.clone(),
             error_title: self.error_title.clone().unwrap_or_default(),
             error: self.error.clone().unwrap_or_default(),
@@ -747,7 +829,7 @@ pub fn set_validation(root: &mut Element, range: Range, spec: &ValidationSpec, s
     if has_prompt {
         el.set_attr("", "showInputMessage", "1");
     }
-    if kind != "any" {
+    if kind != "any" && spec.show_error {
         el.set_attr("", "showErrorMessage", "1");
         if matches!(spec.error_style.as_str(), "warning" | "information") {
             el.set_attr("", "errorStyle", &spec.error_style);
@@ -794,7 +876,8 @@ mod tests {
         assert_eq!(subtract(r("A1:C3"), r("B2")), vec![r("A1:C1"), r("A3:C3"), r("A2"), r("C2")]);
         assert_eq!(subtract(r("A1:A5"), r("A1:A5")), Vec::<Range>::new());
         assert_eq!(subtract(r("A1:A5"), r("C1")), vec![r("A1:A5")]);
-        assert_eq!(without("A1:A10 C1", r("A6:A20")).as_deref(), Some("A1:A5 C1"));
+        assert_eq!(without("A1:A10 C1", r("A6:A20")), Some(("A1:A5 C1".to_string(), (0, 0))));
+        assert_eq!(without("B1:B3", r("B1")), Some(("B2:B3".to_string(), (1, 0))));
         assert_eq!(without("C1", r("A1")), None);
     }
 

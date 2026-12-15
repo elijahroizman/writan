@@ -143,10 +143,11 @@ function newRule(range: string): RuleSpec {
 }
 
 export const ConditionalSection = memo(function ConditionalSection({ engine, onRun }: { engine: SheetsEngine; onRun: Run }) {
-  const csv = useEngineSelector(engine, (e) => e.state.csv, false)
+  const { csv, sheet } = useEngineSelector(engine, (e) => ({ csv: e.state.csv, sheet: e.state.sheet }), { csv: false, sheet: 0 })
   return (
     <Section title="Conditional formatting" collapsible defaultOpen={false}>
-      {csv ? <p className="ed-empty">CSV files hold only cells. Save as an Excel workbook to add rules.</p> : <ConditionalRules engine={engine} onRun={onRun} />}
+      {/* A rule being edited belongs to its sheet, so another sheet starts afresh. */}
+      {csv ? <p className="ed-empty">CSV files hold only cells. Save as an Excel workbook to add rules.</p> : <ConditionalRules key={sheet} engine={engine} onRun={onRun} />}
     </Section>
   )
 })
@@ -162,7 +163,8 @@ function ConditionalRules({ engine, onRun }: { engine: SheetsEngine; onRun: Run 
     },
     { sheet: 0, selection: 'A1', rules: [] as RuleView[] },
   )
-  const [draft, setDraft] = useState<{ id: string | null; spec: RuleSpec } | null>(null)
+  // The rule being edited, as it was when its form opened (`null` for a new one).
+  const [draft, setDraft] = useState<{ id: string | null; original: RuleView | null; spec: RuleSpec } | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const del = (id: string) => {
     setNote(refusal(onRun({ cmd: 'deleteConditional', sheet, id })))
@@ -179,7 +181,7 @@ function ConditionalRules({ engine, onRun }: { engine: SheetsEngine; onRun: Run 
             <span className="cf-range">{r.range}</span>
           </span>
           {r.editable && (
-            <IconButton label="Edit rule" size="sm" onClick={() => { setNote(null); setDraft({ id: r.id, spec: { ...r } }) }}>
+            <IconButton label="Edit rule" size="sm" onClick={() => { setNote(null); setDraft({ id: r.id, original: r, spec: { ...r } }) }}>
               <Pencil size={13} />
             </IconButton>
           )}
@@ -195,6 +197,13 @@ function ConditionalRules({ engine, onRun }: { engine: SheetsEngine; onRun: Run 
           isNew={draft.id === null}
           onCancel={() => { setDraft(null); setNote(null) }}
           onSave={(spec) => {
+            // A rule is found by its place in the sheet. If someone else changed the rules since,
+            // that place can hold another one.
+            const now = draft.id === null ? null : engine.rulesOf(sheet).find((r) => r.id === draft.id)
+            if (draft.original && JSON.stringify(now) !== JSON.stringify(draft.original)) {
+              setDraft(null)
+              return setNote('That rule changed meanwhile. Open it again to edit it.')
+            }
             const why = refusal(onRun({ cmd: 'setConditional', sheet, id: draft.id, rule: spec }))
             setNote(why)
             if (!why) setDraft(null)
@@ -202,7 +211,7 @@ function ConditionalRules({ engine, onRun }: { engine: SheetsEngine; onRun: Run 
         />
       ) : (
         <ActGrid columns={1}>
-          <Act icon={<Plus size={15} />} label="Add rule" onClick={() => { setNote(null); setDraft({ id: null, spec: newRule(selection) }) }} />
+          <Act icon={<Plus size={15} />} label="Add rule" onClick={() => { setNote(null); setDraft({ id: null, original: null, spec: newRule(selection) }) }} />
         </ActGrid>
       )}
       {note && <p className="ed-empty">{note}</p>}
@@ -329,6 +338,7 @@ const NO_RULE: ValidationSpec = {
   dropdown: true,
   promptTitle: '',
   prompt: '',
+  showError: true,
   errorStyle: 'stop',
   errorTitle: '',
   error: '',

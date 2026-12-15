@@ -1128,20 +1128,58 @@ impl MovedRange<'_> {
 }
 
 /// The formula with table `old` called `new`: `Sales[Amount]` and a bare `Sales` both follow.
-/// `None` when the formula doesn't name the table, or can't be read.
+/// `None` when the formula doesn't name the table. A scan of the text rather than the parser,
+/// so a formula the evaluator can't read (an external reference, say) still follows. Names
+/// compare without case, as tables are found.
 pub fn rename_table(src: &str, old: &str, new: &str) -> Option<String> {
-    let toks = lex(src).ok()?;
-    let mut out: Option<String> = None;
-    for (i, (tok, span)) in toks.iter().enumerate().rev() {
-        let len = match tok {
-            Tok::Table(r) if r.table.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(old)) => old.len(),
-            // A name on its own, not a function's.
-            Tok::Ident(word) if word.eq_ignore_ascii_case(old) && !matches!(toks.get(i + 1), Some((Tok::Open, _))) => word.len(),
-            _ => continue,
-        };
-        out.get_or_insert_with(|| src.to_string()).replace_range(span.start..span.start + len, new);
+    let old = old.to_uppercase();
+    let b = src.as_bytes();
+    let ident = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '\\');
+    let mut hits = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'"' | b'\'' => {
+                // A string, or a quoted sheet name: `""` and `''` are their own quotes.
+                let q = b[i];
+                i += 1;
+                while i < b.len() {
+                    if b[i] == q && b.get(i + 1) != Some(&q) {
+                        break;
+                    }
+                    i += if b[i] == q { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'[' => i = bracket_end(b, i).unwrap_or(b.len()),
+            _ => {
+                let c = src[i..].chars().next().unwrap();
+                if !(c.is_alphabetic() || c == '_' || c == '\\') {
+                    i += c.len_utf8();
+                    continue;
+                }
+                let start = i;
+                while let Some(c) = src[i..].chars().next().filter(|&c| ident(c)) {
+                    i += c.len_utf8();
+                }
+                // Not a sheet (`Sales!A1`), a function (`SALES(`) or a name after an external
+                // workbook's number (`[1]Sales`).
+                let after = b.get(i).copied();
+                let external = start > 0 && b[start - 1] == b']';
+                if !external && !matches!(after, Some(b'!' | b'(')) && src[start..i].to_uppercase() == old {
+                    hits.push(start..i);
+                }
+            }
+        }
     }
-    out
+    if hits.is_empty() {
+        return None;
+    }
+    let mut out = src.to_string();
+    for span in hits.into_iter().rev() {
+        out.replace_range(span, new);
+    }
+    Some(out)
 }
 
 /// The formula as it reads copied `rows` down and `cols` across: relative references move,
@@ -1196,6 +1234,16 @@ mod tests {
 
     fn cell(row: u32, col: u32) -> RefPart {
         RefPart { row: Some(row), col: Some(col), row_abs: false, col_abs: false }
+    }
+
+    #[test]
+    fn renaming_a_table_reaches_every_reference_to_it() {
+        assert_eq!(rename_table("SUM(Sales[Amount])+COUNT(sales)", "Sales", "Stock").as_deref(), Some("SUM(Stock[Amount])+COUNT(Stock)"));
+        // Next to an external reference, which the parser can't read.
+        assert_eq!(rename_table("RefTable[Item]&[1]Summary!$B$2", "RefTable", "Items").as_deref(), Some("Items[Item]&[1]Summary!$B$2"));
+        assert_eq!(rename_table("SUM(VENTESÉTÉ)", "VentesÉté", "Ventes").as_deref(), Some("SUM(Ventes)"));
+        // Not text, sheets, functions, columns or other names.
+        assert_eq!(rename_table("\"Sales\"&Sales!A1&SALES(1)&T[Sales]&'Sales'!A1&SalesTax", "Sales", "Stock"), None);
     }
 
     #[test]
