@@ -74,7 +74,7 @@ Writan also sends anonymous usage data to PostHog, such as which file types are 
 
 - [What each editor can do](./docs/user/features.md)
 - [Keyboard shortcuts](./docs/user/keyboard-shortcuts.md)
-- [Plugins: images and LaTeX](./docs/user/plugins.md)
+- [Plugins: LaTeX](./docs/user/plugins.md)
 - [Updating and release channels](./docs/user/updating.md)
 - [What it doesn't do yet](./docs/user/limitations.md)
 

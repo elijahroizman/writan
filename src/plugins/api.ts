@@ -28,8 +28,6 @@ export interface PluginEditorContext {
    * kinds whose catalog entry has `panels.left`; Writan shows and hides it with ⌘\.
    */
   sidebar?: HTMLElement
-  /** For editors with search(): the matches changed without a new query (more content loaded). */
-  searchChanged?(result: SearchResult): void
   /** Where the file is on disk; null for a new document, and in the browser build. */
   path?: string | null
   /**
@@ -49,8 +47,6 @@ export interface PluginEditorContext {
   saveFile?(file: { bytes: Uint8Array; name: string }): Promise<boolean>
   /** The host's platform-specific shortcut label. */
   shortcut?(keys: string): string
-  /** Local OCR, provided by the host to the bundled Images plugin. */
-  imageOcr?: ImageOcrService
   /** A read-only view of a PDF in `element`, drawn by Writan's own PDF engine. */
   createPdfView?(element: HTMLElement): PdfView
   /** The system's TeX, for plugins whose catalog entry lists the `tex` service. */
@@ -66,26 +62,6 @@ export interface SpellingService {
   menu(word: string, x: number, y: number, replace: (correction: string) => void): void
   /** Calls `listener` after a word is learned or ignored. Returns a function that stops it. */
   onChanged(listener: () => void): () => void
-}
-
-export interface ImageOcrService {
-  selectedLanguages(): string[]
-  recognize(image: { bytes: Uint8Array; mime: string }, options: {
-    signal?: AbortSignal
-    onProgress?(message: string): void
-  }): Promise<ImageOcrResult>
-}
-
-export interface ImageOcrResult {
-  text: string
-  markdown: string
-  /** The size of the picture that was read; `find`'s boxes are in its pixels. */
-  width: number
-  height: number
-  /** Where `query` is in the picture: for each match, one box per line it spans. */
-  find(query: string): { x: number; y: number; w: number; h: number }[][]
-  saveDocx(): Promise<boolean>
-  saveSearchablePdf(signal?: AbortSignal): Promise<boolean>
 }
 
 export interface PdfView {
@@ -125,14 +101,6 @@ export interface TexService {
   install(): Promise<TexStatus>
 }
 
-export interface SearchResult {
-  count: number
-  /** Index of the selected match; -1 for none. */
-  current: number
-  /** Still looking (reading the text in a picture): the count isn't known yet. */
-  pending?: boolean
-}
-
 export interface PluginEditor {
   /** The document as it should be saved. */
   getBytes(): Promise<Uint8Array>
@@ -142,14 +110,8 @@ export interface PluginEditor {
   /** The tab was shown (true) or hidden (false). */
   setActive?(active: boolean): void
   find?(): void
-  /**
-   * Instead of find(): Writan shows its own find bar and asks for matches. `step` moves the
-   * selection to the next (1) or previous (-1) match; 0 is a new query. An empty query clears.
-   */
-  search?(query: string, step: 1 | -1 | 0): SearchResult
   zoom?(direction: 'in' | 'out' | 'reset'): void
   print?(): Promise<void>
-  recognizeText?(): void
   /**
    * For source-and-preview editors: what each view shows, as the switch's tooltips put it
    * (`{ read: 'Diagram', split: 'Source and diagram', write: 'Source' }`). With this, Writan

@@ -1,15 +1,12 @@
 # Plugin authoring guide
 
-Each folder here is a plugin that adds a file type. Its editor follows the contract in `src/plugins/api.ts`, whose comments are the API reference, and it's listed in `src/plugins/catalog.ts`. Word, PowerPoint, Excel, PDF, Markdown and text have their editors in `src/editors` instead.
+Each folder here is an optional downloaded plugin that adds a file type. Its editor follows the contract in `src/plugins/api.ts`, whose comments are the API reference, and it's listed in `src/plugins/catalog.ts`. Word, PowerPoint, Excel, PDF, Markdown, text and images are built in and have their editors in `src/editors` instead.
 
-## Built in or downloaded
+## How plugins reach users
 
-The catalog's `source` says how a plugin's build reaches the user:
+Optional plugins (`source.type === 'download'` in `src/plugins/catalog.ts`) are off until the user turns them on, then fetched as a signed archive from this repository's releases (`src-tauri/src/plugins.rs`). LaTeX works this way.
 
-- **Built in** (`builtin`): always on, and copied into the app's build. Images works this way (`"bundled": true` in its `plugin.json`).
-- **Downloaded** (`download`): off until the user turns it on, then fetched as a signed archive from this repository's releases (`src-tauri/src/plugins.rs`). LaTeX works this way. Keep a new plugin downloaded unless it must ship inside the app.
-
-`tests/repo/check-plugins.test.mjs` checks that a plugin's `plugin.json`, catalog entry, build script, `--kind-<id>` color and file associations agree.
+`tests/repo/check-plugins.test.mjs` checks that each plugin's `plugin.json`, catalog entry, build script, `--kind-<id>` color and file associations agree.
 
 ## Making a plugin
 

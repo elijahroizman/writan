@@ -55,6 +55,20 @@ The **Excel** button in a Word document's or presentation's inspector puts in a 
 
 **File › Convert File…** turns the open document into another format, depending on what it is: Markdown, PDF, Word, PowerPoint, Excel, CSV or plain text. Open the result in a new tab or save it. **Copy as Markdown (for LLMs)** copies headings, lists and tables as Markdown to paste into an AI chat, and **Export as Markdown (.md)** saves them as a file. **Bundle open files into one PDF…** joins the open Word, PowerPoint, Excel, CSV, Markdown, text, image and PDF files into one PDF, in the order you pick.
 
+## Images
+
+A plain viewer for PNG, JPEG, HEIC, WebP, AVIF, GIF, BMP, TIFF, icons, SVG and Windows metafiles (EMF and WMF). Pinch or ⌘-scroll to zoom, double-click to switch between fitting the window and 100%, and drag to move around.
+
+The toolbar has a few touch-ups: **highlight**, **draw**, **line**, **arrow**, **box**, **select** (to crop, or to copy part of the picture), and **turn** left or right. Hold Shift while highlighting or drawing for a straight line, or while drawing a line or arrow to keep it level, upright or at 45°. ⌘Z undoes, ⌘C copies the picture (or the selection). Changes save into the same file and format; a file you haven't changed is saved back exactly as it was. **⋯** saves a copy as PNG or JPEG, or prints.
+
+Only PNG and JPEG are saved back, so other kinds of picture open for viewing. **Edit a JPEG copy** (for HEIC, WebP and AVIF photos) or **Edit a PNG copy** (for the rest) opens a copy in a new tab to mark up and save. A GIF shows its first frame. A TIFF with several pages shows its first. An SVG or metafile drawing smaller than 2048 pixels is drawn bigger, so it stays sharp when you zoom in.
+
+Writan reads most pictures with the system's own web engine. A HEIC photo the web engine can't read is decoded by the system on macOS, and on Windows when the HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store are installed. Either way the photo keeps its colors, such as an iPhone's Display P3. For what's left, Writan brings its own readers, each loaded the first time a picture needs it: [libheif](https://github.com/strukturag/libheif), under the LGPL-3.0, for HEIC on Linux and on Windows without those extensions, where it shows a photo's colors as sRGB; and a Rust WebAssembly decoder using [image-tiff](https://github.com/image-rs/image-tiff) (MIT) for TIFF outside Safari's engine, [metafile-rs](https://github.com/Dantusaikamal/metafile-rs) (Apache-2.0) for EMF and EMF+, and [wmf-rs](https://github.com/mythrnr/wmf-rs) (MIT) for WMF. AVIF needs a recent system: macOS 13 or later, Windows, or a Linux whose WebKitGTK reads it.
+
+Word documents, presentations and workbooks show their EMF, WMF and TIFF pictures the same way. A HEIC, AVIF, TIFF, BMP or icon picture you put in one goes in as PNG, or as JPEG for an opaque photo, so Word and PowerPoint can show it too.
+
+**Find** (⌘F, or Ctrl+F on Windows and Linux) finds words in the picture. Writan reads the picture's text on your computer the first time you search it, and highlights every match. **Show Recognized Text** in the **⋯** menu shows the text to copy, or saves it as a Word document or a searchable PDF.
+
 ## Several pictures at once
 
 Open several pictures together, such as by selecting them in Finder or File Explorer and choosing **Open With › Writan**, dropping them on the window or picking them in **File › Open**, and they open in one tab. The sidebar shows each one; click one to work on it. Each picture stays its own file: marks, crops and turns go to that picture, and saving it saves that file. Drag a picture in the sidebar to change its place, and close one with the × on its thumbnail.
@@ -73,7 +87,7 @@ Scanned PDFs work like any other PDF. When a page is a picture of text, Writan r
 
 English is built in. If your scans are in other languages, choose them in **Settings › Scanned PDFs**. Each one downloads once, from a pinned release checked with SHA-256, the first time you choose it. Your documents are never sent anywhere.
 
-**Edit as Word document** (above) and **Convert file…** read a scanned PDF's text into a Word document. Pictures open in the Images viewer ([Plugins](plugins.md#images) lists the kinds), where **Find** (⌘F, or Ctrl+F on Windows and Linux) finds the words in the picture and highlights them. Writan reads its text, on your computer, the first time you search it, and the bottom of the window says "Reading the text…" meanwhile. Drawing on the picture keeps the matches; cropping or turning it reads it again. **Show Recognized Text** in the **⋯** menu, or **File › Recognize Text (OCR)…** (`⌥⌘O` on a Mac, `Ctrl+Alt+O` on Windows and Linux), shows the text to copy, or saves it as Word or a searchable PDF.
+**Edit as Word document** (above) and **Convert file…** read a scanned PDF's text into a Word document. Pictures open in the Images viewer ([Images](#images) lists the kinds), where **Find** (⌘F, or Ctrl+F on Windows and Linux) finds the words in the picture and highlights them. Writan reads its text, on your computer, the first time you search it, and the bottom of the window says "Reading the text…" meanwhile. Drawing on the picture keeps the matches; cropping or turning it reads it again. **Show Recognized Text** in the **⋯** menu, or **File › Recognize Text (OCR)…** (`⌥⌘O` on a Mac, `Ctrl+Alt+O` on Windows and Linux), shows the text to copy, or saves it as Word or a searchable PDF.
 
 ## Tabs
 

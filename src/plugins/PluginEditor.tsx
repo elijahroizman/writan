@@ -3,10 +3,8 @@ import type { EditorProps } from '../App'
 import { Button, CenterState } from '../components/ui'
 import type { ViewMode } from '../components/ViewSwitch'
 import { initialView, nextView, ViewSwitch } from '../components/ViewSwitch'
-import { CanvasBar, FindBar, Workbench } from '../components/Workbench'
+import { CanvasBar, Workbench } from '../components/Workbench'
 import { KINDS } from '../lib/kinds'
-import { getPackMeta } from '../lib/ocr/catalog'
-import { useOcrPacks } from '../lib/ocr/packs'
 import { isTauri, openExternal, saveBytesAs, shortcut, showError } from '../lib/platform'
 import { schedulePrintCleanup } from '../lib/print'
 import { installSettled, pluginBaseUrl } from '../state/plugins'
@@ -16,47 +14,12 @@ import { texTestHook } from '../state/tex'
 import { previewHooks, registerEditor, useWorkspace } from '../state/workspace'
 import { documentFailed, documentReady } from '../lib/analytics/documents'
 import { spellingAvailable, spellingService } from '../lib/spelling'
-import type { ImageOcrService, PluginEditor as Instance, PluginModule, SearchResult, TexService } from './api'
+import type { PluginEditor as Instance, PluginModule, TexService } from './api'
 import type { HostPdfView } from './PdfPreview'
 import { PLUGIN_API_VERSION } from './api'
 import { pluginForKind } from './catalog'
 
 const modules = new Map<string, Promise<PluginModule>>()
-
-function imageOcrService(title: () => string): ImageOcrService {
-  return {
-    selectedLanguages: () => useOcrPacks.getState().selectedLangs.map((code) => getPackMeta(code)?.name ?? code),
-    async recognize({ bytes, mime }, { signal, onProgress }) {
-      const [{ recognizeImage, saveOcrCopy }, { ocrResultsToPlainText, ocrResultsToMarkdown, ocrResultsToDocx }, { pageText, searchPageText }] = await Promise.all([
-        import('../lib/convert'),
-        import('../lib/ocr/toDocx'),
-        import('../editors/pdf/ocr'),
-      ])
-      const result = await recognizeImage(bytes, mime, signal, onProgress)
-      signal?.throwIfAborted()
-      const pages = [result.page]
-      const { widthPx: width, heightPx: height } = result.page
-      // Found the way a scanned PDF page is: the same folding of case, quotes and dashes.
-      const words = pageText(result.page, { width, height })
-      return {
-        text: ocrResultsToPlainText(pages),
-        markdown: ocrResultsToMarkdown(pages),
-        width,
-        height,
-        find: (query) => searchPageText(words, query).map((m) => m.boxes),
-        saveDocx: async () => {
-          const name = title()
-          return saveOcrCopy(`${name} (OCR).docx`, await ocrResultsToDocx(pages, name))
-        },
-        saveSearchablePdf: async (buildSignal) => {
-          const pdf = await result.buildSearchablePdf(buildSignal)
-          buildSignal?.throwIfAborted()
-          return saveOcrCopy(`${title()} (OCR).pdf`, pdf, buildSignal)
-        },
-      }
-    },
-  }
-}
 
 /** A plugin's module, loaded once per launch. */
 function loadModule(kind: string): Promise<PluginModule> {
@@ -65,9 +28,7 @@ function loadModule(kind: string): Promise<PluginModule> {
   if (!module) {
     // An update downloading at launch replaces the files; load the new ones once it's done.
     module = installSettled(plugin.id)
-      .then(() => import.meta.env.VITE_MOBILE === '1' && plugin.id === 'images'
-        ? import('../../plugins/images/index')
-        : import(/* @vite-ignore */ `${pluginBaseUrl(plugin)}index.js`))
+      .then(() => import(/* @vite-ignore */ `${pluginBaseUrl(plugin)}index.js`))
       .then((m: PluginModule) => {
       if (m.apiVersion !== PLUGIN_API_VERSION) throw new Error(`This version of the ${plugin.name} plugin doesn't fit this version of Writan.`)
       return m
@@ -161,7 +122,7 @@ function currentPath(tabId: string): string | null {
 
 const folderOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')))
 
-/** Hosts a plugin bundle's editor (Images, and any optional plugin): it renders into a plain element and talks through plugins/api.ts. */
+/** Hosts an optional plugin bundle's editor: it renders into a plain element and talks through plugins/api.ts. */
 export default function PluginEditor({ tab, active }: EditorProps) {
   const host = useRef<HTMLDivElement>(null)
   const instance = useRef<Instance | null>(null)
@@ -169,12 +130,6 @@ export default function PluginEditor({ tab, active }: EditorProps) {
   const [error, setError] = useState<{ stage: 'start' | 'open'; message: string } | null>(null)
   const [ready, setReady] = useState(false)
   const [view, setView] = useState<ViewMode>(() => initialView(!!tab.bytes))
-  const [findOpen, setFindOpen] = useState(false)
-  const findOpenNow = useRef(false)
-  findOpenNow.current = findOpen
-  const [findFocus, setFindFocus] = useState(0)
-  const [found, setFound] = useState<SearchResult | null>(null)
-  const findQuery = useRef('')
   const theme = useWorkspace((s) => s.theme)
   const plugin = pluginForKind(tab.kind)
   // Kinds with a sidebar get an element in it that outlives the sidebar being hidden.
@@ -210,7 +165,6 @@ export default function PluginEditor({ tab, active }: EditorProps) {
           onChange: () => useWorkspace.getState().markDirty(tab.id, true),
           openExternal: (url) => void openExternal(url),
           sidebar: sidebar ?? undefined,
-          searchChanged: (result) => setFound(result),
           path: currentPath(tab.id),
           previewDelay: () => useSettings.getState().previewDelay,
           openDocument: ({ bytes, name }) => {
@@ -224,9 +178,6 @@ export default function PluginEditor({ tab, active }: EditorProps) {
             }),
           createPdfView: preview.current ? preview.current.createPdfView : lazyPdfView,
           shortcut,
-          imageOcr: plugin.id === 'images'
-            ? imageOcrService(() => useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.title ?? tab.title)
-            : undefined,
           tex,
           spelling: spellingAvailable() ? spellingService : undefined,
           print: async (content) => {
@@ -278,18 +229,9 @@ export default function PluginEditor({ tab, active }: EditorProps) {
     const unregister = registerEditor(tab.id, {
       getBytes: () => it.getBytes(),
       markSaved: it.markSaved && (() => it.markSaved!()),
-      find: it.search
-        ? () => {
-            setFindFocus((n) => n + 1)
-            if (findOpenNow.current) return
-            setFindOpen(true)
-            // The bar comes back with its last query: show its matches again (and let a picture start reading).
-            setFound(it.search!(findQuery.current, 0))
-          }
-        : it.find && (() => it.find!()),
+      find: it.find && (() => it.find!()),
       zoom: it.zoom && ((direction) => it.zoom!(direction)),
       print: it.print && (() => it.print!()),
-      actions: it.recognizeText ? { 'ocr-document': () => it.recognizeText!() } : undefined,
       viewMode: it.setView && ((command) => setView((v) => nextView(v, command))),
       preview: preview.current ? () => preview.current!.preview(() => it.getBytes()) : undefined,
       previewKey: preview.current ? () => preview.current!.key() : undefined,
@@ -297,11 +239,6 @@ export default function PluginEditor({ tab, active }: EditorProps) {
     useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
     return unregister
   }, [tab.id, tab.loadId, ready])
-
-  const search = (step: 1 | -1 | 0) => {
-    const it = instance.current
-    if (it?.search) setFound(it.search(findQuery.current, step))
-  }
 
   if (error?.stage === 'open') {
     return (
@@ -327,24 +264,6 @@ export default function PluginEditor({ tab, active }: EditorProps) {
           <CenterState spinner />
         </div>
       )}
-      <FindBar
-        open={findOpen}
-        onClose={() => {
-          setFindOpen(false)
-          // The bar keeps the query for next time; the highlights go.
-          instance.current?.search?.('', 0)
-          setFound(null)
-        }}
-        onQuery={(query) => {
-          findQuery.current = query
-          search(0)
-        }}
-        onNext={() => search(1)}
-        onPrev={() => search(-1)}
-        focusRequest={findFocus}
-        count={found && !found.pending ? found.count : null}
-        current={found && !found.pending ? Math.max(0, found.current) : null}
-      />
       {ready && instance.current?.views && (
         <CanvasBar>
           <ViewSwitch mode={view} setMode={setView} labels={instance.current.views} />
