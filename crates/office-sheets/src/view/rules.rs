@@ -313,7 +313,9 @@ impl SheetsView {
             s.origin = Origin::new(root);
             for (col, name) in (range.start.col..).zip(&columns) {
                 let at = CellRef::new(range.start.row, col);
-                if s.cell(at).is_some_and(|c| c.formula.is_none() && c.value == Value::Text(name.as_str().into())) {
+                // Already the name, and not a shared formula's follower, whose markup has to go.
+                let shared = |c: &office_core::model::SheetCell| c.origin.get().is_some_and(|o| o.child(ns::X, "f").is_some());
+                if s.cell(at).is_some_and(|c| c.formula.is_none() && !shared(c) && c.value == Value::Text(name.as_str().into())) {
                     continue;
                 }
                 let cell = s.cell_mut(at);
