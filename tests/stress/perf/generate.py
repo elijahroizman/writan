@@ -158,6 +158,9 @@ with open(os.path.join(out, "large-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows)))
 with open(os.path.join(out, "normal-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows[:250])))
+# Enough pages to exercise PDF pagination without exporting the entire 400,000-cell stress grid in CI.
+with open(os.path.join(out, "print-sheet.xlsx"), "wb") as f:
+    f.write(xlsx("".join(rows[:2000])))
 
 
 def rgb_pixels(width, height, seed, *, png=False):

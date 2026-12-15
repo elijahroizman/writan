@@ -504,6 +504,12 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         getBytes: async () => { flushDraft(); return engine.save() },
         exportCsv: () => engine.doc.exportCsv(),
         exportMarkdown: () => engine.doc.exportMarkdown(),
+        exportSheetPdf: async (name, signal) => {
+          const revision = engine.revision
+          const exporter = await import('../../lib/pdf/exporter')
+          if (engine.disposed || engine.revision !== revision) throw new Error('The workbook changed during PDF export. Try again.')
+          return exporter.exportLiveSheetPdf(engine, name, signal)
+        },
         preview: async () => (await import('../../lib/previews/draw')).sheetPreview(engine),
         busy: () => draft.current !== null,
         markSaved: () => {

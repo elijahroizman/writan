@@ -786,6 +786,35 @@ try {
     if (scrollMs == null) failures.push('no page in view could be selected after scrolling')
     console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, textMs, scrollMs, selectMs, heapMb, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'xlsx-pdf') {
+    const file = target ?? `${root}generated/normal-sheet.xlsx`
+    await open(page, file)
+    await page.waitForSelector('.sg-cells > *', { timeout: 30000 })
+    const stats = await page.evaluate(async () => {
+      const { convert, PdfEngine, pdfText } = await window.__loadPdfOcrTestApi()
+      const { activeId } = window.__workspace.useWorkspace.getState()
+      const e = window.__sheets
+      e.run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: 'Draft' })
+      const rows = e.geometryOf(0).info.content[0]
+      window.__fake.savePath = '/draft.pdf'
+      const phase = await window.__perfProbe.measure(() => convert.convertAndDeliver(activeId, 'pdf', 'save'))
+      const bytes = window.__fake.files.get('/draft.pdf')
+      if (!phase.result || !bytes?.length) throw new Error('Spreadsheet PDF was not saved')
+      // Check the delivered file, not the input grid. Keep PDFium and text extraction outside the timer.
+      const reader = await PdfEngine.create()
+      try {
+        const { pages } = await reader.call('open', [bytes.slice().buffer, ''])
+        const text = async ({ key, width, height }) =>
+          pdfText.textOf(pdfText.buildPageText(await reader.call('glyphs', [key]), [], width, height))
+        if (pages.length < 2 || !(await text(pages[0])).includes('Draft') || !(await text(pages.at(-1))).includes(String(rows * 97 + 20))) {
+          throw new Error('Spreadsheet PDF lost the unsaved edit or the last cell')
+        }
+        return { exportMs: phase.ms, pages: pages.length, outputBytes: bytes.length, mainThread: phase.mainThread }
+      } finally {
+        reader.destroy()
+      }
+    })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ export: stats.mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-markdown') {
     const file = target ?? `${root}generated/normal-sheet.xlsx`
     await open(page, file)
