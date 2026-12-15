@@ -6,7 +6,6 @@
 // web view has none, so there they use this one too (`ownSpelling`).
 
 import type { MenuEntry } from '../components/ui'
-import { nativeSpelling } from '../mobile/device'
 import type { SpellingService } from '../plugins/api'
 import { showFloatingMenu } from './floatingMenu'
 import { isLinux, isTauri } from './platform'
@@ -24,7 +23,6 @@ function backend(): Backend | null {
     const fake = (window as { __spellFake?: Backend }).__spellFake
     if (fake) return fake
   }
-  if (import.meta.env.VITE_MOBILE === '1') return nativeSpelling
   if (!isTauri) return null
   const invoke = async <T,>(cmd: string, args: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
   return {
@@ -40,7 +38,7 @@ export const spellingAvailable = () => !!backend()
  * Whether text fields and Markdown use this checker instead of the web view's: on Linux, where
  * WebKitGTK checks nothing, so they get the Hunspell dictionaries Word documents use.
  */
-export const ownSpelling = () => isLinux && import.meta.env.VITE_MOBILE !== '1' && spellingAvailable()
+export const ownSpelling = () => isLinux && spellingAvailable()
 
 /** Cap on remembered dictionary lookups so long sessions stay bounded in memory. */
 export const MAX_KNOWN_WORDS = 50_000

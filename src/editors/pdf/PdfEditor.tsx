@@ -1,7 +1,7 @@
 import type { PdfAnnotationObject } from '@embedpdf/models'
 import { PdfAnnotationSubtype, PdfBlendMode, PdfStandardFont, PdfTextAlignment, PdfVerticalAlignment } from '@embedpdf/models'
 import {
-  ListTree, ChevronRight, ArrowDownToLine,
+  ArrowDownToLine,
   ArrowUpToLine,
   Copy,
   FileOutput,
@@ -209,7 +209,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [inkColor, setInkColor] = useState(INK_COLORS[0])
   const [inkThickness, setInkThickness] = useState(2)
   const [fontSize, setFontSize] = useState(12)
-  const [sideTab, setSideTab] = useState<'pages' | 'outline'>(import.meta.env.VITE_MOBILE==='1'?'outline':'pages')
+  const [sideTab, setSideTab] = useState<'pages' | 'outline'>('pages')
   const [findOpen, setFindOpen] = useState(false)
   const [find, setFind] = useState<FindState | null>(null)
   /** The current match: its page and its number there, so it stays put as matches arrive. */
@@ -1347,7 +1347,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   const left = (
     <div className="ed-side-block">
-      {import.meta.env.VITE_MOBILE!=='1' && <div className="sidebar-tabs">
+      <div className="sidebar-tabs">
         <Segmented
           value={sideTab}
           onChange={setSideTab}
@@ -1356,7 +1356,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             { value: 'outline', label: 'Outline' },
           ]}
         />
-      </div>}
+      </div>
       {store &&
         awake &&
         (sideTab === 'pages' ? (
@@ -1563,10 +1563,6 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         {ocrProgress && <span className="faint" title="Recognizing the text of scanned pages so it can be found and selected"> · Reading scans {ocrProgress.done}/{ocrProgress.total}</span>}
       </span>
     ) : undefined}>
-      {import.meta.env.VITE_MOBILE==='1' && formStats && formStats.total>0 && <div className="m-notice">
-        {formStats.total===formStats.filled?'All fields filled':formStats.filled+' of '+formStats.total+' fields filled'}
-        {formStats.total!==formStats.filled&&<button onClick={()=>void nextEmptyField()}>Next field <ChevronRight size={17}/></button>}
-      </div>}
       <div ref={stageRef} className={`pdf-stage tool-${tool} ${hasForm && showFields ? 'show-fields' : ''}`}>
         {store && (
           <Viewer ref={viewer} store={store} pages={pages} awake={awake} onPageChange={onPageChange} onZoomChange={onZoomChange} renderPage={renderPage} positionKey={tab.id} />
@@ -1596,14 +1592,6 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       />
       {store && (
         <CanvasBar>
-          {import.meta.env.VITE_MOBILE==='1'?<>
-            <button aria-label="Outline" onClick={()=>useWorkspace.getState().toggleLeft()}><ListTree/></button>
-            {TOOLS.filter(t=>['highlight','text','draw','sign'].includes(t.id)).map(t=>
-              <button key={t.id} aria-label={t.label} className={tool==='select' && t.id==='sign'?'m-selected':''} aria-pressed={tool===t.id} onClick={()=>{
-                if(t.id==='sign' && tool!=='sign' && !useSignatures.getState().list.length) setPad('signature')
-                else selectTool(t.id===tool?'select':t.id)
-              }}>{t.icon}</button>)}
-          </>:<>
           <IconButton label="Undo (⌘Z)" size="sm" disabled={!hist.canUndo || busy} onClick={() => void undo()}>
             <Undo2 size={14} />
           </IconButton>
@@ -1646,7 +1634,6 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           <IconButton label="Fit page" size="sm" onClick={() => viewer.current?.setZoom('page-fit')}>
             <Scaling size={14} />
           </IconButton>
-        </>}
         </CanvasBar>
       )}
       {menu && <PopoverMenu anchor={menu} items={pageMenu(menu.index)} onClose={() => setMenu(null)} />}

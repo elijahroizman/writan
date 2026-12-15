@@ -2306,9 +2306,6 @@ impl WordView {
     /// The page setup of the caret's section.
     pub fn page_setup(&self) -> crate::sections::Section {
         let i = self.sections.iter().position(|s| self.sel.focus.path.0[0] >= s.first && self.sel.focus.path.0[0] <= s.last).unwrap_or(0);
-        if self.reading_width.is_some() {
-            return crate::sections(&self.doc).into_iter().nth(i).unwrap_or_default();
-        }
         self.sections.get(i).map(|s| s.section.clone()).unwrap_or_default()
     }
 
@@ -2421,30 +2418,6 @@ impl WordView {
         let s = edit::replace(root, &[], 0, blocks, vec![Block::Paragraph(Paragraph::default())]);
         self.record(vec![s], Some(Selection::caret(Pos::start())), None);
         self.exit_header_footer();
-    }
-
-    /// Insert a note at the body caret. Keep note indices stable when the reference is
-    /// undone. The writer only emits new notes still referenced by the saved body.
-    pub fn insert_footnote(&mut self, text: &str) {
-        if self.story != StoryId::Body || text.trim().is_empty() {
-            return;
-        }
-        let notes = &mut word_mut(&mut self.doc).notes;
-        let used: std::collections::HashSet<_> =
-            notes.iter().filter(|n| n.kind == crate::NoteKind::Footnote).map(|n| n.id.as_str()).collect();
-        let id = (1..).map(|i| i.to_string()).find(|id| !used.contains(id.as_str())).unwrap();
-        let mark = |el: Element| Inline::Raw {
-            xml: Element::new(ns::W, "r")
-                .with_child(Element::new(ns::W, "rPr").with_child(Element::new(ns::W, "vertAlign").with_attr(ns::W, "val", "superscript")))
-                .with_child(el),
-        };
-        let mut para = Paragraph::text(format!(" {text}"));
-        para.content.insert(0, mark(Element::new(ns::W, "footnoteRef")));
-        notes.push(crate::Note { kind: crate::NoteKind::Footnote, id: id.clone(), blocks: vec![Block::Paragraph(para)] });
-        let sel = Selection::caret(self.sel.focus.clone());
-        let reference = mark(Element::new(ns::W, "footnoteReference").with_attr(ns::W, "id", id));
-        let edit = self.replace_sel(&sel, |root, at| edit::insert_inline(root, at, reference));
-        self.apply_edit(edit, None);
     }
 
     /// Inserts a page number field: `PAGE`, or `PAGE_X_OF_Y` for "1 of 3".

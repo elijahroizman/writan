@@ -6,8 +6,7 @@ import type { Text } from '@codemirror/state'
 import { EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
-import { BookOpen, Code, SquarePen, Eye, Copy, Printer } from 'lucide-react'
-import { flushSync } from 'react-dom'
+import { Copy, Printer } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, Workbench } from '../../components/Workbench'
@@ -24,7 +23,6 @@ import * as platform from '../../lib/platform'
 import { onSameMachine } from '../../lib/remote'
 import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
 import { documentReady } from '../../lib/analytics/documents'
-import { useWide } from '../../mobile/wide'
 import { schedulePrintCleanup } from '../../lib/print'
 import { clearMarkdownMathCache, drawMath } from '../../math/markdownMath'
 import { codeLanguages } from './languages'
@@ -50,7 +48,7 @@ const highlight = HighlightStyle.define([
   { tag: tags.strikethrough, textDecoration: 'line-through' },
   { tag: [tags.link, tags.url], color: 'var(--accent)' },
   { tag: tags.monospace, fontFamily: 'var(--font-mono)', color: 'var(--md-code)' },
-  { tag: [tags.processingInstruction, tags.meta, tags.contentSeparator], color: import.meta.env.VITE_MOBILE==='1'?'var(--accent-ink)':'var(--fg-faint)' },
+  { tag: [tags.processingInstruction, tags.meta, tags.contentSeparator], color: 'var(--fg-faint)' },
   { tag: tags.quote, color: 'var(--fg-muted)', fontStyle: 'italic' },
   { tag: [tags.keyword, tags.operator], color: '#c678dd' },
   { tag: [tags.string, tags.special(tags.string)], color: '#98c379' },
@@ -125,11 +123,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const file = useMemo(() => new TextFile(tab.bytes, NEW_NOTE), [tab.loadId])
   const initial = file.text
-  const editSource = (focus:boolean)=>{
-    flushSync(()=>setMode('write'))
-    if (focus) viewRef.current?.focus()
-  }
-  const [mode, setMode] = useState<ViewMode>(() => import.meta.env.VITE_MOBILE === '1' && !tab.bytes ? 'write' : initialView(!!tab.bytes))
+  const [mode, setMode] = useState<ViewMode>(() => initialView(!!tab.bytes))
   const [outlineState, setOutlineState] = useState<{ headings: Heading[]; minHeadingLevel: number }>({ headings: [], minHeadingLevel: 1 })
   const [activeSlug, setActiveSlug] = useState<string | null>(null)
   const [findOpen, setFindOpen] = useState(false)
@@ -146,13 +140,10 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const findQuery = useRef('')
   const leftOpen = useWorkspace((s) => (s.split?.includes(tab.id) ? !!s.splitPanels[tab.id]?.left : s.leftOpen.md))
   const markDirty = useWorkspace((s) => s.markDirty)
-  // In a wide phone or tablet window, writing source shows the preview beside it.
-  const wide = useWide()
-  const shown: ViewMode = import.meta.env.VITE_MOBILE === '1' && wide && mode === 'write' ? 'split' : mode
-  const needsPreview = shown !== 'write' || leftOpen
+  const needsPreview = mode !== 'write' || leftOpen
 
-  const modeRef = useRef(shown)
-  modeRef.current = shown
+  const modeRef = useRef(mode)
+  modeRef.current = mode
   const needsPreviewRef = useRef(needsPreview)
   needsPreviewRef.current = needsPreview
   const tabPathRef = useRef(tab.path)
@@ -516,11 +507,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
 
   // Revalidate local images cheaply via stat when the user returns to the window.
   useEffect(() => {
-    if (!active || shown === 'write' || !tab.path || tab.path.startsWith('browser:')) return
+    if (!active || mode === 'write' || !tab.path || tab.path.startsWith('browser:')) return
     const onFocus = () => syncLocalImages(true)
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [active, shown, tab.path, syncLocalImages])
+  }, [active, mode, tab.path, syncLocalImages])
 
   /** Keep the preview aligned with the editor in split view (RAF-throttled, O(log N) binary search). */
   const syncFrame = useRef(0)
@@ -612,7 +603,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   useEffect(() => {
     const preview = previewRef.current
     const article = articleRef.current
-    if (!preview || !article || shown === 'write') return
+    if (!preview || !article || mode === 'write') return
     offsetsDirtyRef.current = true
     let frame = 0
     const onScroll = () => {
@@ -641,7 +632,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       preview.removeEventListener('toggle', onLayoutChange, true)
       cancelAnimationFrame(frame)
     }
-  }, [shown, updateActiveHeading])
+  }, [mode, updateActiveHeading])
 
   const onPreviewClick = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement
@@ -715,7 +706,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   }
 
   const goToHeading = (h: Heading) => {
-    if (shown !== 'write') {
+    if (mode !== 'write') {
       const el = previewRef.current?.querySelector<HTMLElement>(`#${CSS.escape(h.slug)}`)
       if (el && previewRef.current) previewRef.current.scrollTo({ top: el.offsetTop - 20, behavior: 'smooth' })
     }
@@ -773,10 +764,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         markSaved: () => {
           if (viewRef.current) savedDoc.current = viewRef.current.state.doc
         },
-        viewMode: (next) => setMode((m) => {
-          const target = nextView(m, next)
-          return import.meta.env.VITE_MOBILE === '1' && target === 'split' ? 'write' : target
-        }),
+        viewMode: (next) => setMode((m) => nextView(m, next)),
         preview: async () => (await import('../../lib/previews/draw')).markdownPreview(viewRef.current?.state.doc.sliceString(0, 6000) ?? initial),
         find: () => {
           if (mode === 'write' && viewRef.current) openSearchPanel(viewRef.current)
@@ -786,7 +774,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         replace: () => {
           const view = viewRef.current
           if (!view) return
-          if (mode === 'read') setMode(import.meta.env.VITE_MOBILE === '1' ? 'write' : 'split')
+          if (mode === 'read') setMode('split')
           setFindOpen(false)
           requestAnimationFrame(() => focusReplace(view))
         },
@@ -902,7 +890,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
 
   return (
     <Workbench tab={tab} left={outline} right={inspector}>
-      <div className={`md-split mode-${shown}`}>
+      <div className={`md-split mode-${mode}`}>
         <div className="md-source" ref={sourceHost} />
         <div className="md-preview" ref={previewRef} onClick={onPreviewClick} onDoubleClick={onPreviewDoubleClick}>
           <article className="md-body" ref={articleRef} />
@@ -918,20 +906,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         current={findState?.current ?? null}
       />
       <CanvasBar>
-        {import.meta.env.VITE_MOBILE === '1' ? (
-          <>
-            <button aria-label="Read" aria-pressed={mode==='read'} onClick={()=>setMode('read')}><BookOpen /></button>
-            <button aria-label="Source" aria-pressed={mode==='write'} onClick={() => editSource(false)}><Code /></button>
-            <button aria-label="Edit" onClick={() => editSource(true)}><SquarePen /></button>
-          {mode==='write' && <div className="m-quick" onMouseDown={e=>e.preventDefault()}>
-            {['#','**','[]','- [ ]','>','`'].map(token=><button key={token} onClick={()=>{
-              const v=viewRef.current
-              if(v){v.dispatch(v.state.replaceSelection(token));v.focus()}
-            }}>{token}</button>)}
-            {shown==='write' && <button aria-label="Preview" onClick={()=>setMode('read')}><Eye/></button>}
-          </div>}
-          </>
-        ) : <ViewSwitch mode={mode} setMode={setMode} />}
+        <ViewSwitch mode={mode} setMode={setMode} />
       </CanvasBar>
     </Workbench>
   )

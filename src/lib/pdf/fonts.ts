@@ -69,10 +69,6 @@ async function fetchFont(key: string): Promise<Uint8Array> {
       throw err
     })
   fontCache.set(key, pending)
-  if (import.meta.env?.VITE_IOS === '1') {
-    // Only coalesce concurrent reads. The system share sheet can stay open indefinitely.
-    void pending.then(() => fontCache.delete(key), () => {})
-  }
   return pending
 }
 

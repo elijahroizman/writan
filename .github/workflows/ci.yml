@@ -126,7 +126,6 @@ jobs:
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
             web:
-              - 'tests/mobile/**'
               - 'src/**'
               - 'plugins/**'
               - 'scripts/**'
@@ -879,13 +878,6 @@ jobs:
         with:
           path: src/collab/wasm
           key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
-
-      # Reuse the guest build's document and collaboration WASM for the touch harness.
-      - name: Mobile gestures, formatting and export
-        run: |
-          npx playwright install --with-deps --only-shell chromium
-          VITE_WEB=1 VITE_MOBILE=1 npx vite build --outDir dist-mobile
-          node tests/mobile/smoke.mjs chromium
 
   perf-builds:
     # Builds main and this pull request once, for the performance comparisons below. The builds

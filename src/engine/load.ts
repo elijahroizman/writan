@@ -25,7 +25,7 @@ export interface Engines {
 
 export type Engine<K extends EngineKind = EngineKind> = Engines[K]
 
-export const ENGINE_IDLE_MS = import.meta.env?.VITE_IOS === '1' ? 3_000 : 30_000
+export const ENGINE_IDLE_MS = 30_000
 
 /** Build-time URLs for each format's .wasm asset (strings only; nothing is fetched until loadEngine). */
 const WASM_URLS: Record<EngineKind, string> = {
