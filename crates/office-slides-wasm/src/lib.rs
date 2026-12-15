@@ -76,6 +76,7 @@ enum Cmd {
     EndGroup,
     MarkSaved,
     SelectText { id: u32, anchor: (Vec<u32>, u32), focus: (Vec<u32>, u32) },
+    ReplaceText { id: u32, anchor: (Vec<u32>, u32), focus: (Vec<u32>, u32), text: String },
     Find { query: String },
     ReplaceMatch { index: usize, text: String },
     ReplaceAll { text: String },
@@ -420,11 +421,15 @@ impl SlidesDoc {
             // end, as `slideText` gives the paragraphs.
             Cmd::SelectText { id, anchor, focus } => {
                 let texts = v.slide_text();
-                let conv = |(path, units): (Vec<u32>, u32)| {
-                    let text = texts.iter().find(|(f, p, _)| *f == id && p.0 == path).map(|(_, _, t)| t.as_str()).unwrap_or("");
-                    Pos::new(Path(path), byte_offset(text, units))
-                };
+                let conv = |at| text_pos(&texts, id, at);
                 out = serde_json::json!(v.select_text(id, Selection { anchor: conv(anchor), focus: conv(focus) }));
+            }
+            // Replaces a range of frame `id`'s text, in a group too, given as `SelectText` gives
+            // it, as one undo step.
+            Cmd::ReplaceText { id, anchor, focus, text } => {
+                let texts = v.slide_text();
+                let conv = |at| text_pos(&texts, id, at);
+                out = serde_json::json!(v.replace_text(id, conv(anchor), conv(focus), &text));
             }
             Cmd::Find { query } => {
                 self.matches = v.find(&query);
@@ -457,6 +462,12 @@ impl SlidesDoc {
     pub fn media_type(&self, id: &str) -> Option<String> {
         self.view.media_type(id)
     }
+}
+
+/// A (paragraph path, UTF-16 offset) in frame `id`'s text, as `slideText` gives it, as a position.
+fn text_pos(texts: &[(u32, Path, String)], id: u32, (path, units): (Vec<u32>, u32)) -> Pos {
+    let text = texts.iter().find(|(f, p, _)| *f == id && p.0 == path).map(|(_, _, t)| t.as_str()).unwrap_or("");
+    Pos::new(Path(path), byte_offset(text, units))
 }
 
 office_wasm::impl_wasm_doc_common!(SlidesDoc, presence);

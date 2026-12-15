@@ -994,3 +994,39 @@ test('Markdown math respects link labels and list boundaries', () => {
   assert.deepEqual(texOf(mdHtml('- $$\n  x\noutside\n$$')), [])
   assert.deepEqual(texOf(mdHtml('- $$\n  x\n  $$')), ['x'])
 })
+
+// ── plugins/latex/prose.ts
+
+const { latexProse } = await import(new URL('../../plugins/latex/prose.ts', import.meta.url).href)
+const proseWords = (src) => latexProse(src).split(/\s+/).filter(Boolean).join(' ')
+
+test('LaTeX spelling sees prose, not commands, math, comments or names', () => {
+  assert.equal(proseWords('Some \\textbf{bold} text.'), 'Some {bold} text.')
+  assert.equal(proseWords('Area $\\pi r^2$ and $$x$$ and \\(y\\) and \\[z\\] end'), 'Area and and and end')
+  assert.equal(proseWords('See \\ref{fig:plot} and \\cite[p.~3]{knuth84}. % a commnet'), 'See and .')
+  assert.equal(proseWords('\\usepackage[utf8]{inputenc}\\documentclass[12pt]{article}'), '')
+  assert.equal(proseWords('\\begin{figure}[htbp] Caption \\end{figure}'), 'Caption')
+  assert.equal(proseWords('\\begin{tabular}{lcr} cell \\end{tabular}'), 'cell')
+  assert.equal(proseWords('\\begin{equation} E = mc^2 \\text{wrd} \\end{equation} after'), 'after')
+  assert.equal(proseWords('\\begin{verbatim} codee \\end{verbatim} \\verb|xyzz| done'), 'done')
+  assert.equal(proseWords('\\href{http://exmaple.com}{a link} \\textcolor{red}{word}'), '{a link} {word}')
+  assert.equal(proseWords('A \\$5 price \\% off'), 'A 5 price off')
+  assert.equal(proseWords('line \\\\[2pt] next'), 'line [2pt] next')
+  // A comment between a command and its argument, or inside math, is still a comment.
+  assert.equal(proseWords('\\cite % why\n{knuth84} after'), 'after')
+  assert.equal(proseWords('$x % a $ sign\n+ y$ prose'), 'prose')
+  assert.equal(proseWords('\\begin % note\n{equation} x \\end{equation} after'), 'after')
+  assert.equal(proseWords('\\begin{equation} x % \\end{equation}\n y \\end{equation} after'), 'after')
+  assert.equal(proseWords('\\begin{verbatim} 50% off \\end{verbatim} after'), 'after')
+  // In an address, % is part of it.
+  assert.equal(proseWords('\\url{https://a.test/a%20b} after \\href{https://a.test/%41}{Link text} end'), 'after {Link text} end')
+  // Math or code left open runs to the end.
+  assert.equal(proseWords('text $x + y and more'), 'text')
+})
+
+property('LaTeX spelling keeps every offset and reads from where it is asked', string('ab \\${}[]%\n()*@verbgin', 80), (src) => {
+  const out = latexProse(src)
+  assert.equal(out.length, src.length)
+  for (let i = 0; i < src.length; i++) assert.ok(out[i] === src[i] || out[i] === ' ', `${JSON.stringify(src)} changed at ${i}`)
+  for (const from of [0, src.length >> 1, src.length]) assert.equal(latexProse(src, from), out.slice(from))
+})

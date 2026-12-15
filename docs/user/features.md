@@ -23,7 +23,7 @@ Hebrew, Arabic and other right-to-left text runs right to left in Word documents
 
 ## Spelling
 
-Misspelled words get a red wavy underline in Word documents and PowerPoint presentations, and on a Mac or Windows in Markdown and text files too. Right-click one for corrections, **Ignore Spelling** (until Writan quits) or **Learn Spelling** (adds it to your dictionary). Writan uses your computer's spell checker in the language you've set: a Mac's (sharing the words you've taught other apps), Windows', or on Linux the Hunspell dictionaries installed (such as `hunspell-en-au`). On Windows and Linux, words in the Hebrew or Arabic alphabet are checked only when that's the language you've set. In Word the word you're typing is checked once you've moved on from it.
+Misspelled words get a red wavy underline wherever you type: Word documents, PowerPoint slides and speaker notes, Excel cells, PDF form fields, Markdown, text files and LaTeX source. In LaTeX, commands, math, comments and names such as labels, citations and file names are left alone. An Excel cell is checked while you type in it, and a formula isn't checked. Right-click a word for corrections, **Ignore Spelling** (until Writan quits) or **Learn Spelling** (adds it to your dictionary). Writan uses your computer's spell checker in the language you've set: a Mac's (sharing the words you've taught other apps), Windows', or on Linux the Hunspell dictionaries installed (such as `hunspell-en-au`). On Windows and Linux, words in the Hebrew or Arabic alphabet are checked only when that's the language you've set. In Word the word you're typing is checked once you've moved on from it.
 
 ## Editing a PDF as a Word document
 

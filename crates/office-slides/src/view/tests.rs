@@ -1061,6 +1061,77 @@ fn spelling_reads_text_and_places_ranges() {
     assert!(!v.select_text(99, Selection::caret(Pos::new(Path(vec![0]), 0))));
 }
 
+#[test]
+fn spelling_reaches_text_in_groups() {
+    use office_core::units::Angle;
+    use office_engine::pos::{Path, Pos};
+    let inch = Emu::from_inches;
+    let mut doc = Document::new(Kind::Slides);
+    // A group turned a quarter turn that draws its children at half size: the text box fills
+    // the top half of the group's own area.
+    let child = Frame::text_box(
+        5,
+        Xfrm { x: Emu(0), y: Emu(0), width: inch(8.0), height: inch(2.0), ..Default::default() },
+        vec![Paragraph::text("A grouped wrod")],
+    );
+    let mut group = Frame::text_box(4, Xfrm::default(), Vec::new());
+    group.shape.preset = None;
+    group.shape.xfrm = Some(Xfrm {
+        x: inch(4.0),
+        y: inch(3.0),
+        width: inch(4.0),
+        height: inch(2.0),
+        rotation: Angle::from_degrees(90.0),
+        child: Some((Emu(0), Emu(0), inch(8.0), inch(4.0))),
+        ..Default::default()
+    });
+    group.content = FrameContent::Group { frames: vec![child] };
+    let top = Frame::text_box(
+        2,
+        Xfrm { x: inch(1.0), y: inch(1.0), width: inch(6.0), height: inch(1.0), ..Default::default() },
+        vec![Paragraph::text("Title")],
+    );
+    doc.body = Body::Slides { size: Default::default(), slides: vec![Slide { frames: vec![top, group], ..Default::default() }] };
+    let bytes = Compiler::new().with_layer(Decks).write(&doc, Kind::Slides).unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&bytes).unwrap();
+
+    let text = v.slide_text();
+    let words: Vec<_> = text.iter().map(|(f, p, t)| (*f, p.0.clone(), t.as_str())).collect();
+    assert_eq!(words, vec![(2, vec![0], "Title"), (5, vec![0], "A grouped wrod")]);
+
+    // "wrod" is underlined in the child's box as the slide shows it: 4 by 1 inches, its centre
+    // turned a quarter turn about the group's centre (6, 4) inches, from 0.5 inches above it to
+    // 0.5 inches right of it.
+    let (from, to) = (Pos::new(Path(vec![0]), 10), Pos::new(Path(vec![0]), 14));
+    let boxes = v.text_ranges(&mut host, &[(5, from.clone(), to.clone())]);
+    assert_eq!(boxes.len(), 1);
+    let b = &boxes[0];
+    assert_eq!(b.frame, "5");
+    let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+    assert!(near(b.w, 384.0) && near(b.h, 96.0), "{b:?}");
+    assert!(near(b.x + b.w / 2.0, 624.0) && near(b.y + b.h / 2.0, 384.0), "{b:?}");
+    assert!(near(b.rot, 90.0), "{b:?}");
+    assert_eq!(b.rects.len(), 1);
+    let (i, x, y, w, h) = b.rects[0];
+    assert_eq!(i, 0);
+    assert!(x > 0.0 && w > 0.0 && x + w <= b.w && y >= 0.0 && y + h <= b.h, "{b:?}");
+
+    // A grouped child can't be edited by selecting it, so the correction replaces the word in
+    // place, as one undo step.
+    assert!(!v.select_text(5, Selection { anchor: from.clone(), focus: to.clone() }));
+    assert!(v.replace_text(5, from.clone(), to.clone(), "word"));
+    assert_eq!(v.slide_text()[1].2, "A grouped word");
+    assert!(v.undo());
+    assert_eq!(v.slide_text()[1].2, "A grouped wrod");
+    assert!(v.redo());
+    assert_eq!(v.slide_text()[1].2, "A grouped word");
+    // A range past the paragraph's end, or in a frame that isn't there, changes nothing.
+    assert!(!v.replace_text(5, from.clone(), Pos::new(Path(vec![0]), 40), "x"));
+    assert!(!v.replace_text(99, from, to, "x"));
+    assert_eq!(v.slide_text()[1].2, "A grouped word");
+}
+
 // A rounded rectangle as PowerPoint writes one: its outline comes from the theme through
 // `p:style`, and its text is centered by `a:bodyPr`, neither of which the model holds.
 const ROUNDED_RECT: &str = r#"<p:sp><p:nvSpPr><p:cNvPr id="9" name="Rounded Rectangle 8"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="2743200"/><a:ext cx="3657600" cy="1828800"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom></p:spPr><p:style><a:lnRef idx="2"><a:schemeClr val="accent1"><a:shade val="50000"/></a:schemeClr></a:lnRef><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef><a:effectRef idx="0"><a:schemeClr val="accent1"/></a:effectRef><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></p:style><p:txBody><a:bodyPr rtlCol="0" anchor="ctr"/><a:lstStyle/><a:p><a:pPr algn="ctr"/><a:r><a:rPr lang="en-US" dirty="0"/><a:t>Rounded</a:t></a:r></a:p></p:txBody></p:sp>"#;

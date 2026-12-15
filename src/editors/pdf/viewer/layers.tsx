@@ -10,6 +10,7 @@ import { matchIds, type Annot, type Box, type Match, type PageInfo } from '../en
 import type { DocStore } from '../engine/store'
 import { idBoxes, rangeBoxes, textOf, type PageText } from '../text/model'
 import type { TextSelection } from '../text/selection'
+import { useFieldSpelling } from '../../../lib/fieldSpelling'
 import { isWebLink } from '../../../lib/platform'
 import { resizeScale } from './layout'
 
@@ -324,6 +325,8 @@ function FormField({
 }) {
   const f = annot.field!
   const [focused, setFocused] = useState(false)
+  const text = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
+  const nativeSpelling = useFieldSpelling(text, () => !f.password)
   if (f.readOnly || f.kind === 'button' || f.kind === 'other') return null
   const style = pos(annot.box)
   if (f.kind === 'signature') {
@@ -366,7 +369,8 @@ function FormField({
     style: { ...style, fontSize },
     'aria-label': f.name,
     defaultValue: f.value,
-    spellCheck: false,
+    ref: text,
+    spellCheck: nativeSpelling && !f.password,
     onFocus: () => setFocused(true),
     onBlur: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       setFocused(false)

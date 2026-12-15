@@ -2012,32 +2012,34 @@ impl SlidesView {
         self.history.seal();
     }
 
-    /// The editing frame's laid-out text, where it sits in the frame, and the frame's box.
+    /// A frame's laid-out text, where it sits in the frame, and the frame's box on the slide. A
+    /// frame in a group (the editing frame never is) is placed through the groups it sits in.
     fn edit_flow(&mut self, host: &mut dyn Measurer, id: u32) -> Option<(FlowLayout, f64, f64, Boxed)> {
         let active = self.sel.active;
         let caret = self.caret_para(active);
         let SlidesView { doc, art, tables, measure, styles, cache, .. } = self;
         let Body::Slides { slides, .. } = &doc.body else { return None };
         let slide = slides.get(active)?;
-        let f = slide.frames.iter().find(|f| f.id == id)?;
         let mut ctx = Ctx { host, measure, styles };
         let mut d = Drawer { doc, art, tables, ctx: &mut ctx, cache, caret };
-        let b = d.boxed(slide, f, Map::IDENTITY);
-        match &f.content {
+        let mut groups = Vec::new();
+        let (f, map) = locate(&d, slide, &slide.frames, id, Map::IDENTITY, &mut groups)?;
+        let b = d.boxed(slide, f, map);
+        let (x, y, flow) = match &f.content {
             FrameContent::Shape { text: Some(body), .. } => {
                 let look = d.look(slide, f);
                 let (x, y, _, flow) = d.text_flow(slide, f, body, &b, &look);
-                Some((flow, x, y, b))
+                (x, y, flow)
             }
             FrameContent::Table { table } => {
                 let paint = super::text::Paint::new(doc, slide);
                 let style = super::table_style::style_for(tables, table);
                 let mut r = TableText { paint: &paint, style, table };
-                let flow = flow::layout_table(d.ctx, d.cache, &mut r, table, Path::top(0), b.w);
-                Some((flow, 0.0, 0.0, b))
+                (0.0, 0.0, flow::layout_table(d.ctx, d.cache, &mut r, table, Path::top(0), b.w))
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some((flow, x, y, in_groups(b, &groups)))
     }
 
     /// The text position at a slide point inside a frame.
@@ -2110,20 +2112,7 @@ impl SlidesView {
         let props = self.pending.take();
         let typing = s.chars().count() == 1;
         let s = s.to_string();
-        self.edit_text(if typing { Some("typing") } else { None }, |blocks, sel| {
-            if sel.is_collapsed() {
-                return edit::insert_text(blocks, sel, &s, props.as_ref());
-            }
-            let mut e = delete_text(blocks, sel);
-            if let Some(at) = e.selection.as_ref() {
-                let inserted = edit::insert_text(blocks, at, &s, props.as_ref());
-                for splice in inserted.splices {
-                    edit::push(&mut e.splices, splice);
-                }
-                e.selection = inserted.selection;
-            }
-            e
-        });
+        self.edit_text(if typing { Some("typing") } else { None }, |blocks, sel| type_over(blocks, sel, &s, props.as_ref()));
     }
 
     pub fn backspace(&mut self, word: bool) {
@@ -2433,17 +2422,30 @@ impl SlidesView {
     /// The text of each frame on the current slide that holds text, paragraph by paragraph:
     /// (frame id, paragraph path, text). Spelling checks it.
     pub fn slide_text(&self) -> Vec<(u32, Path, String)> {
-        let Some(slide) = self.slides().get(self.sel.active) else { return Vec::new() };
-        let mut out = Vec::new();
-        for f in slide.frames.iter().filter(|f| has_text(f)) {
-            let blocks = frame_blocks(f);
-            let mut at = pos::story_start(&blocks).map(|p| p.path);
-            while let Some(path) = at {
-                if let Some(p) = pos::para(&blocks, &path) {
-                    out.push((f.id, path.clone(), text::flat(p).text));
+        // Frames in groups too, by their own ids. Hidden frames stay listed, as the slides agent
+        // reads shapes' text here; `text_ranges` places nothing for them.
+        fn collect(frames: &[Frame], out: &mut Vec<(u32, Path, String)>) {
+            for f in frames {
+                if let FrameContent::Group { frames } = &f.content {
+                    collect(frames, out);
+                    continue;
                 }
-                at = pos::next_para(&blocks, &path);
+                if !has_text(f) {
+                    continue;
+                }
+                let blocks = frame_blocks(f);
+                let mut at = pos::story_start(&blocks).map(|p| p.path);
+                while let Some(path) = at {
+                    if let Some(p) = pos::para(&blocks, &path) {
+                        out.push((f.id, path.clone(), text::flat(p).text));
+                    }
+                    at = pos::next_para(&blocks, &path);
+                }
             }
+        }
+        let mut out = Vec::new();
+        if let Some(slide) = self.slides().get(self.sel.active) {
+            collect(&slide.frames, &mut out);
         }
         out
     }
@@ -2451,7 +2453,8 @@ impl SlidesView {
     /// Where ranges of text in frames on the current slide are, for underlining misspelled
     /// words: per frame, its box and the rectangles under each range (one per line), tagged with
     /// the range's index in `ranges` and placed like `text_overlay`'s selection. A range stays
-    /// within one paragraph.
+    /// within one paragraph. A frame in a group gets its box as the slide shows it, turned with
+    /// the groups it sits in.
     pub fn text_ranges(&mut self, host: &mut dyn Measurer, ranges: &[(u32, Pos, Pos)]) -> Vec<RangeBoxes> {
         let mut ids: Vec<u32> = ranges.iter().map(|r| r.0).collect();
         ids.sort_unstable();
@@ -2486,6 +2489,37 @@ impl SlidesView {
         self.sel.editing = Some(Editing { frame: id, cell, sel });
         self.pending = None;
         self.history.seal();
+        true
+    }
+
+    /// Replaces the text from `from` to `to` in frame `id` on the current slide, a frame in a
+    /// group too, as one undo step. The new text takes the formatting at `from`, as typing over
+    /// a selection does. False when the range isn't in the frame's text.
+    pub fn replace_text(&mut self, id: u32, from: Pos, to: Pos, s: &str) -> bool {
+        let active = self.sel.active;
+        let fits = |blocks: &[Block], at: &Pos| pos::para(blocks, &at.path).is_some_and(|p| at.offset as usize <= text::flat(p).text.len());
+        let ok = self.slides().get(active).and_then(|sl| find_frame(&sl.frames, id)).is_some_and(|f| {
+            let blocks = frame_blocks(f);
+            has_text(f) && fits(&blocks, &from) && fits(&blocks, &to)
+        });
+        if !ok {
+            return false;
+        }
+        let sel = Selection { anchor: from, focus: to };
+        let mut caret = None;
+        self.history.seal();
+        self.change_slide(active, None, |sl| {
+            if let Some(f) = find_frame_mut(&mut sl.frames, id) {
+                with_frame_blocks(f, |blocks| caret = type_over(blocks, &sel, s, None).selection);
+            }
+        });
+        self.history.seal();
+        // Text typed in the frame being edited carries on after the new text.
+        if let (Some(e), Some(c)) = (self.sel.editing.as_mut().filter(|e| e.frame == id), caret) {
+            e.cell = c.focus.path.cell().map(|(_, r, c)| (r, c));
+            e.sel = c;
+            self.pending = None;
+        }
         true
     }
 
@@ -2676,6 +2710,22 @@ fn delete_text(blocks: &mut Vec<Block>, sel: &Selection) -> Edit {
     e
 }
 
+/// Types `s` over `sel`: the selection goes first, then `s` goes in with the formatting there.
+fn type_over(blocks: &mut Vec<Block>, sel: &Selection, s: &str, props: Option<&RunProps>) -> Edit {
+    if sel.is_collapsed() {
+        return edit::insert_text(blocks, sel, s, props);
+    }
+    let mut e = delete_text(blocks, sel);
+    if let Some(at) = e.selection.as_ref() {
+        let inserted = edit::insert_text(blocks, at, s, props);
+        for splice in inserted.splices {
+            edit::push(&mut e.splices, splice);
+        }
+        e.selection = inserted.selection;
+    }
+    e
+}
+
 /// A frame's markup with its non-visual id removed, so the writer gives the copy its own.
 fn strip_ids(o: &Origin) -> Origin {
     match o.get() {
@@ -2795,6 +2845,51 @@ fn for_each_paragraph(f: &mut Frame, cb: &mut dyn FnMut(&mut Paragraph)) {
         FrameContent::Group { frames } => frames.iter_mut().for_each(|c| for_each_paragraph(c, cb)),
         _ => {}
     }
+}
+
+/// Frame `id` among `frames` or in a group among them, skipping frames the slide doesn't show:
+/// the frame and the map that places it on the slide. `groups` gets the boxes of the groups it
+/// sits in, outermost first.
+fn locate<'a>(d: &Drawer, slide: &Slide, frames: &'a [Frame], id: u32, map: Map, groups: &mut Vec<Boxed>) -> Option<(&'a Frame, Map)> {
+    for f in frames.iter().filter(|f| !f.hidden) {
+        if f.id == id {
+            return Some((f, map));
+        }
+        if let FrameContent::Group { frames: kids } = &f.content {
+            groups.push(d.boxed(slide, f, map));
+            let child = map.child(&f.shape.xfrm.clone().unwrap_or_default());
+            if let Some(found) = locate(d, slide, kids, id, child, groups) {
+                return Some(found);
+            }
+            groups.pop();
+        }
+    }
+    None
+}
+
+/// A box in groups as the slide shows it. A group turns its children about its own centre, so
+/// each group, innermost first, moves the box's centre and adds its rotation. A flipped group
+/// mirrors the centre and reverses the rotation, but the box's own axes stay unmirrored, so
+/// text in a flipped group is placed right but not mirrored.
+fn in_groups(mut b: Boxed, groups: &[Boxed]) -> Boxed {
+    for g in groups.iter().rev() {
+        let (gx, gy) = (g.x + g.w / 2.0, g.y + g.h / 2.0);
+        let (mut dx, mut dy) = (b.x + b.w / 2.0 - gx, b.y + b.h / 2.0 - gy);
+        if g.flip_h {
+            dx = -dx;
+        }
+        if g.flip_v {
+            dy = -dy;
+        }
+        if g.flip_h != g.flip_v {
+            b.rot = -b.rot;
+        }
+        let a = g.rot.to_radians();
+        b.x = gx + dx * a.cos() - dy * a.sin() - b.w / 2.0;
+        b.y = gy + dx * a.sin() + dy * a.cos() - b.h / 2.0;
+        b.rot += g.rot;
+    }
+    b
 }
 
 /// A frame's text as engine blocks: a shape's paragraphs (paths `[i]`), or the table itself
