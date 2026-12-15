@@ -2,6 +2,7 @@ import DOMPurify from 'dompurify'
 import type { Heading, MarkdownBlock } from './renderCore'
 import { clearHighlightCache, renderMarkdownCore, slugify, splitFrontmatter } from './renderCore'
 import type { WorkerRenderResponse } from './render.worker'
+import { takeMarkdownWorker } from './startWorker'
 
 export type { Heading, MarkdownBlock }
 export { slugify, splitFrontmatter }
@@ -12,9 +13,7 @@ export interface MarkdownRenderPayload {
   minHeadingLevel: number
 }
 
-export interface MountedBlock {
-  rawHtml: string
-  line: number | null
+export interface MountedBlock extends MarkdownBlock {
   nodes: ChildNode[]
 }
 
@@ -68,6 +67,12 @@ function applyBlockLine(nodes: readonly ChildNode[], line: number | null) {
   }
 }
 
+function reuseBlock(existing: MountedBlock, next: MarkdownBlock): MountedBlock {
+  if (existing.line !== next.line) applyBlockLine(existing.nodes, next.line)
+  else if (existing.standaloneParagraph === next.standaloneParagraph) return existing
+  return { ...next, nodes: existing.nodes }
+}
+
 /**
  * Incrementally patch `<article>` DOM using prefix/suffix block matching.
  * Unchanged blocks keep their exact DOM nodes (preserving resolved `<img>` Blob URLs and avoiding
@@ -96,27 +101,12 @@ export function patchMarkdownArticle(
   // Update `data-line` on matched prefix and suffix blocks without touching DOM structure.
   const mounted: MountedBlock[] = new Array(newLen)
   for (let i = 0; i < start; i++) {
-    const existing = prev[i]
-    const targetLine = next[i].line
-    if (existing.line !== targetLine) {
-      applyBlockLine(existing.nodes, targetLine)
-      mounted[i] = { rawHtml: existing.rawHtml, line: targetLine, nodes: existing.nodes }
-    } else {
-      mounted[i] = existing
-    }
+    mounted[i] = reuseBlock(prev[i], next[i])
   }
 
   const suffixCount = oldLen - oldEnd
   for (let s = 0; s < suffixCount; s++) {
-    const existing = prev[oldEnd + s]
-    const targetIdx = newEnd + s
-    const targetLine = next[targetIdx].line
-    if (existing.line !== targetLine) {
-      applyBlockLine(existing.nodes, targetLine)
-      mounted[targetIdx] = { rawHtml: existing.rawHtml, line: targetLine, nodes: existing.nodes }
-    } else {
-      mounted[targetIdx] = existing
-    }
+    mounted[newEnd + s] = reuseBlock(prev[oldEnd + s], next[newEnd + s])
   }
 
   const contentChanged = start < oldEnd || start < newEnd
@@ -158,7 +148,7 @@ export function patchMarkdownArticle(
           if (node instanceof HTMLElement) addedElements.push(node)
         }
         frag.appendChild(tpl.content)
-        mounted[i] = { rawHtml: block.rawHtml, line: block.line, nodes }
+        mounted[i] = { ...block, nodes }
       }
     } finally {
       if (batchConfig) DOMPurify.clearConfig()
@@ -171,13 +161,7 @@ export function patchMarkdownArticle(
 
 // ── Lazy Web Worker for parsing and highlighting large documents off the main thread.
 
-/**
- * Documents up to this many characters render on the main thread, on first mount and on edits:
- * markdown-it and highlight.js take a few milliseconds for them, less than starting the worker
- * (its own copy of both libraries) and copying the text and result across. MarkdownEditor sends a
- * shorter note's edits to the worker too once a render of it is slow (a large code block).
- */
-export const SYNC_RENDER_LIMIT = 20_000
+export { SYNC_RENDER_LIMIT } from './startWorker'
 /** The worker shuts down after this long without a request, so a session of small notes doesn't keep it. */
 const WORKER_IDLE_MS = 30_000
 
@@ -216,7 +200,7 @@ function getWorker(): Worker | null {
   if (workerBroken || typeof Worker === 'undefined') return null
   if (!worker) {
     try {
-      worker = new Worker(new URL('./render.worker.ts', import.meta.url), { type: 'module' })
+      worker = takeMarkdownWorker()
       worker.onmessage = (event: MessageEvent<WorkerRenderResponse>) => {
         const { id, blocks, headings, minHeadingLevel } = event.data
         const job = pending.get(id)
