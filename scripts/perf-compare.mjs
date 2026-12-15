@@ -70,6 +70,8 @@ const SCENARIOS = ios ? [
   { name: 'note with equations', type: 'markdown', file: 'equations-notes.md', metrics: [ms('firstPaintMs', 25), ms('mathPaintMs', 25), ms('medianKeyMs', 4, 1.5), ms('medianPreviewMs', 17), ...mem] },
   { name: 'long note', type: 'markdown', metrics: [ms('firstPaintMs', 40), ms('medianKeyMs', 10, 1.5), ms('medianPreviewMs', 17), ...mem] },
   { name: 'large sheet', type: 'xlsx', metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 1), ms('saveMs', 20), ...mem] },
+  { name: 'edited workbook to PDF', type: 'xlsx-pdf', metrics: [ms('exportMs', 30), ...mem] },
+  { name: '2,000-row workbook to PDF', type: 'xlsx-pdf', file: 'print-sheet.xlsx', metrics: [ms('exportMs', 40), ...mem] },
   { name: 'edited workbook to Markdown', type: 'xlsx-markdown', metrics: [ms('exportMs', 15), ms('copyMs', 15), ...mem] },
   { name: 'large edited workbook to Markdown', type: 'xlsx-markdown', file: 'large-sheet.xlsx', metrics: [ms('exportMs', 25), ms('copyMs', 25), ...mem] },
   { name: 'edited workbook to CSV', type: 'xlsx-csv', metrics: [ms('csvMs', 15), ...mem] },

@@ -209,6 +209,24 @@ export const host = {
   },
 }
 
+/**
+ * Measurement for bulk grid printing (PDF export): the Rust engine keeps its own bounded width
+ * cache per document, so misses here skip the shared width map rather than evicting the open
+ * editor's widths for thousands of one-off cell strings. Hits are still shared, but a miss
+ * never creates a bucket: print-only faces would grow it without anyone calling evictWidths.
+ */
+export const printHost = {
+  width(font: string, text: string): number {
+    const info = fontInfo(font)
+    const cached = widthsByFace.get(info.faceKey)?.map.get(text)
+    if (cached !== undefined) return info.scale === 1 ? cached : cached * info.scale
+    setFont(info.measureFont)
+    const width = ctx.measureText(text).width
+    return info.scale === 1 ? width : width * info.scale
+  },
+  metrics: host.metrics,
+}
+
 /** A font arrived or went (one finished loading, or a downloaded font was added or removed): measure again. */
 export function fontsChanged() {
   releaseMeasurements()

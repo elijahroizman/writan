@@ -1,5 +1,6 @@
 use office_pdf::{unpack_blob_slices, ImagePdfPageInput, OcrPageLayer, PdfDocumentInput};
 use wasm_bindgen::prelude::*;
+use wasm_bindgen::JsCast;
 
 fn byte_array(bytes: &[u8]) -> js_sys::Uint8Array {
     let out = js_sys::Uint8Array::new_with_length(bytes.len() as u32);
@@ -20,6 +21,26 @@ pub fn render_document_to_pdf(
         let media = unpack_blob_slices(&media_buf).map_err(|e| JsError::new(&e))?;
         let fonts = unpack_blob_slices(&font_buf).map_err(|e| JsError::new(&e))?;
         office_pdf::render_document_to_pdf_slices(&doc, &media, &fonts).map_err(|e| JsError::new(&e))?
+    };
+    Ok(byte_array(&out))
+}
+
+/// Renders packed sheet pages (see `office-sheets`' `printPage`) into the page transforms and
+/// styles of `doc_json`; the document's `items` are empty and only one page's bytes are copied
+/// into the wasm at a time.
+#[wasm_bindgen(js_name = renderSheetPages)]
+pub fn render_sheet_pages(doc_json: &str, pages: &js_sys::Array, font_pack: &js_sys::Uint8Array) -> Result<js_sys::Uint8Array, JsError> {
+    let doc: PdfDocumentInput = serde_json::from_str(doc_json)?;
+    if pages.length() as usize != doc.pages.len() {
+        return Err(JsError::new("Sheet page count does not match the document"));
+    }
+    let out = {
+        let font_buf = font_pack.to_vec();
+        let fonts = unpack_blob_slices(&font_buf).map_err(|e| JsError::new(&e))?;
+        office_pdf::render_sheet_pages(&doc, &fonts, |index| {
+            pages.get(index as u32).dyn_into::<js_sys::Uint8Array>().ok().map(|a| a.to_vec())
+        })
+        .map_err(|e| JsError::new(&e))?
     };
     Ok(byte_array(&out))
 }

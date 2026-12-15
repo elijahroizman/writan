@@ -100,6 +100,19 @@ impl SheetsDoc {
         Ok(self.view.export_markdown().map_err(err)?.map(|s| byte_array(s.as_bytes())))
     }
 
+    /// Rows `first..end` of a sheet packed for the PDF writer as `[bytes, styleIds]`, or
+    /// `undefined` where the full export path is needed. Measured with the print host so bulk
+    /// measurement doesn't evict the editor's widths.
+    #[wasm_bindgen(js_name = printPage)]
+    pub fn print_page(&mut self, sheet: usize, first: u32, end: u32, host: &Host) -> Option<js_sys::Array> {
+        let mut m = JsMeasurer(host);
+        let (bytes, used) = self.view.print_page(&mut m, sheet, first, end)?;
+        let out = js_sys::Array::new();
+        out.push(&byte_array(&bytes));
+        out.push(&js_sys::Uint32Array::from(used.as_slice()));
+        Some(out)
+    }
+
     /// The sheets: `[{ name, hidden }]`.
     pub fn sheets(&self) -> String {
         #[derive(serde::Serialize)]

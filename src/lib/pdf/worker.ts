@@ -5,10 +5,12 @@ import initWasm, {
   injectOcrTextLayer,
   inspectPdf,
   renderDocumentToPdf,
+  renderSheetPages,
 } from './wasm/office_pdf_wasm.js'
 
 export type PdfWorkerRequest =
   | { id: number; kind: 'renderDocument'; docJson: string; mediaPack: Uint8Array; fontPack: Uint8Array }
+  | { id: number; kind: 'renderSheetPages'; docJson: string; pages: Uint8Array[]; fontPack: Uint8Array }
   | { id: number; kind: 'imagesToPdf'; pagesJson: string; mediaPack: Uint8Array; fontPack: Uint8Array }
   | { id: number; kind: 'inspectPdf'; pdfBytes: Uint8Array }
   | { id: number; kind: 'injectOcrTextLayer'; pdfBytes: Uint8Array; layersJson: string; fontPack: Uint8Array; allowSigned?: boolean }
@@ -32,6 +34,12 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
     switch (msg.kind) {
       case 'renderDocument': {
         const bytes = renderDocumentToPdf(msg.docJson, msg.mediaPack, msg.fontPack)
+        const reply: PdfWorkerResponse = { id: msg.id, kind: 'bytes', bytes }
+        self.postMessage(reply, [bytes.buffer])
+        return
+      }
+      case 'renderSheetPages': {
+        const bytes = renderSheetPages(msg.docJson, msg.pages, msg.fontPack)
         const reply: PdfWorkerResponse = { id: msg.id, kind: 'bytes', bytes }
         self.postMessage(reply, [bytes.buffer])
         return

@@ -17,7 +17,7 @@ pub fn render_document_to_pdf(
     media: &HashMap<String, Vec<u8>>,
     fonts: &HashMap<String, Vec<u8>>,
 ) -> Result<Vec<u8>, String> {
-    render_document_to_pdf_with(input, media, fonts)
+    render_document_to_pdf_with(input, media, fonts, |_| Ok(None))
 }
 
 pub fn render_document_to_pdf_slices(
@@ -25,7 +25,19 @@ pub fn render_document_to_pdf_slices(
     media: &HashMap<&str, &[u8]>,
     fonts: &HashMap<&str, &[u8]>,
 ) -> Result<Vec<u8>, String> {
-    render_document_to_pdf_with(input, media, fonts)
+    render_document_to_pdf_with(input, media, fonts, |_| Ok(None))
+}
+
+/// Read each packed page from `office-sheets`' `print_page` as it is drawn, without a
+/// worksheet-sized display list. A missing page is an error, not a blank page.
+pub fn render_sheet_pages(
+    input: &PdfDocumentInput,
+    fonts: &HashMap<&str, &[u8]>,
+    mut page: impl FnMut(usize) -> Option<Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    render_document_to_pdf_with(input, &HashMap::<String, Vec<u8>>::new(), fonts, |index| {
+        page(index).map(Some).ok_or_else(|| "Missing packed sheet page".into())
+    })
 }
 
 /// A paint style's font and text colour, parsed.
@@ -38,6 +50,7 @@ fn render_document_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str>
     input: &PdfDocumentInput,
     media: &HashMap<KM, VM>,
     fonts: &HashMap<KF, VF>,
+    mut sheet_page: impl FnMut(usize) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<Vec<u8>, String> {
     let font_store = FontStore::new(fonts);
     let mut engine = Engine::new(media, &font_store);
@@ -47,7 +60,7 @@ fn render_document_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str>
         .iter()
         .map(|s| ParsedStyle { font: FontSpec::parse(&s.font), color: Color::parse(&s.color).unwrap_or(Color::BLACK) })
         .collect();
-    for page in &input.pages {
+    for (index, page) in input.pages.iter().enumerate() {
         let mut drawing = PageDrawing::new(page.width_pt, page.height_pt)?;
         if ![page.scale_x, page.scale_y, page.offset_x_pt, page.offset_y_pt].iter().all(|v| v.is_finite() && v.abs() <= 1e12)
             || page.scale_x <= 0.
@@ -61,7 +74,11 @@ fn render_document_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str>
             valid_coords(clip)?;
             clip_rect(&mut drawing.content, clip);
         }
-        engine.draw_items(&mut drawing, &page.items, &input.styles, &specs, transform)?;
+        if let Some(bytes) = sheet_page(index)? {
+            engine.draw_sheet_page(&mut drawing, &bytes, &input.styles, &specs, transform)?;
+        } else {
+            engine.draw_items(&mut drawing, &page.items, &input.styles, &specs, transform)?;
+        }
         for svg in &page.svgs {
             valid_coords([svg.x_px, svg.y_px, svg.w_px, svg.h_px])?;
             engine.draw_svg(&mut drawing, &svg.svg, [svg.x_px, svg.y_px, svg.w_px, svg.h_px], None)?;
@@ -296,6 +313,65 @@ impl<'a> Engine<'a> {
             page.content.set_line_width(width as f32);
             set_dash(&mut page.content, dash, width);
         }
+    }
+
+    /// A sheet page packed by `office-sheets`' `print_page`: gridline records (`u32::MAX` plus
+    /// four f64 endpoints) and single-line cell records (style id, the clip's and text's seven
+    /// f64, then the ASCII text), drawn through the same code as the equivalent display items,
+    /// one record at a time -- no page-sized Vec of items.
+    fn draw_sheet_page(
+        &mut self,
+        drawing: &mut PageDrawing,
+        mut bytes: &[u8],
+        styles: &[PaintStyleInput],
+        specs: &[ParsedStyle],
+        transform: Matrix,
+    ) -> Result<(), String> {
+        fn take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
+            let (head, tail) = rest.split_at_checked(n).ok_or("Truncated sheet page record")?;
+            *rest = tail;
+            Ok(head)
+        }
+        fn f64s<const N: usize>(rest: &mut &[u8]) -> Result<[f64; N], String> {
+            let mut out = [0.; N];
+            for v in &mut out {
+                *v = f64::from_le_bytes(take(rest, 8)?.try_into().unwrap());
+            }
+            Ok(out)
+        }
+        while !bytes.is_empty() {
+            let tag = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().unwrap());
+            if tag == u32::MAX {
+                let [x1, y1, x2, y2] = f64s(&mut bytes)?;
+                let line = PaintItemInput::Line { x1, y1, x2, y2, color: "#e1e1e1".into(), w: 1., dash: None };
+                self.draw_items(drawing, &[line], styles, specs, transform)?;
+                continue;
+            }
+            let [x, y, w, h, tx, ty, tw] = f64s(&mut bytes)?;
+            let len = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().unwrap()) as usize;
+            let text = std::str::from_utf8(take(&mut bytes, len)?).map_err(|_| "Invalid UTF-8 in sheet page record")?;
+            valid_coords([x, y, w, h, tx, ty, tw])?;
+            let item = PaintItemInput::Text {
+                x: tx,
+                y: ty,
+                w: tw,
+                s: tag as usize,
+                text: text.into(),
+                ws: None,
+                link: None,
+                rtl: false,
+                invisible: false,
+            };
+            // What a zero-rotation, unflipped clipping group does in draw_items.
+            let local = Matrix::translate(x, y);
+            drawing.content.save_state();
+            local.apply(&mut drawing.content);
+            clip_rect(&mut drawing.content, [0., 0., w, h]);
+            let result = self.draw_items(drawing, &[item], styles, specs, transform.then_local(local));
+            drawing.content.restore_state();
+            result?;
+        }
+        Ok(())
     }
 
     fn draw_items(
