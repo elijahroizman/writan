@@ -46,6 +46,7 @@ import { COMMON, FUNCTIONS, functionByName } from '../../engine/sheets/functions
 import type { EditorHooks } from '../../engine/sheets/Grid'
 import { Grid } from '../../engine/sheets/Grid'
 import { showDialog } from '../../lib/dialogs'
+import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { usePinchZoom } from '../../lib/pinch'
 import { FormulaHelp } from './FormulaHelp'
 import { registerEditor, useWorkspace } from '../../state/workspace'
@@ -915,6 +916,8 @@ const SheetFormulaBar = memo(function SheetFormulaBar({
     (e) => ({ address: e.cell?.address ?? '', input: e.cell?.input ?? '' }),
     { address: '', input: '' },
   )
+  // A formula isn't prose.
+  const nativeSpelling = useFieldSpelling(formulaInput, () => !formulaInput.current?.value.trimStart().startsWith('='), editing ?? input)
   return (
     <div className="formula-bar">
       <span className="formula-address">{address}</span>
@@ -925,7 +928,7 @@ const SheetFormulaBar = memo(function SheetFormulaBar({
         data-engine-input=""
         aria-label="Cell contents"
         value={editing ?? input}
-        spellCheck={false}
+        spellCheck={nativeSpelling && !(editing ?? input).trimStart().startsWith('=')}
         onFocus={(e) => onFocus(e.currentTarget)}
         onSelect={(e) => onCaret(e.currentTarget)}
         onChange={(e) => onEdit(e.target.value)}

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useFieldSpelling } from '../../lib/fieldSpelling'
 import type { SlideInfo } from './types'
 
 /**
@@ -14,6 +15,8 @@ export function NotesPane({ slide, onChange }: { slide: Pick<SlideInfo, 'id' | '
   // What the deck holds now; the cleanup below runs with the first render's closure.
   const saved = useRef(slide.notes ?? '')
   saved.current = slide.notes ?? ''
+  const box = useRef<HTMLTextAreaElement>(null)
+  const nativeSpelling = useFieldSpelling(box, undefined, text)
 
   const flush = () => {
     window.clearTimeout(timer.current)
@@ -42,8 +45,9 @@ export function NotesPane({ slide, onChange }: { slide: Pick<SlideInfo, 'id' | '
       <textarea
         aria-label="Speaker notes"
         placeholder={import.meta.env.VITE_MOBILE==='1'?'Tap to add notes':'Click to add speaker notes'}
+        ref={box}
         value={text}
-        spellCheck
+        spellCheck={nativeSpelling}
         onChange={(e) => {
           setText(e.currentTarget.value)
           pending.current = e.currentTarget.value

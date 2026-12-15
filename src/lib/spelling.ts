@@ -1,11 +1,15 @@
-// Spelling for the documents Writan draws itself, Word documents and presentations, whose text
-// the web view's own spell checker never sees. Words are checked by the system's checker
-// (src-tauri/src/spelling.rs: macOS's, Windows', or Hunspell on Linux), in the user's language,
-// and remembered so each is asked about once. Markdown and text files use the web view's.
+// Spelling for the text the web view's own spell checker never sees: Word documents and
+// presentations, which Writan draws itself, and LaTeX source, where commands and math are left
+// out. Words are checked by the system's checker (src-tauri/src/spelling.rs: macOS's, Windows',
+// or Hunspell on Linux), in the user's language, and remembered so each is asked about once.
+// On macOS and Windows, Markdown, text and other text fields use the web view's checker. Linux's
+// web view has none, so there they use this one too (`ownSpelling`).
 
 import type { MenuEntry } from '../components/ui'
 import { nativeSpelling } from '../mobile/device'
-import { isTauri } from './platform'
+import type { SpellingService } from '../plugins/api'
+import { showFloatingMenu } from './floatingMenu'
+import { isLinux, isTauri } from './platform'
 
 interface Backend {
   /** The words given that are misspelled. */
@@ -31,6 +35,12 @@ function backend(): Backend | null {
 }
 
 export const spellingAvailable = () => !!backend()
+
+/**
+ * Whether text fields and Markdown use this checker instead of the web view's: on Linux, where
+ * WebKitGTK checks nothing, so they get the Hunspell dictionaries Word documents use.
+ */
+export const ownSpelling = () => isLinux && import.meta.env.VITE_MOBILE !== '1' && spellingAvailable()
 
 /** Cap on remembered dictionary lookups so long sessions stay bounded in memory. */
 export const MAX_KNOWN_WORDS = 50_000
@@ -196,4 +206,21 @@ export async function spellingMenu(word: string, replace: (with_: string) => voi
     },
   )
   return items
+}
+
+/** The misspelled words in `text`, with UTF-16 offsets into it. */
+export async function misspelledIn(text: string): Promise<{ from: number; to: number; word: string }[]> {
+  const words = wordsIn(text)
+  if (!words.length) return []
+  const bad = await misspelled(words.map((w) => w.word))
+  return words.filter((w) => bad.has(w.word)).map((w) => ({ from: w.start, to: w.end, word: w.word }))
+}
+
+/** This checker for CodeMirror and plugins, with the menu drawn by components/FloatingMenu.tsx. */
+export const spellingService: SpellingService = {
+  check: misspelledIn,
+  menu(word, x, y, replace) {
+    void spellingMenu(word, replace).then((items) => items.length && showFloatingMenu({ x, y, items }))
+  },
+  onChanged: (listener) => onSpellingChanged(() => listener()),
 }

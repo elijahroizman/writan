@@ -2,6 +2,7 @@
 // PDF viewer), and the outline, problems and PDF actions in the sidebar. Typing `\` lists the
 // commands with what each does (complete.ts). It compiles with the
 // system's TeX (context.tex) a few seconds after typing stops (Settings › General sets how many).
+// Prose is spell checked with Writan's checker (context.spelling); prose.ts finds it.
 
 import { HighlightStyle, StreamLanguage } from '@codemirror/language'
 import { stex } from '@codemirror/legacy-modes/mode/stex'
@@ -9,11 +10,13 @@ import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import type { PdfView, PluginEditor, PluginEditorContext, TexStatus } from '../../src/plugins/api'
 import { encode, mountSourcePreview, sidebarHint, sidebarItem, sidebarSection } from '../shared/source-preview'
+import { spellcheck } from '../../src/lib/cmSpelling'
 import { latexAutocomplete } from './complete'
 import css from './latex.css?inline'
 import type { Problem } from './log'
 import { parseLog } from './log'
 import { guessEngine, magicEngine, outline } from './outline'
+import { latexProse } from './prose'
 
 const BLANK = `\\documentclass{article}
 
@@ -83,6 +86,8 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     lineNumbers: true,
     extensions: [
       latexAutocomplete(),
+      // Prose is spell checked; commands, math and the names arguments give are left alone.
+      context.spelling ? spellcheck(context.spelling, (state, from, to) => latexProse(state.doc.sliceString(0, to), from)) : [],
       EditorView.updateListener.of((update) => {
         if (!update.docChanged) return
         docVersion++
