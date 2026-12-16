@@ -1349,6 +1349,16 @@ impl Render for Workspace {
             body = body.child(self.native_body([l, r], w, cx));
         } else if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             w.set_window_title(&format!("{} — Writan", t.title()));
+            if let Some(bar) = &mut self.find
+                && bar.matches.revision != t.doc.revision()
+            {
+                bar.matches.run(
+                    &mut t.doc,
+                    &bar.query.read(cx).value(),
+                    "",
+                    find::Step::Refresh,
+                );
+            }
             t.doc.layout(&mut Host(w.text_system().clone()));
             if office_math::font_wanted() && !office_math::has_font() {
                 office_math::set_font(crate::paint::math_font());
@@ -1396,7 +1406,11 @@ impl Render for Workspace {
                             .flex_1()
                             .min_h_0()
                             .overflow_hidden()
-                            .child(self.editor(cx)),
+                            .relative()
+                            .child(self.editor(cx))
+                            .when_some(self.find.as_ref(), |d, bar| {
+                                d.child(self.find_bar(bar, cx))
+                            }),
                     )
                     .child(self.footer(t, cx)),
             );
@@ -1447,6 +1461,118 @@ impl Render for Workspace {
                         .p(px(10.))
                         .child(self.status.clone())
                         .child(tool("Dismiss", "X", cx)),
+                )
+            })
+    }
+}
+impl Workspace {
+    fn find_bar(&self, bar: &find::FindBar, cx: &Context<Self>) -> Div {
+        use find::Step;
+        let count = if bar.query.read(cx).value().is_empty() {
+            String::new()
+        } else if bar.matches.count == 0 {
+            "No results".into()
+        } else {
+            format!("{} of {}", bar.matches.index + 1, bar.matches.count)
+        };
+        let item = |id: &'static str| {
+            row()
+                .id(id)
+                .h(px(24.))
+                .justify_center()
+                .rounded(px(6.))
+                .text_color(rgb(SECONDARY))
+        };
+        let control =
+            |id: &'static str| item(id).cursor_pointer().hover(|s| s.bg(rgba(0x0000000d)));
+        let step = |id: &'static str, action: Step| {
+            if bar.matches.count == 0 {
+                item(id).opacity(0.4)
+            } else {
+                control(id)
+                    .on_click(cx.listener(move |this, _, w, cx| this.find_step(action, w, cx)))
+            }
+        };
+        let arrow = if bar.expanded {
+            "ChevronDown"
+        } else {
+            "ChevronRight"
+        };
+        col()
+            .absolute()
+            .top(px(12.))
+            .right(px(16.))
+            .occlude()
+            .rounded(px(12.))
+            .shadow_lg()
+            .bg(white())
+            .p(px(4.))
+            .pl(px(6.))
+            .gap(px(2.))
+            .child(
+                row()
+                    .gap(px(4.))
+                    .child(
+                        control("toggle-replace")
+                            .w(px(24.))
+                            .child(icon(arrow).size(px(14.)))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                if let Some(bar) = &mut this.find {
+                                    bar.expanded = !bar.expanded;
+                                    bar.query.focus_handle(cx).focus(w, cx);
+                                    cx.notify()
+                                }
+                            })),
+                    )
+                    .child(
+                        div()
+                            .w(px(200.))
+                            .child(Input::new(&bar.query).appearance(false).h(px(24.))),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(48.))
+                            .pr(px(4.))
+                            .text_size(px(12.))
+                            .text_right()
+                            .text_color(rgb(MUTED))
+                            .child(count),
+                    )
+                    .child(
+                        step("previous-match", Step::Previous)
+                            .w(px(24.))
+                            .child(icon("ChevronUp").size(px(14.))),
+                    )
+                    .child(
+                        step("next-match", Step::Next)
+                            .w(px(24.))
+                            .child(icon("ChevronDown").size(px(14.))),
+                    )
+                    .child(
+                        control("close-find")
+                            .w(px(24.))
+                            .child(icon("X").size(px(14.)))
+                            .on_click(cx.listener(|this, _, w, cx| this.close_find(w, cx))),
+                    ),
+            )
+            .when(bar.expanded, |d| {
+                d.child(
+                    row()
+                        .gap(px(4.))
+                        .pl(px(28.))
+                        .text_size(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&bar.replacement).appearance(false).h(px(24.))),
+                        )
+                        .child(
+                            step("replace-one", Step::Replace)
+                                .px(px(8.))
+                                .child("Replace"),
+                        )
+                        .child(step("replace-all", Step::All).px(px(8.)).child("All")),
                 )
             })
     }

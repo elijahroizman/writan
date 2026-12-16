@@ -2,6 +2,7 @@
 mod annotation;
 mod check;
 mod file;
+mod find;
 mod flatten;
 mod folders;
 mod links;
@@ -54,6 +55,7 @@ struct Workspace {
     bounds: Bounds<Pixels>,
     busy: bool,
     menu: String,
+    find: Option<find::FindBar>,
     dialog: Option<(String, Entity<InputState>, Option<Entity<InputState>>)>,
     prefs: storage::Preferences,
     versions: Vec<writan_history::Version>,
@@ -73,6 +75,7 @@ impl Workspace {
         self.activate(self.tabs.len() - 1, window, cx);
     }
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_find();
         self.active = index;
         if index < self.tabs.len() {
             self.strip.scroll_to_item(index)
@@ -633,6 +636,20 @@ impl Workspace {
             }
             return;
         }
+        if let Some(bar) = &self.find {
+            if key.key == "escape" {
+                self.close_find(w, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if (bar.query.focus_handle(cx).is_focused(w)
+                || bar.replacement.focus_handle(cx).is_focused(w))
+                && !((key.modifiers.platform || key.modifiers.control)
+                    && matches!(key.key.as_str(), "f" | "h"))
+            {
+                return;
+            }
+        }
         if key.modifiers.platform || key.modifiers.control {
             let cmd = match key.key.as_str() {
                 "o" if key.modifiers.alt => "Recognize text",
@@ -872,6 +889,7 @@ fn main() {
                         bounds: Bounds::default(),
                         busy: false,
                         menu: String::new(),
+                        find: None,
                         dialog: None,
                         prefs: storage::Preferences::read(),
                         versions: vec![],

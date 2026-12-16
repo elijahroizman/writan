@@ -88,9 +88,9 @@ impl Workspace {
                 t.clipboard(cmd, cx);
                 t.reveal(w);
             }
-            "Size" | "Custom color" | "Find" | "Replace" | "Equation" | "Comment" | "Link"
-            | "T" | "B" | "L" | "R" | "Font:Custom font" | "Table:Custom table" | "Image width"
-            | "Image height" => {
+            "Find" | "Replace" => self.open_find(cmd == "Replace", w, cx),
+            "Size" | "Custom color" | "Equation" | "Comment" | "Link" | "T" | "B" | "L" | "R"
+            | "Font:Custom font" | "Table:Custom table" | "Image width" | "Image height" => {
                 if matches!(cmd, "Comment" | "Link")
                     && !v.state().has_selection
                     && v.link().is_none()
@@ -131,15 +131,8 @@ impl Workspace {
                     _ => String::new(),
                 };
                 let input = cx.new(|cx| InputState::new(w, cx).default_value(value));
-                let second = matches!(cmd, "Replace" | "Table:Custom table").then(|| {
-                    cx.new(|cx| {
-                        InputState::new(w, cx).default_value(if cmd == "Replace" {
-                            ""
-                        } else {
-                            "3"
-                        })
-                    })
-                });
+                let second = (cmd == "Table:Custom table")
+                    .then(|| cx.new(|cx| InputState::new(w, cx).default_value("3")));
                 input.focus_handle(cx).focus(w, cx);
                 self.dialog = Some((cmd.into(), input, second));
             }
@@ -222,9 +215,6 @@ impl Workspace {
             .unwrap_or_default();
         match apply(&mut t.doc, name, &value, &other) {
             Ok(()) => {
-                if name == "Find" {
-                    t.goto(&mut Host(w.text_system().clone()))
-                }
                 self.dialog = None;
                 self.focus.focus(w, cx);
             }
@@ -447,23 +437,6 @@ fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
         Ok(n)
     };
     match name {
-        "Find" | "Replace" => {
-            let hits = v.find(value, false, false);
-            ensure!(!hits.is_empty(), "No matches");
-            if name == "Replace" {
-                v.replace(&hits, other)
-            } else {
-                let focus = &v.selection().focus;
-                let (path, a, b) = hits
-                    .iter()
-                    .find(|(p, a, _)| (&focus.path, focus.offset) <= (p, *a))
-                    .unwrap_or(&hits[0]);
-                v.set_selection(Selection {
-                    anchor: Pos::new(path.clone(), *a),
-                    focus: Pos::new(path.clone(), *b),
-                })
-            }
-        }
         "Comment" => {
             ensure!(!value.trim().is_empty(), "Enter a comment");
             use office_core::model::{Block, Body};
@@ -603,13 +576,13 @@ mod tests {
     fn formatting_search_and_history() -> Result<()> {
         let mut v = WordView::blank();
         v.insert_text("first second first");
-        apply(&mut v, "Find", "second", "")?;
+        crate::find::Matches::default().run(&mut v, "second", "", crate::find::Step::Search);
         assert_eq!(v.copy().0, "second");
         edit(&mut v, "Bold")?;
         apply(&mut v, "Size", "17", "")?;
         assert!(v.state().bold);
         assert_eq!(v.state().size, Some(34));
-        apply(&mut v, "Replace", "first", "changed")?;
+        crate::find::Matches::default().run(&mut v, "first", "changed", crate::find::Step::All);
         assert_eq!(blocks_text(v.body()), "changed second changed");
         edit(&mut v, "Undo")?;
         assert_eq!(blocks_text(v.body()), "first second first");
@@ -635,7 +608,7 @@ mod tests {
     fn comment_selection_and_revision_actions() -> Result<()> {
         let mut v = WordView::blank();
         v.insert_text("before 日本 after");
-        apply(&mut v, "Find", "日本", "")?;
+        crate::find::Matches::default().run(&mut v, "日本", "", crate::find::Step::Search);
         apply(&mut v, "Comment", "review this", "")?;
         assert_eq!(v.copy().0, "日本");
         let mut v = WordView::open(&v.save()?)?;

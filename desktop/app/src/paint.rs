@@ -371,6 +371,11 @@ impl Tab {
                 let page = v.paint(&mut host, i);
                 self.styles.extend(v.new_styles());
                 p.items(&page.items, &self.styles, &v.doc);
+                for (page, x, y, w, h, set, _) in &overlay.marks {
+                    if *page == i && set == "search" {
+                        p.rect(*x, *y, *w, *h, rgba(0xffd23f8c));
+                    }
+                }
                 for &(page, x, y, w, h) in &overlay.rects {
                     if page == i {
                         p.rect(x, y, w, h, select);
