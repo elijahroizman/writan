@@ -685,7 +685,7 @@ impl WordDoc {
         office_word::word(&self.view.doc).is_some_and(|w| !w.comments.is_empty())
     }
 
-    /// The body's tracked changes: `[{ kind, author, date?, text, color }]`, `color` being the
+    /// The document's tracked changes: `[{ kind, author, date?, text, color }]`, `color` being the
     /// author's on the page.
     pub fn revisions(&mut self) -> String {
         let list: Vec<serde_json::Value> = self

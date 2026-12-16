@@ -20,7 +20,7 @@ use crate::{word, word_mut, ListKind, StoryKind};
 /// Whether two blocks are the same, markup kept from the file included (which the model's
 /// comparison leaves out). Origins count by identity: a hyperlink's wrapper is found by its
 /// runs' origins, so a copy of one isn't the same.
-fn same_block(a: &Block, b: &Block) -> bool {
+pub(crate) fn same_block(a: &Block, b: &Block) -> bool {
     fn origin(a: &Origin, b: &Origin) -> bool {
         a.id() == b.id()
     }
@@ -724,7 +724,7 @@ impl WordView {
 
     /// The flat offsets of the current note's own marks (`w:footnoteRef`/`w:endnoteRef`): one
     /// object character each, at the start of the note's text. Empty outside a note.
-    fn own_marks(&self) -> Vec<(Path, u32, u32)> {
+    pub(super) fn own_marks(&self) -> Vec<(Path, u32, u32)> {
         if !matches!(self.story, StoryId::Note(_)) {
             return Vec::new();
         }
@@ -773,7 +773,7 @@ impl WordView {
     /// [`Self::delete_sel`]; with tracking on, the text is marked deleted and the caret goes to
     /// its end with `to_end` (typing over a selection, Delete), or its start.
     fn delete_sel_to(&mut self, sel: &Selection, to_end: bool) -> Edit {
-        if self.recording() {
+        if self.tracking() {
             return self.tracked_delete(sel, to_end);
         }
         let marks = self.own_marks();
@@ -833,7 +833,7 @@ impl WordView {
 
     /// With tracking on, marks what `e` put in from `at` to its caret inserted.
     fn mark_new(&mut self, e: &mut Edit, at: &Pos) {
-        if !self.recording() {
+        if !self.tracking() {
             return;
         }
         if let Some(to) = e.selection.as_ref().map(|s| s.focus.clone()) {
@@ -1082,7 +1082,7 @@ impl WordView {
 
     /// Records formatting splices, with the changes marked when tracking is on.
     fn record_formatting(&mut self, mut s: Vec<Splice>) {
-        if self.recording() {
+        if self.tracking() {
             let marked = self.mark_formatted(&s);
             s.extend(marked);
         }
@@ -1190,7 +1190,16 @@ impl WordView {
     fn para_change(&mut self, f: &dyn Fn(&mut Paragraph)) {
         let sel = self.sel.clone();
         let root = self.blocks_mut(self.story);
-        let s = edit::format_paras(root, &sel, f);
+        let mut s = edit::format_paras(root, &sel, f);
+        if self.tracking() {
+            for splice in &mut s {
+                let (Block::Paragraph(before), Block::Paragraph(after)) = (&splice.removed[0], &mut splice.inserted[0]) else { continue };
+                if before.props != after.props {
+                    self.mark_paragraph(before, after);
+                    splice.apply(self.blocks_mut(self.story));
+                }
+            }
+        }
         self.record(s, None, None);
     }
 
@@ -1306,6 +1315,7 @@ impl WordView {
         if after == before && after.origin.get().map(Element::to_xml_string) == before.origin.get().map(Element::to_xml_string) {
             return;
         }
+        self.mark_paragraph(&before, &mut after);
         let Some(p) = pos::para_mut(self.blocks_mut(story), path) else { return };
         *p = after.clone();
         let s = Splice {
@@ -1374,6 +1384,20 @@ impl WordView {
         out
     }
 
+    fn insert_blocks(&mut self, mut blocks: Vec<Block>) -> Edit {
+        if self.tracking() {
+            for block in &mut blocks {
+                if let Block::Table(table) = block {
+                    for row in &mut table.rows {
+                        self.mark_row(row, true);
+                    }
+                }
+            }
+        }
+        let sel = self.sel.clone();
+        self.replace_sel(&sel, |root, at| edit::insert_blocks(root, at, blocks))
+    }
+
     /// Pastes blocks copied from Writan (JSON), or plain text if they can't be read.
     pub fn paste(&mut self, text: &str, json: Option<&str>) {
         let blocks: Option<Vec<Block>> = json.and_then(|j| serde_json::from_str(j).ok());
@@ -1381,12 +1405,11 @@ impl WordView {
             Some(mut blocks) if !blocks.is_empty() => {
                 blocks = blocks.into_iter().map(edit::strip_origins).collect();
                 Self::without_changes(&mut blocks);
-                let sel = self.sel.clone();
                 // One paragraph pastes into the text; more become paragraphs of their own.
                 if let [Block::Paragraph(p)] = blocks.as_slice() {
                     self.paste_inline(p.clone());
                 } else {
-                    let e = self.replace_sel(&sel, |root, at| edit::insert_blocks(root, at, blocks));
+                    let e = self.insert_blocks(blocks);
                     self.apply_edit(e, None);
                 }
             }
@@ -1555,41 +1578,59 @@ impl WordView {
 
     // ---- tracked changes ----
 
-    /// The tracked changes in the body.
+    /// The tracked changes in all editable stories.
     pub fn revisions(&self) -> Vec<crate::Revision> {
-        crate::revisions(&self.doc)
+        self.stories().flat_map(|story| crate::revisions::list_in(self.blocks(story))).collect()
     }
 
-    /// Accepts (`true`) or rejects (`false`) every tracked change in the body, undone as one
-    /// change; returns how many there were.
+    /// Resolve every story as one undoable change.
     pub fn resolve_revisions(&mut self, accept: bool) -> usize {
-        let before = self.body().to_vec();
-        let count = crate::revisions::resolve_all(&mut self.doc, accept).unwrap_or_default();
-        self.finish_resolve_revisions(before, count)
+        self.review(None, accept)
     }
 
-    /// Accepts (`true`) or rejects (`false`) the tracked change at `index` in the list shown in
-    /// the inspector, undone as one change. Returns how many revision marks went with it.
     pub fn resolve_revision(&mut self, index: usize, accept: bool) -> usize {
-        let before = self.body().to_vec();
-        let count = crate::revisions::resolve_one(&mut self.doc, index, accept).unwrap_or_default();
-        self.finish_resolve_revisions(before, count)
+        let Some((story, index, _)) = self.revision_at(index) else { return 0 };
+        self.review(Some((story, index)), accept)
     }
 
-    fn finish_resolve_revisions(&mut self, before: Vec<Block>, count: usize) -> usize {
-        if self.story != StoryId::Body {
-            self.exit_header_footer();
-        }
-        if count == 0 {
-            self.doc.body = Body::Flow { blocks: before };
-            return 0;
-        }
-        if let Body::Flow { blocks } = &mut self.doc.body {
-            if !blocks.iter().any(|b| matches!(b, Block::Paragraph(_))) {
-                blocks.push(Block::Paragraph(Paragraph::default()));
+    fn review(&mut self, only: Option<(StoryId, usize)>, accept: bool) -> usize {
+        let mut count = 0;
+        let mut steps = Vec::new();
+        for story in self.stories() {
+            if only.is_some_and(|(s, _)| s != story) {
+                continue;
             }
+            let mut after = self.blocks(story).to_vec();
+            let Ok(n) = crate::revisions::resolve_in(&mut self.doc, story, &mut after, only.map(|(_, i)| i), accept) else { return 0 };
+            if n == 0 {
+                continue;
+            }
+            count += n;
+            if !after.iter().any(|b| matches!(b, Block::Paragraph(_))) {
+                after.push(Block::Paragraph(Paragraph::default()));
+            }
+            steps.extend(Self::review_splices(self.blocks(story), &after).into_iter().map(|s| WStep::Text(story, s)));
         }
-        let after = self.body().to_vec();
+        if !steps.is_empty() {
+            let before = (self.story, self.sel.clone());
+            for step in &mut steps {
+                self.redo_step(step);
+                if let WStep::Text(StoryId::Body, splice) = step {
+                    self.give_new_paragraphs_ids(std::slice::from_mut(splice));
+                }
+                self.note_step(step, false);
+            }
+            self.unrecorded = false;
+            self.sel = self.clamp(self.sel.clone());
+            self.shared_made(&steps);
+            self.history.record(steps, before, (self.story, self.sel.clone()), None);
+            self.goal_x = None;
+            self.caret_near = None;
+        }
+        count
+    }
+
+    fn review_splices(before: &[Block], after: &[Block]) -> Vec<Splice> {
         // Only the blocks that changed, so another copy resolving a change elsewhere at the
         // same time keeps its own.
         // Each stretch of changed blocks on its own, so typing in a block between two that
@@ -1619,7 +1660,7 @@ impl WordView {
         if i < before.len() || j < after.len() {
             stretches.push((i, before.len(), j, after.len()));
         }
-        let splices: Vec<Splice> = stretches
+        stretches
             .into_iter()
             .rev()
             .map(|(i, k, j, l)| Splice {
@@ -1628,12 +1669,7 @@ impl WordView {
                 removed: before[i..k].to_vec(),
                 inserted: after[j..l].to_vec(),
             })
-            .collect();
-        if !splices.is_empty() {
-            let sel = self.clamp(self.sel.clone());
-            self.record(splices, Some(sel), None);
-        }
-        count
+            .collect()
     }
 
     // ---- headings ----
@@ -1707,14 +1743,14 @@ impl WordView {
             style: None,
             origin: Origin::new(Element::new(ns::W, "tbl").with_child(tbl_pr)),
         };
-        let sel = self.sel.clone();
-        let mut e = self.replace_sel(&sel, |root, at| edit::insert_blocks(root, at, vec![Block::Table(table)]));
-        // The caret goes into the first cell.
-        if let Some(Splice { container, index, inserted, .. }) = e.splices.last() {
+        let mut e = self.insert_blocks(vec![Block::Table(table)]);
+        // A splice marking the split paragraph can follow the table splice.
+        for Splice { container, index, inserted, .. } in e.splices.iter().rev() {
             if let Some(off) = inserted.iter().position(|b| matches!(b, Block::Table(_))) {
                 let mut c = container.clone();
                 c.extend([index + off as u32, 0, 0, 0]);
                 e.selection = Some(Selection::caret(Pos::new(Path(c), 0)));
+                break;
             }
         }
         self.apply_edit(e, None);
@@ -1763,9 +1799,13 @@ impl WordView {
                         }
                     }
                 }
+                if self.tracking() {
+                    self.mark_row(&mut new, true);
+                }
                 t.rows.insert(at, new);
                 caret = (at, col);
             }
+            TableOp::DeleteRow if self.tracking() && self.mark_row(&mut t.rows[row], false) => {}
             TableOp::DeleteRow => {
                 if t.rows.len() <= 1 {
                     return self.table_op(TableOp::Delete);
@@ -1876,6 +1916,13 @@ impl WordView {
                 }
             }
             TableOp::Delete => {
+                if self.tracking() {
+                    t.rows.retain_mut(|r| self.mark_row(r, false));
+                    if !t.rows.is_empty() {
+                        caret.0 = caret.0.min(t.rows.len() - 1);
+                        return self.replace_table(path, t, caret, keep);
+                    }
+                }
                 let blocks = self.blocks(self.story).to_vec();
                 let len = pos::blocks_at(&blocks, path.container()).map(|b| b.len()).unwrap_or(0);
                 let root = self.blocks_mut(self.story);
@@ -1891,6 +1938,10 @@ impl WordView {
                 return;
             }
         }
+        self.replace_table(path, t, caret, keep);
+    }
+
+    fn replace_table(&mut self, path: Path, t: Table, caret: (usize, usize), keep: bool) {
         let caret = t.owner(caret.0, caret.1).unwrap_or(caret);
         let root = self.blocks_mut(self.story);
         let s = edit::replace(root, path.container(), path.block(), 1, vec![Block::Table(t)]);
@@ -2088,14 +2139,13 @@ impl WordView {
             .map(|s| s.section.text_width())
             .unwrap_or(Emu::from_inches(6.27));
         let table = build_linked_table(tag, rows, width);
-        let sel = self.sel.clone();
-        let mut e = self
-            .replace_sel(&sel, |root, at| edit::insert_blocks(root, at, vec![Block::Table(table), Block::Paragraph(Paragraph::default())]));
-        if let Some(Splice { container, index, inserted, .. }) = e.splices.last() {
+        let mut e = self.insert_blocks(vec![Block::Table(table), Block::Paragraph(Paragraph::default())]);
+        for Splice { container, index, inserted, .. } in e.splices.iter().rev() {
             if let Some(off) = inserted.iter().position(|b| matches!(b, Block::Table(_))) {
                 let mut c = container.clone();
                 c.push(index + off as u32 + 1);
                 e.selection = Some(Selection::caret(Pos::new(Path(c), 0)));
+                break;
             }
         }
         self.apply_edit(e, None);
@@ -2413,6 +2463,12 @@ impl WordView {
     /// Empties the header or footer being edited and goes back to the body.
     pub fn remove_header_footer(&mut self) {
         let StoryId::Story(_) = self.story else { return };
+        if self.tracking() {
+            self.select_all();
+            self.backspace(false);
+            self.exit_header_footer();
+            return;
+        }
         let blocks = self.blocks(self.story).len();
         let root = self.blocks_mut(self.story);
         let s = edit::replace(root, &[], 0, blocks, vec![Block::Paragraph(Paragraph::default())]);
@@ -2443,16 +2499,12 @@ impl WordView {
     /// Makes a header or footer for section `si`, referenced as its default one.
     pub(crate) fn add_story(&mut self, si: usize, kind: StoryKind) -> Option<usize> {
         let (local, rel_kind, ty) = match kind {
-            StoryKind::Header => (
-                "hdr",
-                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header",
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
-            ),
-            StoryKind::Footer => (
-                "ftr",
-                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer",
-                "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml",
-            ),
+            StoryKind::Header => {
+                ("hdr", crate::stories::HEADER, "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml")
+            }
+            StoryKind::Footer => {
+                ("ftr", crate::stories::FOOTER, "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml")
+            }
         };
         let pkg = self.doc.package.as_mut()?;
         let main = pkg.main_part().ok()?;

@@ -643,3 +643,241 @@ fn saved_ids_are_apart_as_numbers() {
     assert_eq!(unique.len(), 3, "{xml}");
     assert!(!ids.contains(&15), "{xml}");
 }
+
+#[test]
+fn deleted_objects_survive_save_and_resolve_independently() {
+    let mut v = WordView::open(&doc_bytes(&["AB"])).unwrap();
+    caret(&mut v, 0, 1);
+    v.insert_image(vec![1, 2, 3], "image/png", 40., 20.);
+    v.page_break();
+    v.insert_page_field("PAGE");
+    v.set_tracking(true);
+    select(&mut v, 0, 1, 8);
+    v.delete_forward(false);
+    assert_eq!(v.revisions().len(), 3);
+    assert_eq!(v.selection().focus.offset, 8);
+    let bytes = v.save().unwrap();
+    let xml = part(&bytes, "word/document.xml");
+    assert_eq!(xml.matches("<w:del ").count(), 3, "{xml}");
+    assert!(xml.contains("w:drawing") && xml.contains("w:br") && xml.contains("w:delInstrText"), "{xml}");
+    let mut v = WordView::open(&bytes).unwrap();
+    assert_eq!(v.resolve_revision(1, true), 1);
+    assert_eq!(v.resolve_revision(0, false), 1);
+    assert_eq!(v.resolve_revision(0, false), 1);
+    assert!(v.revisions().is_empty());
+    let Block::Paragraph(p) = &v.body()[0] else { panic!() };
+    assert!(matches!(p.content[1], Inline::Image(_)));
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    assert!(xml.contains("w:instrText") && !xml.contains("w:br") && !xml.contains("w:del"), "{xml}");
+}
+
+#[test]
+fn paragraph_format_rejection_restores_the_first_properties_and_preserves_text_changes() {
+    let mut v = WordView::open(&doc_bytes(&["abc"])).unwrap();
+    v.align("right");
+    v.set_tracking(true);
+    v.align("center");
+    v.indent(1);
+    v.list(Some(crate::ListKind::Bullets));
+    v.insert_text("x");
+    let bytes = v.save().unwrap();
+    let xml = part(&bytes, "word/document.xml");
+    assert_eq!(xml.matches("<w:pPrChange ").count(), 1, "{xml}");
+    let mut v = WordView::open(&bytes).unwrap();
+    assert_eq!(v.resolve_revision(0, false), 1);
+    let Block::Paragraph(p) = &v.body()[0] else { panic!() };
+    assert_eq!(p.props.align, Some(office_core::model::Align::Right));
+    assert!(p.props.indent_start.is_none() && crate::list_of(&v.doc, p).is_none());
+    assert_eq!(v.revisions()[0].text, "x");
+}
+
+#[test]
+fn tracked_rows_keep_their_cells_until_resolved() {
+    let mut v = WordView::open(&doc_bytes(&[""])).unwrap();
+    v.insert_table(2, 1);
+    v.insert_text("old");
+    v.set_tracking(true);
+    v.table_op(TableOp::DeleteRow);
+    v.table_op(TableOp::InsertRow { below: true });
+    let bytes = v.save().unwrap();
+    let xml = part(&bytes, "word/document.xml");
+    assert!(xml.contains("<w:trPr><w:del ") && xml.contains("<w:trPr><w:ins "), "{xml}");
+    let mut v = WordView::open(&bytes).unwrap();
+    assert_eq!(v.revisions().len(), 2);
+    let mut host = FixedMeasurer::default();
+    let visible = |v: &mut WordView, host: &mut FixedMeasurer| {
+        let (_, _, html) = v.paint_html(host, 0, "test", &mut |_| None);
+        html.contains("old")
+    };
+    assert!(visible(&mut v, &mut host));
+    v.show_markup(false);
+    assert!(!visible(&mut v, &mut host));
+    assert_eq!(v.resolve_revision(0, false), 1);
+    assert!(visible(&mut v, &mut host));
+    assert_eq!(v.resolve_revision(0, true), 1);
+    assert!(v.revisions().is_empty());
+    let xml = part(&v.save().unwrap(), "word/document.xml");
+    assert!(xml.contains("old") && xml.matches("<w:tr>").count() == 3, "{xml}");
+}
+
+#[test]
+fn review_in_headers_footers_and_notes_uses_the_right_story() {
+    for kind in ["footnote", "endnote"] {
+        let body = format!(r#"<w:p><w:r><w:{kind}Reference w:id="1"/></w:r></w:p>"#);
+        let mut v = WordView::open(&super::tests::noted_doc(&body, kind, &[("1", "note")])).unwrap();
+        v.set_tracking(true);
+        v.insert_text("body");
+        v.layout(&mut FixedMeasurer::default());
+        for (story, text) in [(StoryKind::Header, "head"), (StoryKind::Footer, "foot")] {
+            assert!(v.edit_header_footer(0, story));
+            v.insert_text(text);
+            v.exit_header_footer();
+        }
+        v.story = StoryId::Note(0);
+        select(&mut v, 0, 0, 8);
+        v.backspace(false);
+        let bytes = v.save().unwrap();
+        let relationships = part(&bytes, "word/_rels/document.xml.rels");
+        for name in ["header", "footer"] {
+            let uri = office_core::opc::rels::kind::uri(name);
+            assert!(relationships.contains(&format!("Type=\"{uri}\"")), "{relationships}");
+        }
+        let xml = part(&bytes, &format!("word/{kind}s.xml"));
+        assert!(xml.contains("<w:delText") && xml.find(&format!("<w:{kind}Ref")).unwrap() < xml.find("<w:del ").unwrap(), "{xml}");
+        let mut v = WordView::open(&bytes).unwrap();
+        assert_eq!(v.revisions().iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["body", "head", "foot", " note"]);
+        assert!(v.select_revision(2));
+        assert_eq!(v.editing_header_footer(), Some(StoryKind::Footer));
+        assert_eq!(v.resolve_revision(1, false), 1);
+        assert_eq!(v.resolve_revisions(true), 3);
+        assert!(v.revisions().is_empty());
+        assert!(v.undo());
+        assert_eq!(v.revisions().len(), 3);
+        assert!(v.redo());
+        let bytes = v.save().unwrap();
+        assert!(WordView::open(&bytes).unwrap().revisions().is_empty());
+        assert!(part(&bytes, &format!("word/{kind}s.xml")).contains(&format!("<w:{kind}Ref")));
+    }
+}
+
+#[test]
+fn selecting_either_end_of_a_move_resolves_only_its_named_pair() {
+    let half = |side: &str, name: &str, id: u32, text: &str| {
+        format!(
+            r#"<w:move{side}RangeStart w:id="{id}" w:name="{name}" w:author="A" w:date="2026-01-01T00:00:00Z"/><w:move{side} w:id="{}" w:author="A"><w:r><w:t>{text}</w:t></w:r></w:move{side}><w:move{side}RangeEnd w:id="{id}"/>"#,
+            id + 1
+        )
+    };
+    let body = format!(
+        "<w:p>{}{}<w:r><w:t>middle</w:t></w:r>{}{}</w:p>",
+        half("From", "x", 1, "X"),
+        half("From", "y", 3, "Y"),
+        half("To", "y", 5, "Y"),
+        half("To", "x", 7, "X")
+    );
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    assert_eq!(v.resolve_revision(3, false), 2);
+    let bytes = v.save().unwrap();
+    let xml = part(&bytes, "word/document.xml");
+    assert!(!xml.contains("w:name=\"x\"") && xml.contains("w:name=\"y\""), "{xml}");
+    let mut v = WordView::open(&bytes).unwrap();
+    assert_eq!(v.resolve_revision(0, true), 2);
+    assert_eq!(marked(&v), ["XmiddleY"]);
+    assert!(!part(&v.save().unwrap(), "word/document.xml").contains("w:move"));
+}
+
+#[test]
+fn a_new_table_tracks_each_row_and_keeps_the_caret_in_the_first_cell() {
+    let mut v = tracked(&["After"]);
+    v.insert_table(2, 2);
+    assert_eq!(v.revisions().len(), 2);
+    assert_eq!(v.table_at_caret().unwrap().1, 0);
+    v.table_op(TableOp::DeleteRow);
+    assert_eq!(v.revisions().len(), 1);
+    assert_eq!(v.resolve_revision(0, false), 1);
+    assert_eq!(marked(&v), ["After"]);
+}
+
+#[test]
+fn accepting_header_formatting_saves_even_when_only_the_revision_mark_changed() {
+    let mut v = tracked(&["Body"]);
+    v.layout(&mut FixedMeasurer::default());
+    assert!(v.edit_header_footer(0, StoryKind::Header));
+    v.align("center");
+    v.insert_page_field("PAGE");
+    let mut v = WordView::open(&v.save().unwrap()).unwrap();
+    assert_eq!(v.revisions().len(), 2);
+    assert_eq!(v.resolve_revision(0, true), 1);
+    let bytes = v.save().unwrap();
+    let xml = part(&bytes, "word/header1.xml");
+    assert!(xml.contains("center") && !xml.contains("pPrChange") && xml.contains("instrText"), "{xml}");
+    let mut v = WordView::open(&bytes).unwrap();
+    assert_eq!(v.resolve_revision(0, false), 1);
+    assert!(!part(&v.save().unwrap(), "word/header1.xml").contains("instrText"));
+}
+
+#[test]
+fn moving_whole_paragraphs_resolves_their_marks() {
+    let side = |kind: &str, id: u32| {
+        // Word can end a move on either side of the paragraph boundary.
+        let end = format!(r#"<w:{kind}RangeEnd w:id="{id}"/>"#);
+        let boundary = if kind == "moveFrom" { format!("{end}</w:p><w:p>") } else { format!("</w:p><w:p>{end}") };
+        format!(
+            r#"
+        <w:p><w:pPr><w:rPr><w:{kind} w:id="{}" w:author="A"/></w:rPr></w:pPr>
+        <w:{kind}RangeStart w:id="{id}" w:name="pair" w:author="A" w:date="2026-01-01T00:00:00Z"/>
+        <w:{kind} w:id="{}" w:author="A"><w:r><w:t>Moved</w:t></w:r></w:{kind}>{boundary}<w:r><w:t>Next</w:t></w:r></w:p>"#,
+            id + 1,
+            id + 2
+        )
+    };
+    let body = format!("{}{}", side("moveFrom", 1), side("moveTo", 4));
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    assert_eq!(v.resolve_revision(0, true), 4);
+    assert_eq!(marked(&v), ["Next", "Moved", "Next"]);
+    assert!(!part(&v.save().unwrap(), "word/document.xml").contains("w:move"));
+    assert!(v.undo());
+    assert_eq!(v.resolve_revision(1, false), 4);
+    assert_eq!(marked(&v), ["Moved", "Next", "Next"]);
+}
+
+#[test]
+fn rejecting_a_table_rejoins_the_paragraph_it_split() {
+    for offset in [2, 5] {
+        let mut v = tracked(&["After"]);
+        caret(&mut v, 0, offset);
+        v.insert_table(1, 1);
+        assert!(v.table_at_caret().is_some());
+        let bytes = v.save().unwrap();
+        let mut v = WordView::open(&bytes).unwrap();
+        v.resolve_revisions(false);
+        assert_eq!(marked(&v), ["After"]);
+    }
+}
+
+#[test]
+fn a_pasted_table_tracks_its_rows() {
+    let mut source = tracked(&[""]);
+    source.insert_table(2, 1);
+    source.insert_text("Contents");
+    let json = serde_json::to_string(&source.body()[..1]).unwrap();
+    let mut v = tracked(&["After"]);
+    caret(&mut v, 0, 2);
+    v.paste("", Some(&json));
+    assert_eq!(v.revisions().iter().filter(|r| r.kind == RevisionKind::Row).count(), 2);
+    v.resolve_revisions(false);
+    assert_eq!(marked(&v), ["After"]);
+}
+
+#[test]
+fn reviewing_the_only_row_assigns_the_replacement_paragraph_id_before_redo() {
+    let body = r#"<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr>
+        <w:trPr><w:del w:id="1" w:author="Ann"/></w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    assert_eq!(v.resolve_revision(0, true), 1);
+    let after = v.paragraph_states();
+    assert_eq!(after.len(), 1);
+    assert!(v.undo());
+    assert!(v.redo());
+    assert_eq!(v.paragraph_states(), after);
+}
