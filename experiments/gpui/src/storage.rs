@@ -19,7 +19,7 @@ impl Default for Preferences {
         }
     }
 }
-fn profile() -> Option<PathBuf> {
+pub fn profile() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("WRITAN_GPUI_CHECK") {
         return Some(PathBuf::from(dir).join("profile"));
     }

@@ -44,6 +44,7 @@ pub fn install(cx: &mut App) {
             item("Paste"),
             item("Select All"),
             MenuItem::separator(),
+            item("Check spelling"),
             item("Find"),
             item("Replace"),
         ]),

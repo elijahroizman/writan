@@ -8,6 +8,7 @@ use std::{
 };
 
 pub struct Tab {
+    pub draft: crate::recovery::Draft,
     pub name: String,
     pub path: Option<PathBuf>,
     original: Option<blake3::Hash>,
@@ -26,6 +27,7 @@ pub struct Tab {
 impl Tab {
     pub fn blank() -> Self {
         Self {
+            draft: Default::default(),
             name: "Untitled.docx".into(),
             path: None,
             original: None,

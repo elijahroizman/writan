@@ -6834,7 +6834,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "spellbook",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -6856,6 +6855,7 @@ dependencies = [
  "windows-core",
  "windows-registry",
  "writan-history",
+ "writan-spelling",
  "zip",
  "zstd",
 ]
@@ -6869,6 +6869,18 @@ dependencies = [
  "sha2",
  "tempfile",
  "zstd",
+]
+
+[[package]]
+name = "writan-spelling"
+version = "0.1.0"
+dependencies = [
+ "objc2-app-kit",
+ "objc2-foundation",
+ "spellbook",
+ "tokio",
+ "windows",
+ "windows-registry",
 ]
 
 [[package]]

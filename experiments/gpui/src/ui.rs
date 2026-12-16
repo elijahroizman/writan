@@ -157,8 +157,8 @@ impl Workspace {
                     .group("tab")
                     .h(px(34.))
                     .rounded_t(px(10.))
-                    .pl(px(12.))
-                    .pr(px(7.))
+                    .pl(px(10.))
+                    .pr(px(5.))
                     .gap(px(8.))
                     .cursor_pointer()
                     .when(active, |s| s.bg(rgb(PANEL)))
@@ -899,6 +899,7 @@ impl Workspace {
                 &[
                     "Outline",
                     "Inspector",
+                    "Check spelling",
                     "Find",
                     "Replace",
                     "Fit",
@@ -949,6 +950,23 @@ impl Workspace {
                 }))
                 .child(button("Clear recent", cx).child("Clear recent files"));
         }
+        if self.menu == "Spelling" {
+            list = list
+                .left(px(48.))
+                .top(px(38.))
+                .w(px(260.))
+                .child(self.review.word.clone());
+            for (i, by) in self.review.suggestions.iter().take(8).enumerate() {
+                list = list.child(
+                    button(format!("Correct {i}"), cx)
+                        .px(px(8.))
+                        .child(by.clone()),
+                );
+            }
+            list = list
+                .child(button("Ignore word", cx).child("Ignore word"))
+                .child(button("Learn word", cx).child("Add to dictionary"));
+        }
         if self.menu == "Version history" {
             list = list
                 .left(px(8.))
@@ -992,6 +1010,7 @@ impl Workspace {
 }
 impl Render for Workspace {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.schedule_recovery(cx);
         if let Some(show) = &self.presentation {
             return self.stage(show.slide, cx);
         }
@@ -1085,7 +1104,10 @@ impl Render for Workspace {
             .on_key_down(cx.listener(Self::key))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|a, _, _, _| a.dragging = false),
+                cx.listener(|a, _, w, cx| {
+                    a.dragging = false;
+                    a.finish_pen(w, cx)
+                }),
             )
             .child(self.header(w, cx))
             .child(body)

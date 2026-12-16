@@ -12,6 +12,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+writan-spelling = { path = "../desktop/spelling" }
 writan-history = { path = "../desktop/history" }
 tauri = { version = "2", features = ["image-png"] }
 tauri-plugin-dialog = "2"
@@ -116,8 +117,6 @@ windows = { version = "0.62", features = [
 # ⌘O's dialog, with an Open Folder button.
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
-# Spelling in Word documents and presentations with the system's Hunspell dictionaries (spelling.rs).
-spellbook = "0.4"
 # The window's picture (snapshot.rs): WebKitGTK's snapshot is a Cairo surface, written out as a
 # PNG. The same versions wry uses.
 webkit2gtk = "3"

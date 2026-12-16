@@ -1,9 +1,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod annotation;
 mod check;
 mod file;
 mod native;
 mod picture;
+mod recovery;
 mod source;
+mod spelling;
 mod storage;
 use file::{File, Model, Native};
 mod commands;
@@ -41,12 +44,14 @@ struct Workspace {
     dialog: Option<(String, Entity<InputState>, Option<Entity<InputState>>)>,
     prefs: storage::Preferences,
     versions: Vec<writan_history::Version>,
+    review: spelling::Review,
     requested: Option<(usize, Pixels)>,
     page_open: bool,
     file_open: bool,
     excel_open: bool,
 
     dragging: bool,
+    checkpoint_pending: bool,
 }
 
 impl Workspace {
@@ -63,6 +68,7 @@ impl Workspace {
         self.menu.clear();
         self.dialog = None;
         self.versions.clear();
+        self.review = Default::default();
         self.dragging = false;
         self.focus_editor(window, cx);
         self.redraw(window, cx)
@@ -139,8 +145,12 @@ impl Workspace {
             return;
         }
         let pdf = cmd == "Export PDF";
+        let extract = cmd == "Extract";
         let export = cmd == "Export text";
         let mut name = PathBuf::from(tab.name());
+        if extract {
+            name = PathBuf::from(format!("{} page.pdf", tab.title()))
+        }
         if pdf {
             name.set_extension("pdf");
         }
@@ -163,7 +173,19 @@ impl Workspace {
                 let tab = &mut this.tabs[index];
                 this.status = match answer {
                     Ok(Ok(Some(path))) => {
-                        let result = if pdf {
+                        let result = if extract {
+                            tab.native()
+                                .and_then(|n| {
+                                    if let Model::Picture(p) = &n.model {
+                                        Some(p)
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .ok_or_else(|| anyhow::anyhow!("Select a PDF"))
+                                .and_then(|p| p.extract())
+                                .and_then(|data| document::write_new(&path, &data))
+                        } else if pdf {
                             tab.export_pdf(&mut Host(w.text_system().clone()))
                                 .and_then(|data| document::write_new(&path, &data))
                         } else if export {
@@ -206,6 +228,8 @@ impl Workspace {
             "Play from start" | "Play from this slide" => {
                 return self.play(cmd == "Play from start", window, cx);
             }
+            "Check spelling" | "Ignore word" | "Learn word" => self.spell(cmd, window, cx),
+            _ if cmd.starts_with("Correct ") => self.spell(cmd, window, cx),
             "Version history" => {
                 if let Err(e) = self.history(cmd, window, cx) {
                     self.status = e.to_string()
@@ -227,7 +251,9 @@ impl Workspace {
                 self.save_preferences()
             }
             "Open" => return self.choose(window, cx),
-            "Save" | "Save As" | "Export text" | "Export PDF" => return self.save(cmd, window, cx),
+            "Save" | "Save As" | "Export text" | "Export PDF" | "Extract" => {
+                return self.save(cmd, window, cx);
+            }
             "Document" => return self.create("Untitled Document.docx", window, cx),
             "Workbook" => return self.create("Untitled Workbook.xlsx", window, cx),
             "Presentation" => return self.create("Untitled Presentation.pptx", window, cx),
@@ -261,7 +287,9 @@ impl Workspace {
                 return self.action("Discard", window, cx);
             }
             "Discard" => {
-                self.tabs.remove(self.active);
+                if let Err(e) = self.tabs.remove(self.active).clear_snapshot() {
+                    self.status = e.to_string()
+                }
                 return self.activate(self.active.saturating_sub(1), window, cx);
             }
             _ => self.command(cmd, window, cx),
@@ -518,12 +546,14 @@ fn main() {
                         dialog: None,
                         prefs: storage::Preferences::read(),
                         versions: vec![],
+                        review: Default::default(),
                         requested: None,
                         page_open: true,
                         file_open: false,
                         excel_open: false,
 
                         dragging: false,
+                        checkpoint_pending: false,
                     };
                     if let Some(dir) = std::env::var_os("WRITAN_GPUI_CHECK") {
                         probe::workspace(dir.into(), w, cx)
@@ -534,7 +564,10 @@ fn main() {
                             std::env::args_os().skip(1).map(PathBuf::from).collect(),
                             w,
                             cx,
-                        )
+                        );
+                        if let Err(e) = app.recover(w, cx) {
+                            app.status = e.to_string()
+                        }
                     }
                     app
                 });

@@ -9,10 +9,10 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
     cx.on_next_frame(window, move |app, w, cx| {
         let t = Instant::now();
         app.open(vec![file("docx")], w, cx);
-        let load=ms(t);
+        let load = ms(t);
         after_paint(w, cx, move |app, w, cx| {
             let open = ms(t);
-            let focused=w.is_window_active();
+            let focused = w.is_window_active();
             let tab = app.tabs[0].word_mut().unwrap();
             let pages = tab.doc.page_count();
             assert!(!tab.styles.is_empty());
@@ -21,7 +21,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
             let insert = ms(t);
             tab.doc.layout(&mut Host(w.text_system().clone()));
             let layout = ms(t) - insert;
-            app.text_input_changed(w,cx);
+            app.text_input_changed(w, cx);
             after_paint(w, cx, move |app, w, cx| {
                 let edit = ms(t);
                 let tab = app.tabs[0].word_mut().unwrap();
@@ -33,13 +33,13 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     .map(|(_, h)| h + 18.)
                     .sum::<f64>();
                 tab.scroll = (height + 18.) / 2.;
-                app.redraw(w,cx);
+                app.redraw(w, cx);
                 after_paint(w, cx, move |app, _, cx| {
                     let scroll = ms(t);
                     let tab = app.tabs[0].word_mut().unwrap();
                     assert!(tab.scroll > 0. && tab.page > 0);
                     let t = Instant::now();
-                    tab.save_copy(&file("saved.docx"),None).unwrap();
+                    tab.save_copy(&file("saved.docx"), None).unwrap();
                     let save = ms(t);
                     let t = Instant::now();
                     tab.export(&file("txt")).unwrap();
@@ -138,11 +138,23 @@ fn check_tab(
                 app.action("Redo", w, cx);
                 assert!(app.tabs[index].dirty(cx), "{name} redo");
             }
+            // Dropping the tab without cleanup releases the lock exactly as a
+            // process exit would. Recovery must never point at the original.
+            let original = std::fs::read(root.join(name)).unwrap();
+            app.tabs[index].checkpoint(cx).unwrap();
+            drop(app.tabs.pop());
+            app.recover(w, cx).unwrap();
+            assert_eq!(app.tabs.len(), index + 1);
+            assert!(app.tabs[index].dirty(cx));
+            assert!(app.tabs[index].path().is_none());
             let path = root.join(format!("saved-{name}"));
             app.tabs[index]
                 .save(Some(&path), app.prefs.versions().as_deref(), cx)
                 .unwrap();
             assert!(!app.tabs[index].dirty(cx));
+            assert_eq!(std::fs::read(root.join(name)).unwrap(), original);
+            app.recover(w, cx).unwrap();
+            assert_eq!(app.tabs.len(), index + 1);
             let File::Other(saved) = File::open(Some(&path), name, w, cx).unwrap() else {
                 unreachable!()
             };

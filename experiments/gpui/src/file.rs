@@ -45,6 +45,7 @@ pub enum Model {
 }
 
 pub struct Native {
+    pub draft: crate::recovery::Draft,
     pub model: Model,
     pub name: String,
     pub path: Option<PathBuf>,
@@ -111,6 +112,9 @@ impl File {
         }
     }
     pub fn dirty(&self, cx: &App) -> bool {
+        if self.recovered() {
+            return true;
+        }
         match self {
             Self::Word(t) => t.doc.is_dirty(),
             Self::Other(n) => match &n.model {
@@ -206,10 +210,29 @@ impl File {
             origin: Default::default(),
             offset: (0., 0.),
             drag: None,
+            draft: Default::default(),
             chart: None,
         })))
     }
+    pub fn bytes(&mut self, cx: &App) -> Result<Vec<u8>> {
+        match self {
+            Self::Word(t) => Ok(t.doc.save()?),
+            Self::Other(n) => n.bytes(cx),
+        }
+    }
     pub fn save(
+        &mut self,
+        destination: Option<&Path>,
+        versions: Option<&Path>,
+        cx: &App,
+    ) -> Result<Option<String>> {
+        let warning = self.write_file(destination, versions, cx)?;
+        Ok(match self.clear_snapshot() {
+            Ok(()) => warning,
+            Err(e) => Some(format!("Saved, but couldn’t remove recovery copy · {e}")),
+        })
+    }
+    fn write_file(
         &mut self,
         destination: Option<&Path>,
         versions: Option<&Path>,
@@ -221,12 +244,7 @@ impl File {
                 None => t.save(versions),
             },
             Self::Other(n) => {
-                let bytes = match &mut n.model {
-                    Model::Sheet(s) => s.save()?,
-                    Model::Slides(v) => v.save()?,
-                    Model::Source { state, format, .. } => format.encode(&state.read(cx).value()),
-                    Model::Picture(p) => p.bytes(&extension(&n.name))?,
-                };
+                let bytes = n.bytes(cx)?;
                 let warning;
                 if let Some(path) = destination {
                     ensure!(
@@ -281,4 +299,15 @@ pub fn extension(name: &str) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase()
+}
+
+impl Native {
+    fn bytes(&mut self, cx: &App) -> Result<Vec<u8>> {
+        Ok(match &mut self.model {
+            Model::Sheet(s) => s.save()?,
+            Model::Slides(v) => v.save()?,
+            Model::Source { state, format, .. } => format.encode(&state.read(cx).value()),
+            Model::Picture(p) => p.bytes(&extension(&self.name))?,
+        })
+    }
 }

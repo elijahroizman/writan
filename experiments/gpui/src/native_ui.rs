@@ -309,24 +309,48 @@ impl Workspace {
                     list = Some(("Page", p.page, p.count))
                 }
                 let (width, height) = p.dimensions;
-                let image = img(p.image.clone()).object_fit(ObjectFit::Contain);
+                let image = div()
+                    .relative()
+                    .flex_none()
+                    .when_else(
+                        n.fit,
+                        |e| e.size_full(),
+                        |e| {
+                            e.w(px((width as f64 * n.zoom) as f32))
+                                .h(px((height as f64 * n.zoom) as f32))
+                        },
+                    )
+                    .child(
+                        img(p.image.clone())
+                            .object_fit(ObjectFit::Contain)
+                            .size_full(),
+                    )
+                    .when(p.pdf(), |e| e.child(self.picture_overlay(cx)));
                 content = content.child(
                     div()
                         .size_full()
                         .id("picture")
                         .overflow_scroll()
                         .flex()
-                        .justify_center()
-                        .items_center()
-                        .child(if n.fit {
-                            image.size_full()
-                        } else {
-                            image
-                                .flex_none()
-                                .w(px((width as f64 * n.zoom) as f32))
-                                .h(px((height as f64 * n.zoom) as f32))
-                        }),
+                        .child(image.mx_auto().my_auto()),
                 );
+                if p.pdf() {
+                    for (title, commands) in [
+                        ("Annotate", ["Pointer", "Highlighter", "Pen"]),
+                        ("Sign", ["Add signature", "Check", "Cross"]),
+                    ] {
+                        panel = panel.child(card(title).child(row().gap(px(2.)).children(
+                            commands.map(|cmd| {
+                                button(cmd, cx)
+                                    .px(px(6.))
+                                    .when(annotation::Tool::from_name(cmd) == Some(p.tool), |e| {
+                                        e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE))
+                                    })
+                                    .child(cmd)
+                            }),
+                        )))
+                    }
+                }
                 panel = panel.child(group(
                     if p.pdf() { "Page" } else { "Image" },
                     if p.pdf() {
@@ -337,6 +361,7 @@ impl Workspace {
                             "Move down",
                             "Duplicate",
                             "Delete page",
+                            "Extract",
                         ]
                     } else {
                         &[
@@ -630,6 +655,103 @@ impl Workspace {
                             a.bounds = b;
                             if let Some(t) = a.tabs.get_mut(a.active).and_then(File::native) {
                                 t.paint(b, w, cx)
+                            }
+                        })
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
+
+impl Workspace {
+    fn pdf_point(&mut self, position: Point<Pixels>, down: bool) {
+        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
+            return;
+        };
+        let Model::Picture(p) = &mut n.model else {
+            return;
+        };
+        if p.tool == annotation::Tool::Select || !self.bounds.contains(&position) {
+            return;
+        }
+        if down {
+            p.stroke.clear()
+        } else if p.stroke.is_empty() {
+            return;
+        }
+        let at = position - self.bounds.origin;
+        let coord = [
+            at.x / self.bounds.size.width * p.dimensions.0 as f32,
+            at.y / self.bounds.size.height * p.dimensions.1 as f32,
+        ];
+        if p.stroke.last() != Some(&coord) {
+            p.stroke.push(coord)
+        }
+    }
+    pub(super) fn finish_pen(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
+            && let Model::Picture(p) = &mut n.model
+            && !p.stroke.is_empty()
+        {
+            if let Err(e) = p.finish_stroke() {
+                self.status = e.to_string()
+            }
+            self.redraw(w, cx)
+        }
+    }
+    fn picture_overlay(&self, cx: &Context<Self>) -> Div {
+        let view = cx.entity();
+        div()
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|a, e: &MouseDownEvent, w, cx| {
+                    a.pdf_point(e.position, true);
+                    a.redraw(w, cx)
+                }),
+            )
+            .on_mouse_move(cx.listener(|a, e: &MouseMoveEvent, w, cx| {
+                if e.dragging() {
+                    a.pdf_point(e.position, false);
+                    a.redraw(w, cx)
+                }
+            }))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |b, _, w, cx| {
+                        view.update(cx, |a, _| {
+                            let Some(n) = a.tabs.get_mut(a.active).and_then(File::native) else {
+                                return;
+                            };
+                            let Model::Picture(p) = &n.model else { return };
+                            let (width, height) = (p.dimensions.0 as f32, p.dimensions.1 as f32);
+                            let scale = (b.size.width / width).min(b.size.height / height);
+                            a.bounds = Bounds::centered_at(
+                                b.center(),
+                                size(scale * width, scale * height),
+                            );
+                            if let Some(first) = p.stroke.first() {
+                                let at = |pt: &[f32; 2]| {
+                                    a.bounds.origin + point(scale * pt[0], scale * pt[1])
+                                };
+                                let mut line = PathBuilder::stroke(scale * p.tool.width());
+                                line.move_to(at(first));
+                                for pt in p.stroke.iter().skip(1) {
+                                    line.line_to(at(pt))
+                                }
+                                if let Ok(path) = line.build() {
+                                    w.paint_path(
+                                        path,
+                                        if p.tool == annotation::Tool::Highlight {
+                                            rgba(0xffdf005e)
+                                        } else {
+                                            rgb(0x143078)
+                                        },
+                                    );
+                                }
                             }
                         })
                     },

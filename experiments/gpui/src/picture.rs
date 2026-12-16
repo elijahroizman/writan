@@ -1,3 +1,4 @@
+use crate::annotation::{Ink, Tool};
 use anyhow::{Result, bail, ensure};
 
 use hayro::hayro_syntax::Pdf;
@@ -18,18 +19,22 @@ pub struct Picture<S> {
     undone: Vec<Change>,
     saved: Vec<Change>,
     kind: String,
+    pub revision: u64,
+    pub tool: Tool,
+    pub stroke: Vec<[f32; 2]>,
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Change {
     Rotate(usize, i64),
     Duplicate(usize),
     Move(usize, usize),
     Remove(usize),
     Flip(bool),
+    Ink(usize, Arc<Ink>),
 }
 impl Change {
-    fn page(self, forward: bool) -> usize {
-        match self {
+    fn page(&self, forward: bool) -> usize {
+        match *self {
             Self::Move(i, j) => {
                 if forward {
                     j
@@ -38,7 +43,7 @@ impl Change {
                 }
             }
             Self::Duplicate(i) => i + usize::from(forward),
-            Self::Rotate(i, _) | Self::Remove(i) => i,
+            Self::Ink(i, _) | Self::Rotate(i, _) | Self::Remove(i) => i,
             Self::Flip(_) => 0,
         }
     }
@@ -71,12 +76,13 @@ fn edit_pages(pdf: &mut lopdf::Document, changes: &[Change]) -> Result<()> {
         page.set("Parent", root);
         *pdf.get_object_mut(id)? = Object::Dictionary(page);
     }
-    for &change in changes {
+    for change in changes {
         let i = change.page(false);
         let id = *ids
             .get(i)
             .ok_or_else(|| anyhow::anyhow!("Missing PDF page"))?;
-        match change {
+        match *change {
+            Change::Ink(_, ref ink) => ink.attach(pdf, id)?,
             Change::Rotate(_, angle) => {
                 let page = pdf.get_object(id)?.as_dict()?;
                 let old = if page.has(b"Rotate") {
@@ -150,6 +156,9 @@ impl<S: Surface> Picture<S> {
             undone: vec![],
             saved: vec![],
             kind: ext.into(),
+            revision: 0,
+            tool: Tool::Select,
+            stroke: vec![],
         })
     }
     pub fn pdf(&self) -> bool {
@@ -224,7 +233,45 @@ impl<S: Surface> Picture<S> {
         }
         Ok(())
     }
+    pub fn extract(&self) -> Result<Vec<u8>> {
+        ensure!(self.pdf(), "Select a PDF");
+        let mut pdf = lopdf::Document::load_mem(&self.bytes("pdf")?)?;
+        let others = (1..=self.count as u32)
+            .filter(|p| *p != self.page as u32 + 1)
+            .collect::<Vec<_>>();
+        pdf.delete_pages(&others);
+        pdf.prune_objects();
+        let mut out = vec![];
+        pdf.save_to(&mut out)?;
+        Ok(out)
+    }
+    pub fn finish_stroke(&mut self) -> Result<()> {
+        let points = std::mem::take(&mut self.stroke);
+        if points.is_empty() {
+            return Ok(());
+        }
+        let doc = self
+            .document
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Not a PDF"))?;
+        let matrix = doc.pages()[self.page].initial_transform(true).as_coeffs();
+        let ink = Ink::new(self.tool, points, matrix)?;
+        self.changes.push(Change::Ink(self.page, Arc::new(ink)));
+        if let Err(e) = self.refresh() {
+            self.changes.pop();
+            return Err(e);
+        }
+        self.undone.clear();
+        Ok(())
+    }
     pub fn command(&mut self, cmd: &str) -> Result<()> {
+        self.stroke.clear();
+        if self.pdf()
+            && let Some(tool) = Tool::from_name(cmd)
+        {
+            self.tool = tool;
+            return Ok(());
+        }
         let old = (self.changes.clone(), self.undone.clone(), self.page);
         match cmd {
             "Previous" => return self.go(self.page.saturating_sub(1)),
@@ -285,6 +332,7 @@ impl<S: Surface> Picture<S> {
         } else {
             (self.image, self.dimensions) = bitmap(&self.raster()?)?;
         }
+        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 }
@@ -371,6 +419,26 @@ mod tests {
         let (w, h) = p.dimensions;
         p.command("Rotate right")?;
         assert_eq!(p.dimensions, (h, w));
+        let before = p.image.clone();
+        p.command("Pen")?;
+        p.stroke = vec![[40., 56.], [180., 123.]];
+        p.finish_stroke()?;
+        assert_ne!(blake3::hash(&before), blake3::hash(&p.image));
+        let annotated = p.bytes("pdf")?;
+        let reopened = Picture::<Vec<u8>>::open("pdf", annotated.into())?;
+        assert_eq!(reopened.image, p.image);
+        let extracted = lopdf::Document::load_mem(&p.extract()?)?;
+        assert_eq!(extracted.get_pages().len(), 1);
+        assert_eq!(
+            extracted
+                .get_page_annotations(extracted.get_pages()[&1])?
+                .len(),
+            1
+        );
+        p.command("Undo")?;
+        assert_eq!(p.image, before);
+        p.command("Redo")?;
+        p.command("Undo")?;
         p.command("Duplicate")?;
         assert_eq!((p.count, p.page), (3, 1));
         p.command("Move down")?;
