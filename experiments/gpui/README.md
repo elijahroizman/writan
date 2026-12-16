@@ -31,7 +31,49 @@ Open several DOCX files as additional arguments, or open the app without argumen
 - Advanced drawing transforms, floating objects, charts, image editing, mixed-direction text, layout and PDF fidelity need testing against real documents. The inspector and renderer still do synchronous work including media conversion. Large-document responsiveness is unproven.
 - The app has no installer, update path, file association registration or fallback for machines where GPUI cannot create a window. No OS support policy changed.
 
-## Desktop comparison
+## Windows typing latency
+
+GPUI 0.3 on Windows normally requests a paint at vertical sync. If a key arrives just after that request, the changed text can wait for the next one. The [new build](https://github.com/elijahroizman/writan/actions/runs/49725788188) asks Windows to queue a paint when the editor handles keyboard or IME input. Windows can combine pending requests. GPUI still draws and presents, with no new timer or render loop. The shipping app is unchanged.
+
+### Key event to desktop frame
+
+| Time (ms) | Main | GPUI before | GPUI after | Change in GPUI |
+| --- | ---: | ---: | ---: | ---: |
+| Letter median | 19.76 | 30.06 | 18.61 | -38.1% |
+| Letter p95 | 43.87 | 52.95 | 34.69 | -34.5% |
+| Backspace median | 18.36 | 32.97 | 19.38 | -41.2% |
+| Backspace p95 | 43.94 | 47.85 | 34.59 | -27.7% |
+
+[All keyboard samples](results/keyboard-windows.json) come from the same Windows 11 VM with the Microsoft Basic Render Driver. The releases were main at `f45f01ff`, GPUI at `d6606f1d` and GPUI at `2d29d9df`. Each of six rounds used a different launch order. Each fresh process opened a private copy of the normal DOCX and completed the original workload. The driver focused the editor and returned to the start of the document.
+
+- Each run discarded two warm-up pairs, then timed 12 letter and Backspace pairs with randomized pauses. Each figure uses 72 samples. The p95 uses the nearest rank. Timing starts just before Windows key injection and ends at the DXGI desktop timestamp for the changed text. The driver checks the same two pixel patterns away from the caret. Capture can miss a frame. Physical keyboard, display and remote viewer delays are outside this test.
+- Each run also sent 30 letters over about a second and used Ctrl+S. The saved XML contained all 30 in order in all 18 trials. This short burst does not establish behavior under prolonged overload. [GPUI issue 126](https://github.com/zed-industries/gpui/issues/126) describes a related case where a continually busy Windows queue can starve paints. An invalidation alone cannot guarantee fairness in that situation.
+- Treat small differences from main cautiously. This test uses software graphics, one US keyboard layout, one editing location and a simple file. Test with real GPUs, active input methods, complex files and comparable background services before deciding on a broader port.
+
+### Original workload repeated
+
+Each cell gives the main and GPUI medians for five fresh processes. Times are in milliseconds. The two VM batches ran in sequence, each with its own main control. Hosted results are for the new build. [Raw trials and hashes](results/latency-desktop.json) include the extra Mac run. The DOCX and plain text matched within each batch.
+
+| Main / GPUI | Open | Scripted edit | Scroll | Save | Export | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Windows VM, before | 227.8 / 47.84 | 22.3 / 46.28 | 47.2 / 33.4 | 14.7 / 1.05 | 10 / 0.76 | 399.03 / 71.48 |
+| Windows VM, after | 221.4 / 46.94 | 27.6 / 34.46 | 46.9 / 45.34 | 13.7 / 0.95 | 10.1 / 0.73 | 392.71 / 71.61 |
+| Windows hosted | 232.4 / 28.81 | 31.9 / 33.48 | 47 / 30.55 | 13.5 / 0.95 | 7.1 / 0.22 | 412.55 / 67.92 |
+| Intel Mac hosted | 987 / 272.9 | 135 / 63.78 | 131 / 66.74 | 62 / 1.92 | 41 / 0.76 | 193.45 / 56.21 |
+| Mac x86 on arm64 | 1417 / 237.44 | 67 / 34.54 | 86 / 124.65 | 25 / 20.29 | 12 / 2.03 | 231.3 / 54.61 |
+
+The hosted Windows scripted edit still took slightly longer in GPUI. The Intel Mac showed faster medians in GPUI, although main logged a spelling-service timeout in one of its five trials. The separate run of x86 binaries on an arm64 Mac had a slower median scroll in GPUI. These frame timings vary across runs.
+
+The original scripted edit inserts a string directly and waits for two frame callbacks. It skips the keyboard path changed here. On the updated Windows VM build, the insertion took 0.063 ms and the explicit layout call took 0.161 ms at the median. The remaining interval includes rendering and waiting for frame callbacks. GPUI executes its callbacks before drawing, so the second callback can count time after the text is already visible. Use the keyboard test for typing latency.
+
+To reproduce, use a disposable interactive Windows desktop at 1280×800 and 100% scaling with the US layout. Dismiss notifications and keep it idle. Use the three instrumented release binaries and Python 3.13. The test sends keyboard input, clicks the app, saves private copies and terminates its own processes.
+
+```sh
+python -m pip install dxcam==0.3.0
+python bench/keyboard.py keys normal-document.docx main.exe old.exe new.exe
+```
+
+## Original desktop comparison
 
 The baseline is [main at f45f01ff](https://github.com/elijahroizman/writan/commit/f45f01ff8bc7fb66cf48898808b37408feb3d17c) with an opt-in benchmark entry point. [Build the baseline](https://github.com/elijahroizman/writan/actions/runs/49721000845) and [build and exercise the GPUI editor at d6606f1d](https://github.com/elijahroizman/writan/actions/runs/49723190606). The two workflows only run on this experiment branch. They do not produce release packages.
 
@@ -40,7 +82,7 @@ The table shows medians for five fresh processes per app on each machine. Parent
 ### What the data supports
 
 - Opening the normal document and writing the two outputs were faster on every machine that ran both apps. The strongest repeatable result is the lower measured process footprint. Windows dropped from roughly 411 to 68 MiB on the hosted runner and from 418 to 72 MiB in the guest. The Intel runner went from 195 to 56 MiB.
-- Windows input is a blocker. The hosted insert took 46 ms against 25 ms on main. The guest took 49 ms against 29 ms. Windows scroll times improved on the hosted machine and were slightly worse in the guest. The Windows executable also grew by 8.2 MiB.
+- The original Windows scripted edit was slower. See the keyboard measurements above for the subsequent fix. The hosted insert took 46 ms against 25 ms on main. The guest took 49 ms against 29 ms. Windows scroll times improved on the hosted machine and were slightly worse in the guest. The Windows executable also grew by 8.2 MiB.
 - On the hosted Intel Mac the medians all favored GPUI, including the edit. Main’s edit alone ranged from 63 to 825 ms. Earlier [trial one](https://github.com/elijahroizman/writan/actions/runs/49721881393) and [trial two](https://github.com/elijahroizman/writan/actions/runs/49722809977) logged a spelling-service timeout on main. The final run had no such log. Treat the size of the Mac speedup as uncertain.
 - The final paired runs produced byte-identical saved DOCX files and byte-identical plain text within each host. Across operating systems the ZIP bytes differed, but all extracted XML parts matched. LibreOffice converted a saved copy from each app on Windows and Intel macOS to PDF. All four had the same text on each of six pages, including the edit and all 866 words. Both Writan builds count a seventh page at the terminal break. This shared difference merits a separate pagination check.
 
@@ -115,7 +157,7 @@ The VM had no Metal device. The x86_64 GPUI executable failed when it attempted 
 
 - The normal fixture is generated by `tests/stress/perf/generate.py`. It contains 864 words across seven pages including the terminal page break. Each process receives a fresh copy and a separate profile directory. Main and GPUI alternate which app goes first. OS caches may still be warm.
 - Main uses its production Tauri release build with the test hooks enabled and a startup driver added in a disposable checkout. GPUI uses a release binary with an opt-in environment variable. Both open a real window, lay out pages and run app code. Main includes the full workspace and loads its WebAssembly editor. GPUI links the Rust engine directly.
-- **Open** starts inside the initialized app, excluding process launch and onboarding. **Edit** inserts “Unsaved draft ” once. **Scroll** jumps halfway down the document. These three end at presentation callbacks, using the browser’s animation frames or GPUI’s next-frame events. These are approximations that include frame scheduling. They do not measure continuous typing, input-to-photon latency or scroll frame rate.
+- **Open** starts inside the initialized app, excluding process launch and onboarding. **Edit** inserts “Unsaved draft ” once. **Scroll** jumps halfway down the document. These three end at frame callbacks, using the browser’s animation frames or GPUI’s next-frame events. These are approximations that include frame scheduling. They do not measure continuous typing, input-to-photon latency or scroll frame rate.
 - **Save copy** writes a new DOCX. **Export text** writes plain text. Neither times a dialog, PDF rendering, a network destination or an in-place save. The app paths differ in serialization, IPC and filesystem handling. The harness checks pagination, 866 exported words and retention of the edit in both outputs. It hashes the files from all ten trials on each paired host. Fixture ZIP bytes can differ between host OSes.
 - **Peak RSS** is the highest observed sum of resident process sizes, sampled from launch through roughly 300 ms after the operations. Windows includes the process tree. macOS includes descendants and newly started WebKit processes, since WebKit uses XPC. Sampling waits 20 ms plus process enumeration between reads. It may miss short peaks, double-count shared memory, include unrelated WebKit activity or omit GPU allocations. Treat it as a footprint indicator. Executable sizes below exclude runtime dependencies.
 - Main and GPUI use different feature sets. A static text document favors the simpler prototype. The difference cannot be attributed to the rendering toolkit alone. The sample size and host variation make small changes particularly uncertain.
