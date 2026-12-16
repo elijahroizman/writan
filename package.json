@@ -51,6 +51,7 @@
   },
   "devDependencies": {
     "@codemirror/legacy-modes": "^6.5.5",
+    "@resvg/resvg-js": "^2.6.2",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",

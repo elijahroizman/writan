@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Repacks the .deb Tauri builds into an Arch Linux package (pacman -U).
+# Repacks the .deb the packager builds into an Arch Linux package (pacman -U).
 #
-# Tauri has no pacman bundle, and the binary is the same one the .deb and .rpm carry, so this
+# the packager has no pacman bundle, and the binary is the same one the .deb and .rpm carry, so this
 # lifts the payload out of the .deb and writes the metadata pacman reads (.PKGINFO and .INSTALL)
 # around it, the way makepkg would. It needs dpkg-deb, GNU tar, zstd and gpg, and runs on the Ubuntu
 # release runner; nothing here runs pacman.
@@ -107,9 +107,10 @@ packager = Unknown Packager
 size = ${size}
 arch = ${arch}
 license = custom
-depend = gtk3
-depend = webkit2gtk-4.1
-depend = libayatana-appindicator
+depend = libxkbcommon-x11
+depend = fontconfig
+depend = vulkan-icd-loader
+depend = libxcb
 depend = openssl
 depend = xdotool
 optdepend = hunspell-en_us: spell checking for English (any hunspell-* dictionary works)

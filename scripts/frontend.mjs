@@ -20,8 +20,7 @@ const watch = process.argv.includes('--watch')
 const vite = join(root, 'node_modules', 'vite', 'bin', 'vite.js')
 const child = spawn(process.execPath, [vite, 'build', '--outDir', 'dist-frontend', '--emptyOutDir', ...(watch ? ['--watch'] : [])], {
   cwd: root,
-  // The platform picks the text recognition, as `tauri build` does (src/lib/ocr/system.ts).
-  env: { ...process.env, WRITAN_FRONTEND: '1', TAURI_ENV_PLATFORM: process.env.TAURI_ENV_PLATFORM ?? { darwin: 'darwin', win32: 'windows' }[process.platform] ?? 'linux' },
+  env: { ...process.env, WRITAN_FRONTEND: '1' },
   stdio: 'inherit',
 })
 child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)))

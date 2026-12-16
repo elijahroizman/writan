@@ -2,7 +2,7 @@
 # Writes latest.json, the feed installed Mac and Windows copies check, from the update bundles
 # and signatures on a draft release. The Release workflow publishes it as the stable feed
 # (plugins.updater.endpoints in desktop/services/desktop.json), the Nightly workflow as the nightly
-# feed (NIGHTLY_FEED in desktop/services/src/update.rs). tauri-action writes it like this too, with the
+# feed (NIGHTLY_FEED in desktop/services/src/update.rs). the release workflow writes it like this too, with the
 # release body as the notes. It lists the Apple silicon bundle under darwin-aarch64 and the Intel
 # one under darwin-x86_64, so the universal app (0.11 to 0.15) updates to the build for the Mac it
 # runs on.
@@ -36,7 +36,7 @@ if ! jq -e '.isDraft' release.json > /dev/null; then
 fi
 gh release download "$tag" -R "$GITHUB_REPOSITORY" -p '*.sig'
 platforms='{}'
-# Each update bundle under the keys Tauri's updater looks up: {os}-{arch}-{installer}, then {os}-{arch}.
+# Each update bundle under the keys the packager's updater looks up: {os}-{arch}-{installer}, then {os}-{arch}.
 add() {
   local file="$1"
   shift

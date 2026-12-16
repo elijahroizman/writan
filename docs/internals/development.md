@@ -27,9 +27,8 @@ Release WebAssembly builds (`npm run build`) also run Binaryen's `wasm-opt` when
 To build an installer for your own machine:
 
 ```sh
-npm run app:build                   # Mac: .app and .dmg
-npx tauri build --bundles nsis      # Windows: setup .exe
-npx tauri build --bundles deb       # Debian, Ubuntu: .deb
+npm run app:build
+python3 scripts/package-desktop.py
 ```
 
 The output goes in `desktop/app/target/release/bundle/`. A copy you build yourself isn't signed and doesn't update itself. On a Mac, open it the first time by right-clicking it and choosing **Open**. Release builds are signed in GitHub Actions, and [releases and signing](releasing.md) lists every key.
@@ -57,7 +56,7 @@ ln -s ../dev-samples dist/dev-samples
 npx vite preview --port 1420
 ```
 
-Fake `window.__TAURI_INTERNALS__` in `addInitScript` to exercise native-only paths (saving, autosave).
+Fake `window.__WRITAN_HOST__` in `addInitScript` to exercise native-only paths (saving, autosave).
 
 ## Fonts and screenshots on Linux
 
@@ -96,14 +95,7 @@ Non-obvious locations and design docs:
 
 ## The icon
 
-`assets/app-icon.svg` is the source of the macOS icon. It puts the tile on Apple's icon grid, with a shadow. `assets/app-icon-full.svg` is the same mark for Windows and Linux, with the tile filling the canvas as taskbar icons there do. After changing either, regenerate only the desktop sizes (omit mobile/Windows Store outputs):
-
-```sh
-npx tauri icon assets/app-icon.svg -o /tmp/icons-mac
-cp /tmp/icons-mac/icon.icns desktop/services/icons/
-npx tauri icon assets/app-icon-full.svg -o /tmp/icons
-cp /tmp/icons/{32x32.png,128x128.png,128x128@2x.png,icon.ico,icon.png} desktop/services/icons/
-```
+`assets/app-icon.svg` is the source of the macOS icon. It puts the tile on Apple's icon grid, with a shadow. `assets/app-icon-full.svg` is the same mark for Windows and Linux, with the tile filling the canvas as taskbar icons there do. Use `node scripts/app-icons.mjs` to regenerate the runtime icon variants.
 
 `public/favicon.svg` is the same mark, full bleed for small browser sizes.
 

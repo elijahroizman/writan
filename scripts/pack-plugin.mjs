@@ -1,6 +1,6 @@
 // Zips a built plugin (plugins/<id>/dist) as release/<id>-<version>.zip and signs it with the
 // updater key, which the app checks before installing (desktop/services/src/plugins.rs).
-// Usage: TAURI_SIGNING_PRIVATE_KEY=… TAURI_SIGNING_PRIVATE_KEY_PASSWORD=… node scripts/pack-plugin.mjs latex
+// Usage: WRITAN_SIGNING_PRIVATE_KEY=… WRITAN_SIGNING_PRIVATE_KEY_PASSWORD=… node scripts/pack-plugin.mjs latex
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
@@ -22,6 +22,6 @@ rmSync(zip, { force: true })
 rmSync(`${zip}.sig`, { force: true })
 // -X: no extra file attributes, so the archive only depends on the files.
 execFileSync('zip', ['-r', '-X', '-q', '-9', zip, '.'], { cwd: dist, stdio: 'inherit' })
-execFileSync(join(root, 'node_modules', '.bin', 'tauri'), ['signer', 'sign', zip], { stdio: 'inherit' })
+execFileSync(process.execPath, [join(root, 'scripts', 'sign.mjs'), zip], { stdio: 'inherit' })
 if (!existsSync(`${zip}.sig`)) throw new Error('Signing failed')
 console.log(`${zip}: ${(statSync(zip).size / 1e6).toFixed(1)} MB (set "size" in plugins/${id}/plugin.json to about ${statSync(zip).size})`)

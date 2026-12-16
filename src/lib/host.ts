@@ -31,7 +31,7 @@ export class Channel<T> {
 export const open = (options: Record<string, unknown>) => invoke<string | string[] | null>('dialog.open', { options })
 export const save = (options: Record<string, unknown>) => invoke<string | null>('dialog.save', { options })
 export const openUrl = (url: string) => invoke<void>('opener.open_url', { url })
-export const revealItemInDir = (path: string) => invoke<void>('opener.reveal', { path })
+export const revealItemInDir = (path: string) => invoke<void>('opener.reveal_item_in_dir', { paths: [path] })
 export const relaunch = () => invoke<void>('relaunch')
 
 type Drop = { type: 'enter' | 'over' | 'leave' } | { type: 'drop'; paths: string[] }

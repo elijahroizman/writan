@@ -233,8 +233,12 @@
     "linux": {
       "deb": {
         "depends": [
-          "libwebkit2gtk-4.1-0",
-          "libgtk-3-0"
+          "libxkbcommon-x11-0",
+          "libxdo3",
+          "libfontconfig1",
+          "libxcb1",
+          "libvulkan1",
+          "libssl3"
         ],
         "section": "editors",
         "files": {
@@ -250,8 +254,12 @@
       },
       "rpm": {
         "depends": [
-          "webkit2gtk4.1",
-          "gtk3"
+          "libxkbcommon-x11",
+          "xdotool",
+          "fontconfig",
+          "libxcb",
+          "vulkan-loader",
+          "openssl-libs"
         ],
         "files": {
           "/etc/pki/rpm-gpg/RPM-GPG-KEY-writan": "linux/RPM-GPG-KEY-writan",

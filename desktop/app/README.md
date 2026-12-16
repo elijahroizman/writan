@@ -235,7 +235,7 @@ The VM had no Metal device. The x86_64 GPUI executable failed when it attempted 
 
 ### Repeat the comparison
 
-1. Follow `.github/workflows/gpui-experiment.yml` to build a disposable copy of the pinned main revision with `node ../probe/desktop/app/bench/instrument.mjs`, `VITE_TEST_HOOKS=1` and `npm run build`. Use the release the baseline app binary with the custom protocol. Do not run the instrumentation script on a working checkout.
+1. Use the historical baseline recipe (`git show 1fe79dae:.github/workflows/gpui-experiment.yml`) to build a disposable copy of the pinned main revision with `node ../probe/desktop/app/bench/instrument.mjs`, `VITE_TEST_HOOKS=1` and `npm run build`. Use the release baseline binary with the custom protocol. Do not run the instrumentation script on a working checkout.
 2. Build the native binary with `cargo build --locked --release --target x86_64-apple-darwin` or `cargo build --locked --release --target x86_64-pc-windows-msvc` from the experiment. The comparison workflow downloads pinned main artifacts. If those expire, regenerate them and update its run ID.
 3. Run `python bench/desktop.py results-new /path/to/normal-document.docx /path/to/writan /path/to/writan --runs 5` on an idle, interactive desktop. Use a new output directory. Install psutil on Windows and use the logged-in desktop session. Keep other WebKit apps closed on macOS. Inspect the JSON files, launch logs, saved documents and text exports.
 

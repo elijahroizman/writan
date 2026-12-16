@@ -10,7 +10,7 @@ A Mac's command hands files to the app through Launch Services (`open -a`), whic
 
 ## macOS: Services
 
-`desktop/services/Info.plist` declares two `NSServices`, and Tauri merges them into the bundle's Info.plist. Finder lists a service under Quick Actions or Services for the files its `NSSendFileTypes` names, and for every type that conforms to one, so the list leaves out `public.plain-text`: source code conforms to it. An empty `NSRequiredContext` shows them without the person turning them on in System Settings. Launch Services reads the list when it registers the app, after the app's first launch from Applications.
+`desktop/services/Info.plist` declares two `NSServices`, and the packager merges them into the bundle's Info.plist. Finder lists a service under Quick Actions or Services for the files its `NSSendFileTypes` names, and for every type that conforms to one, so the list leaves out `public.plain-text`: source code conforms to it. An empty `NSRequiredContext` shows them without the person turning them on in System Settings. Launch Services reads the list when it registers the app, after the app's first launch from Applications.
 
 `services::install` runs in the app's setup, during `applicationDidFinishLaunching`, and sets an Objective-C object as `NSApp.servicesProvider`. When a service starts Writan, AppKit sends the message after that, so the provider is in place. The object answers `openInWritan:userData:error:` and `openAsWord:userData:error:`: it reads the file URLs off the pasteboard and queues them.
 

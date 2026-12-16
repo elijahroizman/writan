@@ -108,7 +108,7 @@ Paragraph ids are in `ids.ts`. A chat message that names an id shows under that 
 
 ## Moving to a server
 
-Only the relay's address would change. `relay.rs` uses no sockets and no Tauri, so a server can run it as it is. What a server would add is in [limits and what's left](collaboration-todo.md#for-a-cloud-server).
+Only the relay's address would change. `relay.rs` uses neither sockets nor desktop APIs, so a server can run it as it is. What a server would add is in [limits and what's left](collaboration-todo.md#for-a-cloud-server).
 
 ## Known gaps
 

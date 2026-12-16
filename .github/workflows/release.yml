@@ -7,8 +7,8 @@ name: Release
 # Actions tab only builds (and signs and notarizes), unless "publish" is ticked. The builds are
 # build.yml, which the Nightly workflow (nightly.yml) calls too.
 # Once the builds are done the updater-feed job publishes latest.json, which installed copies
-# check for updates (see plugins.updater in src-tauri/tauri.conf.json), and the nightly-feed job
-# writes it to the nightly feed too when it's newer. Linux packages have no update bundle (Tauri's updater can't
+# check for updates (see plugins.updater in desktop/services/desktop.json), and the nightly-feed job
+# writes it to the nightly feed too when it's newer. Linux packages have no update bundle (the desktop installer's updater can't
 # replace a package-managed install), so latest.json doesn't list them. Once both have built, the
 # linux-repos job publishes an APT, a dnf and a pacman repository holding both architectures,
 # which the packages add to the system. Nightlies never go into those repositories.
@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish a GitHub release for the version in tauri.conf.json
+        description: Publish a GitHub release for the version in desktop.json
         type: boolean
         default: false
   push:
@@ -46,7 +46,7 @@ jobs:
       - name: Release notes
         run: |
           set -euo pipefail
-          version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          version="$(node -p "require('./desktop/services/desktop.json').version")"
           section="$(awk -v v="$version" '/^## /{ if (found) exit; if (index($0, "## " v " ") == 1) { found = 1; next } } found' CHANGELOG.md)"
           if [ -z "$(printf '%s' "$section" | tr -d '[:space:]')" ]; then
             echo "CHANGELOG.md has no section for $version." >&2
@@ -85,7 +85,7 @@ jobs:
 
   updater-feed:
     # latest.json, the feed installed Mac and Windows copies check (plugins.updater.endpoints in
-    # src-tauri/tauri.conf.json), written once from the update bundles and signatures the build
+    # desktop/services/desktop.json), written once from the update bundles and signatures the build
     # jobs uploaded (scripts/update-feed.sh). A failed build leaves the draft private and the
     # previous feed live. Once the release is public a rerun leaves it alone, so the nightly-feed
     # job after it can be rerun on its own.
@@ -106,7 +106,7 @@ jobs:
         id: publish
         run: |
           set -euo pipefail
-          version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          version="$(node -p "require('./desktop/services/desktop.json').version")"
           tag="v$version"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           if [ "$(gh release view "$tag" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != true ]; then
@@ -158,7 +158,7 @@ jobs:
     # Publishes the APT, dnf and pacman repositories once both Linux jobs have built. It runs when
     # another job (the Mac or Windows one) failed too, so Linux copies still get the release, and
     # fails if either Linux artifact is missing. All three repositories are signed with the same key
-    # (APT_SIGNING_KEY; its public half is src-tauri/linux/writan-archive-keyring.gpg, and
+    # (APT_SIGNING_KEY; its public half is desktop/services/linux/writan-archive-keyring.gpg, and
     # RPM-GPG-KEY-writan armored). Each puts the packages up first, then the index, then the
     # signature over it, so a client never sees an index pointing at a file that isn't there yet.
     name: Linux repositories
@@ -277,7 +277,7 @@ jobs:
           prune_apt '^Writan_.+_arm64\.deb$'
           prune_apt '^workspace_.+_all\.deb$'
       - name: Publish the dnf repository
-        # A dnf repository at https://github.com/<repo>/releases/download/rpm/, which src-tauri/linux/rpm-postinst
+        # A dnf repository at https://github.com/<repo>/releases/download/rpm/, which desktop/services/linux/rpm-postinst
         # adds to /etc/yum.repos.d. dnf reads <baseurl>/repodata/… and the index points packages at
         # packages/…, and GitHub serves tags with a slash, so the metadata is the assets of the
         # pre-release tagged "rpm/repodata" and the .rpm files those of "rpm/packages". One index
@@ -326,7 +326,7 @@ jobs:
         # pacman's keyring, and `SigLevel = Required` makes pacman check the detached signature
         # (<file>.sig) on the database and on each package. scripts/pacman-repo.sh writes the
         # database. The app's Update button downloads the package file and its signature, checks
-        # them against the key, and installs the file with `pacman -U` (src-tauri/linux/pacman-update).
+        # them against the key, and installs the file with `pacman -U` (desktop/services/linux/pacman-update).
         run: |
           set -euo pipefail
           for arch in x86_64 aarch64; do

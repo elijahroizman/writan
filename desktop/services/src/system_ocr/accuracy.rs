@@ -65,7 +65,7 @@ fn error_rates(expected: &str, actual: &str) -> (f64, f64) {
 
 /// The scans in a language the system reads, with their pixels and language tags.
 fn scans() -> Vec<(Scan, Gray, Vec<String>)> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/ocr");
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ocr");
     let scans: Vec<Scan> =
         serde_json::from_slice(&std::fs::read(dir.join("scans.json")).unwrap()).unwrap();
     let available = offered();

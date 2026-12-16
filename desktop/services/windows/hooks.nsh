@@ -254,6 +254,49 @@
   ${EndIf}
 !macroend
 
+!macro RegisterFile ext id
+  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" "${ext}" "${id}"
+  WriteRegStr HKCU "Software\Classes\${id}" "" "${id}"
+  WriteRegStr HKCU "Software\Classes\${id}\DefaultIcon" "" '"$INSTDIR\writan.exe",0'
+  WriteRegStr HKCU "Software\Classes\${id}\shell\open\command" "" '"$INSTDIR\writan.exe" -- "%1"'
+  WriteRegBin HKCU "Software\Classes\${ext}\OpenWithProgids" "${id}" 00
+!macroend
+
+!macro UnregisterFile ext id
+  DeleteRegValue HKCU "Software\Classes\${ext}\OpenWithProgids" "${id}"
+  ReadRegStr $0 HKCU "Software\Classes\${id}\shell\open\command" ""
+  ${If} $0 == '"$INSTDIR\writan.exe" -- "%1"'
+    DeleteRegKey HKCU "Software\Classes\${id}"
+  ${EndIf}
+!macroend
+
+!macro FileTypes action
+  !insertmacro ${action} ".docx" "Word Document"
+  !insertmacro ${action} ".pptx" "PowerPoint Presentation"
+  !insertmacro ${action} ".xlsx" "Excel Workbook"
+  !insertmacro ${action} ".csv" "CSV File"
+  !insertmacro ${action} ".pdf" "PDF Document"
+  !insertmacro ${action} ".md" "Markdown Document"
+  !insertmacro ${action} ".markdown" "Markdown Document"
+  !insertmacro ${action} ".txt" "Plain Text Document"
+  !insertmacro ${action} ".tex" "LaTeX Document"
+  !insertmacro ${action} ".png" "PNG Image"
+  !insertmacro ${action} ".jpg" "JPEG Image"
+  !insertmacro ${action} ".jpeg" "JPEG Image"
+  !insertmacro ${action} ".heic" "HEIC Image"
+  !insertmacro ${action} ".heif" "HEIF Image"
+  !insertmacro ${action} ".webp" "WebP Image"
+  !insertmacro ${action} ".avif" "AVIF Image"
+  !insertmacro ${action} ".gif" "GIF Image"
+  !insertmacro ${action} ".bmp" "BMP Image"
+  !insertmacro ${action} ".tif" "TIFF Image"
+  !insertmacro ${action} ".tiff" "TIFF Image"
+  !insertmacro ${action} ".ico" "Icon"
+  !insertmacro ${action} ".svg" "SVG Image"
+  !insertmacro ${action} ".emf" "EMF Drawing"
+  !insertmacro ${action} ".wmf" "WMF Drawing"
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   ; Only retire the old registration after the new executable, uninstaller and
   ; Writan registration have been written successfully in the same directory.
@@ -264,11 +307,9 @@
     ; shortcut explicitly, while respecting a user who removed theirs.
     ${If} ${FileExists} "$SMPROGRAMS\Workspace.lnk"
       CreateShortcut "$SMPROGRAMS\Writan.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-      !insertmacro SetLnkAppUserModelId "$SMPROGRAMS\Writan.lnk"
     ${EndIf}
     ${If} ${FileExists} "$DESKTOP\Workspace.lnk"
       CreateShortcut "$DESKTOP\Writan.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
-      !insertmacro SetLnkAppUserModelId "$DESKTOP\Writan.lnk"
     ${EndIf}
     Delete "$SMPROGRAMS\Workspace.lnk"
     Delete "$DESKTOP\Workspace.lnk"
@@ -279,30 +320,7 @@
   WriteRegStr HKCU "Software\Writan\Capabilities" "ApplicationName" "Writan"
   WriteRegStr HKCU "Software\Writan\Capabilities" "ApplicationDescription" "Word, PowerPoint, Excel, PDF, Markdown and text files in one tabbed window"
   ; The ProgIDs are the unchanged file-association names, not the product name.
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".docx" "Word Document"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".pptx" "PowerPoint Presentation"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".xlsx" "Excel Workbook"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".csv" "CSV File"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".pdf" "PDF Document"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".md" "Markdown Document"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".markdown" "Markdown Document"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".txt" "Plain Text Document"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".tex" "LaTeX Document"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".png" "PNG Image"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".jpg" "JPEG Image"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".jpeg" "JPEG Image"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".heic" "HEIC Image"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".heif" "HEIF Image"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".webp" "WebP Image"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".avif" "AVIF Image"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".gif" "GIF Image"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".bmp" "BMP Image"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".tif" "TIFF Image"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".tiff" "TIFF Image"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".ico" "Icon"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".svg" "SVG Image"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".emf" "EMF Drawing"
-  WriteRegStr HKCU "Software\Writan\Capabilities\FileAssociations" ".wmf" "WMF Drawing"
+  !insertmacro FileTypes RegisterFile
   WriteRegStr HKCU "Software\RegisteredApplications" "Writan" "Software\Writan\Capabilities"
   DeleteRegValue HKCU "Software\RegisteredApplications" "Workspace"
   DeleteRegKey HKCU "Software\Workspace\Capabilities"
@@ -323,6 +341,7 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  !insertmacro FileTypes UnregisterFile
   !insertmacro RemoveWritanCommand
   !insertmacro RemoveWritanMenus
   DeleteRegValue HKCU "Software\RegisteredApplications" "Writan"

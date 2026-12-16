@@ -9,7 +9,7 @@ name: Nightly
 # 1.1.0 replaces in the nightly feed once it's out. Same app ID and signing as a stable release,
 # so a copy switches channel in place.
 #
-# The updaters compare that version, so it goes into tauri.conf.json, latest.json and the
+# The updaters compare that version, so it goes into desktop.json, latest.json and the
 # packages. Everything people see uses one name built from it (scripts/nightly.mjs): the tag
 # v1.1.0-nightly-2026-11-28-0930, the title "Writan Nightly v1.1.0 2026-11-28 09:30 UTC", and
 # file names like Writan_1.1.0-nightly-2026-11-28-0930_x64.dmg.
@@ -26,7 +26,7 @@ name: Nightly
 # tagged "nightly") at it, unless the feed already has a newer version. It never touches the
 # stable feed or the APT, dnf and pacman repositories. Linux copies on the nightly channel install
 # the packages from the pre-release: the .deb and .rpm are signed with the updater key
-# (`tauri signer sign`), the Arch package with the repositories' key (APT_SIGNING_KEY), as pacman
+# (`node scripts/sign.mjs`), the Arch package with the repositories' key (APT_SIGNING_KEY), as pacman
 # expects.
 #
 # Untick "publish" to build without publishing anything.
@@ -176,7 +176,7 @@ jobs:
       - name: Name the Linux packages
         if: steps.state.outputs.draft == 'true'
         # From the names the build gives them, which hold each format's own version, to the
-        # nightly's name, which src-tauri/src/update.rs (nightly_package_url) downloads. Before
+        # nightly's name, which desktop/services/src/update.rs (nightly_package_url) downloads. Before
         # signing: the app checks the file name a signature was made for.
         run: |
           set -euo pipefail
@@ -208,18 +208,17 @@ jobs:
         if: steps.state.outputs.draft == 'true'
         # With the updater key, which the app checks them against before apt or dnf installs one.
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          WRITAN_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          WRITAN_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          cli="$(node -p "require('./package-lock.json').packages['node_modules/@tauri-apps/cli'].version")"
           for file in "$RUNNER_TEMP"/packages/*.deb "$RUNNER_TEMP"/packages/*.rpm; do
-            npx --yes "@tauri-apps/cli@$cli" signer sign "$file"
+            node scripts/sign.mjs "$file"
           done
       - name: Sign the Arch packages
         if: steps.state.outputs.draft == 'true'
         # With the repositories' key, which the Arch package installs. The app downloads <file>.sig
-        # with the package and checks it against that key (src-tauri/linux/pacman-update).
+        # with the package and checks it against that key (desktop/services/linux/pacman-update).
         env:
           APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
         run: |
@@ -239,7 +238,7 @@ jobs:
           cd "$RUNNER_TEMP/packages"
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" ./*.deb ./*.rpm ./*.pkg.tar.zst ./*.sig --clobber
       - name: Name the Mac and Windows files
-        # tauri-action names them after the SemVer version (Writan_1.1.0-nightly.202611280930_x64.dmg);
+        # the package job names them after the SemVer version (Writan_1.1.0-nightly.202611280930_x64.dmg);
         # they take the nightly's name instead (Writan_1.1.0-nightly-2026-11-28-0930_x64.dmg).
         # The Windows installer and its signature go together, and latest.json lists the new
         # names. A build job rerun after this uploads under the old name again, and that newer
