@@ -31,6 +31,7 @@ use serde::Serialize;
 
 use crate::sections::Section;
 use crate::{word, StoryKind, Words};
+pub(crate) use commands::same_block;
 pub use commands::{image_size, BorderScope, LinkedCell, Move, TableOp, Toggle, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 use extras::Extras;
 use resolve::{emu_px, PageFields, WordResolver};
@@ -1142,6 +1143,9 @@ impl WordView {
                 (slice.top, slice.bottom),
                 &mut display::Sink { objects: &mut objects, links: &links, out },
             );
+            if !self.specs.hide_markup {
+                change_bars(&blocks, &flow, p.body_x - 12.0, y - slice.top, (slice.top, slice.bottom), out);
+            }
             y += slice.bottom - slice.top;
         }
     }
@@ -1182,6 +1186,9 @@ impl WordView {
                 (f64::MIN, f64::MAX),
                 &mut display::Sink { objects: &mut objects, links: &links, out: &mut out },
             );
+            if !self.specs.hide_markup {
+                change_bars(self.blocks(StoryId::Story(story)), &flow, x - 12.0, y, (f64::MIN, f64::MAX), &mut out);
+            }
             items.push(Item::Group {
                 x: 0.0,
                 y: 0.0,
@@ -1573,7 +1580,7 @@ fn changed_ranges(p: &Paragraph) -> Vec<(u32, u32)> {
         let hit = match inline {
             Inline::Text(r) => !r.tracked.is_empty() || r.origin.get().is_some_and(|o| o.path(ns::W, &["rPr", "rPrChange"]).is_some()),
             Inline::Raw { xml } => changed(xml),
-            _ => false,
+            _ => crate::revisions::object_deletion(inline).is_some(),
         };
         if hit {
             match out.last_mut() {
@@ -1597,8 +1604,17 @@ fn change_bars(blocks: &[Block], flow: &FlowLayout, bar_x: f64, y: f64, rows: (f
         match b {
             BlockBox::Para(pb) => {
                 let Some(p) = pos::para(blocks, &pb.path) else { continue };
+                let changed_row = pb.path.cell().is_some_and(|(path, row, _)| {
+                    let Some(Block::Table(t)) = pos::blocks_at(blocks, path.container()).and_then(|b| b.get(path.block() as usize)) else {
+                        return false;
+                    };
+                    t.rows
+                        .get(row as usize)
+                        .and_then(|r| r.origin.get()?.child(ns::W, "trPr"))
+                        .is_some_and(|pr| pr.child(ns::W, "ins").is_some() || pr.child(ns::W, "del").is_some())
+                });
                 let ranges = changed_ranges(p);
-                if ranges.is_empty() {
+                if !changed_row && ranges.is_empty() {
                     continue;
                 }
                 for line in &pb.layout.lines {
@@ -1606,8 +1622,10 @@ fn change_bars(blocks: &[Block], flow: &FlowLayout, bar_x: f64, y: f64, rows: (f
                     if top >= rows.1 - 0.01 || top + line.height <= rows.0 + 0.01 {
                         continue;
                     }
-                    let hit =
-                        ranges.iter().any(|&(a, b)| if a == b { line.start <= a && a <= line.end } else { a < line.end && b > line.start });
+                    let hit = changed_row
+                        || ranges
+                            .iter()
+                            .any(|&(a, b)| if a == b { line.start <= a && a <= line.end } else { a < line.end && b > line.start });
                     if hit {
                         let (y1, y2) = (display::r(y + top), display::r(y + top + line.height));
                         out.push(Item::Line {

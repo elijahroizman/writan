@@ -510,6 +510,10 @@ impl Resolver for WordResolver<'_> {
         (spec, keep)
     }
 
+    fn hide_row(&self, row: &office_core::model::Row) -> bool {
+        self.specs.hide_markup && row.origin.get().and_then(|o| o.path(ns::W, &["trPr", "del"])).is_some()
+    }
+
     fn table(&mut self, path: &Path, t: &Table, width: f64) -> TableLook {
         // A table looks the same while its shape, style, markup and cells' markup and fills do.
         let mut h = super::fingerprint::Fnv::default();
@@ -610,6 +614,10 @@ impl WordResolver<'_> {
         let mut display_math: Option<para::Align> = None;
         for (i, inline) in p.content.iter().enumerate() {
             let (start, end) = flat.spans[i];
+            if self.specs.hide_markup && crate::revisions::object_deletion(inline).is_some() {
+                items.push(Item { start, end, kind: ItemKind::Hidden });
+                continue;
+            }
             // An equation laid out as built-up math, once the math font is here.
             let equation = match inline {
                 Inline::Raw { xml } if !matches!(&field, Some((_, false, _))) => super::math::layout(xml).map(|l| (xml, l)),
@@ -762,6 +770,11 @@ impl WordResolver<'_> {
                             }
                         }
                         RawShow::Text(s) => {
+                            let s = if xml.is(ns::W, "ins") {
+                                xml.descendant(ns::W, "instrText").and_then(|i| page_field(&i.text(), self.fields)).unwrap_or(s)
+                            } else {
+                                s
+                            };
                             if matches!(&field, Some((_, false, _))) {
                                 ItemKind::Hidden
                             } else {

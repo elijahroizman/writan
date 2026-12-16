@@ -223,11 +223,10 @@ fn write_paragraph(p: &Paragraph, ctx: &mut Ctx) -> Result<Element> {
             }
             Inline::Text(run) => write_run(run, ctx, target),
             Inline::Break { kind, origin } => {
-                target.push(write_break(*kind, origin.get().filter(|o| o.is(ns::W, "r"))));
+                target.push(object_run(origin.get(), |r| Ok(write_break(*kind, r)))?);
             }
             Inline::Image(image) => {
-                let r = write_image(image, ctx)?;
-                target.push(r);
+                target.push(object_run(image.origin.get(), |r| write_image(image, r, ctx))?);
             }
             Inline::Raw { xml } if !foreign(xml) => {
                 target.push(xml.clone());
@@ -376,13 +375,24 @@ fn write_run(run: &Run, ctx: &mut Ctx, parent: &mut Element) {
     parent.push(r);
 }
 
-fn write_image(image: &Image, ctx: &mut Ctx) -> Result<Element> {
+/// A deleted picture or break keeps the revision around its run. Write the
+/// current object even when it has never had a run or a media relationship.
+fn object_run(origin: Option<&Element>, write: impl FnOnce(Option<&Element>) -> Result<Element>) -> Result<Element> {
+    if let Some(del) = origin.filter(|o| o.is(ns::W, "del")) {
+        let mut wrapper = del.clone();
+        wrapper.children.clear();
+        return Ok(wrapper.with_child(write(del.child(ns::W, "r"))?));
+    }
+    write(origin.filter(|o| o.is(ns::W, "r")))
+}
+
+fn write_image(image: &Image, origin: Option<&Element>, ctx: &mut Ctx) -> Result<Element> {
     let rid = ctx.rels.image(ctx.out, &image.media)?;
     let size = |el: &mut Element| {
         el.set_attr("", "cx", image.width.0.to_string());
         el.set_attr("", "cy", image.height.0.to_string());
     };
-    if let Some(mut r) = origin_as(&image.origin, ns::W, "r") {
+    if let Some(mut r) = origin.cloned() {
         if let Some(inline) = r.child_mut(ns::W, "drawing").and_then(|d| d.child_mut(ns::WP, "inline")) {
             size(inline.child_or_insert(ns::WP, "extent"));
             if let Some(pr) = inline.child_mut(ns::WP, "docPr") {
