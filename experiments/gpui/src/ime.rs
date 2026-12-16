@@ -146,8 +146,7 @@ impl EntityInputHandler for Workspace {
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.insert(r, s, false, None);
             t.reveal(w);
-            w.notify_text_input_changed(&self.focus);
-            cx.notify()
+            self.text_input_changed(w, cx)
         }
     }
     fn replace_and_mark_text_in_range(
@@ -164,8 +163,7 @@ impl EntityInputHandler for Workspace {
         if let Some(t) = self.tabs.get_mut(self.active) {
             t.insert(r, s, true, sel);
             t.reveal(w);
-            w.notify_text_input_changed(&self.focus);
-            cx.notify()
+            self.text_input_changed(w, cx)
         }
     }
     fn bounds_for_range(

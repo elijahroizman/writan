@@ -196,6 +196,32 @@ impl Workspace {
         }
         cx.notify()
     }
+    fn text_input_changed(&self, window: &Window, cx: &mut Context<Self>) {
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+
+        // GPUI 0.3 on Windows normally queues WM_PAINT on the next vsync.
+        // Ask for it as soon as the input queue drains. Windows coalesces
+        // invalidations, and GPUI still owns drawing and presenting the frame.
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(handle) = HasWindowHandle::window_handle(window)
+                && let RawWindowHandle::Win32(win) = handle.as_raw()
+            {
+                // SAFETY: the borrowed HWND is live for this call. A null rect
+                // requests the client area without erasing or drawing inline.
+                unsafe {
+                    windows_sys::Win32::Graphics::Gdi::InvalidateRect(
+                        win.hwnd.get() as *mut _,
+                        std::ptr::null(),
+                        0,
+                    );
+                }
+            }
+        }
+    }
+
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -268,10 +294,9 @@ impl Workspace {
             } else {
                 tab.key(key, w, cx);
                 cx.stop_propagation();
-                w.notify_text_input_changed(&self.focus);
             }
             self.status.clear();
-            cx.notify()
+            self.text_input_changed(w, cx)
         }
     }
     fn editor(&self, cx: &Context<Self>) -> AnyElement {

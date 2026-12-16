@@ -16,7 +16,9 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
             assert!(!tab.styles.is_empty());
             let t = Instant::now();
             tab.doc.insert_text("Unsaved draft ");
+            let insert = ms(t);
             tab.doc.layout(&mut Host(w.text_system().clone()));
+            let layout = ms(t) - insert;
             cx.notify();
             after_paint(w, cx, move |app, w, cx| {
                 let edit = ms(t);
@@ -41,7 +43,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     tab.export(&file("txt")).unwrap();
                     let export = ms(t);
                     let result = json!({ "open": open, "pages": pages, "edit": edit,
-                        "scroll": scroll, "save": save, "export": export });
+                        "insert": insert, "layout": layout, "scroll": scroll, "save": save, "export": export });
                     document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
                     cx.notify();
                 });

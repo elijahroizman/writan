@@ -7161,9 +7161,11 @@ dependencies = [
  "office-math",
  "office-pdf",
  "office-word",
+ "raw-window-handle",
  "serde_json",
  "svgtypes",
  "tempfile",
+ "windows-sys 0.61.2",
  "wuff",
 ]
 
