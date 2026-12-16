@@ -146,7 +146,7 @@ fn cached_verify(path: &Path, size: u64, mtime: u128, pack: &Pack) -> bool {
 }
 
 fn matches_digest(pack: &Pack, size: u64, digest: Sha256) -> bool {
-    size == pack.size && format!("{:x}", digest.finalize()) == pack.sha256
+    size == pack.size && crate::history::format_sha256(digest.finalize()) == pack.sha256
 }
 
 fn verified_bytes(path: &Path, pack: &Pack) -> Result<Vec<u8>, String> {
