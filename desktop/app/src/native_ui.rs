@@ -527,6 +527,7 @@ impl Workspace {
                             "Duplicate",
                             "Delete page",
                             "Extract",
+                            "Save flattened copy",
                         ]
                     } else {
                         &[

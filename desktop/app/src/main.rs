@@ -2,6 +2,7 @@
 mod annotation;
 mod check;
 mod file;
+mod flatten;
 mod folders;
 mod links;
 mod native;
@@ -82,6 +83,7 @@ impl Workspace {
         self.versions.clear();
         self.slide_checks.clear();
         self.review = Default::default();
+        self.refresh_excel_links(&mut Host(window.text_system().clone()));
         self.dragging = false;
         self.focus_editor(window, cx);
         self.redraw(window, cx)
@@ -206,6 +208,7 @@ impl Workspace {
         }
         let pdf = cmd == "Export PDF";
         let extract = cmd == "Extract";
+        let flatten = cmd == "Save flattened copy";
         let export = cmd == "Export text";
         let markdown = cmd == "Export Markdown";
         let mut name = PathBuf::from(tab.name());
@@ -214,6 +217,9 @@ impl Workspace {
         }
         if extract {
             name = PathBuf::from(format!("{} page.pdf", tab.title()))
+        }
+        if flatten {
+            name = PathBuf::from(format!("{} flattened.pdf", tab.title()));
         }
         if pdf {
             name.set_extension("pdf");
@@ -237,7 +243,7 @@ impl Workspace {
                 let tab = &mut this.tabs[index];
                 this.status = match answer {
                     Ok(Ok(Some(path))) => {
-                        let result = if extract {
+                        let result = if extract || flatten {
                             tab.native()
                                 .and_then(|n| {
                                     if let Model::Picture(p) = &n.model {
@@ -247,7 +253,13 @@ impl Workspace {
                                     }
                                 })
                                 .ok_or_else(|| anyhow::anyhow!("Select a PDF"))
-                                .and_then(|p| p.extract())
+                                .and_then(|p| {
+                                    if flatten {
+                                        crate::flatten::copy(&p.bytes("pdf")?)
+                                    } else {
+                                        p.extract()
+                                    }
+                                })
                                 .and_then(|data| document::write_new(&path, &data))
                         } else if pdf {
                             let mut host = Host(w.text_system().clone());
@@ -316,7 +328,7 @@ impl Workspace {
             }
             "Excel" | "Linked Excel" => self.menu = "Excel".into(),
             _ if cmd.starts_with("Excel ") && cmd != "Excel (.xlsx)" => {
-                match self.excel_action(&cmd[6..]) {
+                match self.excel_action(&cmd[6..], &mut Host(window.text_system().clone())) {
                     Ok(()) => {
                         if let Some(t) = self.tabs[self.active].word_mut() {
                             t.goto(&mut Host(window.text_system().clone()))
@@ -470,7 +482,13 @@ impl Workspace {
             }
             "Recognize text" => return self.recognize(window, cx),
             "Open" => return self.choose(window, cx),
-            "Save" | "Save As" | "Export text" | "Export Markdown" | "Export PDF" | "Extract" => {
+            "Save"
+            | "Save As"
+            | "Export text"
+            | "Export Markdown"
+            | "Export PDF"
+            | "Extract"
+            | "Save flattened copy" => {
                 return self.save(cmd, window, cx);
             }
             "Document" => return self.create("Untitled Document.docx", window, cx),

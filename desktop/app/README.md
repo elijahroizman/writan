@@ -23,12 +23,13 @@ Pass multiple paths to open several tabs. On Windows use the executable with the
 
 | Area | Working paths | Gaps to verify or close |
 | --- | --- | --- |
-| Workspace | Tabs, recents, native file dialogs, macOS menus, panel preferences, history, restore to copy, delayed recovery, guarded saves | The home page and dialogs differ. No live sharing, plugins, workspace search, updater, installer or file associations. Share reports the limitation. |
+| Workspace | Tabs, folders, recents, file dialogs, macOS menus, panel preferences, restore to copy, recovery, guarded saves, CLI, update check and file associations | Home and dialogs differ. Verify upgrades and OS integration on installed builds. Plugin management and workspace search are incomplete. |
+| Sharing | Host or join a live session for Word, a sheet or a deck. Pair computers with approval, select shared folders, browse and save using a content hash. | Test pairing on separate networks, conflicts, reconnects, background service lifecycle and compatibility with browser guests. |
 | Word | Existing Rust layout and editing engine, selection, keyboard, clipboard, styles, lists, tables, images, equations, page setup, headers and footers, comments, revision review, layout checks, spelling, PDF and text export | Find and Replace, authorship, comments, advanced object layout, complex scripts, IME and accessibility need broader coverage. |
-| Sheets | Grid, formula input, cell editing, formatting, navigation, worksheet operations, chart editing, undo, save and delimited export | Inspector layout, validation, conditional formatting, charts, selection gestures and keyboard behavior need comparison. |
-| Slides | Thumbnails, text and object edits, notes, transition settings, presentation mode, hidden-slide navigation, spelling and PDF export | Playback effects, video, chart and layout tools, themes and presenter features are incomplete. |
-| Excel links | Insert an open saved workbook's range into Word or slides. Reopen, manually refresh and unlink. Both hosts save the existing Writan metadata. | The workbook path is embedded. Refresh requires the source to be open. No automatic update or linked-chart insertion. |
-| PDF and images | Page previews, ink, highlighter, check, cross, handwritten marks, rotation, reordering, duplication, extraction, removal, text export and supported bitmap transformations | PDF forms, connected annotations, flattening, text selection, OCR, conversion and full signing tools lack parity. Handwriting is a drawing. Extraction is unsuitable for redaction. Some image formats are read-only. |
+| Sheets | Grid, formula input, cell editing, formatting, navigation, worksheet operations, conditional formatting, validation, autofill, chart editing and resizing, undo, save and delimited export | Inspector layout, validation, conditional formatting, charts, selection gestures and keyboard behavior need comparison. |
+| Slides | Thumbnails, text and object edits, notes, transition settings, presentation mode, hidden-slide navigation, spelling and PDF export | Video opens an external link. Playback effects, chart tools, layout checks and presenter features are incomplete. |
+| Excel links | Insert ranges and chart images from saved workbooks into Word or slides. Refresh, unlink or enable refresh on tab activation during this session. | The workbook path is embedded. Refresh requires the source to be open. Imported links need fresh approval for auto-refresh. Compare chart styling, especially for custom themes. |
+| PDF and images | Page previews, ink, highlighter, check, cross, handwritten marks, rotation, reordering, duplication, extraction, removal, text export, PDF to Word conversion, PDF bundling, flattened copies and supported bitmap transformations | PDF forms, connected annotations, text selection, OCR and full signing tools lack parity. Flattening requires appearance streams. PDF to Word approximates layout. Handwriting is a drawing. Extraction is unsuitable for redaction. Some image formats are read-only. |
 | Markdown and source | Read, split and source modes for Markdown, heading navigation, text and TeX source editing, line ending and BOM handling | Preview typography, syntax highlighting, math, embedded HTML and TeX typesetting differ. |
 
 Workspace history and platform spelling now live in shared Rust crates. Word, sheets and slides retain their own native editing and save models. Markdown and source tabs use the GPUI component editor. PDF and bitmap edits use an operation history on the original bytes. The Office undo stack is separate from saved file versions. Clean tabs remove their recovery copies on exit. A process crash can lose edits made since the last two-second checkpoint. Concurrent file changes after the final digest check remain possible.
@@ -37,29 +38,29 @@ The [draft and five screenshot pairs](https://github.com/elijahroizman/writan/pu
 
 ## Paired release measurements
 
-[Main control builds](https://github.com/elijahroizman/writan/actions/runs/49728746811) use `f45f01ff`. [Native build and paired desktop jobs](https://github.com/elijahroizman/writan/actions/runs/49772661428) use `8440c095`. The [raw measurements](results/native-desktop.json) include host architecture, all five runs per app, file hashes, frame samples and executable sizes. Each row below compares medians on one machine, main → GPUI, in ms unless specified. Negative changes favor GPUI. The two desktop builds still do different amounts of work.
+[Main control builds](https://github.com/elijahroizman/writan/actions/runs/49728746811) use `f45f01ff`. [Native build and paired desktop jobs](https://github.com/elijahroizman/writan/actions/runs/49832580093) use `64589489`. The [raw measurements](results/native-desktop.json) include host architecture, all five runs per app, file hashes, frame samples and executable sizes. Each row below compares medians on one machine, main → GPUI, in ms unless specified. Negative changes favor GPUI. The two desktop builds still do different amounts of work.
 
 | Runner | Launch through export | Open | Edit | Scroll |
 | --- | ---: | ---: | ---: | ---: |
-| Windows x64 | 1401.8 → 280.0 (-80%) | 281.6 → 45.0 (-84%) | 31.7 → 15.6 (-51%) | 47.1 → 15.6 (-67%) |
-| Windows Arm64 | 977.4 → 197.4 (-80%) | 232.1 → 32.6 (-86%) | 28.4 → 16.4 (-42%) | 47.0 → 15.6 (-67%) |
-| Linux x64 | 1331.6 → 608.9 (-54%) | 349.0 → 320.0 (-8%) | 68.0 → 32.0 (-53%) | 80.0 → 32.0 (-60%) |
-| Linux Arm64 | 1455.9 → 1012.0 (-30%) | 402.0 → 720.0 (+79%) | 88.0 → 32.0 (-64%) | 128.0 → 32.0 (-75%) |
-| macOS Intel | 2282.3 → 796.6 (-65%) | 644.0 → 181.6 (-72%) | 68.0 → 66.7 (-2%) | 99.0 → 66.7 (-33%) |
-| macOS Apple Silicon | 3326.1 → 939.2 (-72%) | 1206.0 → 99.5 (-92%) | 104.0 → 33.1 (-68%) | 70.0 → 119.1 (+70%) |
+| Windows x64 | 707.3 → 199.4 (-72%) | 173.7 → 31.8 (-82%) | 28.2 → 15.8 (-44%) | 47.2 → 16.0 (-66%) |
+| Windows Arm64 | 892.5 → 195.5 (-78%) | 228.8 → 31.3 (-86%) | 30.1 → 16.8 (-44%) | 47.0 → 17.3 (-63%) |
+| Linux x64 | 1217.6 → 405.9 (-67%) | 308.0 → 128.0 (-58%) | 63.0 → 32.0 (-49%) | 80.0 → 32.0 (-60%) |
+| Linux Arm64 | 1470.4 → 673.6 (-54%) | 416.0 → 304.0 (-27%) | 82.0 → 48.0 (-41%) | 129.0 → 48.0 (-63%) |
+| macOS Intel | 1976.3 → 755.8 (-62%) | 591.0 → 143.2 (-76%) | 68.0 → 33.2 (-51%) | 98.0 → 33.2 (-66%) |
+| macOS Apple Silicon | 3998.2 → 917.8 (-77%) | 1270.0 → 123.3 (-90%) | 76.0 → 25.8 (-66%) | 69.0 → 18.2 (-74%) |
 
 | Runner | Save DOCX | Export TXT | Peak RSS (MiB) | Executable (MiB) |
 | --- | ---: | ---: | ---: | ---: |
-| Windows x64 | 15.6 → 1.00 (-94%) | 9.30 → 0.28 (-97%) | 416.8 → 69.0 (-83%) | 30.9 → 56.0 (+81%) |
-| Windows Arm64 | 19.1 → 0.88 (-95%) | 7.60 → 0.26 (-97%) | 424.2 → 67.8 (-84%) | 30.0 → 47.7 (+59%) |
-| Linux x64 | 22.0 → 0.65 (-97%) | 5.00 → 0.04 (-99%) | 510.1 → 219.9 (-57%) | 38.3 → 71.7 (+87%) |
-| Linux Arm64 | 27.0 → 0.70 (-97%) | 6.00 → 0.05 (-99%) | 511.6 → 224.7 (-56%) | 36.2 → 63.4 (+75%) |
-| macOS Intel | 101.0 → 1.34 (-99%) | 32.0 → 0.50 (-98%) | 193.9 → 57.2 (-71%) | 35.8 → 47.7 (+33%) |
-| macOS Apple Silicon | 30.0 → 1.20 (-96%) | 12.0 → 0.26 (-98%) | 287.9 → 103.8 (-64%) | 34.7 → 45.5 (+31%) |
+| Windows x64 | 11.1 → 0.91 (-92%) | 5.40 → 0.15 (-97%) | 407.2 → 65.3 (-84%) | 30.9 → 29.1 (-6%) |
+| Windows Arm64 | 19.5 → 0.93 (-95%) | 7.20 → 0.25 (-97%) | 414.2 → 64.7 (-84%) | 30.0 → 26.1 (-13%) |
+| Linux x64 | 20.0 → 0.65 (-97%) | 4.00 → 0.03 (-99%) | 512.5 → 205.0 (-60%) | 38.3 → 41.3 (+8%) |
+| Linux Arm64 | 26.0 → 1.06 (-96%) | 7.00 → 0.05 (-99%) | 510.2 → 207.2 (-59%) | 36.2 → 34.0 (-6%) |
+| macOS Intel | 87.0 → 1.68 (-98%) | 20.0 → 0.66 (-97%) | 195.2 → 55.2 (-72%) | 35.8 → 28.6 (-20%) |
+| macOS Apple Silicon | 17.0 → 2.84 (-83%) | 11.0 → 0.63 (-94%) | 286.7 → 100.4 (-65%) | 34.7 → 22.9 (-34%) |
 
 Launch through export is wall time from process start until the external driver observes the completed result, including polling delay. Open starts later, inside the running app. The scripted edit bypasses real key input. Scroll jumps to the midpoint once. Frame callbacks measure scheduling as well as work and do not guarantee physical presentation. The firstCallback entries split the two waits without changing the timing endpoint. File operations save a copy and export plain text. The fixture, number of edited words, pagination and both saved outputs are checked on every host. All comparisons are within-host. See the methodology below for memory sampling and sources of uncertainty.
 
-Linux Arm64 open spent a median of 718.2 ms up to the first callback and 6.7 ms from there to the second. The synchronous open call took 1.2 ms. macOS Apple Silicon scroll spent a median of 102.2 ms up to the first callback and 14.9 ms from there to the second. The component medians need not add up to the end-to-end median.
+The earlier Linux Arm64 opening and Apple Silicon scrolling regressions did not recur on this build. Linux x64 still has a larger executable. On Windows the frame-based edit timing is a different metric from the independent keyboard test below. The comparison covers one seven-page Word workflow. Adding the remaining features could change these numbers.
 
 ### Independent Windows keyboard test
 
@@ -93,7 +94,7 @@ The normal file opened in 208 ms in GPUI with a fresh home each time. Setting on
 
 - The workflows build the pinned main control and native executable separately. GitHub expires build artifacts. If needed, rebuild the same pinned control and update the source run ID in the native workflow. Run `python bench/desktop.py NEW_OUTPUT NORMAL_DOCX MAIN GPUI` on each isolated desktop with psutil on Linux and Windows. The driver alternates which app starts first.
 - Run `python bench/keyboard.py NEW_OUTPUT NORMAL_DOCX MAIN PREVIOUS GPUI` in an interactive 1280 × 800 Windows session at 100% scaling with Python 3.13, dxcam 0.3.0 and a US layout. The driver sends real input to foreground windows. Keep it isolated.
-- The workspace smoke test edits, checkpoints, closes, recovers, saves and reopens spreadsheet, presentation, Markdown, PDF and PNG fixtures. It exercises chart and linked-table persistence. It does not measure editor speed. LibreOffice separately opened and exported the edited spreadsheet, 13-slide presentation, linked DOCX and linked PPTX from the Linux release.
+- The workspace smoke test edits, checkpoints, closes, recovers, saves and reopens spreadsheet, presentation, Markdown, PDF and PNG fixtures. It exercises linked tables, embedded Excel charts, automatic refresh after a workbook edit and undo. It does not measure editor speed. LibreOffice separately opened and exported the edited spreadsheet, 13-slide presentation, linked DOCX and linked PPTX from the Linux release.
 - Manual Linux checks included a hard kill while typing, recovery with the original intact, clicking a spelling suggestion and verifying saved text, and drawing and reopening PDF ink. The repository checks and native test counts are in the draft.
 - The VM CLI worked for file staging, interactive launches and captures. On Windows, `vm exec` could run shell commands but DXGI could not enumerate the display there. `vm open` on a script used the visible desktop. A copied file appeared under a directory named for the destination, and retrieving a guest file retained the guest subdirectories. The Intel Mac VM lacked Metal. The hosted Intel runner was a separate machine.
 - Before any cutover, compare the unported workflows against main with real user files, check keyboard and accessibility behavior on supported hardware, repeat the latency and memory trials with matching services, and test installation and upgrades. The timed corpus covers Word. It cannot establish whole-app speed or reliability.

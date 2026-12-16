@@ -90,7 +90,7 @@ impl crate::File {
         }
     }
 }
-fn render(
+pub(crate) fn render(
     pages: Vec<office_pdf::PdfPageInput>,
     styles: &[office_engine::style::PaintStyle],
     doc: &office_core::model::Document,

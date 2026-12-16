@@ -472,6 +472,12 @@ mod tests {
         p.finish_stroke()?;
         assert_ne!(blake3::hash(&before), blake3::hash(&p.image));
         let annotated = p.bytes("pdf")?;
+        let flat = crate::flatten::copy(&annotated)?;
+        let copy = Picture::<Vec<u8>>::open("pdf", flat.clone().into())?;
+        assert_eq!(p.image, copy.image);
+        assert_eq!(copy.text()?.trim(), "First\n\nSecond");
+        let flat = lopdf::Document::load_mem(&flat)?;
+        assert!(flat.get_page_annotations(flat.get_pages()[&1])?.is_empty());
         let reopened = Picture::<Vec<u8>>::open("pdf", annotated.into())?;
         assert_eq!(reopened.image, p.image);
         let extracted = lopdf::Document::load_mem(&p.extract()?)?;

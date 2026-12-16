@@ -127,6 +127,32 @@ fn check_tab(
             );
             app.action("Undo", w, cx);
             assert!(app.excel_menu().iter().any(|(c, _)| c == "Excel refresh 0"));
+            app.action("Excel chart 0 0", w, cx);
+            assert!(app.status.is_empty(), "{}", app.status);
+            app.tabs[active].save(None, None, cx).unwrap();
+            app.tabs[active] = File::open(Some(&path), name, w, cx).unwrap();
+            assert!(app.excel_menu().iter().any(|(c, _)| c == "Excel refresh 1"));
+            app.action("Excel toggle 1", w, cx);
+            assert!(app.status.is_empty(), "{}", app.status);
+            let before = app.tabs[active].revision(cx);
+            app.activate(0, w, cx);
+            let Model::Sheet(s) = &mut app.tabs[0].native().unwrap().model else {
+                unreachable!()
+            };
+            s.set_input(
+                0,
+                office_core::model::CellRef::new(1, 1),
+                if name.ends_with("docx") { "321" } else { "654" },
+            );
+            app.activate(active, w, cx);
+            assert!(app.status.is_empty(), "{}", app.status);
+            assert!(before != app.tabs[active].revision(cx));
+            let refreshed = app.tabs[active].revision(cx);
+            app.activate(0, w, cx);
+            app.activate(active, w, cx);
+            assert!(refreshed == app.tabs[active].revision(cx));
+            app.action("Excel unlink 1", w, cx);
+            assert!(!app.excel_menu().iter().any(|(c, _)| c == "Excel refresh 1"));
         }
         document::write_new(
             &root.join("passed.json"),
