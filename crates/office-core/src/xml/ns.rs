@@ -11,6 +11,7 @@ pub const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relat
 pub const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 pub const WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 pub const XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+pub const CX: &str = "http://schemas.microsoft.com/office/drawing/2014/chartex";
 pub const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
 /// Office Math (OMML), Word's equations.
 pub const M: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
@@ -48,6 +49,7 @@ pub fn prefix_for(uri: &str) -> Option<&'static str> {
         WP => "wp",
         XDR => "xdr",
         C => "c",
+        CX => "cx",
         M => "m",
         A14 => "a14",
         W14 => "w14",

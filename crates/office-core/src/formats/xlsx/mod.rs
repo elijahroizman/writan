@@ -3,6 +3,8 @@
 //! (and the sheets' origins) for the Excel layer. Charts are read into the model ([`chart`]).
 
 pub mod chart;
+pub mod dates;
+pub mod numfmt;
 mod props;
 mod read;
 mod write;

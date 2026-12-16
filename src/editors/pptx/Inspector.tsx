@@ -160,6 +160,7 @@ export function Inspector({
             />
           ),
           equation: count === 1 && el ? <MathInspectorSection mathTag={el.mathTag} onEdit={() => onEditMathModal(el.id)} /> : null,
+          chart: count === 1 && el?.chart ? <ChartSection key={`${activeIndex}:${el.id}`} engine={engine} id={Number(el.id)} chart={el.chart} /> : null,
           table: count === 1 && el && isTable(el) ? <TableSection deck={deck} el={el} /> : null,
           text:
             count > 1 ? (
@@ -634,7 +635,7 @@ function ArrangeSection({
   const { engine } = deck
   const kind = el.type === 'text' ? 'Text box' : el.type === 'image' ? 'Image' : el.type[0].toUpperCase() + el.type.slice(1)
   return (
-    <Section title={kind}>
+    <Section title={el.type === 'chart' ? 'Position and size' : kind}>
       <div className="grid-2">
         <NumberField label="X" value={el.x} onCommit={(x) => update({ x })} />
         <NumberField label="Y" value={el.y} onCommit={(y) => update({ y })} />
@@ -906,5 +907,92 @@ function Swatches({ value, onPick }: { value: string | null; onPick: (hex: strin
         />
       ))}
     </div>
+  )
+}
+
+function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number; chart: NonNullable<Element['chart']> }) {
+  const [selected, setSelected] = useState(0)
+  const series = Math.min(selected, chart.series.length - 1)
+  const current = chart.series[series]
+  const [page, setPage] = useState(0)
+  const size = 50
+  const pages = Math.ceil(current.values.length / size)
+  const start = Math.max(0, Math.min(page, pages - 1)) * size
+  const edit = (field: string, value: string, point = 0) => engine.run({ cmd: 'editChart', id, edit: { series, field, value, point } })
+  const hasLabels = current.categories.length > 0
+  const bubbles = current.sizes.length > 0
+  return (
+    <Section title="Chart">
+      <ChartField label="Chart title" value={chart.title} commit={(value) => edit('title', value)} />
+      {chart.series.length > 1 && (
+        <SelectField
+          label="Series"
+          value={String(series)}
+          options={chart.series.map((s, i) => ({ value: String(i), label: s.name || `Series ${i + 1}` }))}
+          onChange={(value) => { setSelected(Number(value)); setPage(0) }}
+        />
+      )}
+      <div className="grid-2" key={series}>
+        <ChartField label="Series name" value={current.name} commit={(value) => edit('name', value)} />
+        <ColorField label="Series color" value={current.color} onChange={(hex) => edit('color', hex)} />
+      </div>
+      {pages > 1 && (
+        <SelectField
+          label="Points"
+          value={String(start / size)}
+          options={Array.from({ length: pages }, (_, i) => ({
+            value: String(i),
+            label: `${i * size + 1} to ${Math.min(current.values.length, (i + 1) * size)}`,
+          }))}
+          onChange={(value) => setPage(Number(value))}
+        />
+      )}
+      <div className="pptx-chart-data" key={`data${series}-${start}`}>
+        <div className="row faint">
+          <span>{hasLabels ? (current.numeric ? 'X' : 'Category') : 'Point'}</span>
+          <span>{current.numeric ? 'Y' : 'Value'}</span>
+          {bubbles && <span>Size</span>}
+          {!!current.colors.length && <span className="pptx-point-color" />}
+        </div>
+        {current.values.slice(start, start + size).map((v, index) => {
+          const i = start + index
+          return (
+            <div key={i} className="row">
+              {i < current.categories.length ? (
+                <ChartField label={`Category ${i + 1}`} numeric={current.numeric} value={current.categories[i]} commit={(text) => edit('category', text, i)} />
+              ) : <span>{i + 1}</span>}
+              <ChartField label={`Value ${i + 1}`} numeric value={String(v ?? '')} commit={(text) => edit('value', text, i)} />
+              {bubbles && <ChartField label={`Size ${i + 1}`} numeric value={current.sizes[i] ?? ''} commit={(text) => edit('size', text, i)} />}
+              {current.colors[i] && (
+                <input className="pptx-point-color" type="color" aria-label={`Point ${i + 1} color`} value={current.colors[i]} onChange={(e) => edit('pointColor', e.currentTarget.value, i)} />
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </Section>
+  )
+}
+
+function ChartField({ label, value, numeric, commit }: { label: string; value: string; numeric?: boolean; commit: (text: string) => void }) {
+  const [draft, setDraft] = useState(value)
+  useEffect(() => setDraft(value), [value])
+  return (
+    <TextField
+      aria-label={label}
+      placeholder={numeric ? '' : label}
+      value={draft}
+      inputMode={numeric ? 'decimal' : undefined}
+      onChange={(e) => setDraft(e.currentTarget.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') e.currentTarget.value = value
+        if (e.key === 'Enter' || e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key === 's')) e.currentTarget.blur()
+      }}
+      onBlur={(e) => {
+        const next = numeric ? e.currentTarget.value.trim() : e.currentTarget.value
+        setDraft(value)
+        if (next !== value && (!numeric || !next || Number.isFinite(Number(next)))) commit(next)
+      }}
+    />
   )
 }

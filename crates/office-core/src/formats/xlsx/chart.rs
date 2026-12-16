@@ -116,12 +116,8 @@ fn val<'a>(el: &'a Element, local: &str) -> Option<&'a str> {
     el.child(ns::C, local)?.attr("val")
 }
 
-/// A chart part's `chartSpace`, as far as the model goes.
-pub fn read_chart(root: &Element) -> Option<Chart> {
-    let chart = root.child(ns::C, "chart")?;
-    let plot = chart.child(ns::C, "plotArea")?;
-    let groups: Vec<&Element> = plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart")).collect();
-    let first = groups.first()?;
+/// The series type and grouping of one plot in a combination chart.
+pub fn group_kind(first: &Element) -> (ChartKind, ChartGrouping) {
     let kind = match first.local.as_str() {
         "barChart" | "bar3DChart" => {
             if val(first, "barDir") == Some("bar") {
@@ -142,6 +138,16 @@ pub fn read_chart(root: &Element) -> Option<Chart> {
         Some("percentStacked") => ChartGrouping::PercentStacked,
         _ => ChartGrouping::Standard,
     };
+    (kind, grouping)
+}
+
+/// A chart part's `chartSpace`, as far as the model goes.
+pub fn read_chart(root: &Element) -> Option<Chart> {
+    let chart = root.child(ns::C, "chart")?;
+    let plot = chart.child(ns::C, "plotArea")?;
+    let groups: Vec<&Element> = plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart")).collect();
+    let first = groups.first()?;
+    let (kind, grouping) = group_kind(first);
     let mut series: Vec<(u32, ChartSeries)> = Vec::new();
     for g in &groups {
         for s in g.children_named(ns::C, "ser") {
@@ -241,7 +247,7 @@ fn points(cache: &Element, count: Option<usize>) -> Vec<String> {
 }
 
 /// A `cat`, `val`, `xVal` or `yVal`: its reference and cached points.
-fn read_data(el: &Element) -> (Option<String>, Vec<String>) {
+pub fn read_data(el: &Element) -> (Option<String>, Vec<String>) {
     for local in ["numRef", "strRef", "multiLvlStrRef"] {
         if let Some(r) = el.child(ns::C, local) {
             let f = r.child(ns::C, "f").map(Element::text).filter(|f| !f.trim().is_empty());
@@ -256,7 +262,7 @@ fn read_data(el: &Element) -> (Option<String>, Vec<String>) {
     (None, Vec::new())
 }
 
-fn read_series(s: &Element) -> ChartSeries {
+pub fn read_series(s: &Element) -> ChartSeries {
     let mut out = ChartSeries::default();
     if let Some(tx) = s.child(ns::C, "tx") {
         if let Some(r) = tx.child(ns::C, "strRef") {

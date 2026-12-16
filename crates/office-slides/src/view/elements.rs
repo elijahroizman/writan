@@ -55,7 +55,7 @@ pub struct TableInfo {
 #[serde(rename_all = "camelCase")]
 pub struct Element {
     pub id: String,
-    /// `text`, `shape`, `connector`, `image`, `table`, `group`, `other`.
+    /// `text`, `shape`, `connector`, `image`, `table`, `group`, `chart`, `other`.
     #[serde(rename = "type")]
     pub kind: &'static str,
     pub name: String,
@@ -78,6 +78,8 @@ pub struct Element {
     pub shape_style: Option<ShapeLook>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<TableInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chart: Option<super::chart::data::ChartInfo>,
     /// All the frame's text, paragraphs on their own lines.
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -168,11 +170,12 @@ impl SlidesView {
         let mut ctx = Ctx { host, measure, styles };
         let d = Drawer { doc, art, tables, ctx: &mut ctx, cache, caret };
         let sctx = SlideCtx::new(doc, art, slide);
-        slide.frames.iter().map(|f| element(&d, &sctx, f, Map::IDENTITY)).collect()
+        slide.frames.iter().map(|f| element(&d, &sctx, f, Map::IDENTITY, slide.relationship_part())).collect()
     }
 }
 
-fn element(d: &Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map) -> Element {
+fn element(d: &Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Option<&str>) -> Element {
+    let chart = super::chart::data::info(d.doc, &sctx.paint, part, &f.content);
     let b = d.boxed_with(sctx.tpl_layout, sctx.tpl_master, f, map);
     let txbox = f.origin.get().and_then(|o| o.path(ns::P, &["nvSpPr", "cNvSpPr"])).and_then(|c| c.attr("txBox")).is_some_and(|v| v == "1");
     let kind = match &f.content {
@@ -182,6 +185,7 @@ fn element(d: &Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map) -> Element {
         FrameContent::Picture { .. } => "image",
         FrameContent::Table { .. } => "table",
         FrameContent::Group { .. } => "group",
+        FrameContent::Raw { .. } if chart.is_some() => "chart",
         FrameContent::Raw { .. } => "other",
     };
     let shape_look = match &f.content {
@@ -268,7 +272,7 @@ fn element(d: &Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map) -> Element {
     let children = match &f.content {
         FrameContent::Group { frames } => {
             let child = map.child(&f.shape.xfrm.clone().unwrap_or_default());
-            frames.iter().map(|c| element(d, sctx, c, child)).collect()
+            frames.iter().map(|c| element(d, sctx, c, child, part)).collect()
         }
         _ => Vec::new(),
     };
@@ -294,6 +298,7 @@ fn element(d: &Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map) -> Element {
         text_style,
         shape_style,
         table,
+        chart,
         text: f.paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n"),
         placeholder: f.placeholder.as_ref().map(|p| p.kind.clone().unwrap_or_else(|| "body".into())),
         children,

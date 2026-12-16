@@ -1,0 +1,174 @@
+//! The inspector addresses series in part order. The plot uses c:order instead.
+use super::*;
+use crate::view::{find_frame, find_frame_mut, SlidesView};
+use office_core::formats::{
+    pptx,
+    xlsx::chart::{read_data, read_series},
+};
+use office_core::model::{FrameContent, SeriesCache};
+use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ChartInfo {
+    title: String,
+    series: Vec<Series>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Series {
+    name: String,
+    color: String,
+    categories: Vec<String>,
+    numeric: bool,
+    values: Vec<Option<f64>>,
+    sizes: Vec<String>,
+    colors: Vec<String>,
+}
+
+impl SlidesView {
+    pub fn edit_chart(&mut self, id: u32, mut edit: ChartEdit) -> bool {
+        use office_core::model::ChartField::*;
+        let Some(slide) = self.slides().get(self.sel.active) else { return false };
+        let Some(FrameContent::Raw { xml, chart_part, edits }) = find_frame(&slide.frames, id).map(|f| &f.content) else { return false };
+        let Some(pkg) = self.doc.package.as_ref() else { return false };
+        let Some(part) = chart_part.clone().or_else(|| pptx::chart_target(pkg, slide.relationship_part()?, xml)) else { return false };
+        if edit.field == Title {
+            edit.series = 0;
+        }
+        if matches!(edit.field, Title | Name | Color) {
+            edit.point = 0;
+        }
+        if pptx::chart::edited(pkg, &part, std::slice::from_ref(&edit)).is_none() {
+            return false;
+        }
+        let mut updated = edits.clone();
+        updated.retain(|e| (e.field, e.series, e.point) != (edit.field, edit.series, edit.point));
+        updated.push(edit);
+        self.change_slide(self.sel.active, None, |slide| {
+            if let Some(FrameContent::Raw { edits, .. }) = find_frame_mut(&mut slide.frames, id).map(|f| &mut f.content) {
+                *edits = updated;
+            }
+        });
+        true
+    }
+}
+
+pub(super) fn sizes(s: &Element) -> Vec<String> {
+    s.child(ns::C, "bubbleSize").map(|v| read_data(v).1).unwrap_or_default()
+}
+
+pub(in crate::view) fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameContent) -> Option<ChartInfo> {
+    let FrameContent::Raw { xml, chart_part, edits } = content else { return None };
+    let pkg = doc.package.as_ref()?;
+    let target = chart_part.clone().or_else(|| pptx::chart_target(pkg, part?, xml))?;
+    let xml = pptx::chart::edited(pkg, &target, edits)?;
+    let root = &xml.root;
+    if !bounded_cache(root) {
+        return None;
+    }
+    let mut series = Vec::new();
+    let mut push = |s: ChartSeries, colors: &SeriesColors, i: usize, numeric: bool, sizes: Vec<String>| {
+        let points = if colors.vary || !colors.points[i].is_empty() {
+            (0..s.cache.values.len()).map(|j| colors.at(i, Some(j))).collect()
+        } else {
+            Vec::new()
+        };
+        series.push(Series {
+            name: s.cache.name.or(s.name).unwrap_or_default(),
+            color: colors.at(i, None),
+            categories: s.cache.categories,
+            numeric,
+            values: s.cache.values,
+            sizes,
+            colors: points,
+        });
+    };
+    let title = if root.in_ns(ns::CX) {
+        let (chart, region) = extended(root)?;
+        let colors = SeriesColors::new(region, &|c| paint.color(c), paint.theme(), true);
+        for (i, s) in chart.series.into_iter().enumerate() {
+            push(s, &colors, i, false, Vec::new());
+        }
+        chart.title
+    } else {
+        let plot = root.path(ns::C, &["chart", "plotArea"])?;
+        let color = |c: &Color| paint.color_with_override(c, root.child(ns::C, "clrMapOvr"));
+        let mut offset = 0;
+        for group in groups(plot) {
+            let colors = SeriesColors::new(group, &color, paint.theme(), radial(group)).offset(offset);
+            let mut order: Vec<_> = group.children_named(ns::C, "ser").enumerate().collect();
+            order.sort_by_key(|(i, s)| series_order(s, *i));
+            offset += order.len();
+            let mut display = vec![0; order.len()];
+            for (i, (index, _)) in order.into_iter().enumerate() {
+                display[index] = i;
+            }
+            for (i, s) in group.children_named(ns::C, "ser").enumerate() {
+                let numeric = s.child(ns::C, "xVal").is_some()
+                    || s.child(ns::C, "cat").is_some_and(|cat| cat.elements().any(|e| e.local.starts_with("num")));
+                push(read_series(s), &colors, display[i], numeric, sizes(s));
+            }
+        }
+        read_chart(root)?.title
+    };
+    (!series.is_empty()).then_some(ChartInfo { title: title.unwrap_or_default(), series })
+}
+
+pub(super) fn groups(plot: &Element) -> impl Iterator<Item = &Element> {
+    plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart"))
+}
+pub(super) fn radial(group: &Element) -> bool {
+    matches!(group.local.as_str(), "pieChart" | "pie3DChart" | "doughnutChart" | "ofPieChart")
+}
+pub(super) fn series_order(s: &Element, i: usize) -> usize {
+    val(s, "order").and_then(|v| v.parse().ok()).unwrap_or(i)
+}
+
+pub(super) fn levels<'a>(root: &'a Element, series: &Element, category: bool) -> Option<&'a Element> {
+    let id = series.child(ns::CX, "dataId")?.attr("val")?;
+    root.child(ns::CX, "chartData")?
+        .children_named(ns::CX, "data")
+        .find(|d| d.attr("id") == Some(id))?
+        .elements()
+        .find(|d| pptx::chart::dimension(d, category))
+}
+
+pub(super) fn points(level: &Element) -> Vec<String> {
+    let mut result = vec![String::new(); level.attr("ptCount").and_then(|v| v.parse().ok()).unwrap_or(0).min(MAX_POINTS)];
+    for p in level.children_named(ns::CX, "pt") {
+        let Some(i) = p.attr("idx").and_then(|v| v.parse::<usize>().ok()).filter(|&i| i < MAX_POINTS) else { continue };
+        if result.len() <= i {
+            result.resize(i + 1, String::new());
+        }
+        result[i] = p.text();
+    }
+    result
+}
+
+/// Office 2016 stores data by id in chartData, separate from the series.
+pub(super) fn extended(root: &Element) -> Option<(Chart, &Element)> {
+    use ns::CX;
+    let ch = root.child(CX, "chart")?;
+    let region = ch.path(CX, &["plotArea", "plotAreaRegion"])?;
+    let text = |el: &Element| el.path(CX, &["tx", "txData", "v"]).or_else(|| el.path(CX, &["tx", "rich"])).map(Element::text);
+    let mut chart = Chart {
+        title: ch.child(CX, "title").and_then(text),
+        legend: ch.child(CX, "legend").map(|l| match l.attr("pos") {
+            Some("l") => LegendPosition::Left,
+            Some("t") => LegendPosition::Top,
+            Some("r") => LegendPosition::Right,
+            _ => LegendPosition::Bottom,
+        }),
+        ..Default::default()
+    };
+    let mut budget = MAX_POINTS * 6;
+    for s in region.children_named(CX, "series") {
+        let read = |category| levels(root, s, category).and_then(|d| d.child(CX, "lvl")).map(points).unwrap_or_default();
+        let categories = read(true);
+        let raw = read(false);
+        budget = budget.checked_sub(categories.len() + raw.len())?;
+        let values = raw.iter().map(|v| v.parse::<f64>().ok().filter(|v| v.is_finite())).collect();
+        chart.series.push(ChartSeries { cache: SeriesCache { name: text(s), categories, values }, ..Default::default() });
+    }
+    Some((chart, region))
+}

@@ -2,6 +2,7 @@
 //! transitions and animations stay in the package (and the slides' origins) for the PowerPoint
 //! layer.
 
+pub mod chart;
 mod read;
 mod write;
 
@@ -11,22 +12,42 @@ pub use write::write;
 use crate::opc::{rels::kind, Package};
 use crate::xml::{ns, Element};
 
-/// The chart reference in an ordinary DrawingML graphic frame.
+/// ChartEx frames have a picture for older versions of Office in mc:Fallback.
+fn graphic_frame(frame: &Element) -> Option<&Element> {
+    if frame.is(ns::MC, "AlternateContent") {
+        frame.child(ns::MC, "Choice")?.child(ns::P, "graphicFrame")
+    } else {
+        frame.is(ns::P, "graphicFrame").then_some(frame)
+    }
+}
+
+fn graphic_frame_mut(frame: &mut Element) -> Option<&mut Element> {
+    if frame.is(ns::MC, "AlternateContent") {
+        frame.child_mut(ns::MC, "Choice")?.child_mut(ns::P, "graphicFrame")
+    } else {
+        frame.is(ns::P, "graphicFrame").then_some(frame)
+    }
+}
+
 pub fn chart_element(frame: &Element) -> Option<&Element> {
-    frame.is(ns::P, "graphicFrame").then_some(())?;
-    frame.path(ns::A, &["graphic", "graphicData"])?.child(ns::C, "chart")
+    graphic_frame(frame)?.path(ns::A, &["graphic", "graphicData"])?.elements().find(|e| e.is(ns::C, "chart") || e.is(ns::CX, "chart"))
 }
 
 pub fn chart_element_mut(frame: &mut Element) -> Option<&mut Element> {
-    frame.is(ns::P, "graphicFrame").then_some(())?;
-    frame.child_mut(ns::A, "graphic")?.child_mut(ns::A, "graphicData")?.child_mut(ns::C, "chart")
+    graphic_frame_mut(frame)?
+        .child_mut(ns::A, "graphic")?
+        .child_mut(ns::A, "graphicData")?
+        .elements_mut()
+        .find(|e| e.is(ns::C, "chart") || e.is(ns::CX, "chart"))
 }
 
 /// Resolves a chart's slide-local id without following an external relationship.
 pub fn chart_target(pkg: &Package, slide_part: &str, frame: &Element) -> Option<String> {
-    let rid = chart_element(frame)?.attr_ns(ns::R, "id")?;
+    let el = chart_element(frame)?;
+    let rid = el.attr_ns(ns::R, "id")?;
     let rels = pkg.rels_shared(slide_part).ok()?;
-    pkg.target(slide_part, rels.get(rid).filter(|rel| rel.is(kind::CHART))?).filter(|part| pkg.has(part))
+    let kind = if el.in_ns(ns::CX) { "chartEx" } else { kind::CHART };
+    pkg.target(slide_part, rels.get(rid).filter(|rel| rel.is(kind))?).filter(|part| pkg.has(part))
 }
 
 /// What `p:spTree` holds besides shapes.

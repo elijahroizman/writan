@@ -6,9 +6,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use office_core::model::Value;
+use crate::model::Value;
 
-use crate::dates::{from_serial, DateSystem};
+use super::dates::{from_serial, DateSystem};
 
 /// The format codes behind Excel's built-in format numbers (US English). Numbers not listed
 /// are East Asian formats, shown as General here.
@@ -116,7 +116,7 @@ pub fn is_date_format(code: &str) -> bool {
     cached_sections(code).sections.first().is_some_and(|s| s.iter().any(|t| matches!(t, Token::Date(_) | Token::Elapsed(..))))
 }
 
-pub(crate) fn has_calendar_date(code: &str, n: f64) -> bool {
+pub fn has_calendar_date(code: &str, n: f64) -> bool {
     let cached = cached_sections(code);
     if cached.sections.is_empty() {
         return false;
