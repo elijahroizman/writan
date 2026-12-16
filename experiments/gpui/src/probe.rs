@@ -10,7 +10,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
         let t = Instant::now();
         app.open(vec![file("docx")], w, cx);
         let load = ms(t);
-        after_paint(w, cx, move |app, w, cx| {
+        timed_frames(w,cx,t,move |app,w,cx,open_frame|{
             let open = ms(t);
             let focused = w.is_window_active();
             let tab = app.tabs[0].word_mut().unwrap();
@@ -22,7 +22,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
             tab.doc.layout(&mut Host(w.text_system().clone()));
             let layout = ms(t) - insert;
             app.text_input_changed(w, cx);
-            after_paint(w, cx, move |app, w, cx| {
+            timed_frames(w,cx,t,move |app,w,cx,edit_frame|{
                 let edit = ms(t);
                 let tab = app.tabs[0].word_mut().unwrap();
                 let t = Instant::now();
@@ -34,7 +34,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     .sum::<f64>();
                 tab.scroll = (height + 18.) / 2.;
                 app.redraw(w, cx);
-                after_paint(w, cx, move |app, _, cx| {
+                timed_frames(w,cx,t,move |app,_,cx,scroll_frame|{
                     let scroll = ms(t);
                     let tab = app.tabs[0].word_mut().unwrap();
                     assert!(tab.scroll > 0. && tab.page > 0);
@@ -45,6 +45,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     tab.export(&file("txt")).unwrap();
                     let export = ms(t);
                     let result = json!({ "open": open, "load":load, "focused":focused, "pages": pages, "edit": edit,
+                        "firstCallback":{"open":open_frame,"edit":edit_frame,"scroll":scroll_frame},
                         "insert": insert, "layout": layout, "scroll": scroll, "save": save, "export": export });
                     document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
                     cx.notify();
@@ -55,6 +56,19 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
 }
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.
+}
+// Retain both frame intervals so a long second wait can be distinguished
+// from time spent before the first callback. Keep the same two-frame metric.
+fn timed_frames(
+    window: &mut Window,
+    cx: &Context<Workspace>,
+    start: Instant,
+    f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>, f64) + 'static,
+) {
+    cx.on_next_frame(window, move |_, w, cx| {
+        let first = ms(start);
+        cx.on_next_frame(w, move |app, w, cx| f(app, w, cx, first))
+    })
 }
 fn after_paint(
     window: &mut Window,

@@ -222,14 +222,18 @@ impl Workspace {
                 .mx(px(4.)),
         );
         if !home {
-            bar = bar.child(
-                button("Share", cx)
-                    .bg(rgba(0x0000000c))
-                    .text_color(rgb(INK))
-                    .px(px(11.))
-                    .mr(px(10.))
-                    .child("Share"),
-            );
+            if matches!(&self.tabs[self.active], File::Word(_))
+                || matches!(&self.tabs[self.active],File::Other(n) if matches!(n.model,Model::Sheet(_)|Model::Slides(_)))
+            {
+                bar = bar.child(
+                    button("Share", cx)
+                        .bg(rgba(0x0000000c))
+                        .text_color(rgb(INK))
+                        .px(px(11.))
+                        .mr(px(10.))
+                        .child("Share"),
+                );
+            }
             for (i, n) in ["PanelLeft", "PanelRight"].into_iter().enumerate() {
                 bar = bar.child(
                     tool(n, n, cx).when(self.visible(w.viewport_size().width)[i], |s| {

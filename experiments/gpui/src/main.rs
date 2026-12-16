@@ -318,32 +318,41 @@ impl Workspace {
         #[cfg(not(windows))]
         let _ = window;
 
-        // A request made inside WM_PAINT is cleared by GPUI's trailing
-        // ValidateRect. Run once on the foreground queue after the callback
-        // returns. Borrow the HWND there so a closed window is never used.
+        // An ordinary key can request paint immediately. If the window has
+        // an update region we may be inside GPUI's WM_PAINT callback, where
+        // its trailing ValidateRect would clear a new request.
         #[cfg(windows)]
-        if !self.paint_queued.replace(true) {
+        if !self.paint_queued.get() && !Self::invalidate(window, false) {
+            self.paint_queued.set(true);
             cx.spawn_in(window, async move |weak, cx| {
                 let _ = weak.update_in(cx, |app, window, _| {
                     app.paint_queued.set(false);
-                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                    if let Ok(handle) = HasWindowHandle::window_handle(&*window)
-                        && let RawWindowHandle::Win32(win) = handle.as_raw()
-                    {
-                        // SAFETY: the borrowed HWND is live for this call. A null rect
-                        // requests the client area without erasing or drawing inline.
-                        unsafe {
-                            windows_sys::Win32::Graphics::Gdi::InvalidateRect(
-                                win.hwnd.get() as *mut _,
-                                std::ptr::null(),
-                                0,
-                            );
-                        }
-                    }
+                    Self::invalidate(window, true);
                 });
             })
             .detach()
         }
+    }
+
+    #[cfg(windows)]
+    fn invalidate(window: &Window, queued: bool) -> bool {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::Graphics::Gdi::{GetUpdateRect, InvalidateRect};
+        if let Ok(handle) = HasWindowHandle::window_handle(window)
+            && let RawWindowHandle::Win32(win) = handle.as_raw()
+        {
+            let hwnd = win.hwnd.get() as *mut _;
+            // SAFETY: the window handle stays borrowed throughout both calls.
+            // The null rectangles query and invalidate the entire client area
+            // without drawing inline, erasing the background or retaining HWND.
+            unsafe {
+                if !queued && GetUpdateRect(hwnd, std::ptr::null_mut(), 0) != 0 {
+                    return false;
+                }
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+        }
+        true
     }
 
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {

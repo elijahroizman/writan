@@ -99,12 +99,29 @@ fn edit_pages(pdf: &mut lopdf::Document, changes: &[Change]) -> Result<()> {
                 ids.remove(i);
             }
             Change::Duplicate(_) => {
-                let page = pdf.get_object(id)?.as_dict()?;
-                ensure!(
-                    !page.has(b"Annots"),
-                    "Duplicating a page with annotations is unavailable"
-                );
-                let copy = pdf.add_object(page.clone());
+                let mut page = pdf.get_object(id)?.as_dict()?.clone();
+                let copy = pdf.new_object_id();
+                if page.has(b"Annots") {
+                    let entries = page.get_deref(b"Annots", pdf)?.as_array()?.clone();
+                    let mut copies = Vec::with_capacity(entries.len());
+                    for entry in entries {
+                        let mut annotation = pdf.dereference(&entry)?.1.as_dict()?.clone();
+                        // Never duplicate a form field or attach replies and
+                        // popups to a different page's annotation chain.
+                        ensure!(
+                            annotation.get(b"Subtype")?.as_name()? != b"Widget"
+                                && ![b"Popup".as_slice(), b"IRT", b"Parent", b"StructParent"]
+                                    .iter()
+                                    .any(|key| annotation.has(key)),
+                            "This page contains form fields or connected annotations"
+                        );
+                        annotation.remove(b"NM");
+                        annotation.set("P", copy);
+                        copies.push(Object::Reference(pdf.add_object(annotation)));
+                    }
+                    page.set("Annots", Object::Array(copies));
+                }
+                pdf.objects.insert(copy, Object::Dictionary(page));
                 ids.insert(i + 1, copy);
             }
             Change::Move(_, j) => {
@@ -435,6 +452,17 @@ mod tests {
                 .len(),
             1
         );
+        p.command("Duplicate")?;
+        assert_eq!(p.image, reopened.image);
+        let cloned = lopdf::Document::load_mem(&p.bytes("pdf")?)?;
+        let ids = cloned.get_pages();
+        for page in [1, 2] {
+            let id = ids[&page];
+            let annotations = cloned.get_page_annotations(id)?;
+            assert_eq!(annotations.len(), 1);
+            assert_eq!(annotations[0].get(b"P")?.as_reference()?, id);
+        }
+        p.command("Undo")?;
         p.command("Undo")?;
         assert_eq!(p.image, before);
         p.command("Redo")?;
