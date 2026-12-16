@@ -1,4 +1,4 @@
-name: GPUI experiment
+name: Build pinned desktop baseline
 on:
   push:
     branches: [t3/experimental-gpui-rewrite]
@@ -17,6 +17,18 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             suffix: .exe
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            suffix: .exe
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            suffix: ''
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            suffix: ''
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            suffix: ''
           - os: macos-latest
             target: x86_64-apple-darwin
             suffix: ''
@@ -32,6 +44,11 @@ jobs:
           ref: f45f01ff8bc7fb66cf48898808b37408feb3d17c
           path: main
           persist-credentials: false
+      - name: Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev patchelf
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -40,6 +57,7 @@ jobs:
           targets: wasm32-unknown-unknown,${{ matrix.target }}
       - uses: swatinem/rust-cache@v2
         with:
+          key: ${{ matrix.target }}
           workspaces: |
             main/src-tauri
             main/crates
