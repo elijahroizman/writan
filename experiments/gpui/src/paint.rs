@@ -330,7 +330,7 @@ impl Tab {
         let select = rgba(0x4184ed50);
         let caret = rgb(0x2462cd);
         let v = &mut self.doc;
-        v.layout(&mut host);
+        // Workspace lays out the active Word document before painting.
         self.caret_rect = None;
         let overlay = v.overlay(&mut host);
         let sizes = v.page_sizes();
@@ -422,4 +422,184 @@ pub fn add_fonts(cx: &App) {
     cx.text_system()
         .add_fonts(fonts)
         .expect("register Office fonts");
+}
+
+fn index_at(n: u32, at: f64, edge: impl Fn(u32) -> f64) -> u32 {
+    let (mut lo, mut hi) = (0, n);
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if edge(mid) <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+impl Painter<'_> {
+    fn outline(&mut self, x: f64, y: f64, w: f64, h: f64) {
+        let d = 1.5 / self.scale;
+        for (x, y, w, h) in [
+            (x, y, w, d),
+            (x, y, d, h),
+            (x + w, y, d, h),
+            (x, y + h, w + d, d),
+        ] {
+            self.rect(x, y, w, h, rgb(0x316ada))
+        }
+    }
+    fn label(&mut self, x: f64, y: f64, text: &str) {
+        let line = shape(
+            self.window.text_system(),
+            font("Arial"),
+            11.,
+            text,
+            rgb(0x62646b),
+        );
+        let size = line.ascent + line.descent;
+        let pos = self.point(x, y) - point(line.width / 2., size / 2.);
+        let _ = line.paint(pos, size, TextAlign::Center, None, self.window, self.cx);
+    }
+}
+use crate::{Model, Native};
+impl Native {
+    pub fn reveal_cell(&mut self, viewport: Size<Pixels>) {
+        let Model::Sheet(s) = &mut self.model else {
+            return;
+        };
+        let sel = s.selection();
+        let (r, c) = sel.focus;
+        let g = s.grid(sel.sheet);
+        let width = (f32::from(viewport.width) as f64 - 46.) / self.zoom;
+        let height = (f32::from(viewport.height) as f64 - 24.) / self.zoom;
+        self.offset.0 = self.offset.0.max(g.x(c + 1) - width).min(g.x(c)).max(0.);
+        self.offset.1 = self.offset.1.max(g.y(r + 1) - height).min(g.y(r)).max(0.);
+    }
+    pub fn pointer(
+        &mut self,
+        position: Point<Pixels>,
+        down: Option<&MouseDownEvent>,
+        host: &mut Host,
+    ) -> bool {
+        let pos = position - self.origin;
+        let (x, y) = (
+            f32::from(pos.x) as f64 / self.zoom,
+            f32::from(pos.y) as f64 / self.zoom,
+        );
+        let extend = down.is_none_or(|e| e.modifiers.shift);
+        let double = down.is_some_and(|e| e.click_count > 1);
+        match &mut self.model {
+            Model::Sheet(s) => {
+                let sel = s.selection();
+                let g = s.grid(sel.sheet);
+                let next = (
+                    index_at(g.rows, y, |i| g.y(i)),
+                    index_at(g.cols, x, |i| g.x(i)),
+                );
+                s.select(sel.sheet, if extend { sel.anchor } else { next }, next);
+                return double;
+            }
+            Model::Slides(v) => {
+                if down.is_some() {
+                    self.drag = None;
+                    if let Some(id) = v.press(host, x, y, extend) {
+                        if double || v.selection().editing.is_some() {
+                            v.begin_edit(host, id, Some((x, y)));
+                        } else {
+                            self.drag = Some((x, y))
+                        }
+                    }
+                } else if let Some((a, b)) = self.drag {
+                    let ids = v.selection().frames.clone();
+                    v.move_frames(host, &ids, x - a, y - b);
+                    self.drag = Some((x, y))
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+    pub fn paint(&mut self, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        let mut host = Host(window.text_system().clone());
+        let (width, height) = (
+            f32::from(b.size.width) as f64,
+            f32::from(b.size.height) as f64,
+        );
+        let mut p = Painter {
+            window,
+            cx,
+            origin: b.origin,
+            scale: self.zoom,
+        };
+        match &mut self.model {
+            Model::Sheet(s) => {
+                let sel = s.selection();
+                let sheet = sel.sheet;
+                let g = s.grid(sheet);
+                let z = self.zoom;
+                let (w, h) = ((width - 46.) / z, (height - 24.) / z);
+                let x = self.offset.0.clamp(0., (g.x(g.cols) - w).max(0.));
+                let y = self.offset.1.clamp(0., (g.y(g.rows) - h).max(0.));
+                self.offset = (x, y);
+                let c0 = index_at(g.cols, x, |i| g.x(i));
+                let c1 = index_at(g.cols, x + w, |i| g.x(i)) + 1;
+                let r0 = index_at(g.rows, y, |i| g.y(i));
+                let r1 = index_at(g.rows, y + h, |i| g.y(i)) + 1;
+                self.origin = p.point(46. / z - x, 24. / z - y);
+                p.origin = self.origin;
+                let scene = s.paint(&mut host, sheet, r0, r1, c0, c1);
+                self.styles.extend(s.new_styles());
+                p.items(&scene.items, &self.styles, s.doc());
+                let range = sel.range();
+                let g = s.grid(sheet);
+                let (a, b) = (g.x(range.start.col), g.y(range.start.row));
+                let (sw, sh) = (g.x(range.end.col + 1) - a, g.y(range.end.row + 1) - b);
+                p.rect(a, b, sw, sh, rgba(0x4084ed18));
+                p.outline(a, b, sw, sh);
+                let bg = rgb(0xf6f6f7);
+                p.rect(x - 46. / z, y - 24. / z, width / z, 24. / z, bg);
+                for i in c0..c1 {
+                    if g.width(i) > 0. {
+                        p.label(
+                            g.x(i) + g.width(i) / 2.,
+                            y - 12. / z,
+                            &office_core::model::CellRef::column_name(i),
+                        )
+                    }
+                }
+                p.rect(x - 46. / z, y - 24. / z, 46. / z, height / z, bg);
+                for i in r0..r1 {
+                    if g.height(i) > 0. {
+                        p.label(x - 23. / z, g.y(i) + g.height(i) / 2., &(i + 1).to_string())
+                    }
+                }
+            }
+            Model::Slides(v) => {
+                let (w, h) = v.size();
+                if self.fit {
+                    self.zoom = ((width - 48.) / w).min((height - 48.) / h).clamp(0.1, 4.)
+                }
+                let z = self.zoom;
+                p.scale = z;
+                let dx = ((width / z - w) / 2.).max(0.);
+                let dy = ((height / z - h) / 2.).max(0.);
+                self.offset.0 = self.offset.0.clamp(0., (w - width / z).max(0.));
+                self.offset.1 = self.offset.1.clamp(0., (h - height / z).max(0.));
+                self.origin = p.point(dx - self.offset.0, dy - self.offset.1);
+                p.origin = self.origin;
+                p.rect(0., 0., w, h, rgb(0xffffff));
+                let scene = v.paint(&mut host, v.selection().active);
+                self.styles.extend(v.new_styles());
+                p.items(&scene.items, &self.styles, &v.doc);
+                for (_, b) in v.selected_boxes(&mut host) {
+                    p.outline(b.x, b.y, b.w, b.h)
+                }
+                if let Some(t) = v.text_overlay(&mut host) {
+                    for (x, y, w, h) in t.rects {
+                        p.rect(x, y, w, h, rgba(0x4184ed50))
+                    }
+                    if let Some((x, y, h)) = t.caret {
+                        p.rect(x, y, 1.5 / z, h, rgb(0x2462cd))
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }

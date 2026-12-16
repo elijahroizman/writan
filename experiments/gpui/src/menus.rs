@@ -20,6 +20,10 @@ pub fn install(cx: &mut App) {
         ]),
         Menu::new("File").items([
             MenuItem::action("New Document", Command("Document")),
+            item("Workbook"),
+            item("Presentation"),
+            item("Markdown"),
+            item("Plain text"),
             item("Open"),
             MenuItem::separator(),
             item("Save"),

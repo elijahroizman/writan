@@ -11,7 +11,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
         app.open(vec![file("docx")], w, cx);
         after_paint(w, cx, move |app, w, cx| {
             let open = ms(t);
-            let tab = &mut app.tabs[0];
+            let tab = app.tabs[0].word_mut().unwrap();
             let pages = tab.doc.page_count();
             assert!(!tab.styles.is_empty());
             let t = Instant::now();
@@ -22,7 +22,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
             cx.notify();
             after_paint(w, cx, move |app, w, cx| {
                 let edit = ms(t);
-                let tab = &mut app.tabs[0];
+                let tab = app.tabs[0].word_mut().unwrap();
                 let t = Instant::now();
                 let height = tab
                     .doc
@@ -34,7 +34,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                 cx.notify();
                 after_paint(w, cx, move |app, _, cx| {
                     let scroll = ms(t);
-                    let tab = &mut app.tabs[0];
+                    let tab = app.tabs[0].word_mut().unwrap();
                     assert!(tab.scroll > 0. && tab.page > 0);
                     let t = Instant::now();
                     tab.save_copy(&file("saved.docx")).unwrap();

@@ -1,3 +1,5 @@
+#[path = "native_ui.rs"]
+mod native_ui;
 // Geometry and colors follow src/styles/app.css and the Word inspector.
 use super::*;
 use icons::icon;
@@ -167,7 +169,7 @@ impl Workspace {
                             a.activate(i, w, cx)
                         }
                     }))
-                    .child(icon("FileText").text_color(rgb(SECONDARY)))
+                    .child(icon(t.icon()).text_color(rgb(SECONDARY)))
                     .child(div().max_w(px(170.)).truncate().child(t.title()))
                     .child(
                         row()
@@ -185,7 +187,7 @@ impl Workspace {
                                 }
                             }))
                             .when_else(
-                                t.doc.is_dirty(),
+                                t.dirty(cx),
                                 |e| e.child("•"),
                                 |e| e.child(icon("X").size(px(12.))),
                             ),
@@ -262,7 +264,9 @@ impl Workspace {
                     .hover(|s| s.bg(rgb(FIELD)))
                     .child(div().truncate().child(label))
                     .on_click(cx.listener(move |a, _, w, cx| {
-                        let t = &mut a.tabs[a.active];
+                        let Some(t) = a.tabs.get_mut(a.active).and_then(File::word_mut) else {
+                            return;
+                        };
                         t.doc.exit_header_footer();
                         t.doc
                             .set_selection(Selection::caret(Pos::new(path.clone(), 0)));
@@ -765,7 +769,24 @@ impl Workspace {
                     )
                     .child(tool("Browse", "FolderOpen", cx)),
             )
-            .child(item("Document", "FileText", cx).flex_none().mt(px(16.)))
+            .child(
+                row()
+                    .mt(px(16.))
+                    .gap(px(8.))
+                    .flex_wrap()
+                    .justify_center()
+                    .children(
+                        [
+                            ("Document", "FileText"),
+                            ("Presentation", "Presentation"),
+                            ("Workbook", "FileSpreadsheet"),
+                            ("Markdown", "FileCode"),
+                            ("Plain text", "NotepadText"),
+                        ]
+                        .into_iter()
+                        .map(|(label, icon)| item(label, icon, cx).flex_none()),
+                    ),
+            )
             .child(
                 col()
                     .mt(px(56.))
@@ -840,12 +861,23 @@ impl Workspace {
                 );
         }
         let (x, y, items): (f32, f32, &[&str]) = match self.menu.as_str() {
-            "New" => (160., 38., &["Document", "Open"]),
+            "New" => (
+                160.,
+                38.,
+                &[
+                    "Document",
+                    "Presentation",
+                    "Workbook",
+                    "Markdown",
+                    "Plain text",
+                    "Open",
+                ],
+            ),
             "File" => (
                 8.,
                 38.,
                 &[
-                    "Document",
+                    "New",
                     "Open",
                     "Save",
                     "Save As",
@@ -900,7 +932,7 @@ impl Workspace {
             .id("list")
             .overflow_y_scroll();
         if self.menu == "Style"
-            && let Some(t) = self.tabs.get(self.active)
+            && let Some(t) = self.tabs.get(self.active).and_then(File::word)
         {
             for opt in t.doc.style_options() {
                 list = list.child(
@@ -932,7 +964,9 @@ impl Render for Workspace {
             .rounded(px(14.))
             .bg(rgb(PANEL))
             .overflow_hidden();
-        if let Some(t) = self.tabs.get_mut(self.active) {
+        if let Some(File::Other(_)) = self.tabs.get(self.active) {
+            body = body.child(self.native_body([l, r], w, cx));
+        } else if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             w.set_window_title(&format!("{} — Writan", t.title()));
             t.doc.layout(&mut Host(w.text_system().clone()));
             if office_math::font_wanted() && !office_math::has_font() {
@@ -968,7 +1002,7 @@ impl Render for Workspace {
                 start += h + 18.;
             }
             t.page = page;
-            let t = &self.tabs[self.active];
+            let t = self.tabs[self.active].word().unwrap();
             if l {
                 body = body.child(self.outline(t, cx))
             }

@@ -19,7 +19,19 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             suffix: .exe
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            suffix: .exe
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            suffix: ''
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            suffix: ''
           - os: macos-latest
+            target: aarch64-apple-darwin
+            suffix: ''
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             suffix: ''
     runs-on: ${{ matrix.os }}
@@ -31,11 +43,20 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Linux desktop and software rendering
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-x11-dev libxdo-dev libfontconfig1-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers xvfb xauth libwebkit2gtk-4.1-0 libayatana-appindicator3-1
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: swatinem/rust-cache@v2
         with:
+          key: ${{ matrix.target }}
           workspaces: experiments/gpui
       - run: cargo build --locked --release --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
@@ -44,72 +65,36 @@ jobs:
           path: experiments/gpui/target/${{ matrix.target }}/release/writan-gpui${{ matrix.suffix }}
           if-no-files-found: error
       - run: cargo test --locked --release --target ${{ matrix.target }}
-      - name: Try a rendered Word document on the hosted desktop
-        timeout-minutes: 3
-        run: |
-          python3 ../../tests/stress/perf/generate.py
-          python3 bench/window.py target/${{ matrix.target }}/release/writan-gpui${{ matrix.suffix }} ../../tests/stress/perf/generated/normal-document.docx
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: desktop-${{ matrix.target }}
-          path: experiments/gpui/desktop-report/*
-          if-no-files-found: warn
-  paired:
-    needs: native
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15-intel
-            target: x86_64-apple-darwin
-            suffix: ''
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            suffix: ''
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            suffix: .exe
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - uses: actions/download-artifact@v4
-        with:
-          name: gpui-${{ matrix.target }}
-          path: bin
-      # Both instrumented main binaries were built from f45f01ff8bc7fb66cf48898808b37408feb3d17c.
+      # Instrumented main was built once at f45f01ff8bc7fb66cf48898808b37408feb3d17c.
       - uses: actions/download-artifact@v4
         with:
           name: main-${{ matrix.target }}
-          path: bin
-          run-id: 49721000845
+          path: experiments/gpui/bin
+          run-id: 49728746811
           github-token: ${{ github.token }}
-      - run: |
+      - name: Compare both apps on this desktop
+        timeout-minutes: 12
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+        run: |
           python -c 'import platform; print(platform.platform(), platform.machine())'
-          if [[ "$RUNNER_OS" == Windows ]]; then
+          if [[ "$RUNNER_OS" != macOS ]]; then
             python -m pip install psutil==7.2.2
           else
-            chmod +x bin/writan bin/writan-gpui
             system_profiler SPDisplaysDataType
           fi
-          python tests/stress/perf/generate.py
-          python experiments/gpui/bench/desktop.py paired tests/stress/perf/generated/normal-document.docx bin/writan${{ matrix.suffix }} bin/writan-gpui${{ matrix.suffix }}
+          if [[ "$RUNNER_OS" != Windows ]]; then chmod +x bin/writan; fi
+          python ../../tests/stress/perf/generate.py
+          display=()
+          if [[ "$RUNNER_OS" == Linux ]]; then display=(xvfb-run -a -s "-screen 0 1440x1000x24"); fi
+          "${display[@]}" python bench/desktop.py paired ../../tests/stress/perf/generated/normal-document.docx bin/writan${{ matrix.suffix }} target/${{ matrix.target }}/release/writan-gpui${{ matrix.suffix }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: paired-${{ matrix.os }}
           path: |
-            paired/measurements.json
-            paired/host.json
-            paired/*/launch.log
-            paired/*/word.txt
-            paired/*/word.saved.docx
+            experiments/gpui/paired/measurements.json
+            experiments/gpui/paired/host.json
+            experiments/gpui/paired/*/launch.log
+            experiments/gpui/paired/*/word.txt
+            experiments/gpui/paired/*/word.saved.docx

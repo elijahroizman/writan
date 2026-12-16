@@ -12,6 +12,11 @@ gpui-component = "=1.0.0"
 office-core = { path = "../../crates/office-core" }
 office-engine = { path = "../../crates/office-engine" }
 office-word = { path = "../../crates/office-word" }
+office-sheets = { path = "../../crates/office-sheets" }
+office-slides = { path = "../../crates/office-slides" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "gif", "bmp", "ico"] }
+hayro = "0.10"
+lopdf = {version = "0.43", default-features = false}
 office-math = { path = "../../crates/office-math" }
 office-pdf = { path = "../../crates/office-pdf" }
 office-images-wasm = { path = "../../crates/office-images-wasm" }

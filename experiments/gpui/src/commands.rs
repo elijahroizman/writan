@@ -16,7 +16,7 @@ impl Workspace {
             "Maximize" => return w.zoom_window(),
             "Full screen" => return w.toggle_fullscreen(),
             "Quit" => {
-                if let Some(i) = self.tabs.iter().position(|t| t.doc.is_dirty()) {
+                if let Some(i) = self.tabs.iter().position(|t| t.dirty(cx)) {
                     self.activate(i, w, cx);
                     self.action("Close", w, cx);
                 } else {
@@ -35,7 +35,7 @@ impl Workspace {
                 return;
             }
             "About" => {
-                self.status = "Writan · Experimental GPUI Word build".into();
+                self.status = "Writan · GPUI desktop preview".into();
                 return;
             }
             "PanelLeft" | "PanelRight" | "Outline" | "Inspector" => {
@@ -74,7 +74,11 @@ impl Workspace {
         {
             return self.open(vec![self.recent[i].clone()], w, cx);
         }
-        let Some(t) = self.tabs.get_mut(self.active) else {
+        if matches!(self.tabs.get(self.active), Some(File::Other(_))) {
+            self.native_command(cmd, w, cx);
+            return;
+        }
+        let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) else {
             return;
         };
         let v = &mut t.doc;
@@ -181,10 +185,14 @@ impl Workspace {
         }
     }
     pub fn apply_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.tabs.get(self.active), Some(File::Other(_))) {
+            self.native_apply(w, cx);
+            return;
+        }
         let Some((name, first, second)) = &self.dialog else {
             return;
         };
-        let Some(t) = self.tabs.get_mut(self.active) else {
+        let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) else {
             return;
         };
         let value = first.read(cx).value();
@@ -218,7 +226,8 @@ impl Workspace {
                 a.busy = false;
                 if let Ok(Ok(Some(paths))) = result
                     && let Some(path) = paths.first()
-                    && let Err(e) = picture(&mut a.tabs[a.active].doc, path)
+                    && let Some(tab) = a.tabs.get_mut(a.active).and_then(File::word_mut)
+                    && let Err(e) = picture(&mut tab.doc, path)
                 {
                     a.status = e.to_string()
                 }

@@ -1,0 +1,286 @@
+use anyhow::{Result, bail, ensure};
+
+use hayro::hayro_syntax::Pdf;
+use std::{io::Cursor, sync::Arc};
+
+pub trait Surface {
+    fn png(data: Vec<u8>) -> Self;
+    fn svg(data: Vec<u8>) -> Self;
+}
+pub struct Picture<S> {
+    data: Arc<[u8]>,
+    pub image: S,
+    pub page: usize,
+    pub count: usize,
+    pub dimensions: (u32, u32),
+    document: Option<Pdf>,
+    changes: Vec<Change>,
+    undone: Vec<Change>,
+    saved: Vec<Change>,
+    kind: String,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    Rotate(usize),
+    Remove(usize),
+    Flip,
+}
+impl<S: Surface> Picture<S> {
+    pub fn open(ext: &str, data: Arc<[u8]>) -> Result<Self> {
+        let document = if ext == "pdf" {
+            Some(Pdf::new(data.to_vec()).map_err(|e| anyhow::anyhow!("PDF: {e:?}"))?)
+        } else {
+            None
+        };
+        let count = document.as_ref().map_or(1, |p| p.pages().len());
+        ensure!(count > 0, "Empty PDF");
+        let (image, dimensions) = if let Some(pdf) = &document {
+            render(pdf, 0)?
+        } else {
+            match ext {
+                "svg" => (S::svg(data.to_vec()), (800, 600)),
+                "emf" | "wmf" => {
+                    let art = office_images_wasm::convert_metafile_bytes(&data)
+                        .map_err(|_| anyhow::anyhow!("Invalid metafile"))?;
+                    (S::svg(art.svg), (800, 600))
+                }
+                _ => bitmap(&decode(&data)?)?,
+            }
+        };
+        Ok(Self {
+            data,
+            image,
+            dimensions,
+            page: 0,
+            count,
+            document,
+            changes: vec![],
+            undone: vec![],
+            saved: vec![],
+            kind: ext.into(),
+        })
+    }
+    pub fn pdf(&self) -> bool {
+        self.document.is_some()
+    }
+    pub fn dirty(&self) -> bool {
+        self.changes != self.saved
+    }
+    pub fn text(&self) -> Result<String> {
+        ensure!(self.pdf(), "Text extraction requires a PDF");
+        let pdf = lopdf::Document::load_mem(&self.bytes("pdf")?)?;
+        Ok(pdf.extract_text(&pdf.get_pages().keys().copied().collect::<Vec<_>>())?)
+    }
+    fn raster(&self) -> Result<image::DynamicImage> {
+        ensure!(
+            matches!(
+                self.kind.as_str(),
+                "jpg" | "jpeg" | "png" | "bmp" | "webp" | "tiff" | "tif" | "ico"
+            ),
+            "This image format is read-only"
+        );
+        let mut im = decode(&self.data)?;
+        for change in &self.changes {
+            im = match change {
+                Change::Rotate(_) => im.rotate90(),
+                Change::Flip => im.fliph(),
+                _ => unreachable!(),
+            };
+        }
+        Ok(im)
+    }
+    pub fn bytes(&self, ext: &str) -> Result<Vec<u8>> {
+        if self.changes.is_empty() {
+            return Ok(self.data.to_vec());
+        }
+        let mut out = Cursor::new(Vec::new());
+        if self.pdf() {
+            let mut pdf = lopdf::Document::load_mem(&self.data)?;
+            ensure!(!pdf.is_encrypted(), "Encrypted PDF");
+            for change in &self.changes {
+                match *change {
+                    Change::Remove(i) => pdf.delete_pages(&[i as u32 + 1]),
+                    Change::Rotate(i) => {
+                        let id = *pdf
+                            .get_pages()
+                            .get(&(i as u32 + 1))
+                            .ok_or_else(|| anyhow::anyhow!("Missing page"))?;
+                        let page = pdf.get_object_mut(id)?.as_dict_mut()?;
+                        let rot = page.get(b"Rotate").and_then(|r| r.as_i64()).unwrap_or(0);
+                        page.set("Rotate", (rot.rem_euclid(360) + 90) % 360);
+                    }
+                    Change::Flip => bail!("Flip is only available on pictures"),
+                }
+            }
+            pdf.save_to(&mut out)?;
+        } else {
+            let format = image::ImageFormat::from_extension(ext)
+                .ok_or_else(|| anyhow::anyhow!("Unknown image format"))?;
+            let mut im = self.raster()?;
+            if format == image::ImageFormat::Jpeg {
+                im = image::DynamicImage::ImageRgb8(im.to_rgb8())
+            }
+            im.write_to(&mut out, format)?;
+        }
+        Ok(out.into_inner())
+    }
+    // Replay edits from the original bytes, even across save. This preserves
+    // undo and avoids encoding an already re-encoded JPEG a second time.
+    pub fn mark_saved(&mut self) {
+        self.saved.clone_from(&self.changes)
+    }
+    pub fn go(&mut self, i: usize) -> Result<()> {
+        if let Some(pdf) = &self.document {
+            let page = i.min(self.count - 1);
+            (self.image, self.dimensions) = render(pdf, page)?;
+            self.page = page;
+        }
+        Ok(())
+    }
+    pub fn command(&mut self, cmd: &str) -> Result<()> {
+        let old = (self.changes.clone(), self.undone.clone());
+        match cmd {
+            "Previous" => return self.go(self.page.saturating_sub(1)),
+            "Next" => return self.go(self.page + 1),
+            "Undo" => {
+                if let Some(a) = self.changes.pop() {
+                    self.undone.push(a)
+                } else {
+                    return Ok(());
+                }
+            }
+            "Redo" => {
+                if let Some(a) = self.undone.pop() {
+                    self.changes.push(a)
+                } else {
+                    return Ok(());
+                }
+            }
+            _ => {
+                let change = match cmd {
+                    "Rotate right" => Change::Rotate(self.page),
+                    "Flip horizontal" if !self.pdf() => Change::Flip,
+                    "Delete page" if self.pdf() && self.count > 1 => Change::Remove(self.page),
+                    _ => bail!("Action unavailable for this file"),
+                };
+                self.changes.push(change);
+                self.undone.clear()
+            }
+        }
+        if let Err(e) = self.refresh() {
+            (self.changes, self.undone) = old;
+            return Err(e);
+        }
+        Ok(())
+    }
+    fn refresh(&mut self) -> Result<()> {
+        if self.pdf() {
+            let doc = Pdf::new(self.bytes("pdf")?).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            let count = doc.pages().len();
+            ensure!(count > 0, "No pages left");
+            let page = self.page.min(count - 1);
+            (self.image, self.dimensions) = render(&doc, page)?;
+            self.count = count;
+            self.page = page;
+            self.document = Some(doc);
+        } else {
+            (self.image, self.dimensions) = bitmap(&self.raster()?)?;
+        }
+        Ok(())
+    }
+}
+fn decode(bytes: &[u8]) -> Result<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    Ok(reader.decode()?)
+}
+type Bitmap<S> = (S, (u32, u32));
+fn bitmap<S: Surface>(im: &image::DynamicImage) -> Result<Bitmap<S>> {
+    let mut out = Cursor::new(Vec::new());
+    im.write_to(&mut out, image::ImageFormat::Png)?;
+    Ok((S::png(out.into_inner()), (im.width(), im.height())))
+}
+fn render<S: Surface>(pdf: &Pdf, i: usize) -> Result<Bitmap<S>> {
+    let p = &pdf.pages()[i];
+    let (w, h) = p.render_dimensions();
+    ensure!(
+        w.is_finite() && h.is_finite() && w > 0. && h > 0.,
+        "Invalid PDF page"
+    );
+    let scale = (3072. / w.max(h)).min(1.75);
+    let settings = hayro::PixmapSettings {
+        x_scale: scale,
+        y_scale: scale,
+        bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+    };
+    let pixmap = hayro::render(
+        p,
+        &hayro::RenderCache::new(),
+        &Default::default(),
+        &Default::default(),
+        &settings,
+    );
+    Ok((S::png(pixmap.into_png()?), (w as u32, h as u32)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    impl Surface for Vec<u8> {
+        fn png(data: Vec<u8>) -> Self {
+            data
+        }
+        fn svg(data: Vec<u8>) -> Self {
+            data
+        }
+    }
+    #[test]
+    fn image_history_across_save() -> Result<()> {
+        let mut im = image::RgbImage::new(3, 2);
+        im.put_pixel(0, 0, image::Rgb([255, 0, 0]));
+        let (bytes, _) = bitmap::<Vec<u8>>(&im.into())?;
+        let mut p = Picture::<Vec<u8>>::open("png", bytes.clone().into())?;
+        p.command("Rotate right")?;
+        assert_eq!(p.dimensions, (2, 3));
+        assert_eq!(decode(&p.bytes("png")?)?.to_rgb8().get_pixel(1, 0)[0], 255);
+        p.mark_saved();
+        assert!(!p.dirty());
+        p.command("Undo")?;
+        assert!(p.dirty());
+        assert_eq!(p.bytes("png")?, bytes);
+        p.command("Redo")?;
+        assert!(!p.dirty());
+        p.command("Flip horizontal")?;
+        assert_eq!(decode(&p.bytes("png")?)?.to_rgb8().get_pixel(0, 0)[0], 255);
+        Ok(())
+    }
+
+    #[test]
+    fn pdf_page_edits_round_trip() -> Result<()> {
+        let mut word = crate::Tab::blank();
+        word.doc.insert_text("First");
+        word.doc.page_break();
+        word.doc.insert_text("Second");
+        let bytes = word.pdf(&mut office_engine::measure::FixedMeasurer::default())?;
+        let mut p = Picture::<Vec<u8>>::open("pdf", bytes.into())?;
+        assert_eq!(p.count, 2);
+        let (w, h) = p.dimensions;
+        p.command("Rotate right")?;
+        assert_eq!(p.dimensions, (h, w));
+        p.command("Next")?;
+        p.command("Delete page")?;
+        assert_eq!((p.page, p.count), (0, 1));
+        assert!(p.command("Delete page").is_err());
+        let saved = p.bytes("pdf")?;
+        let reopened = Picture::<Vec<u8>>::open("pdf", saved.into())?;
+        assert_eq!(reopened.dimensions, (h, w));
+        assert_eq!(reopened.count, 1);
+        p.command("Undo")?;
+        assert_eq!(p.count, 2);
+        p.command("Redo")?;
+        assert_eq!(p.count, 1);
+        Ok(())
+    }
+}

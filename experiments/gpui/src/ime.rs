@@ -1,5 +1,6 @@
 // Native text services address UTF-16 ranges. Word uses byte positions within a
 // paragraph. Keep an IME's surrounding context local to the current paragraph.
+use crate::File;
 use crate::{Tab, Workspace};
 use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window};
 use office_engine::{
@@ -75,7 +76,7 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let s = self.tabs.get(self.active)?.paragraph()?;
+        let s = self.tabs.get(self.active)?.word()?.paragraph()?;
         let a = byte(&s, r.start);
         let b = byte(&s, r.end);
         *actual = Some(units(&s, a)..units(&s, b));
@@ -87,7 +88,7 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let t = self.tabs.get(self.active)?;
+        let t = self.tabs.get(self.active)?.word()?;
         let s = t.paragraph()?;
         let sel = t.doc.selection();
         let (a, b) = sel.ordered();
@@ -108,7 +109,7 @@ impl EntityInputHandler for Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(t) = self.tabs.get_mut(self.active) {
+        if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             t.select_units(range);
             w.notify_text_selection_changed(&self.focus);
             cx.notify()
@@ -118,16 +119,17 @@ impl EntityInputHandler for Workspace {
         Some(
             self.tabs
                 .get(self.active)?
+                .word()?
                 .paragraph()?
                 .encode_utf16()
                 .count(),
         )
     }
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        self.tabs.get(self.active)?.marked.clone()
+        self.tabs.get(self.active)?.word()?.marked.clone()
     }
     fn unmark_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(t) = self.tabs.get_mut(self.active) {
+        if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             t.marked = None;
             w.notify_text_input_changed(&self.focus);
             cx.notify()
@@ -143,7 +145,7 @@ impl EntityInputHandler for Workspace {
         if self.busy || self.dialog.is_some() {
             return;
         }
-        if let Some(t) = self.tabs.get_mut(self.active) {
+        if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             t.insert(r, s, false, None);
             t.reveal(w);
             self.text_input_changed(w, cx)
@@ -160,7 +162,7 @@ impl EntityInputHandler for Workspace {
         if self.busy || self.dialog.is_some() {
             return;
         }
-        if let Some(t) = self.tabs.get_mut(self.active) {
+        if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             t.insert(r, s, true, sel);
             t.reveal(w);
             self.text_input_changed(w, cx)
@@ -173,7 +175,7 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        self.tabs.get(self.active)?.caret_rect
+        self.tabs.get(self.active)?.word()?.caret_rect
     }
     fn character_index_for_point(
         &mut self,

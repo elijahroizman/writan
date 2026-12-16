@@ -1,5 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod check;
+mod file;
+mod native;
+mod picture;
+mod source;
+use file::{File, Model, Native};
 mod commands;
 mod document;
 mod icons;
@@ -21,7 +26,7 @@ use std::path::PathBuf;
 
 struct Workspace {
     focus: FocusHandle,
-    tabs: Vec<Tab>,
+    tabs: Vec<File>,
     active: usize,
     status: String,
     bounds: Bounds<Pixels>,
@@ -38,7 +43,7 @@ struct Workspace {
 }
 
 impl Workspace {
-    fn show(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+    fn show(&mut self, tab: File, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.push(tab);
         self.activate(self.tabs.len() - 1, window, cx);
     }
@@ -47,20 +52,36 @@ impl Workspace {
         self.status.clear();
         self.menu.clear();
         self.dialog = None;
-        self.focus.focus(window, cx);
+        self.dragging = false;
+        self.focus_editor(window, cx);
+        cx.notify()
+    }
+    fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.tabs.get(self.active).and_then(File::source) {
+            input.focus_handle(cx).focus(window, cx)
+        } else {
+            self.focus.focus(window, cx)
+        }
+    }
+    fn create(&mut self, name: &str, w: &mut Window, cx: &mut Context<Self>) {
+        match File::open(None, name, w, cx) {
+            Ok(t) => self.show(t, w, cx),
+            Err(e) => self.status = e.to_string(),
+        }
         cx.notify()
     }
     fn open(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         for path in paths {
-            if let Some(i) = self
-                .tabs
-                .iter()
-                .position(|t| t.path.as_ref() == Some(&path))
-            {
+            if let Some(i) = self.tabs.iter().position(|t| t.path() == Some(&path)) {
                 self.activate(i, window, cx);
                 continue;
             }
-            match Tab::open(&path) {
+            match File::open(
+                Some(&path),
+                &path.file_name().unwrap_or_default().to_string_lossy(),
+                window,
+                cx,
+            ) {
                 Ok(tab) => {
                     self.recent.retain(|p| p != &path);
                     self.recent.insert(0, path);
@@ -99,8 +120,8 @@ impl Workspace {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        if cmd == "Save" && tab.path.is_some() {
-            self.status = match self.tabs[index].save() {
+        if cmd == "Save" && tab.path().is_some() {
+            self.status = match self.tabs[index].save(None, cx) {
                 Ok(()) => String::new(),
                 Err(e) => e.to_string(),
             };
@@ -109,12 +130,18 @@ impl Workspace {
         }
         let pdf = cmd == "Export PDF";
         let export = cmd == "Export text";
-        let mut name = PathBuf::from(&tab.name);
+        let mut name = PathBuf::from(tab.name());
         if pdf {
             name.set_extension("pdf");
         }
         if export {
-            name.set_extension("txt");
+            name.set_extension(
+                if matches!(tab,File::Other(n) if matches!(n.model,Model::Sheet(_))) {
+                    "csv"
+                } else {
+                    "txt"
+                },
+            );
         }
         let prompt =
             cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), name.to_str());
@@ -127,14 +154,14 @@ impl Workspace {
                 this.status = match answer {
                     Ok(Ok(Some(path))) => {
                         let result = if pdf {
-                            tab.pdf(&mut Host(w.text_system().clone()))
+                            tab.export_pdf(&mut Host(w.text_system().clone()))
                                 .and_then(|data| document::write_new(&path, &data))
                         } else if export {
-                            tab.export(&path)
+                            tab.export(&path, cx)
                         } else if path.extension() != name.extension() {
                             Err(anyhow::anyhow!("Keep the original file extension"))
                         } else {
-                            tab.save_copy(&path)
+                            tab.save(Some(&path), cx)
                         };
                         match result {
                             Ok(()) => format!("Saved {}", path.display()),
@@ -160,16 +187,20 @@ impl Workspace {
         match cmd {
             "Open" => return self.choose(window, cx),
             "Save" | "Save As" | "Export text" | "Export PDF" => return self.save(cmd, window, cx),
-            "Document" => return self.show(Tab::blank(), window, cx),
+            "Document" => return self.create("Untitled Document.docx", window, cx),
+            "Workbook" => return self.create("Untitled Workbook.xlsx", window, cx),
+            "Presentation" => return self.create("Untitled Presentation.pptx", window, cx),
+            "Markdown" => return self.create("Untitled.md", window, cx),
+            "Plain text" => return self.create("Untitled.txt", window, cx),
             "Close" => {
                 let Some(tab) = self.tabs.get(self.active) else {
                     return;
                 };
-                if tab.doc.is_dirty() {
+                if tab.dirty(cx) {
                     let prompt = window.prompt(
                         PromptLevel::Warning,
                         "Discard unsaved changes?",
-                        Some(&tab.name),
+                        Some(tab.name()),
                         &["Cancel", "Discard"],
                         cx,
                     );
@@ -266,7 +297,11 @@ impl Workspace {
                 return;
             }
         }
-        if let Some(tab) = self.tabs.get_mut(self.active) {
+        if matches!(self.tabs.get(self.active), Some(File::Other(_))) {
+            self.native_key(key, w, cx);
+            return;
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             if !key.modifiers.control
                 && !key.modifiers.platform
                 && !matches!(
@@ -312,16 +347,19 @@ impl Workspace {
                         return;
                     }
                     this.dragging = true;
-                    this.tabs[this.active].marked = None;
+                    let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) else {
+                        return;
+                    };
+                    tab.marked = None;
                     this.focus.focus(w, cx);
-                    this.tabs[this.active].pointer(
+                    tab.pointer(
                         e.position,
                         Some(e),
                         this.bounds,
                         &mut Host(w.text_system().clone()),
                     );
                     if (e.modifiers.control || e.modifiers.platform)
-                        && let Some(url) = this.tabs[this.active].doc.link()
+                        && let Some(url) = tab.doc.link()
                         && ["https://", "http://", "mailto:"]
                             .iter()
                             .any(|s| url.starts_with(s))
@@ -334,27 +372,23 @@ impl Workspace {
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
                 if this.dragging && e.dragging() {
-                    this.tabs[this.active].pointer(
+                    let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) else {
+                        return;
+                    };
+                    tab.pointer(
                         e.position,
                         None,
                         this.bounds,
                         &mut Host(w.text_system().clone()),
                     );
-                    if (e.modifiers.control || e.modifiers.platform)
-                        && let Some(url) = this.tabs[this.active].doc.link()
-                        && ["https://", "http://", "mailto:"]
-                            .iter()
-                            .any(|s| url.starts_with(s))
-                        && !url.chars().any(char::is_control)
-                    {
-                        cx.open_url(&url);
-                    }
                     cx.notify()
                 }
             }))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 let delta = e.delta.pixel_delta(px(32.));
-                let tab = &mut this.tabs[this.active];
+                let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) else {
+                    return;
+                };
                 tab.scroll -= f32::from(delta.y) as f64 / tab.zoom;
                 tab.left -= f32::from(delta.x) as f64 / tab.zoom;
                 cx.notify()
@@ -370,7 +404,9 @@ impl Workspace {
                                 ElementInputHandler::new(bounds, cx.entity()),
                                 cx,
                             );
-                            if let Some(tab) = this.tabs.get_mut(this.active) {
+                            if let Some(tab) =
+                                this.tabs.get_mut(this.active).and_then(File::word_mut)
+                            {
                                 tab.paint(bounds, w, cx)
                             }
                         });
@@ -433,7 +469,7 @@ fn main() {
                 let weak = view.downgrade();
                 w.on_window_should_close(cx, move |_, cx| {
                     weak.update(cx, |app, cx| {
-                        if let Some(i) = app.tabs.iter().position(|t| t.doc.is_dirty()) {
+                        if let Some(i) = app.tabs.iter().position(|t| t.dirty(cx)) {
                             app.active = i;
                             app.status = "Save a copy or use Close to discard changes first".into();
                             cx.notify();

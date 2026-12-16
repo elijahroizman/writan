@@ -17,7 +17,8 @@ import time
 from zipfile import ZipFile
 
 WINDOWS = sys.platform == "win32"
-if WINDOWS:
+MAC = sys.platform == "darwin"
+if not MAC:
     import psutil
 
 
@@ -29,7 +30,7 @@ def mac_processes():
 
 
 def family(pid, previous):
-    if WINDOWS:
+    if not MAC:
         root = psutil.Process(pid)
         return {p.pid: p.memory_info().rss for p in [root] + root.children(recursive=True)
                 if p.is_running()}
@@ -56,7 +57,7 @@ def measure(root, fixture, binary, kind):
     else:
         env.update(HOME=str(profile), CFFIXED_USER_HOME=str(profile))
     env["WRITAN_GPUI_PROBE" if kind == "gpui" else "WRITAN_PERF_STARTUP_FILE"] = str(stem)
-    previous = set() if WINDOWS else {i for i, *_ in mac_processes()}
+    previous = set() if not MAC else {i for i, *_ in mac_processes()}
     with (root / "launch.log").open("w") as log:
         p = sp.Popen([str(binary)], env=env, stdout=log, stderr=sp.STDOUT)
         try:
@@ -68,7 +69,7 @@ def measure(root, fixture, binary, kind):
                     try:
                         rss = family(p.pid, previous)
                     except Exception as err:
-                        if not WINDOWS or not isinstance(err, psutil.NoSuchProcess):
+                        if MAC or not isinstance(err, psutil.NoSuchProcess):
                             raise
                         continue
                     if sum(rss.values()) > peak:

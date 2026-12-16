@@ -85,21 +85,8 @@ impl Tab {
             .path
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("Choose a file first"))?;
-        let meta = path.symlink_metadata()?;
-        ensure!(
-            meta.is_file() && !meta.permissions().readonly(),
-            "Use Save As for this file"
-        );
         let bytes = self.doc.save()?;
-        let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
-        temp.write_all(&bytes)?;
-        temp.as_file().set_permissions(meta.permissions())?;
-        temp.as_file().sync_all()?;
-        ensure!(
-            Some(blake3::hash(&std::fs::read(path)?)) == self.original,
-            "File changed on disk. Use Save As to keep both versions."
-        );
-        temp.persist(path)?;
+        replace(path, self.original, &bytes)?;
         self.original = Some(blake3::hash(&bytes));
         self.doc.mark_saved();
         Ok(())
@@ -125,6 +112,24 @@ impl Tab {
     pub fn page_x(&self, width: f64, page: f64) -> f64 {
         ((width - page) / 2.).max(24. / self.zoom) - self.left
     }
+}
+pub fn replace(path: &Path, original: Option<blake3::Hash>, bytes: &[u8]) -> Result<()> {
+    let meta = path.symlink_metadata()?;
+    ensure!(
+        meta.is_file() && !meta.permissions().readonly(),
+        "Use Save As for this file"
+    );
+
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    temp.write_all(bytes)?;
+    temp.as_file().set_permissions(meta.permissions())?;
+    temp.as_file().sync_all()?;
+    ensure!(
+        Some(blake3::hash(&std::fs::read(path)?)) == original,
+        "File changed on disk. Use Save As to keep both versions."
+    );
+    temp.persist(path)?;
+    Ok(())
 }
 // A copy or export must never overwrite an existing file.
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {

@@ -1,0 +1,265 @@
+// One entry per open file. Keep all live model state with the tab so closing
+// it drops its engine, selections, rendered pictures and input subscriptions.
+use super::*;
+use crate::{
+    picture::{Picture, Surface},
+    source::SourceFormat,
+};
+impl Surface for Arc<Image> {
+    fn png(bytes: Vec<u8>) -> Self {
+        Arc::new(Image::from_bytes(ImageFormat::Png, bytes))
+    }
+    fn svg(bytes: Vec<u8>) -> Self {
+        Arc::new(Image::from_bytes(ImageFormat::Svg, bytes))
+    }
+}
+use anyhow::{Result, bail, ensure};
+use gpui_component::input::{EditorState, InputEvent};
+use office_core::Kind;
+use office_sheets::view::SheetsView;
+use office_slides::view::SlidesView;
+use std::{path::Path, sync::Arc};
+
+pub enum File {
+    Word(Box<Tab>),
+    Other(Box<Native>),
+}
+
+pub enum Model {
+    Sheet(Box<SheetsView>),
+    Slides(Box<SlidesView>),
+    Source {
+        state: Entity<EditorState>,
+        _changes: Subscription,
+        saved: blake3::Hash,
+        format: SourceFormat,
+        preview: bool,
+    },
+    Picture(Box<Picture<Arc<Image>>>),
+}
+
+pub struct Native {
+    pub model: Model,
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub original: Option<blake3::Hash>,
+    pub zoom: f64,
+    pub fit: bool,
+    pub styles: Vec<office_engine::style::PaintStyle>,
+    pub origin: Point<Pixels>,
+    pub offset: (f64, f64),
+    pub drag: Option<(f64, f64)>,
+}
+
+impl File {
+    pub fn word(&self) -> Option<&Tab> {
+        if let Self::Word(t) = self {
+            Some(t)
+        } else {
+            None
+        }
+    }
+    pub fn word_mut(&mut self) -> Option<&mut Tab> {
+        if let Self::Word(t) = self {
+            Some(t)
+        } else {
+            None
+        }
+    }
+    pub fn native(&mut self) -> Option<&mut Native> {
+        if let Self::Other(n) = self {
+            Some(n)
+        } else {
+            None
+        }
+    }
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Word(t) => &t.name,
+            Self::Other(t) => &t.name,
+        }
+    }
+    pub fn path(&self) -> Option<&PathBuf> {
+        match self {
+            Self::Word(t) => t.path.as_ref(),
+            Self::Other(t) => t.path.as_ref(),
+        }
+    }
+    pub fn title(&self) -> String {
+        Path::new(self.name())
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
+    pub fn icon(&self) -> &'static str {
+        match self {
+            Self::Word(_) => "FileText",
+            Self::Other(n) => match n.model {
+                Model::Slides(_) => "Presentation",
+                Model::Sheet(_) => "FileSpreadsheet",
+                Model::Picture(ref p) if !p.pdf() => "Image",
+                _ => "FileText",
+            },
+        }
+    }
+    pub fn dirty(&self, cx: &App) -> bool {
+        match self {
+            Self::Word(t) => t.doc.is_dirty(),
+            Self::Other(n) => match &n.model {
+                Model::Sheet(v) => v.is_dirty(),
+                Model::Slides(v) => v.is_dirty(),
+                Model::Source { state, saved, .. } => {
+                    &blake3::hash(state.read(cx).value().as_bytes()) != saved
+                }
+                Model::Picture(p) => p.dirty(),
+            },
+        }
+    }
+    pub fn source(&self) -> Option<&Entity<EditorState>> {
+        if let File::Other(n) = self
+            && let Model::Source { state, .. } = &n.model
+        {
+            Some(state)
+        } else {
+            None
+        }
+    }
+    pub fn open(
+        path: Option<&Path>,
+        name: &str,
+        w: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Result<Self> {
+        let ext = extension(name);
+        if ext == "docx" {
+            return Ok(Self::Word(Box::new(match path {
+                Some(p) => Tab::open(p)?,
+                None => Tab::blank(),
+            })));
+        }
+        let data = path.map(std::fs::read).transpose()?.map(Arc::<[u8]>::from);
+        let original = data.as_ref().map(|b| blake3::hash(b));
+        let model = match ext.as_str() {
+            "xlsx" | "xlsm" | "csv" | "tsv" => Model::Sheet(Box::new(match data {
+                Some(b) => SheetsView::open_with_now_arc(b, name, None)?,
+                None => SheetsView::blank(if ext == "csv" {
+                    Kind::Csv
+                } else {
+                    Kind::Sheets
+                }),
+            })),
+            "pptx" => Model::Slides(Box::new(match data {
+                Some(b) => SlidesView::open_arc(b)?,
+                None => SlidesView::blank(),
+            })),
+            "md" | "markdown" | "txt" | "tex" => {
+                let (format, value) = SourceFormat::read(data.as_deref().unwrap_or_default())?;
+                let saved = blake3::hash(value.as_bytes());
+                let state = cx.new(|cx| {
+                    EditorState::new(w, cx)
+                        .searchable(true)
+                        .line_number(ext == "tex")
+                        .soft_wrap(true)
+                        .default_value(value)
+                });
+                let changes = cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify()
+                    }
+                });
+                Model::Source {
+                    state,
+                    _changes: changes,
+                    saved,
+                    format,
+                    preview: false,
+                }
+            }
+            "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico"
+            | "svg" | "emf" | "wmf" => Model::Picture(Box::new(Picture::open(
+                &ext,
+                data.ok_or_else(|| anyhow::anyhow!("Select a picture or PDF"))?,
+            )?)),
+            _ => bail!("Unsupported file type: {ext}"),
+        };
+        Ok(Self::Other(Box::new(Native {
+            model,
+            name: name.into(),
+            path: path.map(Path::to_owned),
+            original,
+            zoom: 1.,
+            fit: true,
+            styles: vec![],
+            origin: Default::default(),
+            offset: (0., 0.),
+            drag: None,
+        })))
+    }
+    pub fn save(&mut self, destination: Option<&Path>, cx: &App) -> Result<()> {
+        match self {
+            Self::Word(t) => match destination {
+                Some(p) => t.save_copy(p),
+                None => t.save(),
+            },
+            Self::Other(n) => {
+                let bytes = match &mut n.model {
+                    Model::Sheet(s) => s.save()?,
+                    Model::Slides(v) => v.save()?,
+                    Model::Source { state, format, .. } => format.encode(&state.read(cx).value()),
+                    Model::Picture(p) => p.bytes(&extension(&n.name))?,
+                };
+                if let Some(path) = destination {
+                    ensure!(
+                        extension(&n.name) == extension(&path.to_string_lossy()),
+                        "Keep the original extension"
+                    );
+                    document::write_new(path, &bytes)?;
+                    n.name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    n.path = Some(path.into());
+                } else {
+                    let path = n
+                        .path
+                        .as_deref()
+                        .ok_or_else(|| anyhow::anyhow!("Choose a file first"))?;
+                    document::replace(path, n.original, &bytes)?;
+                }
+                n.original = Some(blake3::hash(&bytes));
+                match &mut n.model {
+                    Model::Sheet(s) => s.mark_saved(),
+                    Model::Slides(v) => v.mark_saved(),
+                    Model::Source { saved, state, .. } => {
+                        *saved = blake3::hash(state.read(cx).value().as_bytes())
+                    }
+                    Model::Picture(p) => p.mark_saved(),
+                }
+                Ok(())
+            }
+        }
+    }
+    pub fn export(&self, path: &Path, cx: &App) -> Result<()> {
+        let data = match self {
+            Self::Word(t) => return t.export(path),
+            Self::Other(n) => match &n.model {
+                Model::Sheet(s) => s
+                    .export_csv()?
+                    .ok_or_else(|| anyhow::anyhow!("No selected sheet"))?,
+                Model::Slides(v) => office_core::convert::plain_text(&v.doc)?.into_bytes(),
+                Model::Source { state, .. } => state.read(cx).value().as_bytes().to_vec(),
+                Model::Picture(p) => p.text()?.into_bytes(),
+            },
+        };
+        document::write_new(path, &data)
+    }
+}
+pub fn extension(name: &str) -> String {
+    Path::new(name)
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+}
