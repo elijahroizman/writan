@@ -1,0 +1,44 @@
+name: Native GPUI experiment
+on:
+  push:
+    branches: [t3/experimental-gpui-rewrite]
+    paths:
+      - experiments/gpui/src/**
+      - experiments/gpui/Cargo.*
+      - .github/workflows/gpui-native.yml
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            suffix: .exe
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            suffix: ''
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: experiments/gpui
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: experiments/gpui
+      - run: cargo build --locked --release --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpui-${{ matrix.target }}
+          path: experiments/gpui/target/${{ matrix.target }}/release/writan-gpui${{ matrix.suffix }}
+          if-no-files-found: error
+      - run: cargo test --locked --release --target ${{ matrix.target }}
