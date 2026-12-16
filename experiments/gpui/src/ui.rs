@@ -143,16 +143,18 @@ impl Workspace {
         );
         let mut tabs = row()
             .id("strip")
+            .track_scroll(&self.strip)
             .flex_shrink(1.)
             .min_w_0()
             .overflow_x_scroll()
-            .gap(px(4.))
+            .gap(px(2.))
             .pt(px(8.));
         for (i, t) in self.tabs.iter().enumerate() {
             let active = i == self.active;
             tabs = tabs.child(
                 row()
                     .id(("tab", i))
+                    .group("tab")
                     .h(px(34.))
                     .rounded_t(px(10.))
                     .pl(px(12.))
@@ -174,6 +176,9 @@ impl Workspace {
                     .child(
                         row()
                             .id(("close", i))
+                            .when(!active && !t.dirty(cx), |e| {
+                                e.opacity(0.).group_hover("tab", |s| s.opacity(1.))
+                            })
                             .size(px(18.))
                             .justify_center()
                             .text_color(rgb(MUTED))
@@ -987,6 +992,9 @@ impl Workspace {
 }
 impl Render for Workspace {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(show) = &self.presentation {
+            return self.stage(show.slide, cx);
+        }
         let width = w.viewport_size().width;
         let [l, r] = self.visible(width);
         let mut body = row()

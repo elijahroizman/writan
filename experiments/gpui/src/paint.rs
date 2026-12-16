@@ -487,6 +487,20 @@ impl Native {
         match &mut self.model {
             Model::Sheet(s) => {
                 let sel = s.selection();
+                if down.is_some() {
+                    self.chart = None;
+                    for index in (0..s.sheets()[sel.sheet].charts.len()).rev() {
+                        let anchor = s.sheets()[sel.sheet].charts[index].anchor;
+                        let (a, b, w, h) = s.grid(sel.sheet).chart_rect(&anchor);
+                        if (a..=a + w).contains(&x) && (b..=b + h).contains(&y) {
+                            self.chart = Some(index);
+                            break;
+                        }
+                    }
+                }
+                if self.chart.is_some() {
+                    return false;
+                }
                 let g = s.grid(sel.sheet);
                 let next = (
                     index_at(g.rows, y, |i| g.y(i)),
@@ -556,6 +570,32 @@ impl Native {
                 let (sw, sh) = (g.x(range.end.col + 1) - a, g.y(range.end.row + 1) - b);
                 p.rect(a, b, sw, sh, rgba(0x4084ed18));
                 p.outline(a, b, sw, sh);
+                for index in 0..s.sheets()[sheet].charts.len() {
+                    let anchor = s.sheets()[sheet].charts[index].anchor;
+                    let (a, b, cw, ch) = s.grid(sheet).chart_rect(&anchor);
+                    if a + cw < x || a > x + w || b + ch < y || b > y + h {
+                        continue;
+                    }
+                    p.rect(a, b, cw, ch, rgb(0xffffff));
+                    if let Some((item, styles)) = office_slides::view::paint_sheet_chart(
+                        &mut host,
+                        s.doc(),
+                        s.sheets(),
+                        &s.sheets()[sheet].charts[index],
+                        cw,
+                        ch,
+                    ) {
+                        p.origin = p.point(a, b);
+                        p.items(&[item], &styles, s.doc());
+                        p.origin = self.origin;
+                    } else {
+                        p.label(a + cw / 2., b + ch / 2., "Chart preview unavailable")
+                    }
+                    if self.chart == Some(index) {
+                        p.outline(a, b, cw, ch)
+                    }
+                }
+                let g = s.grid(sheet);
                 let bg = rgb(0xf6f6f7);
                 p.rect(x - 46. / z, y - 24. / z, width / z, 24. / z, bg);
                 for i in c0..c1 {
@@ -632,12 +672,13 @@ impl Native {
                 px((scene.width * scale / 2.) as f32),
                 px((scene.height * scale / 2.) as f32),
             );
-        Painter {
+        let mut painter = Painter {
             window,
             cx,
             origin,
             scale,
-        }
-        .items(&scene.items, &self.styles, &deck.doc);
+        };
+        painter.rect(0., 0., scene.width, scene.height, rgb(0xffffff));
+        painter.items(&scene.items, &self.styles, &deck.doc);
     }
 }

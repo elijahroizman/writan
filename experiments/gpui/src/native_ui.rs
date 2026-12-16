@@ -168,6 +168,26 @@ impl Workspace {
                                 ),
                             ),
                     )
+                    .child(if n.chart.is_some_and(|j| j < s.sheets()[i].charts.len()) {
+                        group(
+                            "Chart",
+                            &[
+                                "Chart title",
+                                "Column chart",
+                                "Bar chart",
+                                "Line chart",
+                                "Pie chart",
+                                "Area chart",
+                                "Doughnut",
+                                "Scatter",
+                                "Delete chart",
+                            ],
+                            cx,
+                        )
+                    } else {
+                        card("Chart")
+                            .child(button("Insert chart", cx).px(px(8.)).child("Insert chart"))
+                    })
                     .child(card("Table").child(item("Make table", "Table", cx)))
                     .child(group(
                         "Rows and columns",
@@ -218,7 +238,12 @@ impl Workspace {
                                 "Square",
                                 cx,
                             )))
-                            .child(row().child(item("Insert table", "Table", cx)).child(item(
+                            .child(
+                                row()
+                                    .child(item("Insert table", "Table", cx))
+                                    .child(item("Image", "Image", cx)),
+                            )
+                            .child(row().child(item("Equation", "Sigma", cx)).child(item(
                                 "New slide",
                                 "Plus",
                                 cx,
@@ -240,6 +265,19 @@ impl Workspace {
                         &["None", "Fade", "Push", "Wipe", "Use on every slide"],
                         cx,
                     ));
+                panel = panel.child(
+                    card("Present")
+                        .child(
+                            button("Play from this slide", cx)
+                                .px(px(8.))
+                                .child("▷  Play from this slide"),
+                        )
+                        .child(
+                            button("Play from start", cx)
+                                .px(px(8.))
+                                .child("▷  Play from start"),
+                        ),
+                );
                 if !v.selection().frames.is_empty() {
                     panel = panel
                         .child(

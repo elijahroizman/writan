@@ -55,6 +55,10 @@ impl Workspace {
                     _ => info.size.to_string(),
                 })
             }
+            Model::Sheet(s) if cmd == "Chart title" => s.sheets()[s.selection().sheet]
+                .charts
+                .get(n.chart.unwrap_or(usize::MAX))
+                .map(|chart| chart.title.clone().unwrap_or_default()),
             Model::Sheet(s) if cmd == "Edit cell" || cmd == "Rename sheet" => {
                 let sel = s.selection();
                 Some(if cmd == "Rename sheet" {
@@ -64,6 +68,7 @@ impl Workspace {
                         .input
                 })
             }
+            Model::Slides(_) if cmd == "Equation" => Some(String::new()),
             Model::Slides(v) if cmd == "Notes" => {
                 Some(office_slides::notes_text(&v.doc, v.selection().active))
             }
@@ -137,6 +142,10 @@ impl Workspace {
             match &mut n.model {
                 Model::Sheet(s) => {
                     let sel = s.selection();
+                    if n.chart.is_some() && matches!(key, "backspace" | "delete") {
+                        return self.action("Delete chart", w, cx);
+                    }
+                    n.chart = None;
                     let (r, c) = sel.focus;
                     let next = match key {
                         "left" | "tab" if key == "left" || k.modifiers.shift => {
@@ -267,6 +276,18 @@ impl Native {
                         }
                         v.format(sel.sheet, sel.range(), &patch)
                     }
+                    "Chart title" => {
+                        if let Some(index) = self.chart {
+                            v.set_chart(
+                                sel.sheet,
+                                index,
+                                &office_sheets::view::ChartPatch {
+                                    title: Some(text.into()),
+                                    ..Default::default()
+                                },
+                            )
+                        }
+                    }
                     "Rename sheet" => v.rename_sheet(sel.sheet, text),
                     "Find" | "Replace" => {
                         let hits = v.find(text);
@@ -284,7 +305,28 @@ impl Native {
                 }
             }
             Model::Slides(v) => {
-                if name == "Notes" {
+                if name == "Equation" {
+                    if text.trim().is_empty() {
+                        bail!("Enter a LaTeX expression")
+                    }
+                    if !office_math::has_font() {
+                        office_math::set_font(
+                            include_bytes!("../../../src/engine/fonts/math/latinmodern-math.otf")
+                                .to_vec(),
+                        );
+                    }
+                    let math = office_math::tex::parse(text, true).map_err(anyhow::Error::msg)?;
+                    let eq =
+                        office_math::omml::write(&math, office_math::OmmlTarget::Slides, 28., 0);
+                    let layout = office_math::layout(&math, 28. * 96. / 72.)
+                        .ok_or_else(|| anyhow::anyhow!("Unable to lay out equation"))?;
+                    let (w, h) = (layout.width + 12., layout.ascent + layout.descent + 12.);
+                    let spec = serde_json::json!({"v":1,"latex":text,"display":true,"fontSizePt":28,"color":"#000000","w":w,"h":h,"fingerprint":eq.fingerprint});
+                    let tag = format!("{}{spec}", office_slides::view::LATEX_MATH_PREFIX);
+                    if v.insert_math(&tag, &eq.xml, &eq.linear, w, h) == 0 {
+                        bail!("Cannot insert equation")
+                    }
+                } else if name == "Notes" {
                     v.set_notes(v.selection().active, text)
                 } else {
                     let hits = v.find(text);
@@ -337,6 +379,13 @@ impl Native {
                 let i = sel.sheet;
                 let r = sel.range();
                 let info = v.cell_info(i, cell(v));
+                if matches!(
+                    cmd,
+                    "Undo" | "Redo" | "New sheet" | "Delete sheet" | "Find" | "Replace"
+                ) || cmd.starts_with("Sheet ")
+                {
+                    self.chart = None
+                }
                 let mut patch = office_sheets::view::FormatPatch::default();
                 match cmd {
                     "Copy" | "Cut" => {
@@ -366,6 +415,44 @@ impl Native {
                     }
                     "Redo" => {
                         v.redo();
+                    }
+                    "Insert chart" => {
+                        let Some(index) = v.add_chart(i, r, office_core::model::ChartKind::Column)
+                        else {
+                            bail!("Select cells with numbers to plot")
+                        };
+                        let anchor = v.sheets()[i].charts[index].anchor;
+                        let (x, y, _, _) = v.grid(i).chart_rect(&anchor);
+                        self.offset = ((x - 48.).max(0.), (y - 24.).max(0.));
+                        self.chart = Some(index);
+                    }
+                    "Delete chart" => {
+                        if let Some(index) = self.chart.take() {
+                            v.delete_chart(i, index)
+                        }
+                    }
+                    "Column chart" | "Bar chart" | "Line chart" | "Pie chart" | "Area chart"
+                    | "Doughnut" | "Scatter" => {
+                        if let Some(index) = self.chart {
+                            use office_core::model::ChartKind::*;
+                            let kind = match cmd {
+                                "Bar chart" => Bar,
+                                "Line chart" => Line,
+                                "Pie chart" => Pie,
+                                "Area chart" => Area,
+                                "Doughnut" => Doughnut,
+                                "Scatter" => Scatter,
+                                _ => Column,
+                            };
+                            v.set_chart(
+                                i,
+                                index,
+                                &office_sheets::view::ChartPatch {
+                                    kind: Some(kind),
+                                    ..Default::default()
+                                },
+                            )
+                        }
                     }
                     "Clear" => v.clear(i, r),
                     "New sheet" => v.add_sheet(),
@@ -541,6 +628,7 @@ mod tests {
             origin: Default::default(),
             offset: (0., 0.),
             drag: None,
+            chart: None,
         }
     }
 
@@ -570,6 +658,7 @@ mod tests {
     fn slide_text_notes_and_history() -> Result<()> {
         let mut n = native(Model::Slides(Box::new(SlidesView::blank())));
         n.apply("Notes", "Presenter notes", "")?;
+        n.apply("Equation", "x^2", "")?;
         let Model::Slides(v) = &mut n.model else {
             unreachable!()
         };
@@ -584,6 +673,7 @@ mod tests {
         let deck = SlidesView::open(&bytes)?;
         assert_eq!(office_slides::notes_text(&deck.doc, 0), "Presenter notes");
         assert!(!deck.find("Title").is_empty());
+        assert!(deck.has_math());
         Ok(())
     }
 }

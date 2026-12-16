@@ -101,6 +101,13 @@ fn check_tab(
             0 => {
                 app.action("Type:Workspace test", w, cx);
                 app.action("Apply", w, cx);
+                let Model::Sheet(s) = &mut app.tabs[index].native().unwrap().model else {
+                    unreachable!()
+                };
+                s.select(0, (0, 0), (4, 3));
+                app.action("Insert chart", w, cx);
+                app.action("Line chart", w, cx);
+                assert!(app.status.is_empty(), "{}", app.status);
             }
             1 => app.action("New slide", w, cx),
             2 => {
@@ -117,7 +124,17 @@ fn check_tab(
             assert!(app.tabs[index].dirty(cx), "{name}: {}", app.status);
             if index != 2 {
                 app.action("Undo", w, cx);
-                assert!(!app.tabs[index].dirty(cx), "{name} undo");
+                if index == 0 {
+                    let Model::Sheet(s) = &mut app.tabs[index].native().unwrap().model else {
+                        unreachable!()
+                    };
+                    assert_eq!(
+                        s.sheets()[0].charts[0].kind,
+                        office_core::model::ChartKind::Column
+                    );
+                } else {
+                    assert!(!app.tabs[index].dirty(cx), "{name} undo");
+                }
                 app.action("Redo", w, cx);
                 assert!(app.tabs[index].dirty(cx), "{name} redo");
             }
@@ -130,11 +147,26 @@ fn check_tab(
                 unreachable!()
             };
             match saved.model {
-                Model::Sheet(s) => assert_eq!(
-                    s.cell_info(0, office_core::model::CellRef::new(0, 0))
-                        .display,
-                    "Workspace test"
-                ),
+                Model::Sheet(s) => {
+                    assert_eq!(
+                        s.sheets()[0].charts[0].kind,
+                        office_core::model::ChartKind::Line
+                    );
+                    let rendered = office_slides::view::paint_sheet_chart(
+                        &mut Host(w.text_system().clone()),
+                        s.doc(),
+                        s.sheets(),
+                        &s.sheets()[0].charts[0],
+                        480.,
+                        288.,
+                    );
+                    assert!(rendered.is_some());
+                    assert_eq!(
+                        s.cell_info(0, office_core::model::CellRef::new(0, 0))
+                            .display,
+                        "Workspace test"
+                    )
+                }
                 Model::Slides(s) => assert_eq!(s.slides().len(), 13),
                 Model::Source { state, .. } => {
                     assert!(state.read(cx).value().contains("Workspace test"))

@@ -55,6 +55,7 @@ pub struct Native {
     pub origin: Point<Pixels>,
     pub offset: (f64, f64),
     pub drag: Option<(f64, f64)>,
+    pub chart: Option<usize>,
 }
 
 impl File {
@@ -205,6 +206,7 @@ impl File {
             origin: Default::default(),
             offset: (0., 0.),
             drag: None,
+            chart: None,
         })))
     }
     pub fn save(

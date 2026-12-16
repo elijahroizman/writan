@@ -439,6 +439,29 @@ impl SlidesView {
     }
 }
 
+/// Draw a live workbook chart using the same DrawingML axes, plots and labels
+/// as an embedded chart. Read current cell values, not the package's cached data.
+pub fn paint_sheet_chart(
+    host: &mut dyn Measurer,
+    doc: &Document,
+    sheets: &[office_core::model::Sheet],
+    model: &office_core::model::Chart,
+    w: f64,
+    h: f64,
+) -> Option<(display::Item, Vec<office_engine::style::PaintStyle>)> {
+    if w < 16.0 || h < 16.0 || model.kind == office_core::model::ChartKind::Other {
+        return None;
+    }
+    let root = office_core::formats::xlsx::chart::chart_space(model, sheets);
+    let mut styles = Styles::new();
+    let mut measure = Measure::new();
+    let mut ctx = Ctx { host, measure: &mut measure, styles: &mut styles };
+    let slide = Slide::default();
+    let paint = text::Paint::new(doc, &slide);
+    let item = chart::draw_xml(&mut ctx, &root, &paint, false, Boxed { w, h, ..Default::default() })?;
+    Some((item, display::styles_since(&styles, 0)))
+}
+
 pub(crate) fn slide_has_slidenum(slide: &Slide) -> bool {
     fn has_in_frames(frames: &[Frame]) -> bool {
         frames.iter().any(|f| {

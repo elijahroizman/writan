@@ -14,6 +14,7 @@ mod input;
 mod menus;
 mod paint;
 mod pdf;
+mod presentation;
 mod probe;
 mod ui;
 use document::Tab;
@@ -28,6 +29,10 @@ use std::path::PathBuf;
 struct Workspace {
     focus: FocusHandle,
     tabs: Vec<File>,
+    strip: ScrollHandle,
+    #[cfg(windows)]
+    paint_queued: std::cell::Cell<bool>,
+    presentation: Option<presentation::Presentation>,
     active: usize,
     status: String,
     bounds: Bounds<Pixels>,
@@ -51,6 +56,9 @@ impl Workspace {
     }
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
+        if index < self.tabs.len() {
+            self.strip.scroll_to_item(index)
+        }
         self.status.clear();
         self.menu.clear();
         self.dialog = None;
@@ -195,6 +203,9 @@ impl Workspace {
         self.status.clear();
         self.focus_editor(window, cx);
         match cmd {
+            "Play from start" | "Play from this slide" => {
+                return self.play(cmd == "Play from start", window, cx);
+            }
             "Version history" => {
                 if let Err(e) = self.history(cmd, window, cx) {
                     self.status = e.to_string()
@@ -266,25 +277,31 @@ impl Workspace {
         #[cfg(not(windows))]
         let _ = window;
 
-        // GPUI 0.3 on Windows normally queues WM_PAINT on the next vsync.
-        // Ask for it as soon as the input queue drains. Windows coalesces
-        // invalidations, and GPUI still owns drawing and presenting the frame.
+        // A request made inside WM_PAINT is cleared by GPUI's trailing
+        // ValidateRect. Run once on the foreground queue after the callback
+        // returns. Borrow the HWND there so a closed window is never used.
         #[cfg(windows)]
-        {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            if let Ok(handle) = HasWindowHandle::window_handle(window)
-                && let RawWindowHandle::Win32(win) = handle.as_raw()
-            {
-                // SAFETY: the borrowed HWND is live for this call. A null rect
-                // requests the client area without erasing or drawing inline.
-                unsafe {
-                    windows_sys::Win32::Graphics::Gdi::InvalidateRect(
-                        win.hwnd.get() as *mut _,
-                        std::ptr::null(),
-                        0,
-                    );
-                }
-            }
+        if !self.paint_queued.replace(true) {
+            cx.spawn_in(window, async move |weak, cx| {
+                let _ = weak.update_in(cx, |app, window, _| {
+                    app.paint_queued.set(false);
+                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    if let Ok(handle) = HasWindowHandle::window_handle(&*window)
+                        && let RawWindowHandle::Win32(win) = handle.as_raw()
+                    {
+                        // SAFETY: the borrowed HWND is live for this call. A null rect
+                        // requests the client area without erasing or drawing inline.
+                        unsafe {
+                            windows_sys::Win32::Graphics::Gdi::InvalidateRect(
+                                win.hwnd.get() as *mut _,
+                                std::ptr::null(),
+                                0,
+                            );
+                        }
+                    }
+                });
+            })
+            .detach()
         }
     }
 
@@ -293,6 +310,19 @@ impl Workspace {
             return;
         }
         let key = &e.keystroke;
+        if self.presentation.is_some() {
+            self.navigate_show(key.key.as_str(), w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if key.key == "f5"
+            && self.dialog.is_none()
+            && matches!(self.tabs.get(self.active), Some(File::Other(n)) if matches!(n.model,Model::Slides(_)))
+        {
+            self.play(!key.modifiers.shift, w, cx);
+            cx.stop_propagation();
+            return;
+        }
         if key.key == "escape" && (self.dialog.is_some() || !self.menu.is_empty()) {
             self.dialog = None;
             self.menu.clear();
@@ -476,6 +506,10 @@ fn main() {
                     let mut app = Workspace {
                         focus,
                         tabs: vec![],
+                        strip: ScrollHandle::new(),
+                        #[cfg(windows)]
+                        paint_queued: Default::default(),
+                        presentation: None,
                         active: 0,
                         status: String::new(),
                         bounds: Bounds::default(),

@@ -10,6 +10,7 @@ use office_word::{
 impl Workspace {
     pub fn command(&mut self, cmd: &str, w: &mut Window, cx: &mut Context<Self>) {
         match cmd {
+            "Image" => return self.choose_image(w, cx),
             "Home" => return self.activate(self.tabs.len(), w, cx),
             "Browse" => return self.choose(w, cx),
             "Minimize" => return w.minimize_window(),
@@ -88,7 +89,6 @@ impl Workspace {
                 t.clipboard(cmd, cx);
                 t.reveal(w);
             }
-            "Image" => self.choose_image(w, cx),
             "Size" | "Custom color" | "Find" | "Replace" | "Equation" | "Comment" | "Link"
             | "T" | "B" | "L" | "R" | "Font:Custom font" | "Table:Custom table" | "Image width"
             | "Image height" => {
@@ -227,8 +227,8 @@ impl Workspace {
                 a.busy = false;
                 if let Ok(Ok(Some(paths))) = result
                     && let Some(path) = paths.first()
-                    && let Some(tab) = a.tabs.get_mut(a.active).and_then(File::word_mut)
-                    && let Err(e) = picture(&mut tab.doc, path)
+                    && let Some(tab) = a.tabs.get_mut(a.active)
+                    && let Err(e) = picture(tab, path)
                 {
                     a.status = e.to_string()
                 }
@@ -238,7 +238,7 @@ impl Workspace {
         .detach()
     }
 }
-fn picture(v: &mut WordView, path: &std::path::Path) -> Result<()> {
+fn picture(tab: &mut File, path: &std::path::Path) -> Result<()> {
     let bytes = std::fs::read(path)?;
     let (w, h) = office_word::view::image_size(&bytes)
         .ok_or_else(|| anyhow::anyhow!("Cannot read image dimensions"))?;
@@ -251,7 +251,19 @@ fn picture(v: &mut WordView, path: &std::path::Path) -> Result<()> {
     } else {
         bail!("Choose a PNG, GIF or JPEG")
     };
-    v.insert_image(bytes, mime, w.into(), h.into());
+    match tab {
+        File::Word(t) => {
+            t.doc.insert_image(bytes, mime, w.into(), h.into());
+        }
+        File::Other(n) => {
+            if let Model::Slides(v) = &mut n.model {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                v.insert_image(bytes, mime, w.into(), h.into(), &name);
+            } else {
+                bail!("Select a document or slide")
+            }
+        }
+    }
     Ok(())
 }
 fn edit(v: &mut WordView, cmd: &str) -> Result<()> {

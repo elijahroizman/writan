@@ -39,7 +39,10 @@ pub(super) fn draw(
     }
     let package = doc.package.as_ref()?;
     let xml = pptx::chart::edited(package, target, edits)?;
-    let root = &xml.root;
+    draw_xml(ctx, &xml.root, paint, has_picture && edits.is_empty(), b)
+}
+
+pub(super) fn draw_xml(ctx: &mut Ctx, root: &Element, paint: &Paint<'_>, prefer_map_picture: bool, b: Boxed) -> Option<Item> {
     if !bounded_cache(root) {
         return None;
     }
@@ -50,8 +53,7 @@ pub(super) fn draw(
     // Office also stores maps with a proprietary binary geography cache. Prefer its
     // rendered picture while it still describes the chart.
     if cx
-        && has_picture
-        && edits.is_empty()
+        && prefer_map_picture
         && group.child(ns::CX, "series").is_some_and(|s| s.attr("layoutId") == Some("regionMap"))
         && root.descendant(ns::CX, "geoPolygon").is_none()
     {
