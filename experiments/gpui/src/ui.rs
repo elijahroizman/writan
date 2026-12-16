@@ -881,6 +881,13 @@ impl Render for Workspace {
         if let Some(t) = self.tabs.get_mut(self.active) {
             w.set_window_title(&format!("{} — Writan", t.title()));
             t.doc.layout(&mut Host(w.text_system().clone()));
+            if office_math::font_wanted() && !office_math::has_font() {
+                office_math::set_font(
+                    include_bytes!("../../../src/engine/fonts/math/latinmodern-math.otf").to_vec(),
+                );
+                t.doc.fonts_changed();
+                t.doc.layout(&mut Host(w.text_system().clone()));
+            }
             let sizes = t.doc.page_sizes();
             if t.fit {
                 let available = f32::from(width) as f64

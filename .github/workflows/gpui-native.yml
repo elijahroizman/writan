@@ -8,6 +8,7 @@ on:
       - .github/workflows/gpui-native.yml
 permissions:
   contents: read
+  actions: read
 jobs:
   native:
     strategy:
@@ -53,3 +54,60 @@ jobs:
           name: desktop-${{ matrix.target }}
           path: experiments/gpui/desktop-report/*
           if-no-files-found: warn
+  paired:
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            suffix: ''
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            suffix: ''
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            suffix: .exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: gpui-${{ matrix.target }}
+          path: bin
+      # Both instrumented main binaries were built from f45f01ff8bc7fb66cf48898808b37408feb3d17c.
+      - uses: actions/download-artifact@v4
+        with:
+          name: main-${{ matrix.target }}
+          path: bin
+          run-id: 49721000845
+          github-token: ${{ github.token }}
+      - run: |
+          python -c 'import platform; print(platform.platform(), platform.machine())'
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m pip install psutil==7.2.2
+          else
+            chmod +x bin/writan bin/writan-gpui
+            system_profiler SPDisplaysDataType
+          fi
+          python tests/stress/perf/generate.py
+          python experiments/gpui/bench/desktop.py paired tests/stress/perf/generated/normal-document.docx bin/writan${{ matrix.suffix }} bin/writan-gpui${{ matrix.suffix }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paired-${{ matrix.os }}
+          path: |
+            paired/measurements.json
+            paired/*/launch.log
+            paired/*/word.txt
+            paired/*/word.saved.docx

@@ -2,6 +2,7 @@
 mod commands;
 mod document;
 mod icons;
+mod ime;
 mod input;
 mod paint;
 mod pdf;
@@ -238,10 +239,34 @@ impl Workspace {
             }
         }
         if let Some(tab) = self.tabs.get_mut(self.active) {
+            if !key.modifiers.control
+                && !key.modifiers.platform
+                && !matches!(
+                    key.key.as_str(),
+                    "escape"
+                        | "enter"
+                        | "backspace"
+                        | "delete"
+                        | "tab"
+                        | "left"
+                        | "right"
+                        | "up"
+                        | "down"
+                        | "home"
+                        | "end"
+                        | "pageup"
+                        | "pagedown"
+                )
+            {
+                return;
+            }
+            tab.marked = None;
             if key.key == "escape" {
                 tab.doc.exit_header_footer()
             } else {
                 tab.key(key, w, cx);
+                cx.stop_propagation();
+                w.notify_text_input_changed(&self.focus);
             }
             self.status.clear();
             cx.notify()
@@ -260,6 +285,7 @@ impl Workspace {
                         return;
                     }
                     this.dragging = true;
+                    this.tabs[this.active].marked = None;
                     this.focus.focus(w, cx);
                     this.tabs[this.active].pointer(
                         e.position,
@@ -294,6 +320,11 @@ impl Workspace {
                     move |bounds, _, w, cx| {
                         view.update(cx, |this, cx| {
                             this.bounds = bounds;
+                            w.handle_input(
+                                &this.focus,
+                                ElementInputHandler::new(bounds, cx.entity()),
+                                cx,
+                            );
                             if let Some(tab) = this.tabs.get_mut(this.active) {
                                 tab.paint(bounds, w, cx)
                             }

@@ -18,6 +18,8 @@ pub struct Tab {
     pub zoom: f64,
     pub fit: bool,
     pub page: usize,
+    pub marked: Option<std::ops::Range<usize>>,
+    pub caret_rect: Option<gpui::Bounds<gpui::Pixels>>,
 }
 
 impl Tab {
@@ -33,6 +35,8 @@ impl Tab {
             zoom: 1.,
             fit: true,
             page: 0,
+            marked: None,
+            caret_rect: None,
         }
     }
     pub fn open(path: &Path) -> Result<Self> {

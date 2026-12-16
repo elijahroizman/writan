@@ -79,7 +79,7 @@ impl Workspace {
         };
         let v = &mut t.doc;
         match cmd {
-            "Image" => return self.choose_image(w, cx),
+            "Image" => self.choose_image(w, cx),
             "Size" | "Custom color" | "Find" | "Replace" | "Equation" | "Comment" | "Link"
             | "T" | "B" | "L" | "R" | "Font:Custom font" | "Table:Custom table" | "Image width"
             | "Image height" => {
@@ -204,10 +204,9 @@ impl Workspace {
                 a.busy = false;
                 if let Ok(Ok(Some(paths))) = result
                     && let Some(path) = paths.first()
+                    && let Err(e) = picture(&mut a.tabs[a.active].doc, path)
                 {
-                    if let Err(e) = picture(&mut a.tabs[a.active].doc, path) {
-                        a.status = e.to_string()
-                    }
+                    a.status = e.to_string()
                 }
                 cx.notify()
             });

@@ -1,0 +1,200 @@
+// Native text services address UTF-16 ranges. Word uses byte positions within a
+// paragraph. Keep an IME's surrounding context local to the current paragraph.
+use crate::{Tab, Workspace};
+use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window};
+use office_engine::{
+    pos::{self, Pos, Selection},
+    text,
+};
+use std::ops::Range;
+fn byte(s: &str, n: usize) -> usize {
+    let mut units = 0;
+    for (i, c) in s.char_indices() {
+        units += c.len_utf16();
+        if units > n {
+            return i;
+        }
+    }
+    s.len()
+}
+fn units(s: &str, n: usize) -> usize {
+    s[..s.floor_char_boundary(n.min(s.len()))]
+        .encode_utf16()
+        .count()
+}
+impl Tab {
+    fn paragraph(&self) -> Option<String> {
+        pos::para(self.doc.current_blocks(), &self.doc.selection().focus.path)
+            .map(|p| text::flat(p).text)
+    }
+    fn select_units(&mut self, r: Range<usize>) {
+        if let Some(s) = self.paragraph() {
+            let at = |n| Pos::new(self.doc.selection().focus.path.clone(), byte(&s, n) as u32);
+            let sel = Selection {
+                anchor: at(r.start),
+                focus: at(r.end),
+            };
+            if &sel != self.doc.selection() {
+                self.doc.set_selection(sel)
+            }
+        }
+    }
+    fn insert(
+        &mut self,
+        range: Option<Range<usize>>,
+        value: &str,
+        composing: bool,
+        selected: Option<Range<usize>>,
+    ) {
+        let marked = self.marked.take();
+        if let Some(r) = range.or(marked) {
+            self.select_units(r)
+        }
+        if value.is_empty() {
+            if !self.doc.selection().is_collapsed() {
+                self.doc.backspace(false)
+            }
+        } else {
+            self.doc.insert_text(value)
+        }
+        if composing && let Some(s) = self.paragraph() {
+            let end = units(&s, self.doc.selection().focus.offset as usize);
+            let start = end.saturating_sub(value.encode_utf16().count());
+            self.marked = Some(start..end);
+            if let Some(r) = selected {
+                self.select_units(start + r.start..start + r.end)
+            }
+        }
+    }
+}
+impl EntityInputHandler for Workspace {
+    fn text_for_range(
+        &mut self,
+        r: Range<usize>,
+        actual: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let s = self.tabs.get(self.active)?.paragraph()?;
+        let a = byte(&s, r.start);
+        let b = byte(&s, r.end);
+        *actual = Some(units(&s, a)..units(&s, b));
+        s.get(a..b).map(str::to_owned)
+    }
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let t = self.tabs.get(self.active)?;
+        let s = t.paragraph()?;
+        let sel = t.doc.selection();
+        let (a, b) = sel.ordered();
+        let to = |p: &Pos| units(&s, p.offset as usize);
+        let range = if a.path == b.path {
+            to(&a)..to(&b)
+        } else {
+            to(&sel.focus)..to(&sel.focus)
+        };
+        Some(UTF16Selection {
+            range,
+            reversed: sel.anchor > sel.focus,
+        })
+    }
+    fn set_selected_text_range(
+        &mut self,
+        range: Range<usize>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.select_units(range);
+            w.notify_text_selection_changed(&self.focus);
+            cx.notify()
+        }
+    }
+    fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(
+            self.tabs
+                .get(self.active)?
+                .paragraph()?
+                .encode_utf16()
+                .count(),
+        )
+    }
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.tabs.get(self.active)?.marked.clone()
+    }
+    fn unmark_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.marked = None;
+            w.notify_text_input_changed(&self.focus);
+            cx.notify()
+        }
+    }
+    fn replace_text_in_range(
+        &mut self,
+        r: Option<Range<usize>>,
+        s: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || self.dialog.is_some() {
+            return;
+        }
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.insert(r, s, false, None);
+            t.reveal(w);
+            w.notify_text_input_changed(&self.focus);
+            cx.notify()
+        }
+    }
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        r: Option<Range<usize>>,
+        s: &str,
+        sel: Option<Range<usize>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || self.dialog.is_some() {
+            return;
+        }
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.insert(r, s, true, sel);
+            t.reveal(w);
+            w.notify_text_input_changed(&self.focus);
+            cx.notify()
+        }
+    }
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        self.tabs.get(self.active)?.caret_rect
+    }
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+#[test]
+fn replace_marked_text_after_surrogate_pair() {
+    let mut t = Tab::blank();
+    t.insert(None, "😀 ", false, None);
+    t.insert(None, "ni", true, Some(2..2));
+    assert_eq!(t.marked, Some(3..5));
+    t.insert(None, "に", false, None);
+    assert_eq!(t.paragraph().unwrap(), "😀 に");
+    t.insert(Some(0..2), "A", false, None);
+    assert_eq!(t.paragraph().unwrap(), "A に")
+}

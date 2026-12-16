@@ -163,11 +163,75 @@ impl Painter<'_> {
                         self.window.paint_path(path, color(c));
                     }
                 }
-                Item::Group { x, y, items, .. } => {
-                    let origin = self.origin;
-                    self.origin = self.point(*x, *y);
-                    self.items(items, styles, doc);
-                    self.origin = origin;
+                Item::Group {
+                    x,
+                    y,
+                    w,
+                    h,
+                    clip,
+                    items,
+                    ..
+                } => {
+                    let origin = self.point(*x, *y);
+                    let mask = clip.then(|| ContentMask {
+                        bounds: Bounds::new(origin, size(self.px(*w), self.px(*h))),
+                    });
+                    let scale = self.scale;
+                    let cx = &mut *self.cx;
+                    self.window.with_content_mask(mask, |window| {
+                        Painter {
+                            window,
+                            cx,
+                            origin,
+                            scale,
+                        }
+                        .items(items, styles, doc)
+                    });
+                }
+                Item::Path {
+                    x,
+                    y,
+                    d,
+                    fill,
+                    stroke,
+                    sw,
+                    ..
+                } => {
+                    use svgtypes::{SimplePathSegment::*, SimplifyingPathParser};
+                    let origin = self.point(*x, *y);
+                    let k = self.scale;
+                    let at =
+                        |a: f64, b: f64| origin + point(px((a * k) as f32), px((b * k) as f32));
+                    for (c, width) in [(fill, None), (stroke, Some(*sw))] {
+                        let Some(c) = c else { continue };
+                        let mut path = if let Some(n) = width {
+                            PathBuilder::stroke(self.px(n))
+                        } else {
+                            PathBuilder::fill()
+                        };
+                        for segment in SimplifyingPathParser::from(d.as_str()) {
+                            match segment {
+                                Ok(MoveTo { x, y }) => path.move_to(at(x, y)),
+                                Ok(LineTo { x, y }) => path.line_to(at(x, y)),
+                                Ok(Quadratic { x1, y1, x, y }) => {
+                                    path.curve_to(at(x, y), at(x1, y1))
+                                }
+                                Ok(CurveTo {
+                                    x1,
+                                    y1,
+                                    x2,
+                                    y2,
+                                    x,
+                                    y,
+                                }) => path.cubic_bezier_to(at(x, y), at(x1, y1), at(x2, y2)),
+                                Ok(ClosePath) => path.close(),
+                                Err(_) => break,
+                            }
+                        }
+                        if let Ok(path) = path.build() {
+                            self.window.paint_path(path, color(c));
+                        }
+                    }
                 }
                 Item::Image {
                     x,
@@ -233,6 +297,7 @@ impl Tab {
         let caret = rgb(0x2462cd);
         let v = &mut self.doc;
         v.layout(&mut host);
+        self.caret_rect = None;
         let overlay = v.overlay(&mut host);
         let sizes = v.page_sizes();
         let total = sizes.iter().map(|(_, h)| h + 18.).sum::<f64>() + 30. / z;
@@ -272,6 +337,7 @@ impl Tab {
                 if let Some((page, x, y, h)) = overlay.caret
                     && page == i
                 {
+                    self.caret_rect = Some(Bounds::new(p.point(x, y), size(px(1.), p.px(h))));
                     p.rect(x, y, 1.5, h, caret);
                 }
             }

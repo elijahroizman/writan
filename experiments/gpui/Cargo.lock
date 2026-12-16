@@ -7019,6 +7019,7 @@ dependencies = [
  "office-pdf",
  "office-word",
  "serde_json",
+ "svgtypes",
  "tempfile",
  "wuff",
 ]

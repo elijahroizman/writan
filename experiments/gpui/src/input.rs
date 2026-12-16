@@ -36,12 +36,8 @@ impl Tab {
         let k = key.key.as_str();
         let text = if primary && k == "v" {
             cx.read_from_clipboard().and_then(|i| i.text())
-        } else if primary {
-            None
         } else {
-            key.key_char
-                .clone()
-                .filter(|s| !s.chars().any(char::is_control))
+            None
         };
         let copy = |(s, data): (String, String), cx: &mut App| {
             cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(s, data))
@@ -91,12 +87,13 @@ impl Tab {
                 };
                 v.move_caret(&mut host, m, shift);
             }
-            _ => {
-                if let Some(s) = text {
-                    v.insert_text(&s)
-                }
-            }
+            _ => {}
         }
+        self.reveal(window);
+    }
+    pub fn reveal(&mut self, window: &Window) {
+        let mut host = Host(window.text_system().clone());
+        let v = &mut self.doc;
         v.layout(&mut host);
         if let Some((i, _, y, h)) = v.overlay(&mut host).caret {
             let top = 24. / self.zoom
