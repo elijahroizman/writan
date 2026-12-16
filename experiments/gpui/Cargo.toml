@@ -6,15 +6,16 @@ publish = false
 
 [dependencies]
 anyhow = "1"
-hayro = "0.10"
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["x11", "font-kit", "runtime_shaders"] }
 gpui-component = "=1.0.0"
 office-core = { path = "../../crates/office-core" }
 office-engine = { path = "../../crates/office-engine" }
 office-word = { path = "../../crates/office-word" }
-office-sheets = { path = "../../crates/office-sheets" }
-office-slides = { path = "../../crates/office-slides" }
+office-math = { path = "../../crates/office-math" }
+office-pdf = { path = "../../crates/office-pdf" }
+blake3 = "1"
+wuff = "0.2.10"
 tempfile = "3"
 serde_json = "1"
 

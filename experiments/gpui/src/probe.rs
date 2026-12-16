@@ -12,7 +12,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
         after_paint(w,cx,move|app,w,cx|{
             let open=ms(t);
             let tab=&mut app.tabs[0];
-            let Document::Word(v)=&mut tab.doc else{unreachable!()};
+            let v=&mut tab.doc;
             let pages=v.page_count();
             assert!(!tab.styles.is_empty());
             let t=Instant::now();
@@ -22,7 +22,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
             after_paint(w,cx,move|app,w,cx|{
                 let edit=ms(t);
                 let tab=&mut app.tabs[0];
-                let Document::Word(v)=&tab.doc else{unreachable!()};
+                let v=&tab.doc;
                 let t=Instant::now();
                 tab.scroll=(v.page_sizes().iter().map(|(_,h)|h+18.).sum::<f64>()+18.)/2.;
                 cx.notify();
@@ -31,10 +31,10 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     let tab=&mut app.tabs[0];
                     assert!(tab.scroll>0.);
                     let t=Instant::now();
-                    tab.doc.save_copy(&file("saved.docx"),cx).unwrap();
+                    tab.save_copy(&file("saved.docx")).unwrap();
                     let save=ms(t);
                     let t=Instant::now();
-                    tab.doc.export(&file("txt")).unwrap();
+                    tab.export(&file("txt")).unwrap();
                     let export=ms(t);
                     let result=json!({ "open":open,"pages":pages,"edit":edit,"scroll":scroll,"save":save,"export":export });
                     document::write_new(&file("json"),result.to_string().as_bytes()).unwrap();

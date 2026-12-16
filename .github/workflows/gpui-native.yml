@@ -42,3 +42,14 @@ jobs:
           path: experiments/gpui/target/${{ matrix.target }}/release/writan-gpui${{ matrix.suffix }}
           if-no-files-found: error
       - run: cargo test --locked --release --target ${{ matrix.target }}
+      - name: Try a rendered Word document on the hosted desktop
+        timeout-minutes: 3
+        run: |
+          python3 ../../tests/stress/perf/generate.py
+          python3 bench/window.py target/${{ matrix.target }}/release/writan-gpui${{ matrix.suffix }} ../../tests/stress/perf/generated/normal-document.docx
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-${{ matrix.target }}
+          path: experiments/gpui/desktop-report/*
+          if-no-files-found: warn

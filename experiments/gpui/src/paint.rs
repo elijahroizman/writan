@@ -1,4 +1,4 @@
-use crate::document::{Document, Tab};
+use crate::document::Tab;
 use gpui::*;
 use office_engine::{
     display::Item,
@@ -16,6 +16,15 @@ fn face(family: &str, bold: bool, italic: bool) -> Font {
         .unwrap_or("")
         .trim()
         .trim_matches(['"', '\'']);
+    let name = match name {
+        "Calibri" | "Calibri Light" => "Carlito",
+        "Cambria" => "Caladea",
+        "Arial" if cfg!(target_os = "linux") => "Liberation Sans",
+        "Times New Roman" if cfg!(target_os = "linux") => "Liberation Serif",
+        "Courier New" if cfg!(target_os = "linux") => "Liberation Mono",
+        "" => "Carlito",
+        _ => name,
+    };
     let mut f = font(name.to_owned());
     if bold {
         f.weight = FontWeight::BOLD
@@ -60,8 +69,8 @@ impl Measurer for Host {
             rgb(0),
         );
         Metrics {
-            ascent: f32::from(line.ascent) as f64,
-            descent: f32::from(line.descent).abs() as f64,
+            ascent: f32::from(line.ascent).round() as f64,
+            descent: f32::from(line.descent).abs().round() as f64,
             gap: 0.,
         }
     }
@@ -89,7 +98,7 @@ impl Painter<'_> {
             c,
         ))
     }
-    fn items(&mut self, items: &[Item], styles: &[PaintStyle]) {
+    fn items(&mut self, items: &[Item], styles: &[PaintStyle], doc: &office_core::model::Document) {
         for item in items {
             match item {
                 Item::Text {
@@ -157,23 +166,55 @@ impl Painter<'_> {
                 Item::Group { x, y, items, .. } => {
                     let origin = self.origin;
                     self.origin = self.point(*x, *y);
-                    self.items(items, styles);
+                    self.items(items, styles, doc);
                     self.origin = origin;
                 }
-                Item::Image { x, y, w, h, .. } => self.rect(*x, *y, *w, *h, rgb(0xe3e6ed)),
+                Item::Image {
+                    x,
+                    y,
+                    w,
+                    h,
+                    media,
+                    crop,
+                    ..
+                } => {
+                    let Some(m) = doc.media(media) else { continue };
+                    let format = match m.content_type.as_str() {
+                        "image/png" => ImageFormat::Png,
+                        "image/jpeg" => ImageFormat::Jpeg,
+                        "image/gif" => ImageFormat::Gif,
+                        "image/webp" => ImageFormat::Webp,
+                        "image/svg+xml" => ImageFormat::Svg,
+                        _ => continue,
+                    };
+                    let Ok(bytes) = doc.media_bytes(media) else {
+                        continue;
+                    };
+                    let image = std::sync::Arc::new(Image::from_bytes(format, bytes.to_vec()));
+                    if let Some(data) = image.use_render_image(self.window, self.cx) {
+                        let bounds =
+                            Bounds::new(self.point(*x, *y), size(self.px(*w), self.px(*h)));
+                        let [l, t, r, b] = crop.unwrap_or_default();
+                        let iw = w / (1. - l - r).max(0.01);
+                        let ih = h / (1. - t - b).max(0.01);
+                        let full = Bounds::new(
+                            self.point(x - l * iw, y - t * ih),
+                            size(self.px(iw), self.px(ih)),
+                        );
+                        let _ = self.window.paint_image(
+                            bounds,
+                            full,
+                            Default::default(),
+                            data,
+                            0,
+                            false,
+                        );
+                    }
+                }
                 _ => {}
             }
         }
     }
-}
-
-pub fn cell_index(end: u32, coord: f64, pos: impl Fn(u32) -> f64) -> u32 {
-    let (mut a, mut b) = (0, end);
-    while a + 1 < b {
-        let m = (a + b) / 2;
-        if pos(m) <= coord { a = m } else { b = m }
-    }
-    a
 }
 
 impl Tab {
@@ -190,78 +231,95 @@ impl Tab {
         };
         let select = rgba(0x4184ed50);
         let caret = rgb(0x2462cd);
-        match &mut self.doc {
-            Document::Word(v) => {
-                v.layout(&mut host);
-                let overlay = v.overlay(&mut host);
-                let sizes = v.page_sizes();
-                let total = sizes.iter().map(|(_, h)| h + 18.).sum::<f64>() + 18.;
-                self.scroll = self.scroll.clamp(0., (total - height).max(0.));
-                let mut top = 18. - self.scroll;
-                for (i, (w, h)) in sizes.into_iter().enumerate() {
-                    if top > height {
-                        break;
-                    }
-                    if top + h > 0. {
-                        p.origin = b.origin + point(p.px((width - w) / 2.), p.px(top));
-                        p.rect(1., 2., w, h, rgb(0xcdd2d9));
-                        p.rect(0., 0., w, h, rgb(0xffffff));
-                        let page = v.paint(&mut host, i);
-                        self.styles.extend(v.new_styles());
-                        p.items(&page.items, &self.styles);
-                        for &(page, x, y, w, h) in &overlay.rects {
-                            if page == i {
-                                p.rect(x, y, w, h, select);
-                            }
-                        }
-                        if let Some((page, x, y, h)) = overlay.caret
-                            && page == i
-                        {
-                            p.rect(x, y, 1.5, h, caret);
-                        }
-                    }
-                    top += h + 18.;
-                }
+        let v = &mut self.doc;
+        v.layout(&mut host);
+        let overlay = v.overlay(&mut host);
+        let sizes = v.page_sizes();
+        let total = sizes.iter().map(|(_, h)| h + 18.).sum::<f64>() + 30. / z;
+        self.left = self.left.clamp(
+            0.,
+            (sizes.iter().map(|s| s.0).fold(0., f64::max) + 48. / z - width).max(0.),
+        );
+        self.scroll = self.scroll.clamp(0., (total - height).max(0.));
+        let mut top = 24. / z - self.scroll;
+        for (i, (w, h)) in sizes.into_iter().enumerate() {
+            if top > height {
+                break;
             }
-            Document::Slides(v) => {
-                let slide = v.paint(&mut host, v.selection().active);
-                let (w, h) = (slide.width, slide.height);
-                p.origin = p.point((width - w) / 2., (height - h) / 2.);
-                p.rect(0., 0., w, h, rgb(0xffffff));
-                self.styles.extend(v.new_styles());
-                p.items(&slide.items, &self.styles);
-                if let Some(o) = v.text_overlay(&mut host) {
-                    for (x, y, w, h) in o.rects {
-                        p.rect(o.x + x, o.y + y, w, h, select);
-                    }
-                    if let Some((x, y, h)) = o.caret {
-                        p.rect(o.x + x, o.y + y, 1.5, h, caret);
-                    }
-                }
-            }
-            Document::Sheet(v) => {
-                let sel = v.selection();
-                let g = v.grid(sel.sheet);
-                self.scroll = self.scroll.clamp(0., (g.y(g.rows) - height).max(0.));
-                self.left = self.left.clamp(0., (g.x(g.cols) - width).max(0.));
-                let row = |y| cell_index(g.rows, y, |r| g.y(r));
-                let col = |x| cell_index(g.cols, x, |c| g.x(c));
-                let (r, c) = sel.focus;
-                let rect = (g.x(c), g.y(r), g.width(c), g.height(r));
-                let range = (
-                    row(self.scroll),
-                    row(self.scroll + height) + 1,
-                    col(self.left),
-                    col(self.left + width) + 1,
+            if top + h > 0. {
+                p.origin =
+                    b.origin + point(p.px(((width - w) / 2.).max(24. / z) - self.left), p.px(top));
+                p.window.paint_drop_shadows(
+                    Bounds::new(p.origin, size(p.px(w), p.px(h))),
+                    Default::default(),
+                    &[BoxShadow {
+                        color: rgba(0x00000018).into(),
+                        offset: point(px(0.), px(2.)),
+                        blur_radius: px(9.),
+                        spread_radius: px(0.),
+                        inset: false,
+                    }],
                 );
-                let grid = v.paint(&mut host, sel.sheet, range.0, range.1, range.2, range.3);
+                p.rect(0., 0., w, h, rgb(0xffffff));
+                let page = v.paint(&mut host, i);
                 self.styles.extend(v.new_styles());
-                p.rect(0., 0., width, height, rgb(0xffffff));
-                p.origin = p.point(-self.left, -self.scroll);
-                p.items(&grid.items, &self.styles);
-                p.rect(rect.0, rect.1, rect.2, rect.3, select);
+                p.items(&page.items, &self.styles, &v.doc);
+                for &(page, x, y, w, h) in &overlay.rects {
+                    if page == i {
+                        p.rect(x, y, w, h, select);
+                    }
+                }
+                if let Some((page, x, y, h)) = overlay.caret
+                    && page == i
+                {
+                    p.rect(x, y, 1.5, h, caret);
+                }
             }
-            _ => {}
+            top += h + 18.;
         }
     }
+}
+pub fn add_fonts(cx: &App) {
+    let faces: &[&[u8]] = &[
+        include_bytes!("../assets/inter-latin-wght-normal.woff2"),
+        include_bytes!("../../../src/engine/fonts/Carlito-Regular.woff2"),
+        include_bytes!("../../../src/engine/fonts/Carlito-Bold.woff2"),
+        include_bytes!("../../../src/engine/fonts/Carlito-Italic.woff2"),
+        include_bytes!("../../../src/engine/fonts/Carlito-BoldItalic.woff2"),
+        include_bytes!("../../../src/engine/fonts/Caladea-Regular.woff2"),
+        include_bytes!("../../../src/engine/fonts/Caladea-Bold.woff2"),
+        include_bytes!("../../../src/engine/fonts/Caladea-Italic.woff2"),
+        include_bytes!("../../../src/engine/fonts/Caladea-BoldItalic.woff2"),
+        #[cfg(target_os = "linux")]
+        include_bytes!("../../../src/engine/fonts/LiberationSans-Regular.woff2"),
+        #[cfg(target_os = "linux")]
+        include_bytes!("../../../src/engine/fonts/LiberationSans-Bold.woff2"),
+        #[cfg(target_os = "linux")]
+        include_bytes!("../../../src/engine/fonts/LiberationSans-Italic.woff2"),
+        #[cfg(target_os = "linux")]
+        include_bytes!("../../../src/engine/fonts/LiberationSans-BoldItalic.woff2"),
+        #[cfg(target_os = "linux")]
+        include_bytes!("../../../src/engine/fonts/LiberationSerif-Regular.woff2"),
+        #[cfg(target_os = "linux")]
+        include_bytes!("../../../src/engine/fonts/LiberationSerif-Bold.woff2"),
+        #[cfg(target_os = "linux")]
+        include_bytes!("../../../src/engine/fonts/LiberationSerif-Italic.woff2"),
+        #[cfg(target_os = "linux")]
+        include_bytes!("../../../src/engine/fonts/LiberationSerif-BoldItalic.woff2"),
+        #[cfg(target_os = "linux")]
+        include_bytes!("../../../src/engine/fonts/LiberationMono-Regular.woff2"),
+        #[cfg(target_os = "linux")]
+        include_bytes!("../../../src/engine/fonts/LiberationMono-Bold.woff2"),
+        #[cfg(target_os = "linux")]
+        include_bytes!("../../../src/engine/fonts/LiberationMono-Italic.woff2"),
+        #[cfg(target_os = "linux")]
+        include_bytes!("../../../src/engine/fonts/LiberationMono-BoldItalic.woff2"),
+    ];
+    let fonts = faces
+        .iter()
+        .map(|b| std::borrow::Cow::Owned(wuff::decompress_woff2(b).expect("bundled font")))
+        .collect();
+    cx.text_system()
+        .add_fonts(fonts)
+        .expect("register Office fonts");
 }

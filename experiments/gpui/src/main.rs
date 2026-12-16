@@ -1,11 +1,18 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod commands;
 mod document;
+mod icons;
 mod input;
 mod paint;
+mod pdf;
 mod probe;
-use document::{Document, Tab};
+mod ui;
+use document::Tab;
 use gpui::{prelude::*, *};
-use gpui_component::{Root, input::Textarea};
+use gpui_component::{
+    Root,
+    input::{Input, InputState},
+};
 use paint::Host;
 use std::path::PathBuf;
 
@@ -16,6 +23,15 @@ struct Workspace {
     status: String,
     bounds: Bounds<Pixels>,
     busy: bool,
+    menu: String,
+    dialog: Option<(String, Entity<InputState>, Option<Entity<InputState>>)>,
+    panels: [bool; 2],
+    requested: Option<(usize, Pixels)>,
+    page_open: bool,
+    file_open: bool,
+    excel_open: bool,
+    recent: Vec<PathBuf>,
+    dragging: bool,
 }
 
 impl Workspace {
@@ -26,20 +42,28 @@ impl Workspace {
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.active = index;
         self.status.clear();
+        self.menu.clear();
+        self.dialog = None;
         self.focus.focus(window, cx);
-        if let Some(Tab {
-            doc: Document::Text(state, _),
-            ..
-        }) = self.tabs.get(index)
-        {
-            state.focus_handle(cx).focus(window, cx)
-        }
         cx.notify()
     }
     fn open(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         for path in paths {
-            match Tab::open(&path, window, cx) {
-                Ok(tab) => self.show(tab, window, cx),
+            if let Some(i) = self
+                .tabs
+                .iter()
+                .position(|t| t.path.as_ref() == Some(&path))
+            {
+                self.activate(i, window, cx);
+                continue;
+            }
+            match Tab::open(&path) {
+                Ok(tab) => {
+                    self.recent.retain(|p| p != &path);
+                    self.recent.insert(0, path);
+                    self.recent.truncate(24);
+                    self.show(tab, window, cx)
+                }
                 Err(e) => self.status = format!("Cannot open {} · {e}", path.display()),
             }
         }
@@ -67,38 +91,47 @@ impl Workspace {
         })
         .detach()
     }
-    fn save(&mut self, export: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn save(&mut self, cmd: &str, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.active;
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
-        if matches!(tab.doc, Document::Pdf(..) | Document::Picture(_)) {
+        if cmd == "Save" && tab.path.is_some() {
+            self.status = match self.tabs[index].save() {
+                Ok(()) => String::new(),
+                Err(e) => e.to_string(),
+            };
+            cx.notify();
             return;
         }
+        let pdf = cmd == "Export PDF";
+        let export = cmd == "Export text";
         let mut name = PathBuf::from(&tab.name);
+        if pdf {
+            name.set_extension("pdf");
+        }
         if export {
-            name.set_extension(if matches!(tab.doc, Document::Sheet(_)) {
-                "csv"
-            } else {
-                "txt"
-            });
+            name.set_extension("txt");
         }
         let prompt =
             cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), name.to_str());
         self.busy = true;
         cx.spawn_in(window, async move |this, cx| {
             let answer = prompt.await;
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, w, cx| {
                 this.busy = false;
                 let tab = &mut this.tabs[index];
                 this.status = match answer {
                     Ok(Ok(Some(path))) => {
-                        let result = if export {
-                            tab.doc.export(&path)
+                        let result = if pdf {
+                            tab.pdf(&mut Host(w.text_system().clone()))
+                                .and_then(|data| document::write_new(&path, &data))
+                        } else if export {
+                            tab.export(&path)
                         } else if path.extension() != name.extension() {
                             Err(anyhow::anyhow!("Keep the original file extension"))
                         } else {
-                            tab.doc.save_copy(&path, cx)
+                            tab.save_copy(&path)
                         };
                         match result {
                             Ok(()) => format!("Saved {}", path.display()),
@@ -118,26 +151,18 @@ impl Workspace {
         if self.busy {
             return;
         }
+        self.menu.clear();
+        self.status.clear();
+        self.focus.focus(window, cx);
         match cmd {
             "Open" => return self.choose(window, cx),
-            "Save copy" | "Export text" | "Export CSV" => {
-                return self.save(cmd != "Save copy", window, cx);
-            }
-            "Word" | "Excel" | "PowerPoint" | "Markdown" => {
-                let ext = match cmd {
-                    "Word" => "docx",
-                    "Excel" => "xlsx",
-                    "PowerPoint" => "pptx",
-                    _ => "md",
-                };
-                let tab = Tab::blank(ext, window, cx);
-                return self.show(tab, window, cx);
-            }
+            "Save" | "Save As" | "Export text" | "Export PDF" => return self.save(cmd, window, cx),
+            "Document" => return self.show(Tab::blank(), window, cx),
             "Close" => {
                 let Some(tab) = self.tabs.get(self.active) else {
                     return;
                 };
-                if tab.doc.dirty(cx) {
+                if tab.doc.is_dirty() {
                     let prompt = window.prompt(
                         PromptLevel::Warning,
                         "Discard unsaved changes?",
@@ -164,57 +189,46 @@ impl Workspace {
                 self.tabs.remove(self.active);
                 return self.activate(self.active.saturating_sub(1), window, cx);
             }
-            _ => {}
+            _ => self.command(cmd, window, cx),
         }
-        self.focus.focus(window, cx);
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            match cmd {
-                "Previous" | "Next" => {
-                    if let Err(e) = tab.doc.step(if cmd == "Previous" { -1 } else { 1 }) {
-                        self.status = e.to_string()
-                    }
-                    tab.scroll = 0.;
-                    tab.left = 0.;
-                }
-                "−" => tab.zoom = (tab.zoom - 0.1).max(0.3),
-                "+" => tab.zoom = (tab.zoom + 0.1).min(3.),
-                "Text box" => {
-                    if let Document::Slides(v) = &mut tab.doc {
-                        let id = v.insert_text_box();
-                        v.begin_edit(&mut Host(window.text_system().clone()), id, None);
-                    }
-                }
-                "Add slide" => {
-                    if let Document::Slides(v) = &mut tab.doc {
-                        v.add_slide(v.selection().active, None)
-                    }
-                }
-                _ => {
-                    let k = match cmd {
-                        "Undo" => "ctrl-z",
-                        "Redo" => "ctrl-y",
-                        "Bold" => "ctrl-b",
-                        "Italic" => "ctrl-i",
-                        "Underline" => "ctrl-u",
-                        _ => return,
-                    };
-                    tab.key(&Keystroke::parse(k).unwrap(), window, cx)
-                }
-            }
-        }
-        cx.notify();
+        cx.notify()
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         let key = &e.keystroke;
+        if key.key == "escape" && (self.dialog.is_some() || !self.menu.is_empty()) {
+            self.dialog = None;
+            self.menu.clear();
+            self.focus.focus(w, cx);
+            cx.notify();
+            return;
+        }
+        if self.dialog.is_some() {
+            if key.key == "enter" {
+                self.apply_dialog(w, cx);
+            }
+            return;
+        }
         if key.modifiers.platform || key.modifiers.control {
             let cmd = match key.key.as_str() {
                 "o" => "Open",
-                "s" => "Save copy",
+                "s" if key.modifiers.shift => "Save As",
+                "s" => "Save",
                 "w" => "Close",
-                "n" => "Word",
+                "n" => "Document",
+                "f" => "Find",
+                "h" => "Replace",
+                "k" => "Link",
+                "0" => "Fit",
+                "-" => "Minus",
+                "=" | "+" => "Plus",
+                "enter" => "Page break",
+                "e" => "AlignCenter",
+                "l" => "AlignLeft",
+                "r" => "AlignRight",
+                "j" => "AlignJustify",
                 _ => "",
             };
             if !cmd.is_empty() {
@@ -224,258 +238,86 @@ impl Workspace {
             }
         }
         if let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.key(key, w, cx);
+            if key.key == "escape" {
+                tab.doc.exit_header_footer()
+            } else {
+                tab.key(key, w, cx);
+            }
             self.status.clear();
             cx.notify()
         }
     }
-    fn button(&self, label: &'static str, cx: &Context<Self>) -> impl IntoElement {
-        div()
-            .id(label)
-            .px_3()
-            .py_1()
-            .rounded_md()
-            .cursor_pointer()
-            .flex_none()
-            .hover(|s| s.bg(rgb(0xe2e8f2)))
-            .on_click(cx.listener(move |this, _, w, cx| this.action(label, w, cx)))
-            .child(label)
-    }
-
     fn editor(&self, cx: &Context<Self>) -> AnyElement {
-        let Some(tab) = self.tabs.get(self.active) else {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_5()
-                .child(
-                    div()
-                        .text_3xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Writan"),
-                )
-                .child("Open a local file or start a document")
-                .child(div().flex().bg(white()).rounded_lg().p_3().children(
-                    ["Word", "Excel", "PowerPoint", "Markdown"].map(|s| self.button(s, cx)),
-                ))
-                .into_any_element();
-        };
-        let picture = |image: ImageSource| {
-            div()
-                .size_full()
-                .p_4()
-                .child(img(image).size_full().object_fit(ObjectFit::Contain))
-                .into_any_element()
-        };
-        match &tab.doc {
-            Document::Pdf(_, _, image) => picture(image.clone().into()),
-            Document::Picture(path) => picture(path.clone().into()),
-            Document::Text(state, _) => div()
-                .size_full()
-                .bg(white())
-                .p_6()
-                .child(Textarea::new(state).h(relative(1.)).appearance(false))
-                .into_any_element(),
-            _ => {
-                let view = cx.entity();
-                div()
-                    .size_full()
-                    .overflow_hidden()
-                    .cursor_text()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, e, w, cx| {
-                            this.focus.focus(w, cx);
-                            this.tabs[this.active].click(
-                                e,
-                                this.bounds,
-                                &mut Host(w.text_system().clone()),
-                            );
-                            cx.notify()
-                        }),
-                    )
-                    .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
-                        let delta = e.delta.pixel_delta(px(32.));
-                        let tab = &mut this.tabs[this.active];
-                        tab.scroll -= f32::from(delta.y) as f64 / tab.zoom;
-                        tab.left -= f32::from(delta.x) as f64 / tab.zoom;
-                        cx.notify()
-                    }))
-                    .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, _, w, cx| {
-                                view.update(cx, |this, cx| {
-                                    this.bounds = bounds;
-                                    if let Some(tab) = this.tabs.get_mut(this.active) {
-                                        tab.paint(bounds, w, cx)
-                                    }
-                                });
-                            },
-                        )
-                        .size_full(),
-                    )
-                    .into_any_element()
-            }
-        }
-    }
-}
-impl Render for Workspace {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let row = || {
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .px_3()
-                .gap_1()
-                .h(px(44.))
-                .border_b_1()
-                .border_color(rgb(0xd9dee6))
-        };
-        let mut tabs = row()
-            .id("tabs")
-            .overflow_x_scroll()
-            .bg(rgb(0xf1f3f7))
-            .child(self.button("Open", cx));
-        for (i, t) in self.tabs.iter().enumerate() {
-            let active = i == self.active;
-            let label = format!("{}{}", if t.doc.dirty(cx) { "•  " } else { "" }, t.name);
-            tabs = tabs.child(
-                div()
-                    .id(("tab", i))
-                    .py_1()
-                    .px_4()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .flex_none()
-                    .when(active, |s| {
-                        s.bg(white()).shadow_sm().text_color(rgb(0x1752a5))
-                    })
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if !this.busy {
-                            this.activate(i, w, cx)
-                        }
-                    })),
-            );
-        }
-        let mut tools: Vec<&'static str> = vec![];
-        let mut info = String::new();
-        if let Some(t) = self.tabs.get(self.active) {
-            window.set_window_title(&format!("{} — Writan GPUI", t.name));
-            if !matches!(t.doc, Document::Picture(_) | Document::Pdf(..)) {
-                tools.push("Save copy")
-            }
-            match &t.doc {
-                Document::Word(v) => {
-                    tools.extend([
-                        "Export text",
-                        "Undo",
-                        "Redo",
-                        "Bold",
-                        "Italic",
-                        "Underline",
-                        "−",
-                        "+",
-                    ]);
-                    info = format!(
-                        "Word   ·   {} pages   ·   {:.0}%",
-                        v.page_count(),
-                        t.zoom * 100.
-                    );
-                }
-                Document::Slides(v) => {
-                    tools.extend([
-                        "Export text",
-                        "Undo",
-                        "Redo",
-                        "Previous",
-                        "Next",
-                        "Add slide",
-                        "Text box",
-                        "−",
-                        "+",
-                    ]);
-                    info = format!("Slide {} of {}", v.selection().active + 1, v.slides().len())
-                }
-                Document::Sheet(v) => {
-                    tools.extend(["Export CSV", "Undo", "Redo", "Previous", "Next", "−", "+"]);
-                    let sel = v.selection();
-                    let cell = v.cell_info(sel.sheet, sel.range().start);
-                    info = format!(
-                        "Sheet {} of {}    ·    {}    {}",
-                        sel.sheet + 1,
-                        v.sheets().len(),
-                        cell.address,
-                        cell.input
-                    )
-                }
-                Document::Pdf(pdf, i, _) => {
-                    tools.extend(["Previous", "Next"]);
-                    info = format!("Page {} of {}   ·   Read only", i + 1, pdf.pages().len());
-                }
-                Document::Picture(_) => info = "Image   ·   Read only".into(),
-                Document::Text(..) => info = "Plain text".into(),
-            }
-            tools.push("Close");
-        } else {
-            window.set_window_title("Writan GPUI")
-        }
-        let bar = row()
-            .id("toolbar")
-            .overflow_x_scroll()
-            .bg(white())
-            .children(tools.into_iter().map(|s| self.button(s, cx)));
+        let view = cx.entity();
         div()
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
-            .flex()
-            .flex_col()
             .size_full()
-            .bg(rgb(0xe9ecf1))
-            .text_color(rgb(0x263247))
-            .text_sm()
-            .child(tabs)
-            .when(!self.tabs.is_empty(), |s| s.child(bar))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(self.editor(cx)),
+            .overflow_hidden()
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                    if this.busy {
+                        return;
+                    }
+                    this.dragging = true;
+                    this.focus.focus(w, cx);
+                    this.tabs[this.active].pointer(
+                        e.position,
+                        Some(e),
+                        this.bounds,
+                        &mut Host(w.text_system().clone()),
+                    );
+                    cx.notify()
+                }),
             )
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
+                if this.dragging && e.dragging() {
+                    this.tabs[this.active].pointer(
+                        e.position,
+                        None,
+                        this.bounds,
+                        &mut Host(w.text_system().clone()),
+                    );
+                    cx.notify()
+                }
+            }))
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+                let delta = e.delta.pixel_delta(px(32.));
+                let tab = &mut this.tabs[this.active];
+                tab.scroll -= f32::from(delta.y) as f64 / tab.zoom;
+                tab.left -= f32::from(delta.x) as f64 / tab.zoom;
+                cx.notify()
+            }))
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .h(px(30.))
-                    .bg(white())
-                    .text_xs()
-                    .overflow_hidden()
-                    .child(if self.status.is_empty() {
-                        info
-                    } else {
-                        self.status.clone()
-                    })
-                    .child("Writan   /   GPUI experiment"),
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, w, cx| {
+                        view.update(cx, |this, cx| {
+                            this.bounds = bounds;
+                            if let Some(tab) = this.tabs.get_mut(this.active) {
+                                tab.paint(bounds, w, cx)
+                            }
+                        });
+                    },
+                )
+                .size_full(),
             )
+            .into_any_element()
     }
 }
-
 fn main() {
     gpui_platform::application().run(|cx| {
         gpui_component::init(cx);
+        paint::add_fonts(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        let bounds = Bounds::centered(None, size(px(1140.), px(720.)), cx);
+        let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
         let opening = cx.open_window(
             WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Writan".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.), px(14.))),
+                }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
@@ -490,6 +332,15 @@ fn main() {
                         status: String::new(),
                         bounds: Bounds::default(),
                         busy: false,
+                        menu: String::new(),
+                        dialog: None,
+                        panels: [true, true],
+                        requested: None,
+                        page_open: true,
+                        file_open: false,
+                        excel_open: false,
+                        recent: vec![],
+                        dragging: false,
                     };
                     if let Some(file) = std::env::var_os("WRITAN_GPUI_PROBE") {
                         probe::start(PathBuf::from(file), w, cx);
@@ -505,7 +356,7 @@ fn main() {
                 let weak = view.downgrade();
                 w.on_window_should_close(cx, move |_, cx| {
                     weak.update(cx, |app, cx| {
-                        if let Some(i) = app.tabs.iter().position(|t| t.doc.dirty(cx)) {
+                        if let Some(i) = app.tabs.iter().position(|t| t.doc.is_dirty()) {
                             app.active = i;
                             app.status = "Save a copy or use Close to discard changes first".into();
                             cx.notify();
