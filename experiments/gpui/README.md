@@ -1,37 +1,107 @@
-# Writan Word in GPUI
+# Writan desktop in GPUI
 
-**Keep this as an experiment.** The native build opens a Word document in a GPUI window and drives Writan’s Rust Word engine directly. The production Tauri app is unchanged. Use disposable copies of documents while evaluating it.
+**Keep the draft open for evaluation.** The native executable runs independently of Tauri. The repository still contains the shipping app, its installers and services. Removing them today would drop functionality. Use disposable copies.
 
-The original question was whether the entire desktop frontend should move to GPUI. This test covers the Word editor first. It deliberately excludes the other editors and workspace services. That difference in scope affects every result.
+Across six hosts the seven-page Word workflow took 30–80% less time and used 56–84% less sampled peak RSS. Every native executable was larger. Opening the file took 79% longer on Linux Arm64 and the scroll jump took 70% longer on Apple Silicon. The Windows VM showed little change in median typing latency. Resolve those regressions and measure the other editors with comparable features before deciding whether to switch.
 
-## Try it
+## Run the experiment
 
-From the repository root, with a recent stable Rust toolchain, Python and a graphical desktop suitable for GPUI, run the following commands.
+From the repository root with a current stable Rust toolchain, Python and a desktop supported by GPUI, run these commands.
 
 ```sh
 python3 tests/stress/perf/generate.py
 cd experiments/gpui
 cargo test --locked
 cargo run --locked --release -- ../../tests/stress/perf/generated/normal-document.docx
+python3 bench/workspace.py target/release/writan-gpui ../../tests/stress/perf/generated
 ```
 
-Open several DOCX files as additional arguments, or open the app without arguments to create a document. On macOS the window needs a Metal device. The Windows binary needs the Visual C++ runtime. Running on Linux also needs the GPUI X11 build and runtime dependencies.
+Pass multiple paths to open several tabs. On Windows use the executable with the .exe suffix and install the Visual C++ runtime. macOS needs Metal. Linux requires X11 and working graphics drivers. The hosted Linux jobs use an Xvfb display with Openbox and software graphics. The app keeps a separate profile. It can write files, record versions and leave recovery copies on disk.
 
-### What is implemented
+## What works and where parity ends
 
-- The Writan tab strip, outline, page viewport, status bar, zoom, inspector, window controls, file dialogs and macOS menus. GPUI paints the pages and hosts native text input. The app uses Writan’s fonts, icons, Word layout engine and display lists.
-- Selection, keyboard navigation, clipboard, undo and redo, direct formatting, paragraph styles and lists, links, tables, images, equations, page setup, header and footer editing, comments on selected body text, revision review and layout checks with fixes.
-- DOCX open, guarded save, Save As, plain text and PDF export. Save As and export require a new destination. The in-place save checks the original digest before replacing an existing file. Neither this check nor a temporary file provides full recovery from concurrent writes.
+| Area | Working paths | Gaps to verify or close |
+| --- | --- | --- |
+| Workspace | Tabs, recents, native file dialogs, macOS menus, panel preferences, history, restore to copy, delayed recovery, guarded saves | The home page and dialogs differ. No live sharing, plugins, workspace search, updater, installer or file associations. Share reports the limitation. |
+| Word | Existing Rust layout and editing engine, selection, keyboard, clipboard, styles, lists, tables, images, equations, page setup, headers and footers, comments, revision review, layout checks, spelling, PDF and text export | Find and Replace, authorship, comments, advanced object layout, complex scripts, IME and accessibility need broader coverage. |
+| Sheets | Grid, formula input, cell editing, formatting, navigation, worksheet operations, chart editing, undo, save and delimited export | Inspector layout, validation, conditional formatting, charts, selection gestures and keyboard behavior need comparison. |
+| Slides | Thumbnails, text and object edits, notes, transition settings, presentation mode, hidden-slide navigation, spelling and PDF export | Playback effects, video, chart and layout tools, themes and presenter features are incomplete. |
+| Excel links | Insert an open saved workbook's range into Word or slides. Reopen, manually refresh and unlink. Both hosts save the existing Writan metadata. | The workbook path is embedded. Refresh requires the source to be open. No automatic update or linked-chart insertion. |
+| PDF and images | Page previews, ink, highlighter, check, cross, handwritten marks, rotation, reordering, duplication, extraction, removal, text export and supported bitmap transformations | PDF forms, connected annotations, flattening, text selection, OCR, conversion and full signing tools lack parity. Handwriting is a drawing. Extraction is unsuitable for redaction. Some image formats are read-only. |
+| Markdown and source | Read, split and source modes for Markdown, heading navigation, text and TeX source editing, line ending and BOM handling | Preview typography, syntax highlighting, math, embedded HTML and TeX typesetting differ. |
 
-### Where the port still differs
+Workspace history and platform spelling now live in shared Rust crates. Word, sheets and slides retain their own native editing and save models. Markdown and source tabs use the GPUI component editor. PDF and bitmap edits use an operation history on the original bytes. The Office undo stack is separate from saved file versions. Clean tabs remove their recovery copies on exit. A process crash can lose edits made since the last two-second checkpoint. Concurrent file changes after the final digest check remain possible.
 
-- The matching screenshots cover one light-theme document at a single size. Window chrome, scrollbars, caret, text rasterization, color control, page setup states, menu geometry and spacing still differ. The Home page, recents and dialogs are simplified. The update action opens information about this build.
-- Share and linked Excel data require the rest of Writan. There is no live collaboration, workspace search, persistent settings, version history, background recovery or parity with the other file formats. The standalone app opens DOCX only.
-- Find and Replace uses simpler dialogs and replaces all matches. The local comment flow has limited authorship and anchoring, with no shared discussions. Spelling, keyboard conventions, accessibility, high contrast, dark appearance and real IME behavior still need work. The checks run on revision changes while visible, without main’s delay.
-- Advanced drawing transforms, floating objects, charts, image editing, mixed-direction text, layout and PDF fidelity need testing against real documents. The inspector and renderer still do synchronous work including media conversion. Large-document responsiveness is unproven.
-- The app has no installer, update path, file association registration or fallback for machines where GPUI cannot create a window. No OS support policy changed.
+The [draft and five screenshot pairs](https://github.com/elijahroizman/writan/pull/365) show the same normal files at 1320 × 860 and 2× scaling. Main uses the production build in the Chromium UI harness. GPUI uses the desktop window on X11. These light-theme captures show differences in control placement, inspector coverage, typography, tables, thumbnails, spacing and the caret. They do not establish visual parity on the other systems. A separate Windows 11 VM comparison at 1280 × 800 after the scripted edit and Ctrl+Home showed 87% zoom on main and 89% in GPUI. The first line appeared about 40 pixels higher in GPUI. The saved tab label and save status also differed.
 
-## Windows typing latency
+## Paired release measurements
+
+[Main control builds](https://github.com/elijahroizman/writan/actions/runs/49728746811) use `f45f01ff`. [Native build and paired desktop jobs](https://github.com/elijahroizman/writan/actions/runs/49772661428) use `8440c095`. The [raw measurements](results/native-desktop.json) include host architecture, all five runs per app, file hashes, frame samples and executable sizes. Each row below compares medians on one machine, main → GPUI, in ms unless specified. Negative changes favor GPUI. The two desktop builds still do different amounts of work.
+
+| Runner | Launch through export | Open | Edit | Scroll |
+| --- | ---: | ---: | ---: | ---: |
+| Windows x64 | 1401.8 → 280.0 (-80%) | 281.6 → 45.0 (-84%) | 31.7 → 15.6 (-51%) | 47.1 → 15.6 (-67%) |
+| Windows Arm64 | 977.4 → 197.4 (-80%) | 232.1 → 32.6 (-86%) | 28.4 → 16.4 (-42%) | 47.0 → 15.6 (-67%) |
+| Linux x64 | 1331.6 → 608.9 (-54%) | 349.0 → 320.0 (-8%) | 68.0 → 32.0 (-53%) | 80.0 → 32.0 (-60%) |
+| Linux Arm64 | 1455.9 → 1012.0 (-30%) | 402.0 → 720.0 (+79%) | 88.0 → 32.0 (-64%) | 128.0 → 32.0 (-75%) |
+| macOS Intel | 2282.3 → 796.6 (-65%) | 644.0 → 181.6 (-72%) | 68.0 → 66.7 (-2%) | 99.0 → 66.7 (-33%) |
+| macOS Apple Silicon | 3326.1 → 939.2 (-72%) | 1206.0 → 99.5 (-92%) | 104.0 → 33.1 (-68%) | 70.0 → 119.1 (+70%) |
+
+| Runner | Save DOCX | Export TXT | Peak RSS (MiB) | Executable (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Windows x64 | 15.6 → 1.00 (-94%) | 9.30 → 0.28 (-97%) | 416.8 → 69.0 (-83%) | 30.9 → 56.0 (+81%) |
+| Windows Arm64 | 19.1 → 0.88 (-95%) | 7.60 → 0.26 (-97%) | 424.2 → 67.8 (-84%) | 30.0 → 47.7 (+59%) |
+| Linux x64 | 22.0 → 0.65 (-97%) | 5.00 → 0.04 (-99%) | 510.1 → 219.9 (-57%) | 38.3 → 71.7 (+87%) |
+| Linux Arm64 | 27.0 → 0.70 (-97%) | 6.00 → 0.05 (-99%) | 511.6 → 224.7 (-56%) | 36.2 → 63.4 (+75%) |
+| macOS Intel | 101.0 → 1.34 (-99%) | 32.0 → 0.50 (-98%) | 193.9 → 57.2 (-71%) | 35.8 → 47.7 (+33%) |
+| macOS Apple Silicon | 30.0 → 1.20 (-96%) | 12.0 → 0.26 (-98%) | 287.9 → 103.8 (-64%) | 34.7 → 45.5 (+31%) |
+
+Launch through export is wall time from process start until the external driver observes the completed result, including polling delay. Open starts later, inside the running app. The scripted edit bypasses real key input. Scroll jumps to the midpoint once. Frame callbacks measure scheduling as well as work and do not guarantee physical presentation. The firstCallback entries split the two waits without changing the timing endpoint. File operations save a copy and export plain text. The fixture, number of edited words, pagination and both saved outputs are checked on every host. All comparisons are within-host. See the methodology below for memory sampling and sources of uncertainty.
+
+Linux Arm64 open spent a median of 718.2 ms up to the first callback and 6.7 ms from there to the second. The synchronous open call took 1.2 ms. macOS Apple Silicon scroll spent a median of 102.2 ms up to the first callback and 14.9 ms from there to the second. The component medians need not add up to the end-to-end median.
+
+### Independent Windows keyboard test
+
+The [first VM series](results/native-keyboard-queued.json) used main, the earlier Word build `2d29d9df` and the workspace `6d0451b4`. Letter medians were 19.72, 18.93 and 21.59 ms. The workspace queued all Windows redraw requests to avoid losing an invalidation inside a paint callback. The [follow-up](results/native-keyboard.json) compares main, that workspace and `8440c095`, which immediately requests a paint when there is no pending update region. For pending paints it still coalesces requests on the foreground queue. The code uses the public window handle without forking GPUI.
+
+| Key to visible frame | Main | Queued | Latest | Latest vs main |
+| --- | ---: | ---: | ---: | ---: |
+| Insert median | 19.01 ms | 18.21 ms | 18.69 ms | -1.7% |
+| Insert p95 | 39.11 ms | 36.83 ms | 36.14 ms | -7.6% |
+| Backspace median | 19.32 ms | 18.12 ms | 18.60 ms | -3.7% |
+| Backspace p95 | 41.37 ms | 37.47 ms | 35.75 ms | -13.6% |
+
+The latest letter and Backspace medians differ from main by less than one millisecond. That is not enough to claim a perceptible typing win. The queued version was slightly faster at the median in the follow-up. The latest build reduced both p95 times. Median observed updates during 30-character bursts were 29.5 on main, 25.5 on the queued build and 27.5 on the latest build. All saved prefixes matched. The Python capture library reported a COM release error at shutdown after all 18 results were recorded and saved. Treat the differences as preliminary.
+
+The same Windows 11 x64 VM used the Microsoft Basic Render Driver. Each release ran in six fresh processes with launch order rotated through all permutations. Each process discarded two warm-ups and recorded 12 insertions and 12 deletions. The driver used randomized delays and desktop duplication timestamps for changes to the same text strip. P95 uses the nearest rank. Each run also sent 30 characters at 30 per second, saved and checked the prefix. Captured updates may coalesce. Small differences on this VM need confirmation on real hardware.
+
+### Linux and larger documents
+
+[Additional Linux x64 trials](results/native-linux.json) used the Actions releases at `6d0451b4` and `f45f01ff` locally under Xvfb and Openbox, five launches per build. The driver allowed the additional fixtures' own word and page counts. The saved DOCX and exported text matched byte for byte within each fixture. This table uses the earlier build throughout.
+
+| Fixture | Pages | Launch through export | Open | Edit | Scroll | Save | Export | Peak MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Normal | 7 | 1008.89 → 466.87 | 196.00 → 208.00 | 46.00 → 32.02 | 65.00 → 32.02 | 14.00 → 0.46 | 3.00 → 0.01 | 529.85 → 214.56 |
+| Large | 300 | 1113.92 → 496.51 | 281.00 → 240.01 | 48.00 → 32.00 | 64.00 → 32.03 | 22.00 → 8.65 | 4.00 → 0.34 | 602.54 → 235.16 |
+| Image-heavy | 24 | 1130.92 → 473.50 | 270.00 → 208.01 | 48.00 → 47.99 | 64.00 → 32.02 | 25.00 → 4.14 | 3.00 → 0.04 | 577.75 → 227.52 |
+| Normal with shared Mesa directory | 7 | 1015.33 → 254.99 | 194.00 → 32.01 | 41.00 → 32.05 | 65.00 → 31.98 | 13.00 → 0.59 | 4.00 → 0.02 | 534.08 → 194.15 |
+
+The normal file opened in 208 ms in GPUI with a fresh home each time. Setting only `MESA_SHADER_CACHE_DIR` to the same initially empty folder during a second series gave native open times of 208, 32, 32, 32 and 48 ms across five fresh processes. This points to driver shader compilation on the local software renderer. It does not establish the same result on Arm. The hosted comparison retains fresh homes. Without a window manager GPUI reported an inactive window and much longer frame waits, so the focused and inactive measurements are kept separate.
+
+## Reproduction and review
+
+- The workflows build the pinned main control and native executable separately. GitHub expires build artifacts. If needed, rebuild the same pinned control and update the source run ID in the native workflow. Run `python bench/desktop.py NEW_OUTPUT NORMAL_DOCX MAIN GPUI` on each isolated desktop with psutil on Linux and Windows. The driver alternates which app starts first.
+- Run `python bench/keyboard.py NEW_OUTPUT NORMAL_DOCX MAIN PREVIOUS GPUI` in an interactive 1280 × 800 Windows session at 100% scaling with Python 3.13, dxcam 0.3.0 and a US layout. The driver sends real input to foreground windows. Keep it isolated.
+- The workspace smoke test edits, checkpoints, closes, recovers, saves and reopens spreadsheet, presentation, Markdown, PDF and PNG fixtures. It exercises chart and linked-table persistence. It does not measure editor speed. LibreOffice separately opened and exported the edited spreadsheet, 13-slide presentation, linked DOCX and linked PPTX from the Linux release.
+- Manual Linux checks included a hard kill while typing, recovery with the original intact, clicking a spelling suggestion and verifying saved text, and drawing and reopening PDF ink. The repository checks and native test counts are in the draft.
+- The VM CLI worked for file staging, interactive launches and captures. On Windows, `vm exec` could run shell commands but DXGI could not enumerate the display there. `vm open` on a script used the visible desktop. A copied file appeared under a directory named for the destination, and retrieving a guest file retained the guest subdirectories. The Intel Mac VM lacked Metal. The hosted Intel runner was a separate machine.
+- Before any cutover, compare the unported workflows against main with real user files, check keyboard and accessibility behavior on supported hardware, repeat the latency and memory trials with matching services, and test installation and upgrades. The timed corpus covers Word. It cannot establish whole-app speed or reliability.
+
+## Historical results from the earlier Word-only builds
+
+The remainder records the earlier experiment. Its feature list, build hashes, timings and decisions apply only to those builds.
+
+## Earlier Windows typing latency
 
 GPUI 0.3 on Windows normally requests a paint at vertical sync. If a key arrives just after that request, the changed text can wait for the next one. The [new build](https://github.com/elijahroizman/writan/actions/runs/49725788188) asks Windows to queue a paint when the editor handles keyboard or IME input. Windows can combine pending requests. GPUI still draws and presents, with no new timer or render loop. The shipping app is unchanged.
 
