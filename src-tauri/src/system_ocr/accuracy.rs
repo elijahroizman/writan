@@ -82,7 +82,7 @@ fn scans() -> Vec<(Scan, Gray, Vec<String>)> {
                 std::fs::File::open(dir.join(&scan.file)).unwrap(),
             ));
             let mut reader = decoder.read_info().unwrap();
-            let mut pixels = vec![0; reader.output_buffer_size()];
+            let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
             let info = reader.next_frame(&mut pixels).unwrap();
             assert_eq!(info.color_type, png::ColorType::Rgba, "{}", scan.file);
             let gray = to_gray(info.width, info.height, 4, &pixels[..info.buffer_size()]).unwrap();
