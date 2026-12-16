@@ -59,6 +59,7 @@ def measure(root, fixture, binary, kind):
     env["WRITAN_GPUI_PROBE" if kind == "gpui" else "WRITAN_PERF_STARTUP_FILE"] = str(stem)
     previous = set() if not MAC else {i for i, *_ in mac_processes()}
     with (root / "launch.log").open("w") as log:
+        start = time.monotonic()
         p = sp.Popen([str(binary)], env=env, stdout=log, stderr=sp.STDOUT)
         try:
             deadline = time.monotonic() + 55
@@ -78,6 +79,7 @@ def measure(root, fixture, binary, kind):
                 path = stem.with_suffix(".json")
                 if result is None and path.exists():
                     result = json.loads(path.read_bytes())
+                    result["launchThroughExport"] = (time.monotonic() - start) * 1000
                     deadline = time.monotonic() + 0.3
                 if p.poll() is not None:
                     break

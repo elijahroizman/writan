@@ -42,16 +42,58 @@ impl Workspace {
                     i,
                     office_core::model::CellRef::new(sel.focus.0, sel.focus.1),
                 );
+                if left {
+                    body = body.child(
+                        col()
+                            .w(px(244.))
+                            .p(px(8.))
+                            .h_full()
+                            .id("sheets")
+                            .overflow_y_scroll()
+                            .child(
+                                card("Sheets")
+                                    .child(
+                                        tool("New sheet", "Plus", cx)
+                                            .absolute()
+                                            .top(px(6.))
+                                            .right(px(6.)),
+                                    )
+                                    .children(
+                                        s.sheets()
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(_, s)| !s.hidden)
+                                            .map(|(j, s)| {
+                                                button(format!("Sheet {j}"), cx)
+                                                    .flex_none()
+                                                    .px(px(10.))
+                                                    .child(s.name.clone())
+                                                    .when(i == j, |e| {
+                                                        e.bg(rgb(0xeeeeef)).text_color(rgb(INK))
+                                                    })
+                                            }),
+                                    ),
+                            ),
+                    );
+                }
                 center = center.child(
                     row()
-                        .h(px(38.))
-                        .px(px(10.))
+                        .h(px(46.))
                         .gap(px(10.))
-                        .child(info.address)
+                        .child(
+                            row()
+                                .h(px(30.))
+                                .bg(white())
+                                .rounded(px(7.))
+                                .w(px(72.))
+                                .px(px(10.))
+                                .child(info.address.clone()),
+                        )
                         .child(div().italic().text_color(rgb(MUTED)).child("fx"))
                         .child(
                             button("Edit cell", cx)
                                 .flex_1()
+                                .h(px(30.))
                                 .min_w_0()
                                 .bg(white())
                                 .px(px(10.))
@@ -59,58 +101,86 @@ impl Workspace {
                         ),
                 );
                 content = content.bg(white()).child(self.native_canvas(cx));
+                let count = s.sheets().len();
                 footer = footer
+                    .child(format!(
+                        "{count} sheet{}",
+                        if count == 1 { "" } else { "s" }
+                    ))
+                    .child(spacer())
+                    .child(s.sheets()[i].name.clone());
+                panel = panel
                     .child(
-                        row()
-                            .id("sheet-tabs")
-                            .min_w_0()
-                            .flex_1()
-                            .overflow_x_scroll()
-                            .children(
-                                s.sheets()
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, s)| !s.hidden)
-                                    .map(|(j, s)| {
-                                        button(format!("Sheet {j}"), cx)
-                                            .flex_none()
-                                            .px(px(10.))
-                                            .child(s.name.clone())
-                                            .when(i == j, |b| b.bg(white()).text_color(rgb(BLUE)))
-                                    }),
+                        card("Cells")
+                            .child(
+                                row()
+                                    .absolute()
+                                    .top(px(10.))
+                                    .right(px(12.))
+                                    .text_color(rgb(MUTED))
+                                    .child(info.address),
+                            )
+                            .child(field("Number format", info.number_format, cx))
+                            .child(
+                                row()
+                                    .gap(px(6.))
+                                    .child(
+                                        field(
+                                            "Cell font",
+                                            info.font.unwrap_or_else(|| "Calibri".to_owned()),
+                                            cx,
+                                        )
+                                        .flex_1(),
+                                    )
+                                    .child(
+                                        button("Cell size", cx)
+                                            .bg(rgb(FIELD))
+                                            .w(px(54.))
+                                            .justify_center()
+                                            .child(format!("{}", info.size)),
+                                    ),
+                            )
+                            .child(tools(
+                                &[
+                                    ("Bold", info.bold),
+                                    ("Italic", info.italic),
+                                    ("Underline", info.underline),
+                                    ("Strikethrough", info.strike),
+                                ],
+                                cx,
+                            )),
+                    )
+                    .child(
+                        card("Alignment")
+                            .child(tools(
+                                &[
+                                    ("AlignLeft", info.align.as_deref() == Some("left")),
+                                    ("AlignCenter", info.align.as_deref() == Some("center")),
+                                    ("AlignRight", info.align.as_deref() == Some("right")),
+                                ],
+                                cx,
+                            ))
+                            .child(
+                                row().justify_between().children(
+                                    ["Borders", "Wrap", "Merge"]
+                                        .into_iter()
+                                        .map(|cmd| button(cmd, cx).px(px(8.)).child(cmd)),
+                                ),
                             ),
                     )
-                    .child(tool("New sheet", "Plus", cx));
-                panel = panel
-                    .child(card("Text").child(tools(
-                        &[
-                            ("Bold", info.bold),
-                            ("Italic", info.italic),
-                            ("Underline", info.underline),
-                        ],
-                        cx,
-                    )))
+                    .child(card("Table").child(item("Make table", "Table", cx)))
                     .child(group(
-                        "Cell",
+                        "Rows and columns",
                         &[
-                            "Edit cell",
-                            "Merge",
-                            "Wrap",
-                            "Fill",
-                            "Borders",
+                            "Row above",
+                            "Row below",
+                            "Column left",
+                            "Column right",
+                            "Delete row",
+                            "Delete column",
                             "Fit columns",
-                            "Percent",
-                            "General",
-                            "Left",
-                            "Center",
-                            "Right",
                             "Clear",
                         ],
-                        cx,
-                    ))
-                    .child(group(
-                        "Table",
-                        &["Insert row", "Delete row", "Insert column", "Delete column"],
                         cx,
                     ))
                     .child(group(
@@ -121,50 +191,80 @@ impl Workspace {
             }
             Model::Slides(v) => {
                 list = Some(("Slide", v.selection().active, v.slides().len()));
-                content = content.child(self.native_canvas(cx));
+                let notes = office_slides::notes_text(&v.doc, v.selection().active);
+                content = content
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(self.native_canvas(cx)))
+                    .child(
+                        card("Notes").h(px(132.)).child(
+                            button("Notes", cx)
+                                .h(px(88.))
+                                .items_start()
+                                .px(px(8.))
+                                .overflow_hidden()
+                                .child(if notes.is_empty() {
+                                    "Click to add speaker notes".to_owned()
+                                } else {
+                                    notes
+                                }),
+                        ),
+                    );
                 panel = panel
+                    .child(
+                        card("Insert")
+                            .child(row().child(item("Text box", "FileText", cx)).child(item(
+                                "Rectangle",
+                                "Square",
+                                cx,
+                            )))
+                            .child(row().child(item("Insert table", "Table", cx)).child(item(
+                                "New slide",
+                                "Plus",
+                                cx,
+                            ))),
+                    )
                     .child(group(
                         "Slide",
                         &[
-                            "New slide",
                             "Duplicate slide",
-                            "Hide slide",
                             "Delete slide",
-                            "Notes",
+                            "Move up",
+                            "Move down",
+                            "Hide slide",
                         ],
                         cx,
                     ))
                     .child(group(
-                        "Insert",
-                        &["Text box", "Rectangle", "Ellipse", "Insert table"],
-                        cx,
-                    ))
-                    .child(group(
-                        "Text",
-                        &[
-                            "Edit text",
-                            "Bold",
-                            "Italic",
-                            "Underline",
-                            "Find",
-                            "Replace",
-                        ],
-                        cx,
-                    ))
-                    .child(group(
-                        "Arrange",
-                        &[
-                            "Group",
-                            "Ungroup",
-                            "Front",
-                            "Back",
-                            "Fill",
-                            "No fill",
-                            "Duplicate",
-                            "Delete",
-                        ],
+                        "Transition",
+                        &["None", "Fade", "Push", "Wipe", "Use on every slide"],
                         cx,
                     ));
+                if !v.selection().frames.is_empty() {
+                    panel = panel
+                        .child(
+                            card("Text")
+                                .child(tools(
+                                    &[("Bold", false), ("Italic", false), ("Underline", false)],
+                                    cx,
+                                ))
+                                .child(button("Edit text", cx).child("Edit text")),
+                        )
+                        .child(group(
+                            "Arrange",
+                            &[
+                                "Group",
+                                "Ungroup",
+                                "Front",
+                                "Back",
+                                "Fill",
+                                "No fill",
+                                "Duplicate",
+                                "Delete",
+                            ],
+                            cx,
+                        ));
+                }
             }
             Model::Picture(p) => {
                 if p.pdf() {
@@ -192,57 +292,240 @@ impl Workspace {
                 panel = panel.child(group(
                     if p.pdf() { "Page" } else { "Image" },
                     if p.pdf() {
-                        &["Rotate right", "Delete page"]
+                        &[
+                            "Rotate left",
+                            "Rotate right",
+                            "Move up",
+                            "Move down",
+                            "Duplicate",
+                            "Delete page",
+                        ]
                     } else {
-                        &["Rotate right", "Flip horizontal"]
+                        &[
+                            "Rotate left",
+                            "Rotate right",
+                            "Flip horizontal",
+                            "Flip vertical",
+                        ]
                     },
                     cx,
                 ));
-                footer = footer.child(format!("{width} × {height}"));
-            }
-            Model::Source { state, preview, .. } => {
-                let md = matches!(file::extension(&n.name).as_str(), "md" | "markdown");
-                if md {
-                    footer = footer
-                        .child(button("Source", cx).px(px(8.)).child("Source"))
-                        .child(button("Preview", cx).px(px(8.)).child("Preview"))
+                if p.pdf() {
+                    panel = panel.child(
+                        card("Document")
+                            .child(
+                                row()
+                                    .px(px(8.))
+                                    .child("Pages")
+                                    .child(spacer())
+                                    .child(p.count.to_string()),
+                            )
+                            .child(
+                                row()
+                                    .px(px(8.))
+                                    .child("Page size")
+                                    .child(spacer())
+                                    .child(format!("{width} × {height} pt")),
+                            ),
+                    );
+                } else {
+                    footer = footer.child(format!("{width} × {height}"))
                 }
-                let editor = gpui_component::input::Editor::new(state).size_full();
-                content = content.bg(white()).p(px(18.));
-                if *preview {
-                    let value = state.read(cx).value();
+            }
+            Model::Source { state, mode, .. } => {
+                use file::SourceMode;
+                let md = matches!(file::extension(&n.name).as_str(), "md" | "markdown");
+                let value = state.read(cx).value();
+                if md {
+                    if left {
+                        let headers = crate::source::headings(&value);
+                        body = body.child(
+                            col()
+                                .w(px(244.))
+                                .p(px(8.))
+                                .h_full()
+                                .id("source-outline")
+                                .overflow_y_scroll()
+                                .child(card("Outline").children(headers.into_iter().map(
+                                    |(offset, depth, title)| {
+                                        button(format!("Heading {offset}"), cx)
+                                            .pl(px((depth * 14) as f32))
+                                            .child(div().truncate().child(title.to_owned()))
+                                    },
+                                ))),
+                        );
+                    }
+                    footer = footer.child(spacer()).children(
+                        [
+                            (SourceMode::Read, "Read"),
+                            (SourceMode::Split, "Edit with preview"),
+                            (SourceMode::Edit, "Edit source"),
+                        ]
+                        .into_iter()
+                        .map(|(m, cmd)| {
+                            button(cmd, cx)
+                                .px(px(9.))
+                                .child(cmd)
+                                .when(m == *mode, |e| e.bg(rgb(0xe1e8f6)).text_color(rgb(BLUE)))
+                        }),
+                    );
+                }
+                content = content
+                    .flex()
+                    .bg(white())
+                    .rounded(px(10.))
+                    .mt(px(8.))
+                    .mr(px(8.));
+                if *mode != SourceMode::Read {
+                    content = content.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .p(px(14.))
+                            .child(gpui_component::input::Editor::new(state).size_full()),
+                    );
+                }
+                if *mode != SourceMode::Edit {
                     content = content.child(
                         div()
                             .id("preview")
-                            .size_full()
+                            .h_full()
+                            .flex_1()
+                            .min_w_0()
                             .overflow_y_scroll()
-                            .child(gpui_component::text::markdown(value)),
+                            .child(
+                                col()
+                                    .mx_auto()
+                                    .w_full()
+                                    .max_w(px(740.))
+                                    .py(px(40.))
+                                    .px(px(36.))
+                                    .text_size(px(16.))
+                                    .line_height(px(26.))
+                                    .child(gpui_component::text::markdown(value)),
+                            ),
                     );
-                } else {
-                    content = content.child(editor)
                 }
                 return body.child(center.child(content).child(footer));
             }
         }
         if let Some((kind, i, count)) = list {
             if left {
+                let slides = kind == "Slide";
+                let view = cx.entity();
+                let heading = if slides { "Slides" } else { "Pages" };
+                let list = uniform_list("navigator", count, move |range, w, cx| {
+                    range
+                        .map(|j| {
+                            let cmd = format!("{kind} {j}");
+                            let app = view.clone();
+                            let preview = if slides {
+                                let target = view.clone();
+                                div()
+                                    .w(px(194.))
+                                    .h(px(108.))
+                                    .bg(white())
+                                    .overflow_hidden()
+                                    .child(
+                                        canvas(
+                                            |_, _, _| (),
+                                            move |b, _, w, cx| {
+                                                target.update(cx, |a, cx| {
+                                                    if let Some(n) = a
+                                                        .tabs
+                                                        .get_mut(a.active)
+                                                        .and_then(File::native)
+                                                    {
+                                                        n.slide_preview(j, b, w, cx)
+                                                    }
+                                                })
+                                            },
+                                        )
+                                        .size_full(),
+                                    )
+                            } else {
+                                let id = match view.read(cx).tabs.get(view.read(cx).active) {
+                                    Some(File::Other(n)) => match &n.model {
+                                        Model::Picture(p) => p.image.id,
+                                        _ => 0,
+                                    },
+                                    _ => 0,
+                                };
+                                let tile = w.use_keyed_state(
+                                    SharedString::from(format!("pdf-{id}-{j}")),
+                                    cx,
+                                    |_, cx| {
+                                        let a = view.read(cx);
+                                        if let Some(File::Other(n)) = a.tabs.get(a.active)
+                                            && let Model::Picture(p) = &n.model
+                                        {
+                                            p.thumbnail(j)
+                                        } else {
+                                            None
+                                        }
+                                    },
+                                );
+                                div().w(px(155.)).h(px(196.)).bg(white()).when_some(
+                                    tile.read(cx).clone(),
+                                    |e, image| {
+                                        e.child(
+                                            img(image).size_full().object_fit(ObjectFit::Contain),
+                                        )
+                                    },
+                                )
+                            };
+                            let preview = preview
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(rgb(if j == i { BLUE } else { 0xe5e5e6 }));
+                            let label = div().w(px(22.)).text_center().child((j + 1).to_string());
+                            let line = if slides {
+                                row().items_start().h(px(116.)).child(label).child(preview)
+                            } else {
+                                col()
+                                    .items_center()
+                                    .h(px(230.))
+                                    .gap(px(4.))
+                                    .child(preview)
+                                    .child(label)
+                            };
+                            line.id(("thumb", j))
+                                .w_full()
+                                .cursor_pointer()
+                                .text_color(rgb(if i == j { INK } else { MUTED }))
+                                .on_click(move |_, w, cx| {
+                                    app.update(cx, |a, cx| a.action(&cmd, w, cx))
+                                })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .flex_1()
+                .min_h_0()
+                .w_full();
                 body = body.child(
-                    col()
-                        .id("navigator")
-                        .w(px(236.))
-                        .p(px(12.))
-                        .gap(px(6.))
-                        .h_full()
-                        .overflow_y_scroll()
-                        .children((0..count).map(|j| {
-                            button(format!("{kind} {j}"), cx)
-                                .flex_none()
-                                .pl(px(10.))
-                                .child(format!("{kind} {}", j + 1))
-                                .when(j == i, |e| e.bg(white()).text_color(rgb(BLUE)))
-                        })),
+                    col().h_full().w(px(244.)).p(px(8.)).child(
+                        card(heading)
+                            .flex_1()
+                            .min_h_0()
+                            .when(slides, |e| {
+                                e.child(
+                                    tool("New slide", "Plus", cx)
+                                        .absolute()
+                                        .top(px(5.))
+                                        .right(px(6.)),
+                                )
+                            })
+                            .child(list),
+                    ),
                 );
             }
+            footer = footer
+                .child(format!(
+                    "{count} {}",
+                    kind.to_lowercase() + if count == 1 { "" } else { "s" }
+                ))
+                .child(spacer());
             footer = footer
                 .child(button("Previous", cx).px(px(8.)).child("‹"))
                 .child(format!("{} / {}", i + 1, count))
@@ -281,7 +564,7 @@ impl Workspace {
                         a.dragging = false;
                         a.action("Edit cell", w, cx)
                     }
-                    cx.notify()
+                    a.redraw(w, cx)
                 }),
             )
             .on_mouse_move(cx.listener(|a, e: &MouseMoveEvent, w, cx| {
@@ -290,15 +573,15 @@ impl Workspace {
                     && let Some(t) = a.tabs.get_mut(a.active).and_then(File::native)
                 {
                     t.pointer(e.position, None, &mut Host(w.text_system().clone()));
-                    cx.notify()
+                    a.redraw(w, cx)
                 }
             }))
-            .on_scroll(cx.listener(|a, e: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(|a, e: &ScrollEvent, w, cx| {
                 if let Some(t) = a.tabs.get_mut(a.active).and_then(File::native) {
                     let delta = e.delta.pixel_delta(px(32.));
                     t.offset.0 -= f32::from(delta.x) as f64 / t.zoom;
                     t.offset.1 -= f32::from(delta.y) as f64 / t.zoom;
-                    cx.notify()
+                    a.redraw(w, cx)
                 }
             }))
             .child(

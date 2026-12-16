@@ -67,9 +67,13 @@ impl Tab {
             .to_string_lossy()
             .into_owned()
     }
-    pub fn save_copy(&mut self, path: &Path) -> Result<()> {
+    pub fn save_copy(&mut self, path: &Path, versions: Option<&Path>) -> Result<Option<String>> {
         let bytes = self.doc.save()?;
-        write_new(path, &bytes)?;
+        ensure!(
+            crate::file::extension(&path.to_string_lossy()) == "docx",
+            "Keep the .docx extension"
+        );
+        let warning = crate::storage::save(path, None, &bytes, versions)?;
         self.original = Some(blake3::hash(&bytes));
         self.path = Some(path.to_owned());
         self.name = path
@@ -78,18 +82,18 @@ impl Tab {
             .to_string_lossy()
             .into_owned();
         self.doc.mark_saved();
-        Ok(())
+        Ok(warning)
     }
-    pub fn save(&mut self) -> Result<()> {
+    pub fn save(&mut self, versions: Option<&Path>) -> Result<Option<String>> {
         let path = self
             .path
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("Choose a file first"))?;
         let bytes = self.doc.save()?;
-        replace(path, self.original, &bytes)?;
+        let warning = crate::storage::save(path, self.original, &bytes, versions)?;
         self.original = Some(blake3::hash(&bytes));
         self.doc.mark_saved();
-        Ok(())
+        Ok(warning)
     }
     pub fn export(&self, path: &Path) -> Result<()> {
         write_new(path, blocks_text(self.doc.body()).as_bytes())
@@ -179,14 +183,14 @@ fn save_reopen_and_external_change() -> Result<()> {
     let path = dir.path().join("copy.docx");
     let mut tab = Tab::blank();
     tab.doc.insert_text("A");
-    tab.save_copy(&path)?;
+    tab.save_copy(&path, None)?;
     tab.doc.insert_text("Ω");
-    tab.save()?;
+    tab.save(None)?;
     assert!(!tab.doc.is_dirty());
     assert_eq!(blocks_text(Tab::open(&path)?.doc.body()), "AΩ");
     tab.doc.insert_text("!");
     std::fs::write(&path, b"newer")?;
-    assert!(tab.save().is_err());
+    assert!(tab.save(None).is_err());
     assert!(tab.doc.is_dirty());
     assert_eq!(std::fs::read(path)?, b"newer");
     Ok(())

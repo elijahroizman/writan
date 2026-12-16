@@ -1,0 +1,12 @@
+[package]
+name = "writan-history"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tempfile = "3"
+zstd = { version = "0.14", default-features = false }

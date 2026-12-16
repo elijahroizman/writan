@@ -6855,7 +6855,19 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-registry",
+ "writan-history",
  "zip",
+ "zstd",
+]
+
+[[package]]
+name = "writan-history"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
  "zstd",
 ]
 

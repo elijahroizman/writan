@@ -4,6 +4,7 @@ mod file;
 mod native;
 mod picture;
 mod source;
+mod storage;
 use file::{File, Model, Native};
 mod commands;
 mod document;
@@ -33,12 +34,13 @@ struct Workspace {
     busy: bool,
     menu: String,
     dialog: Option<(String, Entity<InputState>, Option<Entity<InputState>>)>,
-    panels: [bool; 2],
+    prefs: storage::Preferences,
+    versions: Vec<writan_history::Version>,
     requested: Option<(usize, Pixels)>,
     page_open: bool,
     file_open: bool,
     excel_open: bool,
-    recent: Vec<PathBuf>,
+
     dragging: bool,
 }
 
@@ -52,9 +54,10 @@ impl Workspace {
         self.status.clear();
         self.menu.clear();
         self.dialog = None;
+        self.versions.clear();
         self.dragging = false;
         self.focus_editor(window, cx);
-        cx.notify()
+        self.redraw(window, cx)
     }
     fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(input) = self.tabs.get(self.active).and_then(File::source) {
@@ -83,14 +86,13 @@ impl Workspace {
                 cx,
             ) {
                 Ok(tab) => {
-                    self.recent.retain(|p| p != &path);
-                    self.recent.insert(0, path);
-                    self.recent.truncate(24);
+                    self.prefs.remember(path);
                     self.show(tab, window, cx)
                 }
                 Err(e) => self.status = format!("Cannot open {} · {e}", path.display()),
             }
         }
+        self.save_preferences();
         cx.notify()
     }
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -121,8 +123,8 @@ impl Workspace {
             return;
         };
         if cmd == "Save" && tab.path().is_some() {
-            self.status = match self.tabs[index].save(None, cx) {
-                Ok(()) => String::new(),
+            self.status = match self.tabs[index].save(None, self.prefs.versions().as_deref(), cx) {
+                Ok(warning) => warning.unwrap_or_default(),
                 Err(e) => e.to_string(),
             };
             cx.notify();
@@ -161,10 +163,18 @@ impl Workspace {
                         } else if path.extension() != name.extension() {
                             Err(anyhow::anyhow!("Keep the original file extension"))
                         } else {
-                            tab.save(Some(&path), cx)
+                            tab.save(Some(&path), this.prefs.versions().as_deref(), cx)
+                                .map(|warning| {
+                                    this.prefs.remember(path.clone());
+                                    this.save_preferences();
+                                    if let Some(msg) = warning {
+                                        this.status = msg
+                                    }
+                                })
                         };
                         match result {
-                            Ok(()) => format!("Saved {}", path.display()),
+                            Ok(()) if this.status.is_empty() => format!("Saved {}", path.display()),
+                            Ok(()) => std::mem::take(&mut this.status),
                             Err(e) => format!("Choose a new file · {e}"),
                         }
                     }
@@ -183,8 +193,28 @@ impl Workspace {
         }
         self.menu.clear();
         self.status.clear();
-        self.focus.focus(window, cx);
+        self.focus_editor(window, cx);
         match cmd {
+            "Version history" => {
+                if let Err(e) = self.history(cmd, window, cx) {
+                    self.status = e.to_string()
+                }
+            }
+            _ if cmd.starts_with("Restore ") => {
+                if let Err(e) = self.history(cmd, window, cx) {
+                    self.status = e.to_string()
+                }
+            }
+            "Settings" => self.menu = cmd.into(),
+            "Toggle history" => {
+                self.prefs.history = !self.prefs.history;
+                self.save_preferences();
+                self.menu = "Settings".into()
+            }
+            "Clear recent" => {
+                self.prefs.recent.clear();
+                self.save_preferences()
+            }
             "Open" => return self.choose(window, cx),
             "Save" | "Save As" | "Export text" | "Export PDF" => return self.save(cmd, window, cx),
             "Document" => return self.create("Untitled Document.docx", window, cx),
@@ -225,11 +255,16 @@ impl Workspace {
             }
             _ => self.command(cmd, window, cx),
         }
-        cx.notify()
+        self.redraw(window, cx)
     }
     fn text_input_changed(&self, window: &Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus);
+        self.redraw(window, cx)
+    }
+    fn redraw(&self, window: &Window, cx: &mut Context<Self>) {
         cx.notify();
+        #[cfg(not(windows))]
+        let _ = window;
 
         // GPUI 0.3 on Windows normally queues WM_PAINT on the next vsync.
         // Ask for it as soon as the input queue drains. Windows coalesces
@@ -367,7 +402,7 @@ impl Workspace {
                     {
                         cx.open_url(&url);
                     }
-                    cx.notify()
+                    this.redraw(w, cx)
                 }),
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
@@ -381,17 +416,17 @@ impl Workspace {
                         this.bounds,
                         &mut Host(w.text_system().clone()),
                     );
-                    cx.notify()
+                    this.redraw(w, cx)
                 }
             }))
-            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, w, cx| {
                 let delta = e.delta.pixel_delta(px(32.));
                 let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) else {
                     return;
                 };
                 tab.scroll -= f32::from(delta.y) as f64 / tab.zoom;
                 tab.left -= f32::from(delta.x) as f64 / tab.zoom;
-                cx.notify()
+                this.redraw(w, cx)
             }))
             .child(
                 canvas(
@@ -447,15 +482,18 @@ fn main() {
                         busy: false,
                         menu: String::new(),
                         dialog: None,
-                        panels: [true, true],
+                        prefs: storage::Preferences::read(),
+                        versions: vec![],
                         requested: None,
                         page_open: true,
                         file_open: false,
                         excel_open: false,
-                        recent: vec![],
+
                         dragging: false,
                     };
-                    if let Some(file) = std::env::var_os("WRITAN_GPUI_PROBE") {
+                    if let Some(dir) = std::env::var_os("WRITAN_GPUI_CHECK") {
+                        probe::workspace(dir.into(), w, cx)
+                    } else if let Some(file) = std::env::var_os("WRITAN_GPUI_PROBE") {
                         probe::start(PathBuf::from(file), w, cx);
                     } else {
                         app.open(

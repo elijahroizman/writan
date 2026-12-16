@@ -13,6 +13,7 @@ pub fn install(cx: &mut App) {
     cx.set_menus([
         Menu::new("Writan").items([
             MenuItem::action("About Writan", Command("About")),
+            item("Settings"),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
@@ -30,6 +31,7 @@ pub fn install(cx: &mut App) {
             item("Save As"),
             item("Export PDF"),
             item("Export text"),
+            item("Version history"),
             MenuItem::separator(),
             item("Close"),
         ]),

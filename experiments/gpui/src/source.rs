@@ -65,3 +65,30 @@ fn text_round_trip() -> Result<()> {
     assert!(SourceFormat::read(b"a\0b").is_err());
     Ok(())
 }
+
+// Skip fenced code samples when building the outline.
+pub fn headings(text: &str) -> Vec<(usize, usize, &str)> {
+    let mut headings = vec![];
+    let mut offset = 0;
+    let mut fence = None;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let start = offset;
+        offset += line.len();
+        if let Some(delimiter) = fence {
+            if trimmed.starts_with(delimiter) {
+                fence = None
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fence = Some(&trimmed[..3]);
+            continue;
+        }
+        let level = trimmed.bytes().take_while(|&c| c == b'#').count();
+        if (1..=6).contains(&level) && trimmed[level..].starts_with([' ', '\t']) {
+            headings.push((start, level, trimmed[level..].trim()));
+        }
+    }
+    headings
+}

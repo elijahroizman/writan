@@ -25,6 +25,12 @@ pub enum File {
     Other(Box<Native>),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum SourceMode {
+    Edit,
+    Split,
+    Read,
+}
 pub enum Model {
     Sheet(Box<SheetsView>),
     Slides(Box<SlidesView>),
@@ -33,7 +39,7 @@ pub enum Model {
         _changes: Subscription,
         saved: blake3::Hash,
         format: SourceFormat,
-        preview: bool,
+        mode: SourceMode,
     },
     Picture(Box<Picture<Arc<Image>>>),
 }
@@ -118,7 +124,8 @@ impl File {
     }
     pub fn source(&self) -> Option<&Entity<EditorState>> {
         if let File::Other(n) = self
-            && let Model::Source { state, .. } = &n.model
+            && let Model::Source { state, mode, .. } = &n.model
+            && *mode != SourceMode::Read
         {
             Some(state)
         } else {
@@ -173,7 +180,11 @@ impl File {
                     _changes: changes,
                     saved,
                     format,
-                    preview: false,
+                    mode: if path.is_some() && matches!(ext.as_str(), "md" | "markdown") {
+                        SourceMode::Read
+                    } else {
+                        SourceMode::Edit
+                    },
                 }
             }
             "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico"
@@ -196,11 +207,16 @@ impl File {
             drag: None,
         })))
     }
-    pub fn save(&mut self, destination: Option<&Path>, cx: &App) -> Result<()> {
+    pub fn save(
+        &mut self,
+        destination: Option<&Path>,
+        versions: Option<&Path>,
+        cx: &App,
+    ) -> Result<Option<String>> {
         match self {
             Self::Word(t) => match destination {
-                Some(p) => t.save_copy(p),
-                None => t.save(),
+                Some(p) => t.save_copy(p, versions),
+                None => t.save(versions),
             },
             Self::Other(n) => {
                 let bytes = match &mut n.model {
@@ -209,12 +225,13 @@ impl File {
                     Model::Source { state, format, .. } => format.encode(&state.read(cx).value()),
                     Model::Picture(p) => p.bytes(&extension(&n.name))?,
                 };
+                let warning;
                 if let Some(path) = destination {
                     ensure!(
                         extension(&n.name) == extension(&path.to_string_lossy()),
                         "Keep the original extension"
                     );
-                    document::write_new(path, &bytes)?;
+                    warning = storage::save(path, None, &bytes, versions)?;
                     n.name = path
                         .file_name()
                         .unwrap_or_default()
@@ -226,7 +243,7 @@ impl File {
                         .path
                         .as_deref()
                         .ok_or_else(|| anyhow::anyhow!("Choose a file first"))?;
-                    document::replace(path, n.original, &bytes)?;
+                    warning = storage::save(path, n.original, &bytes, versions)?;
                 }
                 n.original = Some(blake3::hash(&bytes));
                 match &mut n.model {
@@ -237,7 +254,7 @@ impl File {
                     }
                     Model::Picture(p) => p.mark_saved(),
                 }
-                Ok(())
+                Ok(warning)
             }
         }
     }

@@ -1,5 +1,6 @@
 use super::*;
 use anyhow::{Result, bail};
+use file::SourceMode;
 use office_core::model::CellRef;
 
 impl Workspace {
@@ -7,8 +8,53 @@ impl Workspace {
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return;
         };
+        if let Model::Source { state, mode, .. } = &mut n.model {
+            use gpui_component::input;
+            if let Some(offset) = cmd
+                .strip_prefix("Heading ")
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                *mode = SourceMode::Edit;
+                state.update(cx, |e, cx| e.set_selected_range(offset..offset, cx));
+                state.focus_handle(cx).focus(w, cx);
+                cx.notify();
+                return;
+            }
+            match cmd {
+                "Find" | "Replace" => {
+                    *mode = SourceMode::Edit;
+                    state.update(cx, |input, cx| input.open_search(cmd == "Replace", cx));
+                    state.focus_handle(cx).focus(w, cx);
+                    cx.notify();
+                    return;
+                }
+                "Cut" | "Copy" | "Paste" | "Undo" | "Redo" | "Select All" => {
+                    let action: &dyn Action = match cmd {
+                        "Undo" => &input::Undo,
+                        "Redo" => &input::Redo,
+                        "Copy" => &input::Copy,
+                        "Paste" => &input::Paste,
+                        "Cut" => &input::Cut,
+                        _ => &input::SelectAll,
+                    };
+                    let focus = state.focus_handle(cx);
+                    focus.focus(w, cx);
+                    focus.dispatch_action(action, w, cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
         let mut host = Host(w.text_system().clone());
         let initial = match &mut n.model {
+            Model::Sheet(s) if matches!(cmd, "Number format" | "Cell font" | "Cell size") => {
+                let info = s.cell_info(s.selection().sheet, cell(s));
+                Some(match cmd {
+                    "Number format" => info.number_format,
+                    "Cell font" => info.font.unwrap_or_else(|| "Calibri".into()),
+                    _ => info.size.to_string(),
+                })
+            }
             Model::Sheet(s) if cmd == "Edit cell" || cmd == "Rename sheet" => {
                 let sel = s.selection();
                 Some(if cmd == "Rename sheet" {
@@ -206,6 +252,21 @@ impl Native {
                         }
                         v.set_input(sel.sheet, cell(v), text)
                     }
+                    "Number format" | "Cell font" | "Cell size" => {
+                        let mut patch = office_sheets::view::FormatPatch::default();
+                        match name {
+                            "Number format" => patch.number_format = Some(text.into()),
+                            "Cell font" => patch.font = Some(text.into()),
+                            _ => {
+                                let size: f64 = text.parse()?;
+                                if !(1.0..=409.).contains(&size) {
+                                    bail!("Choose a size from 1 to 409")
+                                };
+                                patch.size = Some(size)
+                            }
+                        }
+                        v.format(sel.sheet, sel.range(), &patch)
+                    }
                     "Rename sheet" => v.rename_sheet(sel.sheet, text),
                     "Find" | "Replace" => {
                         let hits = v.find(text);
@@ -258,9 +319,10 @@ impl Native {
             _ => {}
         }
         match &mut self.model {
-            Model::Source { preview, .. } => match cmd {
-                "Preview" => *preview = true,
-                "Source" => *preview = false,
+            Model::Source { mode, .. } => match cmd {
+                "Read" => *mode = SourceMode::Read,
+                "Edit with preview" => *mode = SourceMode::Split,
+                "Edit source" => *mode = SourceMode::Edit,
                 _ => bail!("Use the editor keyboard shortcut"),
             },
             Model::Picture(p) => {
@@ -310,9 +372,14 @@ impl Native {
                     "Delete sheet" if v.sheets().len() > 1 => v.delete_sheet(i),
                     "Merge" => v.toggle_merge(i, r),
                     "Fit columns" => v.fit_columns(host, i),
-                    "Insert row" => v.shift_rows(i, r.start.row, 1),
+                    "Row below" => v.shift_rows(i, r.end.row + 1, 1),
+                    "Column right" => v.shift_cols(i, r.end.col + 1, 1),
+                    "Make table" => {
+                        v.create_table(i, r).map_err(anyhow::Error::msg)?;
+                    }
+                    "Row above" => v.shift_rows(i, r.start.row, 1),
                     "Delete row" => v.shift_rows(i, r.start.row, -1),
-                    "Insert column" => v.shift_cols(i, r.start.col, 1),
+                    "Column left" => v.shift_cols(i, r.start.col, 1),
                     "Delete column" => v.shift_cols(i, r.start.col, -1),
                     "Select All" => {
                         let (rows, cols) = v.grid(i).content;
@@ -332,7 +399,10 @@ impl Native {
                             "Underline" => patch.underline = Some(!info.underline),
                             "Wrap" => patch.wrap = Some(!info.wrap),
                             "Borders" => patch.borders = Some("all".into()),
-                            "Left" | "Right" | "Center" => patch.align = Some(cmd.to_lowercase()),
+                            "AlignLeft" | "AlignRight" | "AlignCenter" => {
+                                patch.align = Some(cmd[5..].to_lowercase())
+                            }
+                            "Strikethrough" => patch.strike = Some(!info.strike),
                             "Percent" => patch.number_format = Some("0.00%".into()),
                             "General" => patch.number_format = Some("General".into()),
                             "Fill" => patch.fill = Some("FFF2CC".into()),
@@ -350,6 +420,22 @@ impl Native {
                     "Previous" => v.set_active(i.saturating_sub(1)),
                     "Next" => v.set_active((i + 1).min(v.slides().len().saturating_sub(1))),
                     "New slide" => v.add_slide(i, None),
+                    "Move up" if i > 0 => v.move_slide(i, i - 1),
+                    "Move down" if i + 1 < v.slides().len() => v.move_slide(i, i + 1),
+                    "None" | "Fade" | "Push" | "Wipe" => v.set_transition(
+                        &[i],
+                        (cmd != "None").then(|| office_slides::Transition {
+                            kind: cmd.to_lowercase(),
+                            direction: None,
+                            duration_ms: Some(500),
+                            on_click: true,
+                            after_ms: None,
+                        }),
+                    ),
+                    "Use on every slide" => {
+                        let transition = office_slides::transition(&v.slides()[i]);
+                        v.set_transition(&(0..v.slides().len()).collect::<Vec<_>>(), transition)
+                    }
                     "Duplicate slide" => v.duplicate_slides(&[i]),
                     "Delete slide" => v.delete_slides(&[i]),
                     "Hide slide" => v.toggle_hidden(&[i]),

@@ -21,9 +21,101 @@ pub struct Picture<S> {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Change {
-    Rotate(usize),
+    Rotate(usize, i64),
+    Duplicate(usize),
+    Move(usize, usize),
     Remove(usize),
-    Flip,
+    Flip(bool),
+}
+impl Change {
+    fn page(self, forward: bool) -> usize {
+        match self {
+            Self::Move(i, j) => {
+                if forward {
+                    j
+                } else {
+                    i
+                }
+            }
+            Self::Duplicate(i) => i + usize::from(forward),
+            Self::Rotate(i, _) | Self::Remove(i) => i,
+            Self::Flip(_) => 0,
+        }
+    }
+}
+
+// Inherited values depend on the page tree. Materialize them on the leaves
+// before rearranging pages, retaining page IDs for links and bookmarks.
+fn edit_pages(pdf: &mut lopdf::Document, changes: &[Change]) -> Result<()> {
+    use lopdf::Object;
+    let root = pdf.catalog()?.get(b"Pages")?.as_reference()?;
+    let mut ids = pdf.get_pages().into_values().collect::<Vec<_>>();
+    for &id in &ids {
+        let mut page = pdf.get_object(id)?.as_dict()?.clone();
+        let mut parent = page.get(b"Parent")?.as_reference()?;
+        for depth in 0..128 {
+            let ancestor = pdf.get_object(parent)?.as_dict()?;
+            for key in ["MediaBox", "CropBox", "Resources", "Rotate"] {
+                if !page.has(key.as_bytes())
+                    && let Ok(value) = ancestor.get(key.as_bytes())
+                {
+                    page.set(key, value.clone());
+                }
+            }
+            if parent == root {
+                break;
+            }
+            ensure!(depth < 127, "PDF page tree is too deep");
+            parent = ancestor.get(b"Parent")?.as_reference()?;
+        }
+        page.set("Parent", root);
+        *pdf.get_object_mut(id)? = Object::Dictionary(page);
+    }
+    for &change in changes {
+        let i = change.page(false);
+        let id = *ids
+            .get(i)
+            .ok_or_else(|| anyhow::anyhow!("Missing PDF page"))?;
+        match change {
+            Change::Rotate(_, angle) => {
+                let page = pdf.get_object(id)?.as_dict()?;
+                let old = if page.has(b"Rotate") {
+                    page.get_deref(b"Rotate", pdf)?.as_i64()?
+                } else {
+                    0
+                };
+                pdf.get_object_mut(id)?
+                    .as_dict_mut()?
+                    .set("Rotate", (old.rem_euclid(360) + angle).rem_euclid(360));
+            }
+            Change::Remove(_) => {
+                ensure!(ids.len() > 1, "Cannot remove the last page");
+                ids.remove(i);
+            }
+            Change::Duplicate(_) => {
+                let page = pdf.get_object(id)?.as_dict()?;
+                ensure!(
+                    !page.has(b"Annots"),
+                    "Duplicating a page with annotations is unavailable"
+                );
+                let copy = pdf.add_object(page.clone());
+                ids.insert(i + 1, copy);
+            }
+            Change::Move(_, j) => {
+                ensure!(j < ids.len(), "Missing destination");
+                ids.swap(i, j)
+            }
+            Change::Flip(_) => bail!("Flip is only available for pictures"),
+        }
+    }
+    let pages = pdf.get_object_mut(root)?.as_dict_mut()?;
+    pages.set("Count", ids.len() as i64);
+    pages.set(
+        "Kids",
+        Object::Array(ids.into_iter().map(Object::Reference).collect()),
+    );
+    pdf.prune_objects();
+    Ok(())
 }
 impl<S: Surface> Picture<S> {
     pub fn open(ext: &str, data: Arc<[u8]>) -> Result<Self> {
@@ -82,8 +174,10 @@ impl<S: Surface> Picture<S> {
         let mut im = decode(&self.data)?;
         for change in &self.changes {
             im = match change {
-                Change::Rotate(_) => im.rotate90(),
-                Change::Flip => im.fliph(),
+                Change::Rotate(_, 90) => im.rotate90(),
+                Change::Rotate(_, _) => im.rotate270(),
+                Change::Flip(true) => im.fliph(),
+                Change::Flip(false) => im.flipv(),
                 _ => unreachable!(),
             };
         }
@@ -97,21 +191,7 @@ impl<S: Surface> Picture<S> {
         if self.pdf() {
             let mut pdf = lopdf::Document::load_mem(&self.data)?;
             ensure!(!pdf.is_encrypted(), "Encrypted PDF");
-            for change in &self.changes {
-                match *change {
-                    Change::Remove(i) => pdf.delete_pages(&[i as u32 + 1]),
-                    Change::Rotate(i) => {
-                        let id = *pdf
-                            .get_pages()
-                            .get(&(i as u32 + 1))
-                            .ok_or_else(|| anyhow::anyhow!("Missing page"))?;
-                        let page = pdf.get_object_mut(id)?.as_dict_mut()?;
-                        let rot = page.get(b"Rotate").and_then(|r| r.as_i64()).unwrap_or(0);
-                        page.set("Rotate", (rot.rem_euclid(360) + 90) % 360);
-                    }
-                    Change::Flip => bail!("Flip is only available on pictures"),
-                }
-            }
+            edit_pages(&mut pdf, &self.changes)?;
             pdf.save_to(&mut out)?;
         } else {
             let format = image::ImageFormat::from_extension(ext)
@@ -129,6 +209,13 @@ impl<S: Surface> Picture<S> {
     pub fn mark_saved(&mut self) {
         self.saved.clone_from(&self.changes)
     }
+    pub fn thumbnail(&self, i: usize) -> Option<S> {
+        let pdf = self.document.as_ref()?;
+        if i >= self.count {
+            return None;
+        }
+        scaled(pdf, i, 320.).ok().map(|(image, _)| image)
+    }
     pub fn go(&mut self, i: usize) -> Result<()> {
         if let Some(pdf) = &self.document {
             let page = i.min(self.count - 1);
@@ -138,12 +225,13 @@ impl<S: Surface> Picture<S> {
         Ok(())
     }
     pub fn command(&mut self, cmd: &str) -> Result<()> {
-        let old = (self.changes.clone(), self.undone.clone());
+        let old = (self.changes.clone(), self.undone.clone(), self.page);
         match cmd {
             "Previous" => return self.go(self.page.saturating_sub(1)),
             "Next" => return self.go(self.page + 1),
             "Undo" => {
                 if let Some(a) = self.changes.pop() {
+                    self.page = a.page(false);
                     self.undone.push(a)
                 } else {
                     return Ok(());
@@ -151,6 +239,7 @@ impl<S: Surface> Picture<S> {
             }
             "Redo" => {
                 if let Some(a) = self.undone.pop() {
+                    self.page = a.page(true);
                     self.changes.push(a)
                 } else {
                     return Ok(());
@@ -158,17 +247,27 @@ impl<S: Surface> Picture<S> {
             }
             _ => {
                 let change = match cmd {
-                    "Rotate right" => Change::Rotate(self.page),
-                    "Flip horizontal" if !self.pdf() => Change::Flip,
+                    "Rotate right" => Change::Rotate(self.page, 90),
+                    "Rotate left" => Change::Rotate(self.page, -90),
+                    "Duplicate" if self.pdf() => Change::Duplicate(self.page),
+                    "Move up" if self.pdf() && self.page > 0 => {
+                        Change::Move(self.page, self.page - 1)
+                    }
+                    "Move down" if self.pdf() && self.page + 1 < self.count => {
+                        Change::Move(self.page, self.page + 1)
+                    }
+                    "Flip vertical" if !self.pdf() => Change::Flip(false),
+                    "Flip horizontal" if !self.pdf() => Change::Flip(true),
                     "Delete page" if self.pdf() && self.count > 1 => Change::Remove(self.page),
                     _ => bail!("Action unavailable for this file"),
                 };
+                self.page = change.page(true);
                 self.changes.push(change);
                 self.undone.clear()
             }
         }
         if let Err(e) = self.refresh() {
-            (self.changes, self.undone) = old;
+            (self.changes, self.undone, self.page) = old;
             return Err(e);
         }
         Ok(())
@@ -203,13 +302,16 @@ fn bitmap<S: Surface>(im: &image::DynamicImage) -> Result<Bitmap<S>> {
     Ok((S::png(out.into_inner()), (im.width(), im.height())))
 }
 fn render<S: Surface>(pdf: &Pdf, i: usize) -> Result<Bitmap<S>> {
+    scaled(pdf, i, 3072.)
+}
+fn scaled<S: Surface>(pdf: &Pdf, i: usize, max: f32) -> Result<Bitmap<S>> {
     let p = &pdf.pages()[i];
     let (w, h) = p.render_dimensions();
     ensure!(
         w.is_finite() && h.is_finite() && w > 0. && h > 0.,
         "Invalid PDF page"
     );
-    let scale = (3072. / w.max(h)).min(1.75);
+    let scale = (max / w.max(h)).min(1.75);
     let settings = hayro::PixmapSettings {
         x_scale: scale,
         y_scale: scale,
@@ -269,6 +371,15 @@ mod tests {
         let (w, h) = p.dimensions;
         p.command("Rotate right")?;
         assert_eq!(p.dimensions, (h, w));
+        p.command("Duplicate")?;
+        assert_eq!((p.count, p.page), (3, 1));
+        p.command("Move down")?;
+        assert_eq!(p.page, 2);
+        p.command("Previous")?;
+        assert_eq!(p.dimensions, (w, h));
+        p.command("Undo")?;
+        p.command("Undo")?;
+        assert_eq!(p.count, 2);
         p.command("Next")?;
         p.command("Delete page")?;
         assert_eq!((p.page, p.count), (0, 1));

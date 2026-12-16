@@ -41,8 +41,9 @@ impl Workspace {
             "PanelLeft" | "PanelRight" | "Outline" | "Inspector" => {
                 let i = usize::from(matches!(cmd, "PanelRight" | "Inspector"));
                 let width = w.viewport_size().width;
-                self.panels[i] = !self.visible(width)[i];
+                self.prefs.panels[i] = !self.visible(width)[i];
                 self.requested = Some((i, width));
+                self.save_preferences();
                 return;
             }
             "Page" => {
@@ -72,7 +73,7 @@ impl Workspace {
             .strip_prefix("Recent ")
             .and_then(|s| s.parse::<usize>().ok())
         {
-            return self.open(vec![self.recent[i].clone()], w, cx);
+            return self.open(vec![self.prefs.recent[i].clone()], w, cx);
         }
         if matches!(self.tabs.get(self.active), Some(File::Other(_))) {
             self.native_command(cmd, w, cx);

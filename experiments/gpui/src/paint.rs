@@ -496,15 +496,19 @@ impl Native {
                 return double;
             }
             Model::Slides(v) => {
-                if down.is_some() {
+                if let Some(event) = down {
                     self.drag = None;
                     if let Some(id) = v.press(host, x, y, extend) {
-                        if double || v.selection().editing.is_some() {
+                        if v.selection().editing.is_some() {
+                            v.text_click(host, x, y, extend, event.click_count as u32)
+                        } else if double {
                             v.begin_edit(host, id, Some((x, y)));
                         } else {
                             self.drag = Some((x, y))
                         }
                     }
+                } else if v.selection().editing.is_some() {
+                    v.text_click(host, x, y, true, 1)
                 } else if let Some((a, b)) = self.drag {
                     let ids = v.selection().frames.clone();
                     v.move_frames(host, &ids, x - a, y - b);
@@ -601,5 +605,39 @@ impl Native {
             }
             _ => {}
         }
+    }
+}
+
+impl Native {
+    pub fn slide_preview(
+        &mut self,
+        index: usize,
+        b: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Model::Slides(deck) = &mut self.model else {
+            return;
+        };
+        if index >= deck.slides().len() {
+            return;
+        }
+        let mut host = Host(window.text_system().clone());
+        let scene = deck.paint(&mut host, index);
+        self.styles.extend(deck.new_styles());
+        let scale = (f32::from(b.size.width) as f64 / scene.width)
+            .min(f32::from(b.size.height) as f64 / scene.height);
+        let origin = b.center()
+            - point(
+                px((scene.width * scale / 2.) as f32),
+                px((scene.height * scale / 2.) as f32),
+            );
+        Painter {
+            window,
+            cx,
+            origin,
+            scale,
+        }
+        .items(&scene.items, &self.styles, &deck.doc);
     }
 }

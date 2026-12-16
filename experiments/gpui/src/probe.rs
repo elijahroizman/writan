@@ -9,8 +9,10 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
     cx.on_next_frame(window, move |app, w, cx| {
         let t = Instant::now();
         app.open(vec![file("docx")], w, cx);
+        let load=ms(t);
         after_paint(w, cx, move |app, w, cx| {
             let open = ms(t);
+            let focused=w.is_window_active();
             let tab = app.tabs[0].word_mut().unwrap();
             let pages = tab.doc.page_count();
             assert!(!tab.styles.is_empty());
@@ -19,7 +21,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
             let insert = ms(t);
             tab.doc.layout(&mut Host(w.text_system().clone()));
             let layout = ms(t) - insert;
-            cx.notify();
+            app.text_input_changed(w,cx);
             after_paint(w, cx, move |app, w, cx| {
                 let edit = ms(t);
                 let tab = app.tabs[0].word_mut().unwrap();
@@ -31,18 +33,18 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     .map(|(_, h)| h + 18.)
                     .sum::<f64>();
                 tab.scroll = (height + 18.) / 2.;
-                cx.notify();
+                app.redraw(w,cx);
                 after_paint(w, cx, move |app, _, cx| {
                     let scroll = ms(t);
                     let tab = app.tabs[0].word_mut().unwrap();
                     assert!(tab.scroll > 0. && tab.page > 0);
                     let t = Instant::now();
-                    tab.save_copy(&file("saved.docx")).unwrap();
+                    tab.save_copy(&file("saved.docx"),None).unwrap();
                     let save = ms(t);
                     let t = Instant::now();
                     tab.export(&file("txt")).unwrap();
                     let export = ms(t);
-                    let result = json!({ "open": open, "pages": pages, "edit": edit,
+                    let result = json!({ "open": open, "load":load, "focused":focused, "pages": pages, "edit": edit,
                         "insert": insert, "layout": layout, "scroll": scroll, "save": save, "export": export });
                     document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
                     cx.notify();
@@ -60,4 +62,93 @@ fn after_paint(
     f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
 ) {
     cx.on_next_frame(window, move |_, w, cx| cx.on_next_frame(w, f))
+}
+
+// A separate process exercises the remaining tabs, so its allocations and
+// rendering don't get counted as part of the single-document Word trial.
+pub fn workspace(root: PathBuf, w: &mut Window, cx: &Context<Workspace>) {
+    cx.on_next_frame(w, move |app, w, cx| check_tab(root, 0, app, w, cx))
+}
+
+fn check_tab(
+    root: PathBuf,
+    index: usize,
+    app: &mut Workspace,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let files = [
+        "normal-sheet.xlsx",
+        "normal-deck.pptx",
+        "normal-notes.md",
+        "normal-paper.pdf",
+        "pixel.png",
+    ];
+    if index == files.len() {
+        document::write_new(
+            &root.join("passed.json"),
+            serde_json::to_string(&files).unwrap().as_bytes(),
+        )
+        .unwrap();
+        cx.quit();
+        return;
+    }
+    let name = files[index];
+    app.open(vec![root.join(name)], w, cx);
+    assert_eq!(app.tabs.len(), index + 1, "{}", app.status);
+    after_paint(w, cx, move |app, w, cx| {
+        match index {
+            0 => {
+                app.action("Type:Workspace test", w, cx);
+                app.action("Apply", w, cx);
+            }
+            1 => app.action("New slide", w, cx),
+            2 => {
+                app.action("Edit with preview", w, cx);
+                app.tabs[index]
+                    .source()
+                    .unwrap()
+                    .update(cx, |s, cx| s.replace("Workspace test ", w, cx));
+            }
+            3 => app.action("Rotate right", w, cx),
+            _ => app.action("Flip horizontal", w, cx),
+        }
+        after_paint(w, cx, move |app, w, cx| {
+            assert!(app.tabs[index].dirty(cx), "{name}: {}", app.status);
+            if index != 2 {
+                app.action("Undo", w, cx);
+                assert!(!app.tabs[index].dirty(cx), "{name} undo");
+                app.action("Redo", w, cx);
+                assert!(app.tabs[index].dirty(cx), "{name} redo");
+            }
+            let path = root.join(format!("saved-{name}"));
+            app.tabs[index]
+                .save(Some(&path), app.prefs.versions().as_deref(), cx)
+                .unwrap();
+            assert!(!app.tabs[index].dirty(cx));
+            let File::Other(saved) = File::open(Some(&path), name, w, cx).unwrap() else {
+                unreachable!()
+            };
+            match saved.model {
+                Model::Sheet(s) => assert_eq!(
+                    s.cell_info(0, office_core::model::CellRef::new(0, 0))
+                        .display,
+                    "Workspace test"
+                ),
+                Model::Slides(s) => assert_eq!(s.slides().len(), 13),
+                Model::Source { state, .. } => {
+                    assert!(state.read(cx).value().contains("Workspace test"))
+                }
+                Model::Picture(p) if p.pdf() => assert_eq!(p.dimensions, (792, 612)),
+                Model::Picture(p) => assert_eq!(
+                    image::load_from_memory(&p.bytes("png").unwrap())
+                        .unwrap()
+                        .to_rgb8()
+                        .get_pixel(1, 0)[0],
+                    255
+                ),
+            }
+            check_tab(root, index + 1, app, w, cx);
+        })
+    })
 }

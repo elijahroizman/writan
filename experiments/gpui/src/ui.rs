@@ -101,12 +101,12 @@ fn item(cmd: &'static str, name: &'static str, cx: &Context<Workspace>) -> Butto
 impl Workspace {
     pub fn visible(&self, width: Pixels) -> [bool; 2] {
         let width_px = f32::from(width);
-        let [l, r] = self.panels;
+        let [l, r] = self.prefs.panels;
         if width_px >= 560. + if l { 236. } else { 0. } + if r { 272. } else { 0. } {
-            return self.panels;
+            return self.prefs.panels;
         }
         if let Some((i, w)) = self.requested
-            && self.panels[i]
+            && self.prefs.panels[i]
             && width >= w
         {
             return [i == 0, i == 1];
@@ -795,7 +795,7 @@ impl Workspace {
                     .gap(px(10.))
                     .text_color(rgb(MUTED))
                     .child("Recent")
-                    .when(self.recent.is_empty(), |e| {
+                    .when(self.prefs.recent.is_empty(), |e| {
                         e.child(
                             row()
                                 .justify_center()
@@ -806,7 +806,7 @@ impl Workspace {
                                 .child("Files and folders you open show up here."),
                         )
                     })
-                    .children(self.recent.iter().enumerate().map(|(i, p)| {
+                    .children(self.prefs.recent.iter().enumerate().map(|(i, p)| {
                         button(format!("Recent {i}"), cx).child(p.display().to_string())
                     })),
             )
@@ -883,6 +883,8 @@ impl Workspace {
                     "Save As",
                     "Export PDF",
                     "Export text",
+                    "Version history",
+                    "Settings",
                     "Close",
                 ],
             ),
@@ -931,6 +933,37 @@ impl Workspace {
             .top(px(y))
             .id("list")
             .overflow_y_scroll();
+        if self.menu == "Settings" {
+            list = list
+                .left(px(8.))
+                .top(px(38.))
+                .child(button("Toggle history", cx).child(if self.prefs.history {
+                    "✓ Keep version history"
+                } else {
+                    "Keep version history"
+                }))
+                .child(button("Clear recent", cx).child("Clear recent files"));
+        }
+        if self.menu == "Version history" {
+            list = list
+                .left(px(8.))
+                .top(px(38.))
+                .w(px(320.))
+                .child("Restore a copy")
+                .when(self.versions.is_empty(), |e| {
+                    e.child("No saved versions yet")
+                });
+            for v in &self.versions {
+                let date = time::OffsetDateTime::from_unix_timestamp((v.time / 1000) as i64)
+                    .map(|dt| format!("{} {:02}:{:02} UTC", dt.date(), dt.hour(), dt.minute()))
+                    .unwrap_or_default();
+                list = list.child(button(format!("Restore {}", v.id), cx).child(format!(
+                    "{date} · {} · {} KB",
+                    v.label.as_deref().unwrap_or(&v.source),
+                    v.size.div_ceil(1024)
+                )));
+            }
+        }
         if self.menu == "Style"
             && let Some(t) = self.tabs.get(self.active).and_then(File::word)
         {
