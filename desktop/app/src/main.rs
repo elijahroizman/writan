@@ -14,6 +14,7 @@ mod terminal;
 mod tools;
 use file::{File, Model, Native};
 mod commands;
+mod convert;
 mod document;
 mod icons;
 mod ime;
@@ -119,6 +120,46 @@ impl Workspace {
         self.save_preferences();
         cx.notify()
     }
+    #[cfg(windows)]
+    fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return;
+        };
+        let owner = handle.hwnd.get();
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../../services/desktop.json"))
+                .expect("desktop manifest");
+        let extensions = manifest["bundle"]["fileAssociations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|item| item["ext"].as_array().unwrap())
+            .filter_map(|ext| ext.as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        self.busy = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = cx
+                .background_executor()
+                .spawn(async move {
+                    writan_services::open_dialog::windows_dialog::pick(owner, &extensions)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                this.busy = false;
+                match answer {
+                    Ok(paths) => this.open(paths.into_iter().map(PathBuf::from).collect(), w, cx),
+                    Err(e) => this.status = e,
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+    #[cfg(not(windows))]
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -157,7 +198,11 @@ impl Workspace {
         let pdf = cmd == "Export PDF";
         let extract = cmd == "Extract";
         let export = cmd == "Export text";
+        let markdown = cmd == "Export Markdown";
         let mut name = PathBuf::from(tab.name());
+        if markdown {
+            name.set_extension("md");
+        }
         if extract {
             name = PathBuf::from(format!("{} page.pdf", tab.title()))
         }
@@ -196,8 +241,18 @@ impl Workspace {
                                 .and_then(|p| p.extract())
                                 .and_then(|data| document::write_new(&path, &data))
                         } else if pdf {
-                            tab.export_pdf(&mut Host(w.text_system().clone()))
-                                .and_then(|data| document::write_new(&path, &data))
+                            let mut host = Host(w.text_system().clone());
+                            if matches!(tab,File::Other(n) if matches!(n.model,Model::Source{..})) {
+                                tab.bytes(cx).and_then(|bytes| {
+                                    pdf::source_pdf(tab.name(), &bytes, &mut host)
+                                })
+                            } else {
+                                tab.export_pdf(&mut host)
+                            }
+                            .and_then(|data| document::write_new(&path, &data))
+                        } else if markdown {
+                            tab.markdown(cx)
+                                .and_then(|text| document::write_new(&path, text.as_bytes()))
                         } else if export {
                             tab.export(&path, cx)
                         } else if path.extension() != name.extension() {
@@ -251,14 +306,16 @@ impl Workspace {
                 }
             }
             "Excel" => self.menu = cmd.into(),
-            _ if cmd.starts_with("Excel ") => match self.excel_action(&cmd[6..]) {
-                Ok(()) => {
-                    if let Some(t) = self.tabs[self.active].word_mut() {
-                        t.goto(&mut Host(window.text_system().clone()))
+            _ if cmd.starts_with("Excel ") && cmd != "Excel (.xlsx)" => {
+                match self.excel_action(&cmd[6..]) {
+                    Ok(()) => {
+                        if let Some(t) = self.tabs[self.active].word_mut() {
+                            t.goto(&mut Host(window.text_system().clone()))
+                        }
                     }
+                    Err(e) => self.status = e.to_string(),
                 }
-                Err(e) => self.status = e.to_string(),
-            },
+            }
             "Settings" => self.menu = cmd.into(),
             "Toggle history" => {
                 self.prefs.history = !self.prefs.history;
@@ -356,10 +413,36 @@ impl Workspace {
                     self.status = e;
                 }
             }
+            "Copy as Markdown" => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    match tab.markdown(cx) {
+                        Ok(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                        Err(e) => self.status = e.to_string(),
+                    }
+                }
+            }
+            "Bundle open files to PDF" => {
+                if let Err(e) = self.bundle_pdf(window, cx) {
+                    self.status = format!("{e:#}")
+                }
+            }
+            "Default application" => return self.set_default(window, cx),
+            "Download update" => {
+                cx.open_url("https://github.com/elijahroizman/writan/releases/latest")
+            }
+            "Check for updates" => return self.check_updates(window, cx),
             "Compile PDF" => return self.compile_tex(window, cx),
+            "Convert File…" => self.menu = "Convert File…".into(),
+            "Word (.docx)" | "Excel (.xlsx)" | "PowerPoint (.pptx)" | "CSV (.csv)"
+            | "Markdown (.md)" | "Plain text (.txt)" => {
+                let ext = cmd.split_once("(.").unwrap().1.trim_end_matches(')');
+                if let Err(e) = self.convert_active(ext, window, cx) {
+                    self.status = e.to_string();
+                }
+            }
             "Recognize text" => return self.recognize(window, cx),
             "Open" => return self.choose(window, cx),
-            "Save" | "Save As" | "Export text" | "Export PDF" | "Extract" => {
+            "Save" | "Save As" | "Export text" | "Export Markdown" | "Export PDF" | "Extract" => {
                 return self.save(cmd, window, cx);
             }
             "Document" => return self.create("Untitled Document.docx", window, cx),
@@ -662,12 +745,35 @@ fn main() {
     if let Some(code) = writan_services::command::run() {
         std::process::exit(code);
     }
-    gpui_platform::application().run(move |cx| {
+    let application = gpui_platform::application();
+    #[cfg(target_os = "macos")]
+    let (sender, opened) = async_channel::unbounded::<Vec<writan_services::cli::OpenRequest>>();
+    #[cfg(target_os = "macos")]
+    {
+        let sender = sender.clone();
+        application.on_open_urls(move |urls| {
+            let files = urls
+                .into_iter()
+                .filter_map(|s| url::Url::parse(&s).ok()?.to_file_path().ok())
+                .map(|path| {
+                    writan_services::cli::OpenRequest::plain(path.to_string_lossy().into_owned())
+                })
+                .collect();
+            let _ = sender.try_send(files);
+        });
+    }
+    application.run(move |cx| {
         gpui_component::init(cx);
         paint::add_fonts(cx);
         let job = writan_services::headless::job();
         if job.is_none() {
             menus::install(cx);
+            #[cfg(target_os = "macos")]
+            writan_services::services::install(&writan_services::Services::new(move |event,payload| {
+                if event=="open-requested" && let Ok(files) = serde_json::from_value(payload) {
+                    let _ = sender.try_send(files);
+                }
+            }));
             if std::env::var_os("WRITAN_PERF_STARTUP_FILE").is_none() && std::env::var_os("WRITAN_GPUI_PROBE").is_none()
                 && std::env::var_os("WRITAN_GPUI_CHECK").is_none()
             {
@@ -742,17 +848,19 @@ fn main() {
                     } else if let Some(file) = std::env::var_os("WRITAN_GPUI_PROBE") {
                         probe::start(PathBuf::from(file), w, cx);
                     } else {
-                        app.open(
-                            writan_services::cli::opens_from_args(
-                                &std::env::args().collect::<Vec<_>>(),
-                                ".",
-                            )
-                            .into_iter()
-                            .map(|request| PathBuf::from(request.path))
-                            .collect(),
-                            w,
-                            cx,
-                        );
+                        app.open_requests(writan_services::cli::opens_from_args(
+                            &std::env::args().collect::<Vec<_>>(),
+                            &std::env::current_dir().unwrap_or_default().to_string_lossy(),
+                        ),w,cx);
+                        #[cfg(target_os = "macos")]
+                        cx.spawn_in(w, async move |this,cx| {
+                            while let Ok(files) = opened.recv().await {
+                                if this.update_in(cx,|this,w,cx| {
+                                    this.open_requests(files,w,cx);
+                                    w.activate_window();
+                                }).is_err(){break}
+                            }
+                        }).detach();
                         if let Err(e) = app.recover(w, cx) {
                             app.status = e.to_string()
                         }

@@ -84,6 +84,7 @@ impl crate::File {
                     render(pages, &n.styles, &v.doc)
                 }
                 Model::Picture(p) if p.pdf() => p.bytes("pdf"),
+                Model::Picture(p) => p.image_pdf(),
                 _ => anyhow::bail!("PDF export is unavailable for this format"),
             },
         }
@@ -148,5 +149,93 @@ fn export_unsaved_document() -> Result<()> {
     assert!(bytes.starts_with(b"%PDF-"));
     assert_eq!(t.doc.page_count(), 2);
     assert!(t.doc.is_dirty());
+    Ok(())
+}
+
+// Make the original page trees children of a new root. Copying only leaf
+// pages loses inherited media boxes, rotation and font resources.
+fn combine_pdfs(files: impl IntoIterator<Item = Result<Vec<u8>>>) -> Result<Vec<u8>> {
+    use lopdf::{Document, Object, dictionary};
+    let mut output = Document::with_version("1.7");
+    let root = output.new_object_id();
+    let mut kids = Vec::new();
+    let mut count = 0usize;
+    for source in files {
+        let mut doc = Document::load_mem(&source?)?;
+        anyhow::ensure!(!doc.is_encrypted(), "Encrypted PDF in bundle");
+        anyhow::ensure!(
+            !doc.catalog()?.has(b"AcroForm"),
+            "Export a flattened copy of forms before bundling"
+        );
+        let pages = doc.get_pages().len();
+        anyhow::ensure!(pages > 0, "Empty PDF in bundle");
+        doc.renumber_objects_with(output.max_id + 1);
+        let id = doc.catalog()?.get(b"Pages")?.as_reference()?;
+        doc.get_object_mut(id)?.as_dict_mut()?.set("Parent", root);
+        kids.push(Object::Reference(id));
+        count += pages;
+        output.max_id = doc.max_id;
+        output.objects.append(&mut doc.objects);
+    }
+    anyhow::ensure!(count > 0, "Open a document to bundle");
+    output.objects.insert(
+        root,
+        dictionary! {
+            "Type" => "Pages", "Kids" => kids, "Count" => count as i64,
+        }
+        .into(),
+    );
+    let catalog = output.add_object(dictionary! {"Type" => "Catalog", "Pages" => root});
+    output.trailer.set("Root", catalog);
+    output.prune_objects();
+    let mut bytes = Vec::new();
+    output.save_to(&mut bytes)?;
+    Ok(bytes)
+}
+
+impl crate::Workspace {
+    pub fn bundle_pdf(&mut self, w: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> Result<()> {
+        use anyhow::Context as _;
+        let mut host = crate::paint::Host(w.text_system().clone());
+        let data = combine_pdfs(self.tabs.iter_mut().map(|tab| {
+            if let crate::File::Other(n) = tab
+                && matches!(n.model, crate::Model::Source { .. })
+            {
+                let name = n.name.clone();
+                let data = tab.bytes(cx)?;
+                return source_pdf(&name, &data, &mut host);
+            }
+            tab.export_pdf(&mut host)
+                .with_context(|| format!("Cannot bundle {}", tab.name()))
+        }))?;
+        let mut file = crate::File::from_bytes(None, "Bundle.pdf", Some(data.into()), w, cx)?;
+        file.require_save_as();
+        self.show(file, w, cx);
+        Ok(())
+    }
+}
+
+pub fn source_pdf(name: &str, bytes: &[u8], host: &mut dyn Measurer) -> Result<Vec<u8>> {
+    let word = office_convert_wasm::convert_inner(bytes, name, "docx")?;
+    Tab::from_bytes(std::path::Path::new("Export.docx"), word.into())?.pdf(host)
+}
+
+#[test]
+fn bundle_keeps_page_order_and_originals_dirty() -> Result<()> {
+    let mut tabs = [Tab::blank(), Tab::blank()];
+    tabs[0].doc.insert_text("First");
+    tabs[0].doc.page_break();
+    tabs[0].doc.insert_text("Second");
+    tabs[1].doc.insert_text("Third");
+    let bytes = combine_pdfs(
+        tabs.iter_mut()
+            .map(|tab| tab.pdf(&mut office_engine::measure::FixedMeasurer::default())),
+    )?;
+    let output = lopdf::Document::load_mem(&bytes)?;
+    assert_eq!(output.get_pages().len(), 3);
+    for (index, expected) in ["First", "Second", "Third"].iter().enumerate() {
+        assert!(output.extract_text(&[index as u32 + 1])?.contains(expected));
+    }
+    assert!(tabs.iter().all(|tab| tab.doc.is_dirty()));
     Ok(())
 }

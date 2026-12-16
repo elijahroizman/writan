@@ -912,6 +912,19 @@ impl Workspace {
                     "Open",
                 ],
             ),
+            "Convert File…" => (
+                8.,
+                38.,
+                &[
+                    "Word (.docx)",
+                    "Excel (.xlsx)",
+                    "PowerPoint (.pptx)",
+                    "CSV (.csv)",
+                    "Markdown (.md)",
+                    "Plain text (.txt)",
+                ],
+            ),
+            "Updates" => (8., 38., &["Download update"]),
             "File" => (
                 8.,
                 38.,
@@ -923,8 +936,12 @@ impl Workspace {
                     "Close folder",
                     "Save",
                     "Save As",
+                    "Convert File…",
                     "Export PDF",
                     "Export text",
+                    "Copy as Markdown",
+                    "Export Markdown",
+                    "Bundle open files to PDF",
                     "Version history",
                     "Reload",
                     "Reveal",
@@ -992,6 +1009,8 @@ impl Workspace {
                 } else {
                     "Keep version history"
                 }))
+                .child(button("Check for updates", cx).child("Check for Updates…"))
+                .child(button("Default application", cx).child("Default app for this file type…"))
                 .child(button("Clear recent", cx).child("Clear recent files"))
                 .children(
                     ["Icon dark", "Icon light", "Icon blue"]

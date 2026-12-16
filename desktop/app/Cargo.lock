@@ -5570,6 +5570,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "office-convert-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "office-core",
+ "office-engine",
+ "office-sheets",
+ "office-slides",
+ "office-wasm",
+ "office-word",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "office-core"
 version = "0.1.0"
 dependencies = [
@@ -5656,6 +5672,17 @@ dependencies = [
  "office-math",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "office-wasm"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "office-engine",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -9634,6 +9661,7 @@ name = "writan"
 version = "1.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "blake3",
  "dirs",
  "gpui",
@@ -9643,6 +9671,7 @@ dependencies = [
  "image",
  "lopdf",
  "objc2 0.6.5",
+ "office-convert-wasm",
  "office-core",
  "office-engine",
  "office-images-wasm",
@@ -9657,6 +9686,7 @@ dependencies = [
  "svgtypes",
  "tempfile",
  "time",
+ "url",
  "windows-sys 0.61.2",
  "writan-history",
  "writan-services",

@@ -28,7 +28,7 @@ if [ "$#" -ne 2 ]; then
   exit 2
 fi
 deb="$1"
-out="$2"
+out="$(realpath -m -- "$2")"
 key="$(cd "$(dirname "$0")/.." && pwd)/desktop/services/linux/RPM-GPG-KEY-writan"
 fingerprint="$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" { print $10; exit }')"
 linux="$(cd "$(dirname "$0")/.." && pwd)/desktop/services/linux"

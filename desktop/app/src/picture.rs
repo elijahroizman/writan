@@ -198,6 +198,24 @@ impl<S: Surface> Picture<S> {
         let pdf = lopdf::Document::load_mem(&self.bytes("pdf")?)?;
         Ok(pdf.extract_text(&pdf.get_pages().keys().copied().collect::<Vec<_>>())?)
     }
+    pub fn image_pdf(&self) -> Result<Vec<u8>> {
+        let image = self.raster()?;
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png)?;
+        let page = office_pdf::ImagePdfPageInput {
+            media_key: "image".into(),
+            mime: "image/png".into(),
+            width_pt: f64::from(image.width()) * 0.75,
+            height_pt: f64::from(image.height()) * 0.75,
+            ocr_layer: None,
+        };
+        office_pdf::images_to_pdf(
+            &[page],
+            &[("image".into(), png.into_inner())].into(),
+            &Default::default(),
+        )
+        .map_err(anyhow::Error::msg)
+    }
     fn raster(&self) -> Result<image::DynamicImage> {
         ensure!(
             matches!(

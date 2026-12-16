@@ -437,9 +437,12 @@ impl WgpuContext {
     async fn create_device(
         adapter: &wgpu::Adapter,
     ) -> anyhow::Result<(wgpu::Device, wgpu::Queue, bool, TextureFormat)> {
-        let dual_source_blending = adapter
-            .features()
-            .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
+        // A software adapter frequently presents through a scaled virtual
+        // display with no reliable RGB stripe order. Use the existing
+        // grayscale glyph pipeline there. This also avoids JIT compiling
+        // a dual-source pipeline just for text on the first frame.
+        let dual_source_blending = adapter.get_info().device_type != wgpu::DeviceType::Cpu
+            && adapter.features().contains(wgpu::Features::DUAL_SOURCE_BLENDING);
 
         let mut required_features = wgpu::Features::empty();
         // Lets benchmarks measure frames on the GPU when the adapter supports it.

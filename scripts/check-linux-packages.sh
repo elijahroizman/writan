@@ -137,9 +137,10 @@ pkgdesc = Stands in for Writan's dependencies
 builddate = 0
 size = 0
 arch = any
-provides = gtk3
-provides = webkit2gtk-4.1
-provides = libayatana-appindicator
+provides = libxkbcommon-x11
+provides = libxcb
+provides = fontconfig
+provides = vulkan-icd-loader
 provides = openssl
 provides = xdotool
 PKGINFO

@@ -19,12 +19,10 @@ pub struct DefaultStatus {
 #[serde(rename_all = "camelCase")]
 pub struct SetDefaults {
     /// Windows: Settings opened, and the user finishes there.
-    opened_settings: bool,
+    pub opened_settings: bool,
 }
 
-/// Windows file classes (ProgIDs) for each extension. desktop's `generate_context!` strips
-/// `bundle.file_associations` to `None` at runtime (`desktop-utils` `ToTokens for BundleConfig`),
-/// so runtime lookups and registration cannot rely on `app.config().bundle.file_associations`.
+/// Windows file classes (ProgIDs) for each extension.
 /// Keep in sync with `services/desktop.json` (verified by unit test below).
 #[cfg(any(windows, test))]
 const WINDOWS_FILE_ASSOCIATIONS: &[(&str, &str)] = &[

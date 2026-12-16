@@ -356,6 +356,7 @@ impl Workspace {
                     if p.pdf() { "Page" } else { "Image" },
                     if p.pdf() {
                         &[
+                            "Word (.docx)",
                             "Recognize text",
                             "Rotate left",
                             "Rotate right",
