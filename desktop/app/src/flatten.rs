@@ -75,6 +75,8 @@ fn page(pdf: &mut Document, id: ObjectId) -> Result<()> {
         let kind = mark.get_deref(b"Subtype", pdf)?.as_name()?;
         let flags = mark.get(b"F").and_then(Object::as_i64).unwrap_or(0);
         let print = flags & 4 != 0;
+        // Main flattens form widgets according to their Print flag, while
+        // visible ink and other on-screen annotations print by default.
         if flags & 2 != 0 || (!print && (flags & 32 != 0 || kind == b"Widget")) || kind == b"Popup"
         {
             continue;

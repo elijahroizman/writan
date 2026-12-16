@@ -5,6 +5,7 @@ mod file;
 mod find;
 mod flatten;
 mod folders;
+mod forms;
 mod links;
 mod native;
 mod picture;

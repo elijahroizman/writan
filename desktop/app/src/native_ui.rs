@@ -485,6 +485,10 @@ impl Workspace {
                     )
                     .child(
                         img(p.image.clone())
+                            .absolute()
+                            .inset_0()
+                            .max_h_full()
+                            .max_w_full()
                             .object_fit(ObjectFit::Contain)
                             .size_full(),
                     )
@@ -497,6 +501,25 @@ impl Workspace {
                         .flex()
                         .child(image.mx_auto().my_auto()),
                 );
+                if !p.fields.is_empty() {
+                    let mut fields = card("Form fields");
+                    for (i, field) in p.fields.iter().enumerate() {
+                        fields = fields.child(
+                            button(format!("PDF field {i}"), cx)
+                                .px(px(6.))
+                                .gap(px(5.))
+                                .child(div().flex_1().truncate().child(field.label.clone()))
+                                .child(
+                                    div()
+                                        .max_w(relative(0.50))
+                                        .truncate()
+                                        .text_color(rgb(BLUE))
+                                        .child(field.value.clone()),
+                                ),
+                        );
+                    }
+                    panel = panel.child(fields);
+                }
                 if p.pdf() {
                     for (title, commands) in [
                         ("Annotate", ["Pointer", "Highlighter", "Pen"]),
@@ -886,6 +909,23 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|a, e: &MouseDownEvent, w, cx| {
+                    if a.bounds.contains(&e.position)
+                        && let Some(File::Other(n)) = a.tabs.get(a.active)
+                        && let Model::Picture(p) = &n.model
+                        && p.tool == annotation::Tool::Select
+                    {
+                        let pos = e.position - a.bounds.origin;
+                        let x = pos.x / a.bounds.size.width;
+                        let y = pos.y / a.bounds.size.height;
+                        if let Some(i) = p.fields.iter().position(|field| {
+                            let [l, t, r, b] = field.rect;
+                            (l..=r).contains(&x) && (t..=b).contains(&y)
+                        }) {
+                            cx.stop_propagation();
+                            a.action(&format!("PDF field {i}"), w, cx);
+                            return;
+                        }
+                    }
                     a.pdf_point(e.position, true);
                     a.redraw(w, cx)
                 }),
@@ -911,6 +951,20 @@ impl Workspace {
                                 b.center(),
                                 size(scale * width, scale * height),
                             );
+                            if p.tool == annotation::Tool::Select {
+                                for field in &p.fields {
+                                    let [l, t, r, b] = field.rect;
+                                    let size = a.bounds.size;
+                                    let origin =
+                                        a.bounds.origin + point(size.width * l, size.height * t);
+                                    let extent =
+                                        gpui::size(size.width * (r - l), size.height * (b - t));
+                                    w.paint_quad(fill(
+                                        Bounds::new(origin, extent),
+                                        rgba(0x478aeb22),
+                                    ));
+                                }
+                            }
                             if let Some(first) = p.stroke.first() {
                                 let at = |pt: &[f32; 2]| {
                                     a.bounds.origin + point(scale * pt[0], scale * pt[1])

@@ -21,6 +21,7 @@ pub struct Picture<S> {
     kind: String,
     pub revision: u64,
     pub tool: Tool,
+    pub fields: Vec<crate::forms::Field>,
     pub stroke: Vec<[f32; 2]>,
 }
 #[derive(Clone, PartialEq)]
@@ -31,6 +32,7 @@ enum Change {
     Remove(usize),
     Flip(bool),
     Ink(usize, Arc<Ink>),
+    Fill(usize, Arc<crate::forms::Edit>),
 }
 impl Change {
     fn page(&self, forward: bool) -> usize {
@@ -43,7 +45,7 @@ impl Change {
                 }
             }
             Self::Duplicate(i) => i + usize::from(forward),
-            Self::Ink(i, _) | Self::Rotate(i, _) | Self::Remove(i) => i,
+            Self::Fill(i, _) | Self::Ink(i, _) | Self::Rotate(i, _) | Self::Remove(i) => i,
             Self::Flip(_) => 0,
         }
     }
@@ -53,6 +55,7 @@ impl Change {
 // before rearranging pages, retaining page IDs for links and bookmarks.
 fn edit_pages(pdf: &mut lopdf::Document, changes: &[Change]) -> Result<()> {
     use lopdf::Object;
+    crate::forms::check_editable(pdf)?;
     let root = pdf.catalog()?.get(b"Pages")?.as_reference()?;
     let mut ids = pdf.get_pages().into_values().collect::<Vec<_>>();
     for &id in &ids {
@@ -82,6 +85,7 @@ fn edit_pages(pdf: &mut lopdf::Document, changes: &[Change]) -> Result<()> {
             .get(i)
             .ok_or_else(|| anyhow::anyhow!("Missing PDF page"))?;
         match *change {
+            Change::Fill(_, ref edit) => edit.apply(pdf)?,
             Change::Ink(_, ref ink) => ink.attach(pdf, id)?,
             Change::Rotate(_, angle) => {
                 let page = pdf.get_object(id)?.as_dict()?;
@@ -176,6 +180,10 @@ impl<S: Surface> Picture<S> {
             image,
             dimensions,
             page: 0,
+            fields: document
+                .as_ref()
+                .map(|pdf| crate::forms::visible(pdf, 0))
+                .unwrap_or_default(),
             count,
             document,
             changes: vec![],
@@ -275,6 +283,7 @@ impl<S: Surface> Picture<S> {
         if let Some(pdf) = &self.document {
             let page = i.min(self.count - 1);
             (self.image, self.dimensions) = render(pdf, page)?;
+            self.fields = crate::forms::visible(pdf, page);
             self.page = page;
         }
         Ok(())
@@ -302,7 +311,21 @@ impl<S: Surface> Picture<S> {
             .ok_or_else(|| anyhow::anyhow!("Not a PDF"))?;
         let matrix = doc.pages()[self.page].initial_transform(true).as_coeffs();
         let ink = Ink::new(self.tool, points, matrix)?;
-        self.changes.push(Change::Ink(self.page, Arc::new(ink)));
+        self.commit(Change::Ink(self.page, Arc::new(ink)))
+    }
+    pub fn fill_field(&mut self, index: usize, text: &str) -> Result<()> {
+        let field = self
+            .fields
+            .get(index)
+            .ok_or_else(|| anyhow::anyhow!("This field is unavailable"))?;
+        if !field.button && field.value == text {
+            return Ok(());
+        }
+        let edit = field.edit(text);
+        self.commit(Change::Fill(self.page, Arc::new(edit)))
+    }
+    fn commit(&mut self, change: Change) -> Result<()> {
+        self.changes.push(change);
         if let Err(e) = self.refresh() {
             self.changes.pop();
             return Err(e);
@@ -372,6 +395,7 @@ impl<S: Surface> Picture<S> {
             ensure!(count > 0, "No pages left");
             let page = self.page.min(count - 1);
             (self.image, self.dimensions) = render(&doc, page)?;
+            self.fields = crate::forms::visible(&doc, page);
             self.count = count;
             self.page = page;
             self.document = Some(doc);

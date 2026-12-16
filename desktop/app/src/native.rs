@@ -88,6 +88,27 @@ impl Workspace {
                 _ => {}
             }
         }
+        if let Model::Picture(p) = &mut n.model
+            && let Some(id) = cmd
+                .strip_prefix("PDF field ")
+                .and_then(|s| s.parse::<usize>().ok())
+        {
+            let Some(field) = p.fields.get(id) else {
+                return;
+            };
+            if field.button {
+                if let Err(e) = p.fill_field(id, "") {
+                    self.status = e.to_string()
+                }
+            } else {
+                let state = cx.new(|cx| InputState::new(w, cx).default_value(field.value.clone()));
+                state.focus_handle(cx).focus(w, cx);
+                state.update(cx, |s, cx| s.select_all(w, cx));
+                self.dialog = Some((cmd.into(), state, None));
+            }
+            cx.notify();
+            return;
+        }
         let initial = match &mut n.model {
             Model::Slides(v) if matches!(cmd, "Advance after (s)" | "Duration (s)") => {
                 let transition = office_slides::transition(&v.slides()[v.selection().active]);
@@ -507,6 +528,10 @@ impl Native {
             bail!("Enter a search term")
         }
         match &mut self.model {
+            Model::Picture(p) if name.starts_with("PDF field ") => {
+                p.fill_field(name[10..].parse()?, text)?
+            }
+
             Model::Sheet(v) => {
                 let sel = v.selection();
                 match name {
