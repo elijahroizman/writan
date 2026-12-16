@@ -28,7 +28,7 @@ export function trackAuthor(): string {
 
 /**
  * Track changes: recording edits as tracked changes (the document's setting), showing them
- * with or without their marks, and the body's changes, each to go to, accept or reject.
+ * with or without their marks, and the document's changes, each to go to, accept or reject.
  */
 export function TrackedChanges() {
   const editor = useDocxEditor()
@@ -36,13 +36,19 @@ export function TrackedChanges() {
   const tracking = useWordSelector((e) => e.state.tracking, false)
   const markup = useWordSelector((e) => e.state.markup, true)
   const [name, setName] = useState(trackAuthor)
+  const [shown, setShown] = useState(SHOWN)
+  const [unpaired, setUnpaired] = useState<Revision>()
   useEffect(() => {
     if (editor && name.trim()) editor.setAuthor(name.trim())
   }, [editor, name])
   if (!editor) return null
   const resolve = (accept: boolean, index?: number) => {
+    setUnpaired(undefined)
     if (index === undefined) editor.resolveRevisions(accept)
-    else editor.resolveRevision(index, accept)
+    else if (editor.resolveRevision(index, accept) === 0) {
+      const change = changes[index]
+      if (change.kind === 'movedFrom' || change.kind === 'movedTo') setUnpaired(change)
+    }
     editor.focus()
   }
   const go = (index: number) => {
@@ -76,7 +82,7 @@ export function TrackedChanges() {
             </Button>
           </div>
           <ul className="revision-list" aria-label="Tracked changes">
-            {changes.slice(0, SHOWN).map((r, i) => (
+            {changes.slice(0, shown).map((r, i) => (
               <li key={i} className={`revision ${r.kind}`}>
                 <button type="button" className="revision-go" onClick={() => go(i)} title="Show on the page">
                   <span className="revision-dot" style={{ background: r.color }} aria-hidden />
@@ -84,18 +90,19 @@ export function TrackedChanges() {
                   {r.author && <span className="revision-author">{r.author}</span>}
                   {r.text && <span className="revision-text" title={r.text}>{r.text}</span>}
                 </button>
-                {r.kind !== 'movedFrom' && r.kind !== 'movedTo' && <span className="revision-actions">
+                <span className="revision-actions">
                   <IconButton label={`Accept ${LABEL[r.kind].toLowerCase()} change`} size="sm" onClick={() => resolve(true, i)}>
                     <Check size={12} />
                   </IconButton>
                   <IconButton label={`Reject ${LABEL[r.kind].toLowerCase()} change`} size="sm" onClick={() => resolve(false, i)}>
                     <X size={12} />
                   </IconButton>
-                </span>}
+                </span>
               </li>
             ))}
           </ul>
-          {changes.length > SHOWN && <Hint tone="faint">and {changes.length - SHOWN} more</Hint>}
+          {unpaired && changes.includes(unpaired) && <Hint>Writan couldn't match both ends of this move. It remains unchanged.</Hint>}
+          {changes.length > shown && <Button onClick={() => setShown(shown + SHOWN)}>Show {Math.min(SHOWN, changes.length - shown)} more</Button>}
         </>
       )}
     </>

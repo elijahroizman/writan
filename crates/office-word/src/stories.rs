@@ -121,20 +121,27 @@ pub fn read_comments(doc: &mut Document) -> Result<Vec<Comment>> {
     Ok(out)
 }
 
-fn related_part(doc: &Document, rel: &str) -> Result<Option<String>> {
+pub(crate) fn related_part(doc: &Document, rel: &str) -> Result<Option<String>> {
     let Some(pkg) = &doc.package else { return Ok(None) };
     let main = pkg.main_part()?;
     Ok(pkg.related(&main, rel)?.into_iter().map(|(_, p)| p).find(|p| pkg.has(p)))
 }
 
+// Origin-only edits, such as accepting a row insertion or a formatting
+// change, are invisible to the model's PartialEq.
+fn unchanged(a: &[Block], b: &[Block]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| crate::view::same_block(x, y))
+}
+
 /// Writes headers and footers whose blocks differ from `before` back into their parts.
 pub fn write_headers(doc: &Document, pkg: &mut Package, stories: &[Story], before: &[Story]) -> Result<()> {
     for s in stories {
-        if before.iter().any(|b| b == s) || !pkg.has(&s.part) {
+        if before.iter().any(|b| b.part == s.part && unchanged(&b.blocks, &s.blocks)) || !pkg.has(&s.part) {
             continue;
         }
         let mut xml = pkg.xml(&s.part)?;
         xml.root.children = write_blocks(doc, pkg, &s.part, &non_empty(&s.blocks))?.into_iter().map(Node::Element).collect();
+        crate::revisions::unique_ids(&mut xml.root);
         let media = pkg.content_type(&s.part).unwrap_or(types::XML).to_string();
         pkg.put_xml(&s.part, &xml, &media);
     }
@@ -154,7 +161,10 @@ fn non_empty(blocks: &[Block]) -> Vec<Block> {
 pub fn write_notes(doc: &Document, pkg: &mut Package, notes: &[Note], before: &[Note]) -> Result<()> {
     let main = pkg.main_part()?;
     for (kind, rel, local) in [(NoteKind::Footnote, FOOTNOTES, "footnote"), (NoteKind::Endnote, ENDNOTES, "endnote")] {
-        let changed: Vec<&Note> = notes.iter().filter(|n| n.kind == kind && !before.contains(n)).collect();
+        let changed: Vec<&Note> = notes
+            .iter()
+            .filter(|n| n.kind == kind && !before.iter().any(|b| b.kind == kind && b.id == n.id && unchanged(&b.blocks, &n.blocks)))
+            .collect();
         if changed.is_empty() {
             continue;
         }
@@ -166,6 +176,7 @@ pub fn write_notes(doc: &Document, pkg: &mut Package, notes: &[Note], before: &[
                 el.children = els.into_iter().map(Node::Element).collect();
             }
         }
+        crate::revisions::unique_ids(&mut xml.root);
         let media = pkg.content_type(&part).unwrap_or(types::XML).to_string();
         pkg.put_xml(&part, &xml, &media);
     }
