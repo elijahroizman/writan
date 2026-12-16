@@ -258,7 +258,7 @@ impl Workspace {
                         .text_color(rgb(INK))
                         .px(px(11.))
                         .mr(px(10.))
-                        .child("Share"),
+                        .child(self.tabs[self.active].sharing_label()),
                 );
             }
             for (i, n) in ["PanelLeft", "PanelRight"].into_iter().enumerate() {
@@ -924,6 +924,18 @@ impl Workspace {
                     "Plain text (.txt)",
                 ],
             ),
+            "Share" => (
+                -1.,
+                38.,
+                &[
+                    "Share this file",
+                    "Share on this network",
+                    "Join shared file…",
+                ],
+            ),
+            "Connecting" => (-1., 38., &["Stop sharing"]),
+            "Hosting" => (-1., 38., &["Copy join code", "Stop sharing"]),
+            "Guest" => (-1., 38., &["Leave session"]),
             "Updates" => (8., 38., &["Download update"]),
             "File" => (
                 8.,
@@ -933,6 +945,7 @@ impl Workspace {
                     "Duplicate tab",
                     "Open",
                     "Open folder",
+                    "Join shared file…",
                     "Close folder",
                     "Save",
                     "Save As",
@@ -1075,11 +1088,45 @@ impl Workspace {
                     .child(name),
             )
         }
+        if matches!(self.menu.as_str(), "Hosting" | "Guest")
+            && let Some(tab) = self.tabs.get(self.active)
+        {
+            list = list.w(px(305.));
+            for lost in tab.lost_edits().as_array().into_iter().flatten() {
+                let Some(id) = lost["id"].as_u64() else {
+                    continue;
+                };
+                let what = lost["what"].as_str().unwrap_or("edit");
+                let text = lost["text"]
+                    .as_str()
+                    .or_else(|| lost["sheet"].as_str())
+                    .unwrap_or_default();
+                list = list.child(
+                    div()
+                        .p(px(6.))
+                        .child(format!("Conflicting {what} · {text}")),
+                );
+                if lost["restore"] == true {
+                    list = list
+                        .child(button(format!("Restore change {id}"), cx).child("Restore change"));
+                }
+                list = list.child(button(format!("Dismiss change {id}"), cx).child("Dismiss"));
+            }
+            for line in tab.share_summary() {
+                list = list.child(div().px(px(8.)).py(px(4.)).child(line))
+            }
+        }
         layer.child(list)
     }
 }
 impl Render for Workspace {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(file) = self.tabs.get_mut(self.active)
+            && let Err(e) = file.flush_share()
+        {
+            file.detach_share();
+            self.status = format!("Sharing stopped. Local edits kept · {e}");
+        }
         self.schedule_recovery(cx);
         if let Some(show) = &self.presentation {
             return self.stage(show.slide, cx);

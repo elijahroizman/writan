@@ -16,15 +16,42 @@ use writan_services::cli::OpenRequest;
 #[derive(Default)]
 struct Layout {
     fragments: Vec<Value>,
+    plain: Option<Plain>,
     rules: Vec<Value>,
     images: Vec<Rect>,
 }
 
+#[derive(Default)]
+struct Plain {
+    text: String,
+    // Keep the previous run's end and baseline in page coordinates.
+    previous: Option<(f64, f64, f64)>,
+}
+impl Plain {
+    fn append(&mut self, run: &str, x: f64, y: f64, size: f64, angle: f64, end: f64) {
+        let radians = angle.to_radians();
+        let along = |x: f64, y: f64| x * radians.cos() - y * radians.sin();
+        let baseline = x * radians.sin() + y * radians.cos();
+        if let Some((last, old, rotation)) = self.previous {
+            if (old - baseline).abs() > size * 0.55 || (rotation - angle).abs() > 1. {
+                self.text.push('\n');
+            } else if along(x, y) - last > size * 0.2
+                && !self.text.ends_with(char::is_whitespace)
+                && !run.starts_with(char::is_whitespace)
+            {
+                self.text.push(' ');
+            }
+        }
+        self.previous = Some((end, baseline, angle));
+        self.text.push_str(run);
+    }
+}
 impl<'a> pdf::Device<'a> for Layout {
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
         let mut text = String::new();
         let mut start = None;
         let mut end = 0.;
+        let mut last_y = 0.;
         for glyph in run.glyphs() {
             let [a, b, c, d, x, y] = (props.transform * glyph.transform()).as_coeffs();
             // The interpreter normalizes font outlines to 1000 units per em.
@@ -37,6 +64,7 @@ impl<'a> pdf::Device<'a> for Layout {
             }
             start.get_or_insert((x, y, size, -b.atan2(a).to_degrees()));
             end = x + size * 0.5;
+            last_y = y;
             match unicode {
                 BfString::Char(ch) => text.push(ch),
                 BfString::String(s) => text.push_str(&s),
@@ -45,6 +73,12 @@ impl<'a> pdf::Device<'a> for Layout {
         let Some((x, baseline, size, angle)) = start else {
             return;
         };
+        if let Some(plain) = self.plain.as_mut() {
+            let a = angle.to_radians();
+            let along_end = (end - size * 0.5) * a.cos() - last_y * a.sin() + size * 0.5;
+            plain.append(&text, x, baseline, size, angle, along_end);
+            return;
+        }
         if text.trim().is_empty() {
             return;
         }
@@ -59,6 +93,9 @@ impl<'a> pdf::Device<'a> for Layout {
         }
     }
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, _: &DrawMode) {
+        if self.plain.is_some() {
+            return;
+        }
         use hayro::kurbo::Shape;
         let r = props.transform.transform_rect_bbox(path.bounding_box());
         if r.width().min(r.height()) <= 2. && r.width().max(r.height()) > 8. {
@@ -68,6 +105,9 @@ impl<'a> pdf::Device<'a> for Layout {
         }
     }
     fn draw_image(&mut self, image: pdf::Image<'a, '_>, props: pdf::ImageDrawProps<'a>) {
+        if self.plain.is_some() {
+            return;
+        }
         let rect = props.transform.transform_rect_bbox(Rect::new(
             0.,
             0.,
@@ -149,13 +189,12 @@ fn pictures(
     Ok(pictures)
 }
 
-fn word_from_pdf(bytes: Vec<u8>, name: &str) -> Result<(Vec<u8>, bool)> {
-    let doc = hayro::hayro_syntax::Pdf::new(bytes)
-        .map_err(|e| anyhow::anyhow!("Cannot read PDF: {e:?}"))?;
+fn visit_pages(
+    doc: &hayro::hayro_syntax::Pdf,
+    plain: bool,
+    mut visit: impl FnMut(usize, f32, f32, Layout) -> Result<()>,
+) -> Result<()> {
     let cache = pdf::InterpreterCache::default();
-    let mut pages = Vec::new();
-    let mut media = Vec::new();
-    let mut text = false;
     for (index, page) in doc.pages().iter().enumerate() {
         let (w, h) = page.render_dimensions();
         ensure!(
@@ -169,12 +208,44 @@ fn word_from_pdf(bytes: Vec<u8>, name: &str) -> Result<(Vec<u8>, bool)> {
             page.xref(),
             Default::default(),
         );
-        let mut layout = Layout::default();
+        let mut layout = Layout {
+            plain: plain.then(Plain::default),
+            ..Default::default()
+        };
         pdf::interpret_page(page, &mut ctx, &mut layout);
+        visit(index, w, h, layout)?;
+    }
+    Ok(())
+}
+
+// Use the already-open document, including page moves and duplicates. Loading
+// another parser here used to serialize every page, then decode every font again.
+pub fn pdf_text(doc: &hayro::hayro_syntax::Pdf) -> Result<String> {
+    let mut out = String::new();
+    visit_pages(doc, true, |i, _, _, layout| {
+        if i > 0 {
+            out.push_str("\n\n")
+        }
+        if let Some(plain) = layout.plain {
+            out.push_str(&plain.text)
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+fn word_from_pdf(bytes: Vec<u8>, name: &str) -> Result<(Vec<u8>, bool)> {
+    let doc = hayro::hayro_syntax::Pdf::new(bytes)
+        .map_err(|e| anyhow::anyhow!("Cannot read PDF: {e:?}"))?;
+    let mut pages = Vec::new();
+    let mut media = Vec::new();
+    let mut text = false;
+    visit_pages(&doc, false, |index, w, h, layout| {
         let pictures = pictures(&doc, index, layout.images, &mut media)?;
         text |= !layout.fragments.is_empty();
         pages.push(json!({"width":w,"height":h,"fragments":layout.fragments,"rules":layout.rules,"pictures":pictures}));
-    }
+        Ok(())
+    })?;
     ensure!(text || !media.is_empty(), "No readable PDF text or images.");
     let input = json!({"title":name, "pages":pages});
     let out = office_convert_wasm::pdf_document_to_docx(&input.to_string(), &media)

@@ -97,7 +97,7 @@ pub struct Draft {
     revision: Option<Revision>,
 }
 #[derive(PartialEq)]
-enum Revision {
+pub(crate) enum Revision {
     Office(u64),
     Deck([u64; 5]),
     Source(blake3::Hash),
@@ -134,7 +134,7 @@ impl File {
         }
         Ok(())
     }
-    fn revision(&self, cx: &App) -> Revision {
+    pub(crate) fn revision(&self, cx: &App) -> Revision {
         match self {
             File::Word(t) => Revision::Office(t.doc.revision()),
             File::Other(n) => match &n.model {

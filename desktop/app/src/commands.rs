@@ -59,14 +59,13 @@ impl Workspace {
                 self.excel_open = !self.excel_open;
                 return;
             }
-            "Share" => {
-                self.status = format!("{cmd} requires the full Writan workspace");
-                return;
-            }
             _ => {}
         }
         if let Some((menu, name)) = cmd.split_once(':')
-            && matches!(menu, "File" | "New" | "View" | "Help")
+            && matches!(
+                menu,
+                "File" | "New" | "View" | "Help" | "Share" | "Hosting" | "Guest" | "Connecting"
+            )
         {
             return self.action(name, w, cx);
         }
@@ -200,6 +199,9 @@ impl Workspace {
         }
     }
     pub fn apply_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_sharing_dialog() {
+            return self.sharing_dialog(w, cx);
+        }
         if matches!(self.tabs.get(self.active), Some(File::Other(_))) {
             self.native_apply(w, cx);
             return;

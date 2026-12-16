@@ -629,6 +629,7 @@ mod tests {
             offset: (0., 0.),
             drag: None,
             draft: Default::default(),
+            sharing: None,
             links: Default::default(),
             chart: None,
         }

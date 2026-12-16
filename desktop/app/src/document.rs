@@ -10,6 +10,7 @@ use std::{
 pub struct Tab {
     pub links: crate::links::Links,
     pub draft: crate::recovery::Draft,
+    pub sharing: Option<crate::sharing::Live>,
     pub name: String,
     pub path: Option<PathBuf>,
     original: Option<blake3::Hash>,
@@ -29,6 +30,7 @@ impl Tab {
     pub fn blank() -> Self {
         Self {
             draft: Default::default(),
+            sharing: None,
             links: Default::default(),
             name: "Untitled.docx".into(),
             path: None,

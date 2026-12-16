@@ -205,7 +205,7 @@ impl HostEvents for AppHostEvents {
 }
 
 /// `bytes` random bytes from the system, as URL-safe text.
-pub(crate) fn random_text(bytes: usize) -> Result<String, String> {
+pub fn random_text(bytes: usize) -> Result<String, String> {
     let mut buf = vec![0u8; bytes];
     getrandom::fill(&mut buf).map_err(|e| e.to_string())?;
     Ok(URL_SAFE_NO_PAD.encode(buf))
@@ -294,7 +294,13 @@ pub async fn collab_share(
     let published = if private.unwrap_or(false) {
         None
     } else {
-        Some(publish(&app, &session, &token, internet.unwrap_or(true)).await?)
+        match publish(&app, &session, &token, internet.unwrap_or(true)).await {
+            Ok(published) => Some(published),
+            Err(error) => {
+                collab_unshare(session).await;
+                return Err(error);
+            }
+        }
     };
     Ok(ShareInfo {
         local_url: format!("ws://127.0.0.1:{port}/v1/{session}"),

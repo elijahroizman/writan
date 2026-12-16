@@ -47,6 +47,7 @@ pub enum Model {
 pub struct Native {
     pub links: crate::links::Links,
     pub draft: crate::recovery::Draft,
+    pub sharing: Option<crate::sharing::Live>,
     pub model: Model,
     pub name: String,
     pub path: Option<PathBuf>,
@@ -237,6 +238,7 @@ impl File {
             offset: (0., 0.),
             drag: None,
             draft: Default::default(),
+            sharing: None,
             links,
             chart: None,
         })))

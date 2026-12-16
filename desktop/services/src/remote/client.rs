@@ -42,6 +42,12 @@ static RT: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
         .expect("remote files runtime")
 });
 
+/// Stop advertising as soon as the last GPUI handle for a document closes.
+/// Cleanup must survive cancellation of the window's foreground tasks.
+pub fn end_share(session: String) {
+    RT.spawn(crate::collab::collab_unshare(session));
+}
+
 /// Runs `fut` on this module's runtime and waits for it from a thread that may be any runtime's.
 pub fn block<T: Send + 'static>(fut: impl Future<Output = T> + Send + 'static) -> T {
     let (tx, rx) = std::sync::mpsc::channel();

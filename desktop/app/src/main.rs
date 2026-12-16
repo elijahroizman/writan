@@ -7,6 +7,7 @@ mod links;
 mod native;
 mod picture;
 mod recovery;
+mod sharing;
 mod source;
 mod spelling;
 mod storage;
@@ -35,6 +36,7 @@ use paint::Host;
 use std::path::PathBuf;
 
 struct Workspace {
+    approvals: Option<writan_services::Services>,
     focus: FocusHandle,
     tabs: Vec<File>,
     folder: Option<folders::Folder>,
@@ -314,6 +316,23 @@ impl Workspace {
                         }
                     }
                     Err(e) => self.status = e.to_string(),
+                }
+            }
+            "Share"
+            | "Share…"
+            | "Join shared file…"
+            | "Share this file"
+            | "Share on this network"
+            | "Stop sharing"
+            | "Copy join code"
+            | "Leave session" => {
+                if let Err(e) = self.share_action(cmd, window, cx) {
+                    self.status = e.to_string()
+                }
+            }
+            _ if cmd.starts_with("Restore change ") || cmd.starts_with("Dismiss change ") => {
+                if let Err(e) = self.share_action(cmd, window, cx) {
+                    self.status = e.to_string()
                 }
             }
             "Settings" => self.menu = cmd.into(),
@@ -810,6 +829,7 @@ fn main() {
                     let focus = cx.focus_handle();
                     focus.focus(w, cx);
                     let mut app = Workspace {
+                        approvals:None,
                         focus,
                         tabs: vec![],
                         folder: None,

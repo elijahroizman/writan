@@ -194,9 +194,11 @@ impl<S: Surface> Picture<S> {
         self.changes != self.saved
     }
     pub fn text(&self) -> Result<String> {
-        ensure!(self.pdf(), "Text extraction requires a PDF");
-        let pdf = lopdf::Document::load_mem(&self.bytes("pdf")?)?;
-        Ok(pdf.extract_text(&pdf.get_pages().keys().copied().collect::<Vec<_>>())?)
+        let pdf = self
+            .document
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Text extraction requires a PDF"))?;
+        crate::convert::pdf_text(pdf)
     }
     pub fn image_pdf(&self) -> Result<Vec<u8>> {
         let image = self.raster()?;
@@ -460,6 +462,7 @@ mod tests {
         let bytes = word.pdf(&mut office_engine::measure::FixedMeasurer::default())?;
         let mut p = Picture::<Vec<u8>>::open("pdf", bytes.into())?;
         assert_eq!(p.count, 2);
+        assert_eq!(p.text()?.trim(), "First\n\nSecond");
         let (w, h) = p.dimensions;
         p.command("Rotate right")?;
         assert_eq!(p.dimensions, (h, w));
@@ -481,6 +484,7 @@ mod tests {
         );
         p.command("Duplicate")?;
         assert_eq!(p.image, reopened.image);
+        assert_eq!(p.text()?.trim(), "First\n\nFirst\n\nSecond");
         let cloned = lopdf::Document::load_mem(&p.bytes("pdf")?)?;
         let ids = cloned.get_pages();
         for page in [1, 2] {
