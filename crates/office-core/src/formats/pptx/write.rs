@@ -397,19 +397,47 @@ fn write_frame(frame: &Frame, ctx: &mut PartCtx, out: &mut Out, ids: &mut FrameI
         }
         // Charts, diagrams and objects from this format come back as they were; other formats'
         // raw markup can't sit on a slide.
-        FrameContent::Raw { xml, chart_part } if xml.in_ns(ns::P) || xml.in_ns(ns::MC) => {
+        FrameContent::Raw { xml, chart_part, edits } if xml.in_ns(ns::P) || xml.in_ns(ns::MC) => {
             let mut el = xml.clone();
-            if let Some(part) = chart_part {
+            let edited = if edits.is_empty() {
+                None
+            } else {
+                let source = chart_part
+                    .clone()
+                    .or_else(|| super::chart_target(&out.pkg, &ctx.part, xml))
+                    .ok_or_else(|| Error::Invalid("missing chart relationship".into()))?;
+                Some(super::chart::save(out, &source, edits)?)
+            };
+            if let Some(part) = edited.as_ref().or(chart_part.as_ref()) {
                 if !out.pkg.has(part) {
                     return Err(Error::MissingPart(part.clone()));
                 }
                 let chart =
                     super::chart_element_mut(&mut el).ok_or_else(|| Error::Invalid("a copied chart has no chart reference".into()))?;
-                chart.set_attr(ns::R, "id", ctx.relate(kind::CHART, part));
-                patch_nv(&mut el, "nvGraphicFramePr", frame, id);
+                let rid = if chart.in_ns(ns::CX) {
+                    let rid = ctx.relate("chartEx", part);
+                    if let Some(r) = ctx.rels.0.iter_mut().find(|r| r.id == rid) {
+                        r.rel_type = "http://schemas.microsoft.com/office/2014/relationships/chartEx".into();
+                    }
+                    rid
+                } else {
+                    ctx.relate(kind::CHART, part)
+                };
+                chart.set_attr(ns::R, "id", rid);
+                patch_nv(super::graphic_frame_mut(&mut el).unwrap(), "nvGraphicFramePr", frame, id);
             }
             if super::chart_element(&el).is_some() {
-                patch_graphic_xfrm(&mut el, frame);
+                patch_graphic_xfrm(super::graphic_frame_mut(&mut el).unwrap(), frame);
+                if let Some(pic) = el.child_mut(ns::MC, "Fallback").and_then(|fallback| fallback.child_mut(ns::P, "pic")) {
+                    patch_nv(pic, "nvPicPr", frame, id);
+                    if let Some(x) = &frame.shape.xfrm {
+                        let props = pic.child_or_insert(ns::P, "spPr");
+                        if props.child(ns::A, "xfrm").map(crate::drawing::Xfrm::parse).as_ref() != Some(x) {
+                            props.children.retain(|n| !matches!(n,crate::xml::Node::Element(e) if e.is(ns::A,"xfrm")));
+                            props.children.insert(0, crate::xml::Node::Element(x.to_xml(ns::A)));
+                        }
+                    }
+                }
             }
             el
         }

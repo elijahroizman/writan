@@ -308,10 +308,12 @@ impl Drawer<'_, '_, '_> {
                 }
             }
             FrameContent::Table { table } => self.table(&sctx.paint, table, &b, &mut items),
-            FrameContent::Raw { xml, chart_part } => {
+            FrameContent::Raw { xml, chart_part, edits } => {
                 let target =
                     chart_part.clone().or_else(|| office_core::formats::pptx::chart_target(self.doc.package.as_ref()?, part?, xml));
-                if let Some(chart) = target.and_then(|target| super::chart::draw(self.ctx, self.doc, &sctx.paint, &target, b)) {
+                if let Some(chart) = target.and_then(|target| {
+                    super::chart::draw(self.ctx, self.doc, &sctx.paint, &target, edits, xml.descendant(ns::A, "blip").is_some(), b)
+                }) {
                     items.push(chart);
                 } else {
                     self.raw(sctx, part, xml, &b, &mut items);
