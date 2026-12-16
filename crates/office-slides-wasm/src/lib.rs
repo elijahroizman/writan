@@ -28,6 +28,7 @@ enum Cmd {
     SelectFrames { ids: Vec<u32> },
     SelectIn { x0: f64, y0: f64, x1: f64, y1: f64, additive: bool },
     MoveFrames { ids: Vec<u32>, dx: f64, dy: f64 },
+    EditChart { id: u32, edit: office_core::model::ChartEdit },
     SetBox { id: u32, x: f64, y: f64, w: f64, h: f64, rot: f64 },
     Flip { horizontal: bool },
     Crop { id: u32, left: f64, top: f64, right: f64, bottom: f64, x: f64, y: f64, w: f64, h: f64 },
@@ -368,6 +369,7 @@ impl SlidesDoc {
             Cmd::SelectFrames { ids } => v.select_frames(ids),
             Cmd::SelectIn { x0, y0, x1, y1, additive } => v.select_in(&mut m, x0, y0, x1, y1, additive),
             Cmd::MoveFrames { ids, dx, dy } => v.move_frames(&mut m, &ids, dx, dy),
+            Cmd::EditChart { id, edit } => out = serde_json::json!(v.edit_chart(id, edit)),
             Cmd::SetBox { id, x, y, w, h, rot } => v.set_box(&mut m, id, Boxed { x, y, w, h, rot, ..Default::default() }),
             Cmd::Crop { id, left, top, right, bottom, x, y, w, h } => {
                 v.crop_picture(id, [left, top, right, bottom], Boxed { x, y, w, h, ..Default::default() })

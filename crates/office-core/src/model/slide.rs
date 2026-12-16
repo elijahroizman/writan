@@ -9,6 +9,28 @@ use crate::drawing::{Fill, Line, ShapeProps, Xfrm};
 use crate::units::Emu;
 use crate::xml::{Element, Node};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChartField {
+    Title,
+    Name,
+    Color,
+    PointColor,
+    Category,
+    Value,
+    Size,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ChartEdit {
+    pub field: ChartField,
+    #[serde(default)]
+    pub series: usize,
+    #[serde(default)]
+    pub point: usize,
+    pub value: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Slide {
@@ -112,6 +134,9 @@ pub enum FrameContent {
         /// A copied chart's package part, independent of the destination slide's relationship ids.
         #[serde(default, skip_serializing_if = "crate::model::wire::off")]
         chart_part: Option<String>,
+        /// Applied to the original part at paint and save time, so copies and undo stay independent.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        edits: Vec<ChartEdit>,
     },
 }
 
@@ -551,7 +576,8 @@ fn hash_frame(f: &Frame, h: &mut FxHash) {
                 hash_frame(child, h);
             }
         }
-        FrameContent::Raw { xml, chart_part } => {
+        FrameContent::Raw { xml, chart_part, edits } => {
+            edits.hash(h);
             4u8.hash(h);
             chart_part.hash(h);
             hash_element(xml, h);

@@ -120,7 +120,8 @@ fn approx_frame_bytes(frame: &Frame) -> usize {
         FrameContent::Group { frames } => {
             bytes += frames.iter().map(approx_frame_bytes).sum::<usize>();
         }
-        FrameContent::Raw { xml, chart_part } => {
+        FrameContent::Raw { xml, chart_part, edits } => {
+            bytes += edits.iter().map(|e| std::mem::size_of_val(e) + e.value.capacity()).sum::<usize>();
             bytes += xml.approx_bytes() + chart_part.as_ref().map_or(0, String::capacity);
         }
     }

@@ -24,7 +24,7 @@ pub use chart::{
 };
 pub(crate) use sheet::write_number;
 pub use sheet::{format_number, CellRef, InlineFlag, Range, Sheet, SheetCell, SheetRow, Value};
-pub use slide::{Frame, FrameContent, Placeholder, Slide, SlideSize, TextBody};
+pub use slide::{ChartEdit, ChartField, Frame, FrameContent, Placeholder, Slide, SlideSize, TextBody};
 pub use table::{Cell, Row, Table};
 pub use text::{
     underline_from_drawingml, underline_to_drawingml, Align, Baseline, BreakKind, Change, Inline, LineSpacing, Link, ParaProps, Paragraph,

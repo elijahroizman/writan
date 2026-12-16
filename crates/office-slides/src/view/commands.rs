@@ -827,10 +827,15 @@ impl SlidesView {
             visit_clipboard_charts(&mut frames, &mut |xml, chart_part| {
                 let pkg = self.doc.package.as_ref()?;
                 let target = chart_part.take().or_else(|| pptx::chart_target(pkg, s.relationship_part()?, xml))?;
-                if pkg.content_type(&target) != Some(CHART_TYPE) {
+                if pkg.content_type(&target) != Some(chart_type(xml)?) {
                     return None;
                 }
                 pptx::chart_element_mut(xml)?.remove_attr(ns::R, "id");
+                // A saved compatibility picture references the original slide's media.
+                // Only the native chart part travels on this clipboard.
+                if let Some(fallback) = xml.child_mut(ns::MC, "Fallback").filter(|f| names_parts(f)) {
+                    fallback.children.clear();
+                }
                 // The frame's model carries ordinary hyperlinks. Raw actions and relationship
                 // ids point at the old slide; never let them bind to unrelated destination ids.
                 if let Some(nv) = xml.child_mut(ns::P, "nvGraphicFramePr").and_then(|nv| nv.child_mut(ns::P, "cNvPr")) {
@@ -914,7 +919,7 @@ impl SlidesView {
         if visit_clipboard_charts(&mut frames, &mut |xml, chart_part| {
             let target = parts.next()?;
             let pkg = self.doc.package.as_ref()?;
-            if names_parts(xml) || !pkg.has(&target) || pkg.content_type(&target) != Some(CHART_TYPE) {
+            if names_parts(xml) || !pkg.has(&target) || pkg.content_type(&target) != Some(chart_type(xml)?) {
                 return None;
             }
             *chart_part = Some(target);
@@ -2672,12 +2677,18 @@ pub(super) fn strip_raw_rel_attrs(f: &mut Frame) {
     }
 }
 
+fn chart_type(xml: &Element) -> Option<&'static str> {
+    Some(if pptx::chart_element(xml)?.in_ns(ns::CX) { "application/vnd.ms-office.chartex+xml" } else { CHART_TYPE })
+}
+
 fn visit_clipboard_charts(frames: &mut [Frame], visit: &mut impl FnMut(&mut Element, &mut Option<String>) -> Option<()>) -> Option<()> {
     for frame in frames {
         match &mut frame.content {
             FrameContent::Group { frames } => visit_clipboard_charts(frames, visit)?,
-            FrameContent::Raw { xml, chart_part } if pptx::chart_element(xml).is_some() => visit(xml, chart_part)?,
-            FrameContent::Raw { xml, .. } if xml.descendant(ns::C, "chart").is_some() => return None,
+            FrameContent::Raw { xml, chart_part, .. } if pptx::chart_element(xml).is_some() => visit(xml, chart_part)?,
+            FrameContent::Raw { xml, .. } if xml.descendant(ns::C, "chart").is_some() || xml.descendant(ns::CX, "chart").is_some() => {
+                return None
+            }
             _ => {}
         }
     }

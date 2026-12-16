@@ -1,11 +1,19 @@
-//! Read-only previews of chart parts kept opaque by the PowerPoint writer. The caches in the
-//! chart part are what PowerPoint last displayed; we don't open the embedded workbook or links.
+//! PowerPoint charts, drawn as display items for the editor, slideshow and export.
+pub(super) mod data;
+mod extended;
+mod plots;
 
+use data::{groups, radial, series_order};
+use office_core::formats::{
+    pptx,
+    xlsx::chart::{group_kind, read_series},
+};
+use office_core::model::ChartEdit;
 use std::f64::consts::{PI, TAU};
 use std::fmt::Write;
 
 use office_core::drawing::{Color, Rgba};
-use office_core::formats::xlsx::chart::read_chart;
+use office_core::formats::xlsx::{chart::read_chart, dates::DateSystem, numfmt};
 use office_core::model::{Chart, ChartGrouping, ChartKind, ChartSeries, Document, LegendPosition, RunProps};
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item};
@@ -15,56 +23,80 @@ use office_engine::style::TextStyle;
 use super::draw::Boxed;
 use super::text::Paint;
 
-const MAX_POINTS: usize = 4096;
+const MAX_POINTS: usize = 100_000;
 
-pub(super) fn draw(ctx: &mut Ctx, doc: &Document, paint: &Paint<'_>, target: &str, b: Boxed) -> Option<Item> {
+pub(super) fn draw(
+    ctx: &mut Ctx,
+    doc: &Document,
+    paint: &Paint<'_>,
+    target: &str,
+    edits: &[ChartEdit],
+    has_picture: bool,
+    b: Boxed,
+) -> Option<Item> {
     if b.w < 16.0 || b.h < 16.0 {
         return None;
     }
     let package = doc.package.as_ref()?;
-    let xml = package.xml_shared(target).ok()?;
+    let xml = pptx::chart::edited(package, target, edits)?;
     let root = &xml.root;
-    let plot = root.path(ns::C, &["chart", "plotArea"])?;
-    let mut groups = plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Chart"));
-    let group = groups.next()?;
-    // Don't pass off a combination, 3D or a chart with unhandled grouping as a different chart.
-    if groups.next().is_some()
-        || !matches!(group.local.as_str(), "pieChart" | "doughnutChart" | "barChart" | "lineChart" | "areaChart" | "scatterChart")
-        || group.children_named(ns::C, "ser").count() > 64
-        || !bounded_cache(root)
+    if !bounded_cache(root) {
+        return None;
+    }
+    let cx = root.in_ns(ns::CX);
+    let ns = if cx { ns::CX } else { ns::C };
+    let plot = root.path(ns, &["chart", "plotArea"])?;
+    let (mut chart, group) = if cx { data::extended(root)? } else { (read_chart(root)?, groups(plot).next()?) };
+    // Office also stores maps with a proprietary binary geography cache. Prefer its
+    // rendered picture while it still describes the chart.
+    if cx
+        && has_picture
+        && edits.is_empty()
+        && group.child(ns::CX, "series").is_some_and(|s| s.attr("layoutId") == Some("regionMap"))
+        && root.descendant(ns::CX, "geoPolygon").is_none()
     {
         return None;
     }
-    let chart = read_chart(root)?;
-    let radial = !chart.kind.has_axes();
-    if chart.grouping != ChartGrouping::Standard
-        || (!radial && !supports_axis_scaling(plot, group, chart.kind == ChartKind::Scatter))
-        || chart.series.iter().map(|s| s.cache.values.len()).sum::<usize>() > MAX_POINTS
-        || !chart.series.iter().flat_map(|s| &s.cache.values).flatten().any(|v| v.is_finite())
-        || (chart.kind == ChartKind::Pie && chart.series.len() != 1)
-    {
+    if chart.series.is_empty() {
         return None;
     }
-
-    let map = root.child(ns::C, "clrMapOvr");
+    if radial(group) && chart.kind == ChartKind::Other {
+        chart.kind = ChartKind::Pie;
+    }
+    let map = root.child(ns, "clrMapOvr");
     let color = |c: &Color| paint.color_with_override(c, map);
-    let series = SeriesColors::new(group, &color, paint.theme(), radial);
+    let series = SeriesColors::new(if cx { group } else { plot }, &color, paint.theme(), radial(group) || cx);
     let mut items = Vec::new();
-    if let Some(fill) = solid(root.child(ns::C, "spPr")).map(|c| color(&c).css()) {
+    if let Some(fill) = solid(root.child(ns, "spPr")).map(|c| color(&c).css()) {
         items.push(Item::Rect { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), fill: Some(fill) });
     }
 
     let font = paint.body_font();
     let padding = (b.w.min(b.h) * 0.045).clamp(5.0, 18.0);
-    let label_size = (b.w.min(b.h) * 0.045).clamp(8.0, 13.0);
-    let title_size = label_size * 1.3;
-    let text_color = Color::scheme("tx1");
+    let text = root.child(ns, "txPr").and_then(|t| t.descendant(ns::A, "defRPr"));
+    let label_size = text
+        .and_then(|p| p.attr("sz")?.parse::<u32>().ok())
+        .map_or((b.w.min(b.h) * 0.045).clamp(8., 18.), |s| s as f64 / 75.)
+        .clamp(6., 72.);
+    let title = root.path(ns, &["chart", "title"]);
+    let title_props = title.and_then(|t| t.descendant(ns::A, "rPr").or_else(|| t.descendant(ns::A, "defRPr")));
+    let title_size =
+        title_props.and_then(|p| p.attr("sz")?.parse::<u32>().ok()).map_or(label_size * 1.5, |s| s as f64 / 75.0).clamp(6., b.h.max(6.));
+    let text_color = solid(text).unwrap_or_else(|| Color::scheme("tx1"));
     let mut bounds = Boxed { x: padding, y: padding, w: b.w - 2.0 * padding, h: b.h - 2.0 * padding, ..Default::default() };
     let props = RunProps { font: Some(font), color: Some(text_color.clone()), ..Default::default() };
     let labels = ctx.styles.add(ctx.measure, TextStyle::from_props(&props, label_size, &color));
 
     if let Some(title) = chart.title.as_deref().filter(|t| !t.is_empty()).filter(|_| bounds.h > title_size * 3.0) {
-        let style = ctx.styles.add(ctx.measure, TextStyle::from_props(&props, title_size, &color));
+        let mut tp = props.clone();
+        if let Some(rp) = title_props {
+            tp.bold = rp.attr("b").and_then(office_core::units::parse_bool);
+            tp.color = solid(Some(rp)).or(tp.color);
+            if let Some(font) = rp.child(ns::A, "latin").and_then(|e| e.attr("typeface")).filter(|f| !f.starts_with('+')) {
+                tp.font = Some(font.to_string());
+            }
+        }
+        let style = ctx.styles.add(ctx.measure, TextStyle::from_props(&tp, title_size, &color));
         if let Some(item) = label(ctx, style, title, bounds.w) {
             items.push(place(item, b.w / 2.0, bounds.y + title_size, 0.5));
             bounds.y += title_size * 1.5;
@@ -74,42 +106,124 @@ pub(super) fn draw(ctx: &mut Ctx, doc: &Document, paint: &Paint<'_>, target: &st
     if let Some(pos) = chart.legend {
         legend(ctx, labels, &chart, &series, pos, &mut bounds, &mut items);
     }
-    if radial {
-        rings(&chart, group, &series, bounds, &mut items)?;
-    } else {
-        let blanks = root.child(ns::C, "chart").and_then(|c| val(c, "dispBlanksAs"));
-        let scatter = chart.kind == ChartKind::Scatter;
-        let x = axis_scaling(plot, group, scatter, true).unwrap_or_default();
-        let y = axis_scaling(plot, group, scatter, false).unwrap_or_default();
-        axes(ctx, labels, &chart, &series, AxisOptions { blanks, x, y }, bounds, &mut items)?;
+    if let Some(fill) = solid(plot.child(ns, "spPr")) {
+        rect(&mut items, (bounds.x, bounds.y), (bounds.x + bounds.w, bounds.y + bounds.h), color(&fill).css());
     }
-
+    if cx {
+        extended::draw(ctx, labels, root, &chart, &series, bounds, &mut items);
+    } else {
+        let dates = if yes(root, "date1904") { DateSystem::From1904 } else { DateSystem::From1900 };
+        let blanks = root.child(ns::C, "chart").and_then(|c| val(c, "dispBlanksAs"));
+        let mut layers = Vec::new();
+        let mut offset = 0;
+        for g in groups(plot) {
+            let (mut kind, grouping) = group_kind(g);
+            match g.local.as_str() {
+                "ofPieChart" => kind = ChartKind::Pie,
+                "bubbleChart" => kind = ChartKind::Scatter,
+                "stockChart" => kind = ChartKind::Line,
+                _ => {}
+            }
+            let mut xml: Vec<_> = g.children_named(ns::C, "ser").enumerate().collect();
+            xml.sort_by_key(|(i, s)| series_order(s, *i));
+            if xml.is_empty() {
+                continue;
+            }
+            let colors = SeriesColors::new(g, &color, paint.theme(), radial(g)).offset(offset);
+            offset += xml.len();
+            let model = Chart { kind, grouping, series: xml.iter().map(|(_, s)| read_series(s)).collect(), ..Default::default() };
+            let layer = Layer { group: g, xml: xml.into_iter().map(|(_, s)| s).collect(), chart: model, colors };
+            match g.local.as_str() {
+                "radarChart" => plots::radar(ctx, labels, &layer, plot, bounds, &mut items),
+                "surfaceChart" | "surface3DChart" => plots::surface(&layer, plot, bounds, &mut items),
+                "ofPieChart" => plots::split_pie(&layer, bounds, &mut items),
+                _ if radial(g) => {
+                    rings(&layer.chart, g, &layer.colors, bounds, &mut items, Some((ctx, labels)));
+                }
+                _ => layers.push(layer),
+            }
+        }
+        if !layers.is_empty() {
+            let (horizontal, vertical) =
+                if chart.kind == ChartKind::Bar { (&chart.val_title, &chart.cat_title) } else { (&chart.cat_title, &chart.val_title) };
+            if let Some(text) = horizontal.as_ref().and_then(|t| label(ctx, labels, t, bounds.w)) {
+                items.push(place(text, bounds.x + bounds.w / 2., bounds.y + bounds.h, 0.5));
+                bounds.h -= label_size * 1.6;
+            }
+            if let Some(text) = vertical.as_ref().and_then(|t| label(ctx, labels, t, bounds.h)) {
+                let size = label_size * 1.5;
+                items.push(Item::Group {
+                    x: bounds.x + size / 2. - bounds.h / 2.,
+                    y: bounds.y + bounds.h / 2. - size / 2.,
+                    w: bounds.h,
+                    h: size,
+                    rot: 270.,
+                    fh: false,
+                    fv: false,
+                    clip: false,
+                    id: None,
+                    items: vec![place(text, bounds.h / 2., label_size, 0.5)],
+                });
+                bounds.x += size;
+                bounds.w -= size;
+            }
+            axes(ctx, labels, &layers, plot, PlotOptions { blanks, dates }, bounds, &mut items)?;
+        }
+    }
     // Marked, so a dark page leaves the chart's colors as they are (src/engine/pageColors.ts).
     Some(Item::Group { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), rot: 0.0, fh: false, fv: false, clip: true, id: Some("chart".into()), items })
 }
 
-fn bounded_cache(el: &Element) -> bool {
-    let index = if el.is(ns::C, "pt") {
-        el.attr("idx").map(|v| (v, MAX_POINTS - 1))
-    } else if el.is(ns::C, "ptCount") {
-        el.attr("val").map(|v| (v, MAX_POINTS))
-    } else {
-        None
-    };
-    index.is_none_or(|(v, max)| v.parse::<usize>().is_ok_and(|i| i <= max)) && el.elements().all(bounded_cache)
+struct Layer<'a> {
+    group: &'a Element,
+    xml: Vec<&'a Element>,
+    chart: Chart,
+    colors: SeriesColors,
+}
+
+// Check sparse indexes before expanding any caches. Count declared points across all series.
+fn bounded_cache(root: &Element) -> bool {
+    fn visit(el: &Element, budget: &mut usize, series: &mut usize) -> bool {
+        if el.is(ns::C, "ser") || el.is(ns::CX, "series") {
+            *series += 1;
+            if *series > 256 {
+                return false;
+            }
+        }
+        let count = if el.is(ns::CX, "lvl") { el.attr("ptCount") } else { val(el, "ptCount") };
+        let mut n = count.map_or(0, |v| v.parse::<usize>().unwrap_or(usize::MAX));
+        for p in el.elements().filter(|e| e.is(ns::C, "pt") || e.is(ns::CX, "pt")) {
+            let Some(i) = p.attr("idx").and_then(|v| v.parse::<usize>().ok()) else { return false };
+            n = n.max(i.saturating_add(1));
+        }
+        if n > MAX_POINTS || n > *budget {
+            return false;
+        }
+        *budget -= n;
+        el.elements().all(|e| visit(e, budget, series))
+    }
+    visit(root, &mut (MAX_POINTS * 6), &mut 0)
 }
 
 fn val<'a>(el: &'a Element, name: &str) -> Option<&'a str> {
     el.child(ns::C, name)?.attr("val")
 }
 
-/// An axis's own linear bounds and direction. Logarithmic axes stay placeholders: their scale
-/// changes the plot's shape, not only its endpoints.
+fn number(el: &Element, key: &str) -> Option<f64> {
+    val(el, key)?.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn yes(el: &Element, key: &str) -> bool {
+    el.child(ns::C, key).is_some_and(|e| e.attr("val").and_then(office_core::units::parse_bool).unwrap_or(true))
+}
+
 #[derive(Clone, Copy, Default)]
 struct AxisScaling {
     min: Option<f64>,
     max: Option<f64>,
     reverse: bool,
+    log: Option<f64>,
+    unit: Option<f64>,
 }
 
 fn axis_range(low: f64, high: f64, symmetric: bool) -> Option<(f64, f64)> {
@@ -132,6 +246,7 @@ fn axis_range(low: f64, high: f64, symmetric: bool) -> Option<(f64, f64)> {
 
 impl AxisScaling {
     fn position(self, v: f64, low: f64, high: f64) -> f64 {
+        let (v, low, high) = if self.log.is_some() { (v.max(low * 1e-6).ln(), low.ln(), high.ln()) } else { (v, low, high) };
         let span = high - low;
         if !v.is_finite() || !span.is_finite() || span <= 0.0 {
             return 0.0;
@@ -147,64 +262,28 @@ impl AxisScaling {
     }
 }
 
-struct AxisOptions<'a> {
-    blanks: Option<&'a str>,
-    x: AxisScaling,
-    y: AxisScaling,
+fn axis<'a>(plot: &'a Element, g: &Element, x: bool) -> Option<&'a Element> {
+    let scatter = matches!(g.local.as_str(), "bubbleChart" | "scatterChart");
+    let ids: Vec<_> = g.children_named(ns::C, "axId").filter_map(|e| e.attr("val")).collect();
+    let mut axes = plot
+        .elements()
+        .filter(|e| e.in_ns(ns::C) && if scatter || !x { e.local == "valAx" } else { matches!(e.local.as_str(), "catAx" | "dateAx") });
+    if ids.is_empty() {
+        return axes.nth(usize::from(scatter && !x));
+    }
+    axes.find(|e| val(e, "axId").is_some_and(|id| if scatter { ids.get(usize::from(!x)) == Some(&id) } else { ids.contains(&id) }))
 }
 
-/// The scaling of the value axis `x_axis` selects (for a scatter plot; otherwise its y axis).
-/// `None` means the preview can't follow the axis's scale and the chart should stay a placeholder.
-fn axis_scaling(plot: &Element, group: &Element, scatter: bool, x_axis: bool) -> Option<AxisScaling> {
-    let ids: Vec<&str> = group.children_named(ns::C, "axId").filter_map(|a| a.attr("val")).collect();
-    let axes: Vec<&Element> = plot.elements().filter(|e| e.in_ns(ns::C) && e.local.ends_with("Ax")).collect();
-    let axis = if scatter {
-        let index = usize::from(!x_axis);
-        let id = ids.get(index);
-        axes.iter().filter(|a| a.local == "valAx").find(|a| {
-            let ax_id = a.child(ns::C, "axId").and_then(|i| i.attr("val"));
-            id.is_some_and(|want| ax_id == Some(*want)) || (id.is_none() && ax_id.is_none())
-        })
-    } else {
-        axes.iter().filter(|a| a.local == "valAx").find(|a| {
-            let ax_id = a.child(ns::C, "axId").and_then(|i| i.attr("val"));
-            ids.is_empty() || ax_id.is_some_and(|id| ids.contains(&id))
-        })
-    };
-    let Some(axis) = axis else { return Some(AxisScaling::default()) };
-    let Some(scaling) = axis.child(ns::C, "scaling") else { return Some(AxisScaling::default()) };
-    if scaling.child(ns::C, "logBase").is_some() {
-        return None;
+fn scaling(axis: Option<&Element>) -> AxisScaling {
+    let Some(ax) = axis else { return AxisScaling::default() };
+    let s = ax.child(ns::C, "scaling").unwrap_or(ax);
+    AxisScaling {
+        min: number(s, "min"),
+        max: number(s, "max"),
+        reverse: val(s, "orientation") == Some("maxMin"),
+        log: number(s, "logBase").filter(|v| *v >= 2.0),
+        unit: number(ax, "majorUnit").filter(|v| *v > 0.),
     }
-    let number = |name: &str| val(scaling, name).map(|v| v.parse::<f64>().ok().filter(|v| v.is_finite()));
-    let (min, max) = (number("min"), number("max"));
-    if matches!(min, Some(None)) || matches!(max, Some(None)) {
-        return None;
-    }
-    Some(AxisScaling { min: min.flatten(), max: max.flatten(), reverse: val(scaling, "orientation") == Some("maxMin") })
-}
-
-fn category_scaling_is_plain(plot: &Element, group: &Element, scatter: bool) -> bool {
-    if scatter {
-        return true;
-    }
-    let ids: Vec<&str> = group.children_named(ns::C, "axId").filter_map(|a| a.attr("val")).collect();
-    let axis = plot.elements().filter(|e| e.in_ns(ns::C) && matches!(e.local.as_str(), "catAx" | "dateAx")).find(|axis| {
-        let ax_id = axis.child(ns::C, "axId").and_then(|i| i.attr("val"));
-        ids.is_empty() || ax_id.is_some_and(|id| ids.contains(&id))
-    });
-    let Some(axis) = axis else { return true };
-    let Some(scaling) = axis.child(ns::C, "scaling") else { return true };
-    scaling.child(ns::C, "logBase").is_none()
-        && scaling.child(ns::C, "min").is_none()
-        && scaling.child(ns::C, "max").is_none()
-        && val(scaling, "orientation").is_none_or(|orientation| orientation == "minMax")
-}
-
-fn supports_axis_scaling(plot: &Element, group: &Element, scatter: bool) -> bool {
-    category_scaling_is_plain(plot, group, scatter)
-        && axis_scaling(plot, group, scatter, false).is_some()
-        && (!scatter || axis_scaling(plot, group, scatter, true).is_some())
 }
 
 fn solid(props: Option<&Element>) -> Option<Color> {
@@ -229,22 +308,41 @@ impl SeriesColors {
                 format!("#{:06X}", fallback[i])
             }
         });
-        let mut style: Vec<_> = group.children_named(ns::C, "ser").enumerate().collect();
-        style.sort_by_key(|&(i, s)| val(s, "order").and_then(|v| v.parse::<u32>().ok()).unwrap_or(i as u32));
+        let ns = if group.in_ns(ns::CX) { ns::CX } else { ns::C };
+        let tag = if ns == ns::CX { "series" } else { "ser" };
+        let mut style: Vec<_> = if group.is(ns::C, "plotArea") {
+            groups(group).flat_map(|g| g.children_named(ns, tag)).enumerate().collect()
+        } else {
+            group.children_named(ns, tag).enumerate().collect()
+        };
+        style.sort_by_key(|(i, s)| series_order(s, *i));
+        let ink = |el: &Element| {
+            let props = el.child(ns, "spPr");
+            solid(props)
+                .or_else(|| solid(props?.child(ns::A, "ln")))
+                .or_else(|| solid(el.path(ns, &["marker", "spPr"])))
+                .map(|c| color(&c).css())
+        };
         let (series, points) = style
             .into_iter()
             .map(|(_, s)| {
-                let props = s.child(ns::C, "spPr");
-                let series = solid(props).or_else(|| solid(props?.child(ns::A, "ln"))).map(|c| color(&c).css());
+                let series = ink(s);
                 let points = s
-                    .children_named(ns::C, "dPt")
-                    .filter_map(|p| Some((val(p, "idx")?.parse().ok()?, color(&solid(p.child(ns::C, "spPr"))?).css())))
+                    .children_named(ns, if ns == ns::C { "dPt" } else { "dataPt" })
+                    .filter_map(|p| Some((val(p, "idx").or_else(|| p.attr("idx"))?.parse().ok()?, ink(p)?)))
                     .collect();
                 (series, points)
             })
             .unzip();
         let vary = val(group, "varyColors").and_then(office_core::units::parse_bool).unwrap_or(radial);
         Self { series, points, palette, vary }
+    }
+
+    fn offset(mut self, i: usize) -> Self {
+        if !self.vary {
+            self.palette.rotate_left(i % 6);
+        }
+        self
     }
 
     fn at(&self, series: usize, point: Option<usize>) -> String {
@@ -333,7 +431,7 @@ fn legend(ctx: &mut Ctx, style: StyleId, chart: &Chart, colors: &SeriesColors, p
     }
 }
 
-fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &mut Vec<Item>) -> Option<()> {
+fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &mut Vec<Item>, mut text: Option<(&mut Ctx, StyleId)>) {
     let radius = b.w.min(b.h) / 2.0;
     let hole = if chart.kind == ChartKind::Doughnut {
         f64::from(val(group, "holeSize").and_then(|v| v.parse::<u32>().ok()).unwrap_or(50).clamp(10, 90)) / 100.0
@@ -342,8 +440,17 @@ fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &
     };
     let thick = radius * (1.0 - hole) / chart.series.len() as f64;
     let start = f64::from(val(group, "firstSliceAng").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0) % 360).to_radians() - PI / 2.0;
-    let previous = out.len();
+    let mut labels = Vec::new();
+    let mut series: Vec<_> = group.children_named(ns::C, "ser").enumerate().collect();
+    series.sort_by_key(|(i, s)| series_order(s, *i));
     for (i, s) in chart.series.iter().enumerate() {
+        let source = series[i].1;
+        let data_labels = source.child(ns::C, "dLbls").or_else(|| group.child(ns::C, "dLbls"));
+        let explosion = number(source, "explosion").unwrap_or(0.).clamp(0., 100.) * radius / 100.;
+        let offsets: std::collections::HashMap<_, _> = source
+            .children_named(ns::C, "dPt")
+            .filter_map(|p| Some((val(p, "idx")?.parse::<usize>().ok()?, number(p, "explosion")?.clamp(0., 100.) * radius / 100.)))
+            .collect();
         let max = s.cache.values.iter().flatten().filter(|v| v.is_finite()).map(|v| v.abs()).fold(0.0, f64::max);
         if max == 0.0 {
             continue;
@@ -354,7 +461,44 @@ fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &
         let mut a = start;
         for (j, share) in shares.enumerate().filter(|(_, v)| *v > 0.0) {
             let end = a + share / sum * TAU;
+            let mid = (a + end) * 0.5;
+            let offset = offsets.get(&j).copied().unwrap_or(explosion);
+            let cx = b.x + b.w / 2. + offset * mid.cos();
+            let cy = b.y + b.h / 2. + offset * mid.sin();
+            let depth = group.local == "pie3DChart";
+            if let Some((l, (ctx, style))) = data_labels.zip(text.as_mut()) {
+                let mut parts = Vec::new();
+                if yes(l, "showCatName") {
+                    parts.extend(s.cache.categories.get(j).cloned());
+                }
+                if yes(l, "showVal") {
+                    parts.push(tick_text(s.cache.values[j].unwrap_or_default()));
+                }
+                if yes(l, "showPercent") {
+                    parts.push(format!("{:.0}%", share / sum * 100.));
+                }
+                let dist = inner + thick * 0.66;
+                if let Some(item) = label(ctx, *style, &parts.join(" "), radius) {
+                    labels.push(place(item, cx + dist * mid.cos(), cy + dist * mid.sin() * if depth { 0.7 } else { 1. }, 0.5));
+                }
+            }
             let mut d = String::new();
+            if depth {
+                let xy = |t: f64| (cx + radius * t.cos(), cy + radius * 0.7 * t.sin());
+                let steps = ((end - a) * 40.).ceil() as usize;
+                let mut top: Vec<_> = (0..=steps).map(|k| xy(a + (end - a) * k as f64 / steps.max(1) as f64)).collect();
+                let fill = colors.at(i, Some(j));
+                for edge in top.windows(2).filter(|pair| pair[0].1 > cy) {
+                    let (u, v) = (edge[0], edge[1]);
+                    let side = [u, v, (v.0, v.1 + radius * 0.15), (u.0, u.1 + radius * 0.15)];
+                    polygon(out, &side, Some(fill.clone()), Some(fill.clone()), 0.8);
+                    polygon(out, &side, Some("rgba(0,0,0,0.2)".into()), None, 0.);
+                }
+                top.push((cx, cy));
+                polygon(out, &top, Some(fill), None, 0.);
+                a = end;
+                continue;
+            }
             arc(&mut d, 'M', inner + thick, a, end);
             if inner == 0.0 {
                 d.push_str("L0 0");
@@ -363,8 +507,8 @@ fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &
             }
             d.push('Z');
             out.push(Item::Path {
-                x: r(b.x + b.w / 2.0),
-                y: r(b.y + b.h / 2.0),
+                x: r(cx),
+                y: r(cy),
                 d,
                 fill: Some(colors.at(i, Some(j))),
                 stroke: None,
@@ -375,7 +519,7 @@ fn rings(chart: &Chart, group: &Element, colors: &SeriesColors, b: Boxed, out: &
             a = end;
         }
     }
-    (out.len() > previous).then_some(())
+    out.extend(labels);
 }
 
 fn arc(d: &mut String, command: char, radius: f64, start: f64, end: f64) {
@@ -402,145 +546,6 @@ fn scatter_x(series: &ChartSeries, i: usize) -> Option<f64> {
     series.cache.categories.get(i)?.trim().parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-fn axes(
-    ctx: &mut Ctx,
-    style: StyleId,
-    chart: &Chart,
-    colors: &SeriesColors,
-    options: AxisOptions<'_>,
-    mut b: Boxed,
-    out: &mut Vec<Item>,
-) -> Option<()> {
-    let AxisOptions { blanks, x: x_scaling, y: y_scaling } = options;
-    let values = chart.series.iter().flat_map(|s| &s.cache.values).flatten().copied().filter(|v| v.is_finite());
-    let (auto_low, auto_high) = values.fold((0.0_f64, 0.0_f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
-    let (low, high) = axis_range(y_scaling.min.unwrap_or(auto_low), y_scaling.max.unwrap_or(auto_high), false)?;
-    let px = ctx.styles.get(style).full_px;
-    let bar = chart.kind == ChartKind::Bar;
-    let scatter = chart.kind == ChartKind::Scatter;
-    let zero_blanks = matches!(chart.kind, ChartKind::Line | ChartKind::Area | ChartKind::Scatter) && blanks == Some("zero");
-    let preview_value = |v: Option<f64>| v.filter(|v| v.is_finite()).or(zero_blanks.then_some(0.0));
-    let n = chart.series.iter().map(|s| s.cache.values.len()).max()?;
-    let categories = &chart.series.iter().max_by_key(|s| s.cache.categories.len())?.cache.categories;
-    let ticks: Vec<f64> = (0..=4).map(|i| low + (high - low) * (f64::from(i) / 4.0)).collect();
-    let tick_labels: Vec<_> = ticks.iter().map(|t| label(ctx, style, &tick_text(*t), b.w / 4.0)).collect();
-    let margin = if bar {
-        px * 4.0
-    } else {
-        tick_labels
-            .iter()
-            .filter_map(|item| match item {
-                Some(Item::Text { w, .. }) => Some(*w),
-                _ => None,
-            })
-            .fold(0.0, f64::max)
-            + px / 2.0
-    }
-    .min(b.w / 4.0);
-    b.x += margin;
-    b.w -= margin;
-    b.h -= px * 1.4;
-    if b.w <= 0.0 || b.h <= 0.0 {
-        return None;
-    }
-    let scaled = |v: f64| y_scaling.position(v, low, high);
-    let xy_at = |at: &Boxed, category: f64, value: f64| {
-        if bar {
-            (at.x + at.w * scaled(value), at.y + at.h * category)
-        } else {
-            (at.x + at.w * category, at.y + at.h * (1.0 - scaled(value)))
-        }
-    };
-    let xy = |category: f64, value: f64| xy_at(&b, category, value);
-    let plot_box = Boxed { x: 0.0, y: 0.0, ..b };
-    let plot_xy = |category: f64, value: f64| xy_at(&plot_box, category, value);
-    let mut plot = Vec::new();
-    let xs = chart.series.iter().flat_map(|s| {
-        s.cache.values.iter().enumerate().filter_map(|(i, &y)| if scatter && preview_value(y).is_some() { scatter_x(s, i) } else { None })
-    });
-    let x_bounds = xs.fold(None, |a: Option<(f64, f64)>, v| Some(a.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v)))));
-    let x_bounds =
-        x_bounds.and_then(|(auto_low, auto_high)| axis_range(x_scaling.min.unwrap_or(auto_low), x_scaling.max.unwrap_or(auto_high), true));
-    let scatter_position = |s: &ChartSeries, i: usize| {
-        let (lo, hi) = x_bounds?;
-        let x = scatter_x(s, i)?;
-        Some(x_scaling.position(x, lo, hi))
-    };
-    let columns = matches!(chart.kind, ChartKind::Column | ChartKind::Bar);
-    let bands = (if columns { 0.76 } else { 0.0 }) / n as f64 / chart.series.len() as f64;
-    for (i, s) in chart.series.iter().enumerate() {
-        let mut run = Vec::new();
-        let c = colors.at(i, None);
-        for (j, value) in s.cache.values.iter().enumerate() {
-            let category = if scatter { scatter_position(s, j) } else { Some((j as f64 + 0.5) / n as f64) };
-            let value = preview_value(*value);
-            let Some((cat, v)) = category.zip(value) else {
-                if !run.is_empty() && blanks != Some("span") {
-                    plot_run(chart.kind, &c, plot_xy(0.0, 0.0).1, &run, &mut plot);
-                    run.clear();
-                }
-                continue;
-            };
-            let (x, y) = plot_xy(cat, v);
-            if columns {
-                let offset = (i as f64 - chart.series.len() as f64 / 2.0) * bands;
-                let a = plot_xy(cat + offset, v);
-                let z = plot_xy(cat + offset + bands, 0.0);
-                plot.push(Item::Rect {
-                    x: r(a.0.min(z.0)),
-                    y: r(a.1.min(z.1)),
-                    w: r((a.0 - z.0).abs()),
-                    h: r((a.1 - z.1).abs()),
-                    fill: Some(colors.at(i, Some(j))),
-                });
-            } else if scatter {
-                dot(x, y, colors.at(i, Some(j)), &mut plot);
-            } else {
-                run.push((x, y));
-            }
-        }
-        if !run.is_empty() {
-            plot_run(chart.kind, &c, plot_xy(0.0, 0.0).1, &run, &mut plot);
-        }
-    }
-    if plot.is_empty() {
-        return None;
-    }
-    out.push(Item::Group { x: r(b.x), y: r(b.y), w: r(b.w), h: r(b.h), rot: 0.0, fh: false, fv: false, clip: true, id: None, items: plot });
-    for (t, text) in ticks.into_iter().zip(tick_labels) {
-        if let Some(item) = text {
-            let (x, y) = xy(0.0, t);
-            out.push(if bar { place(item, x, b.y + b.h + px, 0.5) } else { place(item, x - px / 3.0, y + px * 0.3, 1.0) });
-        }
-    }
-    let ink = ctx.styles.get(style).color.css();
-    let crossing = 0.0_f64.clamp(low, high);
-    for (a, z) in [(xy(0.0, low), xy(0.0, high)), (xy(0.0, crossing), xy(1.0, crossing))] {
-        out.push(Item::Line { x1: r(a.0), y1: r(a.1), x2: r(z.0), y2: r(z.1), color: ink.clone(), w: 0.65, dash: "solid" });
-    }
-    if scatter {
-        if let Some((lo, hi)) = x_bounds {
-            let endpoints = if x_scaling.reverse { [(b.x, hi), (b.x + b.w, lo)] } else { [(b.x, lo), (b.x + b.w, hi)] };
-            for (x, t) in endpoints {
-                if let Some(item) = label(ctx, style, &tick_text(t), b.w / 4.0) {
-                    out.push(place(item, x, b.y + b.h + px, if x == b.x { 0.0 } else { 1.0 }));
-                }
-            }
-        }
-    } else {
-        let space = (if bar { b.h } else { b.w }) / n as f64;
-        if space >= px * 1.2 {
-            for (i, cat) in categories.iter().take(n).enumerate() {
-                if let Some(item) = label(ctx, style, cat, if bar { margin - px / 3.0 } else { space - 2.0 }) {
-                    let (x, y) = xy((i as f64 + 0.5) / n as f64, low);
-                    out.push(if bar { place(item, x - px / 3.0, y + px * 0.3, 1.0) } else { place(item, x, y + px, 0.5) });
-                }
-            }
-        }
-    }
-    Some(())
-}
-
 fn tick_text(v: f64) -> String {
     if v != 0.0 && !(0.01..100_000.0).contains(&v.abs()) {
         format!("{v:.1e}")
@@ -549,41 +554,420 @@ fn tick_text(v: f64) -> String {
     }
 }
 
-fn dot(x: f64, y: f64, color: String, out: &mut Vec<Item>) {
-    out.push(Item::Path {
-        x: r(x),
-        y: r(y),
-        d: "M-2.5 0a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0 -5 0Z".into(),
-        fill: Some(color),
-        stroke: None,
-        sw: 0.0,
-        dash: "solid",
-        ink: false,
-    });
+type Point = (f64, f64);
+
+fn line(out: &mut Vec<Item>, a: Point, z: Point, ink: &str) {
+    out.push(Item::Line { x1: r(a.0), y1: r(a.1), x2: r(z.0), y2: r(z.1), color: ink.into(), w: 0.9, dash: "solid" });
 }
 
-fn plot_run(kind: ChartKind, color: &str, baseline: f64, points: &[(f64, f64)], out: &mut Vec<Item>) {
-    let (first_x, first_y) = points[0];
-    if points.len() == 1 {
-        dot(first_x, first_y, color.into(), out);
+fn rect(out: &mut Vec<Item>, a: Point, z: Point, fill: String) {
+    out.push(Item::Rect { x: r(a.0.min(z.0)), y: r(a.1.min(z.1)), w: r((a.0 - z.0).abs()), h: r((a.1 - z.1).abs()), fill: Some(fill) });
+}
+
+fn path(out: &mut Vec<Item>, d: String, fill: Option<String>, stroke: Option<String>, sw: f64) {
+    out.push(Item::Path { x: 0., y: 0., d, fill, stroke, sw, dash: "solid", ink: false });
+}
+
+fn dot(out: &mut Vec<Item>, (x, y): Point, radius: f64, fill: String) {
+    let mut d = String::new();
+    arc(&mut d, 'M', radius, 0., TAU);
+    out.push(Item::Path { x: r(x), y: r(y), d, fill: Some(fill), stroke: None, sw: 0., dash: "solid", ink: false });
+}
+
+fn polygon(out: &mut Vec<Item>, points: &[Point], fill: Option<String>, stroke: Option<String>, width: f64) {
+    if points.is_empty() {
         return;
     }
-    let mut d = format!("M{} {}", r(first_x), r(first_y));
-    for &(x, y) in &points[1..] {
-        let _ = write!(d, "L{} {}", r(x), r(y));
+    let mut d = String::new();
+    for (i, &(x, y)) in points.iter().enumerate() {
+        let _ = write!(d, "{}{} {}", if i == 0 { 'M' } else { 'L' }, r(x), r(y));
     }
-    let area = kind == ChartKind::Area;
-    if area {
-        let _ = write!(d, "V{}H{}Z", r(baseline), r(first_x));
+    if fill.is_some() {
+        d.push('Z');
     }
-    out.push(Item::Path {
-        x: 0.0,
-        y: 0.0,
-        d,
-        fill: area.then(|| color.into()),
-        stroke: (!area).then(|| color.into()),
-        sw: 1.5,
-        dash: "solid",
-        ink: false,
-    });
+    path(out, d, fill, stroke, width);
+}
+
+impl AxisScaling {
+    fn range(self, values: impl Iterator<Item = f64>, include_zero: bool) -> Option<(f64, f64)> {
+        let (mut lo, mut hi) = values
+            .filter(|v| v.is_finite() && (self.log.is_none() || *v > 0.))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        if let Some(base) = self.log {
+            if !lo.is_finite() {
+                lo = 1.;
+                hi = base;
+            }
+            lo = base.powf(lo.log(base).floor());
+            hi = base.powf(hi.log(base).ceil());
+            if hi == lo {
+                hi *= base;
+            }
+        } else if include_zero {
+            lo = lo.min(0.);
+            hi = hi.max(0.);
+            if hi > lo && (hi - lo).is_finite() {
+                let step = self.step(lo, hi);
+                if self.max.is_none() {
+                    hi = (hi / step).ceil() * step;
+                }
+                if self.min.is_none() {
+                    lo = (lo / step).floor() * step;
+                }
+            }
+        }
+        let valid = |v: &f64| self.log.is_none() || *v > 0.;
+        axis_range(self.min.filter(valid).unwrap_or(lo), self.max.filter(valid).unwrap_or(hi), !include_zero && self.log.is_none())
+    }
+    fn step(self, lo: f64, hi: f64) -> f64 {
+        self.unit
+            .unwrap_or_else(|| {
+                let raw = (hi - lo) / 7.;
+                let power = 10f64.powf(raw.log10().floor());
+                [1., 2., 2.5, 5., 10.].into_iter().map(|v| v * power).find(|&v| v >= raw).unwrap_or(raw)
+            })
+            .max(f64::MIN_POSITIVE)
+    }
+    fn ticks(self, (lo, hi): (f64, f64)) -> Vec<f64> {
+        if let Some(base) = self.log {
+            let mut ticks = vec![lo];
+            let mut v = base.powf(lo.log(base).floor() + 1.);
+            while v < hi && ticks.len() < 16 {
+                if v > lo {
+                    ticks.push(v);
+                }
+                v *= base;
+            }
+            ticks.push(hi);
+            return ticks;
+        }
+        let step = self.step(lo, hi);
+        if step <= 0. || (hi - lo) / step > 30. {
+            return vec![lo, hi];
+        }
+        let mut ticks: Vec<_> = (0..=30).map(|i| lo + i as f64 * step).take_while(|&v| v <= hi + step * 1e-8).collect();
+        if ticks.last().is_none_or(|v| hi - v > step * 0.55) {
+            ticks.push(hi);
+        }
+        ticks
+    }
+}
+
+impl Layer<'_> {
+    fn count(&self) -> usize {
+        self.chart.series.iter().map(|s| s.cache.values.len()).max().unwrap_or(0)
+    }
+    // A positive stack and a negative stack meet at zero in each category.
+    fn stacked(&self, blanks: Option<&str>) -> Vec<Vec<Option<Point>>> {
+        let stack = self.chart.grouping != ChartGrouping::Standard;
+        let percent = self.chart.grouping == ChartGrouping::PercentStacked;
+        let mut totals = vec![0.; self.count()];
+        if percent {
+            for s in &self.chart.series {
+                for (j, v) in s.cache.values.iter().enumerate() {
+                    totals[j] += v.unwrap_or_default().abs();
+                }
+            }
+        }
+        let mut bases = vec![[0., 0.]; self.count()];
+        self.chart
+            .series
+            .iter()
+            .map(|s| {
+                s.cache
+                    .values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        let mut v = v.or((blanks == Some("zero")).then_some(0.))?;
+                        if percent && totals[i] > 0. {
+                            v /= totals[i];
+                        }
+                        let base = &mut bases[i][usize::from(v < 0.)];
+                        let start = *base;
+                        if stack {
+                            *base += v;
+                        }
+                        Some((start, start + v))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+struct PlotOptions<'a> {
+    blanks: Option<&'a str>,
+    dates: DateSystem,
+}
+
+fn formatted(value: f64, code: Option<&str>, dates: DateSystem) -> String {
+    match code.filter(|c| !c.eq_ignore_ascii_case("general") && !c.is_empty()) {
+        Some(code) => numfmt::format(&office_core::model::Value::Number(value), code, dates).text,
+        None => tick_text(value),
+    }
+}
+
+fn axes(
+    ctx: &mut Ctx,
+    style: StyleId,
+    layers: &[Layer],
+    plot: &Element,
+    options: PlotOptions<'_>,
+    mut b: Boxed,
+    out: &mut Vec<Item>,
+) -> Option<()> {
+    let px = ctx.styles.get(style).full_px;
+    let ink = ctx.styles.get(style).color.css();
+    let PlotOptions { blanks, dates } = options;
+    let bar = layers[0].chart.kind == ChartKind::Bar;
+    let margin = (px * if bar { 5. } else { 3.8 }).min(b.w * 0.25);
+    let secondary = layers.iter().any(|l| axis(plot, l.group, false).is_some_and(|a| val(a, "axPos") == Some("r")));
+    b.x += margin;
+    b.w -= margin + if secondary { margin } else { 0. };
+    b.h -= px * 1.5;
+    if b.w <= 0. || b.h <= 0. {
+        return None;
+    }
+    let n = layers.iter().map(Layer::count).max()?.max(1);
+    let stacks: Vec<_> = layers.iter().map(|l| l.stacked(blanks)).collect();
+    let mut drawn = std::collections::HashSet::new();
+    let mut marks = Vec::new();
+    let mut labels = Vec::new();
+    let columns = layers.iter().any(|l| matches!(l.chart.kind, ChartKind::Bar | ChartKind::Column));
+    for (index, (layer, stack)) in layers.iter().zip(&stacks).enumerate() {
+        let g = layer.group;
+        let kind = layer.chart.kind;
+        let scatter = kind == ChartKind::Scatter;
+        let y_axis = axis(plot, g, false);
+        let x_axis = axis(plot, g, true);
+        let (x_scale, y_scale) = (scaling(x_axis), scaling(y_axis));
+        let id = |g: &Element| axis(plot, g, false).and_then(|a| val(a, "axId"));
+        let ys =
+            layers.iter().zip(&stacks).filter(|(l, _)| id(l.group) == id(g)).flat_map(|(_, s)| s.iter().flatten().flatten().map(|p| p.1));
+        let Some((lo, hi)) = y_scale.range(ys, true) else { continue };
+        let categories = layer.chart.series.iter().max_by_key(|s| s.cache.categories.len())?;
+        let date = x_axis.is_some_and(|a| a.local == "dateAx");
+        let xs = layer
+            .chart
+            .series
+            .iter()
+            .zip(stack)
+            .flat_map(|(s, values)| values.iter().enumerate().filter_map(move |(i, p)| p.and_then(|_| scatter_x(s, i))));
+        let x_range = if scatter || date { x_scale.range(xs, false) } else { None };
+        let between = columns || n == 1 || y_axis.is_none_or(|a| val(a, "crossBetween") != Some("midCat"));
+        let left = if between { 0.5 } else { 1. };
+        let (mut xlo, mut xhi) = x_range.unwrap_or((x_scale.min.unwrap_or(left), x_scale.max.unwrap_or(n as f64 + 1. - left)));
+        if date && columns && n > 1 {
+            let pad = (xhi - xlo) / (n - 1) as f64 / 2.;
+            if x_scale.min.is_none() {
+                xlo -= pad;
+            }
+            if x_scale.max.is_none() {
+                xhi += pad;
+            }
+        }
+        let category = |s: &ChartSeries, i: usize| {
+            let x = if x_range.is_some() { scatter_x(s, i)? } else { i as f64 + 1. };
+            if x_scale.log.is_some() && x <= 0. {
+                return None;
+            }
+            Some(x_scale.position(x, xlo, xhi))
+        };
+        let xy = |cat: f64, v: f64| {
+            let t = y_scale.position(v, lo, hi);
+            if bar {
+                (b.w * t, b.h * (1. - cat))
+            } else {
+                (b.w * cat, b.h * (1. - t))
+            }
+        };
+        let global = |(x, y): Point| (x + b.x, y + b.y);
+        if drawn.insert(id(g)) && !y_axis.is_some_and(|a| yes(a, "delete")) {
+            let right = y_axis.is_some_and(|a| val(a, "axPos") == Some("r"));
+            let percent = layer.chart.grouping == ChartGrouping::PercentStacked;
+            let code = y_axis.and_then(|a| a.child(ns::C, "numFmt")?.attr("formatCode"));
+            for t in y_scale.ticks((lo, hi)) {
+                let a = global(xy(0., t));
+                let z = global(xy(1., t));
+                if y_axis.is_some_and(|a| a.child(ns::C, "majorGridlines").is_some()) {
+                    line(out, a, z, "#d9d9d9");
+                }
+                let text = if percent && !code.is_some_and(|c| c.contains('%')) {
+                    format!("{}%", tick_text(t * 100.))
+                } else {
+                    formatted(t, code, dates)
+                };
+                if let Some(item) = label(ctx, style, &text, margin - px / 3.) {
+                    labels.push(if bar {
+                        place(item, a.0, b.y + b.h + px, 0.5)
+                    } else if right {
+                        place(item, z.0 + px / 3., z.1 + px * 0.3, 0.)
+                    } else {
+                        place(item, a.0 - px / 3., a.1 + px * 0.3, 1.)
+                    });
+                }
+            }
+            let crossing = x_axis.and_then(|a| number(a, "crossesAt")).unwrap_or(0.).clamp(lo, hi);
+            line(out, global(xy(0., crossing)), global(xy(1., crossing)), &ink);
+        }
+        if index == 0 && !x_axis.is_some_and(|a| yes(a, "delete")) {
+            if scatter {
+                let ends = if x_scale.reverse { [xhi, xlo] } else { [xlo, xhi] };
+                for (i, t) in ends.into_iter().enumerate() {
+                    if let Some(item) = label(ctx, style, &tick_text(t), b.w / 4.) {
+                        labels.push(place(item, b.x + b.w * i as f64, b.y + b.h + px, i as f64));
+                    }
+                }
+            } else {
+                let space = if bar { b.h } else { b.w } / n as f64;
+                let step = (px * if bar { 1.3 } else { 3. } / space).ceil().max(1.) as usize;
+                for j in (0..n).step_by(step) {
+                    let Some(t) = category(categories, j).filter(|t| (0.0..=1.0).contains(t)) else { continue };
+                    let mut text = categories.cache.categories.get(j).cloned().unwrap_or_else(|| (j + 1).to_string());
+                    if let Ok(v) = text.parse::<f64>() {
+                        let code = x_axis.and_then(|a| a.child(ns::C, "numFmt")?.attr("formatCode")).or(date.then_some("m/d/yy"));
+                        if code.is_some() {
+                            text = formatted(v, code, dates);
+                        }
+                    }
+                    if let Some(item) = label(ctx, style, &text, if bar { margin - px / 3. } else { space * step as f64 - 2. }) {
+                        labels.push(if bar {
+                            place(item, b.x - px / 3., b.y + b.h * (1. - t) + px * 0.3, 1.)
+                        } else {
+                            place(item, b.x + b.w * t, b.y + b.h + px, 0.5)
+                        });
+                    }
+                }
+            }
+        }
+        let band = if !date && columns && xhi > xlo { 1. / (xhi - xlo) } else { 1. / n as f64 };
+        if g.local == "stockChart" && stack.len() >= 3 {
+            let last = stack.len() - 1;
+            for j in 0..n {
+                let value = |i: usize| stack[i].get(j).copied().flatten().map(|p| p.1);
+                let Some(t) = category(categories, j) else { continue };
+                if let Some((high, low)) = value(last - 2).zip(value(last - 1)) {
+                    line(&mut marks, xy(t, low), xy(t, high), &ink);
+                }
+                if let Some(close) = value(last) {
+                    if let Some(open) = value(0).filter(|_| last >= 3) {
+                        rect(
+                            &mut marks,
+                            xy(t - band * 0.22, open),
+                            xy(t + band * 0.22, close),
+                            if close < open { "#c0504d" } else { "#70ad47" }.into(),
+                        );
+                    } else {
+                        line(&mut marks, xy(t, close), xy(t + band * 0.25, close), &ink);
+                    }
+                }
+            }
+            continue;
+        }
+        let clustered = layer.chart.grouping == ChartGrouping::Standard;
+        let width = band / (1. + number(g, "gapWidth").unwrap_or(100.).clamp(0., 500.) / 100.);
+        let count = if clustered { stack.len() } else { 1 } as f64;
+        let bubble = g.local == "bubbleChart";
+        let sizes: Vec<_> = layer.xml.iter().map(|s| data::sizes(s)).collect();
+        let largest = sizes.iter().flatten().filter_map(|v| v.parse::<f64>().ok()).fold(0., f64::max);
+        for (i, (s, values)) in layer.chart.series.iter().zip(stack).enumerate() {
+            let xml = layer.xml[i];
+            let color = layer.colors.at(i, None);
+            let marker = xml.child(ns::C, "marker");
+            let symbol = marker.and_then(|m| val(m, "symbol"));
+            let scatter_style = val(g, "scatterStyle").unwrap_or("marker");
+            let show_marker = if scatter {
+                matches!(scatter_style, "marker" | "lineMarker" | "smoothMarker")
+            } else {
+                marker.is_some() || yes(g, "marker")
+            };
+            let connect = (!scatter || matches!(scatter_style, "line" | "lineMarker" | "smooth" | "smoothMarker")) && !bubble;
+            let smooth = yes(xml, "smooth") || yes(g, "smooth") || scatter_style.starts_with("smooth");
+            let mut run = Vec::new();
+            let mut bottom = Vec::new();
+            let mut dots = Vec::new();
+            let stroke = xml.path(ns::C, &["spPr"]).and_then(|p| p.child(ns::A, "ln"));
+            let sw = stroke.and_then(|l| l.attr("w")?.parse::<f64>().ok()).map_or(2.5, |w| (w / 9525.).clamp(0.1, 50.));
+            let flush = |points: &mut Vec<Point>, bottom: &mut Vec<Point>, marks: &mut Vec<Item>| {
+                if g.local == "area3DChart" || g.local == "line3DChart" {
+                    let mut top = points.clone();
+                    top.extend(points.iter().rev().map(|&(x, y)| (x + 7., y - 6.)));
+                    polygon(marks, &top, Some(color.clone()), Some("#ffffff".into()), 0.7);
+                }
+                if kind == ChartKind::Area {
+                    points.extend(bottom.drain(..).rev());
+                    polygon(marks, points, Some(color.clone()), None, 0.);
+                } else if connect && !stroke.is_some_and(|l| l.child(ns::A, "noFill").is_some()) {
+                    if points.len() == 1 && !show_marker {
+                        dot(marks, points[0], 2.5, color.clone());
+                    } else if smooth && points.len() > 2 {
+                        let mut d = format!("M{} {}", r(points[0].0), r(points[0].1));
+                        for (j, pair) in points.windows(2).enumerate() {
+                            let (a, z) = (pair[0], pair[1]);
+                            let before = points[j.saturating_sub(1)];
+                            let after = points[(j + 2).min(points.len() - 1)];
+                            let _ = write!(
+                                d,
+                                "C{} {} {} {} {} {}",
+                                r(a.0 + (z.0 - before.0) / 6.),
+                                r(a.1 + (z.1 - before.1) / 6.),
+                                r(z.0 - (after.0 - a.0) / 6.),
+                                r(z.1 - (after.1 - a.1) / 6.),
+                                r(z.0),
+                                r(z.1)
+                            );
+                        }
+                        path(marks, d, None, Some(color.clone()), sw);
+                    } else {
+                        polygon(marks, points, None, Some(color.clone()), sw);
+                    }
+                }
+                points.clear();
+            };
+            for (j, &p) in values.iter().enumerate() {
+                let Some((t, (base, v))) = category(s, j).zip(p).filter(|(_, p)| y_scale.log.is_none() || p.1 > 0.) else {
+                    if blanks != Some("span") {
+                        flush(&mut run, &mut bottom, &mut marks);
+                    }
+                    continue;
+                };
+                let at = xy(t, v);
+                let fill = layer.colors.at(i, Some(j));
+                if matches!(kind, ChartKind::Bar | ChartKind::Column) {
+                    let start = t - width / 2. + if clustered { i as f64 * width / count } else { 0. };
+                    let a = xy(start, v);
+                    let z = xy(start + width / count, base);
+                    rect(&mut marks, a, z, fill.clone());
+                    if g.local == "bar3DChart" {
+                        plots::depth(&mut marks, a, z, fill, bar);
+                    }
+                } else if bubble {
+                    let size = sizes[i].get(j).and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.);
+                    if size > 0. {
+                        dot(&mut marks, at, b.w.min(b.h) * 0.11 * (size / largest.max(size)).sqrt(), fill);
+                    }
+                } else {
+                    run.push(at);
+                    if kind == ChartKind::Area {
+                        bottom.push(xy(t, base));
+                    }
+                    if show_marker && symbol != Some("none") {
+                        let radius = marker.and_then(|m| number(m, "size")).unwrap_or(5.).clamp(2., 72.) * 2. / 3.;
+                        dot(&mut dots, at, radius, fill);
+                    }
+                }
+                if xml.child(ns::C, "dLbls").or_else(|| g.child(ns::C, "dLbls")).is_some_and(|l| yes(l, "showVal")) {
+                    if let Some(item) = label(ctx, style, &tick_text(v - base), b.w / 4.) {
+                        labels.push(place(item, b.x + at.0, b.y + at.1 - 4., 0.5));
+                    }
+                }
+            }
+            flush(&mut run, &mut bottom, &mut marks);
+            marks.extend(dots);
+        }
+    }
+    out.push(Item::Group { x: r(b.x), y: r(b.y), w: r(b.w), h: r(b.h), rot: 0., fh: false, fv: false, clip: true, id: None, items: marks });
+    out.extend(labels);
+    Some(())
 }
