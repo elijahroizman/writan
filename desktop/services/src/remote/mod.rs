@@ -356,11 +356,11 @@ impl Private {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
-    name: String,
+    pub name: String,
     /// It shares the home folder, and not only `folders`.
-    all_folders: bool,
-    folders: Vec<String>,
-    machines: Vec<MachineInfo>,
+    pub all_folders: bool,
+    pub folders: Vec<String>,
+    pub machines: Vec<MachineInfo>,
 }
 
 #[derive(Serialize, Clone)]
@@ -442,8 +442,8 @@ pub async fn remote_forget(id: String) -> Result<Status, String> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SharedFolder {
-    name: String,
-    path: String,
+    pub name: String,
+    pub path: String,
 }
 
 /// The folders a paired computer shares, as paths this app opens.

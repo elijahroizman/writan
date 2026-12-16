@@ -466,6 +466,58 @@ impl Painter<'_> {
     }
 }
 use crate::{Model, Native};
+use office_core::model::Range as Cells;
+
+#[derive(Clone, Copy)]
+pub enum SheetDrag {
+    Fill {
+        source: Cells,
+        target: Cells,
+    },
+    Row {
+        index: u32,
+        edge: f64,
+    },
+    Column {
+        index: u32,
+        edge: f64,
+    },
+    Rows(u32),
+    Columns(u32),
+    Chart {
+        index: usize,
+        dx: f64,
+        dy: f64,
+        width: f64,
+        height: f64,
+        x: f64,
+        y: f64,
+        resize: bool,
+    },
+}
+
+pub(crate) fn fill_target(source: Cells, (row, col): (u32, u32)) -> Cells {
+    let mut target = source;
+    let dr = source
+        .start
+        .row
+        .saturating_sub(row)
+        .max(row.saturating_sub(source.end.row));
+    let dc = source
+        .start
+        .col
+        .saturating_sub(col)
+        .max(col.saturating_sub(source.end.col));
+    if dr >= dc {
+        target.start.row = target.start.row.min(row);
+        target.end.row = target.end.row.max(row);
+    } else {
+        target.start.col = target.start.col.min(col);
+        target.end.col = target.end.col.max(col);
+    }
+    target
+}
+
 impl Native {
     pub fn reveal_cell(&mut self, viewport: Size<Pixels>) {
         let Model::Sheet(s) = &mut self.model else {
@@ -478,6 +530,51 @@ impl Native {
         let height = (f32::from(viewport.height) as f64 - 24.) / self.zoom;
         self.offset.0 = self.offset.0.max(g.x(c + 1) - width).min(g.x(c)).max(0.);
         self.offset.1 = self.offset.1.max(g.y(r + 1) - height).min(g.y(r)).max(0.);
+    }
+    // Commit once on release, so dragging a resize handle is a single undo.
+    pub fn finish_sheet_drag(&mut self) -> bool {
+        let Some(drag) = self.sheet_drag.take() else {
+            return false;
+        };
+        let Model::Sheet(v) = &mut self.model else {
+            return false;
+        };
+        let sheet = v.selection().sheet;
+        match drag {
+            SheetDrag::Fill { source, target } => {
+                if source != target {
+                    v.autofill(sheet, source, target);
+                }
+            }
+            SheetDrag::Column { index, edge } => {
+                let width = (edge - v.grid(sheet).x(index)).clamp(4., 1800.);
+                if (width - v.grid(sheet).width(index)).abs() > 0.01 {
+                    v.set_column_width(sheet, index, Some(width));
+                }
+            }
+            SheetDrag::Row { index, edge } => {
+                let height = (edge - v.grid(sheet).y(index)).clamp(4., 545.);
+                if (height - v.grid(sheet).height(index)).abs() > 0.01 {
+                    v.set_row_height(sheet, index, Some(height));
+                }
+            }
+            SheetDrag::Chart {
+                index,
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => {
+                if let Some(anchor) = v.sheets()[sheet].charts.get(index).map(|c| c.anchor)
+                    && v.grid(sheet).chart_rect(&anchor) != (x, y, width, height)
+                {
+                    v.move_chart(sheet, index, x, y, width, height);
+                }
+            }
+            _ => {}
+        }
+        true
     }
     pub fn pointer(
         &mut self,
@@ -495,25 +592,138 @@ impl Native {
         match &mut self.model {
             Model::Sheet(s) => {
                 let sel = s.selection();
-                if down.is_some() {
-                    self.chart = None;
-                    for index in (0..s.sheets()[sel.sheet].charts.len()).rev() {
-                        let anchor = s.sheets()[sel.sheet].charts[index].anchor;
-                        let (a, b, w, h) = s.grid(sel.sheet).chart_rect(&anchor);
-                        if (a..=a + w).contains(&x) && (b..=b + h).contains(&y) {
-                            self.chart = Some(index);
-                            break;
-                        }
-                    }
-                }
-                if self.chart.is_some() {
-                    return false;
-                }
                 let g = s.grid(sel.sheet);
                 let next = (
                     index_at(g.rows, y, |i| g.y(i)),
                     index_at(g.cols, x, |i| g.x(i)),
                 );
+                let (rows, cols) = (g.rows, g.cols);
+                if down.is_none()
+                    && let Some(drag) = &mut self.sheet_drag
+                {
+                    match drag {
+                        SheetDrag::Fill { source, target } => *target = fill_target(*source, next),
+                        SheetDrag::Column { edge, .. } => *edge = x,
+                        SheetDrag::Row { edge, .. } => *edge = y,
+                        SheetDrag::Rows(start) => {
+                            s.select(sel.sheet, (*start, 0), (next.0, cols.saturating_sub(1)))
+                        }
+                        SheetDrag::Columns(start) => {
+                            s.select(sel.sheet, (0, *start), (rows.saturating_sub(1), next.1))
+                        }
+                        SheetDrag::Chart {
+                            x: a,
+                            y: b,
+                            dx,
+                            dy,
+                            resize,
+                            width,
+                            height,
+                            ..
+                        } => {
+                            if *resize {
+                                *width = (x - *a).max(48.);
+                                *height = (y - *b).max(32.)
+                            } else {
+                                *a = (x - *dx).max(0.);
+                                *b = (y - *dy).max(0.)
+                            }
+                        }
+                    }
+                    return false;
+                }
+                if down.is_some() {
+                    self.sheet_drag = None;
+                    self.chart = None;
+                    let margin = 4. / self.zoom;
+                    let row_header = x < self.offset.0;
+                    let col_header = y < self.offset.1;
+                    if row_header && col_header {
+                        s.select(
+                            sel.sheet,
+                            (0, 0),
+                            (rows.saturating_sub(1), cols.saturating_sub(1)),
+                        );
+                        return false;
+                    }
+                    if col_header {
+                        let edge = if (x - g.x(next.1)).abs() < margin && next.1 > 0 {
+                            next.1
+                        } else {
+                            next.1 + 1
+                        };
+                        if (x - g.x(edge)).abs() < margin {
+                            if double {
+                                s.set_column_width(sel.sheet, edge - 1, None)
+                            } else {
+                                self.sheet_drag = Some(SheetDrag::Column {
+                                    index: edge - 1,
+                                    edge: g.x(edge),
+                                })
+                            }
+                        } else {
+                            let start = if extend { sel.anchor.1 } else { next.1 };
+                            self.sheet_drag = Some(SheetDrag::Columns(start));
+                            s.select(sel.sheet, (0, start), (rows.saturating_sub(1), next.1))
+                        }
+                        return false;
+                    }
+                    if row_header {
+                        let edge = if (y - g.y(next.0)).abs() < margin && next.0 > 0 {
+                            next.0
+                        } else {
+                            next.0 + 1
+                        };
+                        if (y - g.y(edge)).abs() < margin {
+                            if double {
+                                s.set_row_height(sel.sheet, edge - 1, None)
+                            } else {
+                                self.sheet_drag = Some(SheetDrag::Row {
+                                    index: edge - 1,
+                                    edge: g.y(edge),
+                                })
+                            }
+                        } else {
+                            let start = if extend { sel.anchor.0 } else { next.0 };
+                            self.sheet_drag = Some(SheetDrag::Rows(start));
+                            s.select(sel.sheet, (start, 0), (next.0, cols.saturating_sub(1)))
+                        }
+                        return false;
+                    }
+                    let source = sel.range();
+                    if (g.x(source.end.col + 1) - x).abs() <= margin
+                        && (g.y(source.end.row + 1) - y).abs() <= margin
+                    {
+                        if double {
+                            s.autofill_double_click(sel.sheet, source);
+                        } else {
+                            self.sheet_drag = Some(SheetDrag::Fill {
+                                source,
+                                target: source,
+                            })
+                        }
+                        return false;
+                    }
+                    for index in (0..s.sheets()[sel.sheet].charts.len()).rev() {
+                        let anchor = s.sheets()[sel.sheet].charts[index].anchor;
+                        let (a, b, width, height) = s.grid(sel.sheet).chart_rect(&anchor);
+                        if (a..=a + width).contains(&x) && (b..=b + height).contains(&y) {
+                            self.chart = Some(index);
+                            self.sheet_drag = Some(SheetDrag::Chart {
+                                index,
+                                dx: x - a,
+                                dy: y - b,
+                                width,
+                                height,
+                                x: a,
+                                y: b,
+                                resize: x > a + width - 12. / self.zoom
+                                    && y > b + height - 12. / self.zoom,
+                            });
+                            return false;
+                        }
+                    }
+                }
                 s.select(sel.sheet, if extend { sel.anchor } else { next }, next);
                 return double;
             }
@@ -578,9 +788,36 @@ impl Native {
                 let (sw, sh) = (g.x(range.end.col + 1) - a, g.y(range.end.row + 1) - b);
                 p.rect(a, b, sw, sh, rgba(0x4084ed18));
                 p.outline(a, b, sw, sh);
+                let handle = 7. / z;
+                p.rect(
+                    a + sw - handle / 2.,
+                    b + sh - handle / 2.,
+                    handle,
+                    handle,
+                    rgb(0x316ada),
+                );
+                if let Some(SheetDrag::Fill { target, .. }) = self.sheet_drag {
+                    let (a, b) = (g.x(target.start.col), g.y(target.start.row));
+                    p.outline(
+                        a,
+                        b,
+                        g.x(target.end.col + 1) - a,
+                        g.y(target.end.row + 1) - b,
+                    )
+                }
                 for index in 0..s.sheets()[sheet].charts.len() {
                     let anchor = s.sheets()[sheet].charts[index].anchor;
-                    let (a, b, cw, ch) = s.grid(sheet).chart_rect(&anchor);
+                    let (a, b, cw, ch) = match self.sheet_drag {
+                        Some(SheetDrag::Chart {
+                            index: j,
+                            x,
+                            y,
+                            width,
+                            height,
+                            ..
+                        }) if j == index => (x, y, width, height),
+                        _ => s.grid(sheet).chart_rect(&anchor),
+                    };
                     if a + cw < x || a > x + w || b + ch < y || b > y + h {
                         continue;
                     }
@@ -600,14 +837,27 @@ impl Native {
                         p.label(a + cw / 2., b + ch / 2., "Chart preview unavailable")
                     }
                     if self.chart == Some(index) {
+                        p.rect(
+                            a + cw - handle,
+                            b + ch - handle,
+                            handle,
+                            handle,
+                            rgb(0x316ada),
+                        );
                         p.outline(a, b, cw, ch)
                     }
                 }
                 let g = s.grid(sheet);
-                let bg = rgb(0xf6f6f7);
+                let bg = rgb(0xffffff);
+                let line = rgb(0xe4e5e8);
+                let chosen = rgb(0xe9f0ff);
                 p.rect(x - 46. / z, y - 24. / z, width / z, 24. / z, bg);
                 for i in c0..c1 {
                     if g.width(i) > 0. {
+                        if (range.start.col..=range.end.col).contains(&i) {
+                            p.rect(g.x(i), y - 24. / z, g.width(i), 24. / z, chosen)
+                        }
+                        p.rect(g.x(i + 1), y - 24. / z, 1. / z, 24. / z, line);
                         p.label(
                             g.x(i) + g.width(i) / 2.,
                             y - 12. / z,
@@ -618,8 +868,23 @@ impl Native {
                 p.rect(x - 46. / z, y - 24. / z, 46. / z, height / z, bg);
                 for i in r0..r1 {
                     if g.height(i) > 0. {
+                        if (range.start.row..=range.end.row).contains(&i) {
+                            p.rect(x - 46. / z, g.y(i), 46. / z, g.height(i), chosen)
+                        }
+                        p.rect(x - 46. / z, g.y(i + 1), 46. / z, 1. / z, line);
                         p.label(x - 23. / z, g.y(i) + g.height(i) / 2., &(i + 1).to_string())
                     }
+                }
+                p.rect(x - 46. / z, y, width / z, 1. / z, line);
+                p.rect(x, y - 24. / z, 1. / z, height / z, line);
+                match self.sheet_drag {
+                    Some(SheetDrag::Column { edge, .. }) => {
+                        p.rect(edge, y - 24. / z, 1.5 / z, height / z, rgb(0x316ada))
+                    }
+                    Some(SheetDrag::Row { edge, .. }) => {
+                        p.rect(x - 46. / z, edge, width / z, 1.5 / z, rgb(0x316ada))
+                    }
+                    _ => {}
                 }
             }
             Model::Slides(v) => {

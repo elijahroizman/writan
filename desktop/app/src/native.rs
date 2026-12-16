@@ -46,7 +46,87 @@ impl Workspace {
             }
         }
         let mut host = Host(w.text_system().clone());
+        if matches!(n.model, Model::Sheet(_))
+            && matches!(
+                cmd,
+                "Conditional formatting" | "Data validation" | "Borders"
+            )
+        {
+            self.menu = cmd.to_owned();
+            cx.notify();
+            return;
+        }
+        if let Model::Slides(v) = &mut n.model {
+            match cmd {
+                "Shape" | "Theme" | "Layout" | "Transition" => {
+                    self.menu = cmd.into();
+                    cx.notify();
+                    return;
+                }
+                "Check layout" => {
+                    self.slide_checks = crate::check::inspect_slides(
+                        v,
+                        &mut host,
+                        &w.text_system().all_font_names(),
+                    );
+                    self.menu = "Slide checks".into();
+                    cx.notify();
+                    return;
+                }
+                _ if cmd.starts_with("Show issue ") => {
+                    if let Some((slide, id, _)) = cmd[11..]
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|i| self.slide_checks.get(i))
+                    {
+                        v.set_active(*slide);
+                        v.select_frames(vec![*id]);
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
         let initial = match &mut n.model {
+            Model::Slides(v) if matches!(cmd, "Advance after (s)" | "Duration (s)") => {
+                let transition = office_slides::transition(&v.slides()[v.selection().active]);
+                Some(
+                    transition
+                        .and_then(|t| {
+                            if cmd == "Duration (s)" {
+                                t.duration_ms
+                            } else {
+                                t.after_ms
+                            }
+                        })
+                        .map(|ms| (ms as f64 / 1000.).to_string())
+                        .unwrap_or_default(),
+                )
+            }
+            Model::Slides(_) if cmd == "Video" => Some(String::new()),
+            Model::Slides(v) if cmd == "Link" => Some(selected_link(v).unwrap_or_default()),
+
+            Model::Sheet(s) if cmd == "Rows" || cmd == "Columns" => {
+                let g = s.grid(s.selection().sheet);
+                Some(if cmd == "Rows" { g.rows } else { g.cols }.to_string())
+            }
+            Model::Sheet(s) if cmd == "Rename table" => {
+                s.table_at(s.selection().sheet, cell(s)).map(|t| t.name)
+            }
+            Model::Sheet(s) if matches!(cmd, "Baseline" | "PaintBucket") => {
+                let info = s.cell_info(s.selection().sheet, cell(s));
+                Some(
+                    if cmd == "Baseline" {
+                        info.color
+                    } else {
+                        info.fill
+                    }
+                    .unwrap_or_default(),
+                )
+            }
+            Model::Sheet(_) if is_condition(cmd) || is_validation(cmd) => Some(String::new()),
+
             Model::Sheet(s) if matches!(cmd, "Number format" | "Cell font" | "Cell size") => {
                 let info = s.cell_info(s.selection().sheet, cell(s));
                 Some(match cmd {
@@ -78,12 +158,30 @@ impl Workspace {
         if let Some(value) = initial {
             let input = cx.new(|cx| InputState::new(w, cx).default_value(value));
             input.focus_handle(cx).focus(w, cx);
-            let second = (cmd == "Replace").then(|| cx.new(|cx| InputState::new(w, cx)));
+            let second = matches!(
+                cmd,
+                "Replace"
+                    | "Between"
+                    | "Whole numbers"
+                    | "Decimal numbers"
+                    | "Date range"
+                    | "Text length"
+            )
+            .then(|| {
+                cx.new(|cx| {
+                    InputState::new(w, cx).placeholder(if cmd == "Replace" {
+                        "Replace with"
+                    } else {
+                        "Maximum"
+                    })
+                })
+            });
             self.dialog = Some((
-                if cmd.starts_with("Type:") {
-                    "Edit cell"
-                } else {
-                    cmd
+                match cmd {
+                    "Baseline" => "Text color (#RRGGBB)",
+                    "PaintBucket" => "Fill color (#RRGGBB)",
+                    _ if cmd.starts_with("Type:") => "Edit cell",
+                    _ => cmd,
                 }
                 .into(),
                 input,
@@ -242,6 +340,158 @@ impl Workspace {
         cx.stop_propagation();
     }
 }
+// The native engine's development lookup uses its source directory. Installed
+// builds must carry the same theme files as the web editor.
+fn theme_bytes(name: &str) -> Result<&'static [u8]> {
+    macro_rules! themes{
+        ($($n:literal),*)=> {match name{
+            "Default"=>Ok(&[]),
+            $($n=>Ok(include_bytes!(concat!("../../../crates/office-slides/assets/themes/",$n,".pptx"))),)*
+            _=>bail!("Unknown theme"),
+        }}
+    }
+    themes!(
+        "Copper", "Dune", "Gallery", "Graphite", "Grove", "Harbor", "Meridian", "Standard",
+        "Summit"
+    )
+}
+fn selected_link(v: &office_slides::view::SlidesView) -> Option<String> {
+    v.frame(*v.selection().frames.first()?)?
+        .link
+        .as_ref()?
+        .url
+        .clone()
+}
+pub fn allowed_link(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        && !url.chars().any(char::is_control)
+}
+fn web_link(text: &str) -> Result<String> {
+    let text = text.trim();
+    let link = if text.contains("://") {
+        text.to_owned()
+    } else {
+        format!("https://{text}")
+    };
+    anyhow::ensure!(
+        allowed_link(&link) && url::Url::parse(&link)?.host_str().is_some(),
+        "Enter a valid HTTP or HTTPS link"
+    );
+    Ok(link)
+}
+fn video_poster() -> Result<Vec<u8>> {
+    use image::ImageEncoder;
+    // Offline poster. Do not contact a third-party thumbnail host on paste.
+    let im = image::RgbImage::from_fn(640, 360, |x, y| {
+        let (x, y) = (x as i32 - 320, y as i32 - 180);
+        image::Rgb(if (-22..=31).contains(&x) && y.abs() * 2 <= 31 - x {
+            [255, 255, 255]
+        } else if x * x + y * y < 58 * 58 {
+            [55, 100, 210]
+        } else {
+            [23, 28, 42]
+        })
+    });
+    let mut bytes = vec![];
+    image::codecs::png::PngEncoder::new(&mut bytes).write_image(
+        &im,
+        640,
+        360,
+        image::ExtendedColorType::Rgb8,
+    )?;
+    Ok(bytes)
+}
+fn is_condition(name: &str) -> bool {
+    matches!(
+        name,
+        "Greater than" | "Less than" | "Equal to" | "Between" | "Text contains" | "Formula rule"
+    )
+}
+fn is_validation(name: &str) -> bool {
+    matches!(
+        name,
+        "List of values"
+            | "Whole numbers"
+            | "Decimal numbers"
+            | "Date range"
+            | "Text length"
+            | "Custom formula"
+    )
+}
+fn apply_condition(
+    v: &mut office_sheets::view::SheetsView,
+    name: &str,
+    text: &str,
+    by: &str,
+) -> Result<()> {
+    let sel = v.selection();
+    let (kind, op) = match name {
+        "Greater than" => ("cellIs", "greaterThan"),
+        "Less than" => ("cellIs", "lessThan"),
+        "Equal to" => ("cellIs", "equal"),
+        "Between" => ("cellIs", "between"),
+        "Text contains" => ("containsText", ""),
+        "Formula rule" => ("expression", ""),
+        "Above average" | "Below average" => ("aboveAverage", ""),
+        "Duplicate values" => ("duplicateValues", ""),
+        "Unique values" => ("uniqueValues", ""),
+        "Color scale" => ("colorScale", ""),
+        "Data bars" => ("dataBar", ""),
+        _ => bail!("Unknown conditional format"),
+    };
+    let colors = match kind {
+        "colorScale" => vec!["F8696B".into(), "FFEB84".into(), "63BE7B".into()],
+        "dataBar" => vec!["638EC6".into()],
+        _ => vec![],
+    };
+    let spec = office_sheets::rules::RuleSpec {
+        range: sel.range().to_string(),
+        kind: kind.into(),
+        operator: op.into(),
+        value1: text.into(),
+        value2: by.into(),
+        text: text.into(),
+        below: name == "Below average",
+        fill: colors.is_empty().then(|| "FFC7CE".into()),
+        color: colors.is_empty().then(|| "9C0006".into()),
+        colors,
+        ..Default::default()
+    };
+    v.set_conditional(sel.sheet, None, &spec)
+        .map_err(anyhow::Error::msg)
+}
+fn apply_validation(
+    v: &mut office_sheets::view::SheetsView,
+    name: &str,
+    text: &str,
+    by: &str,
+) -> Result<()> {
+    let sel = v.selection();
+    let kind = match name {
+        "List of values" => "list",
+        "Whole numbers" => "whole",
+        "Decimal numbers" => "decimal",
+        "Date range" => "date",
+        "Text length" => "textLength",
+        "Custom formula" => "custom",
+        _ => bail!("Unknown validation rule"),
+    };
+    let mut spec = v.validation_spec(sel.sheet, cell(v)).unwrap_or_else(|| {
+        office_sheets::rules::ValidationSpec {
+            allow_blank: true,
+            dropdown: true,
+            show_error: true,
+            error_style: "stop".into(),
+            ..Default::default()
+        }
+    });
+    spec.kind = kind.into();
+    spec.operator = "between".into();
+    spec.value1 = text.into();
+    spec.value2 = by.into();
+    v.set_validation(sel.sheet, sel.range(), &spec)
+        .map_err(anyhow::Error::msg)
+}
 fn cell(s: &office_sheets::view::SheetsView) -> CellRef {
     let (r, c) = s.selection().focus;
     CellRef::new(r, c)
@@ -255,9 +505,53 @@ impl Native {
             Model::Sheet(v) => {
                 let sel = v.selection();
                 match name {
+                    "Rows" | "Columns" => {
+                        let value = text.parse::<u32>()?;
+                        let g = v.grid(sel.sheet);
+                        let (rows, cols) = if name == "Rows" {
+                            (value, g.cols)
+                        } else {
+                            (g.rows, value)
+                        };
+                        anyhow::ensure!(
+                            (1..=office_sheets::MAX_ROWS).contains(&rows)
+                                && (1..=office_sheets::MAX_COLS).contains(&cols),
+                            "Enter a valid sheet size"
+                        );
+                        v.set_sheet_size(sel.sheet, rows, cols);
+                    }
+                    "Rename table" => {
+                        let t = v
+                            .table_at(sel.sheet, cell(v))
+                            .ok_or_else(|| anyhow::anyhow!("Select a table"))?;
+                        v.rename_table(&t.name, text).map_err(anyhow::Error::msg)?;
+                    }
+                    "Text color (#RRGGBB)" | "Fill color (#RRGGBB)" => {
+                        let color = text.trim().trim_start_matches('#').to_uppercase();
+                        anyhow::ensure!(
+                            color.is_empty()
+                                || color.len() == 6 && color.bytes().all(|c| c.is_ascii_hexdigit()),
+                            "Enter six hex digits, or clear for automatic"
+                        );
+                        let mut patch = office_sheets::view::FormatPatch::default();
+                        if name.starts_with("Text") {
+                            patch.color = Some(color)
+                        } else {
+                            patch.fill = Some(color)
+                        }
+                        v.format(sel.sheet, sel.range(), &patch);
+                    }
+                    _ if is_condition(name) => apply_condition(v, name, text, by)?,
+                    _ if is_validation(name) => apply_validation(v, name, text, by)?,
                     "Edit cell" => {
-                        if v.refusal(sel.sheet, cell(v), text).is_some() {
-                            bail!("Value rejected by cell validation")
+                        if let Some(reason) = v.refusal(sel.sheet, cell(v), text) {
+                            bail!(
+                                "{}",
+                                reason
+                                    .message
+                                    .as_deref()
+                                    .unwrap_or("Value rejected by cell validation")
+                            )
                         }
                         v.set_input(sel.sheet, cell(v), text)
                     }
@@ -305,7 +599,53 @@ impl Native {
                 }
             }
             Model::Slides(v) => {
-                if name == "Equation" {
+                if matches!(name, "Advance after (s)" | "Duration (s)") {
+                    let i = v.selection().active;
+                    let mut transition = office_slides::transition(&v.slides()[i]).unwrap_or(
+                        office_slides::Transition {
+                            kind: String::new(),
+                            direction: None,
+                            duration_ms: None,
+                            on_click: true,
+                            after_ms: None,
+                        },
+                    );
+                    let ms = if text.trim().is_empty() {
+                        None
+                    } else {
+                        let seconds = text.parse::<f64>()?;
+                        anyhow::ensure!(
+                            (0.0..=u32::MAX as f64 / 1000.).contains(&seconds),
+                            "Enter a valid duration in seconds"
+                        );
+                        Some((seconds * 1000.).round() as u32)
+                    };
+                    if name == "Advance after (s)" {
+                        transition.after_ms = ms
+                    } else {
+                        transition.duration_ms = ms
+                    }
+                    v.set_transition(&[i], Some(transition));
+                } else if name == "Video" {
+                    let link = web_link(text)?;
+                    let poster = video_poster()?;
+                    let id =
+                        v.insert_image(poster, "image/png", 1280., 720., &format!("Video: {link}"));
+                    anyhow::ensure!(id != 0, "Cannot insert a video poster");
+                    v.set_link(id, Some(&link));
+                } else if name == "Link" {
+                    let link = if text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(web_link(text)?)
+                    };
+                    let id = *v
+                        .selection()
+                        .frames
+                        .first()
+                        .ok_or_else(|| anyhow::anyhow!("Select a slide object"))?;
+                    v.set_link(id, link.as_deref());
+                } else if name == "Equation" {
                     if text.trim().is_empty() {
                         bail!("Enter a LaTeX expression")
                     }
@@ -457,7 +797,23 @@ impl Native {
                     "Clear" => v.clear(i, r),
                     "New sheet" => v.add_sheet(),
                     "Delete sheet" if v.sheets().len() > 1 => v.delete_sheet(i),
-                    "Merge" => v.toggle_merge(i, r),
+                    "Merge" | "Unmerge" => v.toggle_merge(i, r),
+                    "Clear validation" => v.clear_validation(i, r).map_err(anyhow::Error::msg)?,
+                    "Duplicate values" | "Unique values" | "Above average" | "Below average"
+                    | "Color scale" | "Data bars" => apply_condition(v, cmd, "", "")?,
+                    _ if cmd.starts_with("Delete rule ") => v
+                        .delete_conditional(i, &cmd[12..])
+                        .map_err(anyhow::Error::msg)?,
+                    _ if cmd.starts_with("Choose value ") => {
+                        let index = cmd[13..].parse::<usize>()?;
+                        let choices = info
+                            .validation
+                            .and_then(|rule| rule.list)
+                            .unwrap_or_default();
+                        if let Some(value) = choices.get(index) {
+                            v.set_input(i, cell(v), value)
+                        }
+                    }
                     "Fit columns" => v.fit_columns(host, i),
                     "Row below" => v.shift_rows(i, r.end.row + 1, 1),
                     "Column right" => v.shift_cols(i, r.end.col + 1, 1),
@@ -485,7 +841,13 @@ impl Native {
                             "Italic" => patch.italic = Some(!info.italic),
                             "Underline" => patch.underline = Some(!info.underline),
                             "Wrap" => patch.wrap = Some(!info.wrap),
-                            "Borders" => patch.borders = Some("all".into()),
+                            "AlignVerticalJustifyStart" => patch.valign = Some("top".into()),
+                            "AlignVerticalJustifyCenter" => patch.valign = Some("center".into()),
+                            "AlignVerticalJustifyEnd" => patch.valign = Some("bottom".into()),
+                            "All borders" => patch.borders = Some("all".into()),
+                            "Outside borders" => patch.borders = Some("outside".into()),
+                            "Bottom border" => patch.borders = Some("bottom".into()),
+                            "No borders" => patch.borders = Some("none".into()),
                             "AlignLeft" | "AlignRight" | "AlignCenter" => {
                                 patch.align = Some(cmd[5..].to_lowercase())
                             }
@@ -509,16 +871,51 @@ impl Native {
                     "New slide" => v.add_slide(i, None),
                     "Move up" if i > 0 => v.move_slide(i, i - 1),
                     "Move down" if i + 1 < v.slides().len() => v.move_slide(i, i + 1),
-                    "None" | "Fade" | "Push" | "Wipe" => v.set_transition(
-                        &[i],
-                        (cmd != "None").then(|| office_slides::Transition {
-                            kind: cmd.to_lowercase(),
-                            direction: None,
-                            duration_ms: Some(500),
-                            on_click: true,
-                            after_ms: None,
-                        }),
-                    ),
+                    "None" | "Fade" | "Push" | "Wipe" | "Split" | "Cover" | "Cut transition"
+                    | "Dissolve" | "Zoom" | "Blinds" | "Checker" | "Circle" | "Comb"
+                    | "Diamond transition" | "Plus transition" | "Random" | "Wedge" | "Wheel" => {
+                        let mut transition = office_slides::transition(&v.slides()[i]).unwrap_or(
+                            office_slides::Transition {
+                                kind: String::new(),
+                                direction: None,
+                                duration_ms: Some(500),
+                                on_click: true,
+                                after_ms: None,
+                            },
+                        );
+                        transition.kind = if cmd == "None" {
+                            String::new()
+                        } else {
+                            cmd.trim_end_matches(" transition").to_lowercase()
+                        };
+                        transition.direction = None;
+                        v.set_transition(
+                            &[i],
+                            (!transition.kind.is_empty()
+                                || transition.after_ms.is_some()
+                                || !transition.on_click)
+                                .then_some(transition),
+                        );
+                    }
+                    _ if cmd.starts_with("Theme ") => {
+                        let name = &cmd[6..];
+                        let bytes = theme_bytes(name)?;
+                        anyhow::ensure!(v.apply_theme_bytes(name, bytes)?, "Unable to apply theme");
+                    }
+                    _ if cmd.starts_with("Layout ") => v.apply_layout(&cmd[7..]),
+                    "Bullets" | "Numbering" => v.toggle_bullets(if cmd == "Bullets" {
+                        "bullet"
+                    } else {
+                        "numbered"
+                    }),
+                    "Open link" => {
+                        let url = selected_link(v)
+                            .ok_or_else(|| anyhow::anyhow!("Select an object with a link"))?;
+                        anyhow::ensure!(allowed_link(&url), "Only web links can be opened");
+                        cx.open_url(&url);
+                    }
+                    "Move up" if i == 0 => {}
+                    "Move down" if i + 1 >= v.slides().len() => {}
                     "Use on every slide" => {
                         let transition = office_slides::transition(&v.slides()[i]);
                         v.set_transition(&(0..v.slides().len()).collect::<Vec<_>>(), transition)
@@ -565,12 +962,21 @@ impl Native {
                             }
                         }
                     }
-                    "Rectangle" | "Ellipse" => {
-                        v.insert_shape(if cmd == "Rectangle" {
-                            "rect"
-                        } else {
-                            "ellipse"
-                        });
+                    "Rectangle" | "Ellipse" | "Rounded rectangle" | "Triangle" | "Diamond"
+                    | "Arrow" | "Star" | "Heart" | "Hexagon" | "Line" => {
+                        let preset = match cmd {
+                            "Rectangle" => "rect",
+                            "Rounded rectangle" => "roundRect",
+                            "Triangle" => "triangle",
+                            "Diamond" => "diamond",
+                            "Arrow" => "rightArrow",
+                            "Star" => "star5",
+                            "Heart" => "heart",
+                            "Hexagon" => "hexagon",
+                            "Line" => "line",
+                            _ => "ellipse",
+                        };
+                        v.insert_shape(preset);
                     }
                     "Insert table" => {
                         v.insert_table(3, 3);
@@ -581,13 +987,32 @@ impl Native {
                     }
                     "Fill" => v.set_fill(Some("A9C6FF")),
                     "No fill" => v.set_fill(None),
-                    "Bold" | "Italic" | "Underline" => {
-                        v.text_style(&office_slides::view::TextPatch {
-                            bold: (cmd == "Bold").then_some(true),
-                            italic: (cmd == "Italic").then_some(true),
-                            underline: (cmd == "Underline").then_some(true),
+                    "Bold" | "Italic" | "Underline" | "Strikethrough" | "AlignLeft"
+                    | "AlignCenter" | "AlignRight" => {
+                        let selected = v
+                            .elements(host, i)
+                            .into_iter()
+                            .find(|e| e.id.parse::<u32>().ok().is_some_and(|id| ids.contains(&id)));
+                        let style = selected.as_ref().and_then(|e| {
+                            e.text_style
+                                .as_ref()
+                                .or_else(|| e.table.as_ref()?.text_style.as_ref())
+                        });
+                        let patch = office_slides::view::TextPatch {
+                            bold: (cmd == "Bold").then_some(!style.is_some_and(|s| s.bold)),
+                            italic: (cmd == "Italic").then_some(!style.is_some_and(|s| s.italic)),
+                            underline: (cmd == "Underline")
+                                .then_some(!style.is_some_and(|s| s.underline)),
+                            strikethrough: (cmd == "Strikethrough")
+                                .then_some(!style.is_some_and(|s| s.strikethrough)),
+                            align: cmd.strip_prefix("Align").map(str::to_lowercase),
                             ..Default::default()
-                        })
+                        };
+                        if selected.is_some_and(|e| e.table.is_some()) {
+                            v.table_text_style(&patch)
+                        } else {
+                            v.text_style(&patch)
+                        }
                     }
                     "Flip horizontal" => v.flip(host, true),
                     "Flip vertical" => v.flip(host, false),
@@ -628,8 +1053,10 @@ mod tests {
             origin: Default::default(),
             offset: (0., 0.),
             drag: None,
+            sheet_drag: None,
             draft: Default::default(),
             sharing: None,
+            remote: None,
             links: Default::default(),
             chart: None,
         }
@@ -654,6 +1081,106 @@ mod tests {
         let bytes = v.save()?;
         let book = SheetsView::open_with_now_arc(bytes.into(), "book.xlsx", None)?;
         assert_eq!(book.cell_info(0, CellRef::new(0, 1)).display, "42");
+        Ok(())
+    }
+
+    #[test]
+    fn sheet_drag_translates_formulas_once_and_undo_restores_the_column() -> Result<()> {
+        use crate::paint::{SheetDrag, fill_target};
+        let mut n = native(Model::Sheet(Box::new(SheetsView::blank(
+            office_core::Kind::Sheets,
+        ))));
+        n.apply("Edit cell", "=B1+1", "")?;
+        let Model::Sheet(v) = &mut n.model else {
+            unreachable!()
+        };
+        let source = v.selection().range();
+        let target = fill_target(source, (3, 1));
+        assert_eq!(target.end, CellRef::new(3, 0));
+        n.sheet_drag = Some(SheetDrag::Fill { source, target });
+        assert!(n.finish_sheet_drag());
+        assert!(!n.finish_sheet_drag());
+        let Model::Sheet(v) = &mut n.model else {
+            unreachable!()
+        };
+        assert_eq!(v.cell_info(0, target.end).input, "=B4+1");
+        assert!(v.undo());
+        assert!(v.cell_info(0, target.end).input.is_empty());
+        let old = v.grid(0).width(0);
+        n.sheet_drag = Some(SheetDrag::Column {
+            index: 0,
+            edge: old + 50.,
+        });
+        n.finish_sheet_drag();
+        let Model::Sheet(v) = &mut n.model else {
+            unreachable!()
+        };
+        assert!(v.grid(0).width(0) > old);
+        assert!(v.undo());
+        assert_eq!(v.grid(0).width(0), old);
+        Ok(())
+    }
+
+    #[test]
+    fn worksheet_rules_survive_save_and_reject_invalid_edits() -> Result<()> {
+        let mut n = native(Model::Sheet(Box::new(SheetsView::blank(
+            office_core::Kind::Sheets,
+        ))));
+        n.apply("Whole numbers", "1", "10")?;
+        assert!(n.apply("Edit cell", "11", "").is_err());
+        n.apply("Edit cell", "7", "")?;
+        n.apply("Greater than", "4", "")?;
+        n.apply("Fill color (#RRGGBB)", "#884411", "")?;
+        n.apply("Rows", "500", "")?;
+        n.apply("Columns", "90", "")?;
+        let Model::Sheet(v) = &mut n.model else {
+            unreachable!()
+        };
+        let bytes = v.save()?;
+        let mut book = SheetsView::open_with_now_arc(bytes.into(), "rules.xlsx", None)?;
+        assert_eq!(book.grid(0).rows, 500);
+        assert_eq!(book.grid(0).cols, 90);
+        assert_eq!(book.conditional_rules(0)[0].spec.value1, "4");
+        assert!(book.refusal(0, CellRef::new(0, 0), "0").is_some());
+        assert_eq!(book.cell_info(0, CellRef::new(0, 0)).display, "7");
+        Ok(())
+    }
+    #[test]
+    fn every_bundled_theme_opens_without_the_source_directory() -> Result<()> {
+        for name in SlidesView::theme_names() {
+            let mut v = SlidesView::blank();
+            let data = super::theme_bytes(name)?;
+            v.apply_theme_bytes(name, data)?;
+            let mut reopened = SlidesView::open(&v.save()?)?;
+            assert!(reopened.size().0 > 0.);
+            assert!(
+                !reopened
+                    .paint(&mut office_engine::measure::FixedMeasurer::default(), 0)
+                    .width
+                    .is_nan()
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn video_poster_and_link_round_trip() -> Result<()> {
+        let mut n = native(Model::Slides(Box::new(SlidesView::blank())));
+        assert!(n.apply("Video", "file:///tmp/secret", "").is_err());
+        n.apply("Video", "https://vimeo.com/1234", "")?;
+        n.apply("Advance after (s)", "2.5", "")?;
+        let Model::Slides(v) = &mut n.model else {
+            unreachable!()
+        };
+        let deck = SlidesView::open(&v.save()?)?;
+        let link = deck.slides()[0]
+            .frames
+            .iter()
+            .find_map(|f| f.link.as_ref()?.url.as_deref());
+        assert_eq!(link, Some("https://vimeo.com/1234"));
+        assert_eq!(
+            office_slides::transition(&deck.slides()[0]).and_then(|t| t.after_ms),
+            Some(2500)
+        );
         Ok(())
     }
 

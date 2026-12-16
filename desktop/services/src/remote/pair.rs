@@ -149,7 +149,7 @@ fn stop_showing() {
 
 #[derive(Serialize)]
 pub struct Shown {
-    code: String,
+    pub code: String,
 }
 
 /// Shows a code until a computer pairs or `remote_pair_stop`. `events` hears

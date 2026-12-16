@@ -48,6 +48,7 @@ pub struct Native {
     pub links: crate::links::Links,
     pub draft: crate::recovery::Draft,
     pub sharing: Option<crate::sharing::Live>,
+    pub remote: Option<crate::computers::Origin>,
     pub model: Model,
     pub name: String,
     pub path: Option<PathBuf>,
@@ -58,6 +59,7 @@ pub struct Native {
     pub origin: Point<Pixels>,
     pub offset: (f64, f64),
     pub drag: Option<(f64, f64)>,
+    pub sheet_drag: Option<crate::paint::SheetDrag>,
     pub chart: Option<usize>,
 }
 
@@ -237,8 +239,10 @@ impl File {
             origin: Default::default(),
             offset: (0., 0.),
             drag: None,
+            sheet_drag: None,
             draft: Default::default(),
             sharing: None,
+            remote: None,
             links,
             chart: None,
         })))
@@ -256,6 +260,9 @@ impl File {
         cx: &App,
     ) -> Result<Option<String>> {
         let warning = self.write_file(destination, versions, cx)?;
+        if destination.is_some() {
+            *self.remote_mut() = None
+        }
         Ok(match self.clear_snapshot() {
             Ok(()) => warning,
             Err(e) => Some(format!("Saved, but couldn’t remove recovery copy · {e}")),
@@ -295,14 +302,7 @@ impl File {
                     warning = storage::save(path, n.original, &bytes, versions)?;
                 }
                 n.original = Some(blake3::hash(&bytes));
-                match &mut n.model {
-                    Model::Sheet(s) => s.mark_saved(),
-                    Model::Slides(v) => v.mark_saved(),
-                    Model::Source { saved, state, .. } => {
-                        *saved = blake3::hash(state.read(cx).value().as_bytes())
-                    }
-                    Model::Picture(p) => p.mark_saved(),
-                }
+                n.mark_saved(cx);
                 Ok(warning)
             }
         }
@@ -340,5 +340,18 @@ impl Native {
             Model::Source { state, format, .. } => format.encode(&state.read(cx).value()),
             Model::Picture(p) => p.bytes(&extension(&self.name))?,
         })
+    }
+}
+
+impl Native {
+    pub fn mark_saved(&mut self, cx: &App) {
+        match &mut self.model {
+            Model::Sheet(s) => s.mark_saved(),
+            Model::Slides(v) => v.mark_saved(),
+            Model::Source { saved, state, .. } => {
+                *saved = blake3::hash(state.read(cx).value().as_bytes())
+            }
+            Model::Picture(p) => p.mark_saved(),
+        }
     }
 }

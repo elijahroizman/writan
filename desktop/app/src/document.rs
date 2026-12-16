@@ -11,6 +11,7 @@ pub struct Tab {
     pub links: crate::links::Links,
     pub draft: crate::recovery::Draft,
     pub sharing: Option<crate::sharing::Live>,
+    pub remote: Option<crate::computers::Origin>,
     pub name: String,
     pub path: Option<PathBuf>,
     original: Option<blake3::Hash>,
@@ -31,6 +32,7 @@ impl Tab {
         Self {
             draft: Default::default(),
             sharing: None,
+            remote: None,
             links: Default::default(),
             name: "Untitled.docx".into(),
             path: None,

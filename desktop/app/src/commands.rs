@@ -199,6 +199,9 @@ impl Workspace {
         }
     }
     pub fn apply_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.apply_computer_dialog(w, cx) {
+            return;
+        }
         if self.is_sharing_dialog() {
             return self.sharing_dialog(w, cx);
         }

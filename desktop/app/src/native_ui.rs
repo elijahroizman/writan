@@ -10,11 +10,22 @@ fn group(title: &'static str, commands: &[&'static str], cx: &Context<Workspace>
 }
 impl Workspace {
     pub(super) fn native_body(
-        &self,
+        &mut self,
         [left, right]: [bool; 2],
         w: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
+        let dimensions = if right
+            && let Some(Native {
+                model: Model::Sheet(v),
+                ..
+            }) = self.tabs[self.active].native()
+        {
+            let g = v.grid(v.selection().sheet);
+            (g.rows, g.cols)
+        } else {
+            (0, 0)
+        };
         let tab = &self.tabs[self.active];
         w.set_window_title(&format!("{} — Writan", tab.title()));
         let File::Other(n) = tab else { unreachable!() };
@@ -146,6 +157,8 @@ impl Workspace {
                                     ("Italic", info.italic),
                                     ("Underline", info.underline),
                                     ("Strikethrough", info.strike),
+                                    ("Baseline", info.color.is_some()),
+                                    ("PaintBucket", info.fill.is_some()),
                                 ],
                                 cx,
                             )),
@@ -157,15 +170,34 @@ impl Workspace {
                                     ("AlignLeft", info.align.as_deref() == Some("left")),
                                     ("AlignCenter", info.align.as_deref() == Some("center")),
                                     ("AlignRight", info.align.as_deref() == Some("right")),
+                                    (
+                                        "AlignVerticalJustifyStart",
+                                        info.valign.as_deref() == Some("top"),
+                                    ),
+                                    (
+                                        "AlignVerticalJustifyCenter",
+                                        info.valign.as_deref() == Some("center"),
+                                    ),
+                                    (
+                                        "AlignVerticalJustifyEnd",
+                                        info.valign.as_deref().unwrap_or("bottom") == "bottom",
+                                    ),
                                 ],
                                 cx,
                             ))
                             .child(
-                                row().justify_between().children(
-                                    ["Borders", "Wrap", "Merge"]
-                                        .into_iter()
-                                        .map(|cmd| button(cmd, cx).px(px(8.)).child(cmd)),
-                                ),
+                                row()
+                                    .justify_between()
+                                    .child(item("Borders", "Grid2X2", cx))
+                                    .child(
+                                        item("Wrap", "WrapText", cx)
+                                            .when(info.wrap, |e| e.bg(rgb(0xe9f0ff))),
+                                    )
+                                    .child(item(
+                                        if info.merged { "Unmerge" } else { "Merge" },
+                                        "Merge",
+                                        cx,
+                                    )),
                             ),
                     )
                     .child(if n.chart.is_some_and(|j| j < s.sheets()[i].charts.len()) {
@@ -185,29 +217,93 @@ impl Workspace {
                             cx,
                         )
                     } else {
-                        card("Chart")
-                            .child(button("Insert chart", cx).px(px(8.)).child("Insert chart"))
+                        card("Chart").child(item("Insert chart", "ChartColumn", cx))
                     })
-                    .child(card("Table").child(item("Make table", "Table", cx)))
-                    .child(group(
-                        "Rows and columns",
-                        &[
-                            "Row above",
-                            "Row below",
-                            "Column left",
-                            "Column right",
-                            "Delete row",
-                            "Delete column",
-                            "Fit columns",
-                            "Clear",
-                        ],
-                        cx,
-                    ))
+                    .child(
+                        if let Some(table) = s.table_at(
+                            i,
+                            office_core::model::CellRef::new(sel.focus.0, sel.focus.1),
+                        ) {
+                            card("Table")
+                                .child(field("Rename table", table.name, cx))
+                                .child(table.range)
+                        } else {
+                            card("Table").child(item("Make table", "Table", cx))
+                        },
+                    )
+                    .children(
+                        ["Conditional formatting", "Data validation"]
+                            .into_iter()
+                            .map(|name| {
+                                button(name, cx)
+                                    .bg(white())
+                                    .h(px(38.))
+                                    .px(px(12.))
+                                    .gap(px(6.))
+                                    .text_color(rgb(MUTED))
+                                    .child(name)
+                                    .child(icon("ChevronRight").size(px(13.)))
+                            }),
+                    )
+                    .child(
+                        card("Rows and columns")
+                            .child(
+                                row()
+                                    .child(item("Row above", "ArrowUpToLine", cx))
+                                    .child(item("Row below", "ArrowDownToLine", cx)),
+                            )
+                            .child(
+                                row()
+                                    .child(item("Column left", "ArrowLeftToLine", cx))
+                                    .child(item("Column right", "ArrowRightToLine", cx)),
+                            )
+                            .child(row().child(item("Delete row", "Minus", cx)).child(item(
+                                "Delete column",
+                                "Minus",
+                                cx,
+                            )))
+                            .child(
+                                row().gap(px(6.)).children(
+                                    [("Rows", dimensions.0), ("Columns", dimensions.1)]
+                                        .into_iter()
+                                        .map(|(cmd, n)| {
+                                            button(cmd, cx)
+                                                .flex_1()
+                                                .bg(rgb(FIELD))
+                                                .gap(px(8.))
+                                                .px(px(9.))
+                                                .child(cmd)
+                                                .child(
+                                                    div().text_color(rgb(INK)).child(n.to_string()),
+                                                )
+                                        }),
+                                ),
+                            ),
+                    )
                     .child(group(
                         "Sheet",
-                        &["Rename sheet", "Delete sheet", "Find", "Replace"],
+                        &[
+                            "Rename sheet",
+                            "Delete sheet",
+                            "Fit columns",
+                            "Clear",
+                            "Find",
+                            "Replace",
+                        ],
                         cx,
                     ));
+                if let Some(validation) = info.validation {
+                    if let Some(prompt) = validation.prompt {
+                        panel = panel.child(card("Input message").child(prompt))
+                    }
+                    if let Some(list) = validation.list {
+                        panel = panel.child(card("Choose a value").children(
+                            list.into_iter().enumerate().map(|(index, value)| {
+                                button(format!("Choose value {index}"), cx).child(value)
+                            }),
+                        ))
+                    }
+                }
             }
             Model::Slides(v) => {
                 list = Some(("Slide", v.selection().active, v.slides().len()));
@@ -230,55 +326,111 @@ impl Workspace {
                                 }),
                         ),
                     );
+                let index = v.selection().active;
+                let slide = &v.slides()[index];
+                let transition = office_slides::transition(slide)
+                    .map(|t| t.kind)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "None".into());
+                let named = |cmd: &'static str, label: &'static str, ico: &'static str| {
+                    button(cmd, cx)
+                        .flex_1()
+                        .px(px(7.))
+                        .gap(px(8.))
+                        .child(icon(ico).text_color(rgb(MUTED)))
+                        .child(label)
+                };
                 panel = panel
                     .child(
                         card("Insert")
-                            .child(row().child(item("Text box", "FileText", cx)).child(item(
-                                "Rectangle",
-                                "Square",
-                                cx,
-                            )))
                             .child(
                                 row()
-                                    .child(item("Insert table", "Table", cx))
+                                    .child(item("Text box", "Type", cx))
+                                    .child(item("Shape", "Shapes", cx)),
+                            )
+                            .child(
+                                row()
+                                    .child(named("Insert table", "Table", "Table"))
                                     .child(item("Image", "Image", cx)),
                             )
-                            .child(row().child(item("Excel", "FileSpreadsheet", cx)))
-                            .child(row().child(item("Equation", "Sigma", cx)).child(item(
+                            .child(
+                                row()
+                                    .child(item("Excel", "FileSpreadsheet", cx))
+                                    .child(item("Video", "Video", cx)),
+                            )
+                            .child(row().child(item("Equation", "Sigma", cx)).child(named(
                                 "New slide",
+                                "Slide",
                                 "Plus",
-                                cx,
                             ))),
                     )
-                    .child(group(
-                        "Slide",
-                        &[
-                            "Duplicate slide",
-                            "Delete slide",
-                            "Move up",
-                            "Move down",
-                            "Hide slide",
-                        ],
-                        cx,
+                    .child(
+                        card("Slide")
+                            .child(
+                                row()
+                                    .absolute()
+                                    .top(px(10.))
+                                    .right(px(12.))
+                                    .text_color(rgb(MUTED))
+                                    .child(format!("{} of {}", index + 1, v.slides().len())),
+                            )
+                            .child(
+                                row()
+                                    .justify_between()
+                                    .child(tool("Duplicate slide", "Copy", cx))
+                                    .child(
+                                        tool("Move up", "ArrowUpToLine", cx)
+                                            .when(index == 0, |b| b.opacity(0.35)),
+                                    )
+                                    .child(
+                                        tool("Move down", "ArrowDownToLine", cx)
+                                            .when(index + 1 == v.slides().len(), |b| {
+                                                b.opacity(0.35)
+                                            }),
+                                    )
+                                    .child(tool(
+                                        "Hide slide",
+                                        if slide.hidden { "Eye" } else { "EyeOff" },
+                                        cx,
+                                    ))
+                                    .child(tool("Delete slide", "Trash2", cx)),
+                            ),
+                    )
+                    .child(
+                        card("Transition")
+                            .child(field("Transition", transition, cx))
+                            .child(item("Use on every slide", "Copy", cx)),
+                    )
+                    .child(card("Design").child(
+                        row().child(item("Theme", "Palette", cx)).child(item(
+                            "Layout",
+                            "LayoutTemplate",
+                            cx,
+                        )),
                     ))
-                    .child(group(
-                        "Transition",
-                        &["None", "Fade", "Push", "Wipe", "Use on every slide"],
-                        cx,
-                    ));
-                panel = panel.child(
-                    card("Present")
-                        .child(
-                            button("Play from this slide", cx)
-                                .px(px(8.))
-                                .child("▷  Play from this slide"),
-                        )
-                        .child(
-                            button("Play from start", cx)
-                                .px(px(8.))
-                                .child("▷  Play from start"),
+                    .child(
+                        button("Linked Excel", cx)
+                            .bg(white())
+                            .h(px(38.))
+                            .px(px(12.))
+                            .gap(px(6.))
+                            .text_color(rgb(MUTED))
+                            .child("Linked Excel")
+                            .child(icon("ChevronRight").size(px(13.))),
+                    )
+                    .child(
+                        card("Present")
+                            .child(item("Play from this slide", "Play", cx))
+                            .child(item("Play from start", "Play", cx)),
+                    )
+                    .child(
+                        card("Check").child(
+                            button("Check layout", cx)
+                                .bg(rgb(FIELD))
+                                .justify_center()
+                                .child("Check layout"),
                         ),
-                );
+                    );
                 if !v.selection().frames.is_empty() {
                     panel = panel
                         .child(
@@ -287,7 +439,17 @@ impl Workspace {
                                     &[("Bold", false), ("Italic", false), ("Underline", false)],
                                     cx,
                                 ))
-                                .child(button("Edit text", cx).child("Edit text")),
+                                .child(row().child(item("Bullets", "List", cx)).child(item(
+                                    "Numbering",
+                                    "ListOrdered",
+                                    cx,
+                                )))
+                                .child(
+                                    row()
+                                        .child(item("Edit text", "Type", cx))
+                                        .child(item("Link", "Link", cx)),
+                                )
+                                .child(row().child(item("Open link", "Link", cx))),
                         )
                         .child(group(
                             "Arrange",
@@ -698,7 +860,13 @@ impl Workspace {
             p.stroke.push(coord)
         }
     }
-    pub(super) fn finish_pen(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn finish_gesture(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
+            && n.finish_sheet_drag()
+        {
+            self.redraw(w, cx);
+            return;
+        }
         if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
             && let Model::Picture(p) = &mut n.model
             && !p.stroke.is_empty()

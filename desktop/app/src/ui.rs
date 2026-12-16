@@ -924,6 +924,7 @@ impl Workspace {
                     "Plain text (.txt)",
                 ],
             ),
+            "Computers" => (12., 38., &[]),
             "Share" => (
                 -1.,
                 38.,
@@ -936,6 +937,90 @@ impl Workspace {
             "Connecting" => (-1., 38., &["Stop sharing"]),
             "Hosting" => (-1., 38., &["Copy join code", "Stop sharing"]),
             "Guest" => (-1., 38., &["Leave session"]),
+            "Shape" => (
+                -1.,
+                96.,
+                &[
+                    "Rectangle",
+                    "Rounded rectangle",
+                    "Ellipse",
+                    "Triangle",
+                    "Diamond",
+                    "Arrow",
+                    "Star",
+                    "Heart",
+                    "Hexagon",
+                    "Line",
+                ],
+            ),
+            "Transition" => (
+                -1.,
+                252.,
+                &[
+                    "None",
+                    "Fade",
+                    "Push",
+                    "Wipe",
+                    "Split",
+                    "Cover",
+                    "Cut transition",
+                    "Dissolve",
+                    "Zoom",
+                    "Blinds",
+                    "Checker",
+                    "Circle",
+                    "Comb",
+                    "Diamond transition",
+                    "Plus transition",
+                    "Random",
+                    "Wedge",
+                    "Wheel",
+                    "Duration (s)",
+                    "Advance after (s)",
+                ],
+            ),
+            "Theme" | "Layout" | "Slide checks" => (-1., 135., &[]),
+            "Borders" => (
+                -1.,
+                245.,
+                &[
+                    "All borders",
+                    "Outside borders",
+                    "Bottom border",
+                    "No borders",
+                ],
+            ),
+            "Conditional formatting" => (
+                -1.,
+                120.,
+                &[
+                    "Greater than",
+                    "Less than",
+                    "Equal to",
+                    "Between",
+                    "Text contains",
+                    "Duplicate values",
+                    "Unique values",
+                    "Above average",
+                    "Below average",
+                    "Color scale",
+                    "Data bars",
+                    "Formula rule",
+                ],
+            ),
+            "Data validation" => (
+                -1.,
+                180.,
+                &[
+                    "List of values",
+                    "Whole numbers",
+                    "Decimal numbers",
+                    "Date range",
+                    "Text length",
+                    "Custom formula",
+                    "Clear validation",
+                ],
+            ),
             "Updates" => (8., 38., &["Download update"]),
             "File" => (
                 8.,
@@ -945,6 +1030,7 @@ impl Workspace {
                     "Duplicate tab",
                     "Open",
                     "Open folder",
+                    "Computers",
                     "Join shared file…",
                     "Close folder",
                     "Save",
@@ -1010,6 +1096,21 @@ impl Workspace {
             .top(px(y))
             .id("list")
             .overflow_y_scroll();
+        if self.menu == "Computers" {
+            list = list
+                .left(px(12.))
+                .top(px(38.))
+                .w(px(365.))
+                .max_h(relative(0.8));
+            for (index, entry) in self.computers.entries.iter().enumerate() {
+                list = list.child(
+                    button(format!("Computer action {index}"), cx)
+                        .px(px(10.))
+                        .min_h(px(32.))
+                        .child(div().truncate().child(entry.label.clone())),
+                );
+            }
+        }
         if self.menu == "Excel" {
             list=list.child("Link a selection from an open workbook. The document will include the workbook path.").children(self.excel_menu().into_iter().map(|(cmd,label)|button(cmd,cx).min_h(px(34.)).child(label)));
         }
@@ -1081,12 +1182,66 @@ impl Workspace {
                 )
             }
         }
+        if self.menu == "Conditional formatting"
+            && let Some(File::Other(n)) = self.tabs.get(self.active)
+            && let Model::Sheet(s) = &n.model
+        {
+            for rule in s.conditional_rules(s.selection().sheet) {
+                let text = format!("{} · {}", rule.spec.range, rule.spec.kind);
+                list = list
+                    .child(div().p(px(6.)).child(text))
+                    .child(button(format!("Delete rule {}", rule.id), cx).child("Delete rule"));
+            }
+        }
+        if let Some(File::Other(n)) = self.tabs.get(self.active)
+            && let Model::Slides(v) = &n.model
+        {
+            match self.menu.as_str() {
+                "Theme" => {
+                    if v.can_apply_theme() {
+                        for name in office_slides::view::SlidesView::theme_names() {
+                            list = list
+                                .child(button(format!("Theme {name}"), cx).px(px(8.)).child(name));
+                        }
+                    } else {
+                        list = list.child("Theme changes are unavailable while sharing.")
+                    }
+                }
+                "Layout" => {
+                    for info in v.layout_infos() {
+                        list = list.child(
+                            button(format!("Layout {}", info.path), cx)
+                                .px(px(8.))
+                                .child(info.name),
+                        );
+                    }
+                }
+                "Slide checks" => {
+                    list = list.w(px(325.));
+                    if self.slide_checks.is_empty() {
+                        list = list.child("No slide layout issues found.")
+                    }
+                    for (index, (slide, _, description)) in self.slide_checks.iter().enumerate() {
+                        list = list.child(
+                            button(format!("Show issue {index}"), cx)
+                                .min_h(px(46.))
+                                .child(format!("Slide {} · {description}", slide + 1)),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
         for &name in items {
-            list = list.child(
-                button(format!("{}:{name}", self.menu), cx)
-                    .px(px(10.))
-                    .child(name),
-            )
+            let cmd = if matches!(
+                self.menu.as_str(),
+                "Borders" | "Conditional formatting" | "Data validation" | "Shape" | "Transition"
+            ) {
+                name.to_owned()
+            } else {
+                format!("{}:{name}", self.menu)
+            };
+            list = list.child(button(cmd, cx).px(px(10.)).child(name))
         }
         if matches!(self.menu.as_str(), "Hosting" | "Guest")
             && let Some(tab) = self.tabs.get(self.active)
@@ -1273,7 +1428,7 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|a, _, w, cx| {
                     a.dragging = false;
-                    a.finish_pen(w, cx)
+                    a.finish_gesture(w, cx)
                 }),
             )
             .child(self.header(w, cx))

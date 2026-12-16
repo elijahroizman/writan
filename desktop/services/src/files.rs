@@ -162,9 +162,9 @@ pub fn path_info(path: String) -> PathInfo {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirEntry {
-    name: String,
-    pub(crate) path: String,
-    is_dir: bool,
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
 }
 
 /// Folders a document app has no business listing: hidden ones, version control, dependencies.

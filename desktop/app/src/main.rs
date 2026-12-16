@@ -15,6 +15,7 @@ mod terminal;
 mod tools;
 use file::{File, Model, Native};
 mod commands;
+mod computers;
 mod convert;
 mod document;
 mod icons;
@@ -36,6 +37,8 @@ use paint::Host;
 use std::path::PathBuf;
 
 struct Workspace {
+    computers: computers::Browser,
+    slide_checks: Vec<(usize, u32, String)>,
     approvals: Option<writan_services::Services>,
     focus: FocusHandle,
     tabs: Vec<File>,
@@ -77,6 +80,7 @@ impl Workspace {
         self.menu.clear();
         self.dialog = None;
         self.versions.clear();
+        self.slide_checks.clear();
         self.review = Default::default();
         self.dragging = false;
         self.focus_editor(window, cx);
@@ -189,6 +193,9 @@ impl Workspace {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
+        if cmd == "Save" && tab.remote().is_some() {
+            return self.save_remote(window, cx);
+        }
         if cmd == "Save" && tab.path().is_some() {
             self.status = match self.tabs[index].save(None, self.prefs.versions().as_deref(), cx) {
                 Ok(warning) => warning.unwrap_or_default(),
@@ -307,7 +314,7 @@ impl Workspace {
                     self.status = e.to_string()
                 }
             }
-            "Excel" => self.menu = cmd.into(),
+            "Excel" | "Linked Excel" => self.menu = "Excel".into(),
             _ if cmd.starts_with("Excel ") && cmd != "Excel (.xlsx)" => {
                 match self.excel_action(&cmd[6..]) {
                     Ok(()) => {
@@ -335,6 +342,8 @@ impl Workspace {
                     self.status = e.to_string()
                 }
             }
+            "Computers" => self.show_computers(window, cx),
+            _ if cmd.starts_with("Computer action ") => self.computer_action(cmd, window, cx),
             "Settings" => self.menu = cmd.into(),
             "Toggle history" => {
                 self.prefs.history = !self.prefs.history;
@@ -829,6 +838,8 @@ fn main() {
                     let focus = cx.focus_handle();
                     focus.focus(w, cx);
                     let mut app = Workspace {
+                        computers:Default::default(),
+                        slide_checks:Vec::new(),
                         approvals:None,
                         focus,
                         tabs: vec![],
