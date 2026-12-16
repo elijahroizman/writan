@@ -14,7 +14,8 @@ js-sys.workspace = true
 metafile-core.workspace = true
 metafile-emf.workspace = true
 metafile-svg.workspace = true
-png.workspace = true
+# 0.18 adds 14 KB to this engine.
+png = "0.17"
 tiff.workspace = true
 wasm-bindgen.workspace = true
 wmf-core.workspace = true

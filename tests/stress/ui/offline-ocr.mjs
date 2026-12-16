@@ -55,7 +55,7 @@ async function startPreview() {
   if (await previewReady()) return async () => {}
   assert(existsSync(path.join(root, 'dist/index.html')), 'Run VITE_TEST_HOOKS=1 npm run build first.')
   // Invoke the same Vite executable as npx, so closing the child also closes preview on Windows.
-  const child = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--bypass-lock', '--host', host, '--port', port, '--strictPort'], {
+  const child = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', host, '--port', port, '--strictPort'], {
     cwd: root,
     stdio: ['ignore', 'pipe', 'pipe'],
   })

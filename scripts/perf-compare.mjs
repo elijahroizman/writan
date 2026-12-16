@@ -232,7 +232,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 
 /** Serves one build with Vite's preview server, once that server says it is listening. */
 async function serve(dir, port) {
-  const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--bypass-lock', '--host', HOST, '--port', String(port), '--strictPort', '--outDir', dir], {
+  const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', HOST, '--port', String(port), '--strictPort', '--outDir', dir], {
     cwd: root,
     stdio: ['ignore', 'pipe', 'pipe'],
   })

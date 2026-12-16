@@ -350,7 +350,7 @@ try {
     throw new Error('Missing build. Run VITE_TEST_HOOKS=1 npm run build first.')
   }
   await checkPort()
-  const server = launch(['node_modules/vite/bin/vite.js', 'preview', '--bypass-lock', '--host', host, '--port', String(port), '--strictPort'])
+  const server = launch(['node_modules/vite/bin/vite.js', 'preview', '--host', host, '--port', String(port), '--strictPort'])
   const stopped = server.finished.then(() => { throw new Error('Vite preview stopped during browser tests') })
   stopped.catch(() => {})
 

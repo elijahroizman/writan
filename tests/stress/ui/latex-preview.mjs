@@ -11,7 +11,7 @@ import { launch, start, open, check, done, shot, TMP } from './harness.mjs'
 const ROOT = resolve(import.meta.dirname, '../../..')
 const SAMPLES = resolve(import.meta.dirname, '../samples')
 if (!existsSync(join(ROOT, 'plugins/latex/dist/index.js'))) {
-  execFileSync(process.execPath, [join(ROOT, 'node_modules/vite/bin/vite.js'), 'build', '--bypass-lock', '--config', 'plugins/latex/vite.config.ts', '--logLevel', 'warn'], { cwd: ROOT, stdio: 'inherit' })
+  execFileSync(process.execPath, [join(ROOT, 'node_modules/vite/bin/vite.js'), 'build', '--config', 'plugins/latex/vite.config.ts', '--logLevel', 'warn'], { cwd: ROOT, stdio: 'inherit' })
 }
 
 const dir = join(TMP, `latex-preview-${process.pid}`)

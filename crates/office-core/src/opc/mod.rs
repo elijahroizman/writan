@@ -109,7 +109,7 @@ impl Package {
                 .filter(|t| *t <= MAX_SIZE)
                 .ok_or_else(|| Error::Zip("the file is too large once decompressed".into()))?;
             // Some writers separate folders with `\`, as Windows paths do; Office reads them.
-            let name = file.name()?.replace('\\', "/").trim_start_matches('/').to_string();
+            let name = file.name().replace('\\', "/").trim_start_matches('/').to_string();
             if name.eq_ignore_ascii_case(content_types::PART) {
                 content_types_entry = Some(i);
             } else {
@@ -154,7 +154,7 @@ impl Package {
         let mut copy = |zip: &mut ZipWriter<_>, entry: usize, name: &str| -> Result<()> {
             let archive = source.as_mut().expect("parts with an entry come from a source zip");
             let file = archive.by_index_raw(entry)?;
-            if file.name()? == name {
+            if file.name() == name {
                 zip.raw_copy_file(file)?;
             } else {
                 zip.raw_copy_file_rename(file, name)?;
@@ -190,11 +190,7 @@ impl Package {
         // that inflates past its own can't get round that.
         let declared = file.size();
         if declared > limit {
-            return Err(Error::Zip(format!(
-                "{} is too large to open (over {} MB decompressed)",
-                file.name().unwrap_or_default(),
-                limit >> 20
-            )));
+            return Err(Error::Zip(format!("{} is too large to open (over {} MB decompressed)", file.name(), limit >> 20)));
         }
         let mut out = Vec::with_capacity(declared.min(1 << 24) as usize);
         file.take(declared + 1).read_to_end(&mut out).map_err(|e| Error::Zip(e.to_string()))?;
