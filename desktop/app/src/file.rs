@@ -37,6 +37,7 @@ pub enum Model {
     Source {
         state: Entity<EditorState>,
         _changes: Subscription,
+        preview: Option<crate::markdown::Preview>,
         saved: blake3::Hash,
         format: SourceFormat,
         mode: SourceMode,
@@ -197,6 +198,9 @@ impl File {
             "md" | "markdown" | "txt" | "tex" => {
                 let (format, value) = SourceFormat::read(data.as_deref().unwrap_or_default())?;
                 let saved = blake3::hash(value.as_bytes());
+                let preview = matches!(ext.as_str(), "md" | "markdown")
+                    .then(|| crate::markdown::Preview::new(&value, cx));
+                let view = preview.as_ref().map(|preview| preview.view.clone());
                 let state = cx.new(|cx| {
                     EditorState::new(w, cx)
                         .searchable(true)
@@ -204,14 +208,19 @@ impl File {
                         .soft_wrap(true)
                         .default_value(value)
                 });
-                let changes = cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
+                let changes = cx.subscribe(&state, move |_, editor, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
+                        if let Some(view) = &view {
+                            let value = editor.read(cx).value();
+                            view.update(cx, |v, cx| v.set_text(&value, cx));
+                        }
                         cx.notify()
                     }
                 });
                 Model::Source {
                     state,
                     _changes: changes,
+                    preview,
                     saved,
                     format,
                     mode: if path.is_some() && matches!(ext.as_str(), "md" | "markdown") {

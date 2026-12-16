@@ -9571,6 +9571,7 @@ dependencies = [
  "brotli-decompressor 6.4.2",
  "dirs",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui_platform",
  "hayro",

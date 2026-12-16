@@ -585,7 +585,12 @@ impl Workspace {
                     footer = footer.child(format!("{width} × {height}"))
                 }
             }
-            Model::Source { state, mode, .. } => {
+            Model::Source {
+                state,
+                mode,
+                preview,
+                ..
+            } => {
                 use file::SourceMode;
                 let md = matches!(file::extension(&n.name).as_str(), "md" | "markdown");
                 let value = state.read(cx).value();
@@ -634,6 +639,16 @@ impl Workspace {
                     .rounded(px(10.))
                     .mt(px(8.))
                     .mr(px(8.));
+                if *mode == SourceMode::Read && state.focus_handle(cx).is_focused(w) {
+                    content = content.child(
+                        div()
+                            .absolute()
+                            .size(px(1.))
+                            .overflow_hidden()
+                            .opacity(0.)
+                            .child(gpui_component::input::Editor::new(state).size_full()),
+                    );
+                }
                 if *mode != SourceMode::Read {
                     content = content.child(
                         div()
@@ -644,26 +659,10 @@ impl Workspace {
                             .child(gpui_component::input::Editor::new(state).size_full()),
                     );
                 }
-                if *mode != SourceMode::Edit {
-                    content = content.child(
-                        div()
-                            .id("preview")
-                            .h_full()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_y_scroll()
-                            .child(
-                                col()
-                                    .mx_auto()
-                                    .w_full()
-                                    .max_w(px(740.))
-                                    .py(px(40.))
-                                    .px(px(36.))
-                                    .text_size(px(16.))
-                                    .line_height(px(26.))
-                                    .child(gpui_component::text::markdown(value)),
-                            ),
-                    );
+                if *mode != SourceMode::Edit
+                    && let Some(preview) = preview
+                {
+                    content = content.child(preview.render(state));
                 }
                 return body.child(center.child(content).child(footer));
             }

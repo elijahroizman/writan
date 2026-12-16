@@ -8,17 +8,73 @@ impl Workspace {
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return;
         };
-        if let Model::Source { state, mode, .. } = &mut n.model {
+        if let Model::Source {
+            state,
+            mode,
+            preview,
+            ..
+        } = &mut n.model
+        {
             use gpui_component::input;
             if let Some(offset) = cmd
                 .strip_prefix("Heading ")
                 .and_then(|s| s.parse::<usize>().ok())
             {
-                *mode = SourceMode::Edit;
-                state.update(cx, |e, cx| e.set_selected_range(offset..offset, cx));
-                state.focus_handle(cx).focus(w, cx);
+                if *mode != SourceMode::Edit
+                    && let Some(preview) = preview
+                {
+                    let source = state.read(cx).value();
+                    let title = source.get(offset..).unwrap_or_default();
+                    let content = title.trim_start().trim_start_matches('#').trim_start();
+                    preview.jump(offset + title.len() - content.len(), cx);
+                }
+                if *mode != SourceMode::Read {
+                    state.update(cx, |e, cx| e.set_selected_range(offset..offset, cx));
+                    state.focus_handle(cx).focus(w, cx);
+                }
                 cx.notify();
                 return;
+            }
+            if *mode == SourceMode::Read
+                && let Some(preview) = preview
+            {
+                match cmd {
+                    "Undo" | "Redo" => {
+                        // Route history through the editor even while the preview
+                        // is the only visible pane. Wait for its dispatch node.
+                        let editor = state.focus_handle(cx);
+                        let restore = self.focus.clone();
+                        let undo = cmd == "Undo";
+                        editor.focus(w, cx);
+                        cx.notify();
+                        w.on_next_frame(move |w, cx| {
+                            if !editor.is_focused(w) {
+                                return;
+                            }
+                            if undo {
+                                editor.dispatch_action(&input::Undo, w, cx)
+                            } else {
+                                editor.dispatch_action(&input::Redo, w, cx)
+                            }
+                            restore.focus(w, cx);
+                            w.refresh();
+                        });
+                        return;
+                    }
+                    "Copy" => {
+                        let text = preview.view.read(cx).selected_text();
+                        if !text.is_empty() {
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+                        }
+                        return;
+                    }
+                    "Select All" => {
+                        preview.view.update(cx, |v, cx| v.select_all(cx));
+                        return;
+                    }
+                    "Cut" | "Paste" => return,
+                    _ => {}
+                }
             }
             match cmd {
                 "Find" | "Replace" => {
@@ -237,7 +293,18 @@ impl Workspace {
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return;
         };
-        if matches!(n.model, Model::Source { .. }) {
+        if let Model::Source { mode, .. } = &n.model {
+            if *mode == SourceMode::Read && (k.modifiers.control || k.modifiers.platform) {
+                let command = match k.key.as_str() {
+                    "z" if k.modifiers.shift => "Redo",
+                    "z" => "Undo",
+                    "y" => "Redo",
+                    "c" => "Copy",
+                    "a" => "Select All",
+                    _ => return,
+                };
+                self.native_command(command, w, cx)
+            }
             return;
         }
         let key = k.key.as_str();

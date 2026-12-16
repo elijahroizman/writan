@@ -7,6 +7,7 @@ mod flatten;
 mod folders;
 mod forms;
 mod links;
+mod markdown;
 mod native;
 mod picture;
 mod recovery;
