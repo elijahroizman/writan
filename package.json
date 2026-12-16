@@ -16,7 +16,7 @@
     "test:repo": "node scripts/test-repo.mjs",
     "test:browser": "node scripts/test-browser.mjs",
     "app:dev": "cargo run --locked --manifest-path desktop/app/Cargo.toml --",
-    "app:build": "cargo build --locked --release --manifest-path desktop/app/Cargo.toml",
+    "app:build": "node scripts/build-desktop.mjs",
     "licenses": "node scripts/licenses.mjs",
     "plugin:new": "node scripts/new-plugin.mjs",
     "plugins": "vite build --config plugins/latex/vite.config.ts",

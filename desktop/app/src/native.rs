@@ -650,10 +650,7 @@ impl Native {
                         bail!("Enter a LaTeX expression")
                     }
                     if !office_math::has_font() {
-                        office_math::set_font(
-                            include_bytes!("../../../src/engine/fonts/math/latinmodern-math.otf")
-                                .to_vec(),
-                        );
+                        office_math::set_font(crate::paint::math_font());
                     }
                     let math = office_math::tex::parse(text, true).map_err(anyhow::Error::msg)?;
                     let eq =

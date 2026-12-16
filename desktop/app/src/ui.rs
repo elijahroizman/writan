@@ -1351,9 +1351,7 @@ impl Render for Workspace {
             w.set_window_title(&format!("{} — Writan", t.title()));
             t.doc.layout(&mut Host(w.text_system().clone()));
             if office_math::font_wanted() && !office_math::has_font() {
-                office_math::set_font(
-                    include_bytes!("../../../src/engine/fonts/math/latinmodern-math.otf").to_vec(),
-                );
+                office_math::set_font(crate::paint::math_font());
                 t.doc.fonts_changed();
                 t.doc.layout(&mut Host(w.text_system().clone()));
             }

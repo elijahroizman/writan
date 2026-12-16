@@ -4,7 +4,14 @@ version = "1.1.0"
 edition = "2024"
 publish = false
 
+[build-dependencies]
+brotli = "8"
+
 [dependencies]
+# Retain info, warnings and errors. Only debug builds enable dependency trace logging.
+log = { version = "0.4", features = ["release_max_level_info"] }
+tracing = { version = "0.1", features = ["release_max_level_info"] }
+brotli-decompressor = "6.4"
 writan-services = { path = "../services" }
 writan-spelling = { path = "../spelling" }
 writan-history = { path = "../history" }
@@ -55,6 +62,10 @@ panic = "abort"
 codegen-units = 1
 
 [patch.crates-io]
+gpui_platform_linux = { path = "../vendor/gpui_platform_linux" }
+gpui = { path = "../vendor/gpui" }
+cosmic-text = { path = "../vendor/cosmic-text" }
+hayro-cmap = { path = "../vendor/hayro-cmap" }
 notify-rust = { path = "../vendor/notify-rust" }
 gpui_renderer_wgpu = { path = "../vendor/gpui_renderer_wgpu" }
 

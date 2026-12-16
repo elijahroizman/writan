@@ -8,6 +8,7 @@ on:
       - 'crates/**'
       - '!crates/collab-wasm/**'
       - 'scripts/engine.mjs'
+      - 'scripts/build-desktop.mjs'
       - 'scripts/wasm-tools.mjs'
       - 'desktop/services/**'
       - 'desktop/vendor/**'
@@ -73,4 +74,4 @@ jobs:
           shared-key: release${{ matrix.target && format('-{0}', matrix.target) || '' }}
           workspaces: desktop/app
       - name: Warm the native release cache
-        run: cargo build --locked --release --manifest-path desktop/app/Cargo.toml ${{ matrix.args }}
+        run: node scripts/build-desktop.mjs ${{ matrix.args }}

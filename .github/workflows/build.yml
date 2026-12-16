@@ -135,7 +135,7 @@ jobs:
           chmod 600 "$key_file"
           echo "APPLE_API_KEY_PATH=$key_file" >> "$GITHUB_ENV"
       - name: Build the native application
-        run: cargo build --locked --release --manifest-path desktop/app/Cargo.toml ${{ matrix.args }}
+        run: node scripts/build-desktop.mjs ${{ matrix.args }}
       - name: Install NSIS
         if: runner.os == 'Windows'
         shell: pwsh

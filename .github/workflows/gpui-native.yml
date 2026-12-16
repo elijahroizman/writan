@@ -4,6 +4,7 @@ on:
     branches: [t3/experimental-gpui-rewrite]
     paths:
       - scripts/package-desktop.py
+      - scripts/build-desktop.mjs
       - scripts/check-windows-install.ps1
       - desktop/vendor/**
       - desktop/history/**
@@ -11,6 +12,7 @@ on:
       - desktop/spelling/**
       - crates/office-*/src/**
       - desktop/app/src/**
+      - desktop/app/build.rs
       - desktop/app/bench/*.py
       - desktop/app/Cargo.*
       - .github/workflows/gpui-native.yml
@@ -65,7 +67,7 @@ jobs:
         with:
           key: ${{ matrix.target }}
           workspaces: desktop/app
-      - run: cargo build --locked --release --target ${{ matrix.target }}
+      - run: node ../../scripts/build-desktop.mjs --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
           name: gpui-${{ matrix.target }}

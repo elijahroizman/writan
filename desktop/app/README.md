@@ -7,13 +7,14 @@ Use disposable copies of documents during validation.
 
 ## Run the desktop app
 
-From the repository root with a current stable Rust toolchain, Python and a desktop supported by GPUI, run these commands.
+From the repository root with a current stable Rust toolchain, Node, Python and a desktop supported by GPUI, run these commands.
 
 ```sh
 python3 tests/stress/perf/generate.py
 cd desktop/app
 cargo test --locked
-cargo run --locked --release -- ../../tests/stress/perf/generated/normal-document.docx
+node ../../scripts/build-desktop.mjs
+./target/release/writan ../../tests/stress/perf/generated/normal-document.docx
 python3 bench/workspace.py target/release/writan ../../tests/stress/perf/generated
 ```
 

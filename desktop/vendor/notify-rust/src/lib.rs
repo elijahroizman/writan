@@ -93,8 +93,6 @@
 //! | `fn interruption_level(...)` |          |                               | ✔︎                                  |         |
 //! | `fn action(...)`             | ✔︎        | ⚠︎ (labels only)               | ✔︎                                  |         |
 //! | `fn id(...)`                 | ✔︎ (u32)  | ignored                       | ✔︎                                  |         |
-//! | `fn reply(...)`              | -        | ✔︎ (excludes actions)          | ✔︎                                  | -       |
-
 //! | `fn show(...)`               | ✔︎        | ✔︎                             | ✔︎                                  | ✔︎       |
 //! | `fn show_async(...)`         | ✔︎        |                               | ✔︎                                  |         |
 //! | `fn schedule(...)`           |          | ✔︎                             | ✔︎                                  |         |
@@ -108,15 +106,6 @@
 //! | `fn close(...)`           | ✔︎   |                               | ✔︎                            |         |
 //! | `fn update(...)`          | ✔︎   |                               | ✔︎                            |         |
 //! | `fn id(...)`              | ✔︎   |                               | ✔︎                            |         |
-//!
-//! ## `NsNotificationExt`
-//!
-//! Options only the `NSUserNotificationCenter` backend knows about (macOS only, `use notify_rust::NsNotificationExt`).
-//!
-//! | method                    | XDG | macOS (`NSUserNotifictation`) | macOS (`UNUserNotification`) | windows |
-//! |---------------------------|-----|-------------------------------|------------------------------|---------|
-//! | `fn close_button(...)`    | -   | ✔︎                             | ignored                      | -       |
-//! | `fn actions_label(...)`   | -   | ✔︎                             | ignored                      | -       |
 //!
 //! ## Functions
 //!
@@ -183,6 +172,8 @@ mod macos;
 #[cfg(all(target_os = "macos", feature = "preview-macos-un"))]
 pub use mac_usernotifications::InterruptionLevel;
 
+#[cfg(target_os = "windows")]
+mod windows;
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod xdg;
@@ -193,7 +184,7 @@ mod image;
 #[cfg(all(target_os = "macos", not(feature = "preview-macos-un")))]
 pub use macos::NotificationHandle;
 #[cfg(target_os = "macos")]
-pub use macos::{get_bundle_identifier_or_default, set_application, NsNotificationExt};
+pub use macos::{get_bundle_identifier_or_default, set_application};
 
 #[cfg(all(target_os = "macos", feature = "preview-macos-un"))]
 pub use macos::{
@@ -201,6 +192,8 @@ pub use macos::{
     request_auth_blocking, NotificationHandle,
 };
 
+#[cfg(target_os = "windows")]
+pub use windows::NotificationHandle;
 
 #[cfg(all(
     any(feature = "dbus", feature = "zbus"),

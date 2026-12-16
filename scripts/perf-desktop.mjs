@@ -2,6 +2,7 @@
 // Kept out of regular PR CI so PR checks stay fast; run locally via:
 //   node scripts/perf-desktop.mjs [--runs=3] [--build] [--compare-wasm] [--summary] [--out=desktop.json]
 //   node scripts/perf.mjs --desktop ...
+import { desktopBuildArgs } from './build-desktop.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -65,7 +66,8 @@ function runChecked(cmd, cmdArgs, opts = {}) {
 }
 
 function cargoBuildExecutable(buildArgs, binName) {
-  const res = runChecked('cargo', ['build', '--message-format=json-render-diagnostics', ...buildArgs], {
+  const args = ['--message-format=json-render-diagnostics', ...buildArgs]
+  const res = runChecked('cargo', binName === 'writan' ? desktopBuildArgs(args) : ['build', ...args], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'inherit'],
   })
@@ -154,10 +156,7 @@ if (!skipLaunch) {
   if (shouldBuild) {
     // Always rebuild the release desktop binary, then launch the
     // exact executable Cargo reports (honoring CARGO_TARGET_DIR and CARGO_BUILD_TARGET).
-    binPath = cargoBuildExecutable(
-      ['--release', '--manifest-path', resolve(root, 'desktop/app/Cargo.toml'), '--bin', 'writan'],
-      'writan',
-    )
+    binPath = cargoBuildExecutable([], 'writan')
   }
 
   if (!existsSync(binPath)) {

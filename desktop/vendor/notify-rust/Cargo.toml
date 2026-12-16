@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.89.0"
 name = "notify-rust"
-version = "4.19.0"
+version = "4.18.2"
 authors = ["Hendrik Sollich <hendrik@hoodie.de>"]
 build = false
 include = [
@@ -49,7 +49,7 @@ version = "4"
 short_description = "notify-rust example"
 
 [features]
-async = ["zbus/default-rt"]
+async = ["zbus/async-io"]
 d = ["dbus"]
 d_vendored = ["dbus/vendored"]
 debug_namespace = []
@@ -108,8 +108,7 @@ features = ["derive"]
 optional = true
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies.zbus]
-version = "6"
-features = ["proxy"]
+version = "5.19"
 optional = true
 default-features = false
 

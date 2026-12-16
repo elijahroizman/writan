@@ -387,6 +387,26 @@ impl Tab {
         }
     }
 }
+pub fn math_font() -> Vec<u8> {
+    let mut data = include_bytes!(concat!(env!("OUT_DIR"), "/math.otf.br")).as_slice();
+    let mut font = Vec::new();
+    brotli_decompressor::BrotliDecompress(&mut data, &mut font).expect("bundled math font");
+    font
+}
+
+#[cfg(test)]
+mod font_tests {
+    #[test]
+    fn math_font_is_lossless() {
+        assert_eq!(
+            blake3::hash(&super::math_font()),
+            blake3::hash(include_bytes!(
+                "../../../src/engine/fonts/math/latinmodern-math.otf"
+            ))
+        );
+    }
+}
+
 pub fn add_fonts(cx: &App) {
     let faces: &[&[u8]] = &[
         include_bytes!("../assets/inter-latin-wght-normal.woff2"),
