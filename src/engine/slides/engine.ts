@@ -82,7 +82,7 @@ export interface ShapeLook {
 /** A frame on a slide, as the inspector reads it. Positions in slide pixels. */
 export interface Element {
   id: string
-  type: 'text' | 'shape' | 'connector' | 'image' | 'table' | 'group' | 'other'
+  type: 'text' | 'shape' | 'connector' | 'image' | 'table' | 'group' | 'chart' | 'other'
   name: string
   linkTag?: string
   mathTag?: string
@@ -96,6 +96,18 @@ export interface Element {
   link?: { url?: string; anchor?: string; tooltip?: string }
   textStyle?: TextLook
   shapeStyle?: ShapeLook
+  chart?: {
+    title: string
+    series: {
+      name: string
+      color: string
+      categories: string[]
+      numeric: boolean
+      values: (number | null)[]
+      sizes: string[]
+      colors: string[]
+    }[]
+  }
   table?: { rows: number; columns: number; header: boolean; banded: boolean; style: string | null; textStyle?: TextLook }
   text: string
   placeholder?: string

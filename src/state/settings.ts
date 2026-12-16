@@ -49,6 +49,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
   pptx: [
     { id: 'insert', label: 'Insert' },
     { id: 'equation', label: 'Equation', when: 'With an equation selected' },
+    { id: 'chart', label: 'Chart', when: 'With a chart selected' },
     { id: 'table', label: 'Table', when: 'With a table selected' },
     { id: 'text', label: 'Text', when: 'With text selected' },
     { id: 'fill', label: 'Fill & line', when: 'With a shape or text box selected' },

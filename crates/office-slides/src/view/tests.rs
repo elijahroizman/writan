@@ -566,18 +566,291 @@ fn fixed_axis_bounds_clip_out_of_range_columns_to_the_plot() {
 }
 
 #[test]
-fn unsupported_or_unavailable_charts_keep_the_placeholder() {
-    let malformed = CHART_SERIES.replace(r#"idx="2""#, r#"idx="18446744073709551615""#);
-    for (groups, external) in [
-        ("<c:radarChart/>".to_string(), false),
-        (format!(r#"<c:lineChart>{CHART_SERIES}</c:lineChart><c:valAx><c:scaling><c:logBase val="10"/></c:scaling></c:valAx>"#), false),
-        (
-            format!(r#"<c:lineChart>{CHART_SERIES}</c:lineChart><c:catAx><c:scaling><c:orientation val="maxMin"/></c:scaling></c:catAx>"#),
-            false,
-        ),
-        (format!("<c:doughnutChart>{malformed}</c:doughnutChart>"), false),
-        (String::new(), true),
+fn chart_edits_patch_caches_and_the_embedded_sheet_and_undo() {
+    use office_core::{
+        formats::{pptx, xlsx},
+        model::{CellRef, ChartEdit, ChartField::*, Sheet},
+        opc::Package,
+        xml::ns,
+    };
+    let name = r#"<c:tx><c:strRef><c:f>Data!$B$1</c:f><c:strCache><c:ptCount val="1"/><c:pt idx="0"><c:v>North</c:v></c:pt></c:strCache></c:strRef></c:tx>"#;
+    let first = CHART_SERIES.replacen("<c:spPr>", &format!("{name}<c:spPr>"), 1);
+    let second = CHART_SERIES.replace("Data!$B", "Data!$C").replace(r#"<c:order val="0"/>"#, r#"<c:order val="1"/>"#);
+    let groups = format!(r#"<c:barChart><c:grouping val="stacked"/>{first}{second}<c:gapWidth val="65"/></c:barChart>"#);
+    let mut pkg = Package::read(&chart_deck(&groups, false)).unwrap();
+    let mut book = Document::new(Kind::Sheets);
+    let mut sheet = Sheet::new("Data");
+    sheet.set(CellRef::new(0, 1), office_core::model::Value::Text("North".into()));
+    book.body = Body::Workbook { sheets: vec![sheet] };
+    pkg.replace(CHART_BOOK, xlsx::write(&book).unwrap().to_bytes().unwrap()).unwrap();
+    let mut view = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+    view.duplicate_slides(&[0]);
+    view.set_active(1);
+    let mut host = FixedMeasurer::default();
+    let original = chart_items(&view.paint(&mut host, 0));
+    let edit = |field, point, value: &str| ChartEdit { field, point, series: 0, value: value.into() };
+    assert!(!view.edit_chart(20, edit(Value, 0, "NaN")));
+    assert!(!view.edit_chart(20, edit(Color, 0, "invalid")));
+    assert!(!view.edit_chart(20, edit(Value, 3, "1")));
+    for e in [
+        edit(Title, 0, "Revenue & costs"),
+        edit(Name, 0, "West"),
+        edit(Category, 1, "August"),
+        edit(Value, 1, "42.5"),
+        edit(Color, 0, "00847D"),
+        edit(PointColor, 2, "CC2211"),
     ] {
+        assert!(view.edit_chart(20, e));
+    }
+    let changed = chart_items(&view.paint(&mut host, 1));
+    assert!(texts(&changed).contains(&"Revenue & costs".into()));
+    assert!(changed.iter().any(|i| matches!(i,Item::Rect{fill:Some(c),..} if c=="#cc2211")));
+    assert!(view.undo());
+    assert_ne!(chart_items(&view.paint(&mut host, 1)), changed);
+    assert!(view.redo());
+    let bytes = view.save().unwrap();
+    let mut reopened = SlidesView::open(&bytes).unwrap();
+    assert_eq!(chart_items(&reopened.paint(&mut host, 1)), changed);
+    assert_eq!(chart_items(&reopened.paint(&mut host, 0)), original);
+    let saved = Package::read(&bytes).unwrap();
+    assert_eq!(saved.part(CHART_BOOK).unwrap(), pkg.part(CHART_BOOK).unwrap());
+    assert_eq!(saved.part(CHART_PART).unwrap(), pkg.part(CHART_PART).unwrap());
+    let slide = reopened.slides()[1].relationship_part().unwrap();
+    let part = pptx::chart_target(&saved, slide, saved.xml(slide).unwrap().root.descendant(ns::P, "graphicFrame").unwrap()).unwrap();
+    let xml = saved.xml(&part).unwrap();
+    assert_eq!(xml.root.descendant(ns::C, "gapWidth").unwrap().attr("val"), Some("65"));
+    let chart = xlsx::chart::read_chart(&xml.root).unwrap();
+    assert_eq!(chart.series[0].cache.name.as_deref(), Some("West"));
+    assert_eq!(chart.series[0].cache.values[1], Some(42.5));
+    assert_eq!(chart.series[1].cache.values[1], None);
+    assert!(chart.series.iter().all(|s| s.cache.categories[1] == "August"));
+    let embedded = &saved.related(&part, "package").unwrap()[0].1;
+    let doc = xlsx::read(Package::read(saved.part(embedded).unwrap()).unwrap()).unwrap();
+    let Body::Workbook { sheets } = doc.body else { unreachable!() };
+    for (at, value) in [("B1", "West"), ("A3", "August"), ("B3", "42.5")] {
+        assert_eq!(sheets[0].value(CellRef::parse(at).unwrap()).display(), value);
+    }
+}
+
+#[test]
+fn editing_leaf_categories_preserves_group_names() {
+    use office_core::{
+        formats::xlsx,
+        model::{CellRef, ChartEdit, ChartField, Sheet, Value},
+        opc::Package,
+    };
+    for (categories, values, group, leaf) in [("A2:B4", "C2:C4", "A3", "B3"), ("B1:D2", "B3:D3", "C1", "C2")] {
+        let groups = format!(
+            r#"<c:barChart><c:ser><c:cat><c:multiLvlStrRef><c:f>Data!{categories}</c:f>
+        <c:multiLvlStrCache><c:ptCount val="3"/><c:lvl><c:pt idx="1"><c:v>May</c:v></c:pt></c:lvl>
+        <c:lvl><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef></c:cat>
+        <c:val><c:numRef><c:f>Data!{values}</c:f></c:numRef></c:val></c:ser></c:barChart>"#
+        );
+        let mut pkg = Package::read(&chart_deck(&groups, false)).unwrap();
+        let mut book = Document::new(Kind::Sheets);
+        let mut sheet = Sheet::new("Data");
+        sheet.set(CellRef::parse(group).unwrap(), Value::Text("Q2".into()));
+        book.body = Body::Workbook { sheets: vec![sheet] };
+        pkg.replace(CHART_BOOK, xlsx::write(&book).unwrap().to_bytes().unwrap()).unwrap();
+        let mut view = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+        assert!(view.edit_chart(20, ChartEdit { field: ChartField::Category, series: 0, point: 1, value: "June".into() }));
+        let saved = Package::read(&view.save().unwrap()).unwrap();
+        let book = xlsx::read(Package::read(saved.part(CHART_BOOK).unwrap()).unwrap()).unwrap();
+        let Body::Workbook { sheets } = book.body else { unreachable!() };
+        assert_eq!(sheets[0].value(CellRef::parse(group).unwrap()).display(), "Q2");
+        assert_eq!(sheets[0].value(CellRef::parse(leaf).unwrap()).display(), "June");
+    }
+}
+
+#[test]
+fn recoloring_markers_keeps_the_series_line_hidden() {
+    use office_core::{
+        model::{ChartEdit, ChartField},
+        opc::Package,
+        xml::ns,
+    };
+    let series = CHART_SERIES.replacen(
+        r#"<a:solidFill><a:srgbClr val="4472C4"/></a:solidFill></c:spPr>"#,
+        r#"<a:ln><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:extLst/></c:marker>"#,
+        1,
+    );
+    let mut view = SlidesView::open(&chart_deck(&format!("<c:lineChart>{series}</c:lineChart>"), false)).unwrap();
+    assert!(view.edit_chart(20, ChartEdit { field: ChartField::Color, series: 0, point: 0, value: "00847D".into() }));
+    assert!(view.edit_chart(20, ChartEdit { field: ChartField::PointColor, series: 0, point: 2, value: "A16035".into() }));
+    let bytes = view.save().unwrap();
+    let xml = Package::read(&bytes).unwrap().xml(CHART_PART).unwrap();
+    let s = xml.root.descendant(ns::C, "ser").unwrap();
+    assert!(s.child(ns::C, "spPr").unwrap().path(ns::A, &["ln", "noFill"]).is_some());
+    assert_eq!(s.child(ns::C, "marker").unwrap().elements().map(|e| e.local.as_str()).collect::<Vec<_>>(), ["symbol", "spPr", "extLst"]);
+    let point = s.child(ns::C, "dPt").unwrap();
+    assert!(point.child(ns::C, "spPr").unwrap().child(ns::A, "ln").is_none());
+    assert_eq!(point.child(ns::C, "marker").unwrap().descendant(ns::A, "srgbClr").unwrap().attr("val"), Some("A16035"));
+    let mut reopened = SlidesView::open(&bytes).unwrap();
+    let items = chart_items(&reopened.paint(&mut FixedMeasurer::default(), 0));
+    assert!(items.iter().any(|i| matches!(i,Item::Path{fill:Some(c),..} if c=="#00847d")));
+}
+
+#[test]
+fn log_axes_reversed_categories_and_combination_plots() {
+    let series = CHART_SERIES.replace(">95<", ">100<").replace(">5<", ">10<");
+    let groups = format!(
+        r#"<c:barChart><c:grouping val="stacked"/>{series}{series}</c:barChart>
+        <c:lineChart>{series}</c:lineChart>
+        <c:catAx><c:scaling><c:orientation val="maxMin"/></c:scaling></c:catAx>
+        <c:valAx><c:scaling><c:logBase val="10"/><c:min val="1"/><c:max val="1000"/></c:scaling></c:valAx>"#
+    );
+    let mut view = SlidesView::open(&chart_deck(&groups, false)).unwrap();
+    let items = chart_items(&view.paint(&mut FixedMeasurer::default(), 0));
+    let labels = texts(&items);
+    for t in ["1", "10", "100", "1000"] {
+        assert!(labels.iter().any(|s| s == t), "{labels:?}");
+    }
+    let bars: Vec<_> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Rect { x, y, .. } => Some((*x, *y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bars.len(), 4);
+    assert!(bars[0].0 > bars[1].0);
+    assert_eq!(bars[0].0, bars[2].0);
+    assert!(bars[2].1 < bars[0].1);
+    assert!(items.iter().any(|i| matches!(i, Item::Path { fill: Some(_), .. })));
+}
+
+#[test]
+fn pie_labels_and_point_edits_use_the_cache_index() {
+    use office_core::model::{ChartEdit, ChartField};
+    let group = format!(r#"<c:pieChart>{CHART_SERIES}<c:dLbls><c:showPercent val="1"/></c:dLbls></c:pieChart>"#);
+    let mut view = SlidesView::open(&chart_deck(&group, false)).unwrap();
+    let mut host = FixedMeasurer::default();
+    assert!(view.edit_chart(20, ChartEdit { field: ChartField::Value, series: 0, point: 0, value: "15".into() }));
+    assert!(view.edit_chart(20, ChartEdit { field: ChartField::PointColor, series: 0, point: 0, value: "00847D".into() }));
+    let mut reopened = SlidesView::open(&view.save().unwrap()).unwrap();
+    let items = chart_items(&reopened.paint(&mut host, 0));
+    assert!(texts(&items).contains(&"75%".into()));
+    assert!(items.iter().any(|i| matches!(i,Item::Path{fill:Some(f),..} if f=="#00847d")));
+}
+
+#[test]
+fn drawingml_chart_families_paint_data() {
+    for tag in [
+        "bar3DChart",
+        "line3DChart",
+        "pie3DChart",
+        "area3DChart",
+        "ofPieChart",
+        "radarChart",
+        "surfaceChart",
+        "surface3DChart",
+        "stockChart",
+        "bubbleChart",
+    ] {
+        let series = if tag == "bubbleChart" {
+            CHART_SERIES.replace("c:val", "c:yVal").replace("c:cat", "c:xVal").replace("April", "1").replace("June", "3")
+        } else {
+            CHART_SERIES.into()
+        };
+        let groups = format!("<c:{tag}>{}</c:{tag}>", series.repeat(if tag == "stockChart" { 4 } else { 1 }));
+        let mut view = SlidesView::open(&chart_deck(&groups, false)).unwrap();
+        let items = chart_items(&view.paint(&mut FixedMeasurer::default(), 0));
+        assert!(items.iter().any(|i| matches!(i, Item::Rect { .. } | Item::Path { dash: "solid", .. })), "{tag}: {items:?}");
+    }
+}
+
+#[test]
+fn chart_ex_choices_draw_and_keep_the_original_layout_on_save() {
+    use office_core::{
+        model::{ChartEdit, ChartField},
+        opc::Package,
+        xml::ns,
+    };
+    let slide = "ppt/slides/slide1.xml";
+    for layout in ["waterfall", "treemap", "sunburst", "boxWhisker", "funnel", "clusteredColumn", "regionMap"] {
+        let mut pkg = Package::read(&chart_deck("", false)).unwrap();
+        let dimension = match layout {
+            "treemap" | "sunburst" => "size",
+            "regionMap" => "colorVal",
+            _ => "val",
+        };
+        let extra = match layout {
+            "regionMap" => {
+                r#"<cx:layoutPr><cx:geography><cx:geoCache><cx:clear><cx:geoDataEntityQueryResults>
+                <cx:geoDataEntityQueryResult><cx:geoData entityName="North"><cx:geoPolygons>
+                <cx:geoPolygon polygonId="1" numPoints="3" pcaRings="vx1vilihnM6hR7mEl2Q"/>
+                </cx:geoPolygons></cx:geoData></cx:geoDataEntityQueryResult>
+            </cx:geoDataEntityQueryResults></cx:clear></cx:geoCache></cx:geography></cx:layoutPr>"#
+            }
+            "clusteredColumn" => r#"<cx:layoutPr><cx:aggregation/></cx:layoutPr></cx:series><cx:series layoutId="paretoLine">"#,
+            _ => "",
+        };
+        let xml = format!(
+            r#"<cx:chartSpace xmlns:cx="{cx}" xmlns:a="{a}"><cx:chartData><cx:data id="7">
+        <cx:strDim type="cat"><cx:lvl ptCount="2"><cx:pt idx="0">North</cx:pt><cx:pt idx="1">South</cx:pt></cx:lvl></cx:strDim>
+        <cx:numDim type="{dimension}"><cx:lvl ptCount="2"><cx:pt idx="0">20</cx:pt><cx:pt idx="1">15</cx:pt></cx:lvl></cx:numDim>
+        </cx:data></cx:chartData><cx:chart><cx:plotArea><cx:plotAreaRegion>
+        <cx:series layoutId="{layout}"><cx:dataId val="7"/>{extra}</cx:series>
+        </cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>"#,
+            cx = ns::CX,
+            a = ns::A
+        );
+        pkg.put(CHART_PART, xml.into_bytes(), "application/vnd.ms-office.chartex+xml");
+        let mut rels = pkg.rels(slide).unwrap();
+        let rel = rels.0.iter_mut().find(|r| r.is("chart")).unwrap();
+        rel.rel_type = "http://schemas.microsoft.com/office/2014/relationships/chartEx".into();
+        pkg.put_rels(slide, &rels);
+        let xml = String::from_utf8(pkg.part(slide).unwrap().to_vec())
+            .unwrap()
+            .replace(
+                "<p:graphicFrame ",
+                &format!(r#"<mc:AlternateContent xmlns:mc="{}" xmlns:cx="{}"><mc:Choice Requires="cx"><p:graphicFrame "#, ns::MC, ns::CX),
+            )
+            .replace("<c:chart ", "<cx:chart ")
+            .replace("</p:graphicFrame>", r#"</p:graphicFrame></mc:Choice><mc:Fallback><p:pic><p:nvPicPr><p:cNvPr id="412" name="Old"/></p:nvPicPr><p:blipFill><a:blip r:embed="rId99"/></p:blipFill><p:spPr/></p:pic></mc:Fallback></mc:AlternateContent>"#);
+        pkg.replace(slide, xml.into_bytes()).unwrap();
+        let mut view = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+        let mut host = FixedMeasurer::default();
+        let items = chart_items(&view.paint(&mut host, 0));
+        assert!(items.iter().any(|i| matches!(i, Item::Rect { .. } | Item::Path { dash: "solid", .. })), "{layout}: {items:?}");
+        if matches!(layout, "regionMap" | "clusteredColumn") {
+            assert!(items.iter().any(|i| matches!(i, Item::Path { dash: "solid", .. })), "{layout}: {items:?}");
+        }
+        for (field, value) in [(ChartField::Title, "By region"), (ChartField::Value, "60"), (ChartField::Color, "AA00BB")] {
+            assert!(view.edit_chart(20, ChartEdit { field, series: 0, point: 0, value: value.into() }));
+        }
+        let bytes = view.save().unwrap();
+        let saved = Package::read(&bytes).unwrap();
+        let source = saved.xml(slide).unwrap();
+        let picture = source.root.descendant(ns::P, "pic").unwrap();
+        assert_eq!(picture.descendant(ns::P, "cNvPr").unwrap().attr("id"), Some("20"));
+        assert_eq!(
+            picture.descendant(ns::A, "off").unwrap().attr("x"),
+            source.root.descendant(ns::P, "graphicFrame").unwrap().descendant(ns::A, "off").unwrap().attr("x")
+        );
+        let xml = saved.xml(CHART_PART).unwrap();
+        assert_eq!(xml.root.descendant(ns::CX, "series").unwrap().attr("layoutId"), Some(layout));
+        assert_eq!(xml.root.descendant(ns::CX, "numDim").unwrap().descendant(ns::CX, "pt").unwrap().text(), "60");
+        let mut reopened = SlidesView::open(&bytes).unwrap();
+        let items = chart_items(&reopened.paint(&mut host, 0));
+        assert_eq!(items, chart_items(&view.paint(&mut host, 0)));
+        assert!(texts(&items).contains(&"By region".into()));
+        reopened.select_frames(vec![20]);
+        let data = reopened.copy_frames();
+        assert!(reopened.paste_frames(&data));
+        assert_eq!(
+            SlidesView::open(&reopened.save().unwrap()).unwrap().elements(&mut host, 0).iter().filter(|e| e.chart.is_some()).count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn unavailable_charts_keep_the_placeholder() {
+    let malformed = CHART_SERIES.replace(r#"idx="2""#, r#"idx="18446744073709551615""#);
+    for (groups, external) in
+        [("<c:radarChart/>".to_string(), false), (format!("<c:doughnutChart>{malformed}</c:doughnutChart>"), false), (String::new(), true)]
+    {
         let mut view = SlidesView::open(&chart_deck(&groups, external)).unwrap();
         let mut host = FixedMeasurer::default();
         let p = view.paint(&mut host, 0);

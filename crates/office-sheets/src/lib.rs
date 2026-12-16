@@ -28,10 +28,9 @@
 pub(crate) mod calc;
 pub mod check;
 pub mod conditional;
-pub mod dates;
+pub use office_core::formats::xlsx::{dates, numfmt};
 pub mod eval;
 pub mod formula;
-pub mod numfmt;
 pub mod rules;
 pub mod styles;
 mod tables;
