@@ -1,0 +1,67 @@
+name: GPUI experiment
+on:
+  push:
+    branches: [t3/experimental-gpui-rewrite]
+    paths:
+      - experiments/gpui/bench/main.js
+      - experiments/gpui/bench/instrument.mjs
+      - .github/workflows/gpui-experiment.yml
+permissions:
+  contents: read
+jobs:
+  baseline:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            suffix: .exe
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            suffix: ''
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: experiments/gpui/bench
+          path: probe
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: f45f01ff8bc7fb66cf48898808b37408feb3d17c
+          path: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,${{ matrix.target }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            main/src-tauri
+            main/crates
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.129
+      - uses: ./main/.github/actions/install-binaryen
+        with:
+          save: 'false'
+      - name: Build instrumented main
+        working-directory: main
+        shell: bash
+        env:
+          VITE_TEST_HOOKS: '1'
+          WRITAN_REQUIRE_WASM_OPT: '1'
+        run: |
+          npm ci --no-audit --no-fund
+          node ../probe/experiments/gpui/bench/instrument.mjs
+          npm run build
+          cargo build --locked --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin writan --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: main-${{ matrix.target }}
+          path: main/src-tauri/target/${{ matrix.target }}/release/writan${{ matrix.suffix }}
+          if-no-files-found: error
