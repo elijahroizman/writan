@@ -6,6 +6,7 @@ publish = false
 
 [build-dependencies]
 brotli = "8"
+zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dependencies]
 # Retain info, warnings and errors. Only debug builds enable dependency trace logging.

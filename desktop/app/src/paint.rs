@@ -402,6 +402,22 @@ pub fn math_font() -> Vec<u8> {
 #[cfg(test)]
 mod font_tests {
     #[test]
+    fn svg_text_uses_a_real_face_and_supports_mixed_runs() {
+        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(()));
+        let font = gpui::SvgTextFont {
+            family: "Missing Writan Test Typeface, sans-serif",
+            weight: "400",
+            size: 16.,
+            style: "normal",
+        };
+        let measure = |text| renderer.measure_text_width(text, &font).unwrap();
+        let one = measure("W");
+        assert!(one.is_finite() && one > 0.);
+        assert!(measure("Word Δ العربية 日本") > one);
+        assert_eq!(measure("W"), one);
+    }
+
+    #[test]
     fn math_font_is_lossless() {
         assert_eq!(
             blake3::hash(&super::math_font()),

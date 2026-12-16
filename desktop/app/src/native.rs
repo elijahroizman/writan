@@ -342,18 +342,23 @@ impl Workspace {
 }
 // The native engine's development lookup uses its source directory. Installed
 // builds must carry the same theme files as the web editor.
-fn theme_bytes(name: &str) -> Result<&'static [u8]> {
-    macro_rules! themes{
-        ($($n:literal),*)=> {match name{
-            "Default"=>Ok(&[]),
-            $($n=>Ok(include_bytes!(concat!("../../../crates/office-slides/assets/themes/",$n,".pptx"))),)*
-            _=>bail!("Unknown theme"),
-        }}
+fn theme_bytes(name: &str) -> Result<Vec<u8>> {
+    use std::io::{self, Read};
+    if name == "Default" {
+        return Ok(Vec::new());
     }
-    themes!(
-        "Copper", "Dune", "Gallery", "Graphite", "Grove", "Harbor", "Meridian", "Standard",
-        "Summit"
-    )
+    const INDEX: &[(&str, u64, usize)] = include!(concat!(env!("OUT_DIR"), "/themes.rs"));
+    const DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/themes.br"));
+    let Some(&(_, offset, len)) = INDEX.iter().find(|&&(theme, _, _)| theme == name) else {
+        bail!("Unknown theme");
+    };
+    // Only the selected deck needs to be materialized. Do not retain it after
+    // the engine has copied the requested master and layouts into the document.
+    let mut decoder = brotli_decompressor::Decompressor::new(DATA, 8192);
+    io::copy(&mut decoder.by_ref().take(offset), &mut io::sink())?;
+    let mut bytes = vec![0; len];
+    decoder.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 fn selected_link(v: &office_slides::view::SlidesView) -> Option<String> {
     v.frame(*v.selection().frames.first()?)?
@@ -897,7 +902,10 @@ impl Native {
                     _ if cmd.starts_with("Theme ") => {
                         let name = &cmd[6..];
                         let bytes = theme_bytes(name)?;
-                        anyhow::ensure!(v.apply_theme_bytes(name, bytes)?, "Unable to apply theme");
+                        anyhow::ensure!(
+                            v.apply_theme_bytes(name, &bytes)?,
+                            "Unable to apply theme"
+                        );
                     }
                     _ if cmd.starts_with("Layout ") => v.apply_layout(&cmd[7..]),
                     "Bullets" | "Numbering" => v.toggle_bullets(if cmd == "Bullets" {
@@ -1147,7 +1155,19 @@ mod tests {
         for name in SlidesView::theme_names() {
             let mut v = SlidesView::blank();
             let data = super::theme_bytes(name)?;
-            v.apply_theme_bytes(name, data)?;
+            if name != "Default" {
+                use office_core::opc::Package;
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../crates/office-slides/assets/themes")
+                    .join(format!("{name}.pptx"));
+                let source = Package::read(&std::fs::read(path)?)?;
+                let decoded = Package::read(&data)?;
+                assert_eq!(source.part_names().count(), decoded.part_names().count());
+                for part in source.part_names() {
+                    assert!(source.part(part)? == decoded.part(part)?, "{name}: {part}");
+                }
+            }
+            v.apply_theme_bytes(name, &data)?;
             let mut reopened = SlidesView::open(&v.save()?)?;
             assert!(reopened.size().0 > 0.);
             assert!(
