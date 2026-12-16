@@ -26,7 +26,7 @@ impl Tab {
                 }
                 break;
             }
-            y -= h + 18.;
+            y -= h + 16. / self.zoom;
         }
     }
     pub fn key(&mut self, key: &Keystroke, window: &Window, cx: &mut App) {
@@ -114,11 +114,17 @@ impl Tab {
                 + v.page_sizes()
                     .iter()
                     .take(i)
-                    .map(|(_, h)| h + 18.)
+                    .map(|(_, h)| h + 16. / self.zoom)
                     .sum::<f64>()
                 + y;
-            let view = (f32::from(window.viewport_size().height) as f64 - 138.) / self.zoom;
-            self.scroll = self.scroll.min(top - 8.).max(top + h + 8. - view).max(0.);
+            // Keep the same screen-space margins at every zoom level.
+            let height = f64::from(f32::from(window.viewport_size().height)) - 82.;
+            let y = (top - self.scroll) * self.zoom;
+            if y < 24. {
+                self.scroll = (top - 48. / self.zoom).max(0.);
+            } else if y + h * self.zoom > height - 72. {
+                self.scroll = (top + h + (96. - height) / self.zoom).max(0.);
+            }
         }
     }
 }

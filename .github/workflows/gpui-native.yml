@@ -1,14 +1,15 @@
-name: Native GPUI experiment
+name: Native desktop comparison
 on:
   push:
     branches: [t3/experimental-gpui-rewrite]
     paths:
+      - desktop/vendor/**
       - desktop/history/**
       - desktop/spelling/**
       - crates/office-*/src/**
-      - experiments/gpui/src/**
-      - experiments/gpui/bench/*.py
-      - experiments/gpui/Cargo.*
+      - desktop/app/src/**
+      - desktop/app/bench/*.py
+      - desktop/app/Cargo.*
       - .github/workflows/gpui-native.yml
 permissions:
   contents: read
@@ -40,7 +41,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     defaults:
       run:
-        working-directory: experiments/gpui
+        working-directory: desktop/app
         shell: bash
     steps:
       - uses: actions/checkout@v4
@@ -60,21 +61,21 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-          workspaces: experiments/gpui
+          workspaces: desktop/app
       - run: cargo build --locked --release --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
           name: gpui-${{ matrix.target }}
-          path: experiments/gpui/target/${{ matrix.target }}/release/writan-gpui${{ matrix.suffix }}
+          path: desktop/app/target/${{ matrix.target }}/release/writan${{ matrix.suffix }}
           if-no-files-found: error
       - run: cargo test --manifest-path ../../desktop/history/Cargo.toml --release --target-dir target --target ${{ matrix.target }}
       - run: cargo test --manifest-path ../../desktop/spelling/Cargo.toml --release --target-dir target --target ${{ matrix.target }}
-      - run: cargo test --locked --release --target ${{ matrix.target }}
+      - run: cargo test --locked --profile verification --target ${{ matrix.target }}
       # Instrumented main was built once at f45f01ff8bc7fb66cf48898808b37408feb3d17c.
       - uses: actions/download-artifact@v4
         with:
           name: main-${{ matrix.target }}
-          path: experiments/gpui/bin
+          path: desktop/app/bin
           run-id: 49728746811
           github-token: ${{ github.token }}
       - name: Compare both apps on this desktop
@@ -94,15 +95,15 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             display=(xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- bash -ec 'openbox & sleep 1; exec "$@"' desktop)
           fi
-          "${display[@]}" python bench/desktop.py paired ../../tests/stress/perf/generated/normal-document.docx bin/writan${{ matrix.suffix }} target/${{ matrix.target }}/release/writan-gpui${{ matrix.suffix }}
-          "${display[@]}" python bench/workspace.py target/${{ matrix.target }}/release/writan-gpui${{ matrix.suffix }} ../../tests/stress/perf/generated
+          "${display[@]}" python bench/desktop.py paired ../../tests/stress/perf/generated/normal-document.docx bin/writan${{ matrix.suffix }} target/${{ matrix.target }}/release/writan${{ matrix.suffix }}
+          "${display[@]}" python bench/workspace.py target/${{ matrix.target }}/release/writan${{ matrix.suffix }} ../../tests/stress/perf/generated
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: paired-${{ matrix.os }}
           path: |
-            experiments/gpui/paired/measurements.json
-            experiments/gpui/paired/host.json
-            experiments/gpui/paired/*/launch.log
-            experiments/gpui/paired/*/word.txt
-            experiments/gpui/paired/*/word.saved.docx
+            desktop/app/paired/measurements.json
+            desktop/app/paired/host.json
+            desktop/app/paired/*/launch.log
+            desktop/app/paired/*/word.txt
+            desktop/app/paired/*/word.saved.docx

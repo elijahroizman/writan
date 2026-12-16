@@ -98,6 +98,24 @@ impl Painter<'_> {
             c,
         ))
     }
+    // Only the four margins of the paper shadow are visible. Draw strips
+    // instead of shading and then covering an entire page on every scroll.
+    fn page_shadow(&mut self, w: f64, h: f64) {
+        let unit = 1. / self.scale;
+        // Alpha samples for the two offset shadows in word/pages.css.
+        let side = [19, 11, 7, 5, 4, 3, 3, 2, 2, 1, 1, 1];
+        let above = [9, 5, 3, 2, 2, 1, 1, 1, 0, 0, 0, 0];
+        let below = [30, 22, 15, 10, 8, 7, 6, 5, 4, 3, 3, 2];
+        for (i, alpha) in side.into_iter().enumerate() {
+            let d = i as f64 * unit;
+            self.rect(-d - unit, 0., unit, h, rgba(alpha));
+            self.rect(w + d, 0., unit, h, rgba(alpha));
+            if above[i] != 0 {
+                self.rect(-d, -d - unit, w + 2. * d, unit, rgba(above[i]));
+            }
+            self.rect(-d, h + d, w + 2. * d, unit, rgba(below[i]));
+        }
+    }
     fn items(&mut self, items: &[Item], styles: &[PaintStyle], doc: &office_core::model::Document) {
         for item in items {
             match item {
@@ -334,7 +352,7 @@ impl Tab {
         self.caret_rect = None;
         let overlay = v.overlay(&mut host);
         let sizes = v.page_sizes();
-        let total = sizes.iter().map(|(_, h)| h + 18.).sum::<f64>() + 30. / z;
+        let total = sizes.iter().map(|(_, h)| h + 16. / z).sum::<f64>() + 72. / z;
         self.left = self.left.clamp(
             0.,
             (sizes.iter().map(|s| s.0).fold(0., f64::max) + 48. / z - width).max(0.),
@@ -348,17 +366,7 @@ impl Tab {
             if top + h > 0. {
                 p.origin =
                     b.origin + point(p.px(((width - w) / 2.).max(24. / z) - self.left), p.px(top));
-                p.window.paint_drop_shadows(
-                    Bounds::new(p.origin, size(p.px(w), p.px(h))),
-                    Default::default(),
-                    &[BoxShadow {
-                        color: rgba(0x00000018).into(),
-                        offset: point(px(0.), px(2.)),
-                        blur_radius: px(9.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }],
-                );
+                p.page_shadow(w, h);
                 p.rect(0., 0., w, h, rgb(0xffffff));
                 let page = v.paint(&mut host, i);
                 self.styles.extend(v.new_styles());
@@ -375,7 +383,7 @@ impl Tab {
                     p.rect(x, y, 1.5, h, caret);
                 }
             }
-            top += h + 18.;
+            top += h + 16. / z;
         }
     }
 }

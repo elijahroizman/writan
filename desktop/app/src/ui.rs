@@ -37,6 +37,33 @@ fn card(title: &'static str) -> Div {
                 .child(title),
         )
 }
+// Same color stops as the custom color swatch in blocks.css. Reuse the
+// monochrome atlas used by the other icons, tinting one sector at a time.
+fn color_wheel() -> Div {
+    let mut wheel = div().relative().size(px(16.));
+    for (i, color) in [
+        0xf2555a, 0xf9914c, 0xffc83d, 0x9ecb65, 0x3ecf8e, 0x46aec7, 0x4f8cff, 0x7c8cff, 0xa98bff,
+        0xce70ad,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let angle = i * 36;
+        let sector = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path transform="rotate({angle} 16 16)" d="M16 16L15 0A16 16 0 0 1 26 3.51Z"/></svg>"#
+        );
+        wheel = wheel.child(
+            svg()
+                .absolute()
+                .inset_0()
+                .size_full()
+                .data(sector.as_bytes())
+                .text_color(rgb(color)),
+        );
+    }
+    wheel
+}
+
 fn logo(size: f32) -> Div {
     let mut mark = div().relative().size(px(size));
     for (d, c) in [
@@ -425,11 +452,7 @@ impl Workspace {
                 button("Custom color", cx)
                     .size(px(16.))
                     .rounded_full()
-                    .bg(linear_gradient(
-                        45.,
-                        linear_color_stop(rgb(0x6d8bff), 0.),
-                        linear_color_stop(rgb(0xffbd52), 1.),
-                    )),
+                    .child(color_wheel()),
             )
             .child(spacer())
             .child(tool("Highlight", "Highlighter", cx).w(px(18.)));
@@ -1061,9 +1084,10 @@ impl Render for Workspace {
             if t.fit {
                 let available = f32::from(width) as f64
                     - 64.
+                    - if cfg!(windows) { 17. } else { 0. }
                     - if l { 236. } else { 0. }
                     - if r { 272. } else { 0. };
-                t.zoom = (available / sizes.iter().map(|s| s.0).fold(1., f64::max)).clamp(0.1, 1.);
+                t.zoom = (available / sizes.iter().map(|s| s.0).fold(1., f64::max)).clamp(0.25, 1.);
                 t.left = 0.;
             }
             let mut start = 24. / t.zoom;
@@ -1073,7 +1097,7 @@ impl Render for Workspace {
                     page = i;
                     break;
                 }
-                start += h + 18.;
+                start += h + 16. / t.zoom;
             }
             t.page = page;
             let t = self.tabs[self.active].word().unwrap();

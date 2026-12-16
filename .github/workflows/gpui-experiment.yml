@@ -1,11 +1,6 @@
 name: Build pinned desktop baseline
 on:
-  push:
-    branches: [t3/experimental-gpui-rewrite]
-    paths:
-      - experiments/gpui/bench/main.js
-      - experiments/gpui/bench/instrument.mjs
-      - .github/workflows/gpui-experiment.yml
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -36,6 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 7793790fc83251ef040c01b89e662aa217e18fa9
           sparse-checkout: experiments/gpui/bench
           path: probe
           persist-credentials: false

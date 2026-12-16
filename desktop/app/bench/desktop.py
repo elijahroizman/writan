@@ -1,6 +1,6 @@
 """Run on a disposable, otherwise idle, interactive desktop with fresh profiles.
 
-Example: python desktop.py results normal-document.docx writan.exe writan-gpui.exe
+Example: python desktop.py results normal-document.docx main/writan.exe native/writan.exe
 On Windows use the console session (vm open on a .cmd) with psutil installed.
 macOS uses ps because WebKit's XPC processes are not children of the Tauri app.
 """

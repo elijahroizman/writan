@@ -315,8 +315,22 @@ impl Workspace {
     }
     fn redraw(&self, window: &Window, cx: &mut Context<Self>) {
         cx.notify();
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let _ = window;
+        #[cfg(target_os = "macos")]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(handle) = HasWindowHandle::window_handle(window)
+                && let RawWindowHandle::AppKit(appkit) = handle.as_raw()
+            {
+                // SAFETY: GPUI lends the live NSView for this main-thread call.
+                // Let AppKit coalesce input in the current display transaction.
+                let view = appkit.ns_view.as_ptr().cast::<objc2::runtime::AnyObject>();
+                unsafe {
+                    let _: () = objc2::msg_send![view, setNeedsDisplay: true];
+                }
+            }
+        }
 
         // An ordinary key can request paint immediately. If the window has
         // an update region we may be inside GPUI's WM_PAINT callback, where

@@ -121,7 +121,7 @@ impl Tab {
                 .page_sizes()
                 .iter()
                 .take(page)
-                .map(|(_, h)| h + 18.)
+                .map(|(_, h)| h + 16. / self.zoom)
                 .sum::<f64>()
                 + y
                 - 100.)

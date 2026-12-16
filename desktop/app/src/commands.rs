@@ -146,7 +146,21 @@ impl Workspace {
             }
             "Minus" | "Plus" => {
                 t.fit = false;
-                t.zoom = (t.zoom + if cmd == "Plus" { 0.1 } else { -0.1 }).clamp(0.1, 4.)
+                let steps = [
+                    0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 2.5, 3., 4.,
+                ];
+                t.zoom = if cmd == "Plus" {
+                    steps
+                        .into_iter()
+                        .find(|z| *z > t.zoom + 0.001)
+                        .unwrap_or(4.)
+                } else {
+                    steps
+                        .into_iter()
+                        .rev()
+                        .find(|z| *z < t.zoom - 0.001)
+                        .unwrap_or(0.25)
+                }
             }
             "Fit" => t.fit = true,
             "Header" | "Footer" => {
