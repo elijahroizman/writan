@@ -20,32 +20,37 @@ const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
 
 const INSTANCE_TEXTURE_TEXEL_SIZE: u64 = 16;
 
-/// Shader variant for backends with storage buffer support.
-const STORAGE_BUFFER_SHADERS: &str = concat!(
-    include_str!("shaders.wgsl"),
-    include_str!("shaders_storage.wgsl"),
-);
+#[cfg(any(test, not(any(target_os = "linux", target_os = "freebsd"))))]
+#[path = "shader_sources.rs"]
+mod shader_sources;
+#[cfg(any(test, not(any(target_os = "linux", target_os = "freebsd"))))]
+use shader_sources::*;
 
-/// Shader variant for adapters without storage buffers (WebGL2 and some OpenGL ES drivers).
-const WEBGL_SHADERS: &str = concat!(
-    include_str!("shaders.wgsl"),
-    include_str!("shaders_webgl.wgsl"),
-);
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn shader_source(texture: bool, subpixel: bool) -> wgpu::ShaderSource<'static> {
+    let bytes: &[u8] = match (texture, subpixel) {
+        (false, false) => include_bytes!(concat!(env!("OUT_DIR"), "/storage.br")),
+        (false, true) => include_bytes!(concat!(env!("OUT_DIR"), "/storage-subpixel.br")),
+        (true, false) => include_bytes!(concat!(env!("OUT_DIR"), "/webgl.br")),
+        (true, true) => include_bytes!(concat!(env!("OUT_DIR"), "/webgl-subpixel.br")),
+    };
+    let mut ir = Vec::new();
+    brotli_decompressor::BrotliDecompress(&mut &bytes[..], &mut ir)
+        .expect("embedded GPUI shader data");
+    let shader = postcard::from_bytes(&ir).expect("build-time and runtime Naga versions match");
+    wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(shader))
+}
 
-/// Subpixel text rendering requires dual-source blending, so it gets its own variants.
-const SUBPIXEL_STORAGE_BUFFER_SHADERS: &str = concat!(
-    "enable dual_source_blending;\n",
-    include_str!("shaders.wgsl"),
-    include_str!("shaders_storage.wgsl"),
-    include_str!("shaders_subpixel.wgsl"),
-);
-
-const SUBPIXEL_WEBGL_SHADERS: &str = concat!(
-    "enable dual_source_blending;\n",
-    include_str!("shaders.wgsl"),
-    include_str!("shaders_webgl.wgsl"),
-    include_str!("shaders_subpixel.wgsl"),
-);
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+fn shader_source(texture: bool, subpixel: bool) -> wgpu::ShaderSource<'static> {
+    let wgsl = match (texture, subpixel) {
+        (false, false) => STORAGE_BUFFER_SHADERS,
+        (false, true) => SUBPIXEL_STORAGE_BUFFER_SHADERS,
+        (true, false) => WEBGL_SHADERS,
+        (true, true) => SUBPIXEL_WEBGL_SHADERS,
+    };
+    wgpu::ShaderSource::Wgsl(wgsl.into())
+}
 
 fn least_common_multiple(left: u64, right: u64) -> u64 {
     let mut first = left;
@@ -755,20 +760,15 @@ impl WgpuRendererCore {
         }
         let dual_source_blending = dual_source_blending && device_has_feature;
 
-        let (shader_source, subpixel_shader_source) = if uses_texture_instance_data {
-            (WEBGL_SHADERS, SUBPIXEL_WEBGL_SHADERS)
-        } else {
-            (STORAGE_BUFFER_SHADERS, SUBPIXEL_STORAGE_BUFFER_SHADERS)
-        };
         let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gpui_shaders"),
-            source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+            source: shader_source(uses_texture_instance_data, false),
         });
 
         let subpixel_shader_module = if dual_source_blending {
             Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("gpui_subpixel_shaders"),
-                source: wgpu::ShaderSource::Wgsl(subpixel_shader_source.into()),
+                source: shader_source(uses_texture_instance_data, true),
             }))
         } else {
             None
@@ -1516,7 +1516,8 @@ impl WgpuRendererCore {
                         // Writan: match full shader semantics for a solid batch.
                         let solid = scene.quads[range.clone()].iter().all(|q| {
                             let b = q.border_widths;
-                            let uniform = b.left == b.right && b.left == b.top && b.left == b.bottom;
+                            let uniform =
+                                b.left == b.right && b.left == b.top && b.left == b.bottom;
                             (uniform || q.corner_radii == Default::default())
                                 && q.background.as_solid().is_some()
                                 && matches!(q.border_style, gpui::BorderStyle::Solid)
@@ -1525,7 +1526,11 @@ impl WgpuRendererCore {
                         quad_cursor += range.len() as u32;
                         self.draw_instances(
                             &instance_bindings.quads,
-                            if solid { &pipelines.solid_quads } else { &pipelines.quads },
+                            if solid {
+                                &pipelines.solid_quads
+                            } else {
+                                &pipelines.quads
+                            },
                             instance_range(range),
                             &mut pass,
                         )

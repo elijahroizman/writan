@@ -10,3 +10,10 @@ CPU adapters use painter order without the opaque prepass and grayscale
 glyph antialiasing. A virtual display has no reliable LCD stripe order. This
 also removes two pipelines from the first frame on a software renderer.
 Hardware adapters retain subpixel rendering and the depth prepass.
+
+On Linux and FreeBSD the build script parses and validates the same four
+shader variants that upstream builds at runtime. The binary embeds the
+compressed Naga modules and loads them through wgpu's safe shader API.
+Only the application's own shaders use this path. Keep both Naga pins in
+sync with wgpu when upgrading. Serialized modules are internal to one build
+and never read from documents, user settings or disk caches.

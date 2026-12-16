@@ -13,7 +13,7 @@
 edition = "2024"
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-build = false
+build = "build.rs"
 publish = true
 autolib = false
 autobins = false
@@ -171,7 +171,7 @@ features = [
     "metal",
     "gles",
     "vulkan",
-    "wgsl",
+    "naga-ir",
     "webgpu",
 ]
 default-features = false
@@ -215,3 +215,13 @@ priority = -1
 [lints.rust.unexpected_cfgs]
 level = "allow"
 priority = 0
+
+[build-dependencies]
+naga = { version = "=31.0.1", features = ["wgsl-in", "serialize"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+brotli = "8"
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+naga = { version = "=31.0.1", features = ["deserialize"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+brotli-decompressor = "6.4"
