@@ -1,5 +1,7 @@
 #[path = "native_ui.rs"]
 mod native_ui;
+#[path = "palette.rs"]
+pub mod palette;
 // Geometry and colors follow src/styles/app.css and the Word inspector.
 use super::*;
 use icons::icon;
@@ -793,7 +795,7 @@ impl Workspace {
                     .border_color(rgba(0x00000012))
                     .bg(rgb(0xececec))
                     .child(
-                        button("Open", cx)
+                        button("Command palette", cx)
                             .flex_1()
                             .gap(px(10.))
                             .text_color(rgb(MUTED))
@@ -801,9 +803,9 @@ impl Workspace {
                             .child("Search files and commands")
                             .child(spacer())
                             .child(if cfg!(target_os = "macos") {
-                                "⌘O"
+                                "⌘K"
                             } else {
-                                "Ctrl+O"
+                                "Ctrl+K"
                             }),
                     )
                     .child(tool("Browse", "FolderOpen", cx)),
@@ -1435,6 +1437,7 @@ impl Render for Workspace {
                     this.action(command.0, w, cx);
                 }
             }))
+            .capture_key_down(cx.listener(Self::palette_key))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_up(
                 MouseButton::Left,
@@ -1462,6 +1465,9 @@ impl Render for Workspace {
                         .child(self.status.clone())
                         .child(tool("Dismiss", "X", cx)),
                 )
+            })
+            .when_some(self.palette.as_ref(), |d, p| {
+                d.child(self.palette_layer(p, w, cx))
             })
     }
 }

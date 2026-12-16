@@ -14,6 +14,7 @@ use Entry::*;
 fn action(id: &'static str, label: &'static str) -> Command {
     Command(match id {
         "new-tab" => "Home",
+        "command-palette" => "Command palette",
         "new" => "New",
         "open" => "Open",
         "save-as" => "Save As",

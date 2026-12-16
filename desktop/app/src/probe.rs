@@ -81,7 +81,16 @@ fn after_paint(
 // A separate process exercises the remaining tabs, so its allocations and
 // rendering don't get counted as part of the single-document Word trial.
 pub fn workspace(root: PathBuf, w: &mut Window, cx: &Context<Workspace>) {
-    cx.on_next_frame(w, move |app, w, cx| check_tab(root, 0, app, w, cx))
+    cx.on_next_frame(w, move |app, w, cx| {
+        // Render the Home palette before opening the first workspace file.
+        // This exercises the command rows and their real icon assets.
+        app.action("Command palette", w, cx);
+        after_paint(w, cx, move |app, w, cx| {
+            assert!(app.palette.take().is_some());
+            app.focus_editor(w, cx);
+            check_tab(root, 0, app, w, cx)
+        })
+    })
 }
 
 fn check_tab(

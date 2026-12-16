@@ -55,6 +55,7 @@ struct Workspace {
     bounds: Bounds<Pixels>,
     busy: bool,
     menu: String,
+    palette: Option<ui::palette::Palette>,
     find: Option<find::FindBar>,
     dialog: Option<(String, Entity<InputState>, Option<Entity<InputState>>)>,
     prefs: storage::Preferences,
@@ -76,6 +77,7 @@ impl Workspace {
     }
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_find();
+        self.palette = None;
         self.active = index;
         if index < self.tabs.len() {
             self.strip.scroll_to_item(index)
@@ -357,6 +359,7 @@ impl Workspace {
                     self.status = e.to_string()
                 }
             }
+            "Command palette" => return self.open_palette(window, cx),
             "Computers" => self.show_computers(window, cx),
             _ if cmd.starts_with("Computer action ") => self.computer_action(cmd, window, cx),
             "Settings" => self.menu = cmd.into(),
@@ -606,7 +609,7 @@ impl Workspace {
     }
 
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
+        if self.busy || self.palette.is_some() {
             return;
         }
         let key = &e.keystroke;
@@ -666,7 +669,8 @@ impl Workspace {
                 "n" => "Document",
                 "f" => "Find",
                 "h" => "Replace",
-                "k" => "Link",
+                "k" if key.modifiers.shift => "Link",
+                "k" => "Command palette",
                 "0" => "Actual size",
                 "-" => "Minus",
                 "=" | "+" => "Plus",
@@ -889,6 +893,7 @@ fn main() {
                         bounds: Bounds::default(),
                         busy: false,
                         menu: String::new(),
+                        palette: None,
                         find: None,
                         dialog: None,
                         prefs: storage::Preferences::read(),
