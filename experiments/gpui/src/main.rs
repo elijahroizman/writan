@@ -1,9 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod check;
 mod commands;
 mod document;
 mod icons;
 mod ime;
 mod input;
+mod menus;
 mod paint;
 mod pdf;
 mod probe;
@@ -293,6 +295,15 @@ impl Workspace {
                         this.bounds,
                         &mut Host(w.text_system().clone()),
                     );
+                    if (e.modifiers.control || e.modifiers.platform)
+                        && let Some(url) = this.tabs[this.active].doc.link()
+                        && ["https://", "http://", "mailto:"]
+                            .iter()
+                            .any(|s| url.starts_with(s))
+                        && !url.chars().any(char::is_control)
+                    {
+                        cx.open_url(&url);
+                    }
                     cx.notify()
                 }),
             )
@@ -304,6 +315,15 @@ impl Workspace {
                         this.bounds,
                         &mut Host(w.text_system().clone()),
                     );
+                    if (e.modifiers.control || e.modifiers.platform)
+                        && let Some(url) = this.tabs[this.active].doc.link()
+                        && ["https://", "http://", "mailto:"]
+                            .iter()
+                            .any(|s| url.starts_with(s))
+                        && !url.chars().any(char::is_control)
+                    {
+                        cx.open_url(&url);
+                    }
                     cx.notify()
                 }
             }))
@@ -340,6 +360,7 @@ fn main() {
     gpui_platform::application().run(|cx| {
         gpui_component::init(cx);
         paint::add_fonts(cx);
+        menus::install(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
         let opening = cx.open_window(

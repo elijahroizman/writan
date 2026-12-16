@@ -34,17 +34,21 @@ impl Tab {
         let shift = key.modifiers.shift;
         let mut host = Host(window.text_system().clone());
         let k = key.key.as_str();
-        let text = if primary && k == "v" {
-            cx.read_from_clipboard().and_then(|i| i.text())
-        } else {
-            None
-        };
-        let copy = |(s, data): (String, String), cx: &mut App| {
-            cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(s, data))
-        };
+        if primary
+            && let Some(cmd) = match k {
+                "a" => Some("Select All"),
+                "c" => Some("Copy"),
+                "x" => Some("Cut"),
+                "v" => Some("Paste"),
+                _ => None,
+            }
+        {
+            self.clipboard(cmd, cx);
+            self.reveal(window);
+            return;
+        }
         let v = &mut self.doc;
         match (primary, k) {
-            (true, "a") => v.select_all(),
             (true, "z") if !shift => {
                 crate::commands::history(v, true);
             }
@@ -54,17 +58,6 @@ impl Tab {
             (true, "b") => v.toggle(Toggle::Bold),
             (true, "i") => v.toggle(Toggle::Italic),
             (true, "u") => v.toggle(Toggle::Underline),
-            (true, "c") => copy(v.copy(), cx),
-            (true, "x") => copy(v.cut(), cx),
-            (true, "v") => {
-                if let Some(s) = text {
-                    let item = cx.read_from_clipboard();
-                    v.paste(
-                        &s,
-                        item.as_ref().and_then(|i| i.metadata()).map(String::as_str),
-                    )
-                }
-            }
             (_, "backspace") => v.backspace(primary),
             (_, "delete") => v.delete_forward(primary),
             (_, "enter") if shift => v.line_break(),
@@ -90,6 +83,27 @@ impl Tab {
             _ => {}
         }
         self.reveal(window);
+    }
+    pub fn clipboard(&mut self, cmd: &str, cx: &mut App) {
+        match cmd {
+            "Select All" => self.doc.select_all(),
+            "Cut" | "Copy" => {
+                let (s, data) = if cmd == "Copy" {
+                    self.doc.copy()
+                } else {
+                    self.doc.cut()
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(s, data))
+            }
+            "Paste" => {
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                {
+                    self.doc.paste(&text, item.metadata().map(String::as_str))
+                }
+            }
+            _ => {}
+        }
     }
     pub fn reveal(&mut self, window: &Window) {
         let mut host = Host(window.text_system().clone());

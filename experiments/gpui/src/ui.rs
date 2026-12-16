@@ -557,7 +557,29 @@ impl Workspace {
                 );
             }
         }
-        for (i, r) in v.revisions().iter().enumerate() {
+        let revisions = v.revisions();
+        if !revisions.is_empty() {
+            comments = comments
+                .child(
+                    button("Show markup", cx)
+                        .px(px(8.))
+                        .justify_between()
+                        .child("Show markup")
+                        .when(s.markup, |e| e.child(icon("Check"))),
+                )
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .children(["Accept all", "Reject all"].map(|name| {
+                            button(name, cx)
+                                .flex_1()
+                                .bg(rgb(FIELD))
+                                .justify_center()
+                                .child(name)
+                        })),
+                );
+        }
+        for (i, r) in revisions.iter().enumerate() {
             comments = comments.child(
                 row()
                     .child(
@@ -599,6 +621,8 @@ impl Workspace {
             let setup = v.page_setup_state();
             let m = setup.margins_twips;
             let name = match setup.page_width_twips.min(setup.page_height_twips) {
+                12240 if setup.page_width_twips.max(setup.page_height_twips) == 20160 => "Legal",
+                16836..=16840 => "A3",
                 12240 => "Letter",
                 11900..=11915 => "A4",
                 _ => "Custom",
@@ -649,16 +673,46 @@ impl Workspace {
                 })));
             }
         }
-        stack
-            .child(page)
-            .child(
-                card("Check").child(
+        let mut check = card("Check");
+        match &t.check {
+            None => {
+                check = check.child(
                     button("Check layout", cx)
                         .justify_center()
                         .bg(rgb(FIELD))
                         .child("Check layout"),
-                ),
-            )
+                )
+            }
+            Some((_, list)) if list.is_empty() => {
+                check = check.child(
+                    div()
+                        .px(px(6.))
+                        .text_color(rgb(MUTED))
+                        .child("No problems found"),
+                )
+            }
+            Some((_, list)) => {
+                for (i, problem) in list.iter().enumerate() {
+                    check = check.child(
+                        button(format!("Problem {i}"), cx)
+                            .h_auto()
+                            .p(px(6.))
+                            .child(div().flex_1().child(problem.label.clone())),
+                    );
+                    if let Some(label) = problem.button() {
+                        check = check.child(
+                            button(format!("Fix {i}"), cx)
+                                .justify_center()
+                                .bg(rgb(FIELD))
+                                .child(label),
+                        );
+                    }
+                }
+            }
+        }
+        stack
+            .child(page)
+            .child(check)
             .child(
                 section("File", "Path", self.file_open).when(self.file_open, |e| {
                     e.child(
@@ -888,6 +942,13 @@ impl Render for Workspace {
                 t.doc.fonts_changed();
                 t.doc.layout(&mut Host(w.text_system().clone()));
             }
+            if r && t
+                .check
+                .as_ref()
+                .is_some_and(|(rev, _)| *rev != t.doc.revision())
+            {
+                t.check_layout(w);
+            }
             let sizes = t.doc.page_sizes();
             if t.fit {
                 let available = f32::from(width) as f64
@@ -941,6 +1002,11 @@ impl Render for Workspace {
             .text_size(px(13.))
             .line_height(px(18.))
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, command: &menus::Command, w, cx| {
+                if this.dialog.is_none() {
+                    this.action(command.0, w, cx);
+                }
+            }))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_up(
                 MouseButton::Left,

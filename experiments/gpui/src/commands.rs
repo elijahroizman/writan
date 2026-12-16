@@ -79,6 +79,10 @@ impl Workspace {
         };
         let v = &mut t.doc;
         match cmd {
+            "Select All" | "Copy" | "Cut" | "Paste" => {
+                t.clipboard(cmd, cx);
+                t.reveal(w);
+            }
             "Image" => self.choose_image(w, cx),
             "Size" | "Custom color" | "Find" | "Replace" | "Equation" | "Comment" | "Link"
             | "T" | "B" | "L" | "R" | "Font:Custom font" | "Table:Custom table" | "Image width"
@@ -150,18 +154,28 @@ impl Workspace {
                     },
                 );
             }
-            "Check layout" => {
-                v.layout_full(&mut Host(w.text_system().clone()));
-                self.status = format!(
-                    "{} pages · {} sections · {} document fonts",
-                    v.page_count(),
-                    v.section_count(),
-                    v.document_fonts().len()
-                )
+            "Check layout" => t.check_layout(w),
+            _ if cmd.starts_with("Problem ") || cmd.starts_with("Fix ") => {
+                let index = cmd
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|s| s.parse::<usize>().ok());
+                if let Some((rev, list)) = &t.check
+                    && *rev == v.revision()
+                    && let Some(issue) = index.and_then(|i| list.get(i))
+                {
+                    if let Err(e) = issue.select(v, cmd.starts_with("Fix ")) {
+                        self.status = e.into();
+                    }
+                    t.goto(&mut Host(w.text_system().clone()));
+                }
+                t.check_layout(w);
             }
             _ => {
                 if let Err(e) = edit(v, cmd) {
                     self.status = e.to_string()
+                } else if cmd.starts_with("Revision ") {
+                    t.goto(&mut Host(w.text_system().clone()));
                 }
             }
         }
@@ -250,6 +264,10 @@ fn edit(v: &mut WordView, cmd: &str) -> Result<()> {
         "IndentDecrease" => v.indent(-1),
         "IndentIncrease" => v.indent(1),
         "Page break" => v.page_break(),
+        "Show markup" => v.show_markup(!v.markup_shown()),
+        "Accept all" | "Reject all" => {
+            v.resolve_revisions(cmd == "Accept all");
+        }
         "Track" => v.set_tracking(!v.tracking()),
         "Page number" => v.insert_page_field("PAGE"),
         "Done" => v.exit_header_footer(),
@@ -310,7 +328,10 @@ fn edit(v: &mut WordView, cmd: &str) -> Result<()> {
                         v.select_revision(value.parse()?);
                     }
                     "Accept" | "Reject" => {
-                        v.resolve_revision(value.parse()?, tag == "Accept");
+                        ensure!(
+                            v.resolve_revision(value.parse()?, tag == "Accept") > 0,
+                            "Couldn’t match both ends of this change. It remains unchanged."
+                        );
                     }
                     _ => {}
                 }
@@ -404,16 +425,52 @@ fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
         }
         "Comment" => {
             ensure!(!value.trim().is_empty(), "Enter a comment");
-            let index =
-                *v.selection()
-                    .focus
-                    .path
-                    .0
-                    .first()
-                    .ok_or_else(|| anyhow::anyhow!("Select a paragraph"))? as usize;
-            let id = office_word::add_comment(&mut v.doc, index, "Writan GPUI", None, None, value)
+            use office_core::model::{Block, Body};
+            use office_engine::text;
+            let (a, b) = v.selection().ordered();
+            let state = v.state();
+            ensure!(
+                state.header_footer.is_none()
+                    && state.note.is_none()
+                    && a.path.depth() == 0
+                    && b.path.depth() == 0
+                    && a != b,
+                "Select text in the document body"
+            );
+            let start = a.path.block() as usize;
+            let end = b.path.block() as usize;
+            ensure!(
+                matches!(v.body().get(end), Some(Block::Paragraph(_))),
+                "Select a body paragraph"
+            );
+            let id = office_word::add_comment(&mut v.doc, start, "Writan GPUI", None, None, value)
                 .ok_or_else(|| anyhow::anyhow!("Select a body paragraph"))?;
+            // add_comment wraps an entire paragraph. Move its three newly created
+            // markers onto the selected run boundaries, including across paragraphs.
+            if let Body::Flow { blocks } = &mut v.doc.body {
+                let Block::Paragraph(p) = &mut blocks[start] else {
+                    unreachable!()
+                };
+                let reference = p.content.pop().unwrap();
+                let close = p.content.pop().unwrap();
+                let open = p.content.remove(0);
+                let left = text::boundary(p, a.offset);
+                let Block::Paragraph(p) = &mut blocks[end] else {
+                    unreachable!()
+                };
+                let right = text::boundary(p, b.offset);
+                p.content.splice(right..right, [close, reference]);
+                let Block::Paragraph(p) = &mut blocks[start] else {
+                    unreachable!()
+                };
+                p.content.insert(left, open);
+            }
             comment_step(v, &id, true)?;
+            let marker = text::OBJECT.len_utf8() as u32;
+            v.set_selection(Selection {
+                anchor: Pos::new(a.path, a.offset + marker),
+                focus: Pos::new(b.path, b.offset + if start == end { marker } else { 0 }),
+            });
         }
         "Link" => {
             if value.is_empty() {
@@ -531,6 +588,26 @@ mod tests {
         assert_eq!(setup.page_width_twips, 15840);
         assert_eq!(setup.margins_twips.left, 720);
         assert!(v.body().iter().any(|b|matches!(b,office_core::model::Block::Table(t) if t.rows.len()==3 && t.rows[0].cells.len()==4)));
+        Ok(())
+    }
+    #[test]
+    fn comment_selection_and_revision_actions() -> Result<()> {
+        let mut v = WordView::blank();
+        v.insert_text("before 日本 after");
+        apply(&mut v, "Find", "日本", "")?;
+        apply(&mut v, "Comment", "review this", "")?;
+        assert_eq!(v.copy().0, "日本");
+        let mut v = WordView::open(&v.save()?)?;
+        edit(&mut v, "Delete comment 0")?;
+        assert_eq!(blocks_text(v.body()), "before 日本 after");
+        edit(&mut v, "Undo")?;
+        assert_eq!(office_word::word(&v.doc).unwrap().comments.len(), 1);
+        edit(&mut v, "Redo")?;
+        edit(&mut v, "Track")?;
+        v.insert_text("added");
+        assert!(!v.revisions().is_empty());
+        edit(&mut v, "Reject all")?;
+        assert_eq!(blocks_text(v.body()), "before 日本 after");
         Ok(())
     }
     #[test]

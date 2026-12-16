@@ -6,6 +6,8 @@ macOS uses ps because WebKit's XPC processes are not children of the Tauri app.
 """
 import argparse
 import json
+import hashlib
+import platform
 import os
 from pathlib import Path
 import shutil
@@ -108,6 +110,14 @@ def main():
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir()
+    def digest(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    (output / "host.json").write_text(json.dumps({
+        "platform": platform.platform(), "machine": platform.machine(),
+        "runner": os.environ.get("RUNNER_ARCH"), "fixture": digest(args.fixture),
+        "binaryBytes": {k: getattr(args, k).stat().st_size for k in ("main", "gpui")},
+    }, indent=2))
     rows = []
     failed = set()
     for i in range(args.runs):
@@ -122,6 +132,14 @@ def main():
             (output / "measurements.json").write_text(json.dumps(rows, indent=2))
             print(rows[-1], flush=True)
             time.sleep(1)
+    if failed:
+        sys.exit("Missing desktop results for " + ", ".join(sorted(failed)))
+    if not args.only:
+        for filename in ("word.txt", "word.saved.docx"):
+            hashes = {digest(output / f"{r['kind']}-{r['run']}" / filename) for r in rows}
+            if len(hashes) != 1:
+                sys.exit(f"Different outputs for {filename}, inspect the artifacts")
+            print(filename, hashes.pop())
 
 
 if __name__ == "__main__":

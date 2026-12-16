@@ -102,7 +102,14 @@ impl Painter<'_> {
         for item in items {
             match item {
                 Item::Text {
-                    x, y, s, text, w, ..
+                    x,
+                    y,
+                    s,
+                    text,
+                    w,
+                    ws,
+                    rtl,
+                    ..
                 } => {
                     let Some(style) = styles.get(*s as usize) else {
                         continue;
@@ -117,20 +124,40 @@ impl Painter<'_> {
                         .unwrap_or(14.);
                     let f = face(family, spec.contains("bold"), spec.contains("italic"));
                     let ink = color(&style.color);
-                    let line = shape(self.window.text_system(), f, size * self.scale, text, ink);
-                    let mut pos = self.point(*x, *y - style.shift);
-                    pos.y -= line.ascent;
                     if let Some(bg) = &style.background {
                         self.rect(*x, y - size, *w, size * 1.2, color(bg));
                     }
-                    let _ = line.paint(
-                        pos,
-                        line.ascent + line.descent,
-                        TextAlign::Left,
-                        None,
-                        self.window,
-                        self.cx,
-                    );
+                    // The engine supplies extra width for spaces on justified lines.
+                    // Shape the full run otherwise, preserving ligatures and kerning.
+                    let mut pen = if *rtl { x + w } else { *x };
+                    for chunk in text.split_inclusive(|c| *ws != 0. && c == ' ') {
+                        let line = shape(
+                            self.window.text_system(),
+                            f.clone(),
+                            size * self.scale,
+                            chunk,
+                            ink,
+                        );
+                        let width = f32::from(line.width) as f64 / self.scale;
+                        if *rtl {
+                            pen -= width;
+                        }
+                        let mut pos = self.point(pen, *y - style.shift);
+                        pos.y -= line.ascent;
+                        let _ = line.paint(
+                            pos,
+                            line.ascent + line.descent,
+                            TextAlign::Left,
+                            None,
+                            self.window,
+                            self.cx,
+                        );
+                        if *rtl {
+                            pen -= ws;
+                        } else {
+                            pen += width + ws;
+                        }
+                    }
                     if let Some(deco) = &style.decoration {
                         if deco.contains("underline") {
                             self.rect(*x, y + 1., *w, 1., ink);
