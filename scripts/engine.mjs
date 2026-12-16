@@ -168,14 +168,20 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
   const stageDir = join(job.out, `.staging-${job.name}-${process.pid}-${Date.now()}`)
   mkdirSync(stageDir, { recursive: true })
   try {
-    // Strip debugger-only function names to reduce the amount of code the app loads.
-    await run('wasm-bindgen', ['--target', 'web', '--remove-name-section', ...job.flags, '--out-dir', stageDir, rawWasm])
+    // Keep chart::save separate so the first save of a plain deck doesn't compile the
+    // embedded Excel reader and writer as part of write_frame. Binaryen needs the names
+    // to match this before -O3, then strips them with --strip-debug.
+    const inlining = job.pkg === 'office-slides-wasm' && job.optimize && profile === 'release' && wasmOptPath
+      ? ['--no-inline=*::pptx::chart::save*']
+      : []
+    const strip = inlining.length ? [] : ['--remove-name-section']
+    await run('wasm-bindgen', ['--target', 'web', ...strip, ...job.flags, '--out-dir', stageDir, rawWasm])
     let didWasmOpt = false
     if (job.optimize && profile === 'release') {
       if (wasmOptPath) {
         const bgWasm = join(stageDir, `${job.name}_bg.wasm`)
         const optWasm = `${bgWasm}.opt`
-        await run(wasmOptPath, [...wasmOptFlags, bgWasm, '-o', optWasm])
+        await run(wasmOptPath, [...inlining, ...wasmOptFlags, bgWasm, '-o', optWasm])
         renameSync(optWasm, bgWasm)
         didWasmOpt = true
       } else if (requireWasmOpt) {
