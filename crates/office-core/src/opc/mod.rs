@@ -190,7 +190,11 @@ impl Package {
         // that inflates past its own can't get round that.
         let declared = file.size();
         if declared > limit {
-            return Err(Error::Zip(format!("{} is too large to open (over {} MB decompressed)", file.name().unwrap_or_default(), limit >> 20)));
+            return Err(Error::Zip(format!(
+                "{} is too large to open (over {} MB decompressed)",
+                file.name().unwrap_or_default(),
+                limit >> 20
+            )));
         }
         let mut out = Vec::with_capacity(declared.min(1 << 24) as usize);
         file.take(declared + 1).read_to_end(&mut out).map_err(|e| Error::Zip(e.to_string()))?;
