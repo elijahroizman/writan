@@ -36,7 +36,7 @@ pub fn decode_tiff_to_png_bytes(bytes: &[u8]) -> Result<EncodedPng, String> {
         let mut encoder = png::Encoder::new(&mut out, decoded.width, decoded.height);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);
-        encoder.set_filter(png::Filter::Sub);
+        encoder.set_filter(png::FilterType::Sub);
         if opaque {
             encoder.set_color(png::ColorType::Rgb);
             let mut rgb = Vec::with_capacity((decoded.rgba.len() / 4) * 3);

@@ -14,7 +14,7 @@ Then, from the repository's root:
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.130 --locked
+cargo install wasm-bindgen-cli --version 0.2.129 --locked
 npm install
 npm run dev        # UI in a browser at http://localhost:1420
 npm run app:dev    # desktop app with hot reload

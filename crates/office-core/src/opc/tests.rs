@@ -31,7 +31,7 @@ fn builds_writes_and_reads_back() {
 
     // [Content_Types].xml is the first entry.
     let archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
-    assert_eq!(archive.name_for_index(0).unwrap().unwrap(), content_types::PART);
+    assert_eq!(archive.name_for_index(0), Some(content_types::PART));
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn backslashes_in_entry_names_are_folders() {
     assert_eq!(pkg.related("word/document.xml", kind::IMAGE).unwrap()[0].1, "word/media/image1.png");
     // Saved with `/`, and the content types under their proper name.
     let saved = pkg.to_bytes().unwrap();
-    let mut names: Vec<String> = ZipArchive::new(Cursor::new(saved)).unwrap().file_names().map(|name| name.unwrap().into_owned()).collect();
+    let mut names: Vec<String> = ZipArchive::new(Cursor::new(saved)).unwrap().file_names().map(str::to_string).collect();
     names.sort();
     assert_eq!(names, ["[Content_Types].xml", "_rels/.rels", "word/_rels/document.xml.rels", "word/document.xml", "word/media/image1.png"]);
 }

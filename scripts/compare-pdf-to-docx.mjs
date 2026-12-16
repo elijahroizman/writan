@@ -318,7 +318,7 @@ async function startServer() {
   if (process.env.WRITAN_URL) return { url: process.env.WRITAN_URL, close: async () => {} }
   const port = 4327
   const viteBin = path.join(root, 'node_modules/.bin/vite')
-  const proc = spawn(viteBin, ['preview', '--bypass-lock', '--port', String(port), '--strictPort', '--host', '127.0.0.1'], {
+  const proc = spawn(viteBin, ['preview', '--port', String(port), '--strictPort', '--host', '127.0.0.1'], {
     cwd: root,
     stdio: 'ignore',
   })
