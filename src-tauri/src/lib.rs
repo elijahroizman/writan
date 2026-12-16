@@ -418,6 +418,7 @@ pub fn run() {
             system_ocr::ocr_languages,
             tex::tex_status,
             tex::tex_compile,
+            tex::sync::tex_sync,
             tex::tex_cancel,
             tex::tex_forget,
             tex::tex_install,
