@@ -1,10 +1,10 @@
-// Screenshots of the window as it shows, taken by the webview itself (src-tauri/src/snapshot.rs):
+// Screenshots of the window as it shows, taken by the webview itself (desktop/services/src/snapshot.rs):
 // a rendering report's picture of a document (lib/renderReport.ts), an agent's view of the
 // document it works on (view_document) and of the whole window (view_app). The picture is the
 // screen's own pixels, so it shows exactly what people see, colors and fonts included. Only the
 // desktop app can take one; a browser doesn't let a page photograph itself.
 
-import { isTauri } from './platform'
+import { hasHost } from './platform'
 
 /** A part of the window, in CSS pixels from its top left. */
 export interface Area {
@@ -15,7 +15,7 @@ export interface Area {
 }
 
 /** Whether this Writan can take a screenshot of its window. */
-export const canScreenshot = isTauri
+export const canScreenshot = hasHost
 
 export interface CaptureOptions {
   /** Picture pixels per CSS pixel. Default: the screen's. */
@@ -32,7 +32,7 @@ export interface CaptureOptions {
 const painted = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
 
 async function screenshot(): Promise<ImageBitmap> {
-  const { invoke } = await import('@tauri-apps/api/core')
+  const { invoke } = await import('./host')
   const png = await invoke<ArrayBuffer | Uint8Array | number[]>('window_snapshot')
   const bytes = png instanceof ArrayBuffer ? new Uint8Array(png) : png instanceof Uint8Array ? png : new Uint8Array(png)
   return createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'image/png' }))

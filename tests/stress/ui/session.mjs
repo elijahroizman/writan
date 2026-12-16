@@ -127,7 +127,7 @@ try {
   await editor.click()
   await page.keyboard.insertText('QUIT MARKER')
   await waitStored((d) => d.length === 1, 'an edit after reload is kept again')
-  await page.evaluate(() => window.__fake.emit('tauri://close-requested', null))
+  await page.evaluate(() => window.__fake.emit('close-requested', null))
   await dialog.waitFor({ state: 'visible' })
   await answer('Don’t Save')
   await page.waitForFunction(() => window.__fake.destroyed)

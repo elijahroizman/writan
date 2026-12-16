@@ -1,9 +1,9 @@
 // The system's own text recognition: Vision on macOS, Windows.Media.Ocr on Windows, run by the
-// backend (src-tauri/src/system_ocr). Linux and the web read with Tesseract (tesseract.ts).
+// backend (desktop/services/src/system_ocr). Linux and the web read with Tesseract (tesseract.ts).
 
 import type { OcrPageInput, OcrPageResult } from './types'
 
-/** Set when the app is built for macOS or Windows (Tauri passes the platform to the build). */
+/** Set when the app is built for macOS or Windows (the desktop host passes the platform to the build). */
 export const SYSTEM_OCR: boolean = __SYSTEM_OCR__
 
 /** The BCP 47 tag of each language in the catalog (catalog.ts). */
@@ -35,14 +35,14 @@ export function systemReads(code: string, tags: readonly string[]): boolean {
 
 /** The languages the system reads, as BCP 47 tags. */
 export async function systemLanguages(): Promise<string[]> {
-  const { invoke } = await import('@tauri-apps/api/core')
+  const { invoke } = await import('../host')
   return await invoke<string[]>('ocr_languages')
 }
 
 type NativePage = Omit<OcrPageResult, 'pageIndex' | 'widthPt' | 'heightPt'>
 
 export async function recognizeWithSystem(page: OcrPageInput, langs: readonly string[]): Promise<OcrPageResult> {
-  const { invoke } = await import('@tauri-apps/api/core')
+  const { invoke } = await import('../host')
   const data = new Uint8Array(page.data.buffer, page.data.byteOffset, page.data.byteLength)
   const result = await invoke<NativePage>('ocr_recognize', data, {
     headers: {

@@ -5,7 +5,7 @@
 // person decides (`choice` is null), the setting is the default for where they are: on outside
 // Europe, so events go from the first launch, and off in Europe and the UK, where events wait in
 // memory and go only if they turn it on. Turning it off drops them. Rust posts the batches
-// (src-tauri/src/analytics.rs).
+// (desktop/services/src/analytics.rs).
 //
 // The web build for guests of a shared document (web/WebApp.tsx) sends too, on its own terms:
 // its choice and ID are cookies (web/cookies.ts), it posts to PostHog itself, and every event it
@@ -13,7 +13,7 @@
 // What may be sent is in lib/analytics/events.ts; docs/internals/analytics.md explains it.
 
 import { create } from 'zustand'
-import { isMac, isTauri, isWeb, isWindows } from '../lib/platform'
+import { isMac, hasHost, isWeb, isWindows } from '../lib/platform'
 import { ANALYTICS_COOKIE, ANALYTICS_ID_COOKIE, deleteCookie, getCookie, setCookie } from '../web/cookies'
 import type { EventName, Events } from '../lib/analytics/events'
 import { versionOf } from '../lib/analytics/events'
@@ -38,7 +38,7 @@ function readConfig(): Config | null {
   // Test builds can stand in a key, to check what would be sent.
   const test = import.meta.env.VITE_TEST_HOOKS ? (globalThis as { __analyticsTest?: { key?: string } }).__analyticsTest : undefined
   const key = (test?.key ?? import.meta.env.VITE_POSTHOG_KEY ?? '').trim()
-  if (!key || !(isTauri || isWeb)) return null
+  if (!key || !(hasHost || isWeb)) return null
   if (import.meta.env.DEV && !test) return null
   const host = (import.meta.env.VITE_POSTHOG_HOST ?? '').trim() || 'https://us.i.posthog.com'
   return { key, host }
@@ -262,7 +262,7 @@ const allowed = (at: number) => consent === at && sending()
 async function send(batch: Queued[], retry: boolean): Promise<void> {
   if (isWeb) return sendFromWeb(batch, retry)
   const at = consent
-  const { invoke } = await import('@tauri-apps/api/core')
+  const { invoke } = await import('../lib/host')
   for (let attempt = 0; ; attempt++) {
     if (!allowed(at)) return
     const id = installId()

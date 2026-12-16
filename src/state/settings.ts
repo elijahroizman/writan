@@ -147,7 +147,7 @@ export interface Settings {
   autosave: AutosaveSettings
   /** Seconds after typing stops before a slow preview (a LaTeX compile) rebuilds. */
   previewDelay: number
-  /** Keep a copy of each saved version (see src-tauri/src/history.rs). */
+  /** Keep a copy of each saved version (see desktop/history/src/lib.rs). */
   history: boolean
   /** Days a file or folder stays in Home's Recent list after it was last opened. */
   recentDays: number

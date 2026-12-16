@@ -1,11 +1,11 @@
-// The page's side of Writan's MCP server (src-tauri/src/collab/mcp.rs). Agents' `tools/list` and
+// The page's side of Writan's MCP server (desktop/services/src/collab/mcp.rs). Agents' `tools/list` and
 // `tools/call` arrive here over a WebSocket to the server, which only this computer can open, and
 // the answers go back the same way. In the app the server runs on its own and can keep running after
 // Writan quits (background.rs); in the browser it's the standalone relay's. The connection goes
 // through transport.ts like a shared document's. The page also sends the server its list of
 // tools, which the server gives agents while Writan is closed.
 
-import { isTauri } from '../../lib/platform'
+import { hasHost } from '../../lib/platform'
 import { parseRemotePath } from '../../lib/remote'
 import { useWorkspace } from '../../state/workspace'
 import { browserRelay, connect, type Transport } from '../connect'
@@ -110,7 +110,7 @@ export async function startAgents(token: string, background = false): Promise<vo
   try {
     let base: string
     let key: string
-    if (isTauri) {
+    if (hasHost) {
       // Queued at once, so a switch flipped while this waits comes after it.
       const info = await inOrder(async (invoke) => {
         await resetNative()
@@ -141,11 +141,11 @@ export async function startAgents(token: string, background = false): Promise<vo
     bridge = t
     void sendTools(t)
     useAgentsStatus.setState({ state: 'on', local: `http://${base}/mcp/${token}`, message: null })
-    if (isTauri) {
+    if (hasHost) {
       // After an update (or a new address or port), an agent set up before may hold an older
       // address, or the skill older versions installed: bring its address up to date and take
       // that skill out.
-      const { invoke } = await import('@tauri-apps/api/core')
+      const { invoke } = await import('../../lib/host')
       void invoke<string[]>('agents_sync', { url: `http://${base}/mcp/${token}` })
         .then((updated) => updated.length && console.info(`Agents updated: ${updated.join(', ')}`))
         .catch(() => {})
@@ -171,7 +171,7 @@ function stopBridge() {
 export async function stopAgents(): Promise<void> {
   stopBridge()
   useAgentsStatus.setState({ state: 'off', local: null, message: null })
-  if (isTauri) {
+  if (hasHost) {
     await inOrder((invoke) => invoke('agents_disable')).catch(() => {})
   }
 }
@@ -194,7 +194,7 @@ export function followAiSettings(settings: { getState(): Followed; subscribe(f: 
       else if (prev.agents) void stopAgents()
       return
     }
-    if (s.agents && isTauri && s.background !== prev.background) {
+    if (s.agents && hasHost && s.background !== prev.background) {
       void inOrder((invoke) => invoke('agents_set_background', { on: s.background })).catch((err) => {
         useAgentsStatus.setState({ state: 'error', message: String(err) })
       })
@@ -220,7 +220,7 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
   let retell = () => {}
   const heard = new Set<string>()
   let register: Promise<(() => void) | null> = (async () => {
-    const { Channel, invoke } = await import('@tauri-apps/api/core')
+    const { Channel, invoke } = await import('../../lib/host')
     const reply = (machine: string) => ({
       send: (data: string | Uint8Array) => {
         if (stopped || typeof data !== 'string') return

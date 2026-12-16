@@ -1,7 +1,7 @@
 // One part's history: right-click a Word paragraph, a slide or a range of cells, pick History,
 // and the right-hand panel shows that part's changes across saved versions. Restoring one puts
 // back just that part, as a change undo takes back. Hovering a paragraph says who last changed
-// it. The fake bridge keeps versions in memory the way src-tauri/src/history.rs does.
+// it. The fake bridge keeps versions in memory the way desktop/history/src/lib.rs does.
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -67,8 +67,8 @@ function fakeHistory(seed) {
     store.set(path, list.map((b64, i) => ({ version: { id: `${path}#${i}`, hash: String(i), time: now - (list.length - i) * 3_600_000, size: 1, source: i ? 'save' : 'original' }, bytes: Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)) })).reverse())
   }
   window.__history = { store }
-  const inner = window.__TAURI_INTERNALS__.invoke
-  window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+  const inner = window.__WRITAN_HOST__.invoke
+  window.__WRITAN_HOST__.invoke = async (cmd, args, opts) => {
     if (cmd === 'write_file' && opts?.headers?.['x-history']) {
       const path = decodeURIComponent(opts.headers['x-path'])
       const list = store.get(path) ?? []

@@ -1,7 +1,7 @@
 export const TESSDATA_COMMIT = '87416418657359cb625c412a48b6e1d6d41c29bd'
 export const TESSDATA_BASE_URL = `https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${TESSDATA_COMMIT}/`
 
-// Mirrored by src-tauri/src/ocr.rs, which verifies native downloads independently.
+// Mirrored by desktop/services/src/ocr.rs, which verifies native downloads independently.
 export const OCR_PACK_CATALOG = [
   { code: 'eng', name: 'English', nativeName: 'English', primary: true, rtl: false, size: 4113088, sha256: '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2' },
   { code: 'heb', name: 'Hebrew', nativeName: 'עברית', primary: true, rtl: true, size: 961404, sha256: '11f9e43ab227f786352a50f75c94c2e9906f1baba86d93276da19da7ce0904db' },

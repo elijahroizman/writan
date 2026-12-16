@@ -1,6 +1,6 @@
 // Version history: each version shown as the document itself (text, a workbook's sheets, Word
 // pages, slides, a PDF), scrubbing the timeline, naming, restoring, deleting and saving a
-// version. The fake bridge keeps versions in memory the way src-tauri/src/history.rs does:
+// version. The fake bridge keeps versions in memory the way desktop/history/src/lib.rs does:
 // write_file with x-history adds one, newest first.
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -107,8 +107,8 @@ function fakeHistory(seed) {
     )
   }
   window.__history = { store, labels: [] }
-  const inner = window.__TAURI_INTERNALS__.invoke
-  window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+  const inner = window.__WRITAN_HOST__.invoke
+  window.__WRITAN_HOST__.invoke = async (cmd, args, opts) => {
     if (cmd === 'write_file' && opts?.headers?.['x-history']) {
       const path = decodeURIComponent(opts.headers['x-path'])
       const list = store.get(path) ?? []

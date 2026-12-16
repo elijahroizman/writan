@@ -67,7 +67,7 @@ sections.push('\n![Figure 1](./fig1.png)\n')
 writeFileSync(mdPath, sections.join('\n'), 'utf8')
 writeFileSync(txtPath, 'First line\nSecond line\n', 'utf8')
 
-const { browser, page, logs } = await launch({ tauri: true })
+const { browser, page, logs } = await launch({ hosted: true })
 
 try {
   await page.goto(BASE, { waitUntil: 'domcontentloaded' })
@@ -77,7 +77,7 @@ try {
   // Instrument read_file calls on local PNGs.
   await page.evaluate(() => {
     window.__pngReads = []
-    const internals = window.__TAURI_INTERNALS__
+    const internals = window.__WRITAN_HOST__
     const orig = internals.invoke.bind(internals)
     internals.invoke = async (cmd, args, opts) => {
       if (cmd === 'read_file' && typeof args?.path === 'string' && args.path.endsWith('.png')) {

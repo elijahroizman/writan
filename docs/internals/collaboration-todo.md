@@ -39,13 +39,13 @@ These need two people to do the same rare thing within the time a change takes t
 
 ## For a cloud server
 
-The relay core (`src-tauri/src/collab/relay.rs`) runs as it is; `Policy::Open` already lets the first hello with a snapshot create a session. A server would add:
+The relay core (`desktop/services/src/collab/relay.rs`) runs as it is; `Policy::Open` already lets the first hello with a snapshot create a session. A server would add:
 
 - accounts and per-person invites in place of the shared token, and `wss://`;
 - storage for the snapshot and changes, so a session outlives the person who started it, and a way to say whose copy is the file;
 - compaction (above);
 - reconnecting in the app, as the browser guest already does: on reconnect, apply the changes after the last one seen and resend the change that was out;
-- moving the relay core into its own crate, out of `src-tauri`.
+- moving the relay core into its own crate, out of `desktop/services`.
 
 ## Tests and tooling
 

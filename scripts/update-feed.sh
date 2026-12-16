@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Writes latest.json, the feed installed Mac and Windows copies check, from the update bundles
 # and signatures on a draft release. The Release workflow publishes it as the stable feed
-# (plugins.updater.endpoints in src-tauri/tauri.conf.json), the Nightly workflow as the nightly
-# feed (NIGHTLY_FEED in src-tauri/src/update.rs). tauri-action writes it like this too, with the
+# (plugins.updater.endpoints in desktop/services/desktop.json), the Nightly workflow as the nightly
+# feed (NIGHTLY_FEED in desktop/services/src/update.rs). tauri-action writes it like this too, with the
 # release body as the notes. It lists the Apple silicon bundle under darwin-aarch64 and the Intel
 # one under darwin-x86_64, so the universal app (0.11 to 0.15) updates to the build for the Mac it
 # runs on.

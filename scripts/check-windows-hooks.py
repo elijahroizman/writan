@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-hooks = Path(__file__).resolve().parents[1] / "src-tauri/windows/hooks.nsh"
+hooks = Path(__file__).resolve().parents[1] / "desktop/services/windows/hooks.nsh"
 with tempfile.TemporaryDirectory(prefix="writan-nsis-") as directory:
     root = Path(directory)
     source = root / "hooks.nsi"

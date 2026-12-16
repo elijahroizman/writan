@@ -5,7 +5,7 @@
 //
 // Runs on a development build (npm run dev), in the browser version, which shares through the
 // standalone relay running with MCP on:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
+//   cd desktop/services && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
 // MCP_PORT points elsewhere. SHOTS=dir saves screenshots.
 import { launch, start, check, done, shot } from './harness.mjs'
 
@@ -13,7 +13,7 @@ const PORT = Number(process.env.MCP_PORT ?? 47812)
 const shots = process.env.SHOTS
 
 const { browser, page, logs } = await launch({
-  tauri: false,
+  hosted: false,
   viewport: { width: 1200, height: 800 },
   init: () => {
     localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key')
@@ -23,7 +23,7 @@ const { browser, page, logs } = await launch({
     window.__launchError = null
     const listeners = []
     window.__ended = (payload) => listeners.forEach((f) => f({ payload }))
-    // The app's side of asking (src-tauri/src/agent_launch.rs and agents.rs), which ask.ts takes
+    // The app's side of asking (desktop/services/src/agent_launch.rs and agents.rs), which ask.ts takes
     // from here in a development build.
     window.__askNative = {
       listen: async (event, f) => event === 'agent-run-ended' && listeners.push(f),

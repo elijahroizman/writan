@@ -5,10 +5,10 @@
 // Windows hands off to the installer. On macOS the app quits and the same bundle is opened again,
 // so the Dock icon stays put instead of a second copy appearing beside it.
 
-import type { Update } from '@tauri-apps/plugin-updater'
+import type { Update } from './host'
 import { checksUpdates, updatesInstallable, useUpdate, type LinuxPackage, type ReleaseEntry } from '../state/update'
 import { getUpdateChannel, type UpdateChannel } from '../state/updateChannel'
-import { isLinux, isMac, isTauri } from './platform'
+import { isLinux, isMac, hasHost } from './platform'
 import { compareVersions, isNightlyVersion, newer, tagFromVersion, versionFromTag } from './versions'
 
 export { compareVersions, newer } from './versions'
@@ -42,7 +42,7 @@ let linuxSource: Promise<LinuxPackage> | null = null
 /** How this Linux copy was installed. With its repository there, the Update button can use apt or dnf. */
 function linuxPackage(): Promise<LinuxPackage> {
   if (!isLinux || !checksUpdates) return Promise.resolve(NO_PACKAGE)
-  linuxSource ??= import('@tauri-apps/api/core').then(({ invoke }) => invoke<LinuxPackage>('linux_package')).catch(() => NO_PACKAGE)
+  linuxSource ??= import('./host').then(({ invoke }) => invoke<LinuxPackage>('linux_package')).catch(() => NO_PACKAGE)
   return linuxSource
 }
 
@@ -119,8 +119,8 @@ function nextPage(link: string | null): string | null {
 }
 
 async function fetchRelease(channel: UpdateChannel): Promise<ReleaseNotes> {
-  if (isTauri) {
-    const { invoke } = await import('@tauri-apps/api/core')
+  if (hasHost) {
+    const { invoke } = await import('./host')
     return invoke<ReleaseNotes>('release_notes', { channel })
   }
   const current = __APP_VERSION__
@@ -187,12 +187,12 @@ function remember(release: ReleaseNotes | null, update: Update | null) {
 
 /**
  * Asks the channel's update feed for a newer version. The plugin's own `check()` only reads the feed
- * in tauri.conf.json, so `check_update` (src-tauri/src/update.rs) builds the updater with the
+ * in desktop.json, so `check_update` (desktop/services/src/update.rs) builds the updater with the
  * nightly feed when that's the channel, and hands back the plugin's `Update` to download and install.
  */
 async function findUpdate(channel: UpdateChannel): Promise<Update | null> {
   if (!updatesInstallable) return null
-  const [{ invoke }, { Update }] = await Promise.all([import('@tauri-apps/api/core'), import('@tauri-apps/plugin-updater')])
+  const [{ invoke }, { Update }] = await Promise.all([import('./host'), import('./host')])
   const metadata = await invoke<ConstructorParameters<typeof Update>[0] | null>('check_update', { channel, timeout: 15_000 })
   return metadata ? new Update(metadata) : null
 }
@@ -232,7 +232,7 @@ export async function checkForUpdates(): Promise<void> {
     if (update) {
       useUpdate.setState({ phase: 'downloading', ...info, error: null })
       try {
-        // Tauri would otherwise reuse the short manifest timeout for the whole bundle.
+        // the desktop host would otherwise reuse the short manifest timeout for the whole bundle.
         await update.download(undefined, { timeout: 15 * 60_000 })
         if (stale()) {
           void update.close()
@@ -297,7 +297,7 @@ export async function installUpdate({ restart }: { restart: boolean }): Promise<
       installed = true
       downloaded = null
       if (restart) {
-        const { invoke } = await import('@tauri-apps/api/core')
+        const { invoke } = await import('./host')
         await invoke('relaunch_in_place')
       }
       return
@@ -306,7 +306,7 @@ export async function installUpdate({ restart }: { restart: boolean }): Promise<
     installed = true
     downloaded = null
     if (restart) {
-      const { relaunch } = await import('@tauri-apps/plugin-process')
+      const { relaunch } = await import('./host')
       await relaunch()
     }
   } catch (err) {
@@ -320,13 +320,13 @@ export async function installUpdate({ restart }: { restart: boolean }): Promise<
   }
 }
 
-/** How `package_upgrade` says the password prompt was dismissed (`pkexec` in src-tauri/src/tex.rs). */
+/** How `package_upgrade` says the password prompt was dismissed (`pkexec` in desktop/services/src/tex.rs). */
 const cancelled = (message: string) => message.endsWith(' was cancelled.')
 
 async function installPackage(): Promise<void> {
   const version = useUpdate.getState().version
   useUpdate.setState({ phase: 'installing', error: null })
-  const { invoke } = await import('@tauri-apps/api/core')
+  const { invoke } = await import('./host')
   try {
     await invoke('package_upgrade', { version })
   } catch (err) {
@@ -348,6 +348,6 @@ async function installPackage(): Promise<void> {
     return
   }
   packageReady = false
-  const { relaunch } = await import('@tauri-apps/plugin-process')
+  const { relaunch } = await import('./host')
   await relaunch()
 }

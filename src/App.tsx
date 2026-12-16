@@ -105,10 +105,10 @@ const LINUX_RESIZE_CORNERS: LinuxResizeDirection[] = ['NorthEast', 'SouthEast', 
 /** A frameless Linux window has no native border to grab. These few pixels ask GTK to resize it.
  * Not on Omarchy, where Hyprland sizes the tiles. */
 function LinuxResizeHandles() {
-  if (!platform.isTauri || !platform.isLinux || platform.isOmarchy) return null
+  if (!platform.hasHost || !platform.isLinux || platform.isOmarchy) return null
   const start = (direction: LinuxResizeDirection) => (e: React.MouseEvent) => {
     e.preventDefault()
-    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().startResizeDragging(direction))
+    void import('./lib/host').then(({ getCurrentWindow }) => getCurrentWindow().startResizeDragging(direction))
   }
   const handle = (direction: LinuxResizeDirection) => (
     <div key={direction} className={`linux-resize linux-resize-${direction.toLowerCase()}`} onMouseDown={start(direction)} />
@@ -715,7 +715,7 @@ export function commandAvailable(command: string) {
     case 'close-folder':
       return !!useFolder.getState().root
     case 'install-cli':
-      return platform.isTauri && platform.isMac
+      return platform.hasHost && platform.isMac
     case 'ask-agent':
       return canAsk()
   }
@@ -875,7 +875,7 @@ export default function App() {
     })
     if (useAi.getState().agents) loadAgents()
     // Off since last time: make sure the background MCP server stopped, in case stopping it failed.
-    else if (platform.isTauri) void inOrder((invoke) => invoke('agents_disable')).catch(() => {})
+    else if (platform.hasHost) void inOrder((invoke) => invoke('agents_disable')).catch(() => {})
     const stopAnalytics = startAnalytics()
     const stopAutosave = startAutosave()
     const stopFolderPalette = startFolderPalette()
@@ -910,7 +910,7 @@ export default function App() {
   // browser; and editor shortcuts (see state/shortcuts.ts, which Settings can change).
   // Capture phase, so an editor that swallows keys can't eat Save or Close Tab.
   useEffect(() => {
-    const menuOwnsShortcuts = platform.isTauri && platform.isMac
+    const menuOwnsShortcuts = platform.hasHost && platform.isMac
     const onKey = (e: KeyboardEvent) => {
       // ⌘ (Ctrl) comes down before the ⌘, or ⌘K it starts: fetch Settings and the palette then.
       if (e.key === (platform.isMac ? 'Meta' : 'Control')) {
@@ -968,9 +968,9 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
-  // Browser-only drag & drop (inside the app, Tauri delivers dropped paths natively).
+  // Browser-only drag & drop (inside the app, the desktop host delivers dropped paths natively).
   useEffect(() => {
-    if (platform.isTauri) return
+    if (platform.hasHost) return
     const over = (e: DragEvent) => {
       if (e.dataTransfer?.types.includes('Files')) {
         e.preventDefault()

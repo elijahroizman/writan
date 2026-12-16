@@ -2,7 +2,7 @@
 
 ## Screenshots of the window
 
-`src-tauri/src/snapshot.rs` takes a picture of the window with the webview's own screenshot: WKWebView's `takeSnapshotWithConfiguration` on macOS, WebView2's `CapturePreview` on Windows and WebKitGTK's `webkit_web_view_get_snapshot` on Linux. Each returns the visible page as a PNG at the screen's scale, and the `window_snapshot` command hands it to the page. `src/lib/capture.ts` crops it to an element or an area and scales it. Because the picture is the screen's own pixels, every CSS color, font and transform shows as it does on screen. The browser build has no screenshot: there a rendering report uses the editor's own drawing (`EditorHandle.preview`), and `view_document` draws.
+`desktop/app/src/terminal.rs` takes a picture of the window with the webview's own screenshot: WKWebView's `takeSnapshotWithConfiguration` on macOS, WebView2's `CapturePreview` on Windows and WebKitGTK's `webkit_web_view_get_snapshot` on Linux. Each returns the visible page as a PNG at the screen's scale, and the `window_snapshot` command hands it to the page. `src/lib/capture.ts` crops it to an element or an area and scales it. Because the picture is the screen's own pixels, every CSS color, font and transform shows as it does on screen. The browser build has no screenshot: there a rendering report uses the editor's own drawing (`EditorHandle.preview`), and `view_document` draws.
 
 `capture` can hide parts of the page while it takes the picture: rendering reports hide their own dialog and other people's carets, boxes and name tags (`.peer-*`), and `view_document` hides the carets and tags. The page hides them for two frames, so they flicker once.
 
@@ -20,7 +20,7 @@ The browser tests stand in for the webview with Playwright's own page screenshot
 
 - The sidebar's Check block (`src/check/CheckSection.tsx`). The first check waits for **Check layout**, because it lays out every slide or page; after that, the block checks again 0.8 seconds after each change while it's showing.
 - The MCP tools `check_document` and `fix_problem` (`src/collab/agents/check.ts`), on the agent's copy of the document. `fix_problem` with `all` fixes one problem at a time and checks again in between, since each fix moves things.
-- `writan check` (`src/headless.ts`).
+- `writan check` (`desktop/app/src/terminal.rs`).
 
 Each problem has an id made of its kind and place (`overflow:2:7` is slide 2, shape 7), so an agent can name it in `fix_problem` after checking. A fix checks the document again first and runs only if the problem is still there, on the engine that was checked, as one undo step. `fix_problem` counts a fix only when its problem is gone afterwards.
 
@@ -34,4 +34,4 @@ Fonts: `src/check/fonts.ts` tells whether the computer has a font by measuring t
 
 ## `writan check` and `writan render`
 
-These need the engines and the page's fonts, so `src-tauri/src/headless.rs` starts Writan with one hidden window that loads `headless.html`, a second Vite entry, instead of the app. It skips the single-instance plugin, the window state, the menu and the rest of the app's setup, so a running Writan is untouched; on a Mac the process has no Dock icon. The page asks for the job (`headless_job`), opens the file in the engine, lays it out until the fonts it asked for have arrived, then prints the check or writes each picture with `write_file`, and ends the process with `headless_done`. Pictures are drawn as `view_document` draws them, as PNG. A run that takes more than five minutes stops with exit code 2.
+These need the engines and the page's fonts, so `desktop/services/src/headless.rs` starts Writan with one hidden window that loads `headless.html`, a second Vite entry, instead of the app. It skips the single-instance plugin, the window state, the menu and the rest of the app's setup, so a running Writan is untouched; on a Mac the process has no Dock icon. The page asks for the job (`headless_job`), opens the file in the engine, lays it out until the fonts it asked for have arrived, then prints the check or writes each picture with `write_file`, and ends the process with `headless_done`. Pictures are drawn as `view_document` draws them, as PNG. A run that takes more than five minutes stops with exit code 2.

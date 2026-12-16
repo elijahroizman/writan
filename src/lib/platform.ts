@@ -1,5 +1,5 @@
-// Thin wrapper over the native shell. Inside the Tauri app everything goes to
-// Rust; in a plain browser (`npm run dev` without Tauri) it falls back to file
+// Thin wrapper over the native shell. Inside the desktop host app everything goes to
+// Rust; in a plain browser (`npm run dev` without the desktop host) it falls back to file
 // pickers and downloads so the UI can still be developed and tested.
 
 import type { DocKind } from './kinds'
@@ -7,7 +7,7 @@ import { KINDS, kindFromPath } from './kinds'
 import { showDialog } from './dialogs'
 import { PICTURE_EXTENSIONS, PICTURE_MIME, type PictureFormat } from './images/formats'
 
-export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+export const hasHost = typeof window !== 'undefined' && '__WRITAN_HOST__' in window
 /** The web build for guests of a shared document (`npm run build:web`), opened from a link. */
 export const isWeb = import.meta.env.VITE_WEB === '1'
 export const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || navigator.userAgent)
@@ -15,9 +15,9 @@ export const isWindows = typeof navigator !== 'undefined' && /Win/.test(navigato
 export const isLinux = typeof navigator !== 'undefined' && /Linux/.test(navigator.platform || navigator.userAgent) && !/Android/.test(navigator.userAgent)
 /**
  * Omarchy, where Hyprland tiles the window: no window buttons or drag area, and the layout fits
- * any tile. The app says so before the page's scripts run (`tiling_plugin` in src-tauri/src/omarchy.rs).
+ * any tile. The app says so before the page's scripts run (`tiling_plugin` in desktop/services/src/omarchy.rs).
  */
-export const isOmarchy = isTauri && isLinux && (window as { __writanOmarchy?: boolean }).__writanOmarchy === true
+export const isOmarchy = hasHost && isLinux && (window as { __writanOmarchy?: boolean }).__writanOmarchy === true
 
 /** “Show in Finder” on a Mac, “Show in File Explorer” on Windows. */
 export const revealLabel = isMac ? 'Show in Finder' : isWindows ? 'Show in File Explorer' : 'Show in folder'
@@ -52,8 +52,8 @@ export function shortcut(text: string): string {
   })
 }
 
-const core = () => import('@tauri-apps/api/core')
-const dialog = () => import('@tauri-apps/plugin-dialog')
+const core = () => import('./host')
+const dialog = () => import('./host')
 
 export interface OpenedFile {
   path: string
@@ -90,7 +90,7 @@ export function joinPath(dir: string, rel: string): string {
 }
 
 export async function readFile(path: string): Promise<Uint8Array> {
-  if (!isTauri) {
+  if (!hasHost) {
     const bytes = browserFiles.get(path)
     if (bytes) return bytes
     const res = await fetch(path)
@@ -105,7 +105,7 @@ export async function readFile(path: string): Promise<Uint8Array> {
 let casWriteSupported: boolean | null = null
 
 export async function supportsCasWrite(): Promise<boolean> {
-  if (!isTauri) return false
+  if (!hasHost) return false
   if (casWriteSupported !== null) return casWriteSupported
   try {
     const { invoke } = await core()
@@ -118,14 +118,14 @@ export async function supportsCasWrite(): Promise<boolean> {
 
 /**
  * Save bytes to a file. `history` also keeps this version in the file's version history, named
- * `label` if given (see src-tauri/src/history.rs). Returns the SHA-256 hex digest when saved in Tauri.
+ * `label` if given (see desktop/history/src/lib.rs). Returns the SHA-256 hex digest when saved in the desktop host.
  */
 export async function writeFile(
   path: string,
   bytes: Uint8Array,
   opts: { history?: boolean; label?: string; noClobber?: boolean; expectedSha256?: string } = {},
 ): Promise<string | undefined> {
-  if (!isTauri) {
+  if (!hasHost) {
     if (opts.history) browserHistory(path, bytes, opts.label)
     browserFiles.set(path, bytes)
     download(basename(path), bytes)
@@ -166,13 +166,13 @@ function browserHistory(path: string, bytes: Uint8Array, label?: string) {
 
 /** A file's saved versions, newest first. */
 export async function listVersions(path: string): Promise<FileVersion[]> {
-  if (!isTauri) return (browserVersions.get(path) ?? []).map((v) => v.version)
+  if (!hasHost) return (browserVersions.get(path) ?? []).map((v) => v.version)
   const { invoke } = await core()
   return invoke<FileVersion[]>('history_list', { path })
 }
 
 export async function readVersion(path: string, id: string): Promise<Uint8Array> {
-  if (!isTauri) {
+  if (!hasHost) {
     const hit = browserVersions.get(path)?.find((v) => v.version.id === id)
     if (!hit) throw new Error('That version is gone.')
     return hit.bytes
@@ -183,7 +183,7 @@ export async function readVersion(path: string, id: string): Promise<Uint8Array>
 }
 
 export async function labelVersion(path: string, id: string, label: string | null): Promise<void> {
-  if (!isTauri) {
+  if (!hasHost) {
     const hit = browserVersions.get(path)?.find((v) => v.version.id === id)
     if (hit) hit.version.label = label?.trim() || undefined
     return
@@ -193,7 +193,7 @@ export async function labelVersion(path: string, id: string, label: string | nul
 }
 
 export async function deleteVersion(path: string, id: string): Promise<void> {
-  if (!isTauri) {
+  if (!hasHost) {
     browserVersions.set(path, (browserVersions.get(path) ?? []).filter((v) => v.version.id !== id))
     return
   }
@@ -203,13 +203,13 @@ export async function deleteVersion(path: string, id: string): Promise<void> {
 
 /** Bytes every file's history takes on disk. */
 export async function historyUsage(): Promise<number> {
-  if (!isTauri) return [...browserVersions.values()].flat().reduce((n, v) => n + v.bytes.length, 0)
+  if (!hasHost) return [...browserVersions.values()].flat().reduce((n, v) => n + v.bytes.length, 0)
   const { invoke } = await core()
   return invoke<number>('history_usage')
 }
 
 export async function clearAllHistory(): Promise<void> {
-  if (!isTauri) {
+  if (!hasHost) {
     browserVersions.clear()
     return
   }
@@ -219,7 +219,7 @@ export async function clearAllHistory(): Promise<void> {
 
 /** Fetch a public https resource (used for video thumbnails). */
 export async function fetchBytes(url: string): Promise<Uint8Array> {
-  if (!isTauri) {
+  if (!hasHost) {
     const res = await fetch(url)
     if (!res.ok) throw new Error(`Couldn't download ${url}`)
     return new Uint8Array(await res.arrayBuffer())
@@ -241,14 +241,14 @@ const fsFake = () => (window as unknown as { __fsFake?: FsFake }).__fsFake
 
 /** A folder's contents: subfolders first, then files, hidden ones left out. */
 export async function listDir(path: string): Promise<DirEntry[]> {
-  if (!isTauri) return fsFake()?.list(path) ?? []
+  if (!hasHost) return fsFake()?.list(path) ?? []
   const { invoke } = await core()
   return invoke<DirEntry[]>('list_dir', { path })
 }
 
 /** Files under a folder with these extensions, up to `limit` of them. */
 export async function walkDir(root: string, extensions: string[], limit = 5000): Promise<string[]> {
-  if (!isTauri) {
+  if (!hasHost) {
     const fake = fsFake()
     if (!fake) return []
     const out: string[] = []
@@ -266,7 +266,7 @@ export async function walkDir(root: string, extensions: string[], limit = 5000):
 }
 
 export async function isDirectory(path: string): Promise<boolean> {
-  if (!isTauri) return fsFake()?.isDir(path) ?? false
+  if (!hasHost) return fsFake()?.isDir(path) ?? false
   const { invoke } = await core()
   const info = await invoke<{ exists: boolean; isDir: boolean }>('path_info', { path })
   return info.exists && info.isDir
@@ -274,22 +274,22 @@ export async function isDirectory(path: string): Promise<boolean> {
 
 /** Ask for a folder. Null when cancelled. */
 export async function pickFolder(): Promise<string | null> {
-  if (!isTauri) return fsFake() ? '/fake' : null
+  if (!hasHost) return fsFake() ? '/fake' : null
   const { open } = await dialog()
   const picked = await open({ directory: true, multiple: false })
   return typeof picked === 'string' ? picked : null
 }
 
 export async function pathExists(path: string): Promise<boolean> {
-  if (!isTauri) return browserFiles.has(path) || !!fsFake()?.isDir(path)
+  if (!hasHost) return browserFiles.has(path) || !!fsFake()?.isDir(path)
   const { invoke } = await core()
   const info = await invoke<{ exists: boolean }>('path_info', { path })
   return info.exists
 }
 
-/** Cheap metadata check (size + mtime) on Tauri; returns null in browser-only environments. */
+/** Cheap metadata check (size + mtime) on the desktop host; returns null in browser-only environments. */
 export async function pathStat(path: string): Promise<{ exists: boolean; size: number; modifiedMs: number } | null> {
-  if (!isTauri) return null
+  if (!hasHost) return null
   const { invoke } = await core()
   const info = await invoke<{ exists: boolean; isDir: boolean; size: number; modifiedMs: number }>('path_info', { path })
   return { exists: info.exists && !info.isDir, size: info.size, modifiedMs: info.modifiedMs }
@@ -298,7 +298,7 @@ export async function pathStat(path: string): Promise<{ exists: boolean; size: n
 const ALL_EXTENSIONS = Object.values(KINDS).flatMap((k) => k.extensions)
 
 export async function pickFiles(): Promise<OpenedFile[]> {
-  if (!isTauri) return pickFilesInBrowser()
+  if (!hasHost) return pickFilesInBrowser()
   const { open } = await dialog()
   const picked = await open({
     multiple: true,
@@ -345,7 +345,7 @@ const IMAGE_TYPES: Record<string, string> = Object.fromEntries(
 
 /** Ask for pictures. Resolves to none when cancelled. */
 export async function pickImages({ multiple = false } = {}): Promise<File[]> {
-  if (!isTauri) {
+  if (!hasHost) {
     return new Promise((resolve) => {
       const input = document.createElement('input')
       input.type = 'file'
@@ -381,7 +381,7 @@ export async function fileToOpened(file: File): Promise<OpenedFile> {
 export async function pickSavePath(suggestedName: string, kind: DocKind): Promise<string | null> {
   const ext = KINDS[kind].extensions[0]
   const name = suggestedName.toLowerCase().endsWith('.' + ext) ? suggestedName : `${suggestedName}.${ext}`
-  if (!isTauri) return `browser:/${crypto.randomUUID()}/${name}`
+  if (!hasHost) return `browser:/${crypto.randomUUID()}/${name}`
   const { save } = await dialog()
   const path = await save({
     defaultPath: name,
@@ -439,12 +439,12 @@ export async function openExternal(url: string): Promise<void> {
     await showError(url.length > 200 ? url.slice(0, 200) + '…' : url, 'Writan opens only web and email links')
     return
   }
-  if (!isTauri) {
+  if (!hasHost) {
     window.open(url, '_blank', 'noopener')
     return
   }
   try {
-    const { openUrl } = await import('@tauri-apps/plugin-opener')
+    const { openUrl } = await import('./host')
     await openUrl(url)
   } catch (err) {
     await showError(String(err), 'Couldn’t open the link')
@@ -453,8 +453,8 @@ export async function openExternal(url: string): Promise<void> {
 
 export async function revealInFinder(path: string): Promise<void> {
   // A file on another computer has no folder here to show.
-  if (!isTauri || path.startsWith('browser:') || path.startsWith('remote:')) return
-  const { revealItemInDir } = await import('@tauri-apps/plugin-opener')
+  if (!hasHost || path.startsWith('browser:') || path.startsWith('remote:')) return
+  const { revealItemInDir } = await import('./host')
   await revealItemInDir(path)
 }
 
@@ -466,7 +466,7 @@ export interface PendingOpen {
 }
 
 export async function takePendingOpens(): Promise<PendingOpen[]> {
-  if (!isTauri) return []
+  if (!hasHost) return []
   const { invoke } = await core()
   return invoke<PendingOpen[]>('take_pending_opens')
 }
@@ -482,9 +482,9 @@ export interface CliStatus {
   path: string
 }
 
-/** The `writan` shell command (src-tauri/src/cli.rs). */
+/** The `writan` shell command (desktop/services/src/cli.rs). */
 export async function cliStatus(): Promise<CliStatus> {
-  if (!isTauri) return { supported: false, installed: false, taken: false, outdated: false, path: '' }
+  if (!hasHost) return { supported: false, installed: false, taken: false, outdated: false, path: '' }
   const { invoke } = await core()
   return invoke<CliStatus>('cli_status')
 }
@@ -502,7 +502,7 @@ export async function setCliInstalled(on: boolean): Promise<boolean> {
 }
 
 export async function quitApp(): Promise<void> {
-  if (!isTauri) return
+  if (!hasHost) return
   const { invoke } = await core()
   await invoke('quit_app')
 }
@@ -510,15 +510,15 @@ export async function quitApp(): Promise<void> {
 type Unlisten = () => void
 
 export async function listen<T>(event: string, handler: (payload: T) => void): Promise<Unlisten> {
-  if (!isTauri) return () => {}
-  const { listen } = await import('@tauri-apps/api/event')
+  if (!hasHost) return () => {}
+  const { listen } = await import('./host')
   return listen<T>(event, (e) => handler(e.payload))
 }
 
 /** Files dragged from Finder onto the window. */
 export async function onFileDrop(handler: (paths: string[]) => void, onHover?: (hovering: boolean) => void): Promise<Unlisten> {
-  if (!isTauri) return () => {}
-  const { getCurrentWebview } = await import('@tauri-apps/api/webview')
+  if (!hasHost) return () => {}
+  const { getCurrentWebview } = await import('./host')
   return getCurrentWebview().onDragDropEvent((event) => {
     const p = event.payload
     if (p.type === 'over' || p.type === 'enter') onHover?.(true)
@@ -532,8 +532,8 @@ export async function onFileDrop(handler: (paths: string[]) => void, onHover?: (
 
 /** Intercept the window close button so unsaved tabs can prompt. */
 export async function onCloseRequested(shouldClose: () => Promise<boolean>): Promise<Unlisten> {
-  if (!isTauri) return () => {}
-  const { getCurrentWindow } = await import('@tauri-apps/api/window')
+  if (!hasHost) return () => {}
+  const { getCurrentWindow } = await import('./host')
   const win = getCurrentWindow()
   return win.onCloseRequested(async (event) => {
     event.preventDefault()
@@ -558,31 +558,31 @@ export async function askSaveChanges(name: string): Promise<'save' | 'discard' |
 }
 
 export async function setFullscreen(on: boolean): Promise<void> {
-  if (!isTauri) {
+  if (!hasHost) {
     if (on) await document.documentElement.requestFullscreen?.().catch(() => {})
     else if (document.fullscreenElement) await document.exitFullscreen().catch(() => {})
     return
   }
-  const { getCurrentWindow } = await import('@tauri-apps/api/window')
+  const { getCurrentWindow } = await import('./host')
   await getCurrentWindow().setFullscreen(on)
 }
 
 export async function toggleFullscreen(): Promise<void> {
-  if (!isTauri) return setFullscreen(!document.fullscreenElement)
-  const { getCurrentWindow } = await import('@tauri-apps/api/window')
+  if (!hasHost) return setFullscreen(!document.fullscreenElement)
+  const { getCurrentWindow } = await import('./host')
   const win = getCurrentWindow()
   await win.setFullscreen(!(await win.isFullscreen()))
 }
 
 export async function toggleMaximize(): Promise<void> {
-  if (!isTauri) return
-  const { getCurrentWindow } = await import('@tauri-apps/api/window')
+  if (!hasHost) return
+  const { getCurrentWindow } = await import('./host')
   await getCurrentWindow().toggleMaximize()
 }
 
 /** Save bytes somewhere the user picks (an exported picture). Resolves false when cancelled. */
 export async function saveBytesAs(name: string, bytes: Uint8Array): Promise<boolean> {
-  if (!isTauri) {
+  if (!hasHost) {
     download(name, bytes)
     return true
   }

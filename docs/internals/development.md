@@ -32,14 +32,14 @@ npx tauri build --bundles nsis      # Windows: setup .exe
 npx tauri build --bundles deb       # Debian, Ubuntu: .deb
 ```
 
-The output goes in `src-tauri/target/release/bundle/`. A copy you build yourself isn't signed and doesn't update itself. On a Mac, open it the first time by right-clicking it and choosing **Open**. Release builds are signed in GitHub Actions, and [releases and signing](releasing.md) lists every key.
+The output goes in `desktop/app/target/release/bundle/`. A copy you build yourself isn't signed and doesn't update itself. On a Mac, open it the first time by right-clicking it and choosing **Open**. Release builds are signed in GitHub Actions, and [releases and signing](releasing.md) lists every key.
 
 ## Commands
 
 See `package.json` for npm scripts (`dev`, `app:dev`, `typecheck`, `build`, `build:web`, `plugins`). For Rust tests:
 
 ```sh
-cd src-tauri && cargo test
+cd desktop/services && cargo test
 cd crates && cargo test
 ```
 
@@ -90,8 +90,8 @@ Non-obvious locations and design docs:
 - `src/editors/`: lazy-loaded built-in editors (`docx`, `xlsx`, `pptx`, `pdf`, `markdown`, `text`, `image`).
 - `src/components/ui.tsx`: design system; `src/lib/platform.ts`: native I/O with browser fallbacks.
 - `plugins/<id>/`: optional downloaded plugins (`latex`).
-- `src-tauri/windows/hooks.nsh`: NSIS install/uninstall hooks; `src-tauri/linux/`: `.deb`/`.rpm`/Arch scripts and signing keys.
-- `src-tauri/src/services.rs`: the right-click menus in Finder, File Explorer, Dolphin, Nemo and GNOME Files. [file-manager-menus.md](file-manager-menus.md) says how each one reaches the app.
+- `desktop/services/windows/hooks.nsh`: NSIS install/uninstall hooks; `desktop/services/linux/`: `.deb`/`.rpm`/Arch scripts and signing keys.
+- `desktop/services/src/services.rs`: the right-click menus in Finder, File Explorer, Dolphin, Nemo and GNOME Files. [file-manager-menus.md](file-manager-menus.md) says how each one reaches the app.
 - Design docs in this folder: [analytics.md](analytics.md), [render-reports.md](render-reports.md), [collaboration.md](collaboration.md), [web.md](web.md), [office-compiler.md](office-compiler.md), [office-engine.md](office-engine.md).
 
 ## The icon
@@ -100,15 +100,15 @@ Non-obvious locations and design docs:
 
 ```sh
 npx tauri icon assets/app-icon.svg -o /tmp/icons-mac
-cp /tmp/icons-mac/icon.icns src-tauri/icons/
+cp /tmp/icons-mac/icon.icns desktop/services/icons/
 npx tauri icon assets/app-icon-full.svg -o /tmp/icons
-cp /tmp/icons/{32x32.png,128x128.png,128x128@2x.png,icon.ico,icon.png} src-tauri/icons/
+cp /tmp/icons/{32x32.png,128x128.png,128x128@2x.png,icon.ico,icon.png} desktop/services/icons/
 ```
 
 `public/favicon.svg` is the same mark, full bleed for small browser sizes.
 
-After changing `Logo` in `src/components/ui.tsx`, run `node scripts/app-icons.mjs` to regenerate the runtime icon variants: `src-tauri/icons/variants/*.png` for macOS and `src-tauri/icons/variants/full/*.png` for Windows and Linux.
+After changing `Logo` in `src/components/ui.tsx`, run `node scripts/app-icons.mjs` to regenerate the runtime icon variants: `desktop/services/icons/variants/*.png` for macOS and `desktop/services/icons/variants/full/*.png` for Windows and Linux.
 
 ## Windows installer hooks
 
-On Linux with `makensis`, run `python3 scripts/check-windows-hooks.py` to compile-check `src-tauri/windows/hooks.nsh` (checks hook syntax/includes only, not a real Windows upgrade).
+On Linux with `makensis`, run `python3 scripts/check-windows-hooks.py` to compile-check `desktop/services/windows/hooks.nsh` (checks hook syntax/includes only, not a real Windows upgrade).

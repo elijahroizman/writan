@@ -12,7 +12,7 @@ export function wheelZoomFactor(e: WheelEvent): number {
 
 /**
  * Windows: WebView2's pinch zoom is on so a touchpad pinch reaches the page (see
- * `configure_webview2` in src-tauri/src/lib.rs), and a pinch nobody takes would scale the whole
+ * `configure_webview2` in desktop/services/src/lib.rs), and a pinch nobody takes would scale the whole
  * window. Documents take theirs in usePinchZoom; this stops the rest. A touchpad pinch arrives as
  * ctrl+wheel, so cancelling that cancels it; touch-action does the same for a touch screen.
  */

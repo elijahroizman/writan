@@ -2,7 +2,7 @@ import {usePreviews,type Shot} from '../lib/previews/usePreviews'
 import './home.css'
 import { Folder, FolderOpen, MoreHorizontal, Search, Users } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { basename, dirname, revealInFinder, revealLabel, isTauri, shortcut } from '../lib/platform'
+import { basename, dirname, revealInFinder, revealLabel, hasHost, shortcut } from '../lib/platform'
 import { displayPath, isRemotePath } from '../lib/remote'
 import { folderName, useFolder } from '../state/folder'
 import { showJoinDialog, usePalette } from '../state/modals'
@@ -218,7 +218,7 @@ export const Home = memo(function Home() {
           onClose={() => setMenu(null)}
           items={[
             { label: 'Open', onSelect: () => open(menu.file) },
-            ...(isTauri && !isRemotePath(menu.file.path)
+            ...(hasHost && !isRemotePath(menu.file.path)
               ? [
                   {
                     label: revealLabel,

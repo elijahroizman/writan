@@ -95,7 +95,7 @@ console.log(`{
 console.log('\n// src/styles/app.css - add this to the :root --kind-* list:')
 console.log(`  --kind-${id}: #TODO;`)
 
-console.log('\n// src-tauri/tauri.conf.json - add this to bundle.fileAssociations:')
+console.log('\n// desktop/services/desktop.json - add this to bundle.fileAssociations:')
 console.log(`{
   "ext": ["${ext}"],
   "name": "${json(name)} File",

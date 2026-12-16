@@ -5,7 +5,7 @@ import type { ViewMode } from '../components/ViewSwitch'
 import { initialView, nextView, ViewSwitch } from '../components/ViewSwitch'
 import { CanvasBar, Workbench } from '../components/Workbench'
 import { KINDS } from '../lib/kinds'
-import { isTauri, openExternal, saveBytesAs, shortcut, showError } from '../lib/platform'
+import { hasHost, openExternal, saveBytesAs, shortcut, showError } from '../lib/platform'
 import { schedulePrintCleanup } from '../lib/print'
 import { installSettled, pluginBaseUrl } from '../state/plugins'
 import { useSettings } from '../state/settings'
@@ -153,7 +153,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
     let cancelled = false
     let mounted: Instance | null = null
     let opened: string | null = null
-    const service = plugin.services?.includes('tex') && (isTauri || texTestHook())
+    const service = plugin.services?.includes('tex') && (hasHost || texTestHook())
       ? texService(
           tab.id,
           () => {

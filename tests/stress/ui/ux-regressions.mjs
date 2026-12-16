@@ -85,12 +85,12 @@ import { launch, start, tabs, check, done } from './harness.mjs'
   const { browser, page, logs } = await launch({
     init: () => {
       Object.defineProperty(navigator, 'platform', { value: 'Win32', configurable: true })
-      const origInvoke = window.__TAURI_INTERNALS__.invoke
+      const origInvoke = window.__WRITAN_HOST__.invoke
       window.__defaultAppsMock = {
         mode: 'normal',
         setCalls: [],
       }
-      window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+      window.__WRITAN_HOST__.invoke = async (cmd, args, opts) => {
         if (cmd === 'default_apps') {
           const mode = window.__defaultAppsMock.mode
           if (mode === 'error') throw new Error('Registry access denied')

@@ -1,4 +1,4 @@
-// A changed frontend (src-tauri/src/frontend.rs, src/lib/frontend.ts): Settings › Appearance ›
+// A changed frontend (desktop/services/src/frontend.rs, src/lib/frontend.ts): Settings › Appearance ›
 // Interface loads a built folder and goes back to Writan's own, reloading the window each time, and
 // the app's frontend-reload event reloads it too. An agent's set_app_frontend asks the person in the
 // app's own dialog first. Serving the folder is the app's, so the stand-in for it here only records
@@ -12,9 +12,9 @@ const init = (build) => {
   const save = () => sessionStorage.setItem('frontend-test', JSON.stringify(state))
   save()
   window.__frontendTest = state
-  const real = window.__TAURI_INTERNALS__.invoke
-  window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
-    if (cmd === 'plugin:dialog|open' && args?.options?.directory) return build
+  const real = window.__WRITAN_HOST__.invoke
+  window.__WRITAN_HOST__.invoke = async (cmd, args, opts) => {
+    if (cmd === 'dialog.open' && args?.options?.directory) return build
     if (!cmd.startsWith('frontend_')) return real(cmd, args, opts)
     state.calls.push(args?.folder ? `${cmd} ${args.folder}` : cmd)
     if (cmd === 'frontend_use') Object.assign(state, { inUse: true, folder: args.folder })

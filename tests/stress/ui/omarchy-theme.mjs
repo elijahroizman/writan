@@ -2,7 +2,7 @@
 // palette of the Omarchy theme in use. Writan lists an Omarchy theme, uses it when no theme was
 // picked, follows a switch in Omarchy, and shows nothing of it anywhere else. Writan's icon in
 // Omarchy's icon sets follows the theme: Omarchy's style with the Omarchy theme, Writan's own with
-// any other (`omarchy_icon`, src-tauri/src/omarchy_icons.rs).
+// any other (`omarchy_icon`, desktop/services/src/omarchy_icons.rs).
 import { readFileSync } from 'node:fs'
 import { launch, start, check, done, shot } from './harness.mjs'
 
@@ -18,8 +18,8 @@ const SHOTS = process.env.SHOTS
 const init = ({ colors, stored }) => {
   window.__omarchy = colors && { colors, light_mode_file: false, radius: 0 }
   window.__icon = []
-  const real = window.__TAURI_INTERNALS__.invoke
-  window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+  const real = window.__WRITAN_HOST__.invoke
+  window.__WRITAN_HOST__.invoke = async (cmd, args, opts) => {
     if (cmd === 'themes_read') return { dir: '/home/probe/.config/writan/themes', themes: [], omarchy: window.__omarchy }
     if (cmd === 'omarchy_icon') return void window.__icon.push(args.on)
     return real(cmd, args, opts)

@@ -1,6 +1,6 @@
 // Page selection follows the page you go to: after rotating page 2 and moving it up, the moved
 // page is current, clicking a thumbnail makes its page current, and "Extract page as PDF…" writes
-// the page you clicked. Runs against a VITE_TEST_HOOKS build with a faked Tauri backend.
+// the page you clicked. Runs against a VITE_TEST_HOOKS build with a faked host backend.
 //   node tests/stress/native/pdf-page-select.mjs http://localhost:4173/ [chromium|webkit]
 import assert from 'node:assert/strict'
 import { inflateSync } from 'node:zlib'
@@ -62,7 +62,7 @@ try {
     let cb = 0
     let opened = false
     window.__fake = { files, writes: [], saveAnswer: null }
-    window.__TAURI_INTERNALS__ = {
+    window.__WRITAN_HOST__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
       transformCallback: (fn) => { const id = ++cb; window[`_${id}`] = fn; return id },
       unregisterCallback: () => {},
@@ -89,9 +89,9 @@ try {
             opened = true
             return [{ path: '/docs/three.pdf' }]
           }
-          case 'plugin:dialog|save':
+          case 'dialog.save':
             return window.__fake.saveAnswer
-          case 'plugin:event|listen':
+          case 'event.listen':
             return ++cb
           case 'installed_plugins': case 'history_list': case 'list_dir': case 'walk_dir':
             return []

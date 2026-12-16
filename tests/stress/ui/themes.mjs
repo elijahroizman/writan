@@ -13,7 +13,7 @@ const init = () => {
   localStorage.setItem('workspace.folder', JSON.stringify({ root: '/themes-probe', visible: true }))
 }
 // Wide enough for the folder sidebar, the sidebar and the inspector beside the document.
-const { browser, page, logs } = await launch({ tauri: false, viewport: { width: 1400, height: 820 }, init })
+const { browser, page, logs } = await launch({ hosted: false, viewport: { width: 1400, height: 820 }, init })
 // Built-in colors are applied before the app renders. Check that first render without
 // navigating a second time with start(), which would read the settings all over again.
 const reloadTheme = async () => {

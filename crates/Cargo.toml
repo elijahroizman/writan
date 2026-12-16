@@ -1,5 +1,5 @@
 # The office compiler: one library that reads and writes Word, PowerPoint, Excel and CSV.
-# Kept apart from src-tauri, which has its own lock file and target/ (the release builds use them).
+# Kept apart from desktop/services, which has its own lock file and target/ (the release builds use them).
 # See docs/internals/office-compiler.md.
 [workspace]
 resolver = "2"

@@ -15,11 +15,10 @@ const commit = (() => {
   }
 })()
 
-const host = process.env.TAURI_DEV_HOST
+const host = process.env.WRITAN_DEV_HOST
 /** The web build for guests of a shared document (`npm run build:web`, docs/internals/web.md). */
 const web = process.env.VITE_WEB === '1'
-/** A build for macOS or Windows: Tauri passes the platform to `npm run build` (src/lib/ocr/system.ts). */
-const systemOcr = !web && ['darwin', 'windows'].includes(process.env.TAURI_ENV_PLATFORM ?? '')
+const systemOcr = false
 const interLatinUnicodeRange = (() => {
   const css = readFileSync(new URL('./node_modules/@fontsource-variable/inter/opsz.css', import.meta.url), 'utf8')
   const block = /@font-face\s*{[^}]*inter-latin-opsz-normal[^}]*}/.exec(css)?.[0]
@@ -89,7 +88,7 @@ const changedFrontend = process.env.WRITAN_FRONTEND === '1'
 
 /**
  * What get_frontend_source copies into a checkout of the source, so a changed frontend builds
- * without Rust (src-tauri/src/frontend.rs `frontend_source`): each engine's JavaScript and types,
+ * without Rust (scripts/frontend.mjs): each engine's JavaScript and types,
  * kept in frontend-kit/, and its WebAssembly, which the app already has in assets/.
  * frontend-kit/manifest.json names the commit the app was built from, so agents fetch the same source,
  * and lists each file's place in the source and in the app.
@@ -182,16 +181,13 @@ export default defineConfig({
     strictPort: true,
     host: host || false,
     hmr: host ? { protocol: 'ws', host, port: 1421 } : undefined,
-    watch: { ignored: ['**/src-tauri/**'] },
+    watch: { ignored: ['**/desktop/**'] },
   },
-  envPrefix: ['VITE_', 'TAURI_ENV_*'],
   build: {
     // Safari 16.4 ships with macOS 13.3, the oldest version with WebAssembly SIMD128 support.
     target: 'safari16.4',
     chunkSizeWarningLimit: 4000,
     sourcemap: false,
-    // The desktop app also has headless.html, the page `writan check` and `writan render` load.
-    rollupOptions: web ? undefined : { input: { main: resolve(import.meta.dirname, 'index.html'), headless: resolve(import.meta.dirname, 'headless.html') } },
   },
   worker: { format: 'es' },
 })

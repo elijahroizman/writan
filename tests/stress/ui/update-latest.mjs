@@ -14,7 +14,7 @@ const fakeRelease = (version) => `(${fake})(${JSON.stringify(version)})`
 function fake(version) {
   Object.defineProperty(navigator, 'platform', { value: 'MacIntel' })
   const patch = setInterval(() => {
-    const bridge = window.__TAURI_INTERNALS__
+    const bridge = window.__WRITAN_HOST__
     if (!bridge) return
     clearInterval(patch)
     const invoke = bridge.invoke
@@ -22,7 +22,7 @@ function fake(version) {
       if (cmd === 'release_notes') {
         return { version, name: `Writan ${version}`, url: 'https://example.com/release', publishedAt: '2026-11-27T10:00:00Z', releases: [], truncated: false, notes: '## Fixes\n\n- Release note text' }
       }
-      if (cmd === 'check_update' || cmd === 'plugin:updater|check') return null
+      if (cmd === 'check_update' || cmd === 'updater.check') return null
       return invoke(cmd, ...args)
     }
   }, 1)
@@ -79,7 +79,7 @@ async function panel(latest) {
     release('v99.1.0-nightly-2099-01-03-10', 'Broken', '- Broken note', true),
   ]
   const { browser, context, page, logs } = await launch({
-    tauri: false,
+    hosted: false,
     timezoneId: 'Pacific/Auckland',
     viewport: { width: 1400, height: 1000 },
     init: () => localStorage.setItem('workspace.updateChannel', 'nightly'),
@@ -110,14 +110,14 @@ const fakeFeed = (notes, update) => `(${feed})(${JSON.stringify(notes)}, ${JSON.
 function feed(notes, update) {
   Object.defineProperty(navigator, 'platform', { value: 'MacIntel' })
   const patch = setInterval(() => {
-    const bridge = window.__TAURI_INTERNALS__
+    const bridge = window.__WRITAN_HOST__
     if (!bridge) return
     clearInterval(patch)
     const invoke = bridge.invoke
     bridge.invoke = async (cmd, ...args) => {
       if (cmd === 'release_notes') return notes
       if (cmd === 'check_update') return { rid: 41, currentVersion: '0.0.0', rawJson: {}, ...update }
-      if (cmd === 'plugin:updater|download') return 42
+      if (cmd === 'updater.download') return 42
       return invoke(cmd, ...args)
     }
   }, 1)

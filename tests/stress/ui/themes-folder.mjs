@@ -5,16 +5,16 @@ import { launch, start, check, done } from './harness.mjs'
 const DIR = '/home/probe/.config/writan/themes'
 const init = (dir) => {
   const themes = new Map([['dusk', JSON.stringify({ name: 'Dusk', accent: '#d9531e', light: '#fff4ee', dark: '#201410' })]])
-  const real = window.__TAURI_INTERNALS__.invoke
+  const real = window.__WRITAN_HOST__.invoke
   window.__themesFolder = { themes, deleted: [], revealed: [] }
-  window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+  window.__WRITAN_HOST__.invoke = async (cmd, args, opts) => {
     if (cmd === 'themes_read') return { dir, themes: [...themes].map(([id, text]) => ({ id, text, background: null })) }
     if (cmd === 'theme_delete') {
       window.__themesFolder.deleted.push(args.id)
       themes.delete(args.id)
       return null
     }
-    if (cmd === 'plugin:opener|reveal_item_in_dir') {
+    if (cmd === 'opener.reveal_item_in_dir') {
       window.__themesFolder.revealed.push(...args.paths)
       return null
     }

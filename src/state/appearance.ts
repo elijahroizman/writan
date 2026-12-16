@@ -1,12 +1,12 @@
 // Which color theme is used in light and in dark, the user's own themes, and the ones published
-// in the themes folder (src-tauri/src/themes.rs) by people and their agents. See lib/themes.ts.
+// in the themes folder (desktop/services/src/themes.rs) by people and their agents. See lib/themes.ts.
 // The appearance itself (light, dark, or the system's) is `theme` in the workspace store.
 //
 // Only lib/themeRuntime.ts loads at startup. The theme file reader (lib/themes.ts) loads when the
 // themes folder has a file in it, and the CSS checker (lib/themeCss.ts) when a theme has CSS.
 
 import { create } from 'zustand'
-import { isTauri, isWindows, joinPath, listen } from '../lib/platform'
+import { hasHost, isWindows, joinPath, listen } from '../lib/platform'
 import type { Appearance, RoleColors, ThemeDef } from '../lib/themeRuntime'
 import { DEFAULT_THEME_ID, isColor, isHex, isThemeId, OMARCHY_THEME_ID, PRESET_THEMES, RETIRED_THEME_IDS, ROLE_KEYS, THEME_CSS_MAX_LENGTH, themeVars } from '../lib/themeRuntime'
 import type { OmarchyPalette } from '../lib/omarchy'
@@ -178,7 +178,7 @@ let again: Promise<void> | null = null
  * is under way, it resolves after a fresh one, so a file just written is in it.
  */
 export function refreshPublished(): Promise<void> {
-  if (!isTauri) return Promise.resolve()
+  if (!hasHost) return Promise.resolve()
   if (reading) {
     again ??= reading.then(() => {
       again = null
@@ -194,7 +194,7 @@ export function refreshPublished(): Promise<void> {
 
 async function readFolder() {
   try {
-    const { invoke } = await import('@tauri-apps/api/core')
+    const { invoke } = await import('../lib/host')
     const read = await invoke<{ dir: string; themes: { id: string; text: string; background: ThemeDef['background'] | null }[]; omarchy?: OmarchyPalette | null } | null>('themes_read')
     // Nothing to read (a test build's stand-in for the app answers nothing).
     if (!read || !Array.isArray(read.themes)) return
@@ -224,7 +224,7 @@ async function readFolder() {
 
 /** Writes a theme into the themes folder as `<id>.json`, and reads the folder again. */
 export async function publishTheme(id: string, file: object): Promise<string> {
-  const { invoke } = await import('@tauri-apps/api/core')
+  const { invoke } = await import('../lib/host')
   const path = await invoke<string>('theme_publish', { id, text: `${JSON.stringify(file, null, 2)}\n` })
   await refreshPublished()
   return path
@@ -232,7 +232,7 @@ export async function publishTheme(id: string, file: object): Promise<string> {
 
 /** Deletes a published theme's file and background from the themes folder, and reads the folder again. */
 export async function unpublishTheme(id: string): Promise<void> {
-  const { invoke } = await import('@tauri-apps/api/core')
+  const { invoke } = await import('../lib/host')
   await invoke('theme_delete', { id })
   const { light, dark, use } = useAppearance.getState()
   if (light === id) use(DEFAULT_THEME_ID, 'light')
@@ -285,9 +285,9 @@ async function applyBackground(theme: ThemeDef) {
   }
   if (backdrop?.key !== key) {
     try {
-      const { invoke } = await import('@tauri-apps/api/core')
+      const { invoke } = await import('../lib/host')
       const data = await invoke<ArrayBuffer | number[]>('theme_background', { id: theme.id, ext: bg.ext })
-      // Tauri's fallback transport sends bytes as a list of numbers.
+      // the desktop host's fallback transport sends bytes as a list of numbers.
       const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data)
       const type = bg.ext === 'jpg' || bg.ext === 'jpeg' ? 'image/jpeg' : `image/${bg.ext}`
       const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type }))
@@ -322,7 +322,7 @@ function apply() {
   applyCss(theme.css)
   void applyBackground(theme)
   applyPageColors()
-  if (isTauri && isWindows) void syncWindowTheme()
+  if (hasHost && isWindows) void syncWindowTheme()
   syncOmarchyIcon()
 }
 
@@ -332,7 +332,7 @@ let omarchyIconDue = false
 /**
  * On Omarchy, Writan's icon in Omarchy's launcher and dock follows the theme: drawn like Omarchy's
  * own apps while Writan uses the Omarchy theme, Writan's own icon with any other theme
- * (src-tauri/src/omarchy_icons.rs). The theme editor's preview doesn't change it. Off Omarchy, or
+ * (desktop/services/src/omarchy_icons.rs). The theme editor's preview doesn't change it. Off Omarchy, or
  * before Omarchy's palette is read, there's nothing to say.
  */
 function syncOmarchyIcon() {
@@ -343,11 +343,11 @@ function syncOmarchyIcon() {
   queueMicrotask(() => {
     omarchyIconDue = false
     const { light, dark, omarchy } = useAppearance.getState()
-    if (!isTauri || !omarchy) return
+    if (!hasHost || !omarchy) return
     const on = (useWorkspace.getState().theme === 'dark' ? dark : light) === OMARCHY_THEME_ID
     if (on === omarchyIcon) return
     omarchyIcon = on
-    void import('@tauri-apps/api/core').then(({ invoke }) => invoke('omarchy_icon', { on })).catch((err) => console.warn('Omarchy icon', err))
+    void import('../lib/host').then(({ invoke }) => invoke('omarchy_icon', { on })).catch((err) => console.warn('Omarchy icon', err))
   })
 }
 
@@ -363,7 +363,7 @@ function applyPageColors() {
 /** Popup menus, dialogs and WebView2's own controls on Windows follow the app's light or dark. */
 async function syncWindowTheme() {
   const { themeMode } = useWorkspace.getState()
-  const { invoke } = await import('@tauri-apps/api/core')
+  const { invoke } = await import('../lib/host')
   await invoke('set_window_theme', { theme: themeMode === 'system' ? null : themeMode }).catch((err) => console.warn('Window theme', err))
 }
 

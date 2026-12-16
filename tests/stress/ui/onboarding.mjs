@@ -11,7 +11,7 @@ import { check, done, launch, start } from './harness.mjs'
 function setup(saved, files = {}) {
   return [
     ({ saved, files }) => {
-      const bridge = window.__TAURI_INTERNALS__
+      const bridge = window.__WRITAN_HOST__
       const invoke = bridge.invoke
       window.sent = []
       window.agentFiles = files

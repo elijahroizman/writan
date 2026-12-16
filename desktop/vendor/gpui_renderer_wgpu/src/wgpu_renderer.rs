@@ -67,7 +67,7 @@ struct GlobalParams {
     depth_scale: f32,
     quad_count: u32,
     premultiplied_alpha: u32,
-    pad: u32,
+    painter_order: u32,
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -1413,6 +1413,10 @@ impl WgpuRendererCore {
                 )
             })?;
         let depth_scale = quad_depth_scale(scene.quads.len());
+        // A software rasterizer must JIT each pipeline. In painter order the
+        // regular alpha pass also draws opaque rectangles, saving a pipeline
+        // and a second traversal of every quad on these adapters.
+        let painter_order = self.adapter_info.device_type == wgpu::DeviceType::Cpu;
         let globals = GlobalParams {
             viewport_size: [size.width.0 as f32, size.height.0 as f32],
             path_paint_base: instance_bindings.path_tiles.paint_base,
@@ -1420,7 +1424,7 @@ impl WgpuRendererCore {
             depth_scale,
             quad_count: scene.quads.len() as u32,
             premultiplied_alpha: self.resources().pipelines.premultiplied_alpha as u32,
-            pad: 0,
+            painter_order: u32::from(painter_order),
         };
         self.resources().queue.write_buffer(
             &self.resources().globals_buffer,
@@ -1476,12 +1480,14 @@ impl WgpuRendererCore {
             }
             pass.set_bind_group(0, &self.resources().globals_bind_group, &[]);
 
-            self.draw_instances(
-                &instance_bindings.quads,
-                &self.resources().pipelines.opaque_quads,
-                instance_range(0..scene.quads.len()),
-                &mut pass,
-            );
+            if !painter_order {
+                self.draw_instances(
+                    &instance_bindings.quads,
+                    &self.resources().pipelines.opaque_quads,
+                    instance_range(0..scene.quads.len()),
+                    &mut pass,
+                );
+            }
 
             let viewport_width = size.width.0 as f32;
             let viewport_height = size.height.0 as f32;
@@ -1509,7 +1515,10 @@ impl WgpuRendererCore {
                     PrimitiveBatch::Quads(range) => {
                         // Writan: match full shader semantics for a solid batch.
                         let solid = scene.quads[range.clone()].iter().all(|q| {
-                            q.background.as_solid().is_some()
+                            let b = q.border_widths;
+                            let uniform = b.left == b.right && b.left == b.top && b.left == b.bottom;
+                            (uniform || q.corner_radii == Default::default())
+                                && q.background.as_solid().is_some()
                                 && matches!(q.border_style, gpui::BorderStyle::Solid)
                         });
                         let pipelines = &self.resources().pipelines;

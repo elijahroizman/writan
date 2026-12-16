@@ -1,10 +1,10 @@
 // Changing Writan's frontend: an agent on this computer gets the source that matches the
 // installed app, changes any of its React, TypeScript and CSS, builds it, and has Writan load the
-// build once the person allows it here (src-tauri/src/frontend.rs). view_app shows the window, so the
+// build once the person allows it here (desktop/services/src/frontend.rs). view_app shows the window, so the
 // agent can see what it did. Themes (theme.ts) are for colors and a little CSS; this is for the rest.
 
 import { addEnginesToSource, checkFrontend, frontendStatus, loadFrontend, loadOwnFrontend, reloadWindow, type FrontendStatus } from '../../lib/frontend'
-import { confirmDialog, isTauri } from '../../lib/platform'
+import { confirmDialog, hasHost } from '../../lib/platform'
 import { type Answer, type Args, bool, canvasPicture, str, type Tool, ToolError } from './common'
 
 const REPO = 'https://github.com/elijahroizman/writan.git'
@@ -63,7 +63,7 @@ function sourceSteps({ version, commit }: FrontendStatus) {
 export function frontendGuide(status: FrontendStatus) {
   const { version } = status
   return [
-    'Writan’s frontend is its whole interface: the React, TypeScript and CSS in src/ of its source. You can change any of it: layout, components, shapes and behavior. The backend stays as installed: the Rust app, its Tauri commands, the Office engines and this MCP server. Your frontend calls the same commands Writan’s own does, and can’t add new ones.',
+    'Writan’s frontend is its whole interface: the React, TypeScript and CSS in src/ of its source. You can change any of it: layout, components, shapes and behavior. The backend stays as installed: the Rust app, its host commands, the Office engines and this MCP server. Your frontend calls the same commands Writan’s own does, and can’t add new ones.',
     '',
     'Theme or frontend: a theme (read_app_theme) is for colors, including the dark pages documents get in dark mode (its page role), a background picture and a little CSS. It survives updates, can be shared as one file and needs no trust. Change the frontend for anything else, like moving a sidebar to the other side, below the document or floating, redrawing the tabs, or changing the shape of buttons and panels. A changed frontend works only with the Writan version it was built for.',
     '',
@@ -84,7 +84,7 @@ export function frontendGuide(status: FrontendStatus) {
     '6. Call view_app to see the window. Change, wait for the build, and look again. read_app_frontend lists errors from the page.',
     '',
     'Rules:',
-    '- Change only src/. The installed app doesn’t use src-tauri/, crates/ or the MCP server from your folder.',
+    '- Change only src/. The installed app doesn’t use desktop/services/, crates/ or the MCP server from your folder.',
     '- Writan loads the build from your folder, so keep it. Stop the watch when you’re done; the build keeps working.',
     '- Writan counts the interface as started when #root has content. If that doesn’t happen within 20 seconds, Writan goes back to its own and tries the folder again when it changes; read_app_frontend says why.',
     '- Settings, open files and unsaved changes are shared with Writan’s own interface. Don’t change how they’re stored.',
@@ -97,7 +97,7 @@ export function frontendGuide(status: FrontendStatus) {
 export async function runFrontendTool(name: string, args: Args, local: boolean, requester: string): Promise<Answer> {
   if (!local) throw new ToolError('Only an agent on the computer Writan runs on can change its interface or see its window.')
   if (name === 'view_app') return viewApp()
-  if (!isTauri) throw new ToolError('Only the desktop app can load a changed frontend.')
+  if (!hasHost) throw new ToolError('Only the desktop app can load a changed frontend.')
   const status = await frontendStatus()
   if (name === 'read_app_frontend') return { text: readFrontend(status, bool(args, 'guide') === true) }
   if (name === 'get_frontend_source') {

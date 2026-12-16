@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { folderFiles, relativeDir, startFolderPalette } from '../lib/folderFiles'
 import { kindFromPath } from '../lib/kinds'
 import type { DirEntry } from '../lib/platform'
-import { basename, isTauri, listDir, revealInFinder, revealLabel } from '../lib/platform'
+import { basename, hasHost, listDir, revealInFinder, revealLabel } from '../lib/platform'
 import { copyablePath, displayPath, isRemotePath, type Machine, machineFolders, machineName, parseRemotePath, type RemoteFolder, useRemote } from '../lib/remote'
 import { folderName, useFolder } from '../state/folder'
 import { keysFor } from '../state/shortcuts'
@@ -81,7 +81,7 @@ export function Explorer() {
   if (!root && !machines.length) return null
   const menuItems = (entry: DirEntry): MenuEntry[] => [
     ...(!entry.isDir && kindFromPath(entry.name) ? [{ label: 'Open', onSelect: () => void useWorkspace.getState().openPaths([entry.path]) }] : []),
-    ...(isTauri && !isRemotePath(entry.path) ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(entry.path) }] : []),
+    ...(hasHost && !isRemotePath(entry.path) ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(entry.path) }] : []),
     { label: 'Copy path', icon: <Copy size={14} />, onSelect: () => void navigator.clipboard?.writeText(copyablePath(entry.path)) },
   ]
   const remoteRoot = root ? parseRemotePath(root) : null
@@ -144,7 +144,7 @@ export function Explorer() {
             { label: 'Refresh', icon: <RotateCw size={14} />, onSelect: refresh },
             { label: 'Collapse all folders', icon: <ChevronsDownUp size={14} />, onSelect: collapseAll },
             { label: showAll ? 'Show only documents' : 'Show all files', separatorBefore: true, onSelect: () => setShowAll(!showAll) },
-            ...(isTauri && !remoteRoot ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(root) }] : []),
+            ...(hasHost && !remoteRoot ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(root) }] : []),
             { label: 'Hide folder sidebar', shortcut: keysFor('toggle-explorer'), separatorBefore: true, onSelect: toggleVisible },
             { label: 'Close folder', onSelect: close },
           ]}

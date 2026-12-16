@@ -1,7 +1,7 @@
 import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, Menu, Minus, PanelLeft, PanelRight, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
-import { isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel, shortcut } from '../lib/platform'
+import { isLinux, isMac, isOmarchy, hasHost, isWindows, revealInFinder, revealLabel, shortcut } from '../lib/platform'
 import { NARROW_TITLEBAR, useTileFit } from '../state/tileFit'
 import { displayPath, isRemotePath } from '../lib/remote'
 import { enabledKinds, usePlugins } from '../state/plugins'
@@ -93,14 +93,14 @@ const TabItem = memo(function TabItem({ id, group, title, kind, path, dirty, act
 })
 
 /** Hyprland tiles the window on Omarchy, so the tab strip doesn't move it or maximize it there. */
-const dragRegion = isOmarchy ? {} : { 'data-tauri-drag-region': true }
+const dragRegion = isOmarchy ? {} : { 'data-drag-region': true }
 
 const closeEntry = (id: string, group?: string) => (group ? useWorkspace.getState().closeGroup(group) : useWorkspace.getState().closeTab(id))
 
 
 /** Windows and Linux windows are frameless, with no native menu bar or caption. The menus and the
  * window buttons sit in the tab strip, so the top of the window is one strip, as on a Mac. */
-const frameless = isTauri && (isWindows || isLinux)
+const frameless = hasHost && (isWindows || isLinux)
 
 function AppMenuButton({ label, open, setOpen }: { label: string; open: boolean; setOpen: (at: { x: number; y: number } | null) => void }) {
   return (
@@ -124,14 +124,14 @@ function WindowControls() {
   const [maximized, setMaximized] = useState(false)
   useEffect(() => {
     let unlisten: (() => void) | undefined
-    void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+    void import('../lib/host').then(async ({ getCurrentWindow }) => {
       const win = getCurrentWindow()
       setMaximized(await win.isMaximized())
       unlisten = await win.onResized(async () => setMaximized(await win.isMaximized()))
     })
     return () => unlisten?.()
   }, [])
-  const win = async () => (await import('@tauri-apps/api/window')).getCurrentWindow()
+  const win = async () => (await import('../lib/host')).getCurrentWindow()
   return (
     <div className="window-controls">
       <IconButton label="Minimize" className="window-control" onClick={() => void win().then((w) => w.minimize())}>
@@ -234,9 +234,9 @@ export function TitleBar() {
 
   // Traffic lights disappear in full screen, so reclaim their space.
   useEffect(() => {
-    if (!isTauri || !isMac) return
+    if (!hasHost || !isMac) return
     let unlisten: (() => void) | undefined
-    void import('@tauri-apps/api/window').then(async ({ getCurrentWindow }) => {
+    void import('../lib/host').then(async ({ getCurrentWindow }) => {
       const win = getCurrentWindow()
       setFullscreen(await win.isFullscreen())
       unlisten = await win.onResized(async () => setFullscreen(await win.isFullscreen()))
@@ -307,7 +307,7 @@ export function TitleBar() {
   }, [activate, moveTab])
 
   return (
-    <header className={`titlebar ${isMac && isTauri ? 'mac' : ''} ${frameless ? 'frameless' : ''} ${frameless && isWindows ? 'windows' : ''} ${isOmarchy ? 'tiled' : ''} ${fullscreen ? 'fullscreen' : ''}`} {...dragRegion}>
+    <header className={`titlebar ${isMac && hasHost ? 'mac' : ''} ${frameless ? 'frameless' : ''} ${frameless && isWindows ? 'windows' : ''} ${isOmarchy ? 'tiled' : ''} ${fullscreen ? 'fullscreen' : ''}`} {...dragRegion}>
       {frameless && (
         <div className="app-menubar">
           {narrow ? (
@@ -447,7 +447,7 @@ export function TitleBar() {
             ...(canShare(tabMenu.id)
               ? [
                   {
-                    label: useCollab.getState()[tabMenu.id] && !useCollab.getState()[tabMenu.id].private ? 'Sharing…' : isTauri ? 'Share…' : 'Share on your network…',
+                    label: useCollab.getState()[tabMenu.id] && !useCollab.getState()[tabMenu.id].private ? 'Sharing…' : hasHost ? 'Share…' : 'Share on your network…',
                     icon: <Users size={14} />,
                     onSelect: () => showSharePanel(tabMenu.id),
                   },
@@ -482,7 +482,7 @@ export function TitleBar() {
               return out
             })(),
             // A file on another computer has no folder here to show, and no versions here.
-            ...(isTauri && tabs.find((t) => t.id === tabMenu.id)?.path && !isRemotePath(tabs.find((t) => t.id === tabMenu.id)?.path)
+            ...(hasHost && tabs.find((t) => t.id === tabMenu.id)?.path && !isRemotePath(tabs.find((t) => t.id === tabMenu.id)?.path)
               ? [
                   { label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(tabs.find((t) => t.id === tabMenu.id)!.path!) },
                   { label: 'Version history…', icon: <History size={14} />, onSelect: () => showVersionHistory(tabMenu.id) },

@@ -356,6 +356,7 @@ impl Workspace {
                     if p.pdf() { "Page" } else { "Image" },
                     if p.pdf() {
                         &[
+                            "Recognize text",
                             "Rotate left",
                             "Rotate right",
                             "Move up",
@@ -366,6 +367,7 @@ impl Workspace {
                         ]
                     } else {
                         &[
+                            "Recognize text",
                             "Rotate left",
                             "Rotate right",
                             "Flip horizontal",
@@ -400,6 +402,11 @@ impl Workspace {
                 use file::SourceMode;
                 let md = matches!(file::extension(&n.name).as_str(), "md" | "markdown");
                 let value = state.read(cx).value();
+                if file::extension(&n.name) == "tex" {
+                    footer = footer
+                        .child(spacer())
+                        .child(button("Compile PDF", cx).px(px(9.)).child("Compile PDF"));
+                }
                 if md {
                     if left {
                         let headers = crate::source::headings(&value);

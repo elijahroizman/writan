@@ -7,7 +7,7 @@
 #   pacman's keyring (scripts/arch-package.sh's .INSTALL);
 # - pacman reads the database scripts/pacman-repo.sh writes and upgrades Writan from it, checking
 #   the signatures on the database and the package;
-# - the package installs the Update button's root helper (src-tauri/linux/pacman-update) and its
+# - the package installs the Update button's root helper (desktop/services/linux/pacman-update) and its
 #   polkit action. The helper installs a stable release or a nightly signed with Writan's key, and
 #   refuses one with no signature, a signature of another file, or a signature from another key
 #   pacman trusts, on a pacman.conf that lets pacman install unsigned files. It refuses a version
@@ -91,7 +91,7 @@ if [ "$(basename "$nightly")" != writan-0.11.0nightly.202611280930-1-x86_64.pkg.
   exit 1
 fi
 # The nightly workflow publishes it under the nightly's name, which the app downloads
-# (nightly_package_url in src-tauri/src/update.rs).
+# (nightly_package_url in desktop/services/src/update.rs).
 mv "$nightly" "$work/nightly/Writan_0.11.0-nightly-2026-11-28-0930_x86_64.pkg.tar.zst"
 nightly="$work/nightly/Writan_0.11.0-nightly-2026-11-28-0930_x86_64.pkg.tar.zst"
 if tar --zstd -tf "$new" | grep -Eq '^usr/(bin/workspace|share/keyrings/)'; then

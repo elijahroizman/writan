@@ -1,0 +1,104 @@
+[package]
+name = "writan-services"
+version = "1.1.0"
+description = "A fast, tabbed editor for Word, PowerPoint, PDF and Markdown files"
+edition = "2021"
+
+[lib]
+name = "writan_services"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+dirs = "6"
+http = "1"
+writan-history = { path = "../history" }
+serde = { version = "1", features = ["derive"] }
+# raw_value: the collab relay passes edits through untouched, without parsing them.
+serde_json = { version = "1", features = ["raw_value"] }
+# Small blocking HTTP client for fetching video thumbnails; native TLS uses the macOS keychain roots.
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+# Plugin downloads: unpack the archive and check its signature against the updater key.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+minisign-verify = "0.3"
+base64 = "0.23"
+# Checks the MiKTeX installer against the checksum MiKTeX publishes (it isn't code-signed).
+sha2 = "0.11"
+# Exclusive temporary files, removed even when a save fails.
+tempfile = "3"
+# Co-editing over the LAN (collab/): async WebSocket server and client, wss:// through native TLS.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "native-tls"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# Co-editing over the internet (collab/p2p.rs): QUIC, hole punching, and n0's relays when that fails.
+iroh = "1.7"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time"] }
+# Session ids, invite tokens and host keys for shared documents (collab/).
+getrandom = "0.4"
+# Reads the HTTP requests of the MCP server for agents (collab/mcp.rs). tungstenite uses it too.
+httparse = "1"
+# Format-preserving TOML parser/editor for Codex and Grok Build agent configs (agents.rs).
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+# OS-native filesystem watcher for the themes folder (0 idle wakeups/sec on macOS/Linux/Windows).
+notify = "9"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSObject", "NSArray", "NSURL", "NSEnumerator", "NSData", "NSRange", "NSDictionary", "NSError", "NSBundle"] }
+# ⌘O's panel, which picks files or a folder.
+objc2 = "0.6"
+# NSSpellChecker: spelling in Word documents and presentations (spelling.rs). NSPasteboard: the
+# files Finder's Services hand over (services.rs). NSWorkspace: persistent bundle icon (icon.rs).
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSSpellChecker", "NSEvent", "NSPasteboard", "NSPasteboardItem", "NSWorkspace"] }
+block2 = "0.6"
+# HEIC photos through ImageIO (heic/macos.rs), and text recognition in scanned pages and pictures
+# through Vision (system_ocr/macos.rs), with a CGImage of the page. The same versions wry uses.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString", "CFBase", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGColorSpace", "CGContext", "CGBitmapContext", "CGDataProvider"] }
+objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "objc2-core-foundation", "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNObservation", "VNTypes", "VNDefines"] }
+# The folder the Dock keeps its icon cache in (icon.rs), and the peak memory that reading the
+# scans takes (system_ocr/accuracy.rs).
+libc = "0.2"
+
+# png encodes resized app icons for Linux hicolor directories and Windows .ico files (icon.rs).
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+png = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+windows-core = "0.62"
+# Registers Writan's file types with Windows' Default Apps settings.
+windows-registry = "0.101"
+# The open dialog's "Open folder" button, the window's taskbar icon at its scale (icon.rs), and
+# HEIC photos through WIC (heic/windows.rs).
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_SystemServices",
+    "Win32_System_Variant",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+    # Text recognition in scanned pages and pictures (system_ocr/windows.rs).
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Security_Cryptography",
+    "Storage_Streams",
+] }
+
+[dev-dependencies]
+proptest = "1"
+# Reads the scans the system text recognition is measured on (system_ocr/accuracy.rs).
+png = "0.18"
+
+
+[profile.dev]
+debug = 0

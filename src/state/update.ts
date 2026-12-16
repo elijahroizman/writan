@@ -3,7 +3,7 @@
 // after launch), when the update panel opens, or when the update channel changes.
 
 import { create } from 'zustand'
-import { isLinux, isTauri } from '../lib/platform'
+import { isLinux, hasHost } from '../lib/platform'
 import { onUpdateChannelChange } from './updateChannel'
 
 const FIRST_CHECK = 10_000
@@ -62,10 +62,10 @@ export const useUpdate = create<UpdateState>(() => ({
  * Release builds on a Mac or Windows can download and install. On Linux apt, dnf or pacman install
  * new versions. Dev and the browser can still read the notes.
  */
-export const updatesInstallable = isTauri && !import.meta.env.DEV && !isLinux
+export const updatesInstallable = hasHost && !import.meta.env.DEV && !isLinux
 
 /** Release builds check on their own; elsewhere only opening the panel checks. */
-export const checksUpdates = isTauri && !import.meta.env.DEV
+export const checksUpdates = hasHost && !import.meta.env.DEV
 
 type Updater = typeof import('../lib/updater')
 let updater: Updater | null = null

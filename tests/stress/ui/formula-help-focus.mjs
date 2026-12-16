@@ -23,7 +23,7 @@ const placement = () =>
     return { placed, editor: round(e), help: round(h) }
   })
 
-const { browser, page, logs } = await launch({ tauri: false })
+const { browser, page, logs } = await launch({ hosted: false })
 try {
   await start(page)
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))

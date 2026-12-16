@@ -188,7 +188,7 @@ const init =
           mounted.observe(document, { childList: true, subtree: true })
         }
       : () => localStorage.setItem('workspace.engineTiming', '1')
-const { browser, page, logs } = await launch({ tauri: true, init })
+const { browser, page, logs } = await launch({ hosted: true, init })
 if (type === 'restored-commands') {
   await page.addInitScript((paths) => {
     localStorage.setItem('workspace.session', JSON.stringify({ paths, active: paths[1] }))

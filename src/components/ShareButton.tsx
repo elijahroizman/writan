@@ -2,7 +2,7 @@ import { MessagesSquare, Users } from 'lucide-react'
 import { lazy, useEffect, useRef } from 'react'
 import type { PeerAvatar as PeerAvatarType } from '../collab/cursors'
 import { SHAREABLE, useCollab } from '../collab/state'
-import { isTauri } from '../lib/platform'
+import { hasHost } from '../lib/platform'
 import { useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 import { toggleAgentsView, useAgentsShown, useHasChat, useUnseen } from './AgentChat'
@@ -47,7 +47,7 @@ export function ShareButton() {
   if (!kind || (!SHAREABLE.has(kind) && !state)) return null
   const live = on && !state.private
   const peers = on ? state.peers : []
-  const label = live ? (state.role === 'host' ? (state.internet ? 'Shared' : 'Shared on your network') : 'Editing a shared document') : isTauri ? 'Share' : 'Share on your network'
+  const label = live ? (state.role === 'host' ? (state.internet ? 'Shared' : 'Shared on your network') : 'Editing a shared document') : hasHost ? 'Share' : 'Share on your network'
   const waiting = live ? (state.waiting?.length ?? 0) : 0
   return (
     <>

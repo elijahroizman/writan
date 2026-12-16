@@ -2,7 +2,7 @@
 // `node scripts/perf.mjs --webkit` uses WebKit when its Playwright runtime is installed.
 // Use `--suite=core|extended|all|<comma-list>` (or positional suite names) to select suites,
 // `--summary` for a compact scoreboard table, `--out=<path>` to save structured JSON, or
-// `--desktop` to run packaged Tauri startup + native Rust batch benchmarks.
+// `--desktop` to run packaged GPUI startup + native Rust batch benchmarks.
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, writeFileSync } from 'node:fs'

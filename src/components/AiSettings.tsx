@@ -5,7 +5,7 @@ import { Bot, Check, Copy, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
-import { type CliStatus, cliStatus, confirmDialog, isTauri, setCliInstalled, showError } from '../lib/platform'
+import { type CliStatus, cliStatus, confirmDialog, hasHost, setCliInstalled, showError } from '../lib/platform'
 import { useAi } from '../state/ai'
 import { Button, SettingsSection, Spinner, Switch } from './ui'
 
@@ -74,7 +74,7 @@ export function AiPage() {
             {agents && status.state === 'starting' ? <Spinner size={16} /> : <Switch label="Let agents into your documents" checked={agents} onChange={setAgents} />}
           </span>
         </div>
-        {isTauri && agents && (
+        {hasHost && agents && (
           <div className="plugin-row">
             <span className="plugin-text">
               <span className="settings-label">Run MCP in the background</span>
@@ -115,8 +115,8 @@ export function AiPage() {
               </Button>
             </span>
           </div>
-          {isTauri && <TailnetRow token={token} />}
-          {isTauri && <CommandRow />}
+          {hasHost && <TailnetRow token={token} />}
+          {hasHost && <CommandRow />}
         </SettingsSection>
       )}
     </>
@@ -164,7 +164,7 @@ function CommandRow() {
 }
 
 /** Whether agents on the person's other devices reach the MCP server through Tailscale
- * (src-tauri/src/collab/tailnet.rs). */
+ * (desktop/services/src/collab/tailnet.rs). */
 interface Tailnet {
   installed: boolean
   running: boolean
@@ -183,7 +183,7 @@ function TailnetRow({ token }: { token: string }) {
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     let live = true
-    void import('@tauri-apps/api/core')
+    void import('../lib/host')
       .then(({ invoke }) => invoke<Tailnet>('agents_tailnet'))
       .then((t) => live && setTailnet(t))
       .catch(() => {})
@@ -197,7 +197,7 @@ function TailnetRow({ token }: { token: string }) {
     setBusy(true)
     setError(null)
     try {
-      const { invoke } = await import('@tauri-apps/api/core')
+      const { invoke } = await import('../lib/host')
       setTailnet(await invoke<Tailnet>('agents_tailnet_set', { on }))
     } catch (err) {
       setError(String((err as Error)?.message ?? err))
@@ -248,17 +248,17 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null)
 
   const check = async () => {
-    if (!isTauri) return
-    const { invoke } = await import('@tauri-apps/api/core')
+    if (!hasHost) return
+    const { invoke } = await import('../lib/host')
     setInstalled(await invoke<AgentInstalled>('agents_installed', { agent: id }).catch(() => null))
   }
   useEffect(() => void check(), [id, changes])
 
-  const run = async (what: NonNullable<typeof busy>, job: (invoke: typeof import('@tauri-apps/api/core').invoke) => Promise<string>) => {
+  const run = async (what: NonNullable<typeof busy>, job: (invoke: typeof import('../lib/host').invoke) => Promise<string>) => {
     setBusy(what)
     setNote(null)
     try {
-      const { invoke } = await import('@tauri-apps/api/core')
+      const { invoke } = await import('../lib/host')
       setNote({ text: await job(invoke), error: false })
     } catch (err) {
       setNote({ text: String((err as Error)?.message ?? err), error: true })
@@ -268,7 +268,7 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
     }
   }
 
-  const addMcp = async (invoke: typeof import('@tauri-apps/api/core').invoke) => invoke<string>('agents_install_mcp', { agent: id, url: await url() })
+  const addMcp = async (invoke: typeof import('../lib/host').invoke) => invoke<string>('agents_install_mcp', { agent: id, url: await url() })
 
   return {
     agent,
@@ -290,12 +290,12 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
 /**
  * One agent: Connect adds Writan's MCP server to it, and then it says Connected. There's nothing
  * to update by hand: each time agents start, Writan brings an agent's address up to date
- * (agents_sync in src-tauri/src/agents.rs).
+ * (agents_sync in desktop/services/src/agents.rs).
  */
 function AgentRow({ id, url, changes, onChange }: { id: AgentId; url: string; changes: number; onChange: () => void }) {
   const { agent, installed, busy, note, connect, remove } = useAgentSetup(id, async () => url, changes, onChange)
   const connected = !!installed?.mcp
-  const hint = !isTauri ? 'Set up agents in the app.' : installed && !installed.present && !connected ? 'Not installed' : null
+  const hint = !hasHost ? 'Set up agents in the app.' : installed && !installed.present && !connected ? 'Not installed' : null
 
   return (
     <div className="plugin-row">
@@ -313,12 +313,12 @@ function AgentRow({ id, url, changes, onChange }: { id: AgentId; url: string; ch
             <Check size={14} /> Connected
           </span>
         ) : (
-          <Button disabled={!isTauri || busy !== null} onClick={() => void connect()} aria-label={`Connect ${agent.product}`}>
+          <Button disabled={!hasHost || busy !== null} onClick={() => void connect()} aria-label={`Connect ${agent.product}`}>
             {busy === 'connect' ? <Spinner size={14} /> : null} Connect
           </Button>
         )}
         {connected && (
-          <Button variant="quiet" disabled={!isTauri || busy !== null} onClick={() => void remove()} aria-label={`Remove Writan from ${agent.product}`}>
+          <Button variant="quiet" disabled={!hasHost || busy !== null} onClick={() => void remove()} aria-label={`Remove Writan from ${agent.product}`}>
             {busy === 'remove' ? <Spinner size={14} /> : null} Remove
           </Button>
         )}

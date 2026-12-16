@@ -1,7 +1,7 @@
 // Low-level relay connection shared by collab/transport.ts and collab/agents/bridge.ts, so the
 // MCP agent bridge doesn't pull hosting, code directory lookup, or P2P join code on startup.
 
-import { isTauri } from '../lib/platform'
+import { hasHost } from '../lib/platform'
 import { resetNative } from './state'
 
 export interface Transport {
@@ -42,7 +42,7 @@ const toUtf8 = new TextEncoder()
  * big ones as bytes instead. A channel also keeps them in order with the close.
  */
 export async function native(open: (channel: unknown) => Promise<number>, events: TransportEvents): Promise<{ conn: number; transport: Transport }> {
-  const { Channel, invoke } = await import('@tauri-apps/api/core')
+  const { Channel, invoke } = await import('../lib/host')
   let done = false
   const end = (reason: string) => {
     if (done) return
@@ -84,8 +84,8 @@ export async function native(open: (channel: unknown) => Promise<number>, events
 /** Opens a connection to a relay. */
 export async function connect(url: string, events: TransportEvents): Promise<Transport> {
   await resetNative()
-  if (isTauri) {
-    const { invoke } = await import('@tauri-apps/api/core')
+  if (hasHost) {
+    const { invoke } = await import('../lib/host')
     return (await native((channel) => invoke<number>('collab_connect', { url, events: channel }), events)).transport
   }
   const ws = new WebSocket(url)

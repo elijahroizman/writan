@@ -1,4 +1,4 @@
-// Packaged Tauri desktop startup + native 64-bit Rust batch benchmark runner.
+// Packaged GPUI desktop startup + native 64-bit Rust batch benchmark runner.
 // Kept out of regular PR CI so PR checks stay fast; run locally via:
 //   node scripts/perf-desktop.mjs [--runs=3] [--build] [--compare-wasm] [--summary] [--out=desktop.json]
 //   node scripts/perf.mjs --desktop ...
@@ -30,13 +30,13 @@ function cargoTargetDir(manifestDir) {
 }
 
 function builtBinaryPath() {
-  const dir = cargoTargetDir(resolve(root, 'src-tauri'))
+  const dir = cargoTargetDir(resolve(root, 'desktop/app'))
   return resolve(dir, 'release', process.platform === 'win32' ? 'writan.exe' : 'writan')
 }
 
 function defaultBinaryPath() {
   if (process.platform === 'darwin') {
-    const dir = cargoTargetDir(resolve(root, 'src-tauri'))
+    const dir = cargoTargetDir(resolve(root, 'desktop/app'))
     const bundle = resolve(dir, 'release/bundle/macos/Writan.app/Contents/MacOS/writan')
     if (existsSync(bundle)) return bundle
   }
@@ -147,16 +147,15 @@ if (!skipNative) {
   native = JSON.parse(run.stdout)
 }
 
-// 3. Packaged Tauri desktop cold-start-to-shell-mount timing
+// 3. Packaged GPUI desktop cold-start-to-shell-mount timing
 let desktopLaunch = null
 if (!skipLaunch) {
   let binPath = binArg ? resolve(binArg) : defaultBinaryPath()
   if (shouldBuild) {
-    // Always rebuild production frontend assets and the release desktop binary, then launch the
+    // Always rebuild the release desktop binary, then launch the
     // exact executable Cargo reports (honoring CARGO_TARGET_DIR and CARGO_BUILD_TARGET).
-    runChecked(npmCmd(), ['run', 'build'])
     binPath = cargoBuildExecutable(
-      ['--release', '--features', 'tauri/custom-protocol', '--manifest-path', resolve(root, 'src-tauri/Cargo.toml'), '--bin', 'writan'],
+      ['--release', '--manifest-path', resolve(root, 'desktop/app/Cargo.toml'), '--bin', 'writan'],
       'writan',
     )
   }
@@ -216,7 +215,6 @@ if (!skipLaunch) {
           samples.push({
             run: i + 1,
             processToShellMountMs: data.processToShellMountMs,
-            webMs: data.webMs,
             wallMs,
             rssMb: data.rssKb != null ? round1(data.rssKb / 1024) : null,
           })

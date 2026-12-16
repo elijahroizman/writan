@@ -1,4 +1,4 @@
-// Shared setup for the stress scripts: a browser on a VITE_TEST_HOOKS build with a fake Tauri
+// Shared setup for the stress scripts: a browser on a VITE_TEST_HOOKS build with a fake host
 // bridge, so app-only code (saving, autosave, the close prompt, opening links) runs for real.
 //
 // Paths the app opens are real paths on this machine: read_file serves them from disk. Writes go
@@ -82,7 +82,7 @@ export async function acquireBrowser({ engine = ENGINE, scrollbars = false } = {
 // `scrollbars` shows classic scrollbars, which take room as on a Mac with a mouse or on Windows.
 // `scale` is 2, as on a Retina Mac, so screenshots are sharp: at 1x a line of the document is 11
 // pixels tall and looks faint and blurred on the screen of whoever reads it. SCALE=1 overrides it.
-export async function launch({ scale = Number(process.env.SCALE) || 2, viewport = { width: 1400, height: 900 }, tauri = true, init, scrollbars = false, timezoneId, locale } = {}) {
+export async function launch({ scale = Number(process.env.SCALE) || 2, viewport = { width: 1400, height: 900 }, hosted = true, init, scrollbars = false, timezoneId, locale } = {}) {
   const browser = await acquireBrowser({ engine: ENGINE, scrollbars })
   mkdirSync(TMP, { recursive: true })
   const context = await browser.newContext({ viewport, deviceScaleFactor: scale, timezoneId, locale })
@@ -115,18 +115,17 @@ export async function launch({ scale = Number(process.env.SCALE) || 2, viewport 
     return route.fulfill({ body: readFileSync(filePath), contentType: 'application/octet-stream' })
   })
   await page.addInitScript(() => localStorage.getItem('workspace.setupDone') || localStorage.setItem('workspace.setupDone', '2'))
-  if (tauri) {
-    // The webview's own screenshot (src-tauri/src/snapshot.rs), taken here by the browser.
+  if (hosted) {
+    // The webview's own screenshot (desktop/services/src/snapshot.rs), taken here by the browser.
     await context.exposeBinding('__windowSnapshot', async ({ page: from }) => (await from.screenshot({ animations: 'disabled' })).toString('base64'))
-    await page.addInitScript(fakeTauri)
+    await page.addInitScript(fakeHost)
   }
   if (init) await page.addInitScript(init)
   return { browser, context, page, logs }
 }
 
-/** Runs in the page before the app: a stand-in for window.__TAURI_INTERNALS__. */
-function fakeTauri() {
-  let cb = 0
+/** Runs in the page before the app: a stand-in for window.__WRITAN_HOST__. */
+function fakeHost() {
   const fake = {
     files: new Map(),
     writes: [],
@@ -141,23 +140,18 @@ function fakeTauri() {
     destroyed: false,
     infoOverride: new Map(),
     emit(event, payload) {
-      for (const id of fake.listeners[event] ?? []) window[`_${id}`]?.({ event, id: 0, payload })
+      for (const fn of fake.listeners[event] ?? []) fn({ payload })
     },
   }
   window.__fake = fake
-  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} }
   const fsUrl = (path, info = false) => `/__fs?path=${encodeURIComponent(path)}${info ? '&info=1' : ''}`
   fake.fsUrl = fsUrl
-  window.__TAURI_INTERNALS__ = {
-    metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
-    plugins: {},
-    transformCallback: (fn) => {
-      const id = ++cb
-      window[`_${id}`] = fn
-      return id
+  window.__WRITAN_HOST__ = {
+    listen(event, fn) {
+      const listeners = fake.listeners[event] ??= new Set()
+      listeners.add(fn)
+      return () => listeners.delete(fn)
     },
-    unregisterCallback: () => {},
-    convertFileSrc: (p) => p,
     invoke: async (cmd, args, opts) => {
       fake.calls.push(cmd)
       switch (cmd) {
@@ -184,21 +178,16 @@ function fakeTauri() {
           fake.writes.push({ path, size: bytes.length, at: Date.now() })
           return null
         }
-        case 'plugin:opener|open_url':
+        case 'opener.open_url':
           fake.opened.push(args.url)
           // The real opener's default scope: http(s), mailto and tel only.
           if (!/^(https?:|mailto:|tel:)/i.test(args.url)) throw `Not allowed to open url ${args.url}`
           return null
-        case 'plugin:dialog|save':
+        case 'dialog.save':
           return fake.savePath
-        case 'plugin:dialog|open':
+        case 'dialog.open':
           return null
-        case 'plugin:event|listen':
-          ;(fake.listeners[args.event] ??= []).push(args.handler)
-          return args.handler
-        case 'plugin:event|unlisten':
-          return null
-        case 'plugin:window|destroy':
+        case 'window.destroy':
           fake.destroyed = true
           return null
         case 'window_snapshot': {
@@ -219,7 +208,7 @@ function fakeTauri() {
         case 'cloud_folders':
           return []
         case 'release_notes':
-        case 'plugin:updater|check':
+        case 'updater.check':
         case 'check_update':
           throw 'offline'
         default:

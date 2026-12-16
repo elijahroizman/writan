@@ -1,6 +1,6 @@
 # Usage analytics
 
-Anonymous PostHog events live in `src/lib/analytics/`, `src/state/analytics.ts`, and `src-tauri/src/analytics.rs`. User-facing privacy commitments are in [PRIVACY.md](../../PRIVACY.md).
+Anonymous PostHog events live in `src/lib/analytics/`, `src/state/analytics.ts`, and `desktop/services/src/analytics.rs`. User-facing privacy commitments are in [PRIVACY.md](../../PRIVACY.md).
 
 ## The web build
 

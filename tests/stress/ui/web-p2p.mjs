@@ -3,7 +3,7 @@
 // endpoint, and the web page looks the code up and dials it with iroh in WebAssembly, through
 // n0's relays. Needs the internet. A Word document, a presentation and a workbook, edited both ways.
 //
-//   (cd src-tauri && cargo build --example collab_relay)
+//   (cd desktop/services && cargo build --example collab_relay)
 //   VITE_TEST_HOOKS=1 npx vite build && npx vite preview --port 4310 --outDir dist
 //   VITE_TEST_HOOKS=1 npm run build:web
 //   npx vite preview --port 4311 --outDir dist-web
@@ -16,7 +16,7 @@ import { launch, start, check, done } from './harness.mjs'
 
 const WEB = process.env.WEB_URL ?? 'http://localhost:4311/'
 const shots = process.env.SHOTS
-const relayBin = fileURLToPath(new URL('../../../src-tauri/target/debug/examples/collab_relay', import.meta.url))
+const relayBin = fileURLToPath(new URL('../../../desktop/services/target/debug/examples/collab_relay', import.meta.url))
 const relay = spawn(relayBin, ['--port', '47812', '--p2p'], { stdio: ['ignore', 'pipe', 'inherit'] })
 const codes = []
 let out = ''
@@ -34,8 +34,8 @@ const nextCode = async (n) => {
 }
 await new Promise((r) => setTimeout(r, 1500))
 
-const a = await launch({ tauri: false })
-const b = await launch({ tauri: false, viewport: { width: 1280, height: 900 } })
+const a = await launch({ hosted: false })
+const b = await launch({ hosted: false, viewport: { width: 1280, height: 900 } })
 const logs = []
 b.page.on('pageerror', (e) => logs.push(`[pageerror web] ${e.message}`))
 

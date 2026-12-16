@@ -2,7 +2,7 @@
 // script speaks MCP over HTTP to the standalone relay, and two browsers see what it does.
 //
 // Needs the standalone relay running with MCP on, which the browser version shares through:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
+//   cd desktop/services && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
 // SHOTS=dir saves screenshots.
 import { launch, start, check, done } from './harness.mjs'
 
@@ -11,13 +11,13 @@ const shots = process.env.SHOTS
 
 // Page A lets agents in, as Settings › AI would with the switch on.
 const a = await launch({
-  tauri: false,
+  hosted: false,
   init: () => {
     localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key')
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))
   },
 })
-const b = await launch({ tauri: false })
+const b = await launch({ hosted: false })
 const logs = []
 a.page.on('pageerror', (e) => logs.push(`[pageerror a] ${e.message}`))
 b.page.on('pageerror', (e) => logs.push(`[pageerror b] ${e.message}`))

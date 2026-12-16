@@ -4,13 +4,13 @@
 //
 // Needs the standalone relay running on the default port, which the browser version shares
 // through:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812
+//   cd desktop/services && cargo run --example collab_relay -- --port 47812
 // SHOTS=dir saves screenshots.
 import { launch, start, check, done } from './harness.mjs'
 
 const shots = process.env.SHOTS
-const a = await launch({ tauri: false })
-const b = await launch({ tauri: false })
+const a = await launch({ hosted: false })
+const b = await launch({ hosted: false })
 const logs = []
 a.page.on('pageerror', (e) => logs.push(`[pageerror a] ${e.message}`))
 b.page.on('pageerror', (e) => logs.push(`[pageerror b] ${e.message}`))

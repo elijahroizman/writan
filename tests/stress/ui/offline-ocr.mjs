@@ -133,7 +133,7 @@ export async function withOcrBrowser(run) {
   try {
     assets = await startAssets()
     // Web mode exercises the production IndexedDB path.
-    const session = await launch({ scale: 2, tauri: false })
+    const session = await launch({ scale: 2, hosted: false })
     ;({ browser } = session)
     const { context, page, logs } = session
     assert.equal(browser.browserType().name(), 'chromium', 'Run these suites with ENGINE=chromium.')

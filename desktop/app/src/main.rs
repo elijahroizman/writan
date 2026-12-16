@@ -2,6 +2,7 @@
 mod annotation;
 mod check;
 mod file;
+mod folders;
 mod links;
 mod native;
 mod picture;
@@ -9,6 +10,8 @@ mod recovery;
 mod source;
 mod spelling;
 mod storage;
+mod terminal;
+mod tools;
 use file::{File, Model, Native};
 mod commands;
 mod document;
@@ -33,6 +36,8 @@ use std::path::PathBuf;
 struct Workspace {
     focus: FocusHandle,
     tabs: Vec<File>,
+    folder: Option<folders::Folder>,
+    closed: Vec<PathBuf>,
     strip: ScrollHandle,
     #[cfg(windows)]
     paint_queued: std::cell::Cell<bool>,
@@ -90,6 +95,10 @@ impl Workspace {
     }
     fn open(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         for path in paths {
+            if path.is_dir() {
+                self.folder(path);
+                continue;
+            }
             if let Some(i) = self.tabs.iter().position(|t| t.path() == Some(&path)) {
                 self.activate(i, window, cx);
                 continue;
@@ -260,6 +269,95 @@ impl Workspace {
                 self.prefs.recent.clear();
                 self.save_preferences()
             }
+            "Open folder" => return self.choose_folder(window, cx),
+            "Close folder" => self.folder = None,
+            "Toggle Folder" => {
+                if let Some(folder) = &mut self.folder {
+                    folder.visible = !folder.visible
+                } else {
+                    return self.choose_folder(window, cx);
+                }
+            }
+            "Next tab" | "Previous tab" => {
+                let count = self.tabs.len();
+                if count > 0 {
+                    let i = if cmd == "Next tab" {
+                        (self.active + 1) % count
+                    } else {
+                        (self.active + count - 1) % count
+                    };
+                    return self.activate(i, window, cx);
+                }
+            }
+            "Reopen" => {
+                if let Some(path) = self.closed.pop() {
+                    return self.open(vec![path], window, cx);
+                }
+            }
+            "Duplicate tab" => {
+                if let Err(e) = self.duplicate_tab(window, cx) {
+                    self.status = e.to_string()
+                }
+            }
+            "Reload" => {
+                if let Err(e) = self.reload(window, cx) {
+                    self.status = e.to_string()
+                }
+            }
+            "Reveal" => {
+                if let Some(path) = self.tabs.get(self.active).and_then(File::path) {
+                    cx.reveal_path(path);
+                }
+            }
+            "Actual size" => {
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    match tab {
+                        File::Word(t) => {
+                            t.fit = false;
+                            t.zoom = 1.
+                        }
+                        File::Other(n) => {
+                            n.fit = false;
+                            n.zoom = 1.
+                        }
+                    }
+                }
+            }
+            "Install CLI" => cx
+                .spawn_in(window, async move |this, cx| {
+                    let result =
+                        writan_services::remote::client::run(writan_services::cli::cli_install(
+                            writan_services::Services::new(|_, _| {}),
+                        ))
+                        .await;
+                    let _ = this.update(cx, |app, cx| {
+                        app.status = result
+                            .map(|_| "Command line tool installed".to_owned())
+                            .unwrap_or_else(|e| e);
+                        cx.notify()
+                    });
+                })
+                .detach(),
+            "Icon dark" | "Icon light" | "Icon blue" => {
+                #[cfg(windows)]
+                let owner = {
+                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    HasWindowHandle::window_handle(window).ok().and_then(|h| {
+                        if let RawWindowHandle::Win32(win) = h.as_raw() {
+                            Some(win.hwnd.get())
+                        } else {
+                            None
+                        }
+                    })
+                };
+                #[cfg(not(windows))]
+                let owner = None;
+                if let Err(e) = writan_services::icon::set_app_icon(owner, &cmd[5..], None) {
+                    self.status = e;
+                }
+            }
+            "Compile PDF" => return self.compile_tex(window, cx),
+            "Recognize text" => return self.recognize(window, cx),
             "Open" => return self.choose(window, cx),
             "Save" | "Save As" | "Export text" | "Export PDF" | "Extract" => {
                 return self.save(cmd, window, cx);
@@ -301,6 +399,12 @@ impl Workspace {
                     self.status = e.to_string();
                     cx.notify();
                     return;
+                }
+                if let Some(path) = self.tabs[self.active].path() {
+                    if self.closed.len() >= 24 {
+                        self.closed.remove(0);
+                    }
+                    self.closed.push(path.clone());
                 }
                 self.tabs.remove(self.active);
                 return self.activate(self.active.saturating_sub(1), window, cx);
@@ -402,7 +506,14 @@ impl Workspace {
         }
         if key.modifiers.platform || key.modifiers.control {
             let cmd = match key.key.as_str() {
+                "o" if key.modifiers.alt => "Recognize text",
                 "o" => "Open",
+                "t" if key.modifiers.shift => "Reopen",
+                "t" => "Home",
+                "d" if key.modifiers.shift => "Duplicate tab",
+                "e" if key.modifiers.shift => "Toggle Folder",
+                "]" if key.modifiers.shift => "Next tab",
+                "[" if key.modifiers.shift => "Previous tab",
                 "s" if key.modifiers.shift => "Save As",
                 "s" => "Save",
                 "w" => "Close",
@@ -410,7 +521,7 @@ impl Workspace {
                 "f" => "Find",
                 "h" => "Replace",
                 "k" => "Link",
-                "0" => "Fit",
+                "0" => "Actual size",
                 "-" => "Minus",
                 "=" | "+" => "Plus",
                 "enter" => "Page break",
@@ -547,14 +658,33 @@ impl Workspace {
     }
 }
 fn main() {
-    gpui_platform::application().run(|cx| {
+    let started = std::time::Instant::now();
+    if let Some(code) = writan_services::command::run() {
+        std::process::exit(code);
+    }
+    gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
         paint::add_fonts(cx);
-        menus::install(cx);
+        let job = writan_services::headless::job();
+        if job.is_none() {
+            menus::install(cx);
+            if std::env::var_os("WRITAN_PERF_STARTUP_FILE").is_none() && std::env::var_os("WRITAN_GPUI_PROBE").is_none()
+                && std::env::var_os("WRITAN_GPUI_CHECK").is_none()
+            {
+                writan_services::command::app_started();
+                cx.on_app_quit(|_| async {
+                    writan_services::collab::end_on_exit();
+                    writan_services::command::app_quit();
+                })
+                .detach();
+            }
+        }
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let bounds = Bounds::centered(None, size(px(1320.), px(860.)), cx);
         let opening = cx.open_window(
             WindowOptions {
+                show: job.is_none(),
+                focus: job.is_none(),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Writan".into()),
                     appears_transparent: true,
@@ -563,13 +693,21 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |w, cx| {
+            move |w, cx| {
                 let view = cx.new(|cx| {
+                    if let Some(job) = job {
+                        std::process::exit(terminal::run(job, w, cx).unwrap_or_else(|e| {
+                            eprintln!("writan: {}: {e:#}", job.file);
+                            2
+                        }));
+                    }
                     let focus = cx.focus_handle();
                     focus.focus(w, cx);
                     let mut app = Workspace {
                         focus,
                         tabs: vec![],
+                        folder: None,
+                        closed: vec![],
                         strip: ScrollHandle::new(),
                         #[cfg(windows)]
                         paint_queued: Default::default(),
@@ -591,13 +729,27 @@ fn main() {
                         dragging: false,
                         checkpoint_pending: false,
                     };
-                    if let Some(dir) = std::env::var_os("WRITAN_GPUI_CHECK") {
+                    if let Some(out) = std::env::var_os("WRITAN_PERF_STARTUP_FILE") {
+                        cx.on_next_frame(w,move |_,w,cx|{
+                            cx.on_next_frame(w,move |_,_,cx|{
+                                let json=serde_json::json!({"processToShellMountMs":started.elapsed().as_secs_f64()*1000.});
+                                if let Err(e)=document::write_new(&PathBuf::from(out),json.to_string().as_bytes()) {eprintln!("{e:#}");}
+                                cx.quit()
+                            });
+                        });
+                    } else if let Some(dir) = std::env::var_os("WRITAN_GPUI_CHECK") {
                         probe::workspace(dir.into(), w, cx)
                     } else if let Some(file) = std::env::var_os("WRITAN_GPUI_PROBE") {
                         probe::start(PathBuf::from(file), w, cx);
                     } else {
                         app.open(
-                            std::env::args_os().skip(1).map(PathBuf::from).collect(),
+                            writan_services::cli::opens_from_args(
+                                &std::env::args().collect::<Vec<_>>(),
+                                ".",
+                            )
+                            .into_iter()
+                            .map(|request| PathBuf::from(request.path))
+                            .collect(),
                             w,
                             cx,
                         );
@@ -639,6 +791,8 @@ fn main() {
             }
         })
         .detach();
-        cx.activate(true);
+        if job.is_none() {
+            cx.activate(true);
+        }
     });
 }

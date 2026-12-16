@@ -153,6 +153,15 @@ impl<S: Surface> Picture<S> {
             render(pdf, 0)?
         } else {
             match ext {
+                "heic" | "heif" => {
+                    let photo = writan_services::remote::client::block(
+                        writan_services::heic::decode_heic(data.to_vec()),
+                    )
+                    .map_err(anyhow::Error::msg)?;
+                    let rgba = image::RgbaImage::from_raw(photo.width, photo.height, photo.rgba)
+                        .ok_or_else(|| anyhow::anyhow!("Invalid HEIC dimensions"))?;
+                    bitmap(&rgba.into())?
+                }
                 "svg" => (S::svg(data.to_vec()), (800, 600)),
                 "emf" | "wmf" => {
                     let art = office_images_wasm::convert_metafile_bytes(&data)

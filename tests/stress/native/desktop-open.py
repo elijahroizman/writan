@@ -10,7 +10,7 @@ import time
 
 if not shutil.which('gio'):
     raise SystemExit('GIO is required for this Linux desktop integration check')
-source = Path(__file__).resolve().parents[3] / 'src-tauri/linux/main.desktop'
+source = Path(__file__).resolve().parents[3] / 'desktop/services/linux/main.desktop'
 exec_line = next(line for line in source.read_text().splitlines() if line.startswith('Exec='))
 assert '%F' in exec_line, 'launcher must declare multiple-file arguments'
 with tempfile.TemporaryDirectory(prefix='writan-desktop-') as folder:

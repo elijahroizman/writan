@@ -1,6 +1,6 @@
 // The Omarchy theme: on Omarchy, Writan takes the palette of the Omarchy theme in use, its font and
 // Hyprland's corners, as T3 Code and Omarchy's other apps do. The app reads `colors.toml` from
-// Omarchy's current-theme folder (src-tauri/src/omarchy.rs) and reads it again on every switch.
+// Omarchy's current-theme folder (desktop/services/src/omarchy.rs) and reads it again on every switch.
 // On any other system there's no palette, and no Omarchy theme. This loads only when there is one.
 //
 // Keys and fallbacks follow Omarchy's own resolver, `omarchy-theme-color`, and the colors each
@@ -9,7 +9,7 @@
 import type { Appearance, RoleColors, ThemeDef } from './themeRuntime'
 import { OMARCHY_THEME_ID, otherTone, PRESET_THEMES, rgb, toHex6 } from './themeRuntime'
 
-/** What the app reads (src-tauri/src/omarchy.rs). */
+/** What the app reads (desktop/services/src/omarchy.rs). */
 export interface OmarchyPalette {
   colors: Record<string, string>
   light_mode_file: boolean

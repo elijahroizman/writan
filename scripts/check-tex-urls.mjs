@@ -19,7 +19,7 @@ const TIMEOUT_MS = 20_000
 function captureOne(source, pattern, what) {
   const matches = [...source.matchAll(pattern)]
   if (matches.length !== 1) {
-    throw new Error(`src-tauri/src/tex.rs has ${matches.length} matches for ${what}; expected exactly one.`)
+    throw new Error(`desktop/services/src/tex.rs has ${matches.length} matches for ${what}; expected exactly one.`)
   }
   return matches[0][1]
 }
@@ -58,7 +58,7 @@ export function extractTexInstallerUrls(source) {
 }
 
 export function readTexInstallerUrls(root = REPO_ROOT) {
-  return extractTexInstallerUrls(readFileSync(join(root, 'src-tauri/src/tex.rs'), 'utf8'))
+  return extractTexInstallerUrls(readFileSync(join(root, 'desktop/services/src/tex.rs'), 'utf8'))
 }
 
 const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms))

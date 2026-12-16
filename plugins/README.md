@@ -4,7 +4,7 @@ Each folder here is an optional downloaded plugin that adds a file type. Its edi
 
 ## How plugins reach users
 
-Optional plugins (`source.type === 'download'` in `src/plugins/catalog.ts`) are off until the user turns them on, then fetched as a signed archive from this repository's releases (`src-tauri/src/plugins.rs`). LaTeX works this way.
+Optional plugins (`source.type === 'download'` in `src/plugins/catalog.ts`) are off until the user turns them on, then fetched as a signed archive from this repository's releases (`desktop/services/src/plugins.rs`). LaTeX works this way.
 
 `tests/repo/check-plugins.test.mjs` checks that each plugin's `plugin.json`, catalog entry, build script, `--kind-<id>` color and file associations agree.
 

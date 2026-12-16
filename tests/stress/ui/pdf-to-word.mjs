@@ -24,7 +24,7 @@ This report describes the work of the **survey team** between April and June. Th
 The quarry samples were taken from the lower terrace only.
 `
 
-const { browser, page, logs } = await launch({ tauri: false })
+const { browser, page, logs } = await launch({ hosted: false })
 try {
   await page.goto(BASE)
   await page.waitForFunction(() => !!window.__workspace && !!window.__loadPdfOcrTestApi)

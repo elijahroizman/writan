@@ -9,18 +9,13 @@ import { launch, start, check, done, tabs, shot } from './harness.mjs'
 const DOCX = fileURLToPath(new URL('../samples/table-content-controls.docx', import.meta.url))
 const ID = 'k3f9x2ab'
 const init = ({ id, docx }) => {
-  const real = window.__TAURI_INTERNALS__.invoke
+  const real = window.__WRITAN_HOST__.invoke
   const fake = window.__fake
   const files = new Map([['/home/eli/reports/notes.md', new TextEncoder().encode('# Report\n\nHello from bbb\n')]])
   const remote = (window.__remote = { allFolders: true, writes: [], sent: [], told: [], bridge: null, pairing: null, index: new Map(), files })
   const strip = (p) => p.replace(/^remote:[^:]+:/, '')
-  const emit = (channel, message) => {
-    const i = remote.index.get(channel.id) ?? 0
-    remote.index.set(channel.id, i + 1)
-    window[`_${channel.id}`]?.({ message, index: i })
-  }
-  remote.emit = emit
-  window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+  const emit = (channel, message) => channel.onmessage(message)
+  window.__WRITAN_HOST__.invoke = async (cmd, args, opts) => {
     const path = args?.path
     if (typeof path === 'string' && path.startsWith('remote:')) {
       const p = strip(path)

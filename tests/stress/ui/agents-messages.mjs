@@ -5,15 +5,15 @@
 // else's, and find_text, redo and open_document.
 //
 // Needs two standalone relays, one per person, both with MCP on:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
-//   cd src-tauri && cargo run --example collab_relay -- --port 47813 --mcp agents-test-token-2 --bridge agents-test-key-2
+//   cd desktop/services && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
+//   cd desktop/services && cargo run --example collab_relay -- --port 47813 --mcp agents-test-token-2 --bridge agents-test-key-2
 import { launch, start, check, done, shot } from './harness.mjs'
 
 const MCP_A = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
 const MCP_B = process.env.MCP_URL_2 ?? 'http://127.0.0.1:47813/mcp/agents-test-token-2'
 
 const a = await launch({
-  tauri: false,
+  hosted: false,
   init: () => {
     localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key')
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))
@@ -21,7 +21,7 @@ const a = await launch({
 })
 // Bo's app lets agents in through its own relay, as on another computer.
 const b = await launch({
-  tauri: false,
+  hosted: false,
   init: () => {
     localStorage.setItem('workspace.collabRelay', 'ws://127.0.0.1:47813')
     localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key-2')

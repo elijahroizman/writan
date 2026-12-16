@@ -3,7 +3,7 @@
 // Checks the onboarding asks once and remembers in cookies, that edits go both ways, what the page
 // says when sharing stops, and what its analytics send.
 //
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812
+//   cd desktop/services && cargo run --example collab_relay -- --port 47812
 //   VITE_TEST_HOOKS=1 npx vite build && npx vite preview --port 4310 --outDir dist
 //   VITE_WEB=1 VITE_TEST_HOOKS=1 npx vite build --outDir dist-web && npx vite preview --port 4311 --outDir dist-web
 //   WRITAN_URL=http://localhost:4310/ WEB_URL=http://localhost:4311/ node tests/stress/ui/web-guest.mjs
@@ -14,9 +14,9 @@ import { launch, start, check, done } from './harness.mjs'
 
 const WEB = process.env.WEB_URL ?? 'http://localhost:4311/'
 const shots = process.env.SHOTS
-const a = await launch({ tauri: false })
+const a = await launch({ hosted: false })
 const b = await launch({
-  tauri: false,
+  hosted: false,
   viewport: { width: 1280, height: 900 },
   init: () => {
     window.__analyticsTest = { key: 'phc_test' }

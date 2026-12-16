@@ -50,8 +50,8 @@ function cargoConfigPaths() {
     join(root, '.cargo', 'config'),
     join(root, 'crates', '.cargo', 'config.toml'),
     join(root, 'crates', '.cargo', 'config'),
-    join(root, 'src-tauri', '.cargo', 'config.toml'),
-    join(root, 'src-tauri', '.cargo', 'config'),
+    join(root, 'desktop/app', '.cargo', 'config.toml'),
+    join(root, 'desktop/app', '.cargo', 'config'),
   ]
   return [...new Set(candidates)].sort()
 }
@@ -70,8 +70,8 @@ function computeCoreInputHash() {
     join(root, 'package.json'),
     join(root, 'package-lock.json'),
     join(root, 'node_modules', '.package-lock.json'),
-    join(root, 'src-tauri', 'Cargo.toml'),
-    join(root, 'src-tauri', 'Cargo.lock'),
+    join(root, 'desktop/app', 'Cargo.toml'),
+    join(root, 'desktop/app', 'Cargo.lock'),
     join(root, 'crates', 'Cargo.toml'),
     join(root, 'crates', 'Cargo.lock'),
     ...crateManifests,
@@ -323,7 +323,7 @@ function bundledData() {
 
 const byName = (a, b) => a.name.localeCompare(b.name) || a.version.localeCompare(b.version)
 // Run the two cargo metadata queries concurrently while walking npm packages.
-const nativeCratesPromise = cratePackages(join('src-tauri', 'Cargo.toml'), 'Native app (Rust)')
+const nativeCratesPromise = cratePackages(join('desktop/app', 'Cargo.toml'), 'Native app (Rust)')
 const engineCratesPromise = cratePackages(join('crates', 'Cargo.toml'), 'Document engine (Rust/WASM)', ['--filter-platform', 'wasm32-unknown-unknown'])
 
 const appNpm = npmPackages([...Object.keys(pkg.dependencies), 'libheif-js'], 'App').sort(byName)

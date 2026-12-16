@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The MCP server's instructions (INSTRUCTIONS in src-tauri/src/collab/mcp.rs) name tools. This fails when
+// The MCP server's instructions (INSTRUCTIONS in desktop/services/src/collab/mcp.rs) name tools. This fails when
 // one of those names isn't a tool in the MCP tool definitions in src/collab/agents/*.ts, or is a tool Writan
 // renamed (RENAMED in tools.ts), so the instructions can't drift from the tools. INSTRUCTIONS has no
 // backticks, so it checks every snake_case word.
@@ -54,7 +54,7 @@ export function checkNames({ tools, renamed }, instructions) {
 export function checkRepo(root) {
   const dir = join(root, 'src/collab/agents')
   const sources = Object.fromEntries(readdirSync(dir).filter((f) => f.endsWith('.ts')).map((f) => [f, readFileSync(join(dir, f), 'utf8')]))
-  return checkNames(toolsOf(sources), instructionNames(readFileSync(join(root, 'src-tauri/src/collab/mcp.rs'), 'utf8')))
+  return checkNames(toolsOf(sources), instructionNames(readFileSync(join(root, 'desktop/services/src/collab/mcp.rs'), 'utf8')))
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

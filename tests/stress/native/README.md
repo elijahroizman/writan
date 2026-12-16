@@ -1,6 +1,6 @@
 # Native-side stress tests
 
-Playwright scripts that fake the Tauri backend (`window.__TAURI_INTERNALS__`). `save-conflict.mjs`, `pdf-flatten.mjs`, and `pdf-page-select.mjs` run in `npm run test:browser` (see `scripts/test-browser.mjs`). `pdf-rotate-note.mjs` runs standalone against a `VITE_TEST_HOOKS=1` preview.
+Playwright scripts that fake the host backend (`window.__WRITAN_HOST__`). `save-conflict.mjs`, `pdf-flatten.mjs`, and `pdf-page-select.mjs` run in `npm run test:browser` (see `scripts/test-browser.mjs`). `pdf-rotate-note.mjs` runs standalone against a `VITE_TEST_HOOKS=1` preview.
 
 ## Manual checks
 
@@ -12,7 +12,7 @@ node tests/stress/native/pdf-unchanged.mjs http://localhost:4173/ webkit
 pdfsig /tmp/writan-pdf-chromium-unchanged.pdf
 ```
 
-- On Linux, `python3 tests/stress/native/desktop-open.py` checks `src-tauri/linux/main.desktop` multi-file argument forwarding via GIO without launching Writan.
+- On Linux, `python3 tests/stress/native/desktop-open.py` checks `desktop/services/linux/main.desktop` multi-file argument forwarding via GIO without launching Writan.
 
 ## macOS slide clipboard smoke test
 

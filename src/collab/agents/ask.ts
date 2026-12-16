@@ -1,12 +1,12 @@
 // Ask at the caret: the person selects something in a Word document, presentation or workbook,
 // presses ⌘J and types what they want. Writan starts the agent they connected, as a run of its own
-// command line with no window (src-tauri/src/agent_launch.rs), told which document and what's
+// command line with no window (desktop/services/src/agent_launch.rs), told which document and what's
 // selected. The agent joins the document through Writan's MCP server like any agent, and its
 // caret shows it's working, with a button that stops it (cursors.tsx). Nothing goes anywhere
 // until the person presses Enter.
 
 import { create } from 'zustand'
-import { isTauri } from '../../lib/platform'
+import { hasHost } from '../../lib/platform'
 import { useAi } from '../../state/ai'
 import { useWorkspace } from '../../state/workspace'
 import { tabEngines } from '../state'
@@ -54,7 +54,7 @@ export const useAsk = create<AskState>(() => ({ asking: null, asks: {} }))
 
 const KINDS = new Set(['docx', 'pptx', 'xlsx'])
 
-/** The app's side of asking (src-tauri/src/agent_launch.rs, agents.rs). */
+/** The app's side of asking (desktop/services/src/agent_launch.rs, agents.rs). */
 interface Native {
   invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T>
   listen<T>(event: string, f: (e: { payload: T }) => void): Promise<unknown>
@@ -66,7 +66,7 @@ const stand = (): Native | undefined => (import.meta.env.DEV || import.meta.env.
 async function native(): Promise<Native> {
   const fake = stand()
   if (fake) return fake
-  const [{ invoke }, { listen }] = await Promise.all([import('@tauri-apps/api/core'), import('@tauri-apps/api/event')])
+  const [{ invoke }, { listen }] = await Promise.all([import('../../lib/host'), import('../../lib/host')])
   return { invoke, listen }
 }
 
@@ -74,7 +74,7 @@ async function native(): Promise<Native> {
 export function canAsk(): boolean {
   const ws = useWorkspace.getState()
   const kind = ws.tabs.find((t) => t.id === ws.activeId)?.kind
-  return (isTauri || !!stand()) && !!kind && KINDS.has(kind)
+  return (hasHost || !!stand()) && !!kind && KINDS.has(kind)
 }
 
 /** Opens the box at the selection in the tab in front, or closes it. */

@@ -84,7 +84,7 @@ struct GlobalParams {
     depth_scale: f32,
     quad_count: u32,
     premultiplied_alpha: u32,
-    pad: u32,
+    painter_order: u32,
 }
 
 struct GammaParams {
@@ -553,7 +553,7 @@ fn quad_depth(quad_id: u32) -> f32 {
 
 // Opaque rectangles are drawn by the opaque pass instead of the quad pass.
 fn is_opaque_rectangle(quad: Quad) -> bool {
-    return quad.background.tag == 0u
+    return globals.painter_order == 0u && quad.background.tag == 0u
         && quad.background.solid.a >= 1.0
         && !has_rounded_corners(quad.corner_radii)
         && !has_border(quad.border_widths);
@@ -670,29 +670,12 @@ fn fs_solid_quad(input: QuadVarying) -> @location(0) vec4<f32> {
     // is positive outside this edge, and negative inside.
     let outer_sdf = quad_sdf_impl(corner_center_to_point, corner_radius);
 
-    // Approximate signed distance of the point to the inside edge of the quad's
-    // border. It is negative outside this edge (within the border), and
-    // positive inside.
-    //
-    // This is not always an accurate signed distance:
-    // * The rounded portions with varying border width use an approximation of
-    //   nearest-point-on-ellipse.
-    // * When it is quickly known to be outside the edge, -1.0 is used.
-    var inner_sdf = 0.0;
-    if (corner_center_to_point.x <= 0 || corner_center_to_point.y <= 0) {
-        // Fast paths for straight borders.
-        inner_sdf = -max(straight_border_inner_corner_to_point.x,
-                         straight_border_inner_corner_to_point.y);
-    } else if (is_beyond_inner_straight_border) {
-        // Fast path for points that must be outside the inner edge.
-        inner_sdf = -1.0;
-    } else if (reduced_border.x == reduced_border.y) {
-        // Fast path for circular inner edge.
-        inner_sdf = -(outer_sdf + reduced_border.x);
-    } else {
-        let ellipse_radii = max(vec2<f32>(0.0), corner_radius - reduced_border);
-        inner_sdf = quarter_ellipse_sdf(corner_center_to_point, ellipse_radii);
-    }
+    // Rounded rectangles with unequal edge widths use fs_quad. For a
+    // uniform border the inner radius is concentric with the outer one.
+    let inner_sdf = select(
+        -max(straight_border_inner_corner_to_point.x, straight_border_inner_corner_to_point.y),
+        -(outer_sdf + reduced_border.x),
+        is_near_rounded_corner && corner_radius > 0.0);
 
     // Negative when inside the border
     let border_sdf = max(inner_sdf, outer_sdf);

@@ -36,7 +36,7 @@ Copies installed from 0.7.1 or earlier don't have the repository. Install the ne
 
 To stop updates, put a `#` in front of the `deb` line in `writan.list`. Neither apt nor the update button installs new versions after that (the button only shows the release notes). Upgrading Writan leaves that choice in place. Removing Writan deletes the list, along with the key.
 
-To add the repository by hand (for example on a machine that never had the .deb), install the key from this repository's `src-tauri/linux/writan-archive-keyring.gpg` to `/usr/share/keyrings/` and add:
+To add the repository by hand (for example on a machine that never had the .deb), install the key from this repository's `desktop/services/linux/writan-archive-keyring.gpg` to `/usr/share/keyrings/` and add:
 
 ```
 deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/writan-archive-keyring.gpg] https://github.com/elijahroizman/writan/releases/download/apt/ ./

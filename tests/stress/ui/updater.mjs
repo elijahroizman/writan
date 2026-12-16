@@ -9,7 +9,7 @@ try {
   await page.clock.install()
   await start(page)
   await page.evaluate(() => {
-    const bridge = window.__TAURI_INTERNALS__
+    const bridge = window.__WRITAN_HOST__
     const invoke = bridge.invoke
     window.feedChecks = 0
     window.downloads = 0
@@ -20,7 +20,7 @@ try {
         if (!window.feedAvailable) throw 'Could not fetch a valid release JSON'
         return { rid: 41, version: '9.0.0', body: 'Update notes' }
       }
-      if (cmd === 'plugin:updater|download') {
+      if (cmd === 'updater.download') {
         window.downloads++
         return 42
       }

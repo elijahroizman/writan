@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+writan-services = { path = "../services" }
 writan-spelling = { path = "../spelling" }
 writan-history = { path = "../history" }
 dirs = "6"

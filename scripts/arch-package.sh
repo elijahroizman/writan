@@ -12,7 +12,7 @@
 # .INSTALL hands to `pacman-key --populate`, and which signs the packages and the database of
 # Writan's pacman repository. .INSTALL also adds the [writan] repository to /etc/pacman.conf, the
 # way the .deb's postinst adds the APT one, and removing the package takes it out again. And the
-# Update button's root helper (/usr/lib/writan/pacman-update, src-tauri/linux/pacman-update) with
+# Update button's root helper (/usr/lib/writan/pacman-update, desktop/services/linux/pacman-update) with
 # its polkit action. On Omarchy, .INSTALL adds a polkit rule so the active local session runs the
 # helper without a password, as Omarchy's own curated installs do.
 #
@@ -29,9 +29,9 @@ if [ "$#" -ne 2 ]; then
 fi
 deb="$1"
 out="$2"
-key="$(cd "$(dirname "$0")/.." && pwd)/src-tauri/linux/RPM-GPG-KEY-writan"
+key="$(cd "$(dirname "$0")/.." && pwd)/desktop/services/linux/RPM-GPG-KEY-writan"
 fingerprint="$(gpg --batch --show-keys --with-colons "$key" | awk -F: '$1 == "fpr" { print $10; exit }')"
-linux="$(cd "$(dirname "$0")/.." && pwd)/src-tauri/linux"
+linux="$(cd "$(dirname "$0")/.." && pwd)/desktop/services/linux"
 if [ -z "$fingerprint" ]; then
   echo "couldn't read the fingerprint of $key" >&2
   exit 1

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Builds Writan's frontend on its own into dist-frontend/, for the installed app to load as a
-// changed interface (src-tauri/src/frontend.rs). It needs no Rust: an agent's get_frontend_source
+// changed interface (desktop/services/src/frontend.rs). It needs no Rust: an agent's get_frontend_source
 // copies the installed app's Office engines into this checkout first. --watch builds again on
 // every save, and the app reloads when the build changes.
 

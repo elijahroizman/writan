@@ -12,7 +12,7 @@
 // changes the invite's address.
 
 import { stripExtension } from '../lib/kinds'
-import { isTauri, isWeb } from '../lib/platform'
+import { hasHost, isWeb } from '../lib/platform'
 import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
 import {
   colorFor,
@@ -898,7 +898,7 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
       return
     }
     link.transport = transport
-    if (isTauri) {
+    if (hasHost) {
       // Desktop hosts always connect to their own built-in local relay, which speaks binary envelopes.
       const color = colorFor(link.name || link.client)
       transport.send(

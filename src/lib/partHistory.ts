@@ -1,5 +1,5 @@
 // One part of a document across its saved versions: a Word paragraph, a slide or a range of
-// cells. Version history keeps whole files (src-tauri/src/history.rs), so each version is read
+// cells. Version history keeps whole files (desktop/history/src/lib.rs), so each version is read
 // and the part found in it by its id: a Word paragraph id (`w14:paraId`), a slide's part in the
 // file, or a sheet's name and the cells' addresses. Each format's engine says what the part
 // holds as a hash (crates/office-*/src/view/history.rs), so versions where it didn't change fold

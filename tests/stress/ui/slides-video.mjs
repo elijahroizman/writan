@@ -4,7 +4,7 @@
 // node tests/stress/ui/slides-video.mjs   (ENGINE=webkit for WebKit)
 import { launch, start, check, done } from './harness.mjs'
 
-const { browser, context, page, logs } = await launch({ tauri: false })
+const { browser, context, page, logs } = await launch({ hosted: false })
 // No network: the poster falls back to a plain one, and the player is a stand-in page.
 await context.route('https://i.ytimg.com/**', (route) => route.abort())
 await context.route('https://www.youtube-nocookie.com/**', (route) => route.fulfill({ contentType: 'text/html', body: '<body style="background:#123">player</body>' }))

@@ -2,7 +2,7 @@
 import { join } from 'node:path'
 import { launch, start, check, done, TMP } from './harness.mjs'
 
-const { browser, page, logs } = await launch({ tauri: false, viewport: { width: 1000, height: 700 } })
+const { browser, page, logs } = await launch({ hosted: false, viewport: { width: 1000, height: 700 } })
 try {
   await start(page)
   for (let i = 0; i < 14; i++) await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('docx'))

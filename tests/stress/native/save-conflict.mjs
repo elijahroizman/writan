@@ -1,5 +1,5 @@
 // A file changed by another app after Writan opened it: autosave must not overwrite it, and
-// Save asks first. Runs against a VITE_TEST_HOOKS build with a faked Tauri backend.
+// Save asks first. Runs against a VITE_TEST_HOOKS build with a faked host backend.
 //   node tests/stress/native/save-conflict.mjs http://localhost:4173/ [chromium|webkit]
 import * as pw from 'playwright'
 import { acquireBrowser } from '../ui/harness.mjs'
@@ -28,7 +28,7 @@ await page.addInitScript(() => {
     },
     text: (path) => new TextDecoder().decode(files.get(path).bytes),
   }
-  window.__TAURI_INTERNALS__ = {
+  window.__WRITAN_HOST__ = {
     metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
     transformCallback: (fn) => { const id = ++cb; window[`_${id}`] = fn; return id },
     unregisterCallback: () => {},
@@ -56,7 +56,7 @@ await page.addInitScript(() => {
           opened = true
           return [{ path: '/docs/notes.md' }]
         }
-        case 'plugin:event|listen': return ++cb
+        case 'event.listen': return ++cb
         case 'installed_plugins': case 'history_list': case 'list_dir': case 'walk_dir': return []
         default: return null
       }

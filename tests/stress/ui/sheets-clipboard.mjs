@@ -1,6 +1,6 @@
 import { launch, start, check, done } from './harness.mjs'
 
-const { browser, page, logs } = await launch({ tauri: false })
+const { browser, page, logs } = await launch({ hosted: false })
 try {
   await start(page)
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('xlsx'))

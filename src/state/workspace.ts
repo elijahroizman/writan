@@ -829,7 +829,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     },
 
     openDialog: async () => {
-      if (!platform.isTauri) return get().openFiles(await platform.pickFiles())
+      if (!platform.hasHost) return get().openFiles(await platform.pickFiles())
       // Documents open in tabs, a folder in the sidebar.
       await get().openPaths(await platform.pickPaths())
     },
@@ -1010,7 +1010,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             }
             const history = useSettings.getState().history
             let writtenDigest: string | undefined
-            if (platform.isTauri && savePath === tab.path && disk.has(tab.id) && (await platform.supportsCasWrite())) {
+            if (platform.hasHost && savePath === tab.path && disk.has(tab.id) && (await platform.supportsCasWrite())) {
               const known = disk.get(tab.id)!
               const expectedSha256 = 'digest' in known ? known.digest : await digest(known.bytes)
               try {

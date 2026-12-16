@@ -4,7 +4,7 @@
 
 import JSZip from 'jszip'
 import { canScreenshot, canvasPng, capture } from './capture'
-import { basename, isLinux, isMac, isTauri, isWeb, isWindows } from './platform'
+import { basename, isLinux, isMac, hasHost, isWeb, isWindows } from './platform'
 import type { DocTab } from '../state/workspace'
 import { getEditor, useWorkspace } from '../state/workspace'
 
@@ -144,8 +144,8 @@ export async function sendRenderReport(zipBytes: Uint8Array): Promise<void> {
     return
   }
   const url = `${renderReportUrl()}/reports`
-  if (isTauri) {
-    const { invoke } = await import('@tauri-apps/api/core')
+  if (hasHost) {
+    const { invoke } = await import('./host')
     await invoke('render_report_send', zipBytes, { headers: { 'x-url': url } })
     return
   }

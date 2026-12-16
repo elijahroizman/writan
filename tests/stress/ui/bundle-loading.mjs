@@ -19,7 +19,7 @@ const jsAssets = (urls) => [...new Set(urls.filter((u) => /\/assets\/[^/]+\.js$/
 
 // 1. Cold Home screen with Markdown recents: zero Office WASM and zero deferred startup chunks.
 {
-  const { browser, page, logs } = await launch({ tauri: true, init: mdRecents })
+  const { browser, page, logs } = await launch({ hosted: true, init: mdRecents })
   try {
     const urls = trackRequests(page)
     await start(page)
@@ -44,7 +44,7 @@ const jsAssets = (urls) => [...new Set(urls.filter((u) => /\/assets\/[^/]+\.js$/
 
 // 2. Fresh context opening .docx loads ONLY office_word_wasm, and recovers from a transient failure.
 {
-  const { browser, page, logs } = await launch({ tauri: true, init: mdRecents })
+  const { browser, page, logs } = await launch({ hosted: true, init: mdRecents })
   try {
     const urls = trackRequests(page)
     let allowWordWasm = false
@@ -81,7 +81,7 @@ const jsAssets = (urls) => [...new Set(urls.filter((u) => /\/assets\/[^/]+\.js$/
 
 // 3. Fresh context opening .pptx loads ONLY office_slides_wasm.
 {
-  const { browser, page, logs } = await launch({ tauri: true, init: mdRecents })
+  const { browser, page, logs } = await launch({ hosted: true, init: mdRecents })
   try {
     const urls = trackRequests(page)
     await start(page)
@@ -97,7 +97,7 @@ const jsAssets = (urls) => [...new Set(urls.filter((u) => /\/assets\/[^/]+\.js$/
 // 4. Home New intent preloading: brief pass-over must not fetch unrelated WASM; hover dwell warms
 // only the targeted format, and creating a new workbook renders cleanly.
 {
-  const { browser, page, logs } = await launch({ tauri: true, init: mdRecents })
+  const { browser, page, logs } = await launch({ hosted: true, init: mdRecents })
   try {
     const urls = trackRequests(page)
     await start(page)
@@ -141,7 +141,7 @@ const jsAssets = (urls) => [...new Set(urls.filter((u) => /\/assets\/[^/]+\.js$/
 // 5. Close a large note before its editor arrives. The unclaimed worker must not outlive
 // the tab, and the next open should hand just one worker to the editor.
 {
-  const { browser, page, logs } = await launch({ tauri: true, init: mdRecents })
+  const { browser, page, logs } = await launch({ hosted: true, init: mdRecents })
   let release
   const gate = new Promise((resolve) => { release = resolve })
   try {

@@ -72,7 +72,7 @@ jobs:
               - '.github/workflows/ci.yml'
             app:
               - '.cargo/**'
-              - 'src-tauri/**'
+              - 'desktop/**'
               - 'tests/fixtures/ocr/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
@@ -83,10 +83,10 @@ jobs:
               - 'scripts/check-linux-packages.sh'
               - 'scripts/fake-logind.c'
               - 'scripts/check-debian-repack.py'
-              - 'src-tauri/linux/**'
+              - 'desktop/services/linux/**'
               - '.github/workflows/ci.yml'
             windows-hooks:
-              - 'src-tauri/windows/hooks.nsh'
+              - 'desktop/services/windows/hooks.nsh'
               - 'scripts/check-windows-hooks.py'
               - '.github/workflows/ci.yml'
               - '.github/actions/apt-install/**'
@@ -424,7 +424,7 @@ jobs:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
     defaults:
       run:
-        working-directory: src-tauri
+        working-directory: desktop/services
     steps:
       - uses: actions/checkout@v4
         with:
@@ -442,7 +442,7 @@ jobs:
           tool: mold
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: desktop/services
           key: app-lint-debug0-mold
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
@@ -458,7 +458,7 @@ jobs:
       CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
     defaults:
       run:
-        working-directory: src-tauri
+        working-directory: desktop/services
     steps:
       - uses: actions/checkout@v4
         with:
@@ -474,7 +474,7 @@ jobs:
           tool: nextest, mold
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: desktop/services
           key: app-test-debug0-mold
       - run: cargo nextest run --no-fail-fast
       - run: cargo test --doc
@@ -488,7 +488,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
       run:
-        working-directory: src-tauri
+        working-directory: desktop/services
     steps:
       - uses: actions/checkout@v4
         with:
@@ -498,7 +498,7 @@ jobs:
           components: clippy
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: desktop/services
           key: app-macos-lint-debug0
       - run: cargo clippy --all-targets -- -D warnings
 
@@ -511,7 +511,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
       run:
-        working-directory: src-tauri
+        working-directory: desktop/services
     steps:
       - uses: actions/checkout@v4
         with:
@@ -519,7 +519,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: desktop/services
           key: app-macos-test-debug0
       # And HEIC photos through ImageIO (src/heic).
       - run: cargo test --lib -- collab heic
@@ -535,7 +535,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
       run:
-        working-directory: src-tauri
+        working-directory: desktop/services
     steps:
       - name: Exclude workspace and Cargo from Defender scanning
         working-directory: .
@@ -552,7 +552,7 @@ jobs:
           components: clippy
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: desktop/services
           key: app-win-lint-debug0
       - run: cargo clippy --all-targets -- -D warnings
 
@@ -565,7 +565,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
       run:
-        working-directory: src-tauri
+        working-directory: desktop/services
     steps:
       - name: Exclude workspace and Cargo from Defender scanning
         working-directory: .
@@ -580,7 +580,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: desktop/services
           key: app-win-test-debug0
       # Sockets behave differently here: on Windows a cloned socket's timeouts don't reach the
       # original, which once kept shared documents from connecting at all. And HEIC photos
@@ -674,7 +674,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: public/licenses.json
-          key: licenses-${{ hashFiles('package.json', 'package-lock.json', 'crates/Cargo.toml', 'crates/Cargo.lock', 'crates/*/Cargo.toml', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.cargo/**', 'crates/.cargo/**', 'src-tauri/.cargo/**', 'src/engine/fonts/**', 'assets/third-party/**', 'scripts/licenses.mjs') }}
+          key: licenses-${{ hashFiles('package.json', 'package-lock.json', 'crates/Cargo.toml', 'crates/Cargo.lock', 'crates/*/Cargo.toml', 'desktop/app/Cargo.toml', 'desktop/app/Cargo.lock', 'desktop/services/Cargo.toml', 'desktop/services/Cargo.lock', '.cargo/**', 'crates/.cargo/**', 'desktop/services/.cargo/**', 'src/engine/fonts/**', 'assets/third-party/**', 'scripts/licenses.mjs') }}
       - if: steps.nm.outputs.cache-hit != 'true'
         run: npm ci --no-audit --no-fund
       - name: Build frontend
@@ -845,7 +845,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: public/licenses.json
-          key: licenses-${{ hashFiles('package.json', 'package-lock.json', 'crates/Cargo.toml', 'crates/Cargo.lock', 'crates/*/Cargo.toml', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.cargo/**', 'crates/.cargo/**', 'src-tauri/.cargo/**', 'src/engine/fonts/**', 'assets/third-party/**', 'scripts/licenses.mjs') }}
+          key: licenses-${{ hashFiles('package.json', 'package-lock.json', 'crates/Cargo.toml', 'crates/Cargo.lock', 'crates/*/Cargo.toml', 'desktop/app/Cargo.toml', 'desktop/app/Cargo.lock', 'desktop/services/Cargo.toml', 'desktop/services/Cargo.lock', '.cargo/**', 'crates/.cargo/**', 'desktop/services/.cargo/**', 'src/engine/fonts/**', 'assets/third-party/**', 'scripts/licenses.mjs') }}
       - if: steps.nm.outputs.cache-hit != 'true'
         run: npm ci --no-audit --no-fund
       - name: Build web

@@ -3,7 +3,7 @@
 // ("Ada’s Codex") while Ada sees "Codex". Also the popup that asks to let someone in.
 //
 // Needs the standalone relay running with MCP on, which the browser version shares through:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
+//   cd desktop/services && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
 // RELAY=ws://127.0.0.1:port and MCP_URL point elsewhere. SHOTS=dir saves screenshots.
 import { launch, start, check, done } from './harness.mjs'
 
@@ -13,14 +13,14 @@ const shots = process.env.SHOTS
 
 const relayInit = (relay) => localStorage.setItem('workspace.collabRelay', relay)
 const a = await launch({
-  tauri: false,
+  hosted: false,
   init: () => {
     localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key')
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))
   },
 })
 await a.page.addInitScript(relayInit, RELAY)
-const b = await launch({ tauri: false })
+const b = await launch({ hosted: false })
 await b.page.addInitScript(relayInit, RELAY)
 const logs = []
 a.page.on('pageerror', (e) => logs.push(`[pageerror a] ${e.message}`))
@@ -173,7 +173,7 @@ try {
 
   // A guest's own agent: page C joins Ada's document as Cy, and from then on answers the agent (the
   // newest page to connect takes the bridge). Everyone else sees it as Cy's; Cy sees “Codex”.
-  const c = await launch({ tauri: false, init: () => {
+  const c = await launch({ hosted: false, init: () => {
     localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key')
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))
   } })

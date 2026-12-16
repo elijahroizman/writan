@@ -1,6 +1,6 @@
 // Enforces version alignment: every wasm-bindgen pin or mention across workflows, scripts,
 // crates and docs must match crates/Cargo.toml, and every app version file bumped on release
-// (package.json, package-lock.json, src-tauri/tauri.conf.json, Cargo.toml, Cargo.lock) must match.
+// (package.json, package-lock.json, desktop/services/desktop.json, Cargo.toml, Cargo.lock) must match.
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -162,10 +162,10 @@ export function checkPins({ root = REPO_ROOT, tracked } = {}) {
   }
 
   if (expected) {
-    const tauriConf = readJsonVersion(root, 'src-tauri/tauri.conf.json', errors)
-    if (tauriConf && tauriConf.version !== expected) {
-      const line = findLine(readFileSync(join(root, 'src-tauri/tauri.conf.json'), 'utf8'), /"version"\s*:/)
-      errors.push(`src-tauri/tauri.conf.json:${line}: app version ${tauriConf.version} does not match package.json (${expected}). Keep all release version files aligned.`)
+    const desktopConfig = readJsonVersion(root, 'desktop/services/desktop.json', errors)
+    if (desktopConfig && desktopConfig.version !== expected) {
+      const line = findLine(readFileSync(join(root, 'desktop/services/desktop.json'), 'utf8'), /"version"\s*:/)
+      errors.push(`desktop/services/desktop.json:${line}: app version ${desktopConfig.version} does not match package.json (${expected}). Keep all release version files aligned.`)
     }
 
     const pkgLock = readJsonVersion(root, 'package-lock.json', errors)
@@ -181,14 +181,14 @@ export function checkPins({ root = REPO_ROOT, tracked } = {}) {
       }
     }
 
-    const cargoToml = readCargoPackageVersion(root, 'src-tauri/Cargo.toml', errors)
+    const cargoToml = readCargoPackageVersion(root, 'desktop/app/Cargo.toml', errors)
     if (cargoToml && cargoToml.version !== expected) {
-      errors.push(`src-tauri/Cargo.toml:${cargoToml.line}: app version ${cargoToml.version} does not match package.json (${expected}). Keep all release version files aligned.`)
+      errors.push(`desktop/app/Cargo.toml:${cargoToml.line}: app version ${cargoToml.version} does not match package.json (${expected}). Keep all release version files aligned.`)
     }
 
-    const cargoLock = readCargoLockVersion(root, 'src-tauri/Cargo.lock', 'writan', errors)
+    const cargoLock = readCargoLockVersion(root, 'desktop/app/Cargo.lock', 'writan', errors)
     if (cargoLock && cargoLock.version !== expected) {
-      errors.push(`src-tauri/Cargo.lock:${cargoLock.line}: app version ${cargoLock.version} does not match package.json (${expected}). Keep all release version files aligned.`)
+      errors.push(`desktop/app/Cargo.lock:${cargoLock.line}: app version ${cargoLock.version} does not match package.json (${expected}). Keep all release version files aligned.`)
     }
   }
 

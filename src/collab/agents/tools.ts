@@ -1,4 +1,4 @@
-// What an AI agent can do in Writan through MCP (src-tauri/src/collab/mcp.rs): the tools, and
+// What an AI agent can do in Writan through MCP (desktop/services/src/collab/mcp.rs): the tools, and
 // doing them. An agent works on the Word documents, presentations and workbooks open in this app,
 // shared or not. It joins one as a copy of its own, with no tab, through the same relay as
 // everyone else (session.ts `followAsAgent`), so its changes, caret, name and logo reach everyone

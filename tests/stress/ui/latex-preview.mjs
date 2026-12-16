@@ -139,10 +139,10 @@ try {
   const chapter = join(dir, 'Chapter one.tex')
   writeFileSync(chapter, '% first line\nAn included paragraph.\n')
   await page.evaluate((chapter) => {
-    const inner = window.__TAURI_INTERNALS__.invoke
+    const inner = window.__WRITAN_HOST__.invoke
     const main = window.__workspace.useWorkspace.getState().activeId
     window.__syncQueries = []
-    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+    window.__WRITAN_HOST__.invoke = async (cmd, args, opts) => {
       if (cmd !== 'tex_sync') return inner(cmd, args, opts)
       const { key, query } = args
       window.__syncQueries.push(query)

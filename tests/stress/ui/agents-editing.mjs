@@ -4,7 +4,7 @@
 // formatting and structure. Each answer says what changed, and waiting says what others changed.
 //
 // Needs the standalone relay running with MCP on, as agents.mjs does:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
+//   cd desktop/services && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
 // SHOTS=dir saves screenshots and the agent's view of a slide and a page.
 import { writeFileSync } from 'node:fs'
 import { launch, start, check, done } from './harness.mjs'
@@ -13,7 +13,7 @@ const MCP = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token
 const shots = process.env.SHOTS
 
 const a = await launch({
-  tauri: false,
+  hosted: false,
   init: () => {
     localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key')
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))

@@ -14,7 +14,7 @@ const docx = `${root}generated/large-document.docx`
 const xlsx = `${root}generated/large-sheet.xlsx`
 const IDLE_WAIT_MS = Number(process.env.IDLE_WAIT_MS) || 40_000
 
-const { browser, context, page, logs } = await launch({ tauri: true })
+const { browser, context, page, logs } = await launch({ hosted: true })
 const cdp = process.env.ENGINE === 'webkit' ? null : await context.newCDPSession(page)
 
 async function settle() {

@@ -129,7 +129,7 @@ try {
   await answer('Save')
   await expectDialog(closing, /Read-only/, 'OK')
   check('Save failing in the close prompt keeps the tab', (await tabs(page)).some((t) => t.id === id && t.dirty))
-  await page.evaluate(() => window.__fake.emit('tauri://close-requested', null))
+  await page.evaluate(() => window.__fake.emit('close-requested', null))
   await dialog.waitFor()
   check('closing the window with unsaved changes asks', /save/i.test(await dialog.textContent()))
   await answer('Cancel')

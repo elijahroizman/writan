@@ -15,7 +15,7 @@ const look = (page) =>
       right: shown('.pane.right'),
       canvas: Math.round(canvas?.getBoundingClientRect().width ?? 0),
       controls: shown('.window-controls'),
-      drag: document.querySelectorAll('.titlebar[data-tauri-drag-region], .titlebar [data-tauri-drag-region]').length,
+      drag: document.querySelectorAll('.titlebar[data-drag-region], .titlebar [data-drag-region]').length,
       fileMenu: [...document.querySelectorAll('.app-menu-button')].some((b) => b.textContent === 'File'),
       menuButton: !!document.querySelector('.app-menu-button[aria-label="Menu"]'),
       mac: !!document.querySelector('.titlebar.mac'),

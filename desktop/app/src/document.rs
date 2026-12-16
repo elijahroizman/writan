@@ -52,6 +52,9 @@ impl Tab {
             "This Word build opens .docx files"
         );
         let bytes: std::sync::Arc<[u8]> = std::fs::read(path)?.into();
+        Self::from_bytes(path, bytes)
+    }
+    pub fn from_bytes(path: &Path, bytes: std::sync::Arc<[u8]>) -> Result<Self> {
         let doc = WordView::open_arc(bytes.clone())?;
         let links = if doc.linked_tags().is_empty() {
             Default::default()

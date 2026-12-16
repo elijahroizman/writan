@@ -4,7 +4,7 @@
 
 import { useMemo } from 'react'
 import { create } from 'zustand'
-import { isTauri } from '../lib/platform'
+import { hasHost } from '../lib/platform'
 import { collabHooks } from '../state/workspace'
 
 export const SHAREABLE = new Set(['docx', 'pptx', 'xlsx'])
@@ -205,7 +205,7 @@ export function usePlaces(engine: object | null): Place[] {
 }
 const NO_PLACES: Place[] = []
 
-/** The relay hands these out so no two people match (src-tauri/src/collab/relay.rs, `COLORS`). */
+/** The relay hands these out so no two people match (desktop/services/src/collab/relay.rs, `COLORS`). */
 export const COLORS = ['#e5484d', '#3e63dd', '#30a46c', '#f76b15', '#8e4ec6', '#12a594', '#d6409f', '#ad7f58']
 
 export function colorFor(client: string) {
@@ -258,6 +258,6 @@ let reset: Promise<void> | null = null
  * Called once when the page starts; sharing and joining wait for it.
  */
 export function resetNative() {
-  reset ??= isTauri ? import('@tauri-apps/api/core').then(({ invoke }) => invoke<void>('collab_reset')).catch(() => {}) : Promise.resolve()
+  reset ??= hasHost ? import('../lib/host').then(({ invoke }) => invoke<void>('collab_reset')).catch(() => {}) : Promise.resolve()
   return reset
 }

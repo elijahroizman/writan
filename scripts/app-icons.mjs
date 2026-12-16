@@ -21,8 +21,8 @@ const shapes = (await readFile(new URL('../src/lib/logo.ts', import.meta.url), '
 const { code } = await transformWithOxc(`${shapes}\n${brand}`, 'logo.tsx', { jsx: { runtime: 'classic' } })
 const { Logo } = await import(`data:text/javascript;base64,${Buffer.from(`import React from ${JSON.stringify(import.meta.resolve('react'))};\n${code}`).toString('base64')}`)
 const grids = [
-  { output: new URL('../src-tauri/icons/variants/', import.meta.url), offset: 100, scale: 4.12, shadow: true },
-  { output: new URL('../src-tauri/icons/variants/full/', import.meta.url), offset: 32, scale: 4.8, shadow: false },
+  { output: new URL('../desktop/services/icons/variants/', import.meta.url), offset: 100, scale: 4.12, shadow: true },
+  { output: new URL('../desktop/services/icons/variants/full/', import.meta.url), offset: 32, scale: 4.8, shadow: false },
 ]
 const work = await mkdtemp(join(tmpdir(), 'writan-icons-'))
 

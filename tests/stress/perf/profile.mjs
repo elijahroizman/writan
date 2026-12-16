@@ -20,7 +20,7 @@ const kinds = { docx: 'docx', docm: 'docx', dotx: 'docx', xlsx: 'xlsx', xlsm: 'x
 const kind = kinds[file?.split('.').pop().toLowerCase()]
 if (!kind) throw new Error(`Usage: profile.mjs <${Object.keys(kinds).join('|')} file>`)
 
-const { browser, page, context } = await launch({ tauri: true, init: () => localStorage.setItem('workspace.engineTiming', '1') })
+const { browser, page, context } = await launch({ hosted: true, init: () => localStorage.setItem('workspace.engineTiming', '1') })
 page.on('console', (m) => m.type() === 'info' && m.text().startsWith('[engine]') && console.log(m.text()))
 try {
   await page.goto(process.env.WRITAN_URL ?? 'http://127.0.0.1:4173/', { waitUntil: 'domcontentloaded' })

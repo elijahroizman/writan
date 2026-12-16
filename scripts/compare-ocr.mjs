@@ -7,7 +7,7 @@
 //
 // Reading needs the app built with VITE_TEST_HOOKS=1 and the Hebrew and Arabic packs in
 // .cache/tessdata (see tests/stress/ui/offline-ocr.mjs). Vision and Windows' OCR read the same
-// scans in `cargo test --lib system_ocr::accuracy -- --nocapture` (src-tauri/src/system_ocr).
+// scans in `cargo test --lib system_ocr::accuracy -- --nocapture` (desktop/services/src/system_ocr).
 
 import { execFile } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'

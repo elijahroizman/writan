@@ -1,17 +1,17 @@
 // macOS's permission to reach the local network, which sharing needs. macOS asks the person the
 // first time an app does something there that it checks; until they allow it, connections to
 // other machines fail with "no route to host". Sharing and joining make macOS ask straight away
-// (collab_local_network in src-tauri/src/collab/mod.rs), and joining waits while it's asking.
+// (collab_local_network in desktop/services/src/collab/mod.rs), and joining waits while it's asking.
 
-import { isMac, isTauri } from '../lib/platform'
+import { isMac, hasHost } from '../lib/platform'
 
 /** How long to wait for an answer to macOS's question before giving up. */
 const WAIT = 60_000
 
 /** Makes macOS ask now, if nobody has answered yet. Does nothing elsewhere. */
 export async function askForNetwork(): Promise<void> {
-  if (!isTauri || !isMac) return
-  const { invoke } = await import('@tauri-apps/api/core')
+  if (!hasHost || !isMac) return
+  const { invoke } = await import('../lib/host')
   await invoke('collab_local_network').catch(() => {})
 }
 
@@ -43,7 +43,7 @@ export async function whileNetworkAllowed<T>(attempt: () => Promise<T>, waiting:
 
 /** Opens Privacy & Security › Local Network in System Settings. */
 export function openNetworkSettings() {
-  void import('@tauri-apps/api/core').then(({ invoke }) => invoke('collab_network_settings')).catch(() => {})
+  void import('../lib/host').then(({ invoke }) => invoke('collab_network_settings')).catch(() => {})
 }
 
 /** While macOS asks. */

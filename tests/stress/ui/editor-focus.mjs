@@ -13,8 +13,8 @@ const { browser, page, logs } = await launch({
     // Gate read_file for a chosen path so tests can open the command palette deterministically
     // while a document is still loading, then release the read to mount the editor behind it.
     window.__readGate = { holdPath: null, pending: null }
-    const origInvoke = window.__TAURI_INTERNALS__.invoke
-    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+    const origInvoke = window.__WRITAN_HOST__.invoke
+    window.__WRITAN_HOST__.invoke = async (cmd, args, opts) => {
       if (cmd === 'read_file' && window.__readGate.holdPath && args?.path === window.__readGate.holdPath) {
         await new Promise((resolveGate) => {
           window.__readGate.pending = resolveGate

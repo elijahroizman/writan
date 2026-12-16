@@ -1,6 +1,6 @@
 # Right-click menus in file managers
 
-Writan adds two actions to the menu people get when they right-click outside the app: **Open in Writan** on folders and the file types Writan opens, and **Open as Word document in Writan** on a PDF. Every platform's entry ends in the same queue as a double-click: `PendingOpens` in `src-tauri/src/lib.rs`. Each entry there is a `cli::OpenRequest`, a path and an optional `as` format. The page drains the queue (`take_pending_opens`) and opens plain paths with `openPaths`. It hands `as: 'docx'` paths to `usePdfToWord.openFiles` (`src/state/pdfToWord.ts`). That opens the PDF, runs the inspector's Edit as Word document on it, and closes the PDF's tab once the Word copy is open, unless the tab was open before.
+Writan adds two actions to the menu people get when they right-click outside the app: **Open in Writan** on folders and the file types Writan opens, and **Open as Word document in Writan** on a PDF. Every platform's entry ends in the same queue as a double-click: `PendingOpens` in `desktop/services/src/lib.rs`. Each entry there is a `cli::OpenRequest`, a path and an optional `as` format. The page drains the queue (`take_pending_opens`) and opens plain paths with `openPaths`. It hands `as: 'docx'` paths to `usePdfToWord.openFiles` (`src/state/pdfToWord.ts`). That opens the PDF, runs the inspector's Edit as Word document on it, and closes the PDF's tab once the Word copy is open, unless the tab was open before.
 
 ## The `writan` command
 
@@ -10,13 +10,13 @@ A Mac's command hands files to the app through Launch Services (`open -a`), whic
 
 ## macOS: Services
 
-`src-tauri/Info.plist` declares two `NSServices`, and Tauri merges them into the bundle's Info.plist. Finder lists a service under Quick Actions or Services for the files its `NSSendFileTypes` names, and for every type that conforms to one, so the list leaves out `public.plain-text`: source code conforms to it. An empty `NSRequiredContext` shows them without the person turning them on in System Settings. Launch Services reads the list when it registers the app, after the app's first launch from Applications.
+`desktop/services/Info.plist` declares two `NSServices`, and Tauri merges them into the bundle's Info.plist. Finder lists a service under Quick Actions or Services for the files its `NSSendFileTypes` names, and for every type that conforms to one, so the list leaves out `public.plain-text`: source code conforms to it. An empty `NSRequiredContext` shows them without the person turning them on in System Settings. Launch Services reads the list when it registers the app, after the app's first launch from Applications.
 
 `services::install` runs in the app's setup, during `applicationDidFinishLaunching`, and sets an Objective-C object as `NSApp.servicesProvider`. When a service starts Writan, AppKit sends the message after that, so the provider is in place. The object answers `openInWritan:userData:error:` and `openAsWord:userData:error:`: it reads the file URLs off the pasteboard and queues them.
 
 ## Windows: shell verbs
 
-The installer's `NSIS_HOOK_POSTINSTALL` (`src-tauri/windows/hooks.nsh`) writes verbs under `HKCU\Software\Classes`:
+The installer's `NSIS_HOOK_POSTINSTALL` (`desktop/services/windows/hooks.nsh`) writes verbs under `HKCU\Software\Classes`:
 
 - `SystemFileAssociations\<ext>\shell\Writan.Open` for each file type Writan opens, which runs `writan.exe -- "%1"`.
 - `SystemFileAssociations\.pdf\shell\Writan.OpenAsWord`, which runs `writan.exe --as docx -- "%1"`.
@@ -26,7 +26,7 @@ The installer's `NSIS_HOOK_POSTINSTALL` (`src-tauri/windows/hooks.nsh`) writes v
 
 ## Linux: Dolphin, Nemo and GNOME Files
 
-The .deb and .rpm (`bundle.linux.*.files` in `tauri.conf.json`), and the Arch package repacked from the .deb, install the files in `src-tauri/linux/menus`:
+The .deb and .rpm (`bundle.linux.*.files` in `desktop.json`), and the Arch package repacked from the .deb, install the files in `desktop/services/linux/menus`:
 
 - Dolphin service menus in `/usr/share/kio/servicemenus`.
 - Nemo actions in `/usr/share/nemo/actions`.

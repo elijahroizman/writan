@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// On a Mac, the native menu bar (src-tauri/src/menu.rs) runs every app-wide shortcut: App.tsx leaves
+// On a Mac, the native menu bar (desktop/app/src/menus.rs) runs every app-wide shortcut: App.tsx leaves
 // those keys to the menu, so a shortcut in src/state/shortcuts.ts with no menu item silently does
 // nothing there. Every remappable app-scope shortcut needs a menu Item with the same id. When the
 // shortcut has default keys, the item needs the same keys (⌘ → CmdOrCtrl, ⌥ → Alt, ⇧ → Shift, ⌃ → Ctrl).
@@ -144,7 +144,7 @@ export function normalize(keys) {
 
 export function check(repo) {
   const shortcuts = shortcutsNeedingMenu(readFileSync(join(repo, 'src/state/shortcuts.ts'), 'utf8'))
-  const menu = menuItems(macOnly(readFileSync(join(repo, 'src-tauri/src/menu.rs'), 'utf8')))
+  const menu = menuItems(macOnly(readFileSync(join(repo, 'desktop/app/src/menus.rs'), 'utf8')))
   const problems = []
   for (const s of shortcuts) {
     const where = `src/state/shortcuts.ts:${s.line}`
@@ -152,17 +152,17 @@ export function check(repo) {
     if (!accels) {
       const problem =
         s.keys === ''
-          ? `${where}: "${s.id}" can be given keys in Settings but has no menu item with that id in src-tauri/src/menu.rs, so they do nothing on a Mac. Add one.`
-          : `${where}: "${s.id}" has keys but no menu item with that id in src-tauri/src/menu.rs, so the shortcut does nothing on a Mac. Add one.`
+          ? `${where}: "${s.id}" can be given keys in Settings but has no menu item with that id in desktop/app/src/menus.rs, so they do nothing on a Mac. Add one.`
+          : `${where}: "${s.id}" has keys but no menu item with that id in desktop/app/src/menus.rs, so the shortcut does nothing on a Mac. Add one.`
       problems.push(problem)
     } else if (s.keys === '') {
       if (!accels.some((a) => a === undefined || a === null)) {
-        problems.push(`${where}: "${s.id}" has no default keys here but ${accels.filter(Boolean).join(' or ')} in src-tauri/src/menu.rs. Make the accelerator None.`)
+        problems.push(`${where}: "${s.id}" has no default keys here but ${accels.filter(Boolean).join(' or ')} in desktop/app/src/menus.rs. Make the accelerator None.`)
       }
     } else if (accels.every((a) => a === undefined)) {
-      problems.push(`${where}: "${s.id}" has keys but its menu item has no accelerator (None). Give it Some("…") in src-tauri/src/menu.rs.`)
+      problems.push(`${where}: "${s.id}" has keys but its menu item has no accelerator (None). Give it Some("…") in desktop/app/src/menus.rs.`)
     } else if (s.keys !== null && !accels.some((a) => a === null || (typeof a === 'string' && normalize(a) === normalize(s.keys)))) {
-      problems.push(`${where}: "${s.id}" is ${s.keys} here but ${accels.filter(Boolean).join(' or ')} in src-tauri/src/menu.rs. Make them the same keys.`)
+      problems.push(`${where}: "${s.id}" is ${s.keys} here but ${accels.filter(Boolean).join(' or ')} in desktop/app/src/menus.rs. Make them the same keys.`)
     }
   }
   return problems

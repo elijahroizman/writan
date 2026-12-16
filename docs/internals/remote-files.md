@@ -1,6 +1,6 @@
 # Files on other computers
 
-Writan opens a file on one of the person's other computers as if it were on this one. The code is in `src-tauri/src/remote/`, and the page's side is `src/lib/remote.ts`.
+Writan opens a file on one of the person's other computers as if it were on this one. The code is in `desktop/services/src/remote/`, and the page's side is `src/lib/remote.ts`.
 
 ## Paths
 
@@ -21,7 +21,7 @@ Requests are JSON frames, a 4-byte big-endian length and the bytes, one stream e
 
 The same process that runs the MCP server for agents (`writan mcp`, `collab/background.rs`) serves files. Sharing a folder with at least one paired computer keeps this process running after quit and starts it at login. It serves MCP while the app is closed only if background MCP is on or the server was started manually. `reconcile` starts and stops the host as `remote.json` changes; the app tells it to reload through `/control/<key>/reload`.
 
-`writan serve` shares what `remote.json` says, all folders by default. `writan serve <folder>` adds the folder and switches to chosen folders, and `writan serve --all` switches back. Either then runs the same process in the foreground, for a computer without the desktop app. `install.sh` at the top of the repository installs the package on a server with apt, dnf or pacman, and with `--systemd` adds `/etc/systemd/system/writan.service`, which runs `writan serve` as the person who ran it. It needs the .deb's libraries but no display: none of `src-tauri` it reaches opens a web view. The engine and the agent tools run only in the page, so a headless computer can't run tools itself.
+`writan serve` shares what `remote.json` says, all folders by default. `writan serve <folder>` adds the folder and switches to chosen folders, and `writan serve --all` switches back. Either then runs the same process in the foreground, for a computer without the desktop app. `install.sh` at the top of the repository installs the package on a server with apt, dnf or pacman, and with `--systemd` adds `/etc/systemd/system/writan.service`, which runs `writan serve` as the person who ran it. It needs the .deb's libraries but no display: none of `desktop/services` it reaches opens a web view. The engine and the agent tools run only in the page, so a headless computer can't run tools itself.
 
 ## Pairing
 
@@ -35,10 +35,10 @@ Agents on the computer with the files connect to its MCP server as usual. When i
 
 ## Testing between two computers
 
-`src-tauri/examples/remote_peer.rs` plays the app's side without a window. It shows a code, allows whoever enters it, and then lists, reads, writes, checks a stale write, a hidden file and a path outside the shared folders, and answers the other computer's agents. On one computer, or two:
+`desktop/services/examples/remote_peer.rs` plays the app's side without a window. It shows a code, allows whoever enters it, and then lists, reads, writes, checks a stale write, a hidden file and a path outside the shared folders, and answers the other computer's agents. On one computer, or two:
 
 ```sh
-cd src-tauri && cargo build && cargo build --example remote_peer
+cd desktop/services && cargo build && cargo build --example remote_peer
 mkdir -p /tmp/e2e/docs && echo '# Notes' > /tmp/e2e/docs/notes.md
 XDG_DATA_HOME=/tmp/e2e/S target/debug/writan serve /tmp/e2e/docs &
 XDG_DATA_HOME=/tmp/e2e/D target/debug/examples/remote_peer   # prints a code

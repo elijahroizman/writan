@@ -1,6 +1,6 @@
 // Each plugin in plugins/<id>/ is described in several places that must agree: its plugin.json, its catalog entry
 // in src/plugins/catalog.ts, the npm script that builds it, the accent color in src/styles/app.css and the file
-// associations in src-tauri/tauri.conf.json. These tests check they do, and the plugin rules that a grep can check.
+// associations in desktop/services/desktop.json. These tests check they do, and the plugin rules that a grep can check.
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -14,7 +14,7 @@ const read = (p) => readFileSync(join(root, p), 'utf8')
 const catalog = read('src/plugins/catalog.ts')
 const scripts = JSON.parse(read('package.json')).scripts
 const css = read('src/styles/app.css')
-const associations = new Set(JSON.parse(read('src-tauri/tauri.conf.json')).bundle.fileAssociations.flatMap((a) => a.ext))
+const associations = new Set(JSON.parse(read('desktop/services/desktop.json')).bundle.fileAssociations.flatMap((a) => a.ext))
 
 const ids = readdirSync(join(root, 'plugins')).filter((d) => d !== 'template' && d !== 'shared' && statSync(join(root, 'plugins', d)).isDirectory())
 
@@ -27,7 +27,7 @@ function entryOf(id) {
 }
 
 for (const id of ids) {
-  test(`plugin ${id} agrees with the catalog, the build scripts, app.css and tauri.conf.json`, () => {
+  test(`plugin ${id} agrees with the catalog, the build scripts, app.css and desktop.json`, () => {
     const json = JSON.parse(read(`plugins/${id}/plugin.json`))
     assert.equal(json.id, id, `plugins/${id}/plugin.json has id ${json.id}`)
     const imported = new RegExp(`import (\\w+) from '\\.\\./\\.\\./plugins/${id}/plugin\\.json'`).exec(catalog)
@@ -49,7 +49,7 @@ for (const id of ids) {
       extensions.push(...(list.startsWith('[') ? [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]) : json.extensions))
     }
     assert.ok(extensions.length, `${id}'s catalog entry has no extensions`)
-    for (const ext of extensions) assert.ok(associations.has(ext), `src-tauri/tauri.conf.json has no file association for .${ext}`)
+    for (const ext of extensions) assert.ok(associations.has(ext), `desktop/services/desktop.json has no file association for .${ext}`)
   })
 }
 
@@ -67,7 +67,7 @@ test('every built-in kind has a loader in editorLoader.ts and a color in app.css
     if (id === 'images') {
       const extensions = [...entry.matchAll(/extensions: (\[[^\]]*\])/g)].flatMap(([, list]) => [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]))
       assert.ok(extensions.length, `built-in ${id}'s catalog entry has no extensions`)
-      for (const ext of extensions) assert.ok(associations.has(ext), `src-tauri/tauri.conf.json has no file association for .${ext}`)
+      for (const ext of extensions) assert.ok(associations.has(ext), `desktop/services/desktop.json has no file association for .${ext}`)
     }
   }
 })

@@ -1,4 +1,4 @@
-// Keep experiments separate from installed Writan profiles and from one another.
+// Probes and verification runs must never write to the installed profile.
 use super::{Context, File, PathBuf, Window, Workspace, document, file};
 use anyhow::{Result, ensure};
 use std::{io::Write, path::Path};
@@ -26,7 +26,7 @@ pub fn profile() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("WRITAN_GPUI_PROBE") {
         return Path::new(&path).parent().map(|p| p.join("profile"));
     }
-    dirs::data_dir().map(|p| p.join("com.eliroizman.workspace.gpui"))
+    dirs::data_dir().map(|p| p.join(writan_services::IDENTIFIER))
 }
 pub fn history_dir() -> Option<PathBuf> {
     profile().map(|p| p.join("history"))

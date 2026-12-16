@@ -917,12 +917,18 @@ impl Workspace {
                 38.,
                 &[
                     "New",
+                    "Duplicate tab",
                     "Open",
+                    "Open folder",
+                    "Close folder",
                     "Save",
                     "Save As",
                     "Export PDF",
                     "Export text",
                     "Version history",
+                    "Reload",
+                    "Reveal",
+                    "Reopen",
                     "Settings",
                     "Close",
                 ],
@@ -931,6 +937,7 @@ impl Workspace {
                 48.,
                 38.,
                 &[
+                    "Toggle Folder",
                     "Outline",
                     "Inspector",
                     "Check spelling",
@@ -985,7 +992,14 @@ impl Workspace {
                 } else {
                     "Keep version history"
                 }))
-                .child(button("Clear recent", cx).child("Clear recent files"));
+                .child(button("Clear recent", cx).child("Clear recent files"))
+                .children(
+                    ["Icon dark", "Icon light", "Icon blue"]
+                        .map(|label| button(label, cx).child(label)),
+                )
+                .when(cfg!(target_os = "macos"), |d| {
+                    d.child(button("Install CLI", cx).child("Install Command Line Tool…"))
+                });
         }
         if self.menu == "Spelling" {
             list = list
@@ -1061,6 +1075,55 @@ impl Render for Workspace {
             .rounded(px(14.))
             .bg(rgb(PANEL))
             .overflow_hidden();
+        if let Some(folder) = self.folder.as_ref().filter(|f| f.visible) {
+            let mut pane = col()
+                .w(px(212.))
+                .h_full()
+                .p(px(8.))
+                .id("folder")
+                .overflow_y_scroll()
+                .child(
+                    row()
+                        .child(
+                            div().flex_1().truncate().child(
+                                folder
+                                    .path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned(),
+                            ),
+                        )
+                        .child(tool("Close folder", "X", cx)),
+                );
+            for (i, (path, dir)) in folder.entries.iter().enumerate() {
+                let label = if Some(path.as_path()) == folder.path.parent() {
+                    "..".to_owned()
+                } else {
+                    path.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                let path = path.clone();
+                pane = pane.child(
+                    row()
+                        .id(("folder-entry", i))
+                        .h(px(28.))
+                        .gap(px(6.))
+                        .px(px(6.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(white()))
+                        .child(icon(if *dir { "FolderOpen" } else { "FileText" }))
+                        .child(div().truncate().child(label))
+                        .on_click(
+                            cx.listener(move |app, _, w, cx| app.open(vec![path.clone()], w, cx)),
+                        ),
+                );
+            }
+            body = body.child(pane);
+        }
         if let Some(File::Other(_)) = self.tabs.get(self.active) {
             body = body.child(self.native_body([l, r], w, cx));
         } else if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {

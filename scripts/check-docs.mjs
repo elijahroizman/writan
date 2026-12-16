@@ -17,7 +17,7 @@ const REPO_PATH_PREFIXES = [
   'docs/',
   'plugins/',
   'worker/',
-  'src-tauri/',
+  'desktop/services/',
   '.github/',
 ]
 
@@ -26,7 +26,7 @@ const GENERATED_PATHS = new Set([
   'src/engine/wasm',
   'src/lib/pdf/wasm',
   'src/collab/wasm',
-  'src-tauri/target/release/bundle',
+  'desktop/app/target/release/bundle',
   'tests/stress/perf/generated',
 ])
 

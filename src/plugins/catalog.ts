@@ -2,7 +2,7 @@
 // Built-in sets (Office, PDF, Markdown, Plain text, Images) ship with the app in src/editors
 // and are always on.
 // Optional plugins are off until turned on in Settings or the setup screen. A `download` plugin
-// is fetched as a signed archive from the Writan GitHub release (see src-tauri/src/plugins.rs
+// is fetched as a signed archive from the Writan GitHub release (see desktop/services/src/plugins.rs
 // and plugins/README.md). LaTeX is the only one.
 
 import type { ComponentType } from 'react'

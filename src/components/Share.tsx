@@ -12,7 +12,7 @@ import { AGENTS, type AgentId } from '../collab/agents/identity'
 import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileNetworkAllowed } from '../collab/network'
 import { webLink } from '../collab/webLink'
 import { hasOpenModal } from '../lib/editorFocus'
-import { isMac, isTauri, isWeb } from '../lib/platform'
+import { isMac, hasHost, isWeb } from '../lib/platform'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
 import { useWorkspace } from '../state/workspace'
 import { canShare, ShareButton } from './ShareButton'
@@ -151,7 +151,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
     body = (
       <>
         <header className="share-head">
-          <h2 id="share-title">{state?.status === 'ended' || state?.status === 'disconnected' ? 'Not shared any more' : isTauri ? 'Share' : 'Share on your network'}</h2>
+          <h2 id="share-title">{state?.status === 'ended' || state?.status === 'disconnected' ? 'Not shared any more' : hasHost ? 'Share' : 'Share on your network'}</h2>
           {state?.message && <p>{state.message}</p>}
           {agentsHere.length > 0 && <p>{`${agentsHere.join(' and ')} ${agentsHere.length === 1 ? 'is' : 'are'} working in it from this computer.`}</p>}
         </header>
@@ -159,7 +159,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
           <div className="share-body">
             <TextField label="Your name" value={name} placeholder="How others see you" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void start()} />
             {error && <p className="share-error">{error}</p>}
-            {!isTauri && <p className="share-note">In the browser, sharing goes through the relay at the address in workspace.collabRelay.</p>}
+            {!hasHost && <p className="share-note">In the browser, sharing goes through the relay at the address in workspace.collabRelay.</p>}
           </div>
         )}
         <footer className="share-foot">
@@ -218,7 +218,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
                 </div>
               )}
               {/* A browser has no code: only the relay's link, for development and the browser tests. */}
-              {!isTauri && !state.code && state.invite && (
+              {!hasHost && !state.code && state.invite && (
                 <div className="share-invite">
                   <Link2 size={13} className="share-invite-icon" />
                   <input readOnly value={state.invite} aria-label="Invite link" onFocus={(e) => e.currentTarget.select()} />
@@ -289,7 +289,7 @@ export function JoinDialog() {
   const open = useSharePanel((s) => s.joining)
   const [name, setName] = useName()
   const [code, setCode] = useState('')
-  const usable = !!parseCode(code) || (!isTauri && !!parseInvite(code))
+  const usable = !!parseCode(code) || (!hasHost && !!parseInvite(code))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [network, setNetwork] = useState<Network>(null)
@@ -355,17 +355,17 @@ export function JoinDialog() {
       >
         <div className="dialog-text">
           <h2 id="join-title">Join a shared document</h2>
-          <p>{isTauri ? 'Type the code the person sharing sees in their Share panel. You wait here for them to let you in.' : 'Paste the link the person sharing copied. You both need to be on the same network.'}</p>
+          <p>{hasHost ? 'Type the code the person sharing sees in their Share panel. You wait here for them to let you in.' : 'Paste the link the person sharing copied. You both need to be on the same network.'}</p>
         </div>
         <div className="share-body">
           <TextField
-            label={isTauri ? 'Code' : 'Code or link'}
+            label={hasHost ? 'Code' : 'Code or link'}
             value={code}
-            placeholder={isTauri ? '123 456' : 'ws://…'}
+            placeholder={hasHost ? '123 456' : 'ws://…'}
             autoFocus
             autoComplete="off"
             spellCheck={false}
-            inputMode={isTauri ? 'numeric' : 'url'}
+            inputMode={hasHost ? 'numeric' : 'url'}
             className="share-code-field"
             onChange={(e) => setCode(e.target.value)}
           />

@@ -2,7 +2,7 @@
 // block, fix_problem fixes them, and view_document shows the slide.
 //
 // Needs the standalone relay running with MCP on, which the browser version shares through:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
+//   cd desktop/services && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
 // RELAY=ws://127.0.0.1:port and MCP_URL point elsewhere.
 import { check, done, launch, start } from './harness.mjs'
 
@@ -10,7 +10,7 @@ const RELAY = process.env.RELAY ?? 'ws://127.0.0.1:47812'
 const MCP = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
 
 const { browser, page, logs } = await launch({
-  tauri: false,
+  hosted: false,
   init: () => {
     localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key')
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))

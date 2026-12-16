@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { isMac, isTauri } from '../lib/platform'
+import { isMac, hasHost } from '../lib/platform'
 
 /**
  * Every keyboard shortcut Writan knows about, and the user's changes to them.
@@ -38,7 +38,7 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: 'save', label: 'Save', group: 'Files and tabs', scope: 'app', keys: '⌘S' },
   { id: 'save-as', label: 'Save as…', group: 'Files and tabs', scope: 'app', keys: '⇧⌘S' },
   // A browser keeps ⌘R for reloading the page: its files aren't on a disk to reload from.
-  { id: 'revert', label: 'Reload from disk', group: 'Files and tabs', scope: 'app', keys: isTauri ? '⌘R' : '' },
+  { id: 'revert', label: 'Reload from disk', group: 'Files and tabs', scope: 'app', keys: hasHost ? '⌘R' : '' },
   { id: 'convert-file', label: 'Convert file…', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'edit-as-word', label: 'Edit PDF as Word document', group: 'Files and tabs', scope: 'app', keys: '' },
   { id: 'ocr-document', label: 'Recognize text (OCR)…', group: 'Files and tabs', scope: 'app', keys: '\u2325\u2318O' },
@@ -317,7 +317,7 @@ const ACCELERATOR_KEYS: Record<string, string> = {
   '↓': 'Down',
 }
 
-/** "⇧⌘N" as a Tauri menu accelerator, "CmdOrCtrl+Shift+N". */
+/** "⇧⌘N" as a menu accelerator, "CmdOrCtrl+Shift+N". */
 export function toAccelerator(keys: string): string {
   const m = /^(⌃?)(⌥?)(⇧?)(⌘?)(.+)$/.exec(keys)
   if (!m) return ''
@@ -331,7 +331,7 @@ export function toAccelerator(keys: string): string {
  * to try it out doesn't close the tab.
  */
 export async function syncMenu({ paused = false } = {}) {
-  if (!isTauri || !isMac) return
+  if (!hasHost || !isMac) return
   const custom = useShortcuts.getState().custom
   const accelerators: Record<string, string> = {}
   for (const s of SHORTCUTS) {
@@ -339,6 +339,6 @@ export async function syncMenu({ paused = false } = {}) {
     if (paused) accelerators[s.id] = ''
     else if (s.id in custom) accelerators[s.id] = custom[s.id] ? toAccelerator(custom[s.id]) : ''
   }
-  const { invoke } = await import('@tauri-apps/api/core')
+  const { invoke } = await import('../lib/host')
   await invoke('set_menu_shortcuts', { shortcuts: accelerators }).catch((err) => console.warn('Menu shortcuts', err))
 }

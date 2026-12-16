@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Points the nightly update feed (latest.json on the pre-release tagged "nightly", NIGHTLY_FEED in
-# src-tauri/src/update.rs) at a published release, when that release is newer than the version
+# desktop/services/src/update.rs) at a published release, when that release is newer than the version
 # the feed has. The Nightly workflow runs it for each nightly and the Release workflow for each
 # stable release, so copies on the nightly channel move onto a stable release newer than their
 # nightly.

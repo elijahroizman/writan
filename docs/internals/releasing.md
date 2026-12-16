@@ -13,7 +13,7 @@ Both channels build with the same workflow (`.github/workflows/build.yml`), app 
 
 A stable release is `X.Y.Z`. A nightly is `<major>.<minor + 1>.0-nightly.<YYYYMMDDHHMM>` (UTC) after the latest published, non-draft stable release—so it sorts after that stable release and any hotfix (`1.0.1`), and before the next minor (`1.1.0`). The timestamp is one number because SemVer forbids leading zeros in numeric identifiers; drafts don't count so a failing release build doesn't jump nightlies past it. See `scripts/nightly.mjs` (`node scripts/nightly.mjs version` does a dry run from git tags).
 
-That SemVer version goes into `tauri.conf.json`, `latest.json`, and the packages. Human-facing names (`scripts/nightly.mjs names`) use one UTC date/time format:
+That SemVer version goes into `desktop.json`, `latest.json`, and the packages. Human-facing names (`scripts/nightly.mjs names`) use one UTC date/time format:
 
 | Where | Nightly 1.1.0-nightly.202611280930 |
 | --- | --- |
@@ -22,7 +22,7 @@ That SemVer version goes into `tauri.conf.json`, `latest.json`, and the packages
 | In the app | `Nightly v1.1.0 2026-11-28 09:30 UTC`, after "Writan " in the update panel's heading (`displayVersion` in `src/lib/versions.ts`) |
 | Files | `Writan_1.1.0-nightly-2026-11-28-0930_x64.dmg`, `…_aarch64.dmg`, and signed `…_x64-setup.exe`, `…_arm64-setup.exe`, `…_amd64.deb`, `…_arm64.deb`, `…_x86_64.rpm`, `…_aarch64.rpm`, `…_x86_64.pkg.tar.zst`, `…_aarch64.pkg.tar.zst`, each with its `.sig`. Mac update bundles keep `Writan_aarch64.app.tar.gz` and `Writan_x64.app.tar.gz`, each with its `.sig`. |
 
-Tags spell the time `0930` because git tags forbid spaces and colons; `scripts/nightly.mjs`, `src/lib/versions.ts`, and `src-tauri/src/update.rs` map both this and the older `v1.0.1-nightly.<stamp>` format back to SemVer.
+Tags spell the time `0930` because git tags forbid spaces and colons; `scripts/nightly.mjs`, `src/lib/versions.ts`, and `desktop/services/src/update.rs` map both this and the older `v1.0.1-nightly.<stamp>` format back to SemVer.
 
 Linux packages can't all hold that version, and dpkg, rpm and pacman each sort pre-releases their own way. Each nightly package gets a version its package manager sorts between the two stable releases:
 
@@ -36,7 +36,7 @@ Each of them sorts after 1.0.0 and a 1.0.1 hotfix, since the minor version is hi
 
 ## Cutting a stable release
 
-1. Open a release PR titled `chore(release): 1.0.0` that adds the version's section to the top of [CHANGELOG.md](../../CHANGELOG.md), headed `## 1.0.0 — 2026-12-01`, and bumps the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (and `package-lock.json`, `src-tauri/Cargo.lock`). The release workflow copies that section into the GitHub release, and the app's update panel shows it. A version without a section isn't released. The section follows T3 Code's release notes: a line counting the changes since the previous stable release, a bold-labelled one-line bullet for each of the five to seven changes people will notice most, then `### Plus N more improvements.` with no list under it, and a link comparing the two tags. Write it for someone on Stable, who never saw the nightlies in between.
+1. Open a release PR titled `chore(release): 1.0.0` that adds the version's section to the top of [CHANGELOG.md](../../CHANGELOG.md), headed `## 1.0.0 — 2026-12-01`, and bumps the version in `package.json`, `desktop/services/Cargo.toml` and `desktop/services/desktop.json` (and `package-lock.json`, `desktop/services/Cargo.lock`). The release workflow copies that section into the GitHub release, and the app's update panel shows it. A version without a section isn't released. The section follows T3 Code's release notes: a line counting the changes since the previous stable release, a bold-labelled one-line bullet for each of the five to seven changes people will notice most, then `### Plus N more improvements.` with no list under it, and a link comparing the two tags. Write it for someone on Stable, who never saw the nightlies in between.
 2. If a downloaded plugin's version in `plugins/<id>/plugin.json` changed, check that its `plugin-<id>-<version>` pre-release exists. The Plugins workflow makes it when the change reaches `main`; if it didn't run, push the tag.
 3. Merge the PR, then push a tag like `v1.0.0` on the merge commit.
 
@@ -56,7 +56,7 @@ See `.github/workflows/nightly.yml` and `scripts/nightly.mjs` (`scripts/check-ni
 
 - A draft pre-release holds no git tag, so a failed run leaves the next nightly counting PRs from the same base. A stable hotfix doesn't reset the count.
 - Linux `.deb`/`.rpm` files are renamed to the nightly label before signing with the updater key because the app checks the signed filename; Arch packages are signed with `APT_SIGNING_KEY`.
-- On Linux, nightly upgrades verify `.deb`/`.rpm` against the updater key (with a root-side SHA-256 check in `package_upgrade` in `src-tauri/src/update.rs`) and Arch packages with `gpgv` against Writan's keyring (`src-tauri/linux/pacman-update`, the root helper the Arch package installs) rather than `pacman -U <URL>`, so `RemoteFileSigLevel=Optional` or unrelated trusted keys can't weaken verification. Nightly upgrades work even when Writan's repo is disabled.
+- On Linux, nightly upgrades verify `.deb`/`.rpm` against the updater key (with a root-side SHA-256 check in `package_upgrade` in `desktop/services/src/update.rs`) and Arch packages with `gpgv` against Writan's keyring (`desktop/services/linux/pacman-update`, the root helper the Arch package installs) rather than `pacman -U <URL>`, so `RemoteFileSigLevel=Optional` or unrelated trusted keys can't weaken verification. Nightly upgrades work even when Writan's repo is disabled.
 
 ## PR titles
 
@@ -71,7 +71,7 @@ PR titles are checked by `.github/workflows/pr-checks.yml`. PRs are squash-merge
 
 Both workflows update the nightly feed via `scripts/promote-feed.sh` inside the shared `writan-update-feed` concurrency group (`cancel-in-progress: false`), preventing a slower nightly from overwriting a newer stable release.
 
-Because the updater plugin's JS `check()` only reads `plugins.updater.endpoints` in `tauri.conf.json`, the app checks via `check_update` in `src-tauri/src/update.rs`. The feed and GitHub's releases list can briefly name different versions while a release is publishing; `remember` in `src/lib/updater.ts` pairs notes and links to the feed's version.
+Because the updater plugin's JS `check()` only reads `plugins.updater.endpoints` in `desktop.json`, the app checks via `check_update` in `desktop/services/src/update.rs`. The feed and GitHub's releases list can briefly name different versions while a release is publishing; `remember` in `src/lib/updater.ts` pairs notes and links to the feed's version.
 
 ## Build caches
 
@@ -83,7 +83,7 @@ Tauri has no pacman bundle, so both Linux jobs repack the `.deb` with `scripts/a
 
 ## The pacman repository
 
-Per-architecture repos live on the `arch/x86_64` and `arch/aarch64` pre-releases; `scripts/pacman-repo.sh` builds `writan.db` on Ubuntu without pacman. The Update button installs via `pacman -U` (`src-tauri/linux/pacman-update`, run through pkexec with its own polkit action, which on Omarchy needs no password) rather than `pacman -Sy writan` because `-Sy` without `-u` causes partial upgrades. Binaries are built on Ubuntu 22.04 and tested in an Arch container (`scripts/check-linux-packages.sh`), not on a real Arch install.
+Per-architecture repos live on the `arch/x86_64` and `arch/aarch64` pre-releases; `scripts/pacman-repo.sh` builds `writan.db` on Ubuntu without pacman. The Update button installs via `pacman -U` (`desktop/services/linux/pacman-update`, run through pkexec with its own polkit action, which on Omarchy needs no password) rather than `pacman -Sy writan` because `-Sy` without `-u` causes partial upgrades. Binaries are built on Ubuntu 22.04 and tested in an Arch container (`scripts/check-linux-packages.sh`), not on a real Arch install.
 
 ## Signing keys
 
@@ -91,16 +91,16 @@ All of these are Actions secrets. None is in the repository.
 
 | Secret | Signs | Public half | If it's lost |
 | --- | --- | --- | --- |
-| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Mac and Windows update bundles, plugin archives, and the nightly .deb and .rpm packages | `plugins.updater.pubkey` in `src-tauri/tauri.conf.json` | Installed copies can't verify new versions or plugins. Everyone reinstalls by hand once. |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Mac and Windows update bundles, plugin archives, and the nightly .deb and .rpm packages | `plugins.updater.pubkey` in `desktop/services/desktop.json` | Installed copies can't verify new versions or plugins. Everyone reinstalls by hand once. |
 | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD` | The Mac app (Developer ID Application) | Apple | Make a new certificate in the Apple Developer account. |
 | `APPLE_API_KEY`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` | Notarizing the app and the `.dmg` | Apple | Make a new App Store Connect API key. |
-| `APT_SIGNING_KEY` | The APT repository's `InRelease` and `Release.gpg`, the dnf repository's `repomd.xml.asc`, and the Arch packages in the pacman repository and on each nightly (GPG, RSA 4096) | `src-tauri/linux/writan-archive-keyring.gpg` (installed by the .deb) and its armored copy `src-tauri/linux/RPM-GPG-KEY-writan` (installed by the .rpm) | apt and dnf refuse updates. Ship a new key in a .deb and .rpm that people install by hand. |
+| `APT_SIGNING_KEY` | The APT repository's `InRelease` and `Release.gpg`, the dnf repository's `repomd.xml.asc`, and the Arch packages in the pacman repository and on each nightly (GPG, RSA 4096) | `desktop/services/linux/writan-archive-keyring.gpg` (installed by the .deb) and its armored copy `desktop/services/linux/RPM-GPG-KEY-writan` (installed by the .rpm) | apt and dnf refuse updates. Ship a new key in a .deb and .rpm that people install by hand. |
 
 Keep an offline copy of the updater and APT private keys. Windows builds aren't code-signed, so SmartScreen warns on first run.
 
 ## The APT repository
 
-It's a flat repository in the assets of the release tagged `apt` (a pre-release, so the updater and the app's "latest release" never pick it): the newest Writan `.deb` for amd64 and for arm64, an empty transitional `workspace` `.deb` at the same version, the previous copy of each, `Packages`, `Packages.gz`, `Release`, `Release.gpg` and `InRelease`. The .deb's `postinst` (`src-tauri/linux/postinst`) writes `/etc/apt/sources.list.d/writan.list` pointing at `https://github.com/elijahroizman/writan/releases/download/apt/`, signed-by the keyring the package installs. On upgrade it moves an existing `workspace.list` to that path. `postrm` removes both names when the package is removed.
+It's a flat repository in the assets of the release tagged `apt` (a pre-release, so the updater and the app's "latest release" never pick it): the newest Writan `.deb` for amd64 and for arm64, an empty transitional `workspace` `.deb` at the same version, the previous copy of each, `Packages`, `Packages.gz`, `Release`, `Release.gpg` and `InRelease`. The .deb's `postinst` (`desktop/services/linux/postinst`) writes `/etc/apt/sources.list.d/writan.list` pointing at `https://github.com/elijahroizman/writan/releases/download/apt/`, signed-by the keyring the package installs. On upgrade it moves an existing `workspace.list` to that path. `postrm` removes both names when the package is removed.
 
 To rebuild the repository by hand, run the "Publish the APT repository" step's commands with the key imported into a temporary `GNUPGHOME`.
 

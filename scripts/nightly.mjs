@@ -32,7 +32,7 @@
 // next minor one, and nightlies sort by their build time. The stamp is a single number, since
 // SemVer forbids leading zeros in a numeric identifier (0930 alone would be invalid).
 //
-// That SemVer version is what the updaters compare, and it goes into tauri.conf.json, latest.json
+// That SemVer version is what the updaters compare, and it goes into desktop.json, latest.json
 // and the packages. People see one name built from it, everywhere else:
 //
 //   tag         v1.1.0-nightly-2026-11-28-0930   (a tag can't hold a space or a colon)
@@ -41,7 +41,7 @@
 //   files       Writan_1.1.0-nightly-2026-11-28-0930_x64.dmg
 //
 // The tag maps one to one back to the version (tagVersion here, version_from_tag in
-// src-tauri/src/update.rs, versionFromTag in src/lib/versions.ts). scripts/check-nightly.mjs
+// desktop/services/src/update.rs, versionFromTag in src/lib/versions.ts). scripts/check-nightly.mjs
 // tests this script.
 
 import { execFileSync } from 'node:child_process'

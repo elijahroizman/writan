@@ -1,4 +1,4 @@
-# The guest's half of internet sharing (src-tauri/src/collab/p2p.rs) for the web build: an iroh
+# The guest's half of internet sharing (desktop/services/src/collab/p2p.rs) for the web build: an iroh
 # endpoint in the browser, which reaches the person sharing through n0's relays. Its own
 # workspace, so the office compiler's builds and tests don't compile iroh too. Built only by
 # `node scripts/engine.mjs --web`; see docs/internals/web.md.
@@ -13,7 +13,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-# The same version as src-tauri, so the addresses the directory keeps read the same here.
+# The same version as desktop/services, so the addresses the directory keeps read the same here.
 iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
 n0-future = "0.3"
 serde = { version = "1", features = ["derive"] }

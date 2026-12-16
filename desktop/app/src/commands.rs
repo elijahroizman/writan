@@ -36,7 +36,7 @@ impl Workspace {
                 return;
             }
             "About" => {
-                self.status = "Writan · GPUI desktop preview".into();
+                self.status = "Writan · 1.1.0".into();
                 return;
             }
             "PanelLeft" | "PanelRight" | "Outline" | "Inspector" => {

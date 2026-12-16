@@ -8,9 +8,9 @@ import { check, normalize } from '../../scripts/check-menu-shortcuts.mjs'
 function fixture(shortcuts, menu) {
   const dir = mkdtempSync(join(tmpdir(), 'menu-check-'))
   mkdirSync(join(dir, 'src/state'), { recursive: true })
-  mkdirSync(join(dir, 'src-tauri/src'), { recursive: true })
+  mkdirSync(join(dir, 'desktop/app/src'), { recursive: true })
   writeFileSync(join(dir, 'src/state/shortcuts.ts'), shortcuts.join('\n'))
-  writeFileSync(join(dir, 'src-tauri/src/menu.rs'), menu)
+  writeFileSync(join(dir, 'desktop/app/src/menus.rs'), menu)
   return dir
 }
 
@@ -31,7 +31,7 @@ test('normalize matches Mac glyphs and accelerators in any order', () => {
 
 test('passes Item entries, item() calls, computed keys and accelerators', () => {
   const dir = fixture(
-    [line('copy-path', "'⌥⇧⌘C'"), line('palette', "'⌘K'"), line('revert', "isTauri ? '⌘R' : ''"), line('replace', "isMac ? '⌃H' : '⌘H'")],
+    [line('copy-path', "'⌥⇧⌘C'"), line('palette', "'⌘K'"), line('revert', "hasHost ? '⌘R' : ''"), line('replace', "isMac ? '⌃H' : '⌘H'")],
     `Item("copy-path", "Copy Path", Some("CmdOrCtrl+Alt+Shift+C")),
      .item(&item(
          app,

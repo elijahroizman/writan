@@ -38,7 +38,7 @@ const sign = (n) => Math.sign(n) || 0
 
 // ── lib/versions.ts
 
-/** The ordering the app's Rust side uses (src-tauri/src/update.rs `version_cmp`), with BigInt. */
+/** The ordering the app's Rust side uses (desktop/services/src/update.rs `version_cmp`), with BigInt. */
 function rustVersionCmp(a, b) {
   const split = (v) => {
     v = v.split('+')[0]
@@ -758,7 +758,7 @@ property(
 
 // The fixtures in omarchy/ are the colors.toml of each theme Omarchy ships.
 const { omarchyTheme } = await load('lib/omarchy.ts')
-/** Top-level `key = "value"` lines, as src-tauri/src/omarchy.rs reads them. */
+/** Top-level `key = "value"` lines, as desktop/services/src/omarchy.rs reads them. */
 const tomlColors = (text) => Object.fromEntries([...text.split(/^\[/m)[0].matchAll(/^\s*([\w-]+)\s*=\s*["']([^"']*)["']/gm)].map((m) => [m[1], m[2].trim()]))
 const omarchyFixtures = listDir(new URL('omarchy/', import.meta.url))
   .filter((f) => f.endsWith('.toml'))

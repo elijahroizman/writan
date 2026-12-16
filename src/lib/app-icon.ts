@@ -1,7 +1,7 @@
 import { LOGO_PATHS, LOGO_SHADES } from './logo'
 import type { AppIcon } from '../state/settings'
 import { useSettings } from '../state/settings'
-import { isMac, isTauri } from './platform'
+import { isMac, hasHost } from './platform'
 
 /** The theme's logo colors, or null when it shows the brand's own (the bundled icons have them). */
 function themeShades() {
@@ -55,7 +55,7 @@ ${sheet(LOGO_PATHS.left, look.left, 4)}${sheet(LOGO_PATHS.right, look.right, 4)}
  * choice picks the tile, and a theme whose accent isn't the brand's blue tints the sheets.
  */
 export function startAppIcon() {
-  if (!isTauri) return
+  if (!hasHost) return
   // Keep quick successive changes in order, including while the native API loads.
   let pending = Promise.resolve()
   let shown = ''
@@ -68,7 +68,7 @@ export function startAppIcon() {
     pending = pending
       .then(async () => {
         const pngBase64 = shades ? await drawIcon(variant, shades) : undefined
-        const { invoke } = await import('@tauri-apps/api/core')
+        const { invoke } = await import('./host')
         await invoke('set_app_icon', { variant, pngBase64 })
       })
       .catch((err) => console.warn('App icon', err))

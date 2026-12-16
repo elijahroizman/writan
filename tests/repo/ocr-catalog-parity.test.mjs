@@ -26,24 +26,24 @@ function parseTsCatalog() {
 }
 
 function parseRustCatalog() {
-  const text = readFileSync(join(root, 'src-tauri/src/ocr.rs'), 'utf8')
+  const text = readFileSync(join(root, 'desktop/services/src/ocr.rs'), 'utf8')
   const urlMatch = text.match(
     /const\s+BASE_URL:\s*&str\s*=\s*"https:\/\/raw\.githubusercontent\.com\/tesseract-ocr\/tessdata_fast\/([0-9a-f]{40})\/"/,
   )
-  assert.ok(urlMatch, 'Could not find BASE_URL commit in src-tauri/src/ocr.rs')
+  assert.ok(urlMatch, 'Could not find BASE_URL commit in desktop/services/src/ocr.rs')
 
   const arrayMatch = text.match(/const\s+PACKS:\s*&\[Pack\]\s*=\s*&\[([\s\S]*?)\];/)
-  assert.ok(arrayMatch, 'Could not find PACKS slice in src-tauri/src/ocr.rs')
+  assert.ok(arrayMatch, 'Could not find PACKS slice in desktop/services/src/ocr.rs')
 
   const packs = new Map()
   const re =
     /Pack\s*\{\s*code:\s*"([^"]+)"\s*,\s*size:\s*(\d+)\s*,\s*sha256:\s*"([0-9a-f]{64})"\s*,?\s*\}/gs
   for (const m of arrayMatch[1].matchAll(re)) {
     const [, code, size, sha256] = m
-    assert.ok(!packs.has(code), `Duplicate pack code ${code} in src-tauri/src/ocr.rs`)
+    assert.ok(!packs.has(code), `Duplicate pack code ${code} in desktop/services/src/ocr.rs`)
     packs.set(code, { size: Number.parseInt(size, 10), sha256 })
   }
-  assert.ok(packs.size > 0, 'Could not parse PACKS in src-tauri/src/ocr.rs')
+  assert.ok(packs.size > 0, 'Could not parse PACKS in desktop/services/src/ocr.rs')
   return { commit: urlMatch[1], packs }
 }
 
@@ -70,14 +70,14 @@ test('OCR language pack catalog matches across TypeScript, Rust, and CI', () => 
   const rust = parseRustCatalog()
   const ci = parseCiPacks()
 
-  assert.equal(rust.commit, ts.commit, 'src-tauri/src/ocr.rs BASE_URL commit differs from TESSDATA_COMMIT')
+  assert.equal(rust.commit, ts.commit, 'desktop/services/src/ocr.rs BASE_URL commit differs from TESSDATA_COMMIT')
   assert.equal(ci.baseCommit, ts.commit, '.github/workflows/ci.yml BASE commit differs from TESSDATA_COMMIT')
   assert.equal(ci.keyCommit, ts.commit, '.github/workflows/ci.yml cache key commit differs from TESSDATA_COMMIT')
 
   assert.deepEqual(
     [...rust.packs.keys()].sort(),
     [...ts.packs.keys()].sort(),
-    'Pack code list differs between src/lib/ocr/catalog.ts and src-tauri/src/ocr.rs',
+    'Pack code list differs between src/lib/ocr/catalog.ts and desktop/services/src/ocr.rs',
   )
 
   for (const [code, tsMeta] of ts.packs) {
@@ -85,7 +85,7 @@ test('OCR language pack catalog matches across TypeScript, Rust, and CI', () => 
     assert.deepEqual(
       rustMeta,
       tsMeta,
-      `Pack "${code}" size/sha256 differs between src/lib/ocr/catalog.ts and src-tauri/src/ocr.rs`,
+      `Pack "${code}" size/sha256 differs between src/lib/ocr/catalog.ts and desktop/services/src/ocr.rs`,
     )
   }
 

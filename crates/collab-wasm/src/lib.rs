@@ -1,6 +1,6 @@
 //! Joining a document shared over the internet, from a browser.
 //!
-//! This is the guest's side of `src-tauri/src/collab/p2p.rs`, which the host's app runs: dial the
+//! This is the guest's side of `desktop/services/src/collab/p2p.rs`, which the host's app runs: dial the
 //! host's iroh endpoint at the address the code directory keeps, send the code's key and a name,
 //! wait for the host to let this copy in, then carry the relay's messages, one per
 //! length-prefixed frame. In a browser iroh has no UDP, so it always goes through n0's relays,

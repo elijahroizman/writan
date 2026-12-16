@@ -5,6 +5,7 @@ on:
     paths:
       - desktop/vendor/**
       - desktop/history/**
+      - desktop/services/**
       - desktop/spelling/**
       - crates/office-*/src/**
       - desktop/app/src/**

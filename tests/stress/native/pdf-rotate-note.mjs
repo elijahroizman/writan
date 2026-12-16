@@ -10,7 +10,7 @@ import zlib from 'node:zlib'
 const url = process.argv[2] ?? 'http://localhost:4173/'
 const kind = process.argv[3] ?? 'chromium'
 
-/** One landscape page with a line of text; fake Tauri keeps the file in memory. */
+/** One landscape page with a line of text; fake host keeps the file in memory. */
 function onePagePdf() {
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
@@ -56,7 +56,7 @@ try {
     let cb = 0
     let opened = false
     window.__fake = { files, writes: [] }
-    window.__TAURI_INTERNALS__ = {
+    window.__WRITAN_HOST__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
       transformCallback: (fn) => { const id = ++cb; window[`_${id}`] = fn; return id },
       unregisterCallback: () => {},
@@ -83,9 +83,9 @@ try {
             opened = true
             return [{ path: '/docs/rot.pdf' }]
           }
-          case 'plugin:dialog|save':
+          case 'dialog.save':
             return null
-          case 'plugin:event|listen':
+          case 'event.listen':
             return ++cb
           case 'installed_plugins': case 'history_list': case 'list_dir': case 'walk_dir':
             return []

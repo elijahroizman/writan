@@ -121,6 +121,9 @@ impl File {
             File::Other(n) => &mut n.draft,
         }
     }
+    pub fn require_save_as(&mut self) {
+        self.draft_mut().recovered = true;
+    }
     pub fn recovered(&self) -> bool {
         self.draft().recovered
     }

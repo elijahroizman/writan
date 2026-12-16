@@ -20,7 +20,7 @@ try {
   await page.clock.install()
   await start(page)
   await page.evaluate((first) => {
-    const bridge = window.__TAURI_INTERNALS__
+    const bridge = window.__WRITAN_HOST__
     const invoke = bridge.invoke
     window.notesAsked = []
     window.upgrades = []

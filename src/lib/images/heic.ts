@@ -1,11 +1,11 @@
 // HEIC photos the web view can't read itself. In the app on macOS and Windows the system decodes
-// them (ImageIO, or WIC with the HEIF and HEVC Video Extensions; src-tauri/src/heic). Elsewhere,
+// them (ImageIO, or WIC with the HEIF and HEVC Video Extensions; desktop/services/src/heic). Elsewhere,
 // and on a Windows without those extensions, libheif decodes them in a worker: a 12-megapixel
 // photo takes a couple of seconds, which would freeze the window on the main thread. The worker
 // stays a little while for the next photo (pictures are often opened together), then goes, and
 // takes libheif's memory with it.
 
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../host'
 import { createWorkerRpc, toTransferCopy } from '../workerRpc'
 import type { Pixels } from './heicPixels'
 
@@ -20,13 +20,13 @@ const rpc = createWorkerRpc<HeicReq, HeicRes>({
   getError: (res) => res.error,
 })
 
-/** What src-tauri/src/heic says when the system has no HEIC decoder. */
+/** What desktop/services/src/heic says when the system has no HEIC decoder. */
 const UNAVAILABLE = 'No system HEIC decoder.'
 
 /** Whether to ask the system: the app on macOS or Windows, until it says it can't. */
 let system =
   typeof window !== 'undefined' &&
-  '__TAURI_INTERNALS__' in window &&
+  '__WRITAN_HOST__' in window &&
   typeof navigator !== 'undefined' &&
   /Mac|Win/.test(navigator.platform || navigator.userAgent)
 

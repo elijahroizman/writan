@@ -152,6 +152,24 @@ impl File {
             })));
         }
         let data = path.map(std::fs::read).transpose()?.map(Arc::<[u8]>::from);
+        Self::from_bytes(path, name, data, w, cx)
+    }
+    pub fn from_bytes(
+        path: Option<&Path>,
+        name: &str,
+        data: Option<Arc<[u8]>>,
+        w: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Result<Self> {
+        let ext = extension(name);
+        if ext == "docx" {
+            let mut t = Tab::from_bytes(
+                Path::new(name),
+                data.ok_or_else(|| anyhow::anyhow!("Missing Word data"))?,
+            )?;
+            t.path = path.map(Path::to_owned);
+            return Ok(Self::Word(Box::new(t)));
+        }
         let original = data.as_ref().map(|b| blake3::hash(b));
         let mut links = crate::links::Links::default();
         let model = match ext.as_str() {
@@ -200,8 +218,8 @@ impl File {
                     },
                 }
             }
-            "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico"
-            | "svg" | "emf" | "wmf" => Model::Picture(Box::new(Picture::open(
+            "heic" | "heif" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif"
+            | "tiff" | "ico" | "svg" | "emf" | "wmf" => Model::Picture(Box::new(Picture::open(
                 &ext,
                 data.ok_or_else(|| anyhow::anyhow!("Select a picture or PDF"))?,
             )?)),

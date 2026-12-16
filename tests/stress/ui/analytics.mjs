@@ -9,7 +9,7 @@ const NAME = 'S1-markdown-latin1'
 
 /** Records analytics_send calls instead of posting them. */
 function recordSends() {
-  const bridge = window.__TAURI_INTERNALS__
+  const bridge = window.__WRITAN_HOST__
   const invoke = bridge.invoke
   window.sent = []
   window.attempts = 0
@@ -155,7 +155,7 @@ const flush = (page) => page.evaluate(() => window.__analytics.flushAnalytics())
 
 // The default: off in Europe and the UK, by time zone or by language region.
 {
-  const { browser, logs } = await launch({ tauri: false })
+  const { browser, logs } = await launch({ hosted: false })
   try {
     const cases = [
       { timezoneId: 'America/New_York', locale: 'en-US', on: true },

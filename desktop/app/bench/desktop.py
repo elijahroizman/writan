@@ -2,7 +2,7 @@
 
 Example: python desktop.py results normal-document.docx main/writan.exe native/writan.exe
 On Windows use the console session (vm open on a .cmd) with psutil installed.
-macOS uses ps because WebKit's XPC processes are not children of the Tauri app.
+macOS uses ps because WebKit's XPC processes are not children of the main app.
 """
 import argparse
 import json

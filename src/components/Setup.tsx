@@ -7,7 +7,7 @@ import { AGENT_IDS, type AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import { canSetDefaults, defaultStatus, makeDefault } from '../lib/defaults'
 import type { CliStatus } from '../lib/platform'
-import { cliStatus, isLinux, isMac, isTauri, openExternal, setCliInstalled, showError } from '../lib/platform'
+import { cliStatus, isLinux, isMac, hasHost, openExternal, setCliInstalled, showError } from '../lib/platform'
 import { PRESET_THEMES } from '../lib/themeRuntime'
 import { PLUGINS } from '../plugins/catalog'
 import { useAi } from '../state/ai'
@@ -249,11 +249,11 @@ function AgentConnect({ id, changes, onChange, onConnected }: { id: AgentId; cha
       {configured && agentsOn ? (
         <Done>Connected</Done>
       ) : configured ? (
-        <Button disabled={!isTauri || waking} onClick={() => void turnOn()} aria-label={`Turn on agents for ${agent.product}`}>
+        <Button disabled={!hasHost || waking} onClick={() => void turnOn()} aria-label={`Turn on agents for ${agent.product}`}>
           {waking ? <Spinner size={14} /> : null} Turn on
         </Button>
       ) : (
-        <Button disabled={!isTauri || busy !== null} onClick={() => void connect()} aria-label={`Connect ${agent.product}`}>
+        <Button disabled={!hasHost || busy !== null} onClick={() => void connect()} aria-label={`Connect ${agent.product}`}>
           {busy ? <Spinner size={14} /> : null} Connect
         </Button>
       )}

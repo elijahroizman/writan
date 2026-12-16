@@ -1,11 +1,11 @@
 // Joining over the internet from Writan's web build (docs/internals/web.md). The app does this in
-// Rust (src-tauri/src/collab/p2p.rs); a browser does the same with that code's guest half compiled
+// Rust (desktop/services/src/collab/p2p.rs); a browser does the same with that code's guest half compiled
 // to WebAssembly (crates/collab-wasm): it looks the code up in the code directory, dials the
 // host's iroh endpoint through n0's relays and asks to be let in, so the host needs nothing new.
 
 import type { Transport, TransportEvents } from './transport'
 
-/** The code directory (`DEFAULT_URL` in src-tauri/src/collab/directory.rs). */
+/** The code directory (`DEFAULT_URL` in desktop/services/src/collab/directory.rs). */
 const DIRECTORY = ((import.meta.env.VITE_WRITAN_JOIN_URL as string | undefined) ?? 'https://writan-join.floral-bird-5f7a.workers.dev').replace(/\/+$/, '')
 
 const P2P = 'writan-p2p://'
@@ -25,7 +25,7 @@ function fromBase64Url(text: string) {
 /** The `writan-p2p://` invite for `code`, from the directory, as the app's `collab_find` gives it. */
 export async function findWeb(code: string): Promise<string> {
   const unreachable = 'Couldn’t reach Writan’s code directory. Check your connection and try again.'
-  // As long as the app gives it (TIMEOUT in src-tauri/src/collab/directory.rs), body included.
+  // As long as the app gives it (TIMEOUT in desktop/services/src/collab/directory.rs), body included.
   // A timer, not AbortSignal.timeout, which Safari 15 doesn't have.
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), 8000)

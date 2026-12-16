@@ -9,7 +9,7 @@ import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/cata
 import { useOcrPacks } from '../lib/ocr/packs'
 import { SYSTEM_OCR, systemLanguages, systemReads } from '../lib/ocr/system'
 import type { CliStatus } from '../lib/platform'
-import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError, tildify } from '../lib/platform'
+import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, hasHost, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError, tildify } from '../lib/platform'
 import type { FrontendStatus } from '../lib/frontend'
 import { frontendStatus, loadFrontend, loadOwnFrontend, reloadWindow } from '../lib/frontend'
 import type { ThemeDef } from '../lib/themes'
@@ -70,7 +70,7 @@ const PAGES: PageDef[] = [
   { id: 'ocr', group: 'Documents', label: 'Scanned PDFs', icon: <ScanText {...ic} />, keywords: 'ocr text recognition languages scans pdf' },
   { id: 'ai', group: 'Collaboration', label: 'AI agents', icon: <Bot {...ic} />, keywords: 'ai agents mcp claude code codex address messages background login' },
   // Files on the person's other computers need the app, which reaches them.
-  ...(isTauri ? [{ id: 'computers' as const, group: 'Collaboration', label: 'Other computers', icon: <Monitor {...ic} />, keywords: 'other computers machines remote server pair pairing code tailscale tailnet folders files serve' }] : []),
+  ...(hasHost ? [{ id: 'computers' as const, group: 'Collaboration', label: 'Other computers', icon: <Monitor {...ic} />, keywords: 'other computers machines remote server pair pairing code tailscale tailnet folders files serve' }] : []),
   { id: 'plugins', group: 'App', label: 'Plugins', icon: <Puzzle {...ic} />, keywords: 'plugins extras latex tex formats' },
   { id: 'updates', group: 'App', label: 'Updates', icon: <Download {...ic} />, keywords: 'updates stable nightly channel' },
   { id: 'about', group: 'App', label: 'About', icon: <Info {...ic} />, keywords: 'about version licenses open source privacy' },
@@ -322,9 +322,9 @@ function SystemOcr() {
   // Only the languages the system reads. Every language shows outside the app, which has no system to ask.
   const [tags, setTags] = useState<string[]>()
   useEffect(() => {
-    if (isTauri) void systemLanguages().then(setTags, () => {})
+    if (hasHost) void systemLanguages().then(setTags, () => {})
   }, [])
-  const packs = tags ? OCR_PACK_CATALOG.filter((pack) => systemReads(pack.code, tags)) : isTauri ? [] : OCR_PACK_CATALOG
+  const packs = tags ? OCR_PACK_CATALOG.filter((pack) => systemReads(pack.code, tags)) : hasHost ? [] : OCR_PACK_CATALOG
   const shown = selectedLangs.filter((code) => packs.some((pack) => pack.code === code))
   return (
     <SettingsSection
@@ -1054,7 +1054,7 @@ function AppearancePage() {
           </SettingsRow>
         )}
 
-        <SettingsRow label="App icon" hint={!isTauri ? 'Changes the icon in the desktop app.' : isMac ? 'Shown in the Dock and Finder.' : 'Shown on the window, taskbar and launcher.'}>
+        <SettingsRow label="App icon" hint={!hasHost ? 'Changes the icon in the desktop app.' : isMac ? 'Shown in the Dock and Finder.' : 'Shown on the window, taskbar and launcher.'}>
           <ChoiceTiles
             label="App icon"
             value={appIcon}
@@ -1087,7 +1087,7 @@ function AppearancePage() {
           themes={themes}
           extra={(t) => (
             <>
-              {t.published && isTauri && themesDir && (
+              {t.published && hasHost && themesDir && (
                 <IconButton label={`From the themes folder. ${revealLabel}`} size="sm" onClick={() => void revealTheme(themesDir, t)}>
                   <FolderOpen size={13} />
                 </IconButton>
@@ -1098,8 +1098,8 @@ function AppearancePage() {
                   ...(t.custom ? [{ label: 'Edit…', icon: <Pencil size={14} />, onSelect: () => useThemeEditor.getState().open(t, true) }] : []),
                   { label: 'Duplicate and edit…', icon: <Copy size={14} />, onSelect: () => useThemeEditor.getState().open(copyOf(t), false) },
                   { label: 'Export…', icon: <Share size={14} />, onSelect: () => void exportTheme(t) },
-                  ...(t.published && isTauri && themesDir ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealTheme(themesDir, t) }] : []),
-                  ...(t.custom || (t.published && isTauri)
+                  ...(t.published && hasHost && themesDir ? [{ label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealTheme(themesDir, t) }] : []),
+                  ...(t.custom || (t.published && hasHost)
                     ? [
                         {
                           label: 'Delete',
@@ -1114,7 +1114,7 @@ function AppearancePage() {
             </>
           )}
         />
-        {isTauri && themesDir && (
+        {hasHost && themesDir && (
           <SettingsRow
             label="Themes folder"
             hint={
@@ -1130,7 +1130,7 @@ function AppearancePage() {
         )}
       </SettingsSection>
 
-      {isTauri && <InterfaceSection />}
+      {hasHost && <InterfaceSection />}
     </>
   )
 }

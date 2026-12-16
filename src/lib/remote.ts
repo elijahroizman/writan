@@ -1,10 +1,10 @@
-// Files on the person's other computers (src-tauri/src/remote). A file there has a path like
+// Files on the person's other computers (desktop/services/src/remote). A file there has a path like
 // `remote:<machine id>:/home/eli/reports/a.md`, which the file commands (read_file, write_file,
 // list_dir…) take as they take a local one, so tabs, the folder sidebar and autosave work on it
 // unchanged. The other computer reads and writes the file.
 
 import { create } from 'zustand'
-import { isTauri, tildify } from './platform'
+import { hasHost, tildify } from './platform'
 
 const PREFIX = 'remote:'
 
@@ -70,7 +70,7 @@ interface RemoteState {
 export const useRemote = create<RemoteState>((set) => ({
   status: null,
   load: async () => {
-    if (!isTauri) return null
+    if (!hasHost) return null
     try {
       const status = await call<RemoteStatus>('remote_status')
       set({ status })
@@ -100,7 +100,7 @@ export function copyablePath(path: string): string {
 }
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  const { invoke } = await import('@tauri-apps/api/core')
+  const { invoke } = await import('./host')
   return invoke<T>(cmd, args)
 }
 
@@ -127,7 +127,7 @@ export async function joinPairing(by: { code: string } | { invite: string }): Pr
 
 /** Shows a code others pair with. `onEvent` hears who asks and who paired. */
 export async function showPairing(onEvent: (e: PairEvent) => void): Promise<string> {
-  const { Channel } = await import('@tauri-apps/api/core')
+  const { Channel } = await import('./host')
   const events = new Channel<PairEvent>((e) => {
     if (e.type === 'paired') void useRemote.getState().load()
     onEvent(e)
@@ -141,7 +141,7 @@ export async function showPairing(onEvent: (e: PairEvent) => void): Promise<stri
  * (collab/agents/bridge.ts) once there's one. Returns the undo.
  */
 export function startRemote(): () => void {
-  if (!isTauri) return () => {}
+  if (!hasHost) return () => {}
   let bridge: Promise<{ refresh(): void; stop(): void } | null> | null = null
   let disposed = false
   let known = 0

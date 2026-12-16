@@ -1,4 +1,4 @@
-// "Save flattened copy" on a two-page PDF with a faked Tauri backend: a page with nothing to
+// "Save flattened copy" on a two-page PDF with a faked host backend: a page with nothing to
 // flatten doesn't fail the export, highlights end up in the copy's page content (also ones saved
 // by other apps without the Print flag or a drawing of their own), and cancelling the export
 // leaves the original alone. Runs against a VITE_TEST_HOOKS build.
@@ -90,7 +90,7 @@ async function run({ highlight, answer, undoRedo = false, pdf = original }) {
     let cb = 0
     let opened = false
     window.__fake = { files, writes: [], saveDialogs: 0, saveAnswer: null }
-    window.__TAURI_INTERNALS__ = {
+    window.__WRITAN_HOST__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
       transformCallback: (fn) => { const id = ++cb; window[`_${id}`] = fn; return id },
       unregisterCallback: () => {},
@@ -117,10 +117,10 @@ async function run({ highlight, answer, undoRedo = false, pdf = original }) {
             opened = true
             return [{ path: '/docs/two.pdf' }]
           }
-          case 'plugin:dialog|save':
+          case 'dialog.save':
             window.__fake.saveDialogs++
             return window.__fake.saveAnswer
-          case 'plugin:event|listen':
+          case 'event.listen':
             return ++cb
           case 'installed_plugins': case 'history_list': case 'list_dir': case 'walk_dir':
             return []

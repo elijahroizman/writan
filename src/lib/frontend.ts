@@ -1,8 +1,8 @@
 // A changed frontend: Writan's interface rebuilt from its source and loaded in place of its own
-// (src-tauri/src/frontend.rs). This is the page's side: what's in use, and the reload when it
+// (desktop/services/src/frontend.rs). This is the page's side: what's in use, and the reload when it
 // changes. Agents' tools for it are in collab/agents/frontend.ts.
 
-import { isTauri, listen } from './platform'
+import { hasHost, listen } from './platform'
 
 export interface FrontendStatus {
   /** The installed Writan's version, which a changed frontend has to be built for. */
@@ -21,7 +21,7 @@ export interface FrontendStatus {
   errors: string[]
 }
 
-const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
+const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('./host')).invoke<T>(cmd, args)
 
 export const frontendStatus = () => invoke<FrontendStatus>('frontend_status')
 
@@ -50,5 +50,5 @@ export async function reloadWindow() {
 
 /** Reloads when the app asks: the folder in use was rebuilt, or the interface changed. */
 export function startFrontendReload() {
-  if (isTauri) void listen('frontend-reload', () => void reloadWindow())
+  if (hasHost) void listen('frontend-reload', () => void reloadWindow())
 }

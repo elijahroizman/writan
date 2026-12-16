@@ -1,5 +1,5 @@
 // The system's TeX, for the LaTeX plugin: checking whether it's installed, compiling, and
-// installing it (src-tauri/src/tex.rs). Writan doesn't ship TeX; it offers to install it (MacTeX,
+// installing it (desktop/services/src/tex.rs). Writan doesn't ship TeX; it offers to install it (MacTeX,
 // MiKTeX or TeX Live, through Homebrew, winget or apt where those are there) when the plugin is
 // turned on and there's none, and to remove it again when the plugin is turned off. What's showing
 // is in src/state/tex.ts, which the app needs at startup; this loads when TeX is needed.
@@ -7,9 +7,9 @@
 import type { TexResult, TexService, TexStatus } from '../plugins/api'
 import { track } from '../state/analytics'
 import { texTestHook, useTex, type InstallProgress, type InstallVariant } from '../state/tex'
-import { isLinux, isMac, isTauri, isWindows, listen } from './platform'
+import { isLinux, isMac, hasHost, isWindows, listen } from './platform'
 
-const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
+const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('./host')).invoke<T>(cmd, args)
 
 const NONE: TexStatus = { installed: false, engines: [] }
 let closed: ((status: TexStatus) => void)[] = []
@@ -18,7 +18,7 @@ let turnOff: ((proceed: boolean) => void) | null = null
 /** Asks whether TeX is installed, and which engines it has. */
 export async function refreshTex(): Promise<TexStatus> {
   const hook = texTestHook()
-  const status = hook ? await hook.status() : isTauri ? await invoke<TexStatus>('tex_status').catch(() => NONE) : NONE
+  const status = hook ? await hook.status() : hasHost ? await invoke<TexStatus>('tex_status').catch(() => NONE) : NONE
   useTex.setState({ status })
   return status
 }
@@ -73,7 +73,7 @@ export function confirmTexTurnOff(): Promise<boolean> {
       ? null
       : hook
         ? (hook.uninstallMethod?.() ?? null)
-        : isTauri
+        : hasHost
           ? await invoke<string | null>('tex_uninstall_method').catch(() => null)
           : null
     const removal = useTex.getState().removal
@@ -149,7 +149,7 @@ export function texService(tabId: string, folder: () => string | null, job: () =
   let counted = false
 
   const cancelNative = (requestId: number) => {
-    if (requestId > 0 && isTauri && !texTestHook()) void invoke('tex_cancel', { key: tabId, requestId }).catch(() => {})
+    if (requestId > 0 && hasHost && !texTestHook()) void invoke('tex_cancel', { key: tabId, requestId }).catch(() => {})
   }
 
   const runOne = async (req: QueuedCompile) => {
@@ -221,4 +221,4 @@ export function texService(tabId: string, folder: () => string | null, job: () =
   }
 }
 
-export const forgetTexBuild = (tabId: string) => void (isTauri && invoke('tex_forget', { key: tabId }).catch(() => {}))
+export const forgetTexBuild = (tabId: string) => void (hasHost && invoke('tex_forget', { key: tabId }).catch(() => {}))
