@@ -1,7 +1,7 @@
 // Scripted performance measurements for the fixed corpus. The runner (scripts/perf.mjs) owns
 // the preview server; this file is written so its JSON can also feed a comparison harness.
 import { fileURLToPath } from 'node:url'
-import { launch, open } from '../ui/harness.mjs'
+const { launch, open } = await import(process.argv.includes('--main-harness') ? '../ui/main-harness.mjs' : '../ui/harness.mjs')
 import { pageMemoryMb } from './pss.mjs'
 
 const root = fileURLToPath(new URL('.', import.meta.url))

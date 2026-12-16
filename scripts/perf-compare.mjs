@@ -29,6 +29,7 @@ import { descendants, pageMemoryMb, withEnv } from '../tests/stress/perf/pss.mjs
 const root = fileURLToPath(new URL('../', import.meta.url))
 const args = process.argv.slice(2)
 const webkit = args.includes('--webkit')
+const mainHarness = args.includes('--main-harness')
 const shardArg = args.find((a) => a.startsWith('--shard='))?.slice(8)
 const listShardsArg = args.find((a) => a.startsWith('--list-shards='))?.slice(14)
 const dirs = args.filter((a) => !a.startsWith('--')).map((d) => resolve(d))
@@ -265,6 +266,7 @@ async function bench(url, scenario, isHead) {
   delete env.WRITAN_BROWSER_CDP
   if (!isHead || webkit) for (const k of Object.keys(env)) if (k.startsWith('PERF_BUDGET_')) delete env[k]
   const args = ['tests/stress/perf/bench.mjs', `--type=${scenario.type}`]
+  if (mainHarness && !isHead) args.push('--main-harness')
   if (scenario.file) args.push(fixtures + scenario.file)
   const child = spawn(process.execPath, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' })
   child.group = process.platform !== 'win32'
@@ -382,7 +384,7 @@ try {
   // WebKit a failure of this build there counts against the first scenario's one allowed failure.
   const warmUp = []
   for (const url of [mainUrl, headUrl]) {
-    const { problem } = await bench(url, SCENARIOS[0], false)
+    const { problem } = await bench(url, SCENARIOS[0], url === headUrl)
     if (problem && webkit && url === headUrl) results[0].problems.push(`warm-up: ${problem}`)
     // Main's failures elsewhere are tried again, so this one only goes in the report.
     else if (problem && webkit) warmUp.push(`main's build failed its warm-up: ${problem}`)

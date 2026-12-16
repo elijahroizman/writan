@@ -976,6 +976,9 @@ jobs:
           if [ "$ENGINE_HIT" = true ]; then touch src/engine/wasm/* src/lib/pdf/wasm/* src/engine/ppt/wasm/* src/lib/images/wasm/*; [ ! -d src/math/wasm ] || touch src/math/wasm/*; fi
           node scripts/engine.mjs
           npx vite build --outDir "$RUNNER_TEMP/perf-dists/main" --emptyOutDir
+          # The browser bridge is part of the build's contract. Run the same
+          # scenarios on both builds with their respective browser adapters.
+          cp tests/stress/ui/harness.mjs "$RUNNER_TEMP/perf-dists/main-harness.mjs"
       # Then this pull request's build. Checking out again removes main's files.
       - name: Check out this pull request
         uses: actions/checkout@v4
@@ -1026,7 +1029,7 @@ jobs:
         shell: bash
         run: |
           cd "$RUNNER_TEMP/perf-dists"
-          tar --exclude='.*' --hard-dereference -cf - main this | zstd -q -3 --long=27 -o "$RUNNER_TEMP/perf-dists.tar.zst"
+          tar --exclude='.*' --hard-dereference -cf - main this main-harness.mjs | zstd -q -3 --long=27 -o "$RUNNER_TEMP/perf-dists.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
           name: perf-dists
@@ -1072,6 +1075,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/perf-dists"
           zstd -qdc perf-dists.tar.zst | tar -xf -
+          cp main-harness.mjs "$GITHUB_WORKSPACE/tests/stress/ui/main-harness.mjs"
       - name: Playwright version
         id: playwright
         run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
@@ -1098,7 +1102,7 @@ jobs:
           PERF_BUDGET_OPEN_MS: "8000"
           PERF_BUDGET_PAINT_MS: "8000"
           PERF_BUDGET_KEY_MS: "30"
-        run: node scripts/perf-compare.mjs --shard=${{ matrix.shard }}/6 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
+        run: node scripts/perf-compare.mjs --main-harness --shard=${{ matrix.shard }}/6 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
   perf-compare-webkit:
     # The same comparison in WebKit on macOS, split across five shards so all shards run in
@@ -1149,8 +1153,9 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/perf-dists"
           zstd -qdc perf-dists.tar.zst | tar -xf -
+          cp main-harness.mjs "$GITHUB_WORKSPACE/tests/stress/ui/main-harness.mjs"
       - name: Compare with main
-        run: node scripts/perf-compare.mjs --webkit --shard=${{ matrix.shard }}/5 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
+        run: node scripts/perf-compare.mjs --main-harness --webkit --shard=${{ matrix.shard }}/5 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
   workers:
     name: Worker tests
