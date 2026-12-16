@@ -17,7 +17,7 @@ permissions:
 env:
   # In the cache keys of the built engines below, so changing it rebuilds them. It must match
   # the wasm-bindgen crate's pin (crates/Cargo.toml).
-  WASM_BINDGEN: 0.2.129
+  WASM_BINDGEN: 0.2.130
   NODE_VERSION: 24
 
 jobs:

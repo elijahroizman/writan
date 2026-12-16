@@ -198,7 +198,7 @@ fn root<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
         .join("history"))
 }
 
-fn format_sha256(digest: impl AsRef<[u8]>) -> String {
+pub fn format_sha256(digest: impl AsRef<[u8]>) -> String {
     let bytes = digest.as_ref();
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {

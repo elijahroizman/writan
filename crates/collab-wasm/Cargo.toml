@@ -14,14 +14,14 @@ crate-type = ["cdylib"]
 
 [dependencies]
 # The same version as src-tauri, so the addresses the directory keeps read the same here.
-iroh = { version = "1.5", default-features = false, features = ["tls-ring"] }
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
 n0-future = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", default-features = false, features = ["sync"] }
-wasm-bindgen = "=0.2.129"
+wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
-js-sys = "=0.3.106"
+js-sys = "=0.3.107"
 
 [workspace]
 
