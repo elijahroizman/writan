@@ -580,3 +580,14 @@ textarea.form-field {
   margin: 10px 0 0;
   font-size: 12px;
 }
+
+.pdf-sync-point {
+  position: absolute;
+  pointer-events: none;
+  transform: translate(-50%, -65%);
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}

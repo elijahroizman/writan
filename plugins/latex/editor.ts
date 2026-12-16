@@ -219,6 +219,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
   const engineSelect = el('select', 'tex-engine')
   const openButton = el('button', 'btn block', 'Open PDF in a new tab')
   const saveButton = el('button', 'btn block', 'Save PDF as…')
+  const showButton = el('button', 'btn block', 'Show in PDF')
   const compileButton = el('button', 'btn block', 'Compile now')
   const installButton = el('button', 'btn block primary', 'Install TeX…')
   let problemsBody: HTMLElement | null = null
@@ -230,9 +231,9 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     const actions = el('div', 'sp-side-actions')
     const engineRow = el('label', 'tex-engine-row')
     engineRow.append(el('span', undefined, 'Engine'), engineSelect)
-    for (const button of [openButton, saveButton, compileButton, installButton]) button.type = 'button'
+    for (const button of [openButton, saveButton, showButton, compileButton, installButton]) button.type = 'button'
     installButton.hidden = true
-    actions.append(status, engineRow, installButton, openButton, saveButton, compileButton)
+    actions.append(status, engineRow, installButton, showButton, openButton, saveButton, compileButton)
     doc.appendChild(actions)
     problemsBody = sidebarSection(sidebar, 'Problems', { list: true })
     outlineBody = sidebarSection(sidebar, 'Outline', { list: true })
@@ -245,6 +246,14 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     })
     installButton.addEventListener('click', () => void installTex())
     saveButton.addEventListener('click', () => pdf && void context.saveFile?.({ bytes: pdf, name: `${context.title}.pdf` }))
+    showButton.hidden = !tex?.showInPdf
+    showButton.addEventListener('click', async () => {
+      const { doc, selection } = kit.source.state
+      const found = await tex?.showInPdf?.(doc.lineAt(selection.main.head).number)
+      if (destroyed) return
+      if (found) updateStatus()
+      else status.textContent = 'No SyncTeX match. Compile the main document first.'
+    })
     compileButton.addEventListener('click', () => void compile(kit.text(), true))
     if (!context.openDocument) openButton.hidden = true
     if (!context.saveFile) saveButton.hidden = true
@@ -363,8 +372,10 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     views: { read: 'PDF', split: 'Source and PDF', write: 'Source' },
     setView(view) {
       kit.setView(view)
+      showButton.disabled = view === 'read'
       if (view !== 'write' && stale) void compile(kit.text())
     },
+    goToLine: (line) => kit.goToLine(line),
     find: () => kit.find(),
     zoom: (direction) => pdfView?.zoom(direction),
     destroy() {

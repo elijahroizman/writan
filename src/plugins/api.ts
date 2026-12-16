@@ -95,6 +95,8 @@ export interface TexService {
    * file's folder (a new document has none). A newer compile supersedes any in-flight or waiting one.
    */
   compile(source: string, options: { engine: string }): Promise<TexResult>
+  /** Reveal this one-based source line in the compiled document, including an open parent document. */
+  showInPdf?(line: number): Promise<boolean>
   /** Cancels any in-flight or queued compile for this tab. */
   cancel?(): void
   /** Offers to install TeX (Writan's own dialog). Resolves with the status afterwards. */
@@ -109,6 +111,7 @@ export interface PluginEditor {
   setTheme?(theme: Theme): void
   /** The tab was shown (true) or hidden (false). */
   setActive?(active: boolean): void
+  goToLine?(line: number): void
   find?(): void
   zoom?(direction: 'in' | 'out' | 'reset'): void
   print?(): Promise<void>

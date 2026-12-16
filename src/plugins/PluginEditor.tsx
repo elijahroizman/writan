@@ -15,6 +15,7 @@ import { previewHooks, registerEditor, useWorkspace } from '../state/workspace'
 import { documentFailed, documentReady } from '../lib/analytics/documents'
 import { spellingAvailable, spellingService } from '../lib/spelling'
 import type { PluginEditor as Instance, PluginModule, TexService } from './api'
+import { setTexBuild, showInPdf, showSource, useTexJump, type PdfPoint } from './synctex'
 import type { HostPdfView } from './PdfPreview'
 import { PLUGIN_API_VERSION } from './api'
 import { pluginForKind } from './catalog'
@@ -51,11 +52,12 @@ function SidebarSlot({ element }: { element: HTMLElement }) {
 }
 
 /** context.createPdfView: the PDF engine and viewer load the first time a plugin asks for one. */
-function lazyPdfView(element: HTMLElement): HostPdfView {
-  const view = import('./PdfPreview').then((m) => m.createPdfView(element))
+function lazyPdfView(element: HTMLElement, onPoint?: (point: PdfPoint) => void): HostPdfView {
+  const view = import('./PdfPreview').then((m) => m.createPdfView(element, onPoint))
   return {
     show: async (bytes) => (await view).show(bytes),
     zoom: (direction) => void view.then((v) => v.zoom(direction)),
+    reveal: (point) => void view.then((v) => v.reveal(point)),
     firstPage: async () => (await view).firstPage(),
     destroy: () => void view.then((v) => v.destroy()),
   }
@@ -69,7 +71,7 @@ function lazyPdfView(element: HTMLElement): HostPdfView {
  */
 function compiledPreview(tabId: string, tex: TexService) {
   /** The source each compiled PDF came from. */
-  const sources = new WeakMap<Uint8Array, string>()
+  const sources = new WeakMap<Uint8Array, { source: string; job: string; dir: string | null }>()
   let view: HostPdfView | null = null
   /** The source of the PDF on show and its digest; null while one is loading, or when it isn't a compile's. */
   let shown: { source: string; key: string } | null = null
@@ -77,30 +79,41 @@ function compiledPreview(tabId: string, tex: TexService) {
   return {
     tex: {
       ...tex,
+      showInPdf: (line) => showInPdf(tabId, line),
       compile: async (source, options) => {
+        setTexBuild(tabId, null)
+        const path = currentPath(tabId)
+        const job = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title
         const result = await tex.compile(source, options)
-        if (result.pdf) sources.set(result.pdf, source)
+        if (result.pdf && job) sources.set(result.pdf, { source, job, dir: path && folderOf(path) })
         return result
       },
     } satisfies TexService,
     createPdfView(element: HTMLElement): HostPdfView {
-      const v = lazyPdfView(element)
+      const v = lazyPdfView(element, (point) => void showSource(tabId, point))
       view = v
       return {
         ...v,
+        destroy() {
+          view = null
+          setTexBuild(tabId, null)
+          v.destroy()
+        },
         show: async (bytes) => {
           const n = ++shows
           shown = null
           await v.show(bytes)
-          const source = sources.get(bytes)
-          if (n !== shows || view !== v || source === undefined) return
+          const build = sources.get(bytes)
+          if (n !== shows || view !== v || !build) return
+          setTexBuild(tabId, build)
           const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>))
           if (n !== shows) return
-          shown = { source, key: Array.from(hash.subarray(0, 16), (b) => b.toString(16).padStart(2, '0')).join('') }
+          shown = { source: build.source, key: Array.from(hash.subarray(0, 16), (b) => b.toString(16).padStart(2, '0')).join('') }
           previewHooks.redraw(tabId)
         },
       }
     },
+    reveal: (point: PdfPoint) => view?.reveal(point),
     async preview(saved: () => Promise<Uint8Array>): Promise<HTMLCanvasElement | null> {
       const n = shows
       const now = shown
@@ -222,6 +235,19 @@ export default function PluginEditor({ tab, active }: EditorProps) {
   useEffect(() => {
     if (ready) instance.current?.setView?.(view)
   }, [view, ready])
+
+  const jump = useTexJump((s) => s.jump?.id === tab.id ? s.jump : null)
+  useEffect(() => {
+    if (!jump || !ready || !active) return
+    if ('line' in jump) {
+      if (view === 'read') return setView(jump.included ? 'write' : 'split')
+      instance.current?.goToLine?.(jump.line)
+    } else {
+      if (view === 'write') return setView('split')
+      preview.current?.reveal(jump.point)
+    }
+    useTexJump.setState({ jump: null })
+  }, [jump, ready, active, view])
 
   useEffect(() => {
     if (!ready) return

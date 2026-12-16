@@ -16,6 +16,12 @@ Typing `\` lists LaTeX's commands, as VS Code's LaTeX extension does: `\frac{}{}
 
 LaTeX compiles with the TeX installed on your computer a few seconds after you stop typing (set how long in **Settings › Plugins**). The PDF shows in Writan's own viewer, and errors and the outline are in the sidebar. A document compiles from the folder it's saved in, so `\input` and pictures beside it work.
 
+### Moving between source and PDF
+
+Click in the PDF preview to move the cursor to the matching source line. To go back, place the cursor on a line and choose **Show in PDF** in the sidebar. A circle marks the match for two seconds. Both directions use the `synctex` command that comes with TeX.
+
+For a document with several files, open the main document first. Clicking text from an included `.tex` file in the same folder or a subfolder opens that file in its own tab. **Show in PDF** returns to the main document's preview. After editing an included file, save it and choose **Compile now** in the main document to update the matches.
+
 ### Getting TeX
 
 If there's no TeX when you turn LaTeX on, Writan offers to install it:
