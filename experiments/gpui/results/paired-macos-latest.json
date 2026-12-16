@@ -1,0 +1,160 @@
+{
+  "main": "f45f01ff8bc7fb66cf48898808b37408feb3d17c",
+  "gpui": "d6606f1ded8e5510d417be5ad040e0648c589fc9",
+  "host": {
+    "platform": "macOS-26.7.3-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "runner": "ARM64",
+    "fixture": "caeba2cdf300d87fcd282e617638484871e167a2f8ef0b59cb7b0d0cb75d2622",
+    "binaryBytes": {
+      "main": 37546952,
+      "gpui": 33887760
+    }
+  },
+  "outputSHA256": {
+    "word.saved.docx": "3f25899b4539a8c8984431d8672e6324d9bfe1402681393f926f2c88e086c131",
+    "word.txt": "7edc26d5313ab76bba81d828586627fe804f5cdc2de6aef3263b81f1d5ae298f"
+  },
+  "measurements": [
+    {
+      "kind": "main",
+      "run": 0,
+      "open": 939,
+      "pages": 7,
+      "edit": 81,
+      "scroll": 50,
+      "save": 17,
+      "export": 13,
+      "peakMiB": 273.87,
+      "samples": 110,
+      "atPeak": 5,
+      "words": 866
+    },
+    {
+      "kind": "gpui",
+      "run": 0,
+      "open": 145.305166,
+      "pages": 7,
+      "edit": 29.743208,
+      "scroll": 48.9405,
+      "save": 7.78025,
+      "export": 0.24704099999999998,
+      "peakMiB": 55.76,
+      "samples": 53,
+      "atPeak": 1,
+      "words": 866
+    },
+    {
+      "kind": "gpui",
+      "run": 1,
+      "open": 111.19854099999999,
+      "pages": 7,
+      "edit": 33.083583,
+      "scroll": 82.393167,
+      "save": 1.7999159999999998,
+      "export": 0.162708,
+      "peakMiB": 56.64,
+      "samples": 11,
+      "atPeak": 1,
+      "words": 866
+    },
+    {
+      "kind": "main",
+      "run": 1,
+      "open": 659,
+      "pages": 7,
+      "edit": 48,
+      "scroll": 52,
+      "save": 19,
+      "export": 10,
+      "peakMiB": 265.81,
+      "samples": 39,
+      "atPeak": 5,
+      "words": 866
+    },
+    {
+      "kind": "main",
+      "run": 2,
+      "open": 654,
+      "pages": 7,
+      "edit": 36,
+      "scroll": 51,
+      "save": 9,
+      "export": 6,
+      "peakMiB": 266.1,
+      "samples": 33,
+      "atPeak": 5,
+      "words": 866
+    },
+    {
+      "kind": "gpui",
+      "run": 2,
+      "open": 229.960834,
+      "pages": 7,
+      "edit": 33.217291,
+      "scroll": 33.288291,
+      "save": 1.7171249999999998,
+      "export": 0.17475,
+      "peakMiB": 55.73,
+      "samples": 13,
+      "atPeak": 1,
+      "words": 866
+    },
+    {
+      "kind": "gpui",
+      "run": 3,
+      "open": 107.986875,
+      "pages": 7,
+      "edit": 33.384125,
+      "scroll": 83.695958,
+      "save": 1.344292,
+      "export": 0.155,
+      "peakMiB": 57.52,
+      "samples": 13,
+      "atPeak": 1,
+      "words": 866
+    },
+    {
+      "kind": "main",
+      "run": 3,
+      "open": 697,
+      "pages": 7,
+      "edit": 41,
+      "scroll": 52,
+      "save": 11,
+      "export": 8,
+      "peakMiB": 266.03,
+      "samples": 32,
+      "atPeak": 5,
+      "words": 866
+    },
+    {
+      "kind": "main",
+      "run": 4,
+      "open": 665,
+      "pages": 7,
+      "edit": 38,
+      "scroll": 49.00000000000023,
+      "save": 9.999999999999773,
+      "export": 7,
+      "peakMiB": 266.75,
+      "samples": 34,
+      "atPeak": 5,
+      "words": 866
+    },
+    {
+      "kind": "gpui",
+      "run": 4,
+      "open": 91.94912500000001,
+      "pages": 7,
+      "edit": 119.829833,
+      "scroll": 30.178625,
+      "save": 3.336958,
+      "export": 0.48125,
+      "peakMiB": 55.2,
+      "samples": 13,
+      "atPeak": 1,
+      "words": 866
+    }
+  ]
+}

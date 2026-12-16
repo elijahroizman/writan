@@ -1,0 +1,160 @@
+{
+  "main": "f45f01ff8bc7fb66cf48898808b37408feb3d17c",
+  "gpui": "d6606f1ded8e5510d417be5ad040e0648c589fc9",
+  "host": {
+    "platform": "Windows-2025Server-10.0.26100-SP0",
+    "machine": "AMD64",
+    "runner": "X64",
+    "fixture": "6e760c250fcafd4eb37ada9564cba433c532fe7f2acf4c77a092fcd96940fcce",
+    "binaryBytes": {
+      "main": 32399360,
+      "gpui": 40988160
+    }
+  },
+  "outputSHA256": {
+    "word.saved.docx": "b075166abe4f3800bab64bfd5665ce617b567e5402cd0d23ae3251248678570b",
+    "word.txt": "7edc26d5313ab76bba81d828586627fe804f5cdc2de6aef3263b81f1d5ae298f"
+  },
+  "measurements": [
+    {
+      "kind": "main",
+      "run": 0,
+      "open": 379.79999999998836,
+      "pages": 7,
+      "edit": 24.39999999999418,
+      "scroll": 46.39999999999418,
+      "save": 12,
+      "export": 6.5,
+      "peakMiB": 412.34,
+      "samples": 105,
+      "atPeak": 8,
+      "words": 866
+    },
+    {
+      "kind": "gpui",
+      "run": 0,
+      "open": 32.8657,
+      "pages": 7,
+      "edit": 26.7278,
+      "scroll": 31.4423,
+      "save": 0.8422,
+      "export": 0.1648,
+      "peakMiB": 68.84,
+      "samples": 23,
+      "atPeak": 1,
+      "words": 866
+    },
+    {
+      "kind": "gpui",
+      "run": 1,
+      "open": 32.3121,
+      "pages": 7,
+      "edit": 31.0851,
+      "scroll": 46.5101,
+      "save": 0.7339,
+      "export": 0.14889999999999998,
+      "peakMiB": 67.9,
+      "samples": 25,
+      "atPeak": 1,
+      "words": 866
+    },
+    {
+      "kind": "main",
+      "run": 1,
+      "open": 302,
+      "pages": 7,
+      "edit": 25.199999999982538,
+      "scroll": 46.70000000001164,
+      "save": 10.700000000011642,
+      "export": 5.099999999976717,
+      "peakMiB": 411.21,
+      "samples": 45,
+      "atPeak": 8,
+      "words": 866
+    },
+    {
+      "kind": "main",
+      "run": 2,
+      "open": 169.79999999998836,
+      "pages": 7,
+      "edit": 33,
+      "scroll": 47.80000000001746,
+      "save": 10.5,
+      "export": 5.199999999982538,
+      "peakMiB": 416.32,
+      "samples": 34,
+      "atPeak": 8,
+      "words": 866
+    },
+    {
+      "kind": "gpui",
+      "run": 2,
+      "open": 30.7941,
+      "pages": 7,
+      "edit": 45.9949,
+      "scroll": 47.3562,
+      "save": 1.0146,
+      "export": 0.2576,
+      "peakMiB": 67.87,
+      "samples": 24,
+      "atPeak": 1,
+      "words": 866
+    },
+    {
+      "kind": "gpui",
+      "run": 3,
+      "open": 60.766,
+      "pages": 7,
+      "edit": 60.1623,
+      "scroll": 31.472,
+      "save": 0.82,
+      "export": 0.1555,
+      "peakMiB": 67.93,
+      "samples": 26,
+      "atPeak": 1,
+      "words": 866
+    },
+    {
+      "kind": "main",
+      "run": 3,
+      "open": 170.10000000000582,
+      "pages": 7,
+      "edit": 33.39999999999418,
+      "scroll": 47.60000000000582,
+      "save": 10.39999999999418,
+      "export": 5.800000000017462,
+      "peakMiB": 400.22,
+      "samples": 40,
+      "atPeak": 7,
+      "words": 866
+    },
+    {
+      "kind": "main",
+      "run": 4,
+      "open": 160.69999999998254,
+      "pages": 7,
+      "edit": 23.800000000017462,
+      "scroll": 47.69999999998254,
+      "save": 10.60000000000582,
+      "export": 5.2000000000116415,
+      "peakMiB": 408.71,
+      "samples": 40,
+      "atPeak": 9,
+      "words": 866
+    },
+    {
+      "kind": "gpui",
+      "run": 4,
+      "open": 61.7556,
+      "pages": 7,
+      "edit": 77.2696,
+      "scroll": 31.707800000000002,
+      "save": 0.8434,
+      "export": 0.1678,
+      "peakMiB": 68.16,
+      "samples": 27,
+      "atPeak": 1,
+      "words": 866
+    }
+  ]
+}

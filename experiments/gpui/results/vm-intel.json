@@ -1,0 +1,92 @@
+{
+  "main": "f45f01ff8bc7fb66cf48898808b37408feb3d17c",
+  "gpui": "d6606f1ded8e5510d417be5ad040e0648c589fc9",
+  "host": {
+    "platform": "macOS-26.7.1-x86_64-i386-64bit",
+    "machine": "x86_64",
+    "runner": null,
+    "fixture": "caeba2cdf300d87fcd282e617638484871e167a2f8ef0b59cb7b0d0cb75d2622",
+    "binaryBytes": {
+      "main": 37546952,
+      "gpui": 33887760
+    }
+  },
+  "outputSHA256": {},
+  "measurements": [
+    {
+      "kind": "main",
+      "run": 0,
+      "open": 167,
+      "pages": 7,
+      "edit": 34,
+      "scroll": 111,
+      "save": 16,
+      "export": 14,
+      "peakMiB": 234.21,
+      "samples": 23,
+      "atPeak": 5,
+      "words": 866
+    },
+    {
+      "kind": "gpui",
+      "run": 0,
+      "error": "accessing a compatible Metal device"
+    },
+    {
+      "kind": "main",
+      "run": 1,
+      "open": 163,
+      "pages": 7,
+      "edit": 54,
+      "scroll": 85,
+      "save": 14,
+      "export": 10.000000000000057,
+      "peakMiB": 231.74,
+      "samples": 21,
+      "atPeak": 5,
+      "words": 866
+    },
+    {
+      "kind": "main",
+      "run": 2,
+      "open": 178.00000000000003,
+      "pages": 7,
+      "edit": 26.99999999999997,
+      "scroll": 91,
+      "save": 15,
+      "export": 13,
+      "peakMiB": 232.54,
+      "samples": 22,
+      "atPeak": 5,
+      "words": 866
+    },
+    {
+      "kind": "main",
+      "run": 3,
+      "open": 164,
+      "pages": 7,
+      "edit": 37,
+      "scroll": 84,
+      "save": 12.000000000000057,
+      "export": 10.999999999999943,
+      "peakMiB": 235.53,
+      "samples": 21,
+      "atPeak": 5,
+      "words": 866
+    },
+    {
+      "kind": "main",
+      "run": 4,
+      "open": 205,
+      "pages": 7,
+      "edit": 87,
+      "scroll": 108,
+      "save": 13,
+      "export": 13,
+      "peakMiB": 235.33,
+      "samples": 24,
+      "atPeak": 5,
+      "words": 866
+    }
+  ]
+}
