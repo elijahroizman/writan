@@ -5,6 +5,7 @@
 //! `w:moveTo`, and formatting changes as `w:rPrChange` and `w:pPrChange` holding the old
 //! formatting. Accepting keeps the new and drops the marks; rejecting puts the old back.
 
+use crate::view::StoryId;
 use office_core::formats::docx::{read_inlines_in, read_para_props, read_run_props};
 use office_core::model::{Block, Change, Document, Inline, Origin, Paragraph, Table};
 use office_core::xml::{ns, Element, Node};
@@ -105,9 +106,11 @@ pub fn list(doc: &Document) -> Vec<Revision> {
 
 /// Every revision in some blocks, in order.
 pub fn list_in(blocks: &[Block]) -> Vec<Revision> {
-    let mut out = Vec::new();
-    list_blocks(blocks, &mut Vec::new(), &mut out);
-    out.into_iter().map(|f| f.revision).collect()
+    collect_in(blocks).into_iter().map(|f| f.revision).collect()
+}
+
+pub(crate) fn placed_in(blocks: &[Block]) -> Vec<(Revision, Option<Place>)> {
+    collect_in(blocks).into_iter().map(|f| (f.revision, f.place)).collect()
 }
 
 /// Every revision in the document's body with where it is, in [`list`]'s order.
@@ -116,10 +119,13 @@ pub fn list_placed(doc: &Document) -> Vec<(Revision, Option<Place>)> {
 }
 
 fn collect(doc: &Document) -> Vec<Found> {
+    let office_core::model::Body::Flow { blocks } = &doc.body else { return Vec::new() };
+    collect_in(blocks)
+}
+
+fn collect_in(blocks: &[Block]) -> Vec<Found> {
     let mut out = Vec::new();
-    if let office_core::model::Body::Flow { blocks } = &doc.body {
-        list_blocks(blocks, &mut Vec::new(), &mut out);
-    }
+    list_blocks(blocks, &mut Vec::new(), &mut out);
     out
 }
 
@@ -171,7 +177,9 @@ fn list_blocks(blocks: &[Block], prefix: &mut Vec<u32>, out: &mut Vec<Found>) {
                     if let Some(o) = row.origin.get() {
                         if let Some(trpr) = o.child(ns::W, "trPr") {
                             for m in trpr.elements().filter(|e| e.is(ns::W, "ins") || e.is(ns::W, "del")) {
-                                out.push(Found { revision: revision(m, RevisionKind::Row), place: row_place.clone(), run: false });
+                                let mut revision = revision(m, RevisionKind::Row);
+                                revision.text = if m.is(ns::W, "ins") { "Inserted" } else { "Deleted" }.into();
+                                out.push(Found { revision, place: row_place.clone(), run: false });
                             }
                         }
                         push_marks(o, false, row_place.clone(), out);
@@ -190,6 +198,15 @@ fn list_blocks(blocks: &[Block], prefix: &mut Vec<u32>, out: &mut Vec<Found>) {
         }
         prefix.pop();
     }
+}
+
+pub(crate) fn object_deletion(i: &Inline) -> Option<&Element> {
+    let origin = match i {
+        Inline::Image(img) => &img.origin,
+        Inline::Break { origin, .. } => origin,
+        _ => return None,
+    };
+    origin.get().filter(|o| o.is(ns::W, "del"))
 }
 
 fn list_paragraph(p: &Paragraph, path: &[u32], out: &mut Vec<Found>) {
@@ -249,7 +266,19 @@ fn list_paragraph(p: &Paragraph, path: &[u32], out: &mut Vec<Found>) {
                     push_marks(o, false, place(at, at + n), out);
                 }
             }
-            _ => open = [None, None],
+            _ => {
+                open = [None, None];
+                if let Some(del) = object_deletion(i) {
+                    let mut revision = revision(del, RevisionKind::Deletion);
+                    revision.text = match i {
+                        Inline::Image(_) => "Picture",
+                        Inline::Break { kind: office_core::model::BreakKind::Page, .. } => "Page break",
+                        _ => "Column break",
+                    }
+                    .into();
+                    out.push(Found { revision, place: place(at, at + n), run: false });
+                }
+            }
         }
         at += n;
     }
@@ -294,46 +323,56 @@ const HIDDEN: &str = "writanHidden";
 /// names it hid. Valid Word files have unique ids; a duplicate id resolves together, as one
 /// change split across several places.
 pub fn resolve_one(doc: &mut Document, index: usize, accept: bool) -> Result<usize> {
-    let mut found = collect(doc);
-    if index >= found.len() {
-        return Ok(0);
-    }
-    let Found { revision, run, .. } = found.swap_remove(index);
-    if run {
-        let change = Change { id: revision.id.clone(), author: revision.author.clone(), date: revision.date.clone() };
-        let deleted = revision.kind == RevisionKind::Deletion;
-        let mut count = 0;
-        if let office_core::model::Body::Flow { blocks } = &mut doc.body {
-            for_each_para(blocks, &mut |p| count += resolve_runs(p, accept, Some((deleted, &change))));
-        }
-        return Ok(count.min(1));
-    }
-    let revision = &revision;
-    // The two halves of a move have different ids but are one logical edit. Until they can be
-    // resolved together, leave them to Accept all/Reject all rather than duplicating or dropping text.
-    if matches!(revision.kind, RevisionKind::MovedFrom | RevisionKind::MovedTo) {
-        return Ok(0);
-    }
-    if revision.id.is_empty() {
-        return Ok(0);
-    }
-    let target = Target { id: &revision.id, author: &revision.author, date: revision.date.as_deref() };
-    let mut found = false;
+    resolve_body(doc, Some(index), accept)
+}
+
+/// Resolve a story in its own part, so restored links and pictures use that part's relationships.
+pub(crate) fn resolve_in(doc: &mut Document, story: StoryId, blocks: &mut Vec<Block>, index: Option<usize>, accept: bool) -> Result<usize> {
+    let mut count = 0;
     let mut saved = Saved::new();
-    if let office_core::model::Body::Flow { blocks } = &mut doc.body {
-        retag_blocks(blocks, &target, &mut found, &mut saved);
-    }
-    if !found {
-        if let office_core::model::Body::Flow { blocks } = &mut doc.body {
-            restore_blocks(blocks, &mut saved);
+    if let Some(index) = index {
+        let Some(Found { revision, run, .. }) = collect_in(blocks).into_iter().nth(index) else { return Ok(0) };
+        if run {
+            let change = Change { id: revision.id, author: revision.author, date: revision.date };
+            let deleted = revision.kind == RevisionKind::Deletion;
+            for_each_para(blocks, &mut |p| count += resolve_runs(p, accept, Some((deleted, &change))));
+            return Ok(count.min(1));
         }
-        return Ok(0);
+        if revision.id.is_empty() {
+            return Ok(0);
+        }
+        let moves = if matches!(revision.kind, RevisionKind::MovedFrom | RevisionKind::MovedTo) {
+            let Some(pair) = move_pair(blocks, &revision) else { return Ok(0) };
+            Some(pair)
+        } else {
+            None
+        };
+        let target = Target { revision: &revision, moves };
+        let mut found = false;
+        retag_blocks(blocks, &target, &mut found, &mut saved);
+        if !found {
+            restore_blocks(blocks, &mut saved);
+            return Ok(0);
+        }
+    } else {
+        for_each_para(blocks, &mut |p| count += resolve_runs(p, accept, None));
     }
-    let result = resolve(doc, accept, false);
-    if let office_core::model::Body::Flow { blocks } = &mut doc.body {
+    let part = match story {
+        StoryId::Body => doc.package.as_ref().map(|pkg| pkg.main_part()).transpose()?,
+        StoryId::Story(i) => crate::word(doc).map(|w| w.headers[i].part.clone()),
+        StoryId::Note(i) => {
+            let rel = match crate::word(doc).map(|w| w.notes[i].kind) {
+                Some(crate::NoteKind::Footnote) => crate::stories::FOOTNOTES,
+                _ => crate::stories::ENDNOTES,
+            };
+            crate::stories::related_part(doc, rel)?
+        }
+    };
+    let result = if let Some(part) = part { resolve_blocks(doc, &part, blocks, accept, &mut count) } else { Ok(()) };
+    if index.is_some() {
         restore_blocks(blocks, &mut saved);
     }
-    result
+    result.map(|_| count)
 }
 
 /// Calls `f` on every paragraph in `blocks`, tables' included.
@@ -421,17 +460,84 @@ fn join_runs(p: &mut Paragraph) {
 /// Which revision the selective resolver leaves showing: Word's id, and its author and date, as
 /// two shared copies can give different changes the same id.
 struct Target<'a> {
-    id: &'a str,
-    author: &'a str,
-    date: Option<&'a str>,
+    revision: &'a Revision,
+    moves: Option<Vec<(String, String)>>,
 }
 
 impl Target<'_> {
     fn is(&self, el: &Element) -> bool {
-        el.attr_ns(ns::W, "id") == Some(self.id)
-            && el.attr_ns(ns::W, "author").unwrap_or("") == self.author
-            && el.attr_ns(ns::W, "date") == self.date
+        let id = el.attr_ns(ns::W, "id");
+        if let Some(moves) = &self.moves {
+            return moves.iter().any(|(tag, n)| el.is(ns::W, tag) && id == Some(n));
+        }
+        kind_of(el).is_some()
+            && id == Some(&self.revision.id)
+            && el.attr_ns(ns::W, "author").unwrap_or("") == self.revision.author
+            && el.attr_ns(ns::W, "date") == self.revision.date.as_deref()
     }
+}
+
+/// The range starts share a name. Each range has its own end id and can contain
+/// several revision ids. Never resolve an incomplete pair as that can lose text.
+fn move_pair(blocks: &[Block], revision: &Revision) -> Option<Vec<(String, String)>> {
+    fn visit<'a>(blocks: &'a [Block], out: &mut Vec<&'a Element>) {
+        for block in blocks {
+            match block {
+                Block::Paragraph(p) => {
+                    for inline in &p.content {
+                        if let Inline::Raw { xml } = inline {
+                            out.push(xml);
+                        }
+                    }
+                    // The range can close at the end of this paragraph or
+                    // at the start of the next. Include the mark in either case.
+                    if let Some(mark) = p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr"])) {
+                        for m in mark.elements().filter(|el| el.is(ns::W, "moveFrom") || el.is(ns::W, "moveTo")) {
+                            if out.last().is_some_and(|end| end.is(ns::W, &format!("{}RangeEnd", m.local))) {
+                                out.insert(out.len() - 1, m);
+                            } else {
+                                out.push(m);
+                            }
+                        }
+                    }
+                }
+                Block::Table(t) => {
+                    for cell in t.rows.iter().flat_map(|r| &r.cells) {
+                        visit(&cell.blocks, out);
+                    }
+                }
+                Block::Raw { xml, .. } => out.push(xml),
+            }
+        }
+    }
+    let mut elements = Vec::new();
+    visit(blocks, &mut elements);
+    let mut pairs = std::collections::HashMap::<&str, Vec<(String, String)>>::new();
+    let mut selected = None;
+    for side in ["moveFrom", "moveTo"] {
+        let start = format!("{side}RangeStart");
+        let end = format!("{side}RangeEnd");
+        let mut open = None;
+        for &el in &elements {
+            let Some(id) = el.attr_ns(ns::W, "id") else { continue };
+            if el.is(ns::W, &start) {
+                open = el.attr_ns(ns::W, "name").map(|name| (name, id, vec![(start.clone(), id.to_owned())]));
+            } else if let Some((name, range, members)) = &mut open {
+                if el.is(ns::W, side) {
+                    if kind_of(el) == Some(revision.kind) && id == revision.id {
+                        selected = Some(*name);
+                    }
+                    members.push((side.to_owned(), id.to_owned()));
+                } else if el.is(ns::W, &end) && id == *range {
+                    members.push((end.clone(), id.to_owned()));
+                    pairs.entry(name).or_default().append(members);
+                    open = None;
+                }
+            }
+        }
+    }
+    let pair = pairs.remove(selected?)?;
+    ["moveFrom", "moveTo"].iter().all(|side| pair.iter().any(|(tag, _)| tag == side)).then_some(pair)
 }
 
 /// Retags an origin's revision marks, replacing it only when it has some: an origin is shared
@@ -455,7 +561,7 @@ fn retag_origin(origin: &mut Origin, target: &Target, found: &mut bool, saved: &
 fn retag_xml(el: &mut Element, target: &Target, found: &mut bool) {
     let move_range = matches!(el.local.as_str(), "moveFromRangeStart" | "moveFromRangeEnd" | "moveToRangeStart" | "moveToRangeEnd");
     if kind_of(el).is_some() || move_range {
-        if !move_range && target.is(el) {
+        if target.is(el) {
             *found = true;
         } else {
             el.local = format!("{HIDDEN}{}", el.local).into();
@@ -550,81 +656,71 @@ fn restore_blocks(blocks: &mut [Block], saved: &mut Saved) {
 
 /// Accepts (`true`) or rejects (`false`) every tracked change in the body.
 pub fn resolve_all(doc: &mut Document, accept: bool) -> Result<usize> {
-    resolve(doc, accept, true)
+    resolve_body(doc, None, accept)
 }
 
-/// Accepts or rejects every revision in markup, and with `runs`, the text inserted and deleted
-/// in the model's runs too.
-fn resolve(doc: &mut Document, accept: bool, runs: bool) -> Result<usize> {
-    let mut count = 0;
-    if runs {
-        if let office_core::model::Body::Flow { blocks } = &mut doc.body {
-            for_each_para(blocks, &mut |p| count += resolve_runs(p, accept, None));
-        }
-    }
-    let part = match &doc.package {
-        Some(p) => p.main_part()?,
-        None => return Ok(count),
-    };
-    let office_core::model::Body::Flow { blocks } = &mut doc.body else { return Ok(count) };
+fn resolve_body(doc: &mut Document, index: Option<usize>, accept: bool) -> Result<usize> {
+    let office_core::model::Body::Flow { blocks } = &mut doc.body else { return Ok(0) };
     let mut taken = std::mem::take(blocks);
-    resolve_blocks(doc, &part, &mut taken, accept, &mut count)?;
-    if let office_core::model::Body::Flow { blocks } = &mut doc.body {
-        *blocks = taken;
-    }
-    Ok(count)
+    let result = resolve_in(doc, StoryId::Body, &mut taken, index, accept);
+    doc.body = office_core::model::Body::Flow { blocks: taken };
+    result
 }
 
 fn resolve_blocks(doc: &mut Document, part: &str, blocks: &mut Vec<Block>, accept: bool, count: &mut usize) -> Result<()> {
+    // A rejected table can separate two halves of a split paragraph.
+    // Remove empty tables and range boundaries before joining paragraphs.
+    for b in blocks.iter_mut() {
+        if let Block::Table(t) = b {
+            resolve_table(doc, part, t, accept, count)?;
+        }
+    }
+    blocks.retain(|b| match b {
+        Block::Table(t) => !t.rows.is_empty(),
+        Block::Raw { xml, .. } if xml.in_ns(ns::W) => {
+            !matches!(xml.local.as_str(), "moveFromRangeStart" | "moveFromRangeEnd" | "moveToRangeStart" | "moveToRangeEnd")
+        }
+        _ => true,
+    });
     let mut i = 0;
     while i < blocks.len() {
-        match &mut blocks[i] {
-            Block::Paragraph(p) => {
-                resolve_paragraph(doc, part, p, accept, count)?;
-                // A paragraph mark that goes (deleted and accepted, inserted and rejected) joins
-                // the paragraph to the next, which gives the joined one its formatting.
-                let goes = mark_goes(p, accept);
-                let (ins, del) = mark_changes(p);
-                *count += ins as usize + del as usize;
-                if goes && matches!(blocks.get(i + 1), Some(Block::Paragraph(_))) {
-                    let Block::Paragraph(mut p) = blocks.remove(i) else { unreachable!() };
-                    if let Block::Paragraph(n) = &mut blocks[i] {
-                        if ins && !accept && !del {
-                            // An inserted paragraph mark rejected: the paragraph it was added
-                            // to (a heading Enter was pressed after) keeps its properties, and
-                            // takes the next one's mark changes, being its end now.
-                            // The mark that's left is the next paragraph's: its formatting and
-                            // changes (hidden ones too, while another change resolves) come along.
-                            let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
-                            let ppr = o.child_or_insert(ns::W, "pPr");
-                            ppr.clear(ns::W, &["rPr"]);
-                            if let Some(rpr) = n.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr"])) {
-                                ppr.place(rpr.clone(), office_core::formats::docx::PPR);
-                            }
-                            p.origin = Origin::new(o);
-                            p.mark = n.mark.clone();
-                            p.content.append(&mut n.content);
-                            *n = p;
-                        } else {
-                            let mut content = p.content;
-                            content.append(&mut n.content);
-                            n.content = content;
+        if let Block::Paragraph(p) = &mut blocks[i] {
+            resolve_paragraph(doc, part, p, accept, count)?;
+            // A paragraph mark that goes (deleted and accepted, inserted and rejected) joins
+            // the paragraph to the next, which gives the joined one its formatting.
+            let goes = mark_goes(p, accept);
+            let (ins, del) = mark_changes(p);
+            *count += ins as usize + del as usize;
+            if goes && matches!(blocks.get(i + 1), Some(Block::Paragraph(_))) {
+                let Block::Paragraph(mut p) = blocks.remove(i) else { unreachable!() };
+                if let Block::Paragraph(n) = &mut blocks[i] {
+                    if ins && !accept && !del && p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr", "ins"])).is_some() {
+                        // An inserted paragraph mark rejected: the paragraph it was added
+                        // to (a heading Enter was pressed after) keeps its properties, and
+                        // takes the next one's mark changes, being its end now.
+                        // The mark that's left is the next paragraph's: its formatting and
+                        // changes (hidden ones too, while another change resolves) come along.
+                        let mut o = p.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
+                        let ppr = o.child_or_insert(ns::W, "pPr");
+                        ppr.clear(ns::W, &["rPr"]);
+                        if let Some(rpr) = n.origin.get().and_then(|o| o.path(ns::W, &["pPr", "rPr"])) {
+                            ppr.place(rpr.clone(), office_core::formats::docx::PPR);
                         }
+                        p.origin = Origin::new(o);
+                        p.mark = n.mark.clone();
+                        p.content.append(&mut n.content);
+                        *n = p;
+                    } else {
+                        let mut content = p.content;
+                        content.append(&mut n.content);
+                        n.content = content;
                     }
-                    continue;
                 }
-                if let Block::Paragraph(p) = &mut blocks[i] {
-                    strip_mark(p);
-                }
+                continue;
             }
-            Block::Table(t) => {
-                resolve_table(doc, part, t, accept, count)?;
-                if t.rows.is_empty() {
-                    blocks.remove(i);
-                    continue;
-                }
+            if let Block::Paragraph(p) = &mut blocks[i] {
+                strip_mark(p);
             }
-            Block::Raw { .. } => {}
         }
         i += 1;
     }
@@ -637,7 +733,10 @@ fn mark_changes(p: &Paragraph) -> (bool, bool) {
     let Some(rpr) = p.origin.get().and_then(|o| o.child(ns::W, "pPr")).and_then(|ppr| ppr.child(ns::W, "rPr")) else {
         return (false, false);
     };
-    (rpr.child(ns::W, "ins").is_some(), rpr.child(ns::W, "del").is_some())
+    (
+        rpr.child(ns::W, "ins").is_some() || rpr.child(ns::W, "moveTo").is_some(),
+        rpr.child(ns::W, "del").is_some() || rpr.child(ns::W, "moveFrom").is_some(),
+    )
 }
 
 /// The mark goes when its deletion is accepted or its insertion rejected.
@@ -652,8 +751,7 @@ fn strip_mark(p: &mut Paragraph) {
     }
     let mut o = p.origin.get().unwrap().clone();
     if let Some(rpr) = o.child_mut(ns::W, "pPr").and_then(|ppr| ppr.child_mut(ns::W, "rPr")) {
-        rpr.remove_children(ns::W, "ins");
-        rpr.remove_children(ns::W, "del");
+        rpr.clear(ns::W, &["ins", "del", "moveFrom", "moveTo"]);
     }
     p.origin = Origin::new(o);
 }
@@ -671,7 +769,7 @@ fn resolve_paragraph(doc: &mut Document, part: &str, p: &mut Paragraph, accept: 
             let mut children: Vec<Node> = rpr
                 .children
                 .iter()
-                .filter(|n| matches!(n, Node::Element(e) if e.in_ns(ns::W) && matches!(e.local.strip_prefix(HIDDEN).unwrap_or(&e.local), "ins" | "del")))
+                .filter(|n| matches!(n, Node::Element(e) if e.in_ns(ns::W) && matches!(e.local.strip_prefix(HIDDEN).unwrap_or(&e.local), "ins" | "del" | "moveFrom" | "moveTo")))
                 .cloned()
                 .collect();
             children.extend(change.child(ns::W, "rPr").map(|r| r.children.clone()).unwrap_or_default());
@@ -704,6 +802,18 @@ fn resolve_paragraph(doc: &mut Document, part: &str, p: &mut Paragraph, accept: 
     let mut out = Vec::with_capacity(p.content.len());
     for inline in std::mem::take(&mut p.content) {
         match inline {
+            mut i if object_deletion(&i).is_some() => {
+                *count += 1;
+                if !accept {
+                    let run = object_deletion(&i).unwrap().child(ns::W, "r").cloned().map(Origin::new).unwrap_or_default();
+                    match &mut i {
+                        Inline::Break { origin, .. } => *origin = run,
+                        Inline::Image(img) => img.origin = run,
+                        _ => unreachable!(),
+                    }
+                    out.push(i);
+                }
+            }
             Inline::Raw { xml } if kind_of(&xml).is_some_and(|k| k != RevisionKind::Formatting) => {
                 *count += 1;
                 let keep = matches!((xml.local.as_str(), accept), ("ins" | "moveTo", true) | ("del" | "moveFrom", false));
@@ -790,28 +900,21 @@ fn resolve_table(doc: &mut Document, part: &str, t: &mut Table, accept: bool, co
     if let Some(old) = resolve_properties(&mut t.origin, "tblPr", accept, count) {
         t.style = old.child(ns::W, "tblStyle").and_then(office_core::formats::docx::val).map(str::to_string);
     }
-    let row_change = |r: &office_core::model::Row| -> Option<String> {
-        let trpr = r.origin.get()?.child(ns::W, "trPr")?;
-        trpr.elements().find(|e| e.is(ns::W, "ins") || e.is(ns::W, "del")).map(|e| e.local.to_string())
-    };
     let mut kept = Vec::new();
     let mut original_indices = Vec::new();
     for (index, mut row) in std::mem::take(&mut t.rows).into_iter().enumerate() {
-        match (row_change(&row).as_deref(), accept) {
-            (Some("del"), true) | (Some("ins"), false) => {
-                *count += 1;
+        if let Some(props) = row.origin.get().and_then(|o| o.child(ns::W, "trPr")) {
+            let ins = props.child(ns::W, "ins").is_some();
+            let del = props.child(ns::W, "del").is_some();
+            *count += ins as usize + del as usize;
+            if (del && accept) || (ins && !accept) {
                 continue;
             }
-            (Some(_), _) => {
-                *count += 1;
+            if ins || del {
                 let mut o = row.origin.get().unwrap().clone();
-                if let Some(trpr) = o.child_mut(ns::W, "trPr") {
-                    trpr.remove_children(ns::W, "ins");
-                    trpr.remove_children(ns::W, "del");
-                }
+                o.child_mut(ns::W, "trPr").unwrap().clear(ns::W, &["ins", "del"]);
                 row.origin = Origin::new(o);
             }
-            _ => {}
         }
         if let Some(old) = resolve_properties(&mut row.origin, "trPr", accept, count) {
             row.height = old

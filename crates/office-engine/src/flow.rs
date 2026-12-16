@@ -70,6 +70,10 @@ pub trait Resolver {
     fn para(&mut self, ctx: &mut Ctx, path: &Path, p: &Paragraph, width: f64) -> (Arc<ParaSpec>, Keep);
     /// How the table at `path` looks in a column `width` wide.
     fn table(&mut self, path: &Path, t: &Table, width: f64) -> TableLook;
+    /// Skip a hidden row without shifting the paths of the following cells.
+    fn hide_row(&self, _row: &office_core::model::Row) -> bool {
+        false
+    }
     /// Layout for preserved markup with a read-only preview. Its paths are local to the preview.
     fn preview(&mut self, _ctx: &mut Ctx, _cache: &mut Cache, _path: &Path, _blocks: &[Block], _width: f64) -> FlowLayout {
         FlowLayout::default()
@@ -421,6 +425,10 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
     let mut heights: Vec<f64> = look.heights.iter().map(|h| h.map(|(v, _)| v).unwrap_or(0.0)).collect();
     heights.resize(t.rows.len(), 0.0);
     for (r, row) in t.rows.iter().enumerate() {
+        if resolver.hide_row(row) {
+            heights[r] = 0.0;
+            continue;
+        }
         for (c, cell) in row.cells.iter().enumerate() {
             if cell.covered {
                 continue;

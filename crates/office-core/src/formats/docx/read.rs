@@ -148,6 +148,8 @@ fn read_paragraph(p: &Element, rels: &PartRels, doc: &mut Document, preview: boo
                     content.push(Inline::Raw { xml: r.clone() });
                 }
             }
+        } else if let Some(object) = deleted_object(child, rels, doc) {
+            content.push(object);
         } else if let Some(runs) = (child.is(ns::W, "ins") || child.is(ns::W, "del")).then(|| tracked_runs(child)).flatten() {
             for (r, tracked) in runs {
                 let start = content.len();
@@ -262,6 +264,30 @@ pub(super) fn run_matches_origin(r: &Element, run: &Run) -> bool {
         None => run.props.is_empty(),
         Some(el) => read_run_props(el) == run.props,
     }
+}
+
+/// Keep a single deleted object editable at its original flat-text offset.
+/// Mixed deletions stay intact as raw markup.
+fn deleted_object(el: &Element, rels: &PartRels, doc: &mut Document) -> Option<Inline> {
+    if !el.is(ns::W, "del") || el.elements().count() != 1 {
+        return None;
+    }
+    let r = el.child(ns::W, "r")?;
+    if let Some(pic) = inline_picture(r) {
+        let mut image = read_inline_picture(r, pic, rels, doc)?;
+        image.origin = Origin::new(el.clone());
+        return Some(Inline::Image(image));
+    }
+    let br = r.child(ns::W, "br")?;
+    if r.elements().filter(|e| !e.is(ns::W, "rPr") && !e.is(ns::W, "lastRenderedPageBreak")).count() != 1 {
+        return None;
+    }
+    let kind = match br.attr_ns(ns::W, "type")? {
+        "page" => BreakKind::Page,
+        "column" => BreakKind::Column,
+        _ => return None,
+    };
+    Some(Inline::Break { kind, origin: Origin::new(el.clone()) })
 }
 
 fn read_run(r: &Element, link: Option<&Link>, rels: &PartRels, doc: &mut Document, out: &mut Vec<Inline>) {

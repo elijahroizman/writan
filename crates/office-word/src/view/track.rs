@@ -1,6 +1,6 @@
 //! Recording edits as tracked changes, the way Word's Track Changes does.
 //!
-//! With tracking on (the document's `w:trackRevisions` setting), an edit to the body is made as
+//! With tracking on (the document's `w:trackRevisions` setting), an edit is made as
 //! usual and then marked: text typed or pasted is marked inserted, text deleted stays, marked
 //! deleted, and a run whose formatting changes keeps its old formatting in a `w:rPrChange`.
 //! Text the same author inserted and hasn't been accepted yet goes when it's deleted, as in
@@ -8,8 +8,8 @@
 
 use std::collections::BTreeSet;
 
-use office_core::formats::docx::{patch_run_props, RPR};
-use office_core::model::{Block, Change, Inline, Origin, Paragraph, Tracked};
+use office_core::formats::docx::{patch_para_props, patch_run_props, PPR, RPR};
+use office_core::model::{Block, Change, Inline, Origin, Paragraph, Row, Tracked};
 use office_core::xml::{ns, Element, Node};
 use office_engine::edit::{self, Edit, Splice};
 use office_engine::pos::{self, Path, Pos, Selection};
@@ -24,6 +24,9 @@ const ANONYMOUS: &str = "Author";
 
 /// Markup that marks a place rather than holding content: kept where text is marked deleted.
 fn is_marker(xml: &Element) -> bool {
+    if xml.is(ns::W, "r") && (xml.child(ns::W, "footnoteRef").is_some() || xml.child(ns::W, "endnoteRef").is_some()) {
+        return true;
+    }
     xml.in_ns(ns::W)
         && matches!(
             xml.local.as_str(),
@@ -70,9 +73,35 @@ fn as_deleted(mut el: Element) -> Element {
     el
 }
 
+/// A revision can contain the runs of a field but not fldSimple itself.
+/// Keep the instruction and cached result in one change.
+fn field_change(xml: &Element, wrapper: Element) -> Element {
+    let marker = |kind: &str| Element::new(ns::W, "r").with_child(Element::new(ns::W, "fldChar").with_attr(ns::W, "fldCharType", kind));
+    let mut begin = marker("begin");
+    let fld = begin.child_mut(ns::W, "fldChar").unwrap();
+    for name in ["fldLock", "dirty"] {
+        if let Some(value) = xml.attr_ns(ns::W, name) {
+            fld.set_attr(ns::W, name, value);
+        }
+    }
+    if let Some(data) = xml.child(ns::W, "fldData") {
+        fld.push(data.clone());
+    }
+    let code =
+        Element::new(ns::W, "instrText").with_attr(ns::XML, "space", "preserve").with_text(xml.attr_ns(ns::W, "instr").unwrap_or(""));
+    let mut field = wrapper.with_child(begin).with_child(Element::new(ns::W, "r").with_child(code)).with_child(marker("separate"));
+    for child in xml.elements().filter(|e| !e.is(ns::W, "fldData")) {
+        field.push(child.clone());
+    }
+    field.with_child(marker("end"))
+}
+
 /// Raw markup marked deleted: a run (a field's code, a note's reference) inside `w:del`, and
 /// another author's raw insertion with its content in a `w:del` inside it.
 fn wrap_deleted(xml: &Element, c: &Change) -> Element {
+    if xml.is(ns::W, "fldSimple") {
+        return as_deleted(field_change(xml, change_element("del", c)));
+    }
     if xml.is(ns::W, "ins") {
         let mut ins = xml.clone();
         let mut del = change_element("del", c);
@@ -88,7 +117,7 @@ fn wrap_deleted(xml: &Element, c: &Change) -> Element {
 
 /// Raw markup that can sit inside a `w:del`.
 fn can_wrap(xml: &Element) -> bool {
-    xml.in_ns(ns::W) && matches!(xml.local.as_str(), "r" | "ins" | "sdt" | "smartTag" | "customXml")
+    xml.in_ns(ns::W) && matches!(xml.local.as_str(), "r" | "fldSimple" | "ins" | "sdt" | "smartTag" | "customXml")
 }
 
 /// Both changes a paragraph's mark can have: inserted by one author, deleted by another.
@@ -251,14 +280,31 @@ fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) {
                 link = Some(r.link.clone());
                 r.tracked = Tracked { inserted: Some(Box::new(s.change(ids))), deleted: None }
             }
+            Inline::Raw { xml } if xml.is(ns::W, "fldSimple") => {
+                s.breaks();
+                *xml = field_change(xml, change_element("ins", &ids.take()));
+            }
             _ => s.breaks(),
         }
     }
     join_around(p, i, j);
 }
 
-/// Marks the text between two offsets deleted by this author. Text they inserted goes, as do
-/// objects that can't be marked (pictures, breaks). Returns how many bytes went.
+/// Keep the object in the model so it retains its size, media and caret offsets.
+/// Its origin holds the deletion around the original run, if it had one.
+fn delete_object(origin: &mut Origin, ids: &mut ChangeIds) {
+    if origin.get().is_some_and(|o| o.is(ns::W, "del")) {
+        return;
+    }
+    let mut del = change_element("del", &ids.take());
+    if let Some(run) = origin.get() {
+        del.push(run.clone());
+    }
+    *origin = Origin::new(del);
+}
+
+/// Marks the selection deleted. Returns the bytes removed outright, such as
+/// text the same author inserted.
 fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32 {
     if a >= b {
         return 0;
@@ -315,7 +361,12 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> u32
                 *xml = wrap_deleted(xml, &ids.take());
                 false
             }
-            Inline::Raw { .. } | Inline::Image(_) | Inline::Break { .. } => true,
+            Inline::Image(office_core::model::Image { origin, .. }) | Inline::Break { origin, .. } => {
+                s.breaks();
+                delete_object(origin, ids);
+                false
+            }
+            Inline::Raw { .. } => true,
         };
         if goes {
             p.content.remove(k);
@@ -388,14 +439,6 @@ fn format_in_para(old: &Paragraph, new: &mut Paragraph, ids: &mut ChangeIds, the
     changed
 }
 
-/// The highest revision id in use up to [`ID_CEILING`], counting marks in markup and on runs,
-/// and the ids in use past it.
-fn max_id(blocks: &[Block]) -> (u64, BTreeSet<u64>) {
-    let mut ids = Ids::default();
-    ids.walk(blocks);
-    (ids.max, ids.high)
-}
-
 #[derive(Default)]
 struct Ids {
     max: u64,
@@ -448,7 +491,8 @@ impl Ids {
                                 self.origin(&r.origin);
                             }
                             Inline::Raw { xml } => self.el(xml),
-                            _ => {}
+                            Inline::Break { origin, .. } => self.origin(origin),
+                            Inline::Image(img) => self.origin(&img.origin),
                         }
                     }
                 }
@@ -517,22 +561,40 @@ impl WordView {
         self.revision += 1;
     }
 
-    /// Where the tracked change at `index` in [`WordView::revisions`] is: its text selected, or
-    /// the caret at it (a paragraph mark's, a table's). Moves the caret to the body.
-    pub fn select_revision(&mut self, index: usize) -> bool {
-        let Some((_, Some(place))) = crate::revisions::list_placed(&self.doc).into_iter().nth(index) else { return false };
-        if self.story != StoryId::Body {
-            self.exit_header_footer();
+    /// The inspector lists the body first, then headers and footers, then notes.
+    pub(super) fn stories(&self) -> impl Iterator<Item = StoryId> {
+        let (headers, notes) = word(&self.doc).map_or((0, 0), |w| (w.headers.len(), w.notes.len()));
+        std::iter::once(StoryId::Body).chain((0..headers).map(StoryId::Story)).chain((0..notes).map(StoryId::Note))
+    }
+
+    pub(super) fn revision_at(&self, mut index: usize) -> Option<(StoryId, usize, Option<crate::revisions::Place>)> {
+        for story in self.stories() {
+            let mut changes = crate::revisions::placed_in(self.blocks(story));
+            if index < changes.len() {
+                return Some((story, index, changes.swap_remove(index).1));
+            }
+            index -= changes.len();
         }
+        None
+    }
+
+    /// Select a revision in the story and on the page where it appears.
+    pub fn select_revision(&mut self, index: usize) -> bool {
+        let Some((story, _, Some(place))) = self.revision_at(index) else { return false };
+        let page = self.pages.iter().position(|p| match story {
+            StoryId::Body => true,
+            StoryId::Story(i) => p.header == Some(i) || p.footer == Some(i),
+            StoryId::Note(i) => p.footnotes.iter().chain(&p.endnotes).any(|s| s.note == i),
+        });
+        if page.is_none() && !self.pages.is_empty() && !self.stale {
+            return false;
+        }
+        self.story = story;
+        self.story_page = page.unwrap_or(0);
+        self.stale = true;
         let path = Path(place.path);
         self.set_selection(Selection { anchor: Pos::new(path.clone(), place.from), focus: Pos::new(path, place.to) });
         true
-    }
-
-    /// Edits are being recorded: tracking is on and the caret is in the body (the inspector
-    /// lists the body's changes; headers, footers and notes are edited directly).
-    pub(crate) fn recording(&self) -> bool {
-        self.story == StoryId::Body && self.tracking()
     }
 
     fn author_name(&self) -> String {
@@ -543,7 +605,7 @@ impl WordView {
         }
     }
 
-    /// A new change by this copy's author, under an id no revision in the body has.
+    /// A new change by this copy's author, under an id no revision in any story has.
     ///
     /// The next id is kept between edits; a shared copy looks again each time, since the others
     /// add changes of their own.
@@ -552,9 +614,12 @@ impl WordView {
         let mut high = BTreeSet::new();
         // Past the ceiling, new ids could meet ids of the file's: look at them again.
         if next == 0 || self.replica.is_some() || next > ID_CEILING {
-            let (max, h) = max_id(self.blocks(StoryId::Body));
-            next = next.max(max + 1);
-            high = h;
+            let mut ids = Ids::default();
+            for story in self.stories() {
+                ids.walk(self.blocks(story));
+            }
+            next = next.max(ids.max + 1);
+            high = ids.high;
         }
         let site = self.replica.as_ref().map(|r| {
             let mut h = super::fingerprint::Fnv::default();
@@ -569,6 +634,41 @@ impl WordView {
         self.next_change_id.set(ids.next);
     }
 
+    /// Word keeps the first set of paragraph properties until review. The paragraph
+    /// mark and the section break have their own histories.
+    pub(super) fn mark_paragraph(&self, before: &Paragraph, after: &mut Paragraph) {
+        if !self.tracking() || after.origin.get().and_then(|o| o.path(ns::W, &["pPr", "pPrChange"])).is_some() {
+            return;
+        }
+        let mut old = before.origin.get().and_then(|o| o.child(ns::W, "pPr")).cloned().unwrap_or_else(|| Element::new(ns::W, "pPr"));
+        old.clear(ns::W, &["rPr", "sectPr"]);
+        patch_para_props(&before.props, &mut old);
+        let mut o = after.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "p"));
+        let mut ids = self.change_ids();
+        o.child_or_insert(ns::W, "pPr").place(change_element("pPrChange", &ids.take()).with_child(old), PPR);
+        self.ids_used(ids);
+        after.origin = Origin::new(o);
+    }
+
+    /// Returns false when the author is deleting their own unaccepted row.
+    pub(super) fn mark_row(&self, row: &mut Row, insert: bool) -> bool {
+        let mut o = row.origin.get().cloned().unwrap_or_else(|| Element::new(ns::W, "tr"));
+        let props = o.child_or_insert(ns::W, "trPr");
+        if !insert {
+            if props.child(ns::W, "del").is_some() {
+                return true;
+            }
+            if props.child(ns::W, "ins").is_some_and(|e| e.attr_ns(ns::W, "author") == Some(&self.author_name())) {
+                return false;
+            }
+        }
+        let mut ids = self.change_ids();
+        props.place(change_element(if insert { "ins" } else { "del" }, &ids.take()), &[&["ins"], &["del"], &["trPrChange"]]);
+        self.ids_used(ids);
+        row.origin = Origin::new(o);
+        true
+    }
+
     /// Marks `sel` deleted instead of removing it. The caret goes to the start, or with
     /// `to_end`, past the deleted text (where Word types over a selection, and where Delete
     /// moves to).
@@ -579,7 +679,7 @@ impl WordView {
         }
         let mut ids = self.change_ids();
         let mine = ids.author.clone();
-        let root = self.blocks_mut(StoryId::Body);
+        let root = self.blocks_mut(self.story);
         let paths = pos::paras_between(root, &from.path, &to.path);
         let mut splices = Vec::new();
         let mut end = to.clone();
@@ -628,7 +728,12 @@ impl WordView {
             }
         }
         self.ids_used(ids);
-        let at = if to_end { end } else { from };
+        let mut at = if to_end { end } else { from };
+        if matches!(self.story, StoryId::Note(_)) {
+            if let Some((_, _, after)) = self.own_marks().into_iter().find(|(path, start, _)| *path == at.path && *start == at.offset) {
+                at.offset = after;
+            }
+        }
         Edit { splices, selection: Some(Selection::caret(at)) }
     }
 
@@ -639,8 +744,13 @@ impl WordView {
             return Vec::new();
         }
         let mut ids = self.change_ids();
-        let root = self.blocks_mut(StoryId::Body);
-        let paths = pos::paras_between(root, &from.path, &to.path);
+        let root = self.blocks_mut(self.story);
+        let mut paths = pos::paras_between(root, &from.path, &to.path);
+        // Inserted rows already cover their cells. The paragraph before the
+        // table still needs its split recorded so rejecting can join it back.
+        if from.path.container() == to.path.container() {
+            paths.retain(|p| p.container() == from.path.container());
+        }
         // The paragraph the edit split keeps its markup, but its mark now ends the last
         // paragraph: a change already on that mark (an earlier insertion of it) goes there too.
         let carried = match (paths.first(), paths.last()) {
@@ -655,7 +765,7 @@ impl WordView {
             let last = k + 1 == paths.len();
             let a = if k == 0 { from.offset } else { 0 };
             let b = if last { to.offset } else { len };
-            let ends = !last && paths[k + 1] == path.sibling(path.block() + 1);
+            let ends = !last && paths[k + 1].container() == path.container();
             if let Some(s) = edit::change_para(root, path, |p| {
                 insert_in_para(p, a, b, &mut ids);
                 if ends {
@@ -679,7 +789,7 @@ impl WordView {
     pub(crate) fn mark_formatted(&mut self, splices: &[Splice]) -> Vec<Splice> {
         let mut ids = self.change_ids();
         let theme = self.doc.theme.clone().unwrap_or_else(office_core::drawing::Theme::office);
-        let root = self.blocks_mut(StoryId::Body);
+        let root = self.blocks_mut(self.story);
         let mut out = Vec::new();
         for s in splices {
             for (i, (old, new)) in s.removed.iter().zip(&s.inserted).enumerate() {
@@ -703,6 +813,7 @@ impl WordView {
         for b in blocks {
             match b {
                 Block::Paragraph(p) => {
+                    p.content.retain(|i| crate::revisions::object_deletion(i).is_none());
                     p.content.retain(|i| !matches!(i, Inline::Text(r) if r.tracked.deleted.is_some()));
                     p.content.retain(|i| !matches!(i, Inline::Raw { xml } if xml.is(ns::W, "del") || xml.is(ns::W, "moveFrom")));
                     // Inserted markup the model keeps whole comes out of its wrapper, its

@@ -1091,7 +1091,7 @@ fn footnoted_doc(body: &str, notes: &[(&str, &str)]) -> Vec<u8> {
 }
 
 /// [`footnoted_doc`] for `kind` notes (`footnote` or `endnote`).
-fn noted_doc(body: &str, kind: &str, notes: &[(&str, &str)]) -> Vec<u8> {
+pub(super) fn noted_doc(body: &str, kind: &str, notes: &[(&str, &str)]) -> Vec<u8> {
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
     let mut pkg = office_core::opc::Package::read(&doc_bytes(&[])).unwrap();
     let text = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();

@@ -54,7 +54,7 @@ export interface WordState {
   page: { current: number; total: number }
 }
 
-/** A tracked change in the body. */
+/** A tracked change in the document. */
 export interface Revision {
   id: string
   kind: 'insertion' | 'deletion' | 'movedFrom' | 'movedTo' | 'formatting' | 'paragraph' | 'row'
@@ -228,7 +228,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     this.notify()
   }
 
-  /** The body's tracked changes, in document order. */
+  /** The document's tracked changes, in document order. */
   revisions(): Revision[] {
     if (this.revisionList?.revision !== this.revision) this.revisionList = { revision: this.revision, list: JSON.parse(this.doc.revisions()) as Revision[] }
     return this.revisionList.list
