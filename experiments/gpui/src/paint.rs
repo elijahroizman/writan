@@ -270,18 +270,25 @@ impl Painter<'_> {
                     ..
                 } => {
                     let Some(m) = doc.media(media) else { continue };
-                    let format = match m.content_type.as_str() {
-                        "image/png" => ImageFormat::Png,
-                        "image/jpeg" => ImageFormat::Jpeg,
-                        "image/gif" => ImageFormat::Gif,
-                        "image/webp" => ImageFormat::Webp,
-                        "image/svg+xml" => ImageFormat::Svg,
-                        _ => continue,
-                    };
                     let Ok(bytes) = doc.media_bytes(media) else {
                         continue;
                     };
-                    let image = std::sync::Arc::new(Image::from_bytes(format, bytes.to_vec()));
+                    let image = match m.content_type.as_str() {
+                        "image/x-emf" | "image/x-wmf" | "image/emf" | "image/wmf" => {
+                            let Ok(drawing) = office_images_wasm::convert_metafile_bytes(&bytes)
+                            else {
+                                continue;
+                            };
+                            Image::from_bytes(ImageFormat::Svg, drawing.svg)
+                        }
+                        mime => {
+                            let Some(format) = ImageFormat::from_mime_type(mime) else {
+                                continue;
+                            };
+                            Image::from_bytes(format, bytes.to_vec())
+                        }
+                    };
+                    let image = std::sync::Arc::new(image);
                     if let Some(data) = image.use_render_image(self.window, self.cx) {
                         let bounds =
                             Bounds::new(self.point(*x, *y), size(self.px(*w), self.px(*h)));
