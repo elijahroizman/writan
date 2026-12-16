@@ -17,3 +17,8 @@ compressed Naga modules and loads them through wgpu's safe shader API.
 Only the application's own shaders use this path. Keep both Naga pins in
 sync with wgpu when upgrading. Serialized modules are internal to one build
 and never read from documents, user settings or disk caches.
+
+The Linux text backend now passes the selected variable weight through
+cosmic-text shaping and Swash rasterization. Distinct weights have distinct
+font IDs, so the glyph atlas can display regular and bold runs side by side.
+Reset the scaler coordinates on every return to the default face.
