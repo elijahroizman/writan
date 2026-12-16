@@ -133,6 +133,46 @@ try {
   await page.waitForFunction(() => window.__texCompiles >= 1, null, { timeout: 15000 })
   await page.waitForTimeout(4000)
   check('an unchanged .tex file is not drawn again', (await stored())[tex]?.at === third.at)
+
+  // The native test uses real TeX. Here exercise the viewer, tab switch and caret
+  // with a fixed pair of matches, including an input with no PDF of its own.
+  const chapter = join(dir, 'Chapter one.tex')
+  writeFileSync(chapter, '% first line\nAn included paragraph.\n')
+  await page.evaluate((chapter) => {
+    const inner = window.__TAURI_INTERNALS__.invoke
+    const main = window.__workspace.useWorkspace.getState().activeId
+    window.__syncQueries = []
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+      if (cmd !== 'tex_sync') return inner(cmd, args, opts)
+      const { key, query } = args
+      window.__syncQueries.push(query)
+      if (key !== main) return null
+      if (query.page === 1) return window.__input ? { path: chapter, line: 2 } : { path: null, line: 3 }
+      if (query.path === chapter && query.line === 2) return { page: 1, x: 100, y: 120 }
+      return null
+    }
+    window.__texFake.compile = async () => ({ pdf: null, file: 'chapter.tex', log: 'No pages of output.' })
+  }, chapter)
+  const active = page.locator('.view[data-active=true]')
+  const firstPage = active.locator('.tex-pdf [data-page-number="1"]')
+  const spot = { position: { x: 80, y: 90 } }
+  await firstPage.dblclick(spot)
+  await page.waitForTimeout(450)
+  check('a double-click stays in the PDF', await page.evaluate(() => !window.__syncQueries.length))
+  await firstPage.click(spot)
+  await active.locator('.cm-activeLine').filter({ hasText: 'Problem Set 1' }).waitFor()
+  check('clicking the PDF shows and focuses its source line', await active.locator('.cm-content').evaluate((el) => el === document.activeElement))
+  await page.evaluate(() => { window.__input = true })
+  await firstPage.click(spot)
+  await active.locator('.cm-activeLine').filter({ hasText: 'An included paragraph.' }).waitFor()
+  await active.getByRole('button', { name: 'Show in PDF' }).click()
+  await firstPage.locator('.pdf-sync-point').waitFor()
+  check('Show in PDF returns from the included file to the parent preview', await active.locator('.cm-content').getByText('Problem Set 1').isVisible())
+  await active.getByRole('button', { name: 'Compile now' }).click()
+  await active.locator('.tex-empty').waitFor()
+  await active.getByRole('button', { name: 'Show in PDF' }).click()
+  await active.locator('.tex-status').filter({ hasText: 'No SyncTeX match' }).waitFor()
+  check('an empty build drops the old sync map', await page.evaluate(() => window.__syncQueries.length === 3))
 } catch (err) {
   check('latex previews', false, err.message)
 } finally {

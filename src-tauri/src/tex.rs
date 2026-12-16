@@ -12,6 +12,8 @@
     allow(dead_code, unused_imports)
 )]
 
+pub mod sync;
+
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
@@ -1073,6 +1075,7 @@ async fn run_compile_passes(
             .env("half_error_line", "238")
             .arg("-interaction=nonstopmode")
             .arg("-file-line-error")
+            .arg("-synctex=1")
             .arg(format!("-output-directory={}", ctx.build.display()));
         if let Some(fmt) = fmt_stem {
             cmd.arg(format!("-fmt={}", fmt.display()));
@@ -1197,6 +1200,8 @@ async fn compile(
 
     // A failed compile mustn't hand back the last good PDF as if it were new.
     let _ = fs::remove_file(&pdf);
+    let _ = fs::remove_file(tex.with_extension("synctex.gz"));
+    let _ = fs::remove_file(tex.with_extension("synctex"));
     let _ = fs::remove_file(&hash_path);
 
     let miktex = is_miktex(&program);
@@ -2040,6 +2045,43 @@ mod tests {
         assert_eq!(safe_name("../../etc", "document"), "etc");
         assert_eq!(safe_name("My Thesis (final)", "document"), "MyThesisfinal");
         assert_eq!(safe_name("…", "document"), "document");
+    }
+
+    /// Needs pdfLaTeX and synctex on the PATH.
+    #[tokio::test]
+    #[ignore]
+    async fn synctex_round_trip() {
+        use sync::Location;
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("doc");
+        fs::create_dir_all(dir.join("parts")).unwrap();
+        let chapter = dir.join("parts/chapter one.tex");
+        fs::write(
+            dir.join("chapter one.tex"),
+            "% first chapter\n\nSecond page.\n\n",
+        )
+        .unwrap();
+        fs::write(&chapter, "% chapter\n\nThird page.\n\n").unwrap();
+        let (_tx, mut rx) = tokio::sync::watch::channel(false);
+        let (_, tex, _) = compile(
+            root.path().join("build"), "tab",
+            "\\documentclass{article}\n\\begin{document}\nFirst page.\n\n\\newpage\n\\input{chapter one}\n\\newpage\n\\input{parts/chapter one}\n\\end{document}",
+            dir.to_str(), "pdflatex", "My Doc", &mut rx,
+        ).await.unwrap();
+        for (expected, path) in [
+            (1, None),
+            (2, Some(dir.join("chapter one.tex"))),
+            (3, Some(chapter)),
+        ] {
+            let query = Location::Source {
+                line: 3,
+                path: path.clone(),
+            };
+            let spot = sync::lookup(&tex, Some(&dir), query).await.unwrap();
+            assert!(matches!(spot, Location::Pdf { page, .. } if page == expected));
+            let source = sync::lookup(&tex, Some(&dir), spot).await.unwrap();
+            assert!(matches!(source, Location::Source { line: 3, path: p } if p == path));
+        }
     }
 
     /// Needs TeX on the PATH: `cargo test compiles_with_tex -- --ignored`.
