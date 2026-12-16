@@ -8,6 +8,7 @@ use std::{
 };
 
 pub struct Tab {
+    pub links: crate::links::Links,
     pub draft: crate::recovery::Draft,
     pub name: String,
     pub path: Option<PathBuf>,
@@ -28,6 +29,7 @@ impl Tab {
     pub fn blank() -> Self {
         Self {
             draft: Default::default(),
+            links: Default::default(),
             name: "Untitled.docx".into(),
             path: None,
             original: None,
@@ -49,7 +51,13 @@ impl Tab {
                 .is_some_and(|s| s.eq_ignore_ascii_case("docx")),
             "This Word build opens .docx files"
         );
-        let bytes = std::fs::read(path)?;
+        let bytes: std::sync::Arc<[u8]> = std::fs::read(path)?.into();
+        let doc = WordView::open_arc(bytes.clone())?;
+        let links = if doc.linked_tags().is_empty() {
+            Default::default()
+        } else {
+            crate::links::Links::read(bytes.clone())?
+        };
         Ok(Self {
             name: path
                 .file_name()
@@ -58,7 +66,8 @@ impl Tab {
                 .into_owned(),
             path: Some(path.to_owned()),
             original: Some(blake3::hash(&bytes)),
-            doc: WordView::open_arc(bytes.into())?,
+            doc,
+            links,
             ..Self::blank()
         })
     }
@@ -69,8 +78,12 @@ impl Tab {
             .to_string_lossy()
             .into_owned()
     }
+    pub fn bytes(&mut self) -> Result<Vec<u8>> {
+        self.links
+            .write(self.doc.save()?, || self.doc.linked_tags())
+    }
     pub fn save_copy(&mut self, path: &Path, versions: Option<&Path>) -> Result<Option<String>> {
-        let bytes = self.doc.save()?;
+        let bytes = self.bytes()?;
         ensure!(
             crate::file::extension(&path.to_string_lossy()) == "docx",
             "Keep the .docx extension"
@@ -87,11 +100,11 @@ impl Tab {
         Ok(warning)
     }
     pub fn save(&mut self, versions: Option<&Path>) -> Result<Option<String>> {
+        let bytes = self.bytes()?;
         let path = self
             .path
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("Choose a file first"))?;
-        let bytes = self.doc.save()?;
         let warning = crate::storage::save(path, self.original, &bytes, versions)?;
         self.original = Some(blake3::hash(&bytes));
         self.doc.mark_saved();

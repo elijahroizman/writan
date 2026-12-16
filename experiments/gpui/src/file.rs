@@ -45,6 +45,7 @@ pub enum Model {
 }
 
 pub struct Native {
+    pub links: crate::links::Links,
     pub draft: crate::recovery::Draft,
     pub model: Model,
     pub name: String,
@@ -152,6 +153,7 @@ impl File {
         }
         let data = path.map(std::fs::read).transpose()?.map(Arc::<[u8]>::from);
         let original = data.as_ref().map(|b| blake3::hash(b));
+        let mut links = crate::links::Links::default();
         let model = match ext.as_str() {
             "xlsx" | "xlsm" | "csv" | "tsv" => Model::Sheet(Box::new(match data {
                 Some(b) => SheetsView::open_with_now_arc(b, name, None)?,
@@ -162,7 +164,13 @@ impl File {
                 }),
             })),
             "pptx" => Model::Slides(Box::new(match data {
-                Some(b) => SlidesView::open_arc(b)?,
+                Some(b) => {
+                    let v = SlidesView::open_arc(b.clone())?;
+                    if !v.linked_tags().is_empty() {
+                        links = crate::links::Links::read(b)?
+                    }
+                    v
+                }
                 None => SlidesView::blank(),
             })),
             "md" | "markdown" | "txt" | "tex" => {
@@ -211,12 +219,13 @@ impl File {
             offset: (0., 0.),
             drag: None,
             draft: Default::default(),
+            links,
             chart: None,
         })))
     }
     pub fn bytes(&mut self, cx: &App) -> Result<Vec<u8>> {
         match self {
-            Self::Word(t) => Ok(t.doc.save()?),
+            Self::Word(t) => t.bytes(),
             Self::Other(n) => n.bytes(cx),
         }
     }
@@ -305,7 +314,9 @@ impl Native {
     fn bytes(&mut self, cx: &App) -> Result<Vec<u8>> {
         Ok(match &mut self.model {
             Model::Sheet(s) => s.save()?,
-            Model::Slides(v) => v.save()?,
+            Model::Slides(v) => self.links.write(v.save()?, || {
+                v.linked_tags().into_iter().map(|(_, _, s)| s).collect()
+            })?,
             Model::Source { state, format, .. } => format.encode(&state.read(cx).value()),
             Model::Picture(p) => p.bytes(&extension(&self.name))?,
         })

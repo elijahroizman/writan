@@ -2,6 +2,7 @@
 mod annotation;
 mod check;
 mod file;
+mod links;
 mod native;
 mod picture;
 mod recovery;
@@ -240,6 +241,15 @@ impl Workspace {
                     self.status = e.to_string()
                 }
             }
+            "Excel" => self.menu = cmd.into(),
+            _ if cmd.starts_with("Excel ") => match self.excel_action(&cmd[6..]) {
+                Ok(()) => {
+                    if let Some(t) = self.tabs[self.active].word_mut() {
+                        t.goto(&mut Host(window.text_system().clone()))
+                    }
+                }
+                Err(e) => self.status = e.to_string(),
+            },
             "Settings" => self.menu = cmd.into(),
             "Toggle history" => {
                 self.prefs.history = !self.prefs.history;
@@ -287,9 +297,12 @@ impl Workspace {
                 return self.action("Discard", window, cx);
             }
             "Discard" => {
-                if let Err(e) = self.tabs.remove(self.active).clear_snapshot() {
-                    self.status = e.to_string()
+                if let Err(e) = self.tabs[self.active].clear_snapshot() {
+                    self.status = e.to_string();
+                    cx.notify();
+                    return;
                 }
+                self.tabs.remove(self.active);
                 return self.activate(self.active.saturating_sub(1), window, cx);
             }
             _ => self.command(cmd, window, cx),
@@ -580,7 +593,7 @@ fn main() {
                             cx.notify();
                             false
                         } else {
-                            true
+                            app.clear_clean_snapshots(cx)
                         }
                     })
                     .unwrap_or(true)

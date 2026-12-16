@@ -620,11 +620,18 @@ impl Workspace {
                         ),
                 )
         };
-        stack = stack.child(comments).child(
-            section("Linked Excel", "Links", self.excel_open).when(self.excel_open, |e| {
-                e.child(format!("{} linked items", v.linked_tags().len()))
-            }),
-        );
+        stack =
+            stack
+                .child(comments)
+                .child(section("Linked Excel", "Links", self.excel_open).when(
+                    self.excel_open,
+                    |e| {
+                        e.child(
+                            button("Excel", cx)
+                                .child(format!("{} linked items", v.linked_tags().len())),
+                        )
+                    },
+                ));
         let mut page = section("Page", "Page", self.page_open);
         if self.page_open {
             let setup = v.page_setup_state();
@@ -939,6 +946,9 @@ impl Workspace {
             .top(px(y))
             .id("list")
             .overflow_y_scroll();
+        if self.menu == "Excel" {
+            list=list.child("Link a selection from an open workbook. The document will include the workbook path.").children(self.excel_menu().into_iter().map(|(cmd,label)|button(cmd,cx).min_h(px(34.)).child(label)));
+        }
         if self.menu == "Settings" {
             list = list
                 .left(px(8.))

@@ -20,7 +20,7 @@ impl Workspace {
                 if let Some(i) = self.tabs.iter().position(|t| t.dirty(cx)) {
                     self.activate(i, w, cx);
                     self.action("Close", w, cx);
-                } else {
+                } else if self.clear_clean_snapshots(cx) {
                     w.remove_window()
                 }
                 return;
@@ -59,7 +59,7 @@ impl Workspace {
                 self.excel_open = !self.excel_open;
                 return;
             }
-            "Share" | "Excel" => {
+            "Share" => {
                 self.status = format!("{cmd} requires the full Writan workspace");
                 return;
             }

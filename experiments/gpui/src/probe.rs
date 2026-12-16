@@ -85,6 +85,35 @@ fn check_tab(
         "pixel.png",
     ];
     if index == files.len() {
+        // Exercise both hosts of linked Excel tables against the same workbook.
+        for name in ["linked.docx", "linked.pptx"] {
+            let file = File::open(None, name, w, cx).unwrap();
+            app.show(file, w, cx);
+            let active = app.active;
+            app.action("Excel insert 0", w, cx);
+            assert!(app.status.is_empty(), "{}", app.status);
+            let path = root.join(name);
+            app.tabs[active].save(Some(&path), None, cx).unwrap();
+            app.tabs[active] = File::open(Some(&path), name, w, cx).unwrap();
+            assert!(app.excel_menu().iter().any(|(c, _)| c == "Excel refresh 0"));
+            let Model::Sheet(s) = &mut app.tabs[0].native().unwrap().model else {
+                unreachable!()
+            };
+            s.set_input(0, office_core::model::CellRef::new(0, 0), name);
+            app.action("Excel refresh 0", w, cx);
+            assert!(app.status.is_empty(), "{}", app.status);
+            app.action("Excel unlink 0", w, cx);
+            assert!(app.status.is_empty(), "{}", app.status);
+            assert!(!app.excel_menu().iter().any(|(c, _)| c == "Excel refresh 0"));
+            let bytes = app.tabs[active].bytes(cx).unwrap();
+            assert!(
+                !office_core::opc::Package::read(&bytes)
+                    .unwrap()
+                    .has("writan/excel-links.json")
+            );
+            app.action("Undo", w, cx);
+            assert!(app.excel_menu().iter().any(|(c, _)| c == "Excel refresh 0"));
+        }
         document::write_new(
             &root.join("passed.json"),
             serde_json::to_string(&files).unwrap().as_bytes(),

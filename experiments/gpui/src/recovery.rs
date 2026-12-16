@@ -77,7 +77,7 @@ fn pending(root: &Path) -> Result<Vec<Snapshot>> {
             let file = file?;
             if file.file_type()?.is_file()
                 && file.file_name() != ".lock"
-                && !file.file_name().to_string_lossy().starts_with(".partial-")
+                && file.path().extension().is_some()
             {
                 out.push(Snapshot {
                     path: file.path(),
@@ -194,6 +194,19 @@ impl Workspace {
         }
         ensure!(errors.is_empty(), "Could not reopen {}", errors.join(", "));
         Ok(())
+    }
+    pub fn clear_clean_snapshots(&mut self, cx: &mut Context<Self>) -> bool {
+        for t in &mut self.tabs {
+            if t.dirty(cx) {
+                return false;
+            }
+            if let Err(error) = t.clear_snapshot() {
+                self.status = format!("Could not clear recovery file · {error}");
+                cx.notify();
+                return false;
+            }
+        }
+        true
     }
     pub fn schedule_recovery(&mut self, cx: &mut Context<Self>) {
         if self.checkpoint_pending {

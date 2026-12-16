@@ -243,6 +243,7 @@ impl Workspace {
                                     .child(item("Insert table", "Table", cx))
                                     .child(item("Image", "Image", cx)),
                             )
+                            .child(row().child(item("Excel", "FileSpreadsheet", cx)))
                             .child(row().child(item("Equation", "Sigma", cx)).child(item(
                                 "New slide",
                                 "Plus",
