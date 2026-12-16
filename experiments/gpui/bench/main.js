@@ -1,4 +1,5 @@
 // Imported only in the instrumented main build.
+import { invoke } from '@tauri-apps/api/core'
 import { writeFile } from './lib/platform'
 
 localStorage.setItem('workspace.setupDone', '2')
@@ -12,25 +13,25 @@ async function until(check) {
   throw Error(String(check))
 }
 
-window.runComparison = async path => {
+async function runComparison(path) {
   const result = {}
   const write = (suffix, data) => writeFile(path + suffix, data, { noClobber: true })
   try {
-    await until(() => document.querySelector('.app'))
+    await until(() => window.__workspace && document.querySelector('.app'))
     const ws = window.__workspace.useWorkspace
     let t = performance.now()
     await ws.getState().openPaths([path + '.docx'])
-    await until(() => document.querySelector('.docx-page-content span') && window.__docxEditor && !window.__docxEditor.progressive)
+    await until(() => document.querySelector('.view[data-active="true"] .docx-page-content span') && window.__docxEditor && !window.__docxEditor.progressive)
     await frame()
     result.open = performance.now() - t
     const editor = window.__docxEditor
     result.pages = editor.sizes.length
     t = performance.now()
     editor.run({ cmd: 'insertText', text: 'Unsaved draft ' })
-    await until(() => document.querySelector('.docx-page-content')?.textContent.includes('Unsaved draft'))
+    await until(() => document.querySelector('.view[data-active="true"] .docx-page-content')?.textContent.includes('Unsaved draft'))
     await frame()
     result.edit = performance.now() - t
-    const box = document.querySelector('.docx-viewport')
+    const box = document.querySelector('.view[data-active="true"] .docx-viewport')
     t = performance.now()
     box.scrollTop = box.scrollHeight * 0.5
     await until(() => box.scrollTop > 0 && [...box.querySelectorAll('.docx-page')].some(page => {
@@ -54,3 +55,5 @@ window.runComparison = async path => {
   }
   await write('.json', new TextEncoder().encode(JSON.stringify(result)))
 }
+
+invoke('comparison_path').then(path => path && runComparison(path))

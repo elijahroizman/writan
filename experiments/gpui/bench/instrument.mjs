@@ -1,13 +1,20 @@
-// Run only in a disposable checkout of the pinned baseline. Reuse the desktop
-// startup benchmark's opt-in, isolated launch and the browser suite's hooks.
-import { readFileSync, writeFileSync, appendFileSync } from 'node:fs'
+// Only in the pinned, disposable Actions checkout. Ask Rust for the explicit probe
+// path once the app loads, so WebKit cannot race JS module initialization.
+import { readFileSync, writeFileSync } from 'node:fs'
 const lib = 'src-tauri/src/lib.rs'
 const source = readFileSync(lib, 'utf8')
-const start = source.indexOf('let _ = webview.eval(', source.indexOf('if perf_for_page_load.is_some()'))
+const start = source.indexOf('if perf_for_page_load.is_some()')
 const end = source.indexOf('\n            }', start)
 if (start < 0 || end < 0) throw Error('Cannot find desktop startup probe')
-writeFileSync(lib, source.slice(0, start) + `
-                let path = serde_json::to_string(&perf_for_page_load).unwrap();
-                let _ = webview.eval(format!("window.runComparison({path})"));` + source.slice(end))
-appendFileSync('src/main.tsx', "\nimport './comparison.js'\n")
+const rust = (source.slice(0, start) + source.slice(end + '\n            }'.length))
+  .replace('let perf_for_page_load = perf_startup_file.clone();', '')
+  .replace('perf_report_startup,', 'comparison_path, perf_report_startup,')
+writeFileSync(lib, rust + `
+#[tauri::command]
+fn comparison_path() -> Option<String> {
+    std::env::var("WRITAN_PERF_STARTUP_FILE").ok()
+}
+`)
+const entry = 'src/main.tsx'
+writeFileSync(entry, "import './comparison.js'\n" + readFileSync(entry, 'utf8'))
 writeFileSync('src/comparison.js', readFileSync(new URL('main.js', import.meta.url)))
