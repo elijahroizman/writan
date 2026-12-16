@@ -160,18 +160,18 @@ impl Drawer<'_, '_, '_> {
         if show_master {
             if let Some(m) = master {
                 for f in &m.frames {
-                    self.frame(&sctx, Some(m.part.as_str()), f, Map::IDENTITY, None, &mut art_items);
+                    self.frame::<false>(&sctx, Some(m.part.as_str()), f, Map::IDENTITY, None, &mut art_items);
                 }
             }
         }
         if let Some(l) = layout {
             for f in &l.frames {
-                self.frame(&sctx, slide.layout.as_deref(), f, Map::IDENTITY, None, &mut art_items);
+                self.frame::<false>(&sctx, slide.layout.as_deref(), f, Map::IDENTITY, None, &mut art_items);
             }
         }
         out.extend(art_items);
         for f in &slide.frames {
-            self.frame(&sctx, slide.relationship_part(), f, Map::IDENTITY, Some(f.id), out);
+            self.frame::<false>(&sctx, slide.relationship_part(), f, Map::IDENTITY, Some(f.id), out);
         }
     }
 
@@ -243,7 +243,17 @@ impl Drawer<'_, '_, '_> {
     }
 
     /// Draws a frame. `id` is the top-level frame it belongs to (for selecting it), if any.
-    fn frame(&mut self, sctx: &SlideCtx<'_>, part: Option<&str>, f: &Frame, map: Map, id: Option<u32>, out: &mut Vec<Item>) {
+    /// SmartArt contains only shapes and groups. Specialize that call so Word can
+    /// draw diagrams without linking the PowerPoint chart and table renderers.
+    fn frame<const DIAGRAM: bool>(
+        &mut self,
+        sctx: &SlideCtx<'_>,
+        part: Option<&str>,
+        f: &Frame,
+        map: Map,
+        id: Option<u32>,
+        out: &mut Vec<Item>,
+    ) {
         if f.hidden {
             return;
         }
@@ -256,7 +266,7 @@ impl Drawer<'_, '_, '_> {
                 // The children are placed in slide coordinates; the group item only rotates.
                 let mut kids = Vec::new();
                 for c in frames {
-                    self.frame(sctx, part, c, child, None, &mut kids);
+                    self.frame::<DIAGRAM>(sctx, part, c, child, None, &mut kids);
                 }
                 for k in &mut kids {
                     shift(k, -b.x, -b.y);
@@ -307,6 +317,7 @@ impl Drawer<'_, '_, '_> {
                     }
                 }
             }
+            FrameContent::Table { .. } | FrameContent::Raw { .. } if DIAGRAM => return,
             FrameContent::Table { table } => self.table(&sctx.paint, table, &b, &mut items),
             FrameContent::Raw { xml, chart_part, edits } => {
                 let target =
@@ -573,7 +584,7 @@ impl Drawer<'_, '_, '_> {
         let scale = |box_px: f64, emu: office_core::units::Emu| if emu.0 > 0 { box_px / emu_px(emu) } else { 1.0 };
         let map = Map { dx: 0.0, dy: 0.0, sx: scale(b.w, size.0), sy: scale(b.h, size.1) };
         for f in frames {
-            self.frame(sctx, part, f, map, None, out);
+            self.frame::<true>(sctx, part, f, map, None, out);
         }
     }
 }
