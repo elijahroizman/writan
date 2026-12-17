@@ -1,11 +1,41 @@
 use super::*;
 
+use crate::slides_builds as builds;
+use std::collections::HashSet;
+use std::time::Instant;
+
 pub struct Presentation {
     pub slide: usize,
     from: Option<usize>,
-    started: std::time::Instant,
+    started: Instant,
     entered_fullscreen: bool,
     advance: Option<Task<()>>,
+    /// The slide's object animations, how many have played, and the steps
+    /// the last click started, from when.
+    steps: Vec<office_slides::AnimationStep>,
+    done: usize,
+    play_from: usize,
+    step_started: Instant,
+}
+impl Presentation {
+    fn enter(&mut self, deck: &office_slides::view::SlidesView, slide: usize, built: bool) {
+        self.slide = slide;
+        self.steps = deck
+            .slides()
+            .get(slide)
+            .map(office_slides::animation_steps)
+            .unwrap_or_default();
+        self.play_from = 0;
+        self.done = if built {
+            self.steps.len()
+        } else {
+            builds::leading(&self.steps)
+        };
+        if built {
+            self.play_from = self.done
+        }
+        self.step_started = Instant::now();
+    }
 }
 
 fn visible_slide(
@@ -16,6 +46,8 @@ fn visible_slide(
 ) -> Option<usize> {
     match key {
         "escape" => None,
+        "n" => (current + 1..len).find(|&i| visible(i)),
+        "p" => (0..current).rev().find(|&i| visible(i)).or(Some(current)),
         "end" => (0..len).rev().find(|&i| visible(i)),
         "home" => (0..len).find(|&i| visible(i)),
         "left" | "up" | "pageup" | "backspace" => {
@@ -47,13 +79,19 @@ impl Workspace {
             return;
         };
         let entered_fullscreen = !w.is_fullscreen();
-        self.presentation = Some(Presentation {
+        let mut show = Presentation {
             slide,
             from: None,
-            started: std::time::Instant::now(),
+            started: Instant::now(),
             entered_fullscreen,
             advance: None,
-        });
+            steps: Vec::new(),
+            done: 0,
+            play_from: 0,
+            step_started: Instant::now(),
+        };
+        show.enter(deck, slide, false);
+        self.presentation = Some(show);
         self.schedule_advance(w, cx);
         self.focus.focus(w, cx);
         if entered_fullscreen {
@@ -65,6 +103,23 @@ impl Workspace {
         let Some(mut show) = self.presentation.take() else {
             return;
         };
+        let forward = matches!(key, "right" | "down" | "pagedown" | "space" | "enter" | "n");
+        let backward = matches!(key, "left" | "up" | "pageup" | "backspace" | "p");
+        // Clicks play the slide's builds before the show moves on.
+        if forward && let Some(done) = builds::advance(&show.steps, show.done) {
+            show.play_from = show.done;
+            show.done = done;
+            show.step_started = Instant::now();
+            self.presentation = Some(show);
+            self.schedule_advance(w, cx);
+            return self.redraw(w, cx);
+        }
+        if backward && let Some(done) = builds::back(&show.steps, show.done) {
+            show.done = done;
+            show.play_from = done;
+            self.presentation = Some(show);
+            return self.redraw(w, cx);
+        }
         if let Some(File::Other(n)) = self.tabs.get(self.active)
             && let Model::Slides(deck) = &n.model
             && let Some(slide) = visible_slide(show.slide, deck.slides().len(), key, |i| {
@@ -74,9 +129,9 @@ impl Workspace {
             let moved = show.slide != slide;
             if moved {
                 show.from = Some(show.slide);
-                show.started = std::time::Instant::now();
+                show.started = Instant::now();
+                show.enter(deck, slide, backward);
             }
-            show.slide = slide;
             self.presentation = Some(show);
             if moved {
                 self.schedule_advance(w, cx)
@@ -93,6 +148,7 @@ impl Workspace {
         // Dropping a timer cancels it on navigation and when leaving the show.
         show.advance = None;
         let index = show.slide;
+        let done = show.done;
         let Some(File::Other(n)) = self.tabs.get(self.active) else {
             return;
         };
@@ -107,12 +163,25 @@ impl Workspace {
             return;
         };
         let Some(delay) = t.after_ms else { return };
-        let duration = transition_duration(&t);
-        let wait = std::time::Duration::from_millis(u64::from(delay) + u64::from(duration));
+        // Timed slides wait for their builds, as each click step plays.
+        if show.done < show.steps.len() {
+            return;
+        }
+        let duration = if show.play_from == 0 || show.done == builds::leading(&show.steps) {
+            transition_duration(&t)
+        } else {
+            0
+        };
+        let wait = std::time::Duration::from_millis(u64::from(delay) + u64::from(duration))
+            + builds::length(&show.steps, show.play_from, show.done);
         show.advance = Some(cx.spawn_in(w, async move |this, cx| {
             cx.background_executor().timer(wait).await;
             let _ = this.update_in(cx, |app, w, cx| {
-                if app.presentation.as_ref().is_some_and(|p| p.slide == index) {
+                if app
+                    .presentation
+                    .as_ref()
+                    .is_some_and(|p| p.slide == index && p.done == done)
+                {
                     app.navigate_show("right", w, cx)
                 }
             });
@@ -164,6 +233,77 @@ impl Workspace {
         let (sw, sh) = v.size();
         let scale = (f32::from(size.width) / sw as f32).min(f32::from(size.height) / sh as f32);
         let (width, height) = (px(sw as f32 * scale), px(sh as f32 * scale));
+        let moving = builds::playing(
+            &show.steps,
+            show.play_from,
+            show.done,
+            show.step_started.elapsed(),
+        );
+        if !moving.is_empty() {
+            w.request_animation_frame();
+        }
+        let mut hide = builds::hidden_after(&show.steps, show.done);
+        hide.extend(moving.iter().map(|(f, _)| *f));
+        let hide = std::rc::Rc::new(hide);
+        let layer = |index: usize,
+                     x: f32,
+                     y: f32,
+                     z: f32,
+                     opacity: f32,
+                     only: Option<u32>,
+                     hide: std::rc::Rc<HashSet<u32>>| {
+            let view = cx.entity();
+            div()
+                .absolute()
+                .left(width * (x + (1. - z) * 0.5))
+                .top(height * (y + (1. - z) * 0.5))
+                .w(width * z)
+                .h(height * z)
+                .opacity(opacity)
+                .overflow_hidden()
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |b, _, w, cx| {
+                            view.update(cx, |a, cx| {
+                                if let Some(t) = a.tabs.get_mut(a.active).and_then(File::native) {
+                                    t.slide_layer(index, b, w, cx, &|id| match (only, id) {
+                                        (Some(f), id) => id == Some(f),
+                                        (None, Some(id)) => !hide.contains(&id),
+                                        (None, None) => true,
+                                    })
+                                }
+                            })
+                        },
+                    )
+                    .size_full(),
+                )
+        };
+        // The slide shown with its builds: frames still to come are hidden,
+        // and frames mid-effect draw on their own layers.
+        let built = |index: usize| {
+            let mut stage = div().absolute().size_full().child(layer(
+                index,
+                0.,
+                0.,
+                1.,
+                1.,
+                None,
+                hide.clone(),
+            ));
+            for &(f, look) in moving.iter() {
+                stage = stage.child(layer(
+                    index,
+                    look.dx,
+                    look.dy,
+                    1.,
+                    look.opacity,
+                    Some(f),
+                    hide.clone(),
+                ));
+            }
+            stage
+        };
         let frame = |index, x: f32, y: f32, z: f32, opacity: f32| {
             let view = cx.entity();
             div()
@@ -189,6 +329,13 @@ impl Workspace {
                 )
         };
         let still = |index| frame(index, 0., 0., 1., 1.);
+        let current = |index: usize| {
+            if show.steps.is_empty() {
+                still(index)
+            } else {
+                built(index)
+            }
+        };
         let mut stage = div().relative().w(width).h(height).overflow_hidden();
         if let Some(t) = v.slides().get(slide).and_then(office_slides::transition)
             && let Some(progress) = progress(transition_duration(&t), show.started.elapsed())
@@ -238,9 +385,10 @@ impl Workspace {
                 stage = stage.child(incoming);
             }
         } else {
-            stage = stage.child(still(slide));
+            stage = stage.child(current(slide));
         }
         div()
+            .relative()
             .size_full()
             .flex()
             .items_center()
@@ -254,6 +402,19 @@ impl Workspace {
                 cx.listener(|a, _, w, cx| a.navigate_show("left", w, cx)),
             )
             .child(stage)
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(14.))
+                    .right(px(20.))
+                    .text_size(px(12.))
+                    .text_color(rgba(0xffffff70))
+                    .child(format!(
+                        "{} / {} · Esc to exit",
+                        slide + 1,
+                        v.slides().len()
+                    )),
+            )
     }
 }
 

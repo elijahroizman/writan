@@ -132,6 +132,11 @@ impl<'a> SlideCtx<'a> {
 impl Drawer<'_, '_, '_> {
     /// Everything on a slide: background, template shapes, then the slide's own frames.
     pub fn slide(&mut self, slide: &Slide, out: &mut Vec<Item>, w: f64, h: f64) {
+        self.slide_ranges(slide, out, w, h, &mut Vec::new())
+    }
+
+    /// Draws a slide and records which items each of its own frames drew.
+    pub fn slide_ranges(&mut self, slide: &Slide, out: &mut Vec<Item>, w: f64, h: f64, ranges: &mut Vec<(u32, std::ops::Range<usize>)>) {
         let sctx = SlideCtx::new(self.doc, self.art, slide);
         let (layout, master) = (sctx.art_layout, sctx.art_master);
         let (bg, bg_part) = slide
@@ -171,7 +176,9 @@ impl Drawer<'_, '_, '_> {
         }
         out.extend(art_items);
         for f in &slide.frames {
+            let start = out.len();
             self.frame::<false>(&sctx, slide.relationship_part(), f, Map::IDENTITY, Some(f.id), out);
+            ranges.push((f.id, start..out.len()));
         }
     }
 

@@ -2078,3 +2078,23 @@ fn granular_structural_undo_redo_preserves_untouched_revisions() {
     assert!(v.redo());
     assert_eq!(v.slides().len(), 1);
 }
+
+#[test]
+fn paint_by_frame_matches_paint_and_covers_each_frame() {
+    let mut view = SlidesView::blank();
+    let a = view.insert_shape("rect");
+    let b = view.insert_text_box();
+    let mut host = FixedMeasurer::default();
+    let whole = view.paint(&mut host, 0);
+    let (split, ranges) = view.paint_by_frame(&mut host, 0);
+    assert_eq!(whole.items, split.items);
+    let ids: Vec<u32> = ranges.iter().map(|(id, _)| *id).collect();
+    assert_eq!(ids, view.slides()[0].frames.iter().map(|f| f.id).collect::<Vec<_>>());
+    for (id, r) in &ranges {
+        assert!(r.end <= split.items.len());
+        if *id == a {
+            assert!(!r.is_empty());
+        }
+    }
+    assert!(ids.contains(&b));
+}

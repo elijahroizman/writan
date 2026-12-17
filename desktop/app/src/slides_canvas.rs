@@ -417,6 +417,57 @@ fn overlay_quad(
         p.window.paint_path(path, c);
     }
 }
+impl Native {
+    /// Draws the parts of a slide that `keep` accepts: `None` for the
+    /// background and layout, or a frame's id. The slideshow draws builds
+    /// with it. The background draws only when `keep(None)`.
+    pub fn slide_layer(
+        &mut self,
+        index: usize,
+        b: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+        keep: &dyn Fn(Option<u32>) -> bool,
+    ) {
+        let Model::Slides(deck) = &mut self.model else {
+            return;
+        };
+        if index >= deck.slides().len() {
+            return;
+        }
+        let mut host = Host(window.text_system().clone());
+        let (scene, ranges) = deck.paint_by_frame(&mut host, index);
+        self.styles.extend(deck.new_styles());
+        let scale = (f32::from(b.size.width) as f64 / scene.width)
+            .min(f32::from(b.size.height) as f64 / scene.height);
+        let origin = b.center()
+            - point(
+                px((scene.width * scale / 2.) as f32),
+                px((scene.height * scale / 2.) as f32),
+            );
+        let mut painter = crate::paint::Painter {
+            window,
+            cx,
+            origin,
+            scale,
+        };
+        let mut at = 0;
+        for (id, r) in ranges
+            .iter()
+            .map(|(id, r)| (Some(*id), r.clone()))
+            .chain([(None, scene.items.len()..scene.items.len())])
+        {
+            if at < r.start && keep(None) {
+                painter.items(&scene.items[at..r.start], &self.styles, &deck.doc);
+            }
+            if id.is_some() && keep(id) {
+                painter.items(&scene.items[r.clone()], &self.styles, &deck.doc);
+            }
+            at = r.end.max(at);
+        }
+    }
+}
+
 fn polyline(p: &mut crate::paint::Painter, points: &[(f64, f64)], c: Rgba, width: f32) {
     let mut line = PathBuilder::stroke(px(width));
     for (i, &(x, y)) in points.iter().enumerate() {

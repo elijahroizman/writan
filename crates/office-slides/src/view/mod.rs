@@ -403,6 +403,24 @@ impl SlidesView {
         SlidePaint { width: display::r(w), height: display::r(h), items }
     }
 
+    /// Draws a slide like [`SlidesView::paint`] and answers which items each of the slide's own
+    /// frames drew, so a slideshow can hide or animate frames one at a time.
+    pub fn paint_by_frame(&mut self, host: &mut dyn Measurer, index: usize) -> (SlidePaint, Vec<(u32, std::ops::Range<usize>)>) {
+        let (w, h) = self.size();
+        let caret = self.caret_para(index);
+        let SlidesView { doc, art, tables, measure, styles, cache, .. } = self;
+        let mut ranges = Vec::new();
+        let Body::Slides { slides, .. } = &doc.body else {
+            return (SlidePaint { width: w, height: h, items: Vec::new() }, ranges);
+        };
+        let Some(slide) = slides.get(index) else { return (SlidePaint { width: w, height: h, items: Vec::new() }, ranges) };
+        let mut items = Vec::new();
+        let mut ctx = Ctx { host, measure, styles };
+        let mut d = draw::Drawer { doc, art, tables, ctx: &mut ctx, cache, caret };
+        d.slide_ranges(slide, &mut items, w, h, &mut ranges);
+        (SlidePaint { width: display::r(w), height: display::r(h), items }, ranges)
+    }
+
     /// Draws a slide directly to escaped HTML, bypassing JSON display-list serialization.
     pub fn paint_html<F>(&mut self, host: &mut dyn Measurer, index: usize, prefix: &str, media: &mut F) -> String
     where

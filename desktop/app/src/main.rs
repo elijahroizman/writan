@@ -17,6 +17,7 @@ mod sharing;
 mod sheet;
 mod sheet_formula;
 mod slides;
+mod slides_builds;
 mod slides_canvas;
 mod slides_keys;
 mod source;
