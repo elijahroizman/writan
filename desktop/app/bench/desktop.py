@@ -53,7 +53,7 @@ def family_rss(pid):
     return sum(p.memory_info().rss for p in processes if p.is_running())
 
 
-def measure(root, fixture, binary):
+def measure(root, fixture, binary, pages=7, words=866):
     root.mkdir()
     profile = root / "profile"
     profile.mkdir()
@@ -93,7 +93,7 @@ def measure(root, fixture, binary):
             text = stem.with_suffix(".txt").read_text(encoding="utf-8-sig")
             with ZipFile(stem.with_suffix(".saved.docx")) as doc:
                 xml = doc.read("word/document.xml")
-            if result["pages"] != 7 or len(text.split()) != 866 or b"Unsaved draft" not in xml or "Unsaved draft" not in text:
+            if result["pages"] != pages or len(text.split()) != words or b"Unsaved draft" not in xml or "Unsaved draft" not in text:
                 return {"error": "Invalid pagination or missing edit"}
             return dict(result, peakMiB=round(peak / 1048576, 2), words=len(text.split()))
         finally:
@@ -127,6 +127,9 @@ def main():
     for arg in ("output", "fixture", "base", "head"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--runs", type=int, default=11)
+    # Other fixtures: their page count, and words in the exported text after the edit.
+    parser.add_argument("--pages", type=int, default=7)
+    parser.add_argument("--words", type=int, default=866)
     parser.add_argument("--check", action="store_true", help="exit 1 when HEAD regresses")
     args = parser.parse_args()
     output = args.output.resolve()
@@ -139,7 +142,7 @@ def main():
     rows = []
     for i in range(args.runs):
         for kind in ("base", "head") if i % 2 == 0 else ("head", "base"):
-            trial = measure(output / f"{kind}-{i}", args.fixture, binaries[kind])
+            trial = measure(output / f"{kind}-{i}", args.fixture, binaries[kind], args.pages, args.words)
             if "error" in trial:
                 sys.exit(f"{kind} run {i} failed: {trial['error']}. See {output / f'{kind}-{i}' / 'launch.log'}")
             rows.append(dict(kind=kind, run=i, **trial))

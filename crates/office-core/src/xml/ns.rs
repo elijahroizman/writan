@@ -23,6 +23,8 @@ pub const DGM: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
 pub const DSP: &str = "http://schemas.microsoft.com/office/drawing/2008/diagram";
 /// Word 2010's additions: `w14:paraId`, which names each paragraph.
 pub const W14: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
+/// Word 2012's additions: `w15:commentEx`, which threads comments and marks them done.
+pub const W15: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 pub const MC: &str = "http://schemas.openxmlformats.org/markup-compatibility/2006";
 pub const CT: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
 pub const PKG_REL: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -53,6 +55,7 @@ pub fn prefix_for(uri: &str) -> Option<&'static str> {
         M => "m",
         A14 => "a14",
         W14 => "w14",
+        W15 => "w15",
         MC => "mc",
         CP => "cp",
         DC => "dc",

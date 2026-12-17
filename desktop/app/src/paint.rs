@@ -347,10 +347,20 @@ impl Tab {
         };
         let select = rgba(0x4184ed50);
         let caret = rgb(0x2462cd);
-        let v = &mut self.doc;
         // Workspace lays out the active Word document before painting.
         self.caret_rect = None;
+        self.refresh_comment_marks();
+        let active_comment = self.active_comment.clone();
+        let blink_on = self.caret_visible();
+        let frame = self.image_frame(&mut host, width * z);
+        let v = &mut self.doc;
         let overlay = v.overlay(&mut host);
+        // A selected picture shows its frame, not its line's selection band.
+        let rects: &[_] = if overlay.image.is_some() {
+            &[]
+        } else {
+            &overlay.rects
+        };
         let sizes = v.page_sizes();
         let total = sizes.iter().map(|(_, h)| h + 16. / z).sum::<f64>() + 72. / z;
         self.left = self.left.clamp(
@@ -371,12 +381,27 @@ impl Tab {
                 let page = v.paint(&mut host, i);
                 self.styles.extend(v.new_styles());
                 p.items(&page.items, &self.styles, &v.doc);
-                for (page, x, y, w, h, set, _) in &overlay.marks {
-                    if *page == i && set == "search" {
+                for (page, x, y, w, h, set, id) in &overlay.marks {
+                    if *page != i {
+                        continue;
+                    }
+                    if set == crate::word_comments::SET {
+                        // Main's comment highlights, stronger for the active thread.
+                        let active = active_comment.as_deref() == Some(id.as_str());
+                        p.rect(
+                            *x,
+                            *y,
+                            *w,
+                            *h,
+                            rgba(if active { 0xffa6008c } else { 0xffc4004d }),
+                        );
+                    } else if set == "search" {
                         p.rect(*x, *y, *w, *h, rgba(0xffd23f8c));
+                    } else if set == crate::word_spelling::SET {
+                        p.squiggle(*x, *y + *h, *w);
                     }
                 }
-                for &(page, x, y, w, h) in &overlay.rects {
+                for &(page, x, y, w, h) in rects {
                     if page == i {
                         p.rect(x, y, w, h, select);
                     }
@@ -385,10 +410,22 @@ impl Tab {
                     && page == i
                 {
                     self.caret_rect = Some(Bounds::new(p.point(x, y), size(px(1.), p.px(h))));
-                    p.rect(x, y, 1.5, h, caret);
+                    // The caret hides while text or a picture is selected.
+                    if overlay.rects.is_empty() && overlay.image.is_none() && blink_on {
+                        p.rect(x - 0.75 / z, y, 1.5 / z, h, caret);
+                    }
                 }
             }
             top += h + 16. / z;
+        }
+        if let Some((_, x, y, w, h)) = frame {
+            p.origin = b.origin;
+            p.scale = 1.;
+            p.outline(x, y, w, h);
+            for (cx, cy) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
+                p.rect(cx - 5.25, cy - 5.25, 10.5, 10.5, rgb(0x316ada));
+                p.rect(cx - 3.75, cy - 3.75, 7.5, 7.5, rgb(0xffffff));
+            }
         }
     }
 }
@@ -482,6 +519,23 @@ fn index_at(n: u32, at: f64, edge: impl Fn(u32) -> f64) -> u32 {
     lo
 }
 impl Painter<'_> {
+    /// A red wavy line ending at `bottom`, as main draws under misspelled words.
+    fn squiggle(&mut self, x: f64, bottom: f64, w: f64) {
+        let unit = 1. / self.scale;
+        let mut line = PathBuilder::stroke(px(1.));
+        let (top, low) = (bottom - 2.5 * unit, bottom - 0.5 * unit);
+        line.move_to(self.point(x, low));
+        let mut at = x;
+        let mut up = true;
+        while at < x + w {
+            at = (at + 1.5 * unit).min(x + w);
+            line.line_to(self.point(at, if up { top } else { low }));
+            up = !up;
+        }
+        if let Ok(path) = line.build() {
+            self.window.paint_path(path, rgb(0xe5484d));
+        }
+    }
     fn outline(&mut self, x: f64, y: f64, w: f64, h: f64) {
         let d = 1.5 / self.scale;
         for (x, y, w, h) in [

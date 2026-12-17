@@ -1,11 +1,7 @@
 use super::*;
 use anyhow::{Result, bail, ensure};
 use office_core::units::Emu;
-use office_engine::pos::{Pos, Selection};
-use office_word::{
-    ListKind, StoryKind,
-    view::{BorderScope, TableOp, Toggle, WordView},
-};
+use office_word::{StoryKind, view::WordView};
 
 impl Workspace {
     pub fn command(&mut self, cmd: &str, w: &mut Window, cx: &mut Context<Self>) {
@@ -82,6 +78,7 @@ impl Workspace {
         let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) else {
             return;
         };
+        t.stamp();
         let v = &mut t.doc;
         match cmd {
             "Select All" | "Copy" | "Cut" | "Paste" => {
@@ -89,8 +86,14 @@ impl Workspace {
                 t.reveal(w);
             }
             "Find" | "Replace" => self.open_find(cmd == "Replace", w, cx),
+            _ if cmd.starts_with("Reply ") => {
+                let input = cx.new(|cx| InputState::new(w, cx));
+                input.focus_handle(cx).focus(w, cx);
+                self.dialog = Some((cmd.into(), input, None));
+            }
             "Size" | "Custom color" | "Equation" | "Comment" | "Link" | "T" | "B" | "L" | "R"
-            | "Font:Custom font" | "Table:Custom table" | "Image width" | "Image height" => {
+            | "Font:Custom font" | "Table:Custom table" | "Image width" | "Image height"
+            | "Your name" => {
                 if matches!(cmd, "Comment" | "Link")
                     && !v.state().has_selection
                     && v.link().is_none()
@@ -128,6 +131,8 @@ impl Workspace {
                         })
                         .unwrap_or_default(),
                     "Table:Custom table" => "3".into(),
+                    "Equation" => crate::word_commands::equation_source(v),
+                    "Your name" => crate::word_author::author(),
                     _ => String::new(),
                 };
                 let input = cx.new(|cx| InputState::new(w, cx).default_value(value));
@@ -213,6 +218,7 @@ impl Workspace {
             .as_ref()
             .map(|i| i.read(cx).value())
             .unwrap_or_default();
+        t.stamp();
         match apply(&mut t.doc, name, &value, &other) {
             Ok(()) => {
                 self.dialog = None;
@@ -270,6 +276,9 @@ fn attach(tab: &mut File, path: &std::path::Path, pdf: bool) -> Result<()> {
         p.pending = Some(annotation::Mark::Image(bytes));
         return Ok(());
     }
+    if let File::Word(t) = tab {
+        return t.insert_picture(bytes);
+    }
     let (w, h) = office_word::view::image_size(&bytes)
         .ok_or_else(|| anyhow::anyhow!("Cannot read image dimensions"))?;
     let mime = if bytes.starts_with(b"\x89PNG") {
@@ -281,175 +290,34 @@ fn attach(tab: &mut File, path: &std::path::Path, pdf: bool) -> Result<()> {
     } else {
         bail!("Choose a PNG, GIF or JPEG")
     };
-    match tab {
-        File::Word(t) => {
-            t.doc.insert_image(bytes, mime, w.into(), h.into());
-        }
-        File::Other(n) => {
-            if let Model::Slides(v) = &mut n.model {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                v.insert_image(bytes, mime, w.into(), h.into(), &name);
-            } else {
-                bail!("Select a document or slide")
-            }
-        }
+    if let File::Other(n) = tab
+        && let Model::Slides(v) = &mut n.model
+    {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        v.insert_image(bytes, mime, w.into(), h.into(), &name);
+        return Ok(());
     }
-    Ok(())
+    bail!("Select a document or slide")
 }
 fn edit(v: &mut WordView, cmd: &str) -> Result<()> {
-    match cmd {
-        "Undo" | "Redo" => history(v, cmd == "Undo"),
-        "Bold" => v.toggle(Toggle::Bold),
-        "Italic" => v.toggle(Toggle::Italic),
-        "Underline" => v.toggle(Toggle::Underline),
-        "Strikethrough" => v.toggle(Toggle::Strike),
-        "Superscript" => v.toggle(Toggle::Superscript),
-        "Subscript" => v.toggle(Toggle::Subscript),
-        "RemoveFormatting" => v.clear_formatting(),
-        "AlignLeft" => v.align("left"),
-        "AlignCenter" => v.align("center"),
-        "AlignRight" => v.align("right"),
-        "AlignJustify" => v.align("justify"),
-        "PilcrowLeft" | "PilcrowRight" => v.set_direction(cmd == "PilcrowLeft"),
-        "List" => v.list(Some(ListKind::Bullets)),
-        "ListOrdered" => v.list(Some(ListKind::Numbers)),
-        "IndentDecrease" => v.indent(-1),
-        "IndentIncrease" => v.indent(1),
-        "Page break" => v.page_break(),
-        "Show markup" => v.show_markup(!v.markup_shown()),
-        "Accept all" | "Reject all" => {
-            v.resolve_revisions(cmd == "Accept all");
-        }
-        "Track" => v.set_tracking(!v.tracking()),
-        "Page number" => v.insert_page_field("PAGE"),
-        "Done" => v.exit_header_footer(),
-        "Remove" => v.remove_header_footer(),
-        "Row above" | "Row below" => v.table_op(TableOp::InsertRow {
-            below: cmd == "Row below",
-        }),
-        "Column left" | "Column right" => v.table_op(TableOp::InsertColumn {
-            right: cmd == "Column right",
-        }),
-        "Delete row" => v.table_op(TableOp::DeleteRow),
-        "Delete column" => v.table_op(TableOp::DeleteColumn),
-        "Delete table" => v.table_op(TableOp::Delete),
-        "All" | "Outside" | "None" => v.table_op(TableOp::Borders(match cmd {
-            "All" => BorderScope::All,
-            "Outside" => BorderScope::Outside,
-            _ => BorderScope::None,
-        })),
-        "Reset size" => v.reset_image_size(),
-        "Portrait" | "Landscape" => v.set_page_setup(&|s| {
-            let landscape = cmd == "Landscape";
-            if s.landscape != landscape {
-                std::mem::swap(&mut s.page_width, &mut s.page_height);
-                s.landscape = landscape
-            }
-        }),
-        _ => {
-            if let Some(id) = cmd.strip_prefix("Delete comment ") {
-                comment_step(v, id, false)?;
-                office_word::remove_comment(&mut v.doc, id);
-                return Ok(());
-            }
-            if let Some((tag, value)) = cmd.split_once([' ', ':']) {
-                match tag {
-                    "Color" => v.set_color(value),
-                    "Style" => v.set_style(value),
-                    "Font" => v.set_font(value),
-                    "Spacing" => v.line_spacing(value.parse()?),
-                    "Highlight" => v.set_highlight(value),
-                    "Table" => {
-                        let n = value.split_whitespace().next().unwrap().parse()?;
-                        v.insert_table(n, n)
-                    }
-                    "Paper" => v.set_page_setup(&|s| {
-                        let (mut a, mut b) = match value {
-                            "A4" => (11906, 16838),
-                            "A3" => (16838, 23811),
-                            "Legal" => (12240, 20160),
-                            _ => (12240, 15840),
-                        };
-                        if s.landscape {
-                            std::mem::swap(&mut a, &mut b)
-                        }
-                        s.page_width = Emu::from_twips(a);
-                        s.page_height = Emu::from_twips(b)
-                    }),
-                    "Revision" => {
-                        v.select_revision(value.parse()?);
-                    }
-                    "Accept" | "Reject" => {
-                        ensure!(
-                            v.resolve_revision(value.parse()?, tag == "Accept") > 0,
-                            "Couldn’t match both ends of this change. It remains unchanged."
-                        );
-                    }
-                    _ => {}
-                }
-            }
-        }
+    if let Some(id) = cmd.strip_prefix("Delete comment ") {
+        return crate::word_comments::remove(v, id);
     }
-    Ok(())
-}
-// Host-owned undo data contains only the comment and its paragraph markers.
-// Preserve the exact IDs and insertion points even after another comment is deleted.
-type Markers = Vec<(usize, usize, office_core::model::Inline)>;
-fn comment_step(v: &mut WordView, id: &str, added: bool) -> Result<()> {
-    use office_core::{
-        model::{Block, Inline},
-        xml::ns,
-    };
-    let word = office_word::word(&v.doc).ok_or_else(|| anyhow::anyhow!("No Word layer"))?;
-    let c = word
-        .comments
-        .iter()
-        .find(|c| c.id == id)
-        .ok_or_else(|| anyhow::anyhow!("No such comment"))?;
-    let mut markers = Markers::new();
-    for (i, b) in v.body().iter().enumerate() {
-        let Block::Paragraph(p) = b else { continue };
-        for (j, item) in p.content.iter().enumerate() {
-            let Inline::Raw { xml } = item else { continue };
-            if ((xml.is(ns::W, "commentRangeStart") || xml.is(ns::W, "commentRangeEnd"))
-                && xml.attr_ns(ns::W, "id") == Some(id))
-                || (xml.is(ns::W, "r")
-                    && xml
-                        .child(ns::W, "commentReference")
-                        .is_some_and(|m| m.attr_ns(ns::W, "id") == Some(id)))
-            {
-                markers.push((i, j, item.clone()))
-            }
-        }
+    if let Some(n) = cmd
+        .strip_prefix("Table:")
+        .and_then(|s| s.split_whitespace().next()?.parse::<u32>().ok())
+    {
+        return crate::word_commands::WordCommand::InsertTable { rows: n, cols: n }
+            .run(v)
+            .map(drop);
     }
-    ensure!(
-        markers.len() == 3,
-        "Only comments anchored in the document body can be removed here"
-    );
-    v.record_external(serde_json::to_string(&(added, c, markers))?);
+    if let Some(c) = crate::word_commands::WordCommand::parse(cmd, v) {
+        c.run(v)?;
+    }
     Ok(())
 }
 pub fn history(v: &mut WordView, undo: bool) {
-    use office_core::model::{Block, Body};
-    if !(if undo { v.undo() } else { v.redo() }) {
-        return;
-    }
-    for step in v.take_external_steps() {
-        if let Ok((added, comment, markers)) =
-            serde_json::from_str::<(bool, office_word::Comment, Markers)>(&step)
-        {
-            if added == undo {
-                office_word::remove_comment(&mut v.doc, &comment.id)
-            } else if let Body::Flow { blocks } = &mut v.doc.body {
-                for (i, j, item) in markers {
-                    if let Some(Block::Paragraph(p)) = blocks.get_mut(i) {
-                        p.content.insert(j.min(p.content.len()), item)
-                    }
-                }
-                office_word::word_mut(&mut v.doc).comments.push(comment);
-            }
-        }
-    }
+    crate::word_comments::history(v, undo)
 }
 fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
     let number = |lo: f64, hi: f64| -> Result<f64> {
@@ -459,53 +327,14 @@ fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
     };
     match name {
         "Comment" => {
-            ensure!(!value.trim().is_empty(), "Enter a comment");
-            use office_core::model::{Block, Body};
-            use office_engine::text;
-            let (a, b) = v.selection().ordered();
-            let state = v.state();
-            ensure!(
-                state.header_footer.is_none()
-                    && state.note.is_none()
-                    && a.path.depth() == 0
-                    && b.path.depth() == 0
-                    && a != b,
-                "Select text in the document body"
-            );
-            let start = a.path.block() as usize;
-            let end = b.path.block() as usize;
-            ensure!(
-                matches!(v.body().get(end), Some(Block::Paragraph(_))),
-                "Select a body paragraph"
-            );
-            let id = office_word::add_comment(&mut v.doc, start, "Writan GPUI", None, None, value)
-                .ok_or_else(|| anyhow::anyhow!("Select a body paragraph"))?;
-            // add_comment wraps an entire paragraph. Move its three newly created
-            // markers onto the selected run boundaries, including across paragraphs.
-            if let Body::Flow { blocks } = &mut v.doc.body {
-                let Block::Paragraph(p) = &mut blocks[start] else {
-                    unreachable!()
-                };
-                let reference = p.content.pop().unwrap();
-                let close = p.content.pop().unwrap();
-                let open = p.content.remove(0);
-                let left = text::boundary(p, a.offset);
-                let Block::Paragraph(p) = &mut blocks[end] else {
-                    unreachable!()
-                };
-                let right = text::boundary(p, b.offset);
-                p.content.splice(right..right, [close, reference]);
-                let Block::Paragraph(p) = &mut blocks[start] else {
-                    unreachable!()
-                };
-                p.content.insert(left, open);
-            }
-            comment_step(v, &id, true)?;
-            let marker = text::OBJECT.len_utf8() as u32;
-            v.set_selection(Selection {
-                anchor: Pos::new(a.path, a.offset + marker),
-                focus: Pos::new(b.path, b.offset + if start == end { marker } else { 0 }),
-            });
+            let name = crate::word_author::author();
+            let name = if name.is_empty() { "Author" } else { &name };
+            crate::word_comments::add(v, name, &crate::word_author::now(), value)?;
+        }
+        _ if name.starts_with("Reply ") => {
+            let author = crate::word_author::author();
+            let author = if author.is_empty() { "Author" } else { &author };
+            crate::word_comments::reply(v, &name[6..], author, &crate::word_author::now(), value)?;
         }
         "Link" => {
             if value.is_empty() {
@@ -518,19 +347,10 @@ fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
                 v.set_link(&format!("https://{value}"))
             }
         }
-        "Equation" => {
-            let pt = v.state().size.unwrap_or(22) as f64 / 2.;
-            let eq = office_math::tex_to_omml(value, false, pt, 0, office_math::OmmlTarget::Word)
-                .map_err(anyhow::Error::msg)?;
-            let spec =
-                serde_json::json!({"latex":value,"display":false,"fontSizePt":pt,"color":"000000"});
-            ensure!(
-                v.insert_math(
-                    &format!("{}{spec}", office_word::view::LATEX_MATH_PREFIX),
-                    &eq.xml
-                ),
-                "Cannot insert equation"
-            );
+        "Equation" => crate::word_commands::equation(v, value)?,
+        "Your name" => {
+            crate::word_author::set_author(value)?;
+            v.set_author(value)
         }
         "Custom color" => {
             let hex = value.trim_start_matches('#');

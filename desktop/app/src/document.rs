@@ -25,6 +25,34 @@ pub struct Tab {
     pub page: usize,
     pub marked: Option<std::ops::Range<usize>>,
     pub caret_rect: Option<gpui::Bounds<gpui::Pixels>>,
+    pub gesture: Option<crate::word_pointer::Gesture>,
+    summary: std::cell::RefCell<Summary>,
+    pub spelling: crate::word_spelling::Spelling,
+    pub menu: Option<crate::word_spelling::WordMenu>,
+    /// The inspector's highlight colors are showing.
+    pub highlight_open: bool,
+    /// The table size grid, with the size under the pointer.
+    pub table_picker: Option<(u32, u32)>,
+    /// How many tracked changes the inspector lists.
+    pub revisions_shown: usize,
+    /// The comment thread shown as active.
+    pub active_comment: Option<String>,
+    /// What the comment highlights were drawn from.
+    pub comment_marks: Option<crate::word_comments::MarksKey>,
+    pub blink: crate::word_caret::Blink,
+    pub hover: Option<crate::word_hover::Hover>,
+    pub hover_generation: u64,
+    pub link_boxes: Option<crate::word_hover::LinkBoxes>,
+}
+
+/// Whole-document reads the footer and inspector show on every frame. On the
+/// 300-page fixture the word count takes about 1 ms and the tracked change
+/// list 0.2 ms, so scrolling reuses them until the document changes.
+#[derive(Default)]
+pub struct Summary {
+    revision: Option<u64>,
+    pub words: usize,
+    pub revisions: Vec<office_word::Revision>,
 }
 
 impl Tab {
@@ -47,6 +75,19 @@ impl Tab {
             page: 0,
             marked: None,
             caret_rect: None,
+            gesture: None,
+            summary: Default::default(),
+            spelling: Default::default(),
+            menu: None,
+            highlight_open: false,
+            table_picker: None,
+            revisions_shown: 50,
+            active_comment: None,
+            comment_marks: None,
+            blink: Default::default(),
+            hover: None,
+            hover_generation: 0,
+            link_boxes: None,
         }
     }
     pub fn open(path: &Path) -> Result<Self> {
@@ -77,6 +118,18 @@ impl Tab {
             links,
             ..Self::blank()
         })
+    }
+    /// The word count and tracked changes, read again only after an edit.
+    pub fn summary(&self) -> std::cell::Ref<'_, Summary> {
+        let revision = self.doc.revision();
+        if self.summary.borrow().revision != Some(revision) {
+            *self.summary.borrow_mut() = Summary {
+                revision: Some(revision),
+                words: self.doc.word_count(),
+                revisions: self.doc.revisions(),
+            };
+        }
+        self.summary.borrow()
     }
     pub fn title(&self) -> String {
         Path::new(&self.name)
@@ -216,4 +269,21 @@ fn save_reopen_and_external_change() -> Result<()> {
     assert!(tab.doc.is_dirty());
     assert_eq!(std::fs::read(path)?, b"newer");
     Ok(())
+}
+
+#[test]
+fn summary_follows_edits_undo_and_review() {
+    let mut tab = Tab::blank();
+    tab.doc.insert_text("one two");
+    assert_eq!(tab.summary().words, 2);
+    tab.doc.insert_text(" three");
+    assert_eq!(tab.summary().words, 3);
+    assert!(tab.doc.undo());
+    assert_eq!(tab.summary().words, 2);
+    tab.doc.set_tracking(true);
+    tab.doc.insert_text(" four");
+    assert_eq!(tab.summary().revisions.len(), 1);
+    tab.doc.resolve_revisions(true);
+    assert!(tab.summary().revisions.is_empty());
+    assert_eq!(tab.summary().words, 3);
 }

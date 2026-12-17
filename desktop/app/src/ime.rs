@@ -47,6 +47,7 @@ impl Tab {
         composing: bool,
         selected: Option<Range<usize>>,
     ) {
+        self.stamp();
         let marked = self.marked.take();
         if let Some(r) = range.or(marked) {
             self.select_units(r)

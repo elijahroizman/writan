@@ -145,6 +145,33 @@ fn comments_come_and_go() {
     assert_eq!(texts(&again), ["Look at this.", "And this."]);
 }
 
+#[test]
+fn replies_and_resolved_threads_survive_save() {
+    let mut doc = word_doc(vec![Paragraph::text("Look at this."), Paragraph::text("And this.")]);
+    let id = add_comment(&mut doc, 0, "Ada", None, None, "Nice.").unwrap();
+    let other = add_comment(&mut doc, 1, "Bob", None, None, "Hmm.").unwrap();
+    let reply = add_reply(&mut doc, &id, "Bob", Some("2026-12-17T01:02:03Z"), "Agreed.").unwrap();
+    assert!(add_reply(&mut doc, "missing", "Bob", None, "No.").is_none());
+    assert!(set_comment_done(&mut doc, &id, true));
+    let back = round_trip(&doc);
+    let pkg = back.package.as_ref().unwrap();
+    let ex = String::from_utf8_lossy(pkg.part("word/commentsExtended.xml").unwrap()).into_owned();
+    assert!(ex.contains("w15:paraIdParent") && ex.contains("w15:done=\"1\""), "{ex}");
+    let w = word(&back).unwrap();
+    let get = |i: &str| w.comments.iter().find(|c| c.id == i).unwrap();
+    assert_eq!(get(&reply).parent.as_deref(), Some(id.as_str()));
+    assert!(get(&id).done && !get(&reply).done && !get(&other).done);
+    assert_eq!(get(&reply).text(), "Agreed.");
+    assert_eq!(commented_text(&back, &reply).trim(), "Look at this.");
+    // Opening it again keeps the thread without rewriting it differently.
+    let mut again = round_trip(&back);
+    let w = word(&again).unwrap();
+    assert_eq!(w.comments.iter().find(|c| c.id == reply).unwrap().parent.as_deref(), Some(id.as_str()));
+    assert!(set_comment_done(&mut again, &id, false));
+    let w = word(&round_trip(&again)).unwrap().clone();
+    assert!(!w.comments.iter().any(|c| c.done));
+}
+
 fn tracked() -> Document {
     let body = r#"<w:p><w:r><w:t xml:space="preserve">Keep </w:t></w:r><w:ins w:id="1" w:author="Ada" w:date="2026-10-21T09:00:00Z"><w:r><w:t>added </w:t></w:r></w:ins><w:del w:id="2" w:author="Bob"><w:r><w:delText>gone </w:delText></w:r></w:del><w:r><w:rPr><w:b/><w:rPrChange w:id="3" w:author="Ada"><w:rPr/></w:rPrChange></w:rPr><w:t>bold</w:t></w:r></w:p><w:p><w:pPr><w:rPr><w:del w:id="4" w:author="Bob"/></w:rPr></w:pPr><w:r><w:t>joined </w:t></w:r></w:p><w:p><w:r><w:t>next</w:t></w:r></w:p>"#;
     with_markup(body, &[])

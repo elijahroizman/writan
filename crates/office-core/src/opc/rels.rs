@@ -29,6 +29,7 @@ pub mod kind {
         match kind {
             CORE_PROPERTIES => "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties".into(),
             THUMBNAIL => "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail".into(),
+            "commentsExtended" => "http://schemas.microsoft.com/office/2011/relationships/commentsExtended".into(),
             _ => format!("http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"),
         }
     }

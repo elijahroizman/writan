@@ -35,6 +35,16 @@ mod pdf_selection;
 mod presentation;
 mod probe;
 mod ui;
+mod word_author;
+mod word_caret;
+mod word_commands;
+mod word_comments;
+mod word_hover;
+mod word_keys;
+mod word_picture;
+mod word_pointer;
+mod word_print;
+mod word_spelling;
 use document::Tab;
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -502,6 +512,7 @@ impl Workspace {
                 }
             }
             "Recognize text" => return self.recognize(window, cx),
+            "Print" | "Print…" => return self.print(window, cx),
             "Open" => return self.choose(window, cx),
             "Save"
             | "Save As"
@@ -680,10 +691,14 @@ impl Workspace {
                 return;
             }
         }
+        // Control+Alt is AltGr on Windows and Linux, which types characters.
+        let altgr = !cfg!(target_os = "macos") && key.modifiers.control && key.modifiers.alt;
         if key.modifiers.platform || key.modifiers.control {
             let cmd = match key.key.as_str() {
+                _ if altgr && key.key != "o" => "",
                 "o" if key.modifiers.alt => "Recognize text",
                 "o" => "Open",
+                "p" => "Print",
                 "t" if key.modifiers.shift => "Reopen",
                 "t" => "Home",
                 "d" if key.modifiers.shift => "Duplicate tab",
@@ -719,34 +734,11 @@ impl Workspace {
             return;
         }
         if let Some(tab) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
-            if !key.modifiers.control
-                && !key.modifiers.platform
-                && !matches!(
-                    key.key.as_str(),
-                    "escape"
-                        | "enter"
-                        | "backspace"
-                        | "delete"
-                        | "tab"
-                        | "left"
-                        | "right"
-                        | "up"
-                        | "down"
-                        | "home"
-                        | "end"
-                        | "pageup"
-                        | "pagedown"
-                )
-            {
+            if !tab.key(key, w, cx) {
                 return;
             }
             tab.marked = None;
-            if key.key == "escape" {
-                tab.doc.exit_header_footer()
-            } else {
-                tab.key(key, w, cx);
-                cx.stop_propagation();
-            }
+            cx.stop_propagation();
             self.status.clear();
             self.text_input_changed(w, cx)
         }
@@ -768,12 +760,19 @@ impl Workspace {
                         return;
                     };
                     tab.marked = None;
+                    tab.menu = None;
+                    tab.hover = None;
                     this.focus.focus(w, cx);
-                    tab.pointer(
-                        e.position,
-                        Some(e),
-                        this.bounds,
+                    let at = e.position - this.bounds.origin;
+                    tab.press(
                         &mut Host(w.text_system().clone()),
+                        word_pointer::Press {
+                            x: f32::from(at.x).into(),
+                            y: f32::from(at.y).into(),
+                            shift: e.modifiers.shift,
+                            count: e.click_count as u32,
+                        },
+                        f32::from(this.bounds.size.width).into(),
                     );
                     if (e.modifiers.control || e.modifiers.platform)
                         && let Some(url) = tab.doc.link()
@@ -784,24 +783,55 @@ impl Workspace {
                     {
                         cx.open_url(&url);
                     }
+                    // Double-clicking an equation opens it for editing, as on main.
+                    if e.click_count == 2 && tab.doc.state().math_tag.is_some() {
+                        return this.action("Equation", w, cx);
+                    }
                     this.redraw(w, cx)
                 }),
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
+                if !e.dragging() {
+                    let at = e.position - this.bounds.origin;
+                    return this.word_hover(f32::from(at.x).into(), f32::from(at.y).into(), w, cx);
+                }
                 if this.dragging && e.dragging() {
                     let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) else {
                         return;
                     };
-                    tab.pointer(
-                        e.position,
-                        None,
-                        this.bounds,
+                    let at = e.position - this.bounds.origin;
+                    let size = this.bounds.size;
+                    if tab.drag_to(
                         &mut Host(w.text_system().clone()),
-                    );
-                    this.redraw(w, cx)
+                        f32::from(at.x).into(),
+                        f32::from(at.y).into(),
+                        f32::from(size.width).into(),
+                        f32::from(size.height).into(),
+                    ) {
+                        this.redraw(w, cx)
+                    }
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                    let at = e.position - this.bounds.origin;
+                    this.word_context(f32::from(at.x).into(), f32::from(at.y).into(), w, cx)
+                }),
+            )
             .on_scroll(cx.listener(|this, e: &ScrollEvent, w, cx| {
+                if let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) {
+                    tab.hover = None;
+                }
+                if (e.modifiers.control || e.modifiers.platform)
+                    && let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut)
+                {
+                    let precise = matches!(e.delta, ScrollDelta::Pixels(_));
+                    let dy = f32::from(e.delta.pixel_delta(px(32.)).y) as f64;
+                    let y = f32::from((e.position - this.bounds.origin).y) as f64;
+                    tab.wheel_zoom(dy, precise, y);
+                    return this.redraw(w, cx);
+                }
                 this.scroll_word(e.delta.pixel_delta(px(32.)), w, cx)
             }))
             .child(
@@ -818,12 +848,26 @@ impl Workspace {
                             if let Some(tab) =
                                 this.tabs.get_mut(this.active).and_then(File::word_mut)
                             {
-                                tab.paint(bounds, w, cx)
+                                tab.paint(bounds, w, cx);
+                                this.spelling_tick(w, cx);
+                                this.caret_tick(w, cx)
                             }
                         });
                     },
                 )
                 .size_full(),
+            )
+            .children(
+                self.tabs
+                    .get(self.active)
+                    .and_then(File::word)
+                    .and_then(|t| self.word_menu(t, cx)),
+            )
+            .children(
+                self.tabs
+                    .get(self.active)
+                    .and_then(File::word)
+                    .and_then(|t| self.word_tooltip(t)),
             )
             .into_any_element()
     }

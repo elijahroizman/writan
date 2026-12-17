@@ -51,6 +51,12 @@ pub struct Comment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
     pub blocks: Vec<Block>,
+    /// The comment this one answers, by id (commentsExtended.xml's paraIdParent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// The thread is resolved (commentsExtended.xml's done).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
 }
 
 impl Comment {
@@ -65,6 +71,29 @@ pub const FOOTNOTES: &str = "footnotes";
 pub const ENDNOTES: &str = "endnotes";
 pub const COMMENTS: &str = "comments";
 const COMMENTS_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
+pub const COMMENTS_EX: &str = "commentsExtended";
+const COMMENTS_EX_TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml";
+
+/// The `w14:paraId` of a comment element's last paragraph, which threads it.
+fn last_para_id(el: &Element) -> Option<String> {
+    el.elements().filter(|e| e.is(ns::W, "p")).last()?.attr_ns(ns::W14, "paraId").map(str::to_string)
+}
+
+/// A paragraph id for a comment that has none, from its id, below 0x80000000 as Word wants,
+/// and unlike any in `taken`.
+fn comment_para_id(id: &str, taken: &std::collections::HashSet<String>) -> String {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in format!("comment:{id}").bytes() {
+        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    loop {
+        let out = format!("{:08X}", h % 0x7fff_fffe + 1);
+        if !taken.contains(&out) {
+            return out;
+        }
+        h = h.wrapping_mul(0x0100_0193).wrapping_add(1);
+    }
+}
 
 /// The document's headers and footers, in relationship order.
 pub fn read_headers(doc: &mut Document) -> Result<Vec<Story>> {
@@ -106,17 +135,47 @@ pub fn read_notes(doc: &mut Document) -> Result<Vec<Note>> {
 pub fn read_comments(doc: &mut Document) -> Result<Vec<Comment>> {
     let Some(part) = related_part(doc, COMMENTS)? else { return Ok(Vec::new()) };
     let xml = doc.package.as_ref().unwrap().xml(&part)?;
+    // commentsExtended.xml: which comment answers which, and which threads are done.
+    let mut ex = std::collections::HashMap::new();
+    if let Some(ex_part) = related_part(doc, COMMENTS_EX)? {
+        let ex_xml = doc.package.as_ref().unwrap().xml(&ex_part)?;
+        for c in ex_xml.root.children_named(ns::W15, "commentEx") {
+            if let Some(id) = c.attr_ns(ns::W15, "paraId") {
+                let parent = c.attr_ns(ns::W15, "paraIdParent").map(str::to_string);
+                ex.insert(id.to_string(), (parent, c.attr_ns(ns::W15, "done") == Some("1")));
+            }
+        }
+    }
     let mut out = Vec::new();
+    let mut para_ids = Vec::new();
     for c in xml.root.children_named(ns::W, "comment") {
         let attr = |k: &str| c.attr_ns(ns::W, k).map(str::to_string);
         let Some(id) = attr("id") else { continue };
+        para_ids.push(last_para_id(c));
         out.push(Comment {
             id,
             author: attr("author").unwrap_or_default(),
             initials: attr("initials"),
             date: attr("date"),
             blocks: read_blocks_in(doc, &part, c)?,
+            parent: None,
+            done: false,
         });
+    }
+    let by_para: std::collections::HashMap<&str, String> =
+        para_ids.iter().zip(&out).filter_map(|(p, c)| Some((p.as_deref()?, c.id.clone()))).collect();
+    let mut threaded = Vec::with_capacity(out.len());
+    for (c, p) in out.iter().zip(&para_ids) {
+        let Some((parent, done)) = p.as_deref().and_then(|p| ex.get(p)) else {
+            threaded.push((None, false));
+            continue;
+        };
+        let parent = parent.as_deref().and_then(|p| by_para.get(p)).filter(|id| **id != c.id).cloned();
+        threaded.push((parent, *done));
+    }
+    for (c, (parent, done)) in out.iter_mut().zip(threaded) {
+        c.parent = parent;
+        c.done = done;
     }
     Ok(out)
 }
@@ -226,6 +285,45 @@ pub fn write_comments(doc: &Document, pkg: &mut Package, comments: &[Comment], b
             el.children = write_blocks(doc, pkg, &part, &non_empty(&c.blocks))?.into_iter().map(Node::Element).collect();
         }
         kept.push(el);
+    }
+    // Threads and resolved comments go in commentsExtended.xml, keyed by each comment's last
+    // paragraph id. Give a comment without one an id first.
+    let ex_part = pkg.related(&main, COMMENTS_EX)?.into_iter().next().map(|(_, p)| p).filter(|p| pkg.has(p));
+    let threaded = comments.iter().any(|c| c.parent.is_some() || c.done);
+    if threaded || ex_part.is_some() {
+        let mut taken: std::collections::HashSet<String> = kept.iter().filter_map(last_para_id).collect();
+        let mut para_of = std::collections::HashMap::new();
+        for (c, el) in comments.iter().zip(kept.iter_mut()) {
+            if el.elements().all(|e| !e.is(ns::W, "p")) {
+                el.children.push(Node::Element(Element::new(ns::W, "p")));
+            }
+            let id = match last_para_id(el) {
+                Some(id) => id,
+                None => {
+                    let id = comment_para_id(&c.id, &taken);
+                    taken.insert(id.clone());
+                    if let Some(p) = el.elements_mut().filter(|e| e.is(ns::W, "p")).last() {
+                        p.set_attr(ns::W14, "paraId", &id);
+                    }
+                    id
+                }
+            };
+            para_of.insert(c.id.clone(), id);
+        }
+        xml.root.declare(Some("w14"), ns::W14);
+        let part = ex_part.unwrap_or_else(|| "word/commentsExtended.xml".to_string());
+        let mut root = Element::new(ns::W15, "commentsEx");
+        root.declare(Some("w15"), ns::W15);
+        for c in comments {
+            let mut ex = Element::new(ns::W15, "commentEx").with_attr(ns::W15, "paraId", &para_of[&c.id]);
+            if let Some(parent) = c.parent.as_ref().and_then(|p| para_of.get(p)) {
+                ex.set_attr(ns::W15, "paraIdParent", parent);
+            }
+            ex.set_attr(ns::W15, "done", if c.done { "1" } else { "0" });
+            root.children.push(Node::Element(ex));
+        }
+        pkg.put_xml(&part, &XmlDoc::new(root), COMMENTS_EX_TYPE);
+        pkg.relate(&main, COMMENTS_EX, &part)?;
     }
     xml.root.children = kept.into_iter().map(Node::Element).collect();
     pkg.put_xml(&part, &xml, COMMENTS_TYPE);
