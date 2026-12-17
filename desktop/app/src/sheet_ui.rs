@@ -6,6 +6,7 @@ use crate::sheet::{
     SheetCmd, Zoom,
 };
 use crate::sheet_formula as formula;
+use gpui_component::Sizable as _;
 use gpui_component::input::{InputEvent, Textarea};
 use office_core::model::{CellRef, ChartGrouping, ChartKind};
 use office_sheets::view::ChartPatch;
@@ -338,7 +339,50 @@ impl Workspace {
         if right {
             body = body.child(self.sheet_inspector(w, cx));
         }
-        body.when_some(self.sheet_menu(cx), |b, m| b.child(m))
+        // The text box binds Enter, Escape, arrows and Tab to its own actions,
+        // which run before key listeners. Take them on the way down while a cell
+        // is being typed into, and pass the rest on.
+        fn key(name: &str, modifiers: Modifiers) -> Keystroke {
+            Keystroke {
+                modifiers,
+                key: name.into(),
+                key_char: None,
+            }
+        }
+        fn take(a: &mut Workspace, k: Keystroke, w: &mut Window, cx: &mut Context<Workspace>) {
+            if a.busy || !a.sheet_editing(w, cx) || !a.sheet_editor_key(&k, w, cx) {
+                cx.propagate()
+            }
+        }
+        use gpui_component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, OutdentInline};
+        let none = Modifiers::default();
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        body.capture_action(cx.listener(|a, e: &Enter, w, cx| {
+            let modifiers = Modifiers {
+                shift: e.shift,
+                control: e.secondary && !cfg!(target_os = "macos"),
+                platform: e.secondary && cfg!(target_os = "macos"),
+                ..Default::default()
+            };
+            take(a, key("enter", modifiers), w, cx)
+        }))
+        .capture_action(
+            cx.listener(move |a, _: &Escape, w, cx| take(a, key("escape", none), w, cx)),
+        )
+        .capture_action(cx.listener(move |a, _: &MoveUp, w, cx| take(a, key("up", none), w, cx)))
+        .capture_action(
+            cx.listener(move |a, _: &MoveDown, w, cx| take(a, key("down", none), w, cx)),
+        )
+        .capture_action(
+            cx.listener(move |a, _: &IndentInline, w, cx| take(a, key("tab", none), w, cx)),
+        )
+        .capture_action(
+            cx.listener(move |a, _: &OutdentInline, w, cx| take(a, key("tab", shift), w, cx)),
+        )
+        .when_some(self.sheet_menu(cx), |b, m| b.child(m))
     }
 
     fn sheet_sidebar(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -620,8 +664,10 @@ impl Workspace {
                         Textarea::new(&e.input)
                             .appearance(false)
                             .bordered(false)
+                            .with_size(gpui_component::Size::XSmall)
                             .px(px(2.))
                             .py(px(0.))
+                            .line_height(px((size * 1.15) as f32))
                             .text_size(px(size as f32))
                             .min_w(px((w - 4.).max(20.) as f32)),
                     )
