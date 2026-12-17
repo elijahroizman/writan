@@ -386,6 +386,15 @@ impl Workspace {
         if self.dialog.is_some() || self.presentation.is_some() || self.busy {
             return;
         }
+        // A Word field (the equation editor, a comment) keeps its keys.
+        if self.word_field_key(key, w, cx) {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if self.word_field_open(w, cx) {
+            return;
+        }
         if self.palette.is_none() {
             if self.shortcut_key(key, w, cx) {
                 cx.stop_propagation();

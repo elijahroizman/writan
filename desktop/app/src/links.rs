@@ -295,7 +295,93 @@ impl File {
         Ok(())
     }
 }
+/// A linked range or chart as the inspector's Linked Excel section lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkRow {
+    pub index: usize,
+    pub tag: String,
+    pub label: String,
+    pub workbook: String,
+    pub chart: bool,
+    /// Live while its workbook is open, else on disk, else offline, as on main.
+    pub status: &'static str,
+    pub auto: bool,
+    /// The workbook is open or on disk, so it can be opened.
+    pub source: bool,
+}
+
 impl Workspace {
+    /// The active document's links that are still in it.
+    pub fn excel_links(&self) -> Vec<LinkRow> {
+        let Some(file) = self.tabs.get(self.active) else {
+            return vec![];
+        };
+        let Ok((links, tags)) = file.excel() else {
+            return vec![];
+        };
+        links
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| tags.contains(&tag(l)))
+            .map(|(i, l)| {
+                let path = l["workbookPath"].as_str().unwrap_or_default();
+                let open = !path.is_empty()
+                    && self.tabs.iter().any(|t| {
+                        t.workbook().is_some() && t.path().and_then(|p| p.to_str()) == Some(path)
+                    });
+                // A path the document names is never read for this, as on main.
+                let disk = !path.is_empty();
+                let label = match l["kind"].as_str() {
+                    Some("range") => format!(
+                        "{}!{}",
+                        l["sheet"].as_str().unwrap_or("?"),
+                        l["range"].as_str().unwrap_or("A1")
+                    ),
+                    _ => l["chartTitle"].as_str().map(str::to_owned).unwrap_or_else(|| {
+                        format!("Chart {}", l["chartIndex"].as_u64().unwrap_or(0) + 1)
+                    }),
+                };
+                LinkRow {
+                    index: i,
+                    tag: tag(l),
+                    label,
+                    workbook: l["workbookName"].as_str().unwrap_or("Workbook").to_owned(),
+                    chart: l["kind"].as_str() == Some("chart"),
+                    status: if open {
+                        "Live"
+                    } else if disk {
+                        "On disk"
+                    } else {
+                        "Offline"
+                    },
+                    auto: links.watching.contains_key(&i),
+                    source: open || disk,
+                }
+            })
+            .collect()
+    }
+    /// Shows the link's workbook: its tab, or opens it from disk, as main's Source.
+    pub fn open_excel_source(
+        &mut self,
+        index: usize,
+        w: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(path) = self
+            .tabs
+            .get(self.active)
+            .and_then(|f| f.excel().ok())
+            .and_then(|(links, _)| {
+                links.records.get(index)?["workbookPath"]
+                    .as_str()
+                    .map(std::path::PathBuf::from)
+            })
+        else {
+            return;
+        };
+        self.open(vec![path], w, cx)
+    }
     pub fn excel_menu(&self) -> Vec<(String, String)> {
         let mut entries = vec![];
         if let Some(file) = self.tabs.get(self.active)

@@ -285,16 +285,87 @@ impl WordCommand {
     }
 }
 
-/// The JSON stored after the LaTeX tag prefix on an equation.
-fn latex_spec(tag: &str) -> Option<serde_json::Value> {
-    serde_json::from_str(tag.strip_prefix(office_word::view::LATEX_MATH_PREFIX)?).ok()
+/// An equation as main's LaTeX tag stores it (src/math/latexTag.ts).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spec {
+    pub latex: String,
+    pub display: bool,
+    pub font_size_pt: f64,
+    /// `#RRGGBB`.
+    pub color: String,
+}
+
+impl Spec {
+    /// The spec in a `writan:latex:` tag, as main's parseLatexTag reads it.
+    pub fn parse(tag: &str) -> Option<Spec> {
+        let raw = tag
+            .strip_prefix(office_word::view::LATEX_MATH_PREFIX)?
+            .trim();
+        let v: serde_json::Value = serde_json::from_str(raw).ok()?;
+        Some(Spec {
+            latex: v["latex"].as_str()?.to_owned(),
+            display: v["display"].as_bool().unwrap_or(false),
+            font_size_pt: v["fontSizePt"]
+                .as_f64()
+                .filter(|n| n.is_finite() && *n > 0.)
+                .unwrap_or(12.),
+            color: Spec::color_of(v["color"].as_str().unwrap_or("#000000")),
+        })
+    }
+
+    /// Main's normalizeHexColor: `#RRGGBB` in capitals, from six or three
+    /// digits with or without `#`, or black.
+    pub fn color_of(s: &str) -> String {
+        let hex = s.trim().trim_start_matches('#');
+        let hex = match hex.len() {
+            3 => hex.chars().flat_map(|c| [c, c]).collect(),
+            _ => hex.to_owned(),
+        };
+        if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            format!("#{}", hex.to_ascii_uppercase())
+        } else {
+            "#000000".into()
+        }
+    }
+
+    /// The size main draws and writes: 6 to 144 points.
+    pub fn size(&self) -> f64 {
+        if self.font_size_pt.is_finite() {
+            self.font_size_pt.clamp(6., 144.)
+        } else {
+            12.
+        }
+    }
+
+    fn rgb(&self) -> u32 {
+        u32::from_str_radix(&self.color[1..], 16).unwrap_or(0)
+    }
+
+    /// Main's encodeLatexTag, with the preview's size in pixels and the
+    /// fingerprint of the equation's text, which tells when Word changed it.
+    pub fn tag(&self, size: Option<(f64, f64)>, fingerprint: &str) -> String {
+        let round = |n: f64| (n * 10.).round() / 10.;
+        let mut v = serde_json::json!({
+            "v": 1,
+            "latex": self.latex,
+            "display": self.display,
+            "fontSizePt": round(self.size()),
+            "color": self.color,
+        });
+        if let Some((w, h)) = size.filter(|(w, h)| *w > 0. && *h > 0.) {
+            v["w"] = round(w).into();
+            v["h"] = round(h).into();
+        }
+        v["f"] = fingerprint.into();
+        format!("{}{v}", office_word::view::LATEX_MATH_PREFIX)
+    }
 }
 
 /// What the equation dialog starts with: the selected equation's LaTeX, or
 /// selected text on one short line, as main does.
 pub fn equation_source(v: &mut WordView) -> String {
-    if let Some(spec) = v.state().math_tag.as_deref().and_then(latex_spec) {
-        return spec["latex"].as_str().unwrap_or_default().to_owned();
+    if let Some(spec) = v.state().math_tag.as_deref().and_then(Spec::parse) {
+        return spec.latex;
     }
     if !v.state().has_selection {
         return String::new();
@@ -308,30 +379,30 @@ pub fn equation_source(v: &mut WordView) -> String {
     }
 }
 
-/// Inserts an equation, or replaces the selected one keeping its size,
-/// color and display mode.
-pub fn equation(v: &mut WordView, latex: &str) -> Result<()> {
-    ensure!(!latex.trim().is_empty(), "Enter an equation");
-    let s = v.state();
-    let existing = s.math_tag.as_deref().and_then(latex_spec);
-    let (display, pt, color) = match &existing {
-        Some(spec) => (
-            spec["display"].as_bool().unwrap_or(false),
-            spec["fontSizePt"].as_f64().unwrap_or(11.),
-            spec["color"].as_str().unwrap_or("#000000").to_owned(),
-        ),
-        None => (
-            false,
-            s.size.map_or(12., |n| (n as f64 / 2. * 10.).round() / 10.),
-            format!("#{}", s.color.as_deref().unwrap_or("000000")),
-        ),
+/// Inserts an equation, or with `edit` replaces the selected one.
+pub fn equation(v: &mut WordView, spec: &Spec, edit: bool) -> Result<()> {
+    let latex = spec.latex.trim();
+    ensure!(!latex.is_empty(), "Enter a LaTeX expression.");
+    let eq = office_math::tex_to_omml(
+        latex,
+        spec.display,
+        spec.size(),
+        spec.rgb(),
+        office_math::OmmlTarget::Word,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let size = match crate::ui::word_equation::preview(spec) {
+        crate::ui::word_equation::Preview::Drawn { width, height, .. } => {
+            Some((width.ceil(), height.ceil()))
+        }
+        _ => None,
     };
-    let eq = office_math::tex_to_omml(latex, display, pt, 0, office_math::OmmlTarget::Word)
-        .map_err(anyhow::Error::msg)?;
-    let spec =
-        serde_json::json!({"latex": latex, "display": display, "fontSizePt": pt, "color": color});
-    let tag = format!("{}{spec}", office_word::view::LATEX_MATH_PREFIX);
-    if existing.is_some() {
+    let spec = Spec {
+        latex: latex.to_owned(),
+        ..spec.clone()
+    };
+    let tag = spec.tag(size, &eq.fingerprint);
+    if edit && v.state().math_tag.is_some() {
         ensure!(
             v.update_selected_math(&tag, &eq.xml),
             "Cannot update equation"
@@ -407,7 +478,13 @@ mod tests {
     fn editing_an_equation_replaces_it_in_place() {
         let mut v = blank();
         v.insert_text("x = ");
-        equation(&mut v, "a^2").unwrap();
+        let spec = |latex: &str| Spec {
+            latex: latex.into(),
+            display: false,
+            font_size_pt: 11.,
+            color: "#C00000".into(),
+        };
+        equation(&mut v, &spec("a^2"), false).unwrap();
         // Select the equation, as a click on it does.
         let end = v.selection().focus.clone();
         let start = office_engine::pos::Pos::new(end.path.clone(), 4);
@@ -416,10 +493,27 @@ mod tests {
             focus: end,
         });
         assert_eq!(equation_source(&mut v), "a^2");
-        equation(&mut v, "b^3").unwrap();
+        let tag = v.state().math_tag.unwrap();
+        let read = Spec::parse(&tag).unwrap();
+        assert_eq!(read, spec("a^2"));
+        // Main's tag: version, size in pixels and the text fingerprint.
+        assert!(tag.contains("\"v\":1") && tag.contains("\"f\":") && tag.contains("\"w\":"));
+        equation(&mut v, &Spec { display: true, ..spec("b^3") }, true).unwrap();
         let text = format!("{:?}", v.body());
         assert!(text.contains("b^3") && !text.contains("a^2"), "{text}");
-        assert!(equation(&mut v, " ").is_err());
+        // The color reaches the equation itself, not only the tag.
+        assert!(text.contains("C00000"), "{text}");
+        assert!(equation(&mut v, &spec(" "), false).is_err());
+    }
+
+    #[test]
+    fn colors_normalize_as_main_does() {
+        assert_eq!(Spec::color_of("abc"), "#AABBCC");
+        assert_eq!(Spec::color_of("#1e40af"), "#1E40AF");
+        assert_eq!(Spec::color_of("red"), "#000000");
+        let s = Spec::parse(r#"writan:latex:{"latex":"x","fontSizePt":400}"#).unwrap();
+        assert_eq!((s.display, s.size(), s.color.as_str()), (false, 144., "#000000"));
+        assert_eq!(Spec::parse("writan:latex:{}"), None);
     }
 
     #[test]

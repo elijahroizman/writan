@@ -146,6 +146,20 @@ fn comments_come_and_go() {
 }
 
 #[test]
+fn a_comment_of_several_lines_keeps_them_and_its_replies() {
+    let mut doc = word_doc(vec![Paragraph::text("Look at this.")]);
+    let id = add_comment(&mut doc, 0, "Ada", None, None, "First line\r\nSecond line").unwrap();
+    let reply = add_reply(&mut doc, &id, "Bob", None, "One\nTwo").unwrap();
+    let back = round_trip(&doc);
+    let w = word(&back).unwrap();
+    let get = |i: &str| w.comments.iter().find(|c| c.id == i).unwrap();
+    assert_eq!(get(&id).blocks.len(), 2);
+    assert_eq!(get(&id).text(), "First line\nSecond line");
+    assert_eq!(get(&reply).text(), "One\nTwo");
+    assert_eq!(get(&reply).parent.as_deref(), Some(id.as_str()));
+}
+
+#[test]
 fn replies_and_resolved_threads_survive_save() {
     let mut doc = word_doc(vec![Paragraph::text("Look at this."), Paragraph::text("And this.")]);
     let id = add_comment(&mut doc, 0, "Ada", None, None, "Nice.").unwrap();

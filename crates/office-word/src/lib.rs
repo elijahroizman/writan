@@ -506,6 +506,11 @@ fn raw(el: Element) -> Inline {
     Inline::Raw { xml: el }
 }
 
+/// A comment's text as paragraphs, one for each line.
+fn comment_blocks(text: &str) -> Vec<Block> {
+    text.split('\n').map(|line| Block::Paragraph(Paragraph::text(line.trim_end_matches('\r')))).collect()
+}
+
 /// Adds a comment on body block `index` (a paragraph) and returns its id. `date` is a W3C
 /// date-time, or `None`.
 pub fn add_comment(
@@ -531,7 +536,7 @@ pub fn add_comment(
         author: author.to_string(),
         initials: initials.map(str::to_string),
         date: date.map(str::to_string),
-        blocks: vec![Block::Paragraph(Paragraph::text(text))],
+        blocks: comment_blocks(text),
         parent: None,
         done: false,
     });
@@ -572,7 +577,7 @@ pub fn add_reply(doc: &mut Document, parent: &str, author: &str, date: Option<&s
         author: author.to_string(),
         initials: None,
         date: date.map(str::to_string),
-        blocks: vec![Block::Paragraph(Paragraph::text(text))],
+        blocks: comment_blocks(text),
         parent: Some(parent.to_string()),
         done: false,
     });

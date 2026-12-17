@@ -97,7 +97,203 @@ pub fn font_menu(t: &Tab) -> Vec<String> {
     out
 }
 
+/// Main's inspector blocks for documents, by id and label, in their default order.
+pub const BLOCKS: [(&str, &str, Option<&str>); 12] = [
+    ("text", "Text", None),
+    ("paragraph", "Paragraph", None),
+    ("insert", "Insert", None),
+    ("header-footer", "Header & footer", Some("In a header or footer")),
+    ("equation", "Equation", Some("With an equation selected")),
+    ("image", "Image", Some("With an image selected")),
+    ("table", "Table", Some("In a table")),
+    ("comments", "Comments", None),
+    ("linked-excel", "Linked Excel", None),
+    ("page", "Page", None),
+    ("check", "Check", None),
+    ("file", "File", None),
+];
+
+/// The order of the inspector's blocks and the hidden ones, as Settings keeps them on main.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Blocks {
+    #[serde(default)]
+    pub order: Vec<String>,
+    #[serde(default)]
+    pub hidden: Vec<String>,
+}
+
+impl Blocks {
+    /// The order with unknown ids left out and missing ones added at the end, as main's validateSidebar.
+    pub fn order(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = Vec::new();
+        for id in &self.order {
+            if let Some((known, _, _)) = BLOCKS.iter().find(|b| b.0 == id)
+                && !out.contains(known)
+            {
+                out.push(known)
+            }
+        }
+        for (id, _, _) in BLOCKS {
+            if !out.contains(&id) {
+                out.push(id)
+            }
+        }
+        out
+    }
+    pub fn is_hidden(&self, id: &str) -> bool {
+        self.hidden.iter().any(|h| h == id)
+    }
+    /// The blocks to show, in order.
+    pub fn shown(&self) -> Vec<&'static str> {
+        self.order()
+            .into_iter()
+            .filter(|id| !self.is_hidden(id))
+            .collect()
+    }
+    /// Moves a block up (`-1`) or down (`1`).
+    pub fn shift(&mut self, id: &str, by: isize) {
+        let mut order = self.order();
+        let Some(i) = order.iter().position(|b| *b == id) else {
+            return;
+        };
+        let j = i as isize + by;
+        if j < 0 || j as usize >= order.len() {
+            return;
+        }
+        order.swap(i, j as usize);
+        self.order = order.into_iter().map(str::to_owned).collect();
+    }
+    pub fn toggle(&mut self, id: &str) {
+        if self.is_hidden(id) {
+            self.hidden.retain(|h| h != id)
+        } else if BLOCKS.iter().any(|b| b.0 == id) {
+            self.hidden.push(id.to_owned())
+        }
+    }
+}
+
+/// A path with the home folder as `~`, as main shows the File block.
+pub fn home_path(path: &std::path::Path) -> String {
+    let shown = path.display().to_string();
+    match std::env::home_dir().map(|h| h.display().to_string()) {
+        Some(home) if !home.is_empty() && shown.starts_with(&home) => {
+            format!("~{}", &shown[home.len()..])
+        }
+        _ => shown,
+    }
+}
+
+pub const BLOCKS_MENU: &str = "Inspector sections";
+
 impl Workspace {
+    /// Settings' list of the document inspector's blocks: move them and hide them.
+    pub(super) fn blocks_panel(&self, body: Div, cx: &Context<Self>) -> Div {
+        let blocks = &self.prefs.inspector;
+        let mut list = col().gap(px(2.));
+        let order = blocks.order();
+        let n = order.len();
+        for (i, id) in order.into_iter().enumerate() {
+            let (_, label, when) = BLOCKS.iter().find(|b| b.0 == id).copied().unwrap_or((id, id, None));
+            let hidden = blocks.is_hidden(id);
+            let arrow = |name: &'static str, by: isize, on: bool| {
+                div()
+                    .id(SharedString::from(format!("{name} {id}")))
+                    .size(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .map(|d| {
+                        if on {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(rgba(0x0000000d)))
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    a.prefs.inspector.shift(id, by);
+                                    a.save_preferences();
+                                    cx.notify()
+                                }))
+                        } else {
+                            d.opacity(0.3)
+                        }
+                    })
+                    .child(icon(name).size(px(14.)))
+            };
+            list = list.child(
+                row()
+                    .h(px(36.))
+                    .px(px(8.))
+                    .gap(px(6.))
+                    .rounded(px(7.))
+                    .hover(|s| s.bg(rgb(FIELD)))
+                    .child(
+                        col()
+                            .flex_1()
+                            .child(div().when(hidden, |d| d.text_color(rgb(MUTED))).child(label))
+                            .when_some(when, |c, w| {
+                                c.child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(w))
+                            }),
+                    )
+                    .child(arrow("ArrowUp", -1, i > 0))
+                    .child(arrow("ArrowDown", 1, i + 1 < n))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("Show {id}")))
+                            .size(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba(0x0000000d)))
+                            .child(icon(if hidden { "EyeOff" } else { "Eye" }).size(px(14.)))
+                            .tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(if hidden { "Show" } else { "Hide" })
+                                    .build(w, cx)
+                            })
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.prefs.inspector.toggle(id);
+                                a.save_preferences();
+                                cx.notify()
+                            })),
+                    ),
+            );
+        }
+        body.w(px(380.))
+            .max_h(relative(0.8))
+            .p(px(14.))
+            .gap(px(8.))
+            .child(
+                row()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Document inspector"))
+                    .child(spacer())
+                    .child(
+                        div()
+                            .id("Reset inspector")
+                            .px(px(8.))
+                            .h(px(26.))
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba(0x0000000d)))
+                            .text_color(rgb(SECONDARY))
+                            .child("Reset")
+                            .on_click(cx.listener(|a, _, _, cx| {
+                                a.prefs.inspector = Blocks::default();
+                                a.save_preferences();
+                                cx.notify()
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child("Choose which sections the inspector shows for documents, and their order."),
+            )
+            .child(div().id("block-list").overflow_y_scroll().child(list))
+    }
+
     /// Runs a typed Word command from a button, as `action` does for named ones.
     pub fn word_command(&mut self, c: WordCommand, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
@@ -860,9 +1056,12 @@ impl Workspace {
         page
     }
 
-    pub(super) fn inspector(&self, t: &Tab, cx: &Context<Self>) -> impl IntoElement {
-        let v = &t.doc;
-        let s = v.state();
+    pub(super) fn inspector(&self, t: &Tab, cx: &Context<Self>) -> AnyElement {
+        // A paragraph's history takes the inspector's place, as on main.
+        if let Some(history) = self.paragraph_history(t, cx) {
+            return history.into_any_element();
+        }
+        let s = t.doc.state();
         let mut stack = col()
             .id("inspector")
             .w(px(272.))
@@ -871,50 +1070,265 @@ impl Workspace {
             .py(px(8.))
             .pr(px(8.))
             .gap(px(8.));
-        if let Some(h) = s.header_footer {
-            stack = stack.child(self.header_footer_card(h, cx));
+        // Main's blocks, in the order Settings gives them, without the hidden ones.
+        for id in self.prefs.inspector.shown() {
+            let block = match id {
+                "text" => Some(self.text_card(t, &s, cx)),
+                "paragraph" => Some(self.paragraph_card(&s, cx)),
+                "insert" => Some(self.insert_card(t, &s, cx)),
+                "header-footer" => s.header_footer.map(|h| self.header_footer_card(h, cx)),
+                "equation" => s
+                    .math_tag
+                    .as_deref()
+                    .and_then(|tag| self.equation_card(tag, cx)),
+                "image" => s
+                    .image
+                    .as_ref()
+                    .map(|img| self.image_card(img, s.link_tag.is_some(), cx)),
+                "table" => s
+                    .table
+                    .as_ref()
+                    .map(|table| self.table_card(table.rows, table.columns, cx)),
+                "comments" => Some(self.review_card(t, &s, cx)),
+                "linked-excel" => Some(self.linked_excel_card(&s, cx)),
+                "page" => Some(self.page_card(t, cx)),
+                "check" => Some(self.check_card(t, cx)),
+                "file" => Some(
+                    section("File", "Path", self.file_open, cx).when(self.file_open, |e| {
+                        e.child(
+                            div().px(px(6.)).text_color(rgb(MUTED)).child(
+                                t.path
+                                    .as_deref()
+                                    .map(home_path)
+                                    .unwrap_or_else(|| "Not saved yet".into()),
+                            ),
+                        )
+                    }),
+                ),
+                _ => None,
+            };
+            stack = stack.children(block);
         }
-        if let Some(card) = s
-            .math_tag
-            .as_deref()
-            .and_then(|tag| self.equation_card(tag, cx))
-        {
-            stack = stack.child(card);
+        stack.into_any_element()
+    }
+
+    /// Main's Linked Excel section: the selected link with Update, Source and
+    /// Unlink, Link from Excel and Update all, and every link in the document.
+    fn linked_excel_card(&self, s: &office_word::view::WordState, cx: &Context<Self>) -> Div {
+        let links = self.excel_links();
+        // Open by default when there are links or one is selected, as on main.
+        let open = self.excel_open != (!links.is_empty() || s.link_tag.is_some());
+        let mut card = section("Linked Excel", "Links", open, cx);
+        if !open {
+            return card;
         }
-        if let Some(img) = &s.image {
-            stack = stack.child(self.image_card(img, s.link_tag.is_some(), cx));
-        }
-        if let Some(table) = &s.table {
-            stack = stack.child(self.table_card(table.rows, table.columns, cx));
-        }
-        stack = stack
-            .child(self.text_card(t, &s, cx))
-            .child(self.paragraph_card(&s, cx))
-            .child(self.insert_card(t, &s, cx))
-            .child(self.review_card(t, &s, cx))
-            .child(section("Linked Excel", "Links", self.excel_open, cx).when(
-                self.excel_open,
-                |e| {
-                    e.child(
-                        button("Excel", cx)
-                            .child(format!("{} linked items", v.linked_tags().len())),
+        let small = |id: SharedString, name: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .h(px(24.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgba(0x0000001f))
+                .bg(rgb(FIELD))
+                .text_size(px(11.))
+                .cursor_pointer()
+                .child(icon(name).size(px(11.)))
+                .child(label)
+        };
+        let icon_button = |id: SharedString, name: &'static str, tip: &'static str| {
+            div()
+                .id(id)
+                .size(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgba(0x0000000d)))
+                .child(icon(name).size(px(11.)).text_color(rgb(SECONDARY)))
+                .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip).build(w, cx))
+        };
+        let refresh = |i: usize| {
+            cx.listener(move |a: &mut Self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>| {
+                a.excel_command(&format!("refresh {i}"), w, cx)
+            })
+        };
+        let unlink = |i: usize| {
+            cx.listener(move |a: &mut Self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>| {
+                a.excel_command(&format!("unlink {i}"), w, cx)
+            })
+        };
+        let source = |i: usize| {
+            cx.listener(move |a: &mut Self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>| {
+                a.open_excel_source(i, w, cx)
+            })
+        };
+        if let Some(l) = links.iter().find(|l| s.link_tag.as_deref() == Some(l.tag.as_str())) {
+            let i = l.index;
+            card = card.child(
+                col()
+                    .gap(px(6.))
+                    .p(px(8.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(rgba(0x2f66d866))
+                    .bg(rgb(0xeef3fd))
+                    .child(
+                        row()
+                            .gap(px(5.))
+                            .text_color(rgb(BLUE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(12.))
+                            .child(icon("FileSpreadsheet").size(px(13.)))
+                            .child(if l.chart {
+                                "Selected Linked Chart"
+                            } else {
+                                "Selected Linked Range"
+                            })
+                            .child(spacer())
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(rgb(MUTED))
+                                    .child(l.status),
+                            ),
                     )
-                },
-            ))
-            .child(self.page_card(t, cx))
-            .child(self.check_card(t, cx));
-        stack.child(
-            section("File", "Path", self.file_open, cx).when(self.file_open, |e| {
-                e.child(
-                    div().px(px(6.)).text_color(rgb(MUTED)).child(
-                        t.path
-                            .as_ref()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| "Not saved yet".into()),
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family("monospace")
+                            .text_size(px(11.))
+                            .child(format!("{} · {}", l.workbook, l.label)),
+                    )
+                    .child(
+                        row()
+                            .id("Excel auto")
+                            .gap(px(6.))
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .size(px(12.))
+                                    .rounded(px(3.))
+                                    .border_1()
+                                    .border_color(rgba(0x00000040))
+                                    .when(l.auto, |d| d.bg(rgb(BLUE)).border_color(rgb(BLUE))),
+                            )
+                            .child("Auto-update")
+                            .on_click(cx.listener(move |a, _, w, cx| {
+                                a.excel_command(&format!("toggle {i}"), w, cx)
+                            })),
+                    )
+                    .child(
+                        row()
+                            .gap(px(4.))
+                            .child(small("Excel update one".into(), "RotateCw", "Update").on_click(refresh(i)))
+                            .when(l.source, |r| {
+                                r.child(
+                                    small("Excel source one".into(), "ExternalLink", "Source")
+                                        .on_click(source(i)),
+                                )
+                            })
+                            .child(
+                                small("Excel unlink one".into(), "Unlink", "Unlink")
+                                    .text_color(rgb(0xc4314b))
+                                    .on_click(unlink(i)),
+                            ),
                     ),
+            );
+        }
+        card = card.child(
+            row()
+                .gap(px(6.))
+                .child(
+                    small("Link from Excel".into(), "Link", "Link from Excel")
+                        .flex_1()
+                        .justify_center()
+                        .h(px(28.))
+                        .on_click(cx.listener(|a, _, w, cx| a.action("Excel", w, cx))),
                 )
-            }),
-        )
+                .when(!links.is_empty(), |r| {
+                    let all: Vec<usize> = links.iter().map(|l| l.index).collect();
+                    r.child(
+                        small("Excel update all".into(), "RotateCw", "Update all")
+                            .h(px(28.))
+                            .tooltip(|w, cx| {
+                                gpui_component::tooltip::Tooltip::new(
+                                    "Update all linked Excel ranges and charts",
+                                )
+                                .build(w, cx)
+                            })
+                            .on_click(cx.listener(move |a, _, w, cx| {
+                                for i in &all {
+                                    a.excel_command(&format!("refresh {i}"), w, cx)
+                                }
+                            })),
+                    )
+                }),
+        );
+        for l in &links {
+            let i = l.index;
+            card = card.child(
+                row()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(rgba(0x0000001f))
+                    .text_size(px(11.))
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(format!("{} · {}", l.workbook, l.label)))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(MUTED))
+                                    .child(format!(
+                                        "{} · {}",
+                                        if l.chart { "Chart" } else { "Range" },
+                                        l.status
+                                    )),
+                            ),
+                    )
+                    .child(
+                        icon_button(format!("Excel update {i}").into(), "RotateCw", "Update now")
+                            .on_click(refresh(i)),
+                    )
+                    .when(l.source, |r| {
+                        r.child(
+                            icon_button(
+                                format!("Excel source {i}").into(),
+                                "ExternalLink",
+                                "Open source workbook",
+                            )
+                            .on_click(source(i)),
+                        )
+                    })
+                    .child(
+                        icon_button(format!("Excel unlink {i}").into(), "Unlink", "Unlink")
+                            .on_click(unlink(i)),
+                    ),
+            );
+        }
+        card
+    }
+
+    /// Runs a Linked Excel action on the active document.
+    fn excel_command(&mut self, cmd: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.status.clear();
+        if let Err(e) = self.excel_action(cmd, &mut Host(w.text_system().clone())) {
+            self.status = e.to_string()
+        }
+        self.redraw(w, cx)
     }
 
     fn check_card(&self, t: &Tab, cx: &Context<Self>) -> Div {
@@ -1004,8 +1418,23 @@ impl Workspace {
                             .when(!s.has_selection, |s| s.opacity(0.35)),
                     ),
             );
-        for t in threads {
-            comments = comments.child(thread_card(t, active, cx));
+        comments = comments.children(self.draft_card(t, cx));
+        for th in threads {
+            // The active open thread has its reply box, as on main.
+            let reply = t
+                .composer
+                .reply
+                .as_ref()
+                .filter(|r| r.thread == th.root.id && active == Some(th.root.id.as_str()))
+                .map(|r| {
+                    self.composer_box(
+                        crate::ui::word_composer::Which::Reply,
+                        &r.text,
+                        r.name.as_ref(),
+                        cx,
+                    )
+                });
+            comments = comments.child(thread_card(th, active, reply, cx));
         }
         comments =
             comments.child(
@@ -1233,6 +1662,7 @@ fn comment_action(
 fn thread_card(
     t: crate::word_comments::Thread,
     active: Option<&str>,
+    reply: Option<Div>,
     cx: &Context<Workspace>,
 ) -> Stateful<Div> {
     let id = t.root.id.clone();
@@ -1292,21 +1722,18 @@ fn thread_card(
         );
     }
     if on && !done {
-        card = card.child(
-            button(format!("Reply {id}"), cx)
-                .bg(rgb(FIELD))
-                .px(px(8.))
-                .text_color(rgb(MUTED))
-                .child("Reply"),
-        );
+        card = card.children(reply);
     }
     card.on_click(cx.listener(move |a, _, w, cx| {
         if let Some(t) = a.word_tab_mut() {
             t.focus_comment(&id);
             t.goto(&mut Host(w.text_system().clone()));
         }
-        // Reply opens a dialog from inside the card, which keeps the keyboard.
-        if a.dialog.is_none() {
+        // A click in the reply box keeps the keyboard there.
+        let typing = a
+            .word_tab_mut()
+            .is_some_and(|t| t.composer.focused(w, cx).is_some());
+        if !typing {
             a.focus.focus(w, cx);
         }
         cx.notify()
@@ -1407,8 +1834,36 @@ fn table_picker(hover: (u32, u32), cx: &Context<Workspace>) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{group, parse_date, sorted_styles};
+    use super::{Blocks, group, home_path, parse_date, sorted_styles};
     use office_word::view::StyleOption;
+
+    #[test]
+    fn blocks_keep_main_order_and_settings() {
+        let mut b = Blocks::default();
+        assert_eq!(b.shown()[..3], ["text", "paragraph", "insert"]);
+        assert_eq!(b.shown().len(), 12);
+        b.shift("file", -1);
+        b.toggle("check");
+        assert_eq!(b.shown()[9..], ["page", "file"]);
+        b.toggle("check");
+        assert!(!b.is_hidden("check"));
+        b.shift("text", -1);
+        assert_eq!(b.order()[0], "text");
+        // Unknown and repeated ids from an older build are dropped, missing ones added.
+        let b: Blocks =
+            serde_json::from_str(r#"{"order":["page","page","nope"],"hidden":["file","nope"]}"#)
+                .unwrap();
+        assert_eq!(b.order()[..2], ["page", "text"]);
+        assert_eq!(b.order().len(), 12);
+        assert!(!b.shown().contains(&"file"));
+    }
+
+    #[test]
+    fn the_file_path_shortens_the_home_folder() {
+        let home = std::env::home_dir().unwrap();
+        assert_eq!(home_path(&home.join("a.docx")), format!("~{}a.docx", std::path::MAIN_SEPARATOR));
+        assert_eq!(home_path(std::path::Path::new("/elsewhere/a.docx")), "/elsewhere/a.docx");
+    }
 
     #[test]
     fn styles_put_main_favorites_first_and_counts_group_thousands() {

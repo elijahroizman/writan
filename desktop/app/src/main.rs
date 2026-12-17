@@ -349,6 +349,10 @@ impl Workspace {
             }
             "Check spelling" | "Ignore word" | "Learn word" => self.spell(cmd, window, cx),
             _ if cmd.starts_with("Correct ") => self.spell(cmd, window, cx),
+            // Word draws each version, as main does.
+            "Version history" if matches!(self.tabs.get(self.active), Some(File::Word(_))) => {
+                return self.open_versions(window, cx);
+            }
             "Version history" => {
                 if let Err(e) = self.history(cmd, window, cx) {
                     self.status = e.to_string()
@@ -397,6 +401,23 @@ impl Workspace {
             "Settings" => {
                 self.record_key = None;
                 self.menu = cmd.into();
+            }
+            _ if cmd == ui::word_inspector::BLOCKS_MENU => self.menu = cmd.into(),
+            "Toggle autosave" => {
+                self.prefs.autosave = !self.prefs.autosave;
+                self.save_preferences();
+                self.menu = "Settings".into()
+            }
+            // Main's choices: 1, 3, 10 or 30 seconds.
+            "Autosave delay" => {
+                self.prefs.autosave_delay = match self.prefs.autosave_delay {
+                    1 => 3,
+                    3 => 10,
+                    10 => 30,
+                    _ => 1,
+                };
+                self.save_preferences();
+                self.menu = "Settings".into()
             }
             "Toggle history" => {
                 self.prefs.history = !self.prefs.history;
@@ -646,7 +667,7 @@ impl Workspace {
     }
 
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.palette.is_some() {
+        if self.busy || self.palette.is_some() || self.word_field_open(w, cx) {
             return;
         }
         let key = &e.keystroke;
@@ -744,13 +765,27 @@ impl Workspace {
                 "h" => "Replace",
                 "k" if key.modifiers.shift => "Link",
                 "k" => "Command palette",
+                // Main's Go to tab 1–9 and, off macOS, Ctrl+Tab between tabs.
+                d @ ("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+                    if !key.modifiers.shift && !key.modifiers.alt =>
+                {
+                    let i = d.parse::<usize>().unwrap_or(1) - 1;
+                    if i < self.tabs.len() {
+                        self.activate(i, w, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                "tab" if !cfg!(target_os = "macos") && key.modifiers.shift => "Previous tab",
+                "tab" if !cfg!(target_os = "macos") => "Next tab",
+                // Main's Reload from disk; Ctrl+R is not Align right there.
+                "r" => "Reload",
                 "0" => "Actual size",
                 "-" => "Minus",
                 "=" | "+" => "Plus",
                 "enter" => "Page break",
                 "e" => "AlignCenter",
                 "l" => "AlignLeft",
-                "r" => "AlignRight",
                 "j" => "AlignJustify",
                 _ => "",
             };
@@ -812,6 +847,8 @@ impl Workspace {
                     tab.menu = None;
                     tab.hover = None;
                     tab.link_preview = None;
+                    tab.history.tip = None;
+                    tab.history.rest += 1;
                     this.focus.focus(w, cx);
                     let at = e.position - this.bounds.origin;
                     let width = f32::from(this.bounds.size.width).into();
@@ -842,7 +879,7 @@ impl Workspace {
                     }
                     // Double-clicking an equation opens it for editing, as on main.
                     if e.click_count == 2 && tab.doc.state().math_tag.is_some() {
-                        return this.action("Equation", w, cx);
+                        return this.open_equation(true, w, cx);
                     }
                     this.redraw(w, cx)
                 }),
@@ -851,6 +888,7 @@ impl Workspace {
                 if !e.dragging() {
                     let at = e.position - this.bounds.origin;
                     let ctrl = word_hover::link_modifier(&e.modifiers);
+                    this.rest_pointer(f32::from(at.x).into(), f32::from(at.y).into(), w, cx);
                     return this.word_hover(
                         f32::from(at.x).into(),
                         f32::from(at.y).into(),
@@ -887,6 +925,8 @@ impl Workspace {
                 if let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) {
                     tab.hover = None;
                     tab.link_preview = None;
+                    tab.history.tip = None;
+                    tab.history.rest += 1;
                 }
                 if (e.modifiers.control || e.modifiers.platform)
                     && let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut)
@@ -945,6 +985,12 @@ impl Workspace {
                     .get(self.active)
                     .and_then(File::word)
                     .and_then(|t| self.word_tooltip(t)),
+            )
+            .children(
+                self.tabs
+                    .get(self.active)
+                    .and_then(File::word)
+                    .and_then(|t| self.last_change_tip(t)),
             )
             .into_any_element()
     }

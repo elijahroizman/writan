@@ -93,23 +93,18 @@ impl Workspace {
         t.stamp();
         let v = &mut t.doc;
         match cmd {
+            "Close paragraph history" => self.close_paragraph_history(w, cx),
             "Select All" | "Copy" | "Cut" | "Paste" => {
                 t.clipboard(cmd, cx);
                 t.reveal(w);
             }
             "Find" | "Replace" => self.open_find(cmd == "Replace", w, cx),
             "Link" => self.open_link(w, cx),
-            _ if cmd.starts_with("Reply ") => {
-                let input = cx.new(|cx| InputState::new(w, cx));
-                input.focus_handle(cx).focus(w, cx);
-                self.dialog = Some((cmd.into(), input, None));
-            }
-            "Size" | "Custom color" | "Equation" | "Comment" | "T" | "B" | "L" | "R"
+            "Equation" => self.open_equation(false, w, cx),
+            "Comment" => self.begin_comment(w, cx),
+            "Size" | "Custom color" | "T" | "B" | "L" | "R"
             | "Font:Custom font" | "Table:Custom table" | "Image width" | "Image height"
             | "Your name" => {
-                if cmd == "Comment" && !v.state().has_selection {
-                    return;
-                }
                 let s = v.state();
                 let margins = v.page_setup_state().margins_twips;
                 let value = match cmd {
@@ -140,7 +135,6 @@ impl Workspace {
                         })
                         .unwrap_or_default(),
                     "Table:Custom table" => "3".into(),
-                    "Equation" => crate::word_commands::equation_source(v),
                     "Your name" => crate::word_author::author(),
                     _ => String::new(),
                 };
@@ -356,7 +350,6 @@ fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
             ensure!(!value.trim().is_empty(), "Paste or type a link");
             v.set_link(&crate::word_link::normalize(value))
         }
-        "Equation" => crate::word_commands::equation(v, value)?,
         "Your name" => {
             crate::word_author::set_author(value)?;
             v.set_author(value)
@@ -505,7 +498,16 @@ mod tests {
             office_word::word(&v.doc).unwrap().comments[0].text(),
             "Please check"
         );
-        apply(&mut v, "Equation", "x^2", "")?;
+        crate::word_commands::equation(
+            &mut v,
+            &crate::word_commands::Spec {
+                latex: "x^2".into(),
+                display: false,
+                font_size_pt: 12.,
+                color: "#000000".into(),
+            },
+            false,
+        )?;
         let v = WordView::open(&v.save()?)?;
         assert!(v.has_math());
         Ok(())

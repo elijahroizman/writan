@@ -8,8 +8,14 @@ mod sheet_ui;
 mod shortcuts;
 #[path = "slides_ui.rs"]
 pub(crate) mod slides_ui;
+#[path = "word_composer.rs"]
+pub(crate) mod word_composer;
+#[path = "word_equation.rs"]
+pub(crate) mod word_equation;
 #[path = "word_focus.rs"]
 pub mod word_focus;
+#[path = "word_history.rs"]
+pub(crate) mod word_history;
 #[path = "word_inspector.rs"]
 pub(crate) mod word_inspector;
 // Geometry and colors follow src/styles/app.css and the Word inspector.
@@ -380,6 +386,14 @@ impl Workspace {
             .gap(px(4.))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if self.menu == word_inspector::BLOCKS_MENU {
+            return layer
+                .flex()
+                .justify_center()
+                .items_center()
+                .bg(rgba(0x00000020))
+                .child(self.blocks_panel(body, cx));
+        }
         if self.menu == "Keyboard shortcuts" {
             return layer
                 .flex()
@@ -590,6 +604,20 @@ impl Workspace {
                 .left(px(8.))
                 .top(px(38.))
                 .child(button("Keyboard shortcuts", cx).child("Keyboard shortcuts…"))
+                .child(
+                    button(word_inspector::BLOCKS_MENU, cx).child("Document inspector sections…"),
+                )
+                .child(button("Toggle autosave", cx).child(if self.prefs.autosave {
+                    "✓ Autosave"
+                } else {
+                    "Autosave"
+                }))
+                .when(self.prefs.autosave, |d| {
+                    d.child(
+                        button("Autosave delay", cx)
+                            .child(format!("Autosave after {} s", self.prefs.autosave_delay)),
+                    )
+                })
                 .child(button("Toggle history", cx).child(if self.prefs.history {
                     "✓ Keep version history"
                 } else {
@@ -764,6 +792,7 @@ impl Render for Workspace {
         if let Some(File::Other(_)) = self.tabs.get(self.active) {
             body = body.child(self.native_body([l, r], w, cx));
         } else if let view = self.word_view()
+            && let () = self.sync_composer(w, cx)
             && let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut)
         {
             w.set_window_title(&format!("{} — Writan", t.title()));
@@ -777,7 +806,9 @@ impl Render for Workspace {
                     find::Step::Refresh,
                 );
             }
-            t.doc.layout(&mut Host(w.text_system().clone()));
+            if t.lay_out(&mut Host(w.text_system().clone())) {
+                Self::complete_soon(self.active, w, cx);
+            }
             if office_math::font_wanted() && !office_math::has_font() {
                 office_math::set_font(crate::paint::math_font());
                 t.doc.fonts_changed();
@@ -920,6 +951,7 @@ impl Render for Workspace {
             .when_some(self.palette.as_ref(), |d, p| {
                 d.child(self.palette_layer(p, w, cx))
             })
+            .children(self.word_layer(cx))
     }
 }
 impl Workspace {

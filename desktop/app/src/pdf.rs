@@ -5,6 +5,7 @@ use std::collections::HashMap;
 impl Tab {
     // Use the Word display list, including edits that have not been saved to disk.
     pub fn pdf(&mut self, host: &mut dyn Measurer) -> Result<Vec<u8>> {
+        self.progressive = crate::document::Progressive::Off;
         self.doc.layout_full(host);
         let mut pages = Vec::new();
         for i in 0..self.doc.page_count() {

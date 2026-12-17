@@ -18,6 +18,8 @@ writan-spelling = { path = "../spelling" }
 writan-history = { path = "../history" }
 dirs = "6"
 time = { version = "0.3", features = ["local-offset"] }
+# Already in the binary through GPUI; local times for version history.
+jiff = "0.2.46"
 url = "2"
 tokio = { version = "1", features = ["sync","time"] }
 serde = { version = "1", features = ["derive"] }
@@ -50,7 +52,11 @@ async-channel = "2"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Graphics_Gdi"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_UI_Controls_Dialogs"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Already in the binary through GPUI; the print portal for Print.
+ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "print"] }
 
 [profile.dev]
 debug = 0
