@@ -307,13 +307,17 @@ impl Pages {
         })
         .w_full()
         .h_full();
-        div().size_full().id("pdf-scroll").overflow_x_scroll().child(
-            div()
-                .min_w_full()
-                .w(px(self.widest * scale + 2. * GAP))
-                .h_full()
-                .child(rows),
-        )
+        div()
+            .size_full()
+            .id("pdf-scroll")
+            .overflow_x_scroll()
+            .child(
+                div()
+                    .min_w_full()
+                    .w(px(self.widest * scale + 2. * GAP))
+                    .h_full()
+                    .child(rows),
+            )
     }
 }
 
@@ -470,9 +474,9 @@ mod tests {
     use gpui::RenderImage;
     use std::sync::Arc;
     fn bitmap(width: u32, height: u32) -> Arc<RenderImage> {
-        Arc::new(RenderImage::new([image::Frame::new(image::RgbaImage::new(
-            width, height,
-        ))]))
+        Arc::new(RenderImage::new([image::Frame::new(
+            image::RgbaImage::new(width, height),
+        )]))
     }
     fn letter_pdf(pages: usize) -> Picture<PictureImage> {
         let mut word = crate::Tab::blank();
@@ -485,7 +489,7 @@ mod tests {
         let bytes = word
             .pdf(&mut office_engine::measure::FixedMeasurer::default())
             .unwrap();
-        Picture::open_tab("pdf", bytes.into()).unwrap()
+        Picture::tab("pdf", bytes.into()).unwrap()
     }
 
     #[test]
@@ -500,7 +504,10 @@ mod tests {
             assert!(pages.bytes() <= CACHE_BYTES, "page {page}");
             assert!(pages.cache.contains_key(&Key { page, width: 2000 }));
         }
-        assert_eq!(pages.bytes(), pages.cache.values().map(Entry::bytes).sum::<usize>());
+        assert_eq!(
+            pages.bytes(),
+            pages.cache.values().map(Entry::bytes).sum::<usize>()
+        );
         // Pages shown in the same frame stay even past the limit.
         pages.frame += 2;
         for page in 100..106 {
@@ -509,12 +516,41 @@ mod tests {
         assert_eq!(pages.cache.len(), 6);
         // A sharper copy replaces the blurry one it stood in for.
         pages.frame += 2;
-        pages.insert(Key { page: 7, width: 300 }, (612., 792.), bitmap(300, 400));
-        assert!(matches!(pages.image(Key { page: 7, width: 900 }), Some((_, false))));
+        pages.insert(
+            Key {
+                page: 7,
+                width: 300,
+            },
+            (612., 792.),
+            bitmap(300, 400),
+        );
+        assert!(matches!(
+            pages.image(Key {
+                page: 7,
+                width: 900
+            }),
+            Some((_, false))
+        ));
         pages.frame += 2;
-        pages.insert(Key { page: 7, width: 900 }, (612., 792.), bitmap(900, 1200));
-        assert!(!pages.cache.contains_key(&Key { page: 7, width: 300 }));
-        assert!(matches!(pages.image(Key { page: 7, width: 900 }), Some((_, true))));
+        pages.insert(
+            Key {
+                page: 7,
+                width: 900,
+            },
+            (612., 792.),
+            bitmap(900, 1200),
+        );
+        assert!(!pages.cache.contains_key(&Key {
+            page: 7,
+            width: 300
+        }));
+        assert!(matches!(
+            pages.image(Key {
+                page: 7,
+                width: 900
+            }),
+            Some((_, true))
+        ));
     }
 
     #[test]
@@ -523,8 +559,10 @@ mod tests {
         let mut pages = Pages::new(p.count);
         pages.sync(&p, 1.);
         for page in 0..3 {
-            pages.insert(Key { page, width: 816 }, (612., 792.), bitmap(816, 1056));
+            let size = p.page_size(page).unwrap();
+            pages.insert(Key { page, width: 816 }, size, bitmap(816, 1056));
         }
+        p.go(1)?;
         p.command("Pen")?;
         p.stroke = vec![[40., 56.], [180., 123.]];
         p.finish_stroke()?;
@@ -536,7 +574,14 @@ mod tests {
         // A rotated page has another size, so its old bitmap is useless.
         p.command("Rotate right")?;
         pages.sync(&p, 1.);
-        assert!(pages.image(Key { page: 1, width: 816 }).is_none());
+        assert!(
+            pages
+                .image(Key {
+                    page: 1,
+                    width: 816
+                })
+                .is_none()
+        );
         assert!(exact(&mut pages, 0));
         // A removed page shifts the others, so nothing is kept.
         p.command("Delete page")?;

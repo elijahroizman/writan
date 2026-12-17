@@ -43,7 +43,10 @@ pub fn read(pdf: &Pdf, index: usize) -> Vec<Link> {
     let matrix = page.initial_transform(true).as_coeffs();
     let mut targets = Targets::new(pdf);
     for annot in annots.filter_iter::<Dict>().take(LIMIT) {
-        if annot.get::<Name>(b"Subtype").is_none_or(|s| s.as_str() != "Link") {
+        if annot
+            .get::<Name>(b"Subtype")
+            .is_none_or(|s| s.as_str() != "Link")
+        {
             continue;
         }
         let Some(Rect { x0, y0, x1, y1 }) = annot.get::<Rect>(b"Rect") else {
@@ -98,7 +101,8 @@ mod tests {
         let mut d = Document::with_version("1.7");
         let pages = d.new_object_id();
         let media = vec![0.into(), 0.into(), 200.into(), 100.into()];
-        let second = d.add_object(dictionary! {"Type"=>"Page","Parent"=>pages,"MediaBox"=>media.clone()});
+        let second =
+            d.add_object(dictionary! {"Type"=>"Page","Parent"=>pages,"MediaBox"=>media.clone()});
         let rect = |x: i64| Object::Array(vec![x.into(), 50.into(), (x + 20).into(), 100.into()]);
         let annots = vec![
             dictionary! {"Subtype"=>"Link","Rect"=>rect(0),"Dest"=>vec![second.into(), Object::Name(b"Fit".to_vec())]},
@@ -114,7 +118,8 @@ mod tests {
         let first = d.add_object(dictionary! {"Type"=>"Page","Parent"=>pages,"MediaBox"=>media,"Rotate"=>90,"Annots"=>annots});
         d.objects.insert(
             pages,
-            dictionary! {"Type"=>"Pages","Kids"=>vec![first.into(), second.into()],"Count"=>2}.into(),
+            dictionary! {"Type"=>"Pages","Kids"=>vec![first.into(), second.into()],"Count"=>2}
+                .into(),
         );
         let root = d.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
         d.trailer.set("Root", root);
@@ -124,10 +129,12 @@ mod tests {
         assert_eq!(links.len(), 2);
         assert_eq!(links[0].target, Target::Page(1));
         assert_eq!(links[1].target, Target::Web("https://example.com/a".into()));
-        let Link { rect: [l, t, r, b], .. } = links[0];
-        // A 200 x 100 page turned right shows as 100 x 200. The top half of
-        // the page, x from 0 to 20, becomes the left half, near the top.
-        assert!(l.abs() < 1e-4 && (r - 0.5).abs() < 1e-4, "{l} {r}");
+        let Link {
+            rect: [l, t, r, b], ..
+        } = links[0];
+        // A 200 x 100 page turned right shows as 100 x 200. Its top half
+        // becomes the right half, and x from 0 to 20 the top tenth.
+        assert!((l - 0.5).abs() < 1e-4 && (r - 1.).abs() < 1e-4, "{l} {r}");
         assert!(t.abs() < 1e-4 && (b - 0.1).abs() < 1e-4, "{t} {b}");
         assert!(safe("MAILTO:a@b.c") && !safe("javascript:x") && !safe("https://a\nb"));
         Ok(())

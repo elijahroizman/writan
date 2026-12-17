@@ -271,7 +271,7 @@ impl<S: Surface> Picture<S> {
         Self::open_with(ext, data, false)
     }
     // A tab shows every page in a scrolling list and draws them itself.
-    pub fn open_tab(ext: &str, data: Arc<[u8]>) -> Result<Self> {
+    pub fn tab(ext: &str, data: Arc<[u8]>) -> Result<Self> {
         Self::open_with(ext, data, true)
     }
     fn open_with(ext: &str, data: Arc<[u8]>, lazy: bool) -> Result<Self> {
@@ -594,8 +594,8 @@ impl<S: Surface> Picture<S> {
     }
     // Menus and buttons name commands. Unknown names are errors.
     pub fn command(&mut self, cmd: &str) -> Result<()> {
-        let action =
-            Action::parse(cmd).ok_or_else(|| anyhow::anyhow!("Action unavailable for this file"))?;
+        let action = Action::parse(cmd)
+            .ok_or_else(|| anyhow::anyhow!("Action unavailable for this file"))?;
         self.act(action)
     }
     pub fn act(&mut self, action: Action) -> Result<()> {
