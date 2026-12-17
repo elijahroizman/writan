@@ -5,12 +5,74 @@ use crate::{
     picture::{Picture, Surface},
     source::SourceFormat,
 };
-impl Surface for Arc<Image> {
+#[derive(Clone)]
+pub enum PictureImage {
+    Encoded(Arc<Image>),
+    Page(Arc<RenderImage>),
+}
+
+impl Surface for PictureImage {
     fn png(bytes: Vec<u8>) -> Self {
-        Arc::new(Image::from_bytes(ImageFormat::Png, bytes))
+        Self::Encoded(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)))
     }
     fn svg(bytes: Vec<u8>) -> Self {
-        Arc::new(Image::from_bytes(ImageFormat::Svg, bytes))
+        Self::Encoded(Arc::new(Image::from_bytes(ImageFormat::Svg, bytes)))
+    }
+    fn page(pixmap: hayro::vello_cpu::Pixmap) -> Result<Self> {
+        let (width, height) = (pixmap.width() as u32, pixmap.height() as u32);
+        // PDF pages are composited onto opaque white. GPUI takes BGRA.
+        let mut bytes = pixmap.data_as_u8_slice().to_vec();
+        for pixel in bytes.chunks_exact_mut(4) {
+            pixel.swap(0, 2)
+        }
+        let image = image::RgbaImage::from_raw(width, height, bytes)
+            .ok_or_else(|| anyhow::anyhow!("Invalid PDF image dimensions"))?;
+        Ok(Self::Page(Arc::new(RenderImage::new([image::Frame::new(
+            image,
+        )]))))
+    }
+}
+impl PictureImage {
+    pub fn for_display(&self, w: &mut Window, cx: &mut App) -> ImageSource {
+        match self {
+            Self::Encoded(data) => data.clone().into(),
+            Self::Page(page) => {
+                // Release the GPU tile when this page leaves the visible view.
+                w.use_keyed_state(("pdf-atlas", page.id.0), cx, |_, state| {
+                    state
+                        .on_release(|image: &mut Arc<RenderImage>, cx| {
+                            cx.drop_image(image.clone(), None);
+                        })
+                        .detach();
+                    page.clone()
+                });
+                page.clone().into()
+            }
+        }
+    }
+    pub fn recognize(&self) -> Result<String> {
+        match self {
+            Self::Encoded(image) => crate::tools::recognize_text(&image.bytes),
+            Self::Page(image) => {
+                use image::ImageEncoder;
+                let size = image.size(0);
+                let mut data = image
+                    .as_bytes(0)
+                    .ok_or_else(|| anyhow::anyhow!("Missing page"))?
+                    .to_vec();
+                for pixel in data.chunks_exact_mut(4) {
+                    pixel.swap(0, 2)
+                }
+                let mut png = Vec::new();
+                image::codecs::png::PngEncoder::new(&mut png).write_image(
+                    &data,
+                    size.width.0 as u32,
+                    size.height.0 as u32,
+                    image::ExtendedColorType::Rgba8,
+                )?;
+                crate::tools::recognize_text(&png)
+            }
+        }
     }
 }
 use anyhow::{Result, bail, ensure};
@@ -42,7 +104,7 @@ pub enum Model {
         format: SourceFormat,
         mode: SourceMode,
     },
-    Picture(Box<Picture<Arc<Image>>>),
+    Picture(Box<Picture<PictureImage>>),
 }
 
 pub struct Native {

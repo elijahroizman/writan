@@ -71,7 +71,7 @@ impl Workspace {
         let image = p.image.clone();
         let work = cx
             .background_executor()
-            .spawn(async move { recognize_text(&image.bytes) });
+            .spawn(async move { image.recognize() });
         self.busy = true;
         self.status = "Recognizing text…".into();
         cx.notify();
@@ -93,7 +93,7 @@ impl Workspace {
     }
 }
 
-fn recognize_text(bytes: &[u8]) -> Result<String> {
+pub(super) fn recognize_text(bytes: &[u8]) -> Result<String> {
     let pixels = image::load_from_memory(bytes)?.into_luma8();
     #[cfg(any(windows, target_os = "macos"))]
     let text = {

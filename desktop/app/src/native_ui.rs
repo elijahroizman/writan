@@ -13,7 +13,7 @@ impl Workspace {
         &mut self,
         [left, right]: [bool; 2],
         w: &mut Window,
-        cx: &Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Div {
         let dimensions = if right
             && let Some(Native {
@@ -484,7 +484,7 @@ impl Workspace {
                         },
                     )
                     .child(
-                        img(p.image.clone())
+                        img(p.image.for_display(w, cx))
                             .absolute()
                             .inset_0()
                             .max_h_full()
@@ -704,7 +704,7 @@ impl Workspace {
                             } else {
                                 let id = match view.read(cx).tabs.get(view.read(cx).active) {
                                     Some(File::Other(n)) => match &n.model {
-                                        Model::Picture(p) => p.image.id,
+                                        Model::Picture(p) => p.generation,
                                         _ => 0,
                                     },
                                     _ => 0,
@@ -727,7 +727,9 @@ impl Workspace {
                                     tile.read(cx).clone(),
                                     |e, image| {
                                         e.child(
-                                            img(image).size_full().object_fit(ObjectFit::Contain),
+                                            img(image.for_display(w, cx))
+                                                .size_full()
+                                                .object_fit(ObjectFit::Contain),
                                         )
                                     },
                                 )

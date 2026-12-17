@@ -4,7 +4,10 @@ use anyhow::{Result, bail, ensure};
 use hayro::hayro_syntax::Pdf;
 use std::{io::Cursor, sync::Arc};
 
-pub trait Surface {
+pub trait Surface: Sized {
+    fn page(pixmap: hayro::vello_cpu::Pixmap) -> Result<Self> {
+        Ok(Self::png(pixmap.into_png()?))
+    }
     fn png(data: Vec<u8>) -> Self;
     fn svg(data: Vec<u8>) -> Self;
 }
@@ -20,6 +23,7 @@ pub struct Picture<S> {
     saved: Vec<Change>,
     kind: String,
     pub revision: u64,
+    pub generation: u64,
     pub tool: Tool,
     pub fields: Vec<crate::forms::Field>,
     pub stroke: Vec<[f32; 2]>,
@@ -144,6 +148,11 @@ fn edit_pages(pdf: &mut lopdf::Document, changes: &[Change]) -> Result<()> {
     pdf.prune_objects();
     Ok(())
 }
+fn next_generation() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 impl<S: Surface> Picture<S> {
     pub fn open(ext: &str, data: Arc<[u8]>) -> Result<Self> {
         let document = if ext == "pdf" {
@@ -191,6 +200,7 @@ impl<S: Surface> Picture<S> {
             saved: vec![],
             kind: ext.into(),
             revision: 0,
+            generation: next_generation(),
             tool: Tool::Select,
             stroke: vec![],
         })
@@ -403,6 +413,7 @@ impl<S: Surface> Picture<S> {
             (self.image, self.dimensions) = bitmap(&self.raster()?)?;
         }
         self.revision = self.revision.wrapping_add(1);
+        self.generation = next_generation();
         Ok(())
     }
 }
@@ -442,7 +453,7 @@ fn scaled<S: Surface>(pdf: &Pdf, i: usize, max: f32) -> Result<Bitmap<S>> {
         &Default::default(),
         &settings,
     );
-    Ok((S::png(pixmap.into_png()?), (w as u32, h as u32)))
+    Ok((S::page(pixmap)?, (w as u32, h as u32)))
 }
 
 #[cfg(test)]
