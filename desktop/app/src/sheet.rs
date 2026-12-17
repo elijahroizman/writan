@@ -150,6 +150,12 @@ impl Sheet {
     pub fn csv(&self) -> bool {
         self.view.kind == office_core::Kind::Csv
     }
+    /// The frozen rows and columns of the open sheet.
+    pub fn grid_frozen(&self) -> (u32, u32) {
+        let sheet = self.selection().sheet;
+        self.cached_grid(sheet).map_or((0, 0), |g| g.frozen)
+    }
+
     pub fn focus(&self) -> CellRef {
         let (r, c) = self.selection().focus;
         CellRef::new(r, c)
@@ -547,6 +553,8 @@ pub enum SheetCmd {
     DeleteRows,
     DeleteCols,
     FitColumns,
+    /// Keeps this many rows and columns on screen; zero for both unfreezes.
+    Freeze(u32, u32),
     AddSheet,
     OpenSheet(usize),
     StartRename(usize),
@@ -596,6 +604,7 @@ pub enum Pick {
     NumberFormat,
     Font,
     Borders,
+    Freeze,
     Legend,
     RuleChoice,
     ValidationKind,
@@ -844,6 +853,67 @@ impl Native {
     }
 }
 
+/// Where sheet coordinates land on the canvas. Frozen rows and columns stay
+/// put; the rest scrolls by `offset`, continuing under the frozen ones.
+#[derive(Clone, Copy, Debug)]
+pub struct Pane {
+    pub zoom: f64,
+    pub offset: (f64, f64),
+    /// The frozen width and height, in sheet pixels.
+    pub frozen: (f64, f64),
+    /// How many rows and columns are frozen.
+    pub lines: (u32, u32),
+}
+
+impl Pane {
+    pub fn new(g: &office_sheets::view::Grid, zoom: f64, offset: (f64, f64)) -> Pane {
+        let lines = (g.frozen.0.min(g.rows), g.frozen.1.min(g.cols));
+        Pane {
+            zoom,
+            offset,
+            frozen: (g.x(lines.1), g.y(lines.0)),
+            lines,
+        }
+    }
+
+    /// The canvas x of sheet x.
+    pub fn sx(&self, x: f64) -> f64 {
+        let scrolled = if x < self.frozen.0 {
+            x
+        } else {
+            x - self.offset.0
+        };
+        HEAD_W + scrolled * self.zoom
+    }
+
+    /// The canvas y of sheet y.
+    pub fn sy(&self, y: f64) -> f64 {
+        let scrolled = if y < self.frozen.1 {
+            y
+        } else {
+            y - self.offset.1
+        };
+        HEAD_H + scrolled * self.zoom
+    }
+
+    /// The sheet point under a canvas point.
+    pub fn at(&self, sx: f64, sy: f64) -> (f64, f64) {
+        let (x, y) = ((sx - HEAD_W) / self.zoom, (sy - HEAD_H) / self.zoom);
+        (
+            if x < self.frozen.0 {
+                x
+            } else {
+                x + self.offset.0
+            },
+            if y < self.frozen.1 {
+                y
+            } else {
+                y + self.offset.1
+            },
+        )
+    }
+}
+
 pub fn reveal(
     s: &mut Sheet,
     (r, c): (u32, u32),
@@ -858,8 +928,15 @@ pub fn reveal(
     if width <= 0. || height <= 0. {
         return;
     }
-    offset.0 = offset.0.max(g.x(c + 1) - width).min(g.x(c)).max(0.);
-    offset.1 = offset.1.max(g.y(r + 1) - height).min(g.y(r)).max(0.);
+    // Frozen lines are always on screen; the rest must clear them.
+    let pane = Pane::new(g, zoom, *offset);
+    let (fx, fy) = pane.frozen;
+    if c >= pane.lines.1 {
+        offset.0 = offset.0.max(g.x(c + 1) - width).min(g.x(c) - fx).max(0.);
+    }
+    if r >= pane.lines.0 {
+        offset.1 = offset.1.max(g.y(r + 1) - height).min(g.y(r) - fy).max(0.);
+    }
 }
 
 /// Page Down and Page Up, as Excel does them: the view moves by the rows (or
@@ -1316,6 +1393,12 @@ impl Workspace {
                 s.shift_cols(i, r.start.col, -((r.end.col - r.start.col + 1) as i64))
             }
             SheetCmd::FitColumns => s.fit_columns(&mut Host(w.text_system().clone()), i),
+            SheetCmd::Freeze(rows, cols) => {
+                s.freeze(i, rows, cols);
+                // Start the scrolled part right after the frozen lines.
+                *offset = (0., 0.);
+                reveal(s, sel.focus, *zoom, offset, viewport);
+            }
             SheetCmd::AddSheet => {
                 if !s.csv() {
                     s.add_sheet()
@@ -2200,20 +2283,44 @@ impl Workspace {
                 }
                 return;
             }
+            // Frozen lines stay; the page is what scrolls below or beside them.
             "pageup" | "pagedown" if m.alt => {
                 let g = s.grid(sel.sheet);
-                let (col, x) = page(cols, |i| g.x(i), offset.0, view_w, c, key == "pagedown");
-                offset.0 = x;
+                let fx = Pane::new(g, *zoom, *offset).frozen.0;
+                let (col, x) = page(
+                    cols,
+                    |i| g.x(i),
+                    offset.0 + fx,
+                    view_w - fx,
+                    c,
+                    key == "pagedown",
+                );
+                offset.0 = (x - fx).max(0.);
                 Some((r, col))
             }
             "pageup" | "pagedown" => {
                 let g = s.grid(sel.sheet);
-                let (row, y) = page(rows, |i| g.y(i), offset.1, view_h, r, key == "pagedown");
-                offset.1 = y;
+                let fy = Pane::new(g, *zoom, *offset).frozen.1;
+                let (row, y) = page(
+                    rows,
+                    |i| g.y(i),
+                    offset.1 + fy,
+                    view_h - fy,
+                    r,
+                    key == "pagedown",
+                );
+                offset.1 = (y - fy).max(0.);
                 Some((row, c))
             }
-            "home" if primary => Some((0, 0)),
-            "home" => Some((r, 0)),
+            // With frozen panes, Excel's Home keys stop at the first line that scrolls.
+            "home" if primary => {
+                let (fr, fc) = s.grid(sel.sheet).frozen;
+                Some((fr, fc))
+            }
+            "home" => {
+                let fc = s.grid(sel.sheet).frozen.1;
+                Some((r, if c > fc { fc } else { 0 }))
+            }
             "end" if primary => {
                 let (cr, cc) = s.grid(sel.sheet).content;
                 Some((cr.saturating_sub(1), cc.saturating_sub(1)))
@@ -2521,10 +2628,10 @@ impl Workspace {
         let z = *zoom;
         let local = pos - bounds.origin;
         let (sx, sy) = (f32::from(local.x) as f64, f32::from(local.y) as f64);
-        let (x, y) = ((sx - HEAD_W) / z + offset.0, (sy - HEAD_H) / z + offset.1);
         let sel = s.selection();
         let sheet = sel.sheet;
         let g = s.grid(sheet);
+        let (x, y) = Pane::new(g, z, *offset).at(sx, sy);
         let (rows, cols) = (g.rows, g.cols);
         let cell = (
             index_at(rows, y, |i| g.y(i)).min(rows.saturating_sub(1)),
@@ -2791,13 +2898,10 @@ impl Workspace {
         };
         let local = pos - bounds.origin;
         let (sx, sy) = (f32::from(local.x) as f64, f32::from(local.y) as f64);
-        let (x, y) = (
-            (sx - HEAD_W) / *zoom + offset.0,
-            (sy - HEAD_H) / *zoom + offset.1,
-        );
         let sel = s.selection();
         let sheet = sel.sheet;
         let g = s.grid(sheet);
+        let (x, y) = Pane::new(g, *zoom, *offset).at(sx, sy);
         let (rows, cols) = (g.rows, g.cols);
         let cell = (
             index_at(rows, y, |i| g.y(i)).min(rows.saturating_sub(1)),
@@ -2977,6 +3081,21 @@ fn pick_menu(s: &Sheet, pick: Pick, at: gpui::Point<Pixels>) -> Menu {
                 .map(|f| Entry::check(f.clone(), SheetCmd::Font(f.clone()), f == current))
                 .collect()
         }
+        Pick::Freeze => {
+            let now = s.grid_frozen();
+            let (r, c) = s.selection().focus;
+            vec![
+                Entry::check("Top row", SheetCmd::Freeze(1, 0), now == (1, 0)),
+                Entry::check("First column", SheetCmd::Freeze(0, 1), now == (0, 1)),
+                Entry::check(
+                    "Above and left of the cell",
+                    SheetCmd::Freeze(r, c),
+                    now == (r, c) && now != (0, 0),
+                ),
+                Entry::Sep,
+                Entry::item("Unfreeze", SheetCmd::Freeze(0, 0)),
+            ]
+        }
         Pick::Borders => vec![
             Entry::item("All borders", SheetCmd::Borders("all")),
             Entry::item("Outside borders", SheetCmd::Borders("outside")),
@@ -3120,8 +3239,8 @@ pub fn chart_rule_overlap(s: &Sheet) -> Vec<office_sheets::rules::RuleView> {
 mod tests {
     // Not a glob: gpui's `test` attribute would shadow the standard one.
     use super::{
-        CellRef, Drag, Handle, Range, Sheet, SheetCmd, SheetsView, Zoom, check, describe,
-        fill_target, jump, n_zoom, named, new_rule,
+        CellRef, Drag, HEAD_H, HEAD_W, Handle, Pane, Range, Sheet, SheetCmd, SheetsView, Zoom,
+        check, describe, fill_target, jump, n_zoom, named, new_rule, reveal,
     };
 
     #[test]
@@ -3168,6 +3287,33 @@ mod tests {
         let found = check(&s);
         assert!(found.iter().any(|p| p.fix), "{found:?}");
         assert!(found.iter().all(|p| p.place.contains('!')));
+    }
+
+    #[test]
+    fn frozen_panes_stay_put_and_reveal_below_them() {
+        use gpui::{px, size};
+        let mut s = Sheet::new(SheetsView::blank(office_core::Kind::Sheets));
+        s.freeze(0, 2, 1);
+        let g = s.grid(0).clone();
+        assert_eq!(g.frozen, (2, 1));
+        let pane = Pane::new(&g, 1., (500., 300.));
+        // Frozen cells stay put; the rest moves by the offset.
+        assert_eq!(pane.sx(g.x(0)), HEAD_W);
+        assert_eq!(pane.sy(g.y(1)), HEAD_H + g.y(1));
+        assert_eq!(pane.sy(g.y(10)), HEAD_H + g.y(10) - 300.);
+        // Points on screen map back to where they came from.
+        for (x, y) in [(10., 10.), (g.x(12) + 3., g.y(40) + 2.)] {
+            assert_eq!(pane.at(pane.sx(x), pane.sy(y)), (x, y));
+        }
+        let view = size(px(800.), px(600.));
+        // A row under the frozen ones scrolls to just below them.
+        let mut offset = (0., 1000.);
+        reveal(&mut s, (3, 0), 1., &mut offset, view);
+        assert_eq!(offset.1, g.y(3) - g.y(2));
+        // A frozen row is always on screen.
+        let mut offset = (0., 1000.);
+        reveal(&mut s, (1, 0), 1., &mut offset, view);
+        assert_eq!(offset.1, 1000.);
     }
 
     #[test]
