@@ -6,6 +6,11 @@ impl Tab {
     /// Handles a key the editor owns. Answers false for keys left to text input.
     pub fn key(&mut self, key: &Keystroke, window: &Window, cx: &mut App) -> bool {
         self.hover = None;
+        // While cropping, Enter keeps the crop, Escape drops it, and typing waits.
+        if self.crop.is_some() {
+            self.crop_key(&key.key);
+            return true;
+        }
         // Any key closes the right-click menu, and Escape does nothing else.
         if self.menu.take().is_some() && key.key == "escape" {
             return true;

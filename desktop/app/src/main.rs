@@ -41,6 +41,7 @@ mod word_author;
 mod word_caret;
 mod word_commands;
 mod word_comments;
+mod word_crop;
 mod word_hover;
 mod word_keys;
 mod word_picture;

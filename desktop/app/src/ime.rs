@@ -47,6 +47,9 @@ impl Tab {
         composing: bool,
         selected: Option<Range<usize>>,
     ) {
+        if self.crop.is_some() {
+            return;
+        }
         self.stamp();
         let marked = self.marked.take();
         if let Some(r) = range.or(marked) {

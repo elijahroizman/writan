@@ -26,6 +26,8 @@ pub struct Tab {
     pub marked: Option<std::ops::Range<usize>>,
     pub caret_rect: Option<gpui::Bounds<gpui::Pixels>>,
     pub gesture: Option<crate::word_pointer::Gesture>,
+    /// The selected picture being cropped on the page.
+    pub crop: Option<crate::word_crop::Crop>,
     summary: std::cell::RefCell<Summary>,
     pub spelling: crate::word_spelling::Spelling,
     pub menu: Option<crate::word_spelling::WordMenu>,
@@ -76,6 +78,7 @@ impl Tab {
             marked: None,
             caret_rect: None,
             gesture: None,
+            crop: None,
             summary: Default::default(),
             spelling: Default::default(),
             menu: None,
