@@ -979,6 +979,12 @@ impl Render for Workspace {
             }))
             .capture_key_down(cx.listener(Self::palette_key))
             .on_key_down(cx.listener(Self::key))
+            // Files dropped on the window open in tabs, as on main.
+            .on_drop(
+                cx.listener(|a, paths: &ExternalPaths, w, cx| {
+                    a.open(paths.paths().to_vec(), w, cx)
+                }),
+            )
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|a, _, w, cx| {
