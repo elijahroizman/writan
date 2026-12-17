@@ -563,7 +563,8 @@ pub enum SheetCmd {
     Find,
     Replace,
     Accept(usize),
-    History,
+    History(gpui::Point<Pixels>),
+    RestoreRange(String),
     CheckLayout,
     ShowProblem(usize),
     FixProblem(usize),
@@ -970,7 +971,8 @@ impl Workspace {
         );
         let keeps_menu = matches!(
             cmd,
-            SheetCmd::CellMenu(_)
+            SheetCmd::History(_)
+                | SheetCmd::CellMenu(_)
                 | SheetCmd::SheetMenu(..)
                 | SheetCmd::ChartKinds(_)
                 | SheetCmd::ChartMenu(..)
@@ -1011,16 +1013,8 @@ impl Workspace {
                 }
                 return self.sheet_begin(None, true, w, cx);
             }
-            SheetCmd::History => {
-                let Some(s) = self.sheet_ref() else {
-                    return Ok(());
-                };
-                let sel = s.selection();
-                let range = a1_range(sel.range());
-                let name = s.sheets()[sel.sheet].name.clone();
-                self.status = format!("Version history for {name}!{range}");
-                return self.history("Version history", w, cx);
-            }
+            SheetCmd::History(at) => return self.sheet_history(Some(at), None),
+            SheetCmd::RestoreRange(id) => return self.sheet_history(None, Some(id)),
             SheetCmd::Accept(i) => return self.sheet_accept(i, w, cx),
             SheetCmd::Choose(value) => {
                 let Some(s) = self.sheet_mut() else {
@@ -1611,6 +1605,77 @@ impl Workspace {
             SheetCmd::CloseMenu => s.menu = None,
             _ => {}
         }
+        Ok(())
+    }
+
+    /// The saved versions in which the selected cells read differently, newest first,
+    /// as main's part history lists them; or, with `restore`, those cells put back as
+    /// they were in that version, as one change.
+    fn sheet_history(
+        &mut self,
+        at: Option<gpui::Point<Pixels>>,
+        restore: Option<String>,
+    ) -> Result<()> {
+        // Reading each version costs a file read and a parse, so look this far back.
+        const LOOK_BACK: usize = 50;
+        let Some(path) = self.tabs.get(self.active).and_then(File::path).cloned() else {
+            bail!("Save the workbook first")
+        };
+        let root =
+            crate::storage::history_dir().ok_or_else(|| anyhow::anyhow!("No profile directory"))?;
+        let key = path.to_string_lossy().into_owned();
+        let name = self.tabs[self.active].name().to_owned();
+        let Some(s) = self.sheet_mut() else {
+            return Ok(());
+        };
+        let sel = s.selection();
+        let range = sel.range();
+        let sheet = s.sheets()[sel.sheet].name.clone();
+        if let Some(id) = restore {
+            let bytes = writan_history::read(&root, key, id).map_err(anyhow::Error::msg)?;
+            match s.restore_range(&bytes, &name, &sheet, range) {
+                Ok(_) => return Ok(()),
+                Err(_) => bail!("That version has no sheet named {sheet}"),
+            }
+        }
+        let versions = writan_history::list(&root, key.clone()).map_err(anyhow::Error::msg)?;
+        let mut last = s.range_hash(&sheet, range);
+        let mut items = vec![];
+        for v in versions.iter().take(LOOK_BACK) {
+            let Ok(bytes) = writan_history::read(&root, key.clone(), v.id.clone()) else {
+                continue;
+            };
+            let state = office_sheets::view::history::range_state(&bytes, &name, &sheet, range)?;
+            if state.is_none() || state == last {
+                continue;
+            }
+            last = state;
+            let first = office_sheets::view::history::range_text(&bytes, &name, &sheet, range)?
+                .and_then(|rows| rows.into_iter().flatten().find(|t| !t.is_empty()))
+                .unwrap_or_else(|| "Empty".into());
+            let date = time::OffsetDateTime::from_unix_timestamp((v.time / 1000) as i64)
+                .map(|dt| format!("{} {:02}:{:02} UTC", dt.date(), dt.hour(), dt.minute()))
+                .unwrap_or_default();
+            let preview: String = first.chars().take(24).collect();
+            items.push(Entry::item(
+                format!("{date} \u{b7} {preview}"),
+                SheetCmd::RestoreRange(v.id.clone()),
+            ));
+        }
+        if items.is_empty() {
+            items.push(Entry::Item {
+                label: format!("No earlier versions of {}", a1_range(range)).into(),
+                cmd: SheetCmd::CloseMenu,
+                danger: false,
+                disabled: true,
+                on: false,
+            });
+        }
+        s.menu = Some(Menu {
+            at: at.unwrap_or_default(),
+            items,
+            hex: None,
+        });
         Ok(())
     }
 
@@ -2780,7 +2845,7 @@ fn cell_menu(s: &Sheet, at: gpui::Point<Pixels>) -> Menu {
         ));
     }
     items.push(Entry::Sep);
-    items.push(Entry::item("History", SheetCmd::History));
+    items.push(Entry::item("History", SheetCmd::History(at)));
     items.push(Entry::Sep);
     items.push(Entry::danger("Clear", SheetCmd::Clear, false));
     Menu {
