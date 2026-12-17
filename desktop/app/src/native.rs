@@ -1002,14 +1002,44 @@ impl Native {
                     "New slide" => v.add_slide(i, None),
                     "Move up" if i > 0 => v.move_slide(i, i - 1),
                     "Move down" if i + 1 < v.slides().len() => v.move_slide(i, i + 1),
-                    "None" | "Fade" | "Push" | "Wipe" | "Split" | "Cover" | "Cut transition"
-                    | "Dissolve" | "Zoom" | "Blinds" | "Checker" | "Circle" | "Comb"
-                    | "Diamond transition" | "Plus transition" | "Random" | "Wedge" | "Wheel" => {
+                    "From right" | "From left" | "From bottom" | "From top" | "On click" => {
+                        let mut t = office_slides::transition(&v.slides()[i]).unwrap_or(
+                            office_slides::Transition {
+                                kind: String::new(),
+                                direction: None,
+                                duration_ms: None,
+                                on_click: true,
+                                after_ms: None,
+                            },
+                        );
+                        if cmd == "On click" {
+                            t.on_click = !t.on_click
+                        } else {
+                            t.direction = Some(
+                                match cmd {
+                                    "From left" => "r",
+                                    "From bottom" => "u",
+                                    "From top" => "d",
+                                    _ => "l",
+                                }
+                                .into(),
+                            );
+                        }
+                        v.set_transition(
+                            &[i],
+                            (!t.kind.is_empty() || !t.on_click || t.after_ms.is_some())
+                                .then_some(t),
+                        );
+                    }
+                    "None" | "Fade" | "Push" | "Wipe" | "Split" | "Cover" | "Uncover"
+                    | "Cut transition" | "Dissolve" | "Zoom" | "Blinds" | "Checker" | "Circle"
+                    | "Comb" | "Diamond transition" | "Plus transition" | "Random" | "Wedge"
+                    | "Wheel" => {
                         let mut transition = office_slides::transition(&v.slides()[i]).unwrap_or(
                             office_slides::Transition {
                                 kind: String::new(),
                                 direction: None,
-                                duration_ms: Some(500),
+                                duration_ms: Some(700),
                                 on_click: true,
                                 after_ms: None,
                             },
@@ -1019,7 +1049,15 @@ impl Native {
                         } else {
                             cmd.trim_end_matches(" transition").to_lowercase()
                         };
-                        transition.direction = None;
+                        if matches!(cmd, "Push" | "Cover" | "Wipe" | "Uncover") {
+                            transition.direction.get_or_insert_with(|| "l".to_owned());
+                        } else {
+                            transition.direction = None
+                        }
+                        if !transition.kind.is_empty() {
+                            transition.duration_ms.get_or_insert(700);
+                        }
+
                         v.set_transition(
                             &[i],
                             (!transition.kind.is_empty()

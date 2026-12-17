@@ -2,6 +2,8 @@ use super::*;
 
 pub struct Presentation {
     pub slide: usize,
+    from: Option<usize>,
+    started: std::time::Instant,
     entered_fullscreen: bool,
     advance: Option<Task<()>>,
 }
@@ -47,6 +49,8 @@ impl Workspace {
         let entered_fullscreen = !w.is_fullscreen();
         self.presentation = Some(Presentation {
             slide,
+            from: None,
+            started: std::time::Instant::now(),
             entered_fullscreen,
             advance: None,
         });
@@ -68,6 +72,10 @@ impl Workspace {
             })
         {
             let moved = show.slide != slide;
+            if moved {
+                show.from = Some(show.slide);
+                show.started = std::time::Instant::now();
+            }
             show.slide = slide;
             self.presentation = Some(show);
             if moved {
@@ -99,11 +107,7 @@ impl Workspace {
             return;
         };
         let Some(delay) = t.after_ms else { return };
-        let duration = if t.kind.is_empty() {
-            0
-        } else {
-            t.duration_ms.unwrap_or(500)
-        };
+        let duration = transition_duration(&t);
         let wait = std::time::Duration::from_millis(u64::from(delay) + u64::from(duration));
         show.advance = Some(cx.spawn_in(w, async move |this, cx| {
             cx.background_executor().timer(wait).await;
@@ -148,10 +152,99 @@ impl Workspace {
         }
         self.navigate_show("right", w, cx)
     }
-    pub fn stage(&self, slide: usize, cx: &Context<Self>) -> Div {
-        let view = cx.entity();
+    pub fn stage(&self, show: &Presentation, w: &mut Window, cx: &Context<Self>) -> Div {
+        let Some(File::Other(n)) = self.tabs.get(self.active) else {
+            return div();
+        };
+        let Model::Slides(v) = &n.model else {
+            return div();
+        };
+        let slide = show.slide;
+        let size = w.viewport_size();
+        let (sw, sh) = v.size();
+        let scale = (f32::from(size.width) / sw as f32).min(f32::from(size.height) / sh as f32);
+        let (width, height) = (px(sw as f32 * scale), px(sh as f32 * scale));
+        let frame = |index, x: f32, y: f32, z: f32, opacity: f32| {
+            let view = cx.entity();
+            div()
+                .absolute()
+                .left(width * (x + (1. - z) * 0.5))
+                .top(height * (y + (1. - z) * 0.5))
+                .w(width * z)
+                .h(height * z)
+                .opacity(opacity)
+                .overflow_hidden()
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |b, _, w, cx| {
+                            view.update(cx, |a, cx| {
+                                if let Some(t) = a.tabs.get_mut(a.active).and_then(File::native) {
+                                    t.slide_preview(index, b, w, cx)
+                                }
+                            })
+                        },
+                    )
+                    .size_full(),
+                )
+        };
+        let still = |index| frame(index, 0., 0., 1., 1.);
+        let mut stage = div().relative().w(width).h(height).overflow_hidden();
+        if let Some(t) = v.slides().get(slide).and_then(office_slides::transition)
+            && let Some(progress) = progress(transition_duration(&t), show.started.elapsed())
+        {
+            w.request_animation_frame();
+            let z = 1. - progress;
+            let (dx, dy) = direction(t.direction.as_deref());
+            let old = show.from.filter(|i| *i < v.slides().len());
+            if t.kind == "uncover" {
+                stage = stage.child(still(slide)).when_some(old, |s, i| {
+                    s.child(frame(i, dx * progress, dy * progress, 1., 1.))
+                });
+            } else {
+                stage = stage.when_some(old, |s, i| {
+                    s.child(if t.kind == "push" {
+                        frame(i, dx * progress, dy * progress, 1., 1.)
+                    } else {
+                        still(i)
+                    })
+                });
+                let incoming = match t.kind.as_str() {
+                    "push" | "cover" => frame(slide, -dx * z, -dy * z, 1., 1.),
+                    "wipe" | "split" => {
+                        let split = t.kind == "split";
+                        let dw = if dy == 0. || split { progress } else { 1. };
+                        let dh = if dx == 0. && !split { progress } else { 1. };
+                        let x = if split {
+                            z * 0.5
+                        } else if dx < 0. {
+                            z
+                        } else {
+                            0.
+                        };
+                        let y = if dy < 0. && !split { z } else { 0. };
+                        div()
+                            .absolute()
+                            .left(width * x)
+                            .top(height * y)
+                            .w(width * dw)
+                            .h(height * dh)
+                            .overflow_hidden()
+                            .child(frame(slide, -x, -y, 1., 1.))
+                    }
+                    "zoom" => frame(slide, 0., 0., 0.2 + 0.8 * progress, progress),
+                    _ => frame(slide, 0., 0., 1., progress),
+                };
+                stage = stage.child(incoming);
+            }
+        } else {
+            stage = stage.child(still(slide));
+        }
         div()
             .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
             .bg(black())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
@@ -160,20 +253,31 @@ impl Workspace {
                 MouseButton::Right,
                 cx.listener(|a, _, w, cx| a.navigate_show("left", w, cx)),
             )
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |b, _, w, cx| {
-                        view.update(cx, |a, cx| {
-                            if let Some(t) = a.tabs.get_mut(a.active).and_then(File::native) {
-                                t.slide_preview(slide, b, w, cx)
-                            }
-                        })
-                    },
-                )
-                .size_full(),
-            )
+            .child(stage)
     }
+}
+
+fn transition_duration(t: &office_slides::Transition) -> u32 {
+    if matches!(t.kind.as_str(), "" | "none" | "cut") {
+        0
+    } else {
+        t.duration_ms.unwrap_or(700)
+    }
+}
+fn direction(code: Option<&str>) -> (f32, f32) {
+    match code {
+        Some("u") => (0., -1.),
+        Some("d") => (0., 1.),
+        Some("r") => (1., 0.),
+        _ => (-1., 0.),
+    }
+}
+fn progress(ms: u32, elapsed: std::time::Duration) -> Option<f32> {
+    if elapsed >= std::time::Duration::from_millis(ms.into()) {
+        return None;
+    }
+    let p = elapsed.as_secs_f32() * 1000. / ms as f32;
+    Some(p * p * (3. - 2. * p))
 }
 
 #[cfg(test)]
@@ -187,4 +291,27 @@ fn hidden_slides_are_skipped_in_both_directions() {
     assert_eq!(next(1, "escape"), None);
     assert_eq!(next(3, "home"), Some(1));
     assert_eq!(next(1, "end"), Some(3));
+}
+
+#[cfg(test)]
+mod transition_tests {
+    use super::{direction, progress, transition_duration};
+    #[test]
+    fn timed_transitions_finish_and_cuts_do_not_wait() {
+        use std::time::Duration;
+        let mut t = office_slides::Transition {
+            kind: "push".into(),
+            direction: Some("u".into()),
+            duration_ms: None,
+            on_click: true,
+            after_ms: None,
+        };
+        assert_eq!(transition_duration(&t), 700);
+        assert_eq!(direction(t.direction.as_deref()), (0., -1.));
+        assert_eq!(progress(700, Duration::from_millis(350)), Some(0.5));
+        assert_eq!(progress(700, Duration::from_millis(700)), None);
+        t.kind = "cut".into();
+        assert_eq!(transition_duration(&t), 0);
+        assert_eq!(progress(0, Duration::ZERO), None);
+    }
 }

@@ -373,8 +373,16 @@ impl Workspace {
                     });
                 let index = v.selection().active;
                 let slide = &v.slides()[index];
-                let transition = office_slides::transition(slide)
-                    .map(|t| t.kind)
+                let settings = office_slides::transition(slide);
+                let transition = settings
+                    .as_ref()
+                    .map(|t| {
+                        let mut label = t.kind.clone();
+                        if let Some(ch) = label.get_mut(..1) {
+                            ch.make_ascii_uppercase()
+                        }
+                        label
+                    })
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| "None".into());
                 let named = |cmd: &'static str, label: &'static str, ico: &'static str| {
@@ -444,6 +452,77 @@ impl Workspace {
                     .child(
                         card("Transition")
                             .child(field("Transition", transition, cx))
+                            .when_some(settings.as_ref(), |e, t| {
+                                let e = e.when(
+                                    matches!(
+                                        t.kind.as_str(),
+                                        "push" | "cover" | "uncover" | "wipe"
+                                    ),
+                                    |e| {
+                                        e.child(
+                                            row().children(
+                                                [
+                                                    ("From right", "l", "ArrowLeft"),
+                                                    ("From left", "r", "ArrowRight"),
+                                                    ("From bottom", "u", "ArrowUp"),
+                                                    ("From top", "d", "ArrowDown"),
+                                                ]
+                                                .map(|(label, dir, ico)| {
+                                                    tool(label, ico, cx)
+                                                        .flex_1()
+                                                        .when(
+                                                            t.direction.as_deref().unwrap_or("l")
+                                                                == dir,
+                                                            |e| {
+                                                                e.bg(rgb(0xeaf0fc))
+                                                                    .text_color(rgb(BLUE))
+                                                            },
+                                                        )
+                                                        .tooltip(move |w, cx| {
+                                                            gpui_component::tooltip::Tooltip::new(
+                                                                label,
+                                                            )
+                                                            .build(w, cx)
+                                                        })
+                                                }),
+                                            ),
+                                        )
+                                    },
+                                );
+                                e.when(!matches!(t.kind.as_str(), "" | "none" | "cut"), |e| {
+                                    e.child(
+                                        button("Duration (s)", cx)
+                                            .px(px(7.))
+                                            .child("Duration")
+                                            .child(spacer())
+                                            .child(format!(
+                                                "{} s",
+                                                t.duration_ms.unwrap_or(700) as f64 / 1000.
+                                            )),
+                                    )
+                                })
+                                .child(
+                                    row()
+                                        .child(
+                                            button("On click", cx)
+                                                .flex_1()
+                                                .gap(px(4.))
+                                                .px(px(6.))
+                                                .child(icon("Check").opacity(if t.on_click {
+                                                    1.
+                                                } else {
+                                                    0.15
+                                                }))
+                                                .child("On click"),
+                                        )
+                                        .child(button("Advance after (s)", cx).flex_1().child(
+                                            t.after_ms.map_or_else(
+                                                || "After…".to_string(),
+                                                |ms| format!("After {} s", ms as f64 / 1000.),
+                                            ),
+                                        )),
+                                )
+                            })
                             .child(item("Use on every slide", "Copy", cx)),
                     )
                     .child(card("Design").child(

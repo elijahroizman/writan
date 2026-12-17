@@ -1013,6 +1013,7 @@ impl Workspace {
                     "Wipe",
                     "Split",
                     "Cover",
+                    "Uncover",
                     "Cut transition",
                     "Dissolve",
                     "Zoom",
@@ -1335,7 +1336,7 @@ impl Render for Workspace {
         }
         self.schedule_recovery(cx);
         if let Some(show) = &self.presentation {
-            return self.stage(show.slide, cx);
+            return self.stage(show, w, cx);
         }
         let width = w.viewport_size().width;
         let [l, r] = self.visible(width);
