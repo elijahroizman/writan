@@ -303,7 +303,8 @@ fn clipboard_copies_formula_blocks_and_keeps_tab_separated_values() {
     v.set_input(0, CellRef::new(4, 4), "old");
 
     let (text, clipboard) = v.copy(0, Range { start: source, end: CellRef::new(2, 2) }, None);
-    assert_eq!(text, "12\t4\nline one\nline two\t\n");
+    // Quoted, so other apps keep the two lines in one cell.
+    assert_eq!(text, "12\t4\n\"line one\nline two\"\t\n");
     v.paste(0, Range { start: dest, end: dest }, &text, clipboard);
     assert_eq!(crate::formula(&v.doc, 0, dest).as_deref(), Some("C3+$A3+C$1+$A$1"));
     assert_eq!(v.cell_info(0, CellRef::new(3, 4)).input, "4");
@@ -1747,4 +1748,25 @@ fn filtering_hides_other_rows_saves_and_shows_them_again() {
     assert_eq!(again.filter_range(0), None);
     assert!(again.undo());
     assert_eq!(heights(&mut again), [true, true, false, true, false]);
+}
+
+#[test]
+fn clipboard_text_quotes_cells_with_tabs_breaks_and_quotes_as_excel_does() {
+    use super::commands::parse_tsv;
+    // Excel and LibreOffice write these; Windows apps end lines with CR LF.
+    assert_eq!(parse_tsv("a\tb\r\nc\td\r\n"), [vec!["a", "b"], vec!["c", "d"]]);
+    assert_eq!(parse_tsv("\"two\nlines\"\tx\n\"say \"\"hi\"\"\"\t\n"), [vec!["two\nlines", "x"], vec!["say \"hi\"", ""]]);
+    // A quote that doesn't close a cell is text.
+    assert_eq!(parse_tsv("\"6\" ruler\t2"), [vec!["\"6\" ruler", "2"]]);
+    assert_eq!(parse_tsv("only"), [vec!["only"]]);
+    // Copying writes the same, and pasting it back gives the cells.
+    let mut v = SheetsView::blank(office_core::Kind::Sheets);
+    v.set_input(0, CellRef::new(0, 0), "two\nlines");
+    v.set_input(0, CellRef::new(0, 1), "say \"hi\"");
+    let range = Range { start: CellRef::new(0, 0), end: CellRef::new(0, 1) };
+    let (text, _) = v.copy(0, range, None);
+    assert_eq!(text, "\"two\nlines\"\t\"say \"\"hi\"\"\"\n");
+    v.paste(0, Range { start: CellRef::new(2, 0), end: CellRef::new(2, 0) }, &text, None);
+    assert_eq!(v.cell_info(0, CellRef::new(2, 0)).input, "two\nlines");
+    assert_eq!(v.cell_info(0, CellRef::new(2, 1)).input, "say \"hi\"");
 }
