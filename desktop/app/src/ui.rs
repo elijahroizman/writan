@@ -328,7 +328,7 @@ impl Workspace {
     }
     fn footer(&self, t: &Tab, cx: &Context<Self>) -> Div {
         let count = t.doc.page_count();
-        let words = t.doc.word_count();
+        let words = t.summary().words;
         let sep = || div().w(px(1.)).h(px(14.)).mx(px(6.)).bg(rgba(0x00000012));
         row()
             .h(px(32.))
@@ -598,7 +598,8 @@ impl Workspace {
                 );
             }
         }
-        let revisions = v.revisions();
+        let summary = t.summary();
+        let revisions = &summary.revisions;
         if !revisions.is_empty() {
             comments = comments
                 .child(
