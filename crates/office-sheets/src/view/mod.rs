@@ -633,6 +633,11 @@ impl SheetsView {
         &self.grids[&sheet]
     }
 
+    /// The sheet's grid, if [`Self::grid`] has worked it out since the last change.
+    pub fn cached_grid(&self, sheet: usize) -> Option<&Grid> {
+        self.grids.get(&sheet)
+    }
+
     pub(crate) fn changed(&mut self, sheet: Option<usize>) {
         match sheet {
             Some(s) => {

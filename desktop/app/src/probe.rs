@@ -5,6 +5,9 @@ use serde_json::json;
 use std::time::Instant;
 
 pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
+    if base.with_added_extension("xlsx").exists() {
+        return sheet(base, window, cx);
+    }
     let file = move |ext: &str| base.with_added_extension(ext);
     cx.on_next_frame(window, move |app, w, cx| {
         let t = Instant::now();
@@ -53,6 +56,80 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
             });
         });
     });
+}
+// The sheet workflow, step for step as desktop/app/bench/sheet.js runs it in main:
+// open, commit twenty cells with each one drawn, scroll halfway, save and export CSV.
+fn sheet(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
+    let file = move |ext: &str| base.with_added_extension(ext);
+    cx.on_next_frame(window, move |app, w, cx| {
+        let t = Instant::now();
+        app.open(vec![file("xlsx")], w, cx);
+        let load = ms(t);
+        timed_frames(w, cx, t, move |app, w, cx, open_frame| {
+            let open = ms(t);
+            type_cells(app, 0, Instant::now(), w, cx, move |app, w, cx, typing| {
+                let t = Instant::now();
+                let n = app.tabs[0].native().unwrap();
+                let Model::Sheet(s) = &mut n.model else {
+                    unreachable!()
+                };
+                let g = s.grid(0);
+                let rows = g.content.0;
+                n.offset.1 = g.y(g.rows) / 2.;
+                app.redraw(w, cx);
+                w.measure_next_draw();
+                timed_frames(w, cx, t, move |app, w, cx, scroll_frame| {
+                    let scroll = ms(t);
+                    let work = w
+                        .measured_draw()
+                        .map(|d| d.map(|v| v.as_secs_f64() * 1000.));
+                    let t = Instant::now();
+                    let bytes = app.tabs[0].bytes(cx).unwrap();
+                    document::write_new(&file("saved.xlsx"), &bytes).unwrap();
+                    let save = ms(t);
+                    let t = Instant::now();
+                    let n = app.tabs[0].native().unwrap();
+                    let Model::Sheet(s) = &mut n.model else {
+                        unreachable!()
+                    };
+                    let csv = s.export_csv().unwrap().unwrap();
+                    document::write_new(&file("csv"), &csv).unwrap();
+                    let export = ms(t);
+                    let result = json!({ "open": open, "load": load, "type": typing, "scroll": scroll,
+                        "save": save, "export": export, "rows": rows, "scrollDrawSubmit": work,
+                        "firstCallback": { "open": open_frame, "scroll": scroll_frame } });
+                    document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
+                    cx.notify();
+                });
+            });
+        });
+    });
+}
+fn type_cells(
+    app: &mut Workspace,
+    i: u32,
+    start: Instant,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+    done: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>, f64) + 'static,
+) {
+    let n = app.tabs[0].native().unwrap();
+    let Model::Sheet(s) = &mut n.model else {
+        unreachable!()
+    };
+    s.set_input(
+        0,
+        office_core::model::CellRef::new(i, 1),
+        &format!("Unsaved draft {i}"),
+    );
+    app.redraw(w, cx);
+    timed_frames(w, cx, start, move |app, w, cx, _| {
+        if i + 1 == 20 {
+            done(app, w, cx, ms(start))
+        } else {
+            type_cells(app, i + 1, start, w, cx, done)
+        }
+    })
 }
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.
@@ -177,14 +254,27 @@ fn check_tab(
     after_paint(w, cx, move |app, w, cx| {
         match index {
             0 => {
-                app.action("Type:Workspace test", w, cx);
-                app.action("Apply", w, cx);
+                use crate::sheet::{Move, SheetCmd};
+                app.sheet_begin(Some("Workspace test".into()), false, w, cx)
+                    .unwrap();
+                app.sheet_commit(Move::None, false, w, cx);
                 let Model::Sheet(s) = &mut app.tabs[index].native().unwrap().model else {
                     unreachable!()
                 };
                 s.select(0, (0, 0), (4, 3));
-                app.action("Insert chart", w, cx);
-                app.action("Line chart", w, cx);
+                app.sheet_cmd(
+                    SheetCmd::InsertChart(office_core::model::ChartKind::Column),
+                    w,
+                    cx,
+                );
+                app.sheet_cmd(
+                    SheetCmd::SetChart(Box::new(office_sheets::view::ChartPatch {
+                        kind: Some(office_core::model::ChartKind::Line),
+                        ..Default::default()
+                    })),
+                    w,
+                    cx,
+                );
                 assert!(app.status.is_empty(), "{}", app.status);
             }
             1 => app.action("New slide", w, cx),

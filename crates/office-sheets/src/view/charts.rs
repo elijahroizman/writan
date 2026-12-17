@@ -50,7 +50,7 @@ pub struct SeriesView {
 }
 
 /// A change to a chart, from the inspector. Absent fields stay as they are.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartPatch {
     pub kind: Option<ChartKind>,

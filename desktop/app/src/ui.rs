@@ -2,6 +2,8 @@
 mod native_ui;
 #[path = "palette.rs"]
 pub mod palette;
+#[path = "sheet_ui.rs"]
+mod sheet_ui;
 #[path = "shortcuts.rs"]
 mod shortcuts;
 #[path = "word_inspector.rs"]
@@ -551,47 +553,6 @@ impl Workspace {
                 ],
             ),
             "Theme" | "Layout" | "Slide checks" => (-1., 135., &[]),
-            "Borders" => (
-                -1.,
-                245.,
-                &[
-                    "All borders",
-                    "Outside borders",
-                    "Bottom border",
-                    "No borders",
-                ],
-            ),
-            "Conditional formatting" => (
-                -1.,
-                120.,
-                &[
-                    "Greater than",
-                    "Less than",
-                    "Equal to",
-                    "Between",
-                    "Text contains",
-                    "Duplicate values",
-                    "Unique values",
-                    "Above average",
-                    "Below average",
-                    "Color scale",
-                    "Data bars",
-                    "Formula rule",
-                ],
-            ),
-            "Data validation" => (
-                -1.,
-                180.,
-                &[
-                    "List of values",
-                    "Whole numbers",
-                    "Decimal numbers",
-                    "Date range",
-                    "Text length",
-                    "Custom formula",
-                    "Clear validation",
-                ],
-            ),
             "Updates" => (8., 38., &["Download update"]),
             "File" => (
                 8.,
@@ -733,17 +694,6 @@ impl Workspace {
         if let Some(t) = self.tabs.get(self.active).and_then(File::word) {
             list = self.word_menu_items(t, list, cx);
         }
-        if self.menu == "Conditional formatting"
-            && let Some(File::Other(n)) = self.tabs.get(self.active)
-            && let Model::Sheet(s) = &n.model
-        {
-            for rule in s.conditional_rules(s.selection().sheet) {
-                let text = format!("{} · {}", rule.spec.range, rule.spec.kind);
-                list = list
-                    .child(div().p(px(6.)).child(text))
-                    .child(button(format!("Delete rule {}", rule.id), cx).child("Delete rule"));
-            }
-        }
         if let Some(File::Other(n)) = self.tabs.get(self.active)
             && let Model::Slides(v) = &n.model
         {
@@ -784,10 +734,7 @@ impl Workspace {
             }
         }
         for &name in items {
-            let cmd = if matches!(
-                self.menu.as_str(),
-                "Borders" | "Conditional formatting" | "Data validation" | "Shape" | "Transition"
-            ) {
+            let cmd = if matches!(self.menu.as_str(), "Shape" | "Transition") {
                 name.to_owned()
             } else {
                 format!("{}:{name}", self.menu)

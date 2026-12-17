@@ -5,7 +5,9 @@ Usage: python bench/desktop.py OUTPUT FIXTURE BASE HEAD [--runs N] [--check]
 Run it on an otherwise idle desktop with psutil installed. Each run starts a
 fresh process with a fresh profile and the WRITAN_GPUI_PROBE workflow from
 src/probe.rs: open the fixture, insert text, scroll to the middle, save a DOCX
-copy and export plain text. The driver alternates which build starts first.
+copy and export plain text. A workbook fixture (.xlsx) runs the sheet
+workflow in probe.rs instead and checks the saved workbook and CSV. The
+driver alternates which build starts first.
 
 With --check it exits with status 1 when HEAD is clearly slower or heavier
 than BASE. THRESHOLDS below explains each limit.
@@ -57,8 +59,9 @@ def measure(root, fixture, binary, pages=7, words=866):
     root.mkdir()
     profile = root / "profile"
     profile.mkdir()
-    stem = root / "word"
-    shutil.copyfile(fixture, stem.with_suffix(".docx"))
+    sheet = fixture.suffix == ".xlsx"
+    stem = root / ("sheet" if sheet else "word")
+    shutil.copyfile(fixture, stem.with_suffix(fixture.suffix))
     # The app keeps its probe profile next to the fixture. A fresh HOME also
     # gives every run an empty Mesa shader cache on Linux.
     env = dict(os.environ, WRITAN_GPUI_PROBE=str(stem))
@@ -90,6 +93,13 @@ def measure(root, fixture, binary, pages=7, words=866):
                 return {"error": f"No result, exit={p.poll()}"}
             if "error" in result:
                 return result
+            if sheet:
+                csv = stem.with_suffix(".csv").read_text(encoding="utf-8-sig")
+                with ZipFile(stem.with_suffix(".saved.xlsx")) as book:
+                    xml = b"".join(book.read(n) for n in book.namelist() if n.endswith(".xml"))
+                if "Unsaved draft 19" not in csv or b"Unsaved draft 19" not in xml:
+                    return {"error": "Missing edit in the saved workbook or CSV"}
+                return dict(result, peakMiB=round(peak / 1048576, 2), csvBytes=len(csv))
             text = stem.with_suffix(".txt").read_text(encoding="utf-8-sig")
             with ZipFile(stem.with_suffix(".saved.docx")) as doc:
                 xml = doc.read("word/document.xml")

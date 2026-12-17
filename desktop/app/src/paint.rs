@@ -79,20 +79,20 @@ fn color(hex: &str) -> Rgba {
     Rgba::try_from(hex).unwrap_or(rgb(0x23252a))
 }
 
-struct Painter<'a> {
-    window: &'a mut Window,
-    cx: &'a mut App,
-    origin: Point<Pixels>,
-    scale: f64,
+pub(crate) struct Painter<'a> {
+    pub window: &'a mut Window,
+    pub cx: &'a mut App,
+    pub origin: Point<Pixels>,
+    pub scale: f64,
 }
 impl Painter<'_> {
-    fn px(&self, n: f64) -> Pixels {
+    pub fn px(&self, n: f64) -> Pixels {
         px((n * self.scale) as f32)
     }
-    fn point(&self, x: f64, y: f64) -> Point<Pixels> {
+    pub fn point(&self, x: f64, y: f64) -> Point<Pixels> {
         self.origin + point(self.px(x), self.px(y))
     }
-    fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, c: Rgba) {
+    pub fn rect(&mut self, x: f64, y: f64, w: f64, h: f64, c: Rgba) {
         self.window.paint_quad(fill(
             Bounds::new(self.point(x, y), size(self.px(w), self.px(h))),
             c,
@@ -116,7 +116,12 @@ impl Painter<'_> {
             self.rect(-d, h + d, w + 2. * d, unit, rgba(below[i]));
         }
     }
-    fn items(&mut self, items: &[Item], styles: &[PaintStyle], doc: &office_core::model::Document) {
+    pub fn items(
+        &mut self,
+        items: &[Item],
+        styles: &[PaintStyle],
+        doc: &office_core::model::Document,
+    ) {
         for item in items {
             match item {
                 Item::Text {
@@ -306,26 +311,14 @@ impl Painter<'_> {
                             Image::from_bytes(format, bytes.to_vec())
                         }
                     };
-                    let image = std::sync::Arc::new(image);
-                    if let Some(data) = image.use_render_image(self.window, self.cx) {
-                        let bounds =
-                            Bounds::new(self.point(*x, *y), size(self.px(*w), self.px(*h)));
-                        let [l, t, r, b] = crop.unwrap_or_default();
-                        let iw = w / (1. - l - r).max(0.01);
-                        let ih = h / (1. - t - b).max(0.01);
-                        let full = Bounds::new(
-                            self.point(x - l * iw, y - t * ih),
-                            size(self.px(iw), self.px(ih)),
-                        );
-                        let _ = self.window.paint_image(
-                            bounds,
-                            full,
-                            Default::default(),
-                            data,
-                            0,
-                            false,
-                        );
-                    }
+                    self.image(
+                        std::sync::Arc::new(image),
+                        *x,
+                        *y,
+                        *w,
+                        *h,
+                        crop.unwrap_or_default(),
+                    );
                 }
                 _ => {}
             }
@@ -436,35 +429,6 @@ pub fn math_font() -> Vec<u8> {
     font
 }
 
-#[cfg(test)]
-mod font_tests {
-    #[test]
-    fn svg_text_uses_a_real_face_and_supports_mixed_runs() {
-        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(()));
-        let font = gpui::SvgTextFont {
-            family: "Missing Writan Test Typeface, sans-serif",
-            weight: "400",
-            size: 16.,
-            style: "normal",
-        };
-        let measure = |text| renderer.measure_text_width(text, &font).unwrap();
-        let one = measure("W");
-        assert!(one.is_finite() && one > 0.);
-        assert!(measure("Word Δ العربية 日本") > one);
-        assert_eq!(measure("W"), one);
-    }
-
-    #[test]
-    fn math_font_is_lossless() {
-        assert_eq!(
-            blake3::hash(&super::math_font()),
-            blake3::hash(include_bytes!(
-                "../../../src/engine/fonts/math/latinmodern-math.otf"
-            ))
-        );
-    }
-}
-
 pub fn add_fonts(cx: &App) {
     let faces: &[&[u8]] = &[
         include_bytes!("../assets/inter-latin-wght-normal.woff2"),
@@ -510,14 +474,6 @@ pub fn add_fonts(cx: &App) {
         .expect("register Office fonts");
 }
 
-fn index_at(n: u32, at: f64, edge: impl Fn(u32) -> f64) -> u32 {
-    let (mut lo, mut hi) = (0, n);
-    while lo + 1 < hi {
-        let mid = lo + (hi - lo) / 2;
-        if edge(mid) <= at { lo = mid } else { hi = mid }
-    }
-    lo
-}
 impl Painter<'_> {
     /// A red wavy line ending at `bottom`, as main draws under misspelled words.
     fn squiggle(&mut self, x: f64, bottom: f64, w: f64) {
@@ -536,7 +492,33 @@ impl Painter<'_> {
             self.window.paint_path(path, rgb(0xe5484d));
         }
     }
-    fn outline(&mut self, x: f64, y: f64, w: f64, h: f64) {
+    pub fn image(
+        &mut self,
+        image: std::sync::Arc<Image>,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        crop: [f64; 4],
+    ) {
+        if let Some(data) = image.use_render_image(self.window, self.cx) {
+            let bounds = Bounds::new(self.point(x, y), size(self.px(w), self.px(h)));
+            let [l, t, r, b] = crop;
+            let iw = w / (1. - l - r).max(0.01);
+            let ih = h / (1. - t - b).max(0.01);
+            let full = Bounds::new(
+                self.point(x - l * iw, y - t * ih),
+                size(self.px(iw), self.px(ih)),
+            );
+            let _ = self
+                .window
+                .paint_image(bounds, full, Default::default(), data, 0, false);
+        }
+    }
+    pub fn outline(&mut self, x: f64, y: f64, w: f64, h: f64) {
+        self.outline_color(x, y, w, h, rgb(0x316ada))
+    }
+    pub fn outline_color(&mut self, x: f64, y: f64, w: f64, h: f64, c: Rgba) {
         let d = 1.5 / self.scale;
         for (x, y, w, h) in [
             (x, y, w, d),
@@ -544,10 +526,29 @@ impl Painter<'_> {
             (x + w, y, d, h),
             (x, y + h, w + d, d),
         ] {
-            self.rect(x, y, w, h, rgb(0x316ada))
+            self.rect(x, y, w, h, c)
         }
     }
-    fn label(&mut self, x: f64, y: f64, text: &str) {
+    /// A dashed outline, as the fill handle's preview is drawn.
+    pub fn dashed(&mut self, x: f64, y: f64, w: f64, h: f64) {
+        let (d, dash) = (1. / self.scale, 4. / self.scale);
+        let c = rgb(0x316ada);
+        let mut i = 0.;
+        while i < w {
+            let len = dash.min(w - i);
+            self.rect(x + i, y, len, d, c);
+            self.rect(x + i, y + h, len, d, c);
+            i += 2. * dash
+        }
+        let mut j = 0.;
+        while j < h {
+            let len = dash.min(h - j);
+            self.rect(x, y + j, d, len, c);
+            self.rect(x + w, y + j, d, len, c);
+            j += 2. * dash
+        }
+    }
+    pub fn label(&mut self, x: f64, y: f64, text: &str) {
         let line = shape(
             self.window.text_system(),
             font("Arial"),
@@ -561,116 +562,8 @@ impl Painter<'_> {
     }
 }
 use crate::{Model, Native};
-use office_core::model::Range as Cells;
-
-#[derive(Clone, Copy)]
-pub enum SheetDrag {
-    Fill {
-        source: Cells,
-        target: Cells,
-    },
-    Row {
-        index: u32,
-        edge: f64,
-    },
-    Column {
-        index: u32,
-        edge: f64,
-    },
-    Rows(u32),
-    Columns(u32),
-    Chart {
-        index: usize,
-        dx: f64,
-        dy: f64,
-        width: f64,
-        height: f64,
-        x: f64,
-        y: f64,
-        resize: bool,
-    },
-}
-
-pub(crate) fn fill_target(source: Cells, (row, col): (u32, u32)) -> Cells {
-    let mut target = source;
-    let dr = source
-        .start
-        .row
-        .saturating_sub(row)
-        .max(row.saturating_sub(source.end.row));
-    let dc = source
-        .start
-        .col
-        .saturating_sub(col)
-        .max(col.saturating_sub(source.end.col));
-    if dr >= dc {
-        target.start.row = target.start.row.min(row);
-        target.end.row = target.end.row.max(row);
-    } else {
-        target.start.col = target.start.col.min(col);
-        target.end.col = target.end.col.max(col);
-    }
-    target
-}
 
 impl Native {
-    pub fn reveal_cell(&mut self, viewport: Size<Pixels>) {
-        let Model::Sheet(s) = &mut self.model else {
-            return;
-        };
-        let sel = s.selection();
-        let (r, c) = sel.focus;
-        let g = s.grid(sel.sheet);
-        let width = (f32::from(viewport.width) as f64 - 46.) / self.zoom;
-        let height = (f32::from(viewport.height) as f64 - 24.) / self.zoom;
-        self.offset.0 = self.offset.0.max(g.x(c + 1) - width).min(g.x(c)).max(0.);
-        self.offset.1 = self.offset.1.max(g.y(r + 1) - height).min(g.y(r)).max(0.);
-    }
-    // Commit once on release, so dragging a resize handle is a single undo.
-    pub fn finish_sheet_drag(&mut self) -> bool {
-        let Some(drag) = self.sheet_drag.take() else {
-            return false;
-        };
-        let Model::Sheet(v) = &mut self.model else {
-            return false;
-        };
-        let sheet = v.selection().sheet;
-        match drag {
-            SheetDrag::Fill { source, target } => {
-                if source != target {
-                    v.autofill(sheet, source, target);
-                }
-            }
-            SheetDrag::Column { index, edge } => {
-                let width = (edge - v.grid(sheet).x(index)).clamp(4., 1800.);
-                if (width - v.grid(sheet).width(index)).abs() > 0.01 {
-                    v.set_column_width(sheet, index, Some(width));
-                }
-            }
-            SheetDrag::Row { index, edge } => {
-                let height = (edge - v.grid(sheet).y(index)).clamp(4., 545.);
-                if (height - v.grid(sheet).height(index)).abs() > 0.01 {
-                    v.set_row_height(sheet, index, Some(height));
-                }
-            }
-            SheetDrag::Chart {
-                index,
-                x,
-                y,
-                width,
-                height,
-                ..
-            } => {
-                if let Some(anchor) = v.sheets()[sheet].charts.get(index).map(|c| c.anchor)
-                    && v.grid(sheet).chart_rect(&anchor) != (x, y, width, height)
-                {
-                    v.move_chart(sheet, index, x, y, width, height);
-                }
-            }
-            _ => {}
-        }
-        true
-    }
     pub fn pointer(
         &mut self,
         position: Point<Pixels>,
@@ -684,145 +577,8 @@ impl Native {
         );
         let extend = down.is_none_or(|e| e.modifiers.shift);
         let double = down.is_some_and(|e| e.click_count > 1);
-        match &mut self.model {
-            Model::Sheet(s) => {
-                let sel = s.selection();
-                let g = s.grid(sel.sheet);
-                let next = (
-                    index_at(g.rows, y, |i| g.y(i)),
-                    index_at(g.cols, x, |i| g.x(i)),
-                );
-                let (rows, cols) = (g.rows, g.cols);
-                if down.is_none()
-                    && let Some(drag) = &mut self.sheet_drag
-                {
-                    match drag {
-                        SheetDrag::Fill { source, target } => *target = fill_target(*source, next),
-                        SheetDrag::Column { edge, .. } => *edge = x,
-                        SheetDrag::Row { edge, .. } => *edge = y,
-                        SheetDrag::Rows(start) => {
-                            s.select(sel.sheet, (*start, 0), (next.0, cols.saturating_sub(1)))
-                        }
-                        SheetDrag::Columns(start) => {
-                            s.select(sel.sheet, (0, *start), (rows.saturating_sub(1), next.1))
-                        }
-                        SheetDrag::Chart {
-                            x: a,
-                            y: b,
-                            dx,
-                            dy,
-                            resize,
-                            width,
-                            height,
-                            ..
-                        } => {
-                            if *resize {
-                                *width = (x - *a).max(48.);
-                                *height = (y - *b).max(32.)
-                            } else {
-                                *a = (x - *dx).max(0.);
-                                *b = (y - *dy).max(0.)
-                            }
-                        }
-                    }
-                    return false;
-                }
-                if down.is_some() {
-                    self.sheet_drag = None;
-                    self.chart = None;
-                    let margin = 4. / self.zoom;
-                    let row_header = x < self.offset.0;
-                    let col_header = y < self.offset.1;
-                    if row_header && col_header {
-                        s.select(
-                            sel.sheet,
-                            (0, 0),
-                            (rows.saturating_sub(1), cols.saturating_sub(1)),
-                        );
-                        return false;
-                    }
-                    if col_header {
-                        let edge = if (x - g.x(next.1)).abs() < margin && next.1 > 0 {
-                            next.1
-                        } else {
-                            next.1 + 1
-                        };
-                        if (x - g.x(edge)).abs() < margin {
-                            if double {
-                                s.set_column_width(sel.sheet, edge - 1, None)
-                            } else {
-                                self.sheet_drag = Some(SheetDrag::Column {
-                                    index: edge - 1,
-                                    edge: g.x(edge),
-                                })
-                            }
-                        } else {
-                            let start = if extend { sel.anchor.1 } else { next.1 };
-                            self.sheet_drag = Some(SheetDrag::Columns(start));
-                            s.select(sel.sheet, (0, start), (rows.saturating_sub(1), next.1))
-                        }
-                        return false;
-                    }
-                    if row_header {
-                        let edge = if (y - g.y(next.0)).abs() < margin && next.0 > 0 {
-                            next.0
-                        } else {
-                            next.0 + 1
-                        };
-                        if (y - g.y(edge)).abs() < margin {
-                            if double {
-                                s.set_row_height(sel.sheet, edge - 1, None)
-                            } else {
-                                self.sheet_drag = Some(SheetDrag::Row {
-                                    index: edge - 1,
-                                    edge: g.y(edge),
-                                })
-                            }
-                        } else {
-                            let start = if extend { sel.anchor.0 } else { next.0 };
-                            self.sheet_drag = Some(SheetDrag::Rows(start));
-                            s.select(sel.sheet, (start, 0), (next.0, cols.saturating_sub(1)))
-                        }
-                        return false;
-                    }
-                    let source = sel.range();
-                    if (g.x(source.end.col + 1) - x).abs() <= margin
-                        && (g.y(source.end.row + 1) - y).abs() <= margin
-                    {
-                        if double {
-                            s.autofill_double_click(sel.sheet, source);
-                        } else {
-                            self.sheet_drag = Some(SheetDrag::Fill {
-                                source,
-                                target: source,
-                            })
-                        }
-                        return false;
-                    }
-                    for index in (0..s.sheets()[sel.sheet].charts.len()).rev() {
-                        let anchor = s.sheets()[sel.sheet].charts[index].anchor;
-                        let (a, b, width, height) = s.grid(sel.sheet).chart_rect(&anchor);
-                        if (a..=a + width).contains(&x) && (b..=b + height).contains(&y) {
-                            self.chart = Some(index);
-                            self.sheet_drag = Some(SheetDrag::Chart {
-                                index,
-                                dx: x - a,
-                                dy: y - b,
-                                width,
-                                height,
-                                x: a,
-                                y: b,
-                                resize: x > a + width - 12. / self.zoom
-                                    && y > b + height - 12. / self.zoom,
-                            });
-                            return false;
-                        }
-                    }
-                }
-                s.select(sel.sheet, if extend { sel.anchor } else { next }, next);
-                return double;
-            }
-            Model::Slides(v) => {
+        if let Model::Slides(v) = &mut self.model {
+            {
                 if let Some(event) = down {
                     self.drag = None;
                     if let Some(id) = v.press(host, x, y, extend) {
@@ -842,7 +598,6 @@ impl Native {
                     self.drag = Some((x, y))
                 }
             }
-            _ => {}
         }
         false
     }
@@ -858,131 +613,8 @@ impl Native {
             origin: b.origin,
             scale: self.zoom,
         };
-        match &mut self.model {
-            Model::Sheet(s) => {
-                let sel = s.selection();
-                let sheet = sel.sheet;
-                let g = s.grid(sheet);
-                let z = self.zoom;
-                let (w, h) = ((width - 46.) / z, (height - 24.) / z);
-                let x = self.offset.0.clamp(0., (g.x(g.cols) - w).max(0.));
-                let y = self.offset.1.clamp(0., (g.y(g.rows) - h).max(0.));
-                self.offset = (x, y);
-                let c0 = index_at(g.cols, x, |i| g.x(i));
-                let c1 = index_at(g.cols, x + w, |i| g.x(i)) + 1;
-                let r0 = index_at(g.rows, y, |i| g.y(i));
-                let r1 = index_at(g.rows, y + h, |i| g.y(i)) + 1;
-                self.origin = p.point(46. / z - x, 24. / z - y);
-                p.origin = self.origin;
-                let scene = s.paint(&mut host, sheet, r0, r1, c0, c1);
-                self.styles.extend(s.new_styles());
-                p.items(&scene.items, &self.styles, s.doc());
-                let range = sel.range();
-                let g = s.grid(sheet);
-                let (a, b) = (g.x(range.start.col), g.y(range.start.row));
-                let (sw, sh) = (g.x(range.end.col + 1) - a, g.y(range.end.row + 1) - b);
-                p.rect(a, b, sw, sh, rgba(0x4084ed18));
-                p.outline(a, b, sw, sh);
-                let handle = 7. / z;
-                p.rect(
-                    a + sw - handle / 2.,
-                    b + sh - handle / 2.,
-                    handle,
-                    handle,
-                    rgb(0x316ada),
-                );
-                if let Some(SheetDrag::Fill { target, .. }) = self.sheet_drag {
-                    let (a, b) = (g.x(target.start.col), g.y(target.start.row));
-                    p.outline(
-                        a,
-                        b,
-                        g.x(target.end.col + 1) - a,
-                        g.y(target.end.row + 1) - b,
-                    )
-                }
-                for index in 0..s.sheets()[sheet].charts.len() {
-                    let anchor = s.sheets()[sheet].charts[index].anchor;
-                    let (a, b, cw, ch) = match self.sheet_drag {
-                        Some(SheetDrag::Chart {
-                            index: j,
-                            x,
-                            y,
-                            width,
-                            height,
-                            ..
-                        }) if j == index => (x, y, width, height),
-                        _ => s.grid(sheet).chart_rect(&anchor),
-                    };
-                    if a + cw < x || a > x + w || b + ch < y || b > y + h {
-                        continue;
-                    }
-                    p.rect(a, b, cw, ch, rgb(0xffffff));
-                    if let Some((item, styles)) = office_slides::view::paint_sheet_chart(
-                        &mut host,
-                        s.doc(),
-                        s.sheets(),
-                        &s.sheets()[sheet].charts[index],
-                        cw,
-                        ch,
-                    ) {
-                        p.origin = p.point(a, b);
-                        p.items(&[item], &styles, s.doc());
-                        p.origin = self.origin;
-                    } else {
-                        p.label(a + cw / 2., b + ch / 2., "Chart preview unavailable")
-                    }
-                    if self.chart == Some(index) {
-                        p.rect(
-                            a + cw - handle,
-                            b + ch - handle,
-                            handle,
-                            handle,
-                            rgb(0x316ada),
-                        );
-                        p.outline(a, b, cw, ch)
-                    }
-                }
-                let g = s.grid(sheet);
-                let bg = rgb(0xffffff);
-                let line = rgb(0xe4e5e8);
-                let chosen = rgb(0xe9f0ff);
-                p.rect(x - 46. / z, y - 24. / z, width / z, 24. / z, bg);
-                for i in c0..c1 {
-                    if g.width(i) > 0. {
-                        if (range.start.col..=range.end.col).contains(&i) {
-                            p.rect(g.x(i), y - 24. / z, g.width(i), 24. / z, chosen)
-                        }
-                        p.rect(g.x(i + 1), y - 24. / z, 1. / z, 24. / z, line);
-                        p.label(
-                            g.x(i) + g.width(i) / 2.,
-                            y - 12. / z,
-                            &office_core::model::CellRef::column_name(i),
-                        )
-                    }
-                }
-                p.rect(x - 46. / z, y - 24. / z, 46. / z, height / z, bg);
-                for i in r0..r1 {
-                    if g.height(i) > 0. {
-                        if (range.start.row..=range.end.row).contains(&i) {
-                            p.rect(x - 46. / z, g.y(i), 46. / z, g.height(i), chosen)
-                        }
-                        p.rect(x - 46. / z, g.y(i + 1), 46. / z, 1. / z, line);
-                        p.label(x - 23. / z, g.y(i) + g.height(i) / 2., &(i + 1).to_string())
-                    }
-                }
-                p.rect(x - 46. / z, y, width / z, 1. / z, line);
-                p.rect(x, y - 24. / z, 1. / z, height / z, line);
-                match self.sheet_drag {
-                    Some(SheetDrag::Column { edge, .. }) => {
-                        p.rect(edge, y - 24. / z, 1.5 / z, height / z, rgb(0x316ada))
-                    }
-                    Some(SheetDrag::Row { edge, .. }) => {
-                        p.rect(x - 46. / z, edge, width / z, 1.5 / z, rgb(0x316ada))
-                    }
-                    _ => {}
-                }
-            }
-            Model::Slides(v) => {
+        if let Model::Slides(v) = &mut self.model {
+            {
                 let (w, h) = v.size();
                 if self.fit {
                     self.zoom = ((width - 72.) / w).min((height - 80.) / h).clamp(0.1, 4.)
@@ -1020,7 +652,6 @@ impl Native {
                     }
                 }
             }
-            _ => {}
         }
     }
 }
@@ -1057,5 +688,34 @@ impl Native {
         };
         painter.rect(0., 0., scene.width, scene.height, rgb(0xffffff));
         painter.items(&scene.items, &self.styles, &deck.doc);
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    #[test]
+    fn svg_text_uses_a_real_face_and_supports_mixed_runs() {
+        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(()));
+        let font = gpui::SvgTextFont {
+            family: "Missing Writan Test Typeface, sans-serif",
+            weight: "400",
+            size: 16.,
+            style: "normal",
+        };
+        let measure = |text| renderer.measure_text_width(text, &font).unwrap();
+        let one = measure("W");
+        assert!(one.is_finite() && one > 0.);
+        assert!(measure("Word Δ العربية 日本") > one);
+        assert_eq!(measure("W"), one);
+    }
+
+    #[test]
+    fn math_font_is_lossless() {
+        assert_eq!(
+            blake3::hash(&super::math_font()),
+            blake3::hash(include_bytes!(
+                "../../../src/engine/fonts/math/latinmodern-math.otf"
+            ))
+        );
     }
 }
