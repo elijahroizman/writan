@@ -552,7 +552,9 @@ impl Workspace {
                                 [
                                     ("Pointer", "MousePointer2", "Select"),
                                     ("Highlighter", "Highlighter", "Highlight"),
+                                    ("Add text", "Type", "Add text"),
                                     ("Pen", "PenLine", "Draw"),
+                                    ("Image", "ImagePlus", "Place an image"),
                                 ]
                                 .map(|(cmd, name, label)| {
                                     icon_button(cmd, name, label).when(
@@ -566,23 +568,42 @@ impl Workspace {
                     panel = panel.child(
                         card("Sign")
                             .child(
-                                act("Add signature", "Plus", "Add signature")
-                                    .flex_none()
-                                    .justify_center()
-                                    .bg(rgb(0xf4f4f6))
-                                    .when(p.tool == annotation::Tool::Signature, |e| {
-                                        e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE))
+                                row().gap(px(3.)).children(
+                                    [
+                                        ("Add signature", annotation::Tool::Signature),
+                                        ("Add initials", annotation::Tool::Initials),
+                                    ]
+                                    .map(|(cmd, tool)| {
+                                        act(cmd, "Plus", cmd)
+                                            .px(px(2.))
+                                            .gap(px(2.))
+                                            .text_size(px(11.5))
+                                            .justify_center()
+                                            .bg(rgb(0xf4f4f6))
+                                            .when(p.tool == tool, |e| {
+                                                e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE))
+                                            })
                                     }),
+                                ),
                             )
-                            .child(row().children([("Check", "Check"), ("Cross", "X")].map(
-                                |(cmd, name)| {
-                                    act(cmd, name, cmd).when(
-                                        annotation::Tool::from_name(cmd) == Some(p.tool),
-                                        |e| e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE)),
-                                    )
-                                },
-                            ))),
+                            .child(row().children(
+                                [("Date", "Calendar"), ("Check", "Check"), ("Cross", "X")].map(
+                                    |(cmd, name)| {
+                                        act(cmd, name, cmd).px(px(3.)).gap(px(4.)).when(
+                                            annotation::Tool::from_name(cmd) == Some(p.tool),
+                                            |e| e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE)),
+                                        )
+                                    },
+                                ),
+                            )),
                     );
+                    if p.pending.is_some() {
+                        footer = footer.child(if p.tool == annotation::Tool::Image {
+                            "Click to place or drag to size the image"
+                        } else {
+                            "Click to place text"
+                        });
+                    }
                     panel = panel.child(
                         card(format!("Page {}", p.page + 1))
                             .child(

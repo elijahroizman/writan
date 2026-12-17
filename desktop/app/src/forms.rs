@@ -342,18 +342,23 @@ impl Edit {
 
 // Emit a clipped, self-contained normal appearance. Hex strings keep typed
 // punctuation out of the PDF operators. Reject text the base font can't draw.
-fn appearance(pdf: &mut Document, widget: ObjectId, value: &str) -> Result<()> {
-    let [x, y, r, t] = rect(pdf, widget)?;
-    let (w, h) = ((r - x).abs(), (t - y).abs());
-    ensure!(w > 2. && h > 2., "Invalid field size");
+pub fn latin_hex(value: &str) -> Result<String> {
     let mut hex = String::new();
     for c in value.chars() {
         ensure!(
             (' '..='~').contains(&c) || ('\u{a0}'..='ÿ').contains(&c),
-            "This form requires a single line of Latin text"
+            "Enter a single line of Latin text"
         );
         write!(hex, "{:02X}", c as u32)?;
     }
+    Ok(hex)
+}
+
+fn appearance(pdf: &mut Document, widget: ObjectId, value: &str) -> Result<()> {
+    let [x, y, r, t] = rect(pdf, widget)?;
+    let (w, h) = ((r - x).abs(), (t - y).abs());
+    ensure!(w > 2. && h > 2., "Invalid field size");
+    let hex = latin_hex(value)?;
     let size = (h * 0.7)
         .min(12.)
         .min((w - 4.).max(1.) / value.chars().count().max(1) as f64);

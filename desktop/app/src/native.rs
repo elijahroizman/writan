@@ -8,6 +8,24 @@ impl Workspace {
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return;
         };
+        if matches!(cmd, "Add text" | "Add initials" | "Date")
+            && matches!(&n.model,Model::Picture(p) if p.pdf())
+        {
+            let value = if cmd == "Date" {
+                time::OffsetDateTime::now_local()
+                    .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
+                    .date()
+                    .to_string()
+            } else {
+                String::new()
+            };
+            let state = cx.new(|cx| InputState::new(w, cx).default_value(value));
+            state.focus_handle(cx).focus(w, cx);
+            state.update(cx, |s, cx| s.select_all(w, cx));
+            self.dialog = Some((cmd.into(), state, None));
+            cx.notify();
+            return;
+        }
         if let Model::Source {
             state,
             mode,
@@ -417,6 +435,7 @@ impl Workspace {
                     self.text_input_changed(w, cx);
                     return;
                 }
+                Model::Picture(p) if p.pdf() && key == "escape" => "Pointer",
                 Model::Picture(p) if p.pdf() && !n.fit && matches!(key, "up" | "down") => {
                     if let Some(pages) = &n.pages {
                         pages
@@ -606,6 +625,19 @@ impl Native {
             bail!("Enter a search term")
         }
         match &mut self.model {
+            Model::Picture(p) if matches!(name, "Add text" | "Add initials" | "Date") => {
+                anyhow::ensure!(
+                    !text.trim().is_empty() && text.chars().count() <= 256,
+                    "Enter up to 256 characters"
+                );
+                crate::forms::latin_hex(text)?;
+                p.tool = match name {
+                    "Date" => annotation::Tool::Date,
+                    "Add initials" => annotation::Tool::Initials,
+                    _ => annotation::Tool::Text,
+                };
+                p.pending = Some(annotation::Mark::Text(text.into()));
+            }
             Model::Picture(p) if name.starts_with("PDF field ") => {
                 p.fill_field(name[10..].parse()?, text)?
             }

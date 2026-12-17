@@ -1,4 +1,4 @@
-use crate::annotation::{Ink, Tool};
+use crate::annotation::{Ink, Mark, Placement, Tool};
 use anyhow::{Result, bail, ensure};
 
 use hayro::hayro_syntax::Pdf;
@@ -26,6 +26,7 @@ pub struct Picture<S> {
     pub generation: u64,
     pub outline: Option<Vec<crate::outline::Bookmark>>,
     pub tool: Tool,
+    pub pending: Option<Mark>,
     pub fields: Vec<crate::forms::Field>,
     pub stroke: Vec<[f32; 2]>,
 }
@@ -38,6 +39,7 @@ enum Change {
     Remove(usize),
     Flip(bool),
     Ink(usize, Arc<Ink>),
+    Place(usize, Arc<Placement>),
     Fill(usize, Arc<crate::forms::Edit>),
 }
 impl Change {
@@ -51,7 +53,11 @@ impl Change {
                 }
             }
             Self::Duplicate(i) | Self::Insert(i, _) => i + usize::from(forward),
-            Self::Fill(i, _) | Self::Ink(i, _) | Self::Rotate(i, _) | Self::Remove(i) => i,
+            Self::Place(i, _)
+            | Self::Fill(i, _)
+            | Self::Ink(i, _)
+            | Self::Rotate(i, _)
+            | Self::Remove(i) => i,
             Self::Flip(_) => 0,
         }
     }
@@ -92,6 +98,7 @@ fn edit_pages(pdf: &mut lopdf::Document, changes: &[Change]) -> Result<()> {
             .ok_or_else(|| anyhow::anyhow!("Missing PDF page"))?;
         match *change {
             Change::Fill(_, ref edit) => edit.apply(pdf)?,
+            Change::Place(_, ref mark) => mark.attach(pdf, id)?,
             Change::Ink(_, ref ink) => ink.attach(pdf, id)?,
             Change::Insert(_, ref data) => {
                 let mut other = lopdf::Document::load_mem(data)?;
@@ -231,6 +238,7 @@ impl<S: Surface> Picture<S> {
             generation: next_generation(),
             outline: None,
             tool: Tool::Select,
+            pending: None,
             stroke: vec![],
         })
     }
@@ -382,6 +390,20 @@ impl<S: Surface> Picture<S> {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Not a PDF"))?;
         let matrix = doc.pages()[self.page].initial_transform(true).as_coeffs();
+        if let Some(mark) = self.pending.take() {
+            let at = points[0];
+            let width = (points.last().unwrap()[0] - at[0]).max(0.);
+            self.tool = Tool::Select;
+            return self.commit(Change::Place(
+                self.page,
+                Arc::new(Placement {
+                    mark,
+                    at,
+                    matrix,
+                    width,
+                }),
+            ));
+        }
         let ink = Ink::new(self.tool, points, matrix)?;
         self.commit(Change::Ink(self.page, Arc::new(ink)))
     }
@@ -433,6 +455,7 @@ impl<S: Surface> Picture<S> {
         if self.pdf()
             && let Some(tool) = Tool::from_name(cmd)
         {
+            self.pending = None;
             self.tool = tool;
             return Ok(());
         }
@@ -505,7 +528,7 @@ impl<S: Surface> Picture<S> {
         Ok(())
     }
 }
-fn decode(bytes: &[u8]) -> Result<image::DynamicImage> {
+pub fn decode(bytes: &[u8]) -> Result<image::DynamicImage> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(256 * 1024 * 1024);
@@ -573,6 +596,46 @@ mod tests {
         assert!(!p.dirty());
         p.command("Flip horizontal")?;
         assert_eq!(decode(&p.bytes("png")?)?.to_rgb8().get_pixel(0, 0)[0], 255);
+        Ok(())
+    }
+
+    #[test]
+    fn marks_survive_rotation_and_flattening() -> Result<()> {
+        let mut tab = crate::Tab::blank();
+        tab.doc.insert_text("Underneath");
+        let bytes = tab.pdf(&mut office_engine::measure::FixedMeasurer::default())?;
+        let mut p = Picture::<Vec<u8>>::open("pdf", bytes.into())?;
+        p.command("Rotate right")?;
+        p.pending = Some(Mark::Text("Café".into()));
+        p.tool = Tool::Text;
+        p.stroke = vec![[100., 100.]];
+        p.finish_stroke()?;
+        let text_only = p.image.clone();
+        let mut logo = image::RgbaImage::new(40, 20);
+        for (x, _, pixel) in logo.enumerate_pixels_mut() {
+            if x < 20 {
+                *pixel = image::Rgba([255, 0, 0, 255])
+            }
+        }
+        let mut encoded = Cursor::new(vec![]);
+        logo.write_to(&mut encoded, image::ImageFormat::Png)?;
+        p.pending = Some(Mark::Image(encoded.into_inner()));
+        p.tool = Tool::Image;
+        p.stroke = vec![[100., 200.], [180., 240.]];
+        p.finish_stroke()?;
+        p.command("Undo")?;
+        assert_eq!(p.image, text_only);
+        p.command("Redo")?;
+        let bytes = p.bytes("pdf")?;
+        let flat = crate::flatten::copy(&bytes)?;
+        for doc in [bytes, flat] {
+            let saved = Picture::<Vec<u8>>::open("pdf", doc.into())?;
+            let pixels = decode(&saved.image)?.into_rgb8();
+            let at = |x: f32, y: f32| pixels.get_pixel((x * 1.75) as u32, (y * 1.75) as u32).0;
+            assert_eq!(at(115., 220.), [255, 0, 0]);
+            assert_eq!(at(165., 220.), [255, 255, 255]);
+            assert!((100..118).any(|y| (100..145).any(|x| at(x as f32, y as f32)[0] < 100)));
+        }
         Ok(())
     }
 

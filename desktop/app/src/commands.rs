@@ -259,6 +259,17 @@ fn attach(tab: &mut File, path: &std::path::Path, pdf: bool) -> Result<()> {
         anyhow::bail!("Open a PDF to insert pages")
     }
     let bytes = std::fs::read(path)?;
+    if let Some(Native {
+        model: Model::Picture(p),
+        ..
+    }) = tab.native()
+        && p.pdf()
+    {
+        image::guess_format(&bytes)?;
+        p.tool = annotation::Tool::Image;
+        p.pending = Some(annotation::Mark::Image(bytes));
+        return Ok(());
+    }
     let (w, h) = office_word::view::image_size(&bytes)
         .ok_or_else(|| anyhow::anyhow!("Cannot read image dimensions"))?;
     let mime = if bytes.starts_with(b"\x89PNG") {
