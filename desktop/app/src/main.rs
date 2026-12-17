@@ -87,6 +87,8 @@ struct Workspace {
 
     dragging: bool,
     checkpoint_pending: bool,
+    /// Word's focus mode, for this session only, as on main.
+    focus_mode: ui::word_focus::Focus,
 }
 
 impl Workspace {
@@ -438,13 +440,16 @@ impl Workspace {
                     cx.reveal_path(path);
                 }
             }
+            "Focus mode" | "Exit focus mode" | "Typewriter" | "Focus dim" => {
+                if let Some(c) = ui::word_focus::FocusCommand::parse(cmd) {
+                    self.focus_command(c)
+                }
+            }
             "Actual size" => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     match tab {
-                        File::Word(t) => {
-                            t.fit = false;
-                            t.zoom = 1.
-                        }
+                        // Main's Ctrl+0 fits a document's page width.
+                        File::Word(t) => t.fit = true,
                         File::Other(n) => {
                             n.fit = false;
                             n.zoom = 1.
@@ -754,6 +759,12 @@ impl Workspace {
         }
         if let Some(tab) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             if !tab.key(key, w, cx) {
+                // Esc leaves focus mode when nothing else used it.
+                if key.key == "escape" && self.focus_mode.on {
+                    self.focus_mode.on = false;
+                    cx.stop_propagation();
+                    self.redraw(w, cx);
+                }
                 return;
             }
             tab.marked = None;
@@ -992,6 +1003,7 @@ fn main() {
 
                         dragging: false,
                         checkpoint_pending: false,
+                        focus_mode: Default::default(),
                     };
                     if let Some(out) = std::env::var_os("WRITAN_PERF_STARTUP_FILE") {
                         cx.on_next_frame(w,move |_,w,cx|{
