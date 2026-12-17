@@ -769,7 +769,7 @@ impl Workspace {
                 }
                 return;
             }
-            tab.marked = None;
+            tab.end_composition();
             cx.stop_propagation();
             self.status.clear();
             self.text_input_changed(w, cx)
@@ -803,7 +803,7 @@ impl Workspace {
                     let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) else {
                         return;
                     };
-                    tab.marked = None;
+                    tab.end_composition();
                     tab.menu = None;
                     tab.hover = None;
                     tab.link_preview = None;
