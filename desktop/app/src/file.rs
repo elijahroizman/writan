@@ -22,7 +22,7 @@ impl Surface for PictureImage {
         let (width, height) = (pixmap.width() as u32, pixmap.height() as u32);
         // PDF pages are composited onto opaque white. GPUI takes BGRA.
         let mut bytes = pixmap.data_as_u8_slice().to_vec();
-        for pixel in bytes.chunks_exact_mut(4) {
+        for pixel in bytes.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2)
         }
         let image = image::RgbaImage::from_raw(width, height, bytes)
@@ -60,7 +60,7 @@ impl PictureImage {
                     .as_bytes(0)
                     .ok_or_else(|| anyhow::anyhow!("Missing page"))?
                     .to_vec();
-                for pixel in data.chunks_exact_mut(4) {
+                for pixel in data.as_chunks_mut::<4>().0 {
                     pixel.swap(0, 2)
                 }
                 let mut png = Vec::new();
@@ -118,6 +118,7 @@ pub struct Native {
     pub original: Option<blake3::Hash>,
     pub zoom: f64,
     pub fit: bool,
+    pub pages: Option<Box<crate::pages::Pages>>,
     pub styles: Vec<office_engine::style::PaintStyle>,
     pub origin: Point<Pixels>,
     pub offset: (f64, f64),
@@ -299,13 +300,18 @@ impl File {
             )?)),
             _ => bail!("Unsupported file type: {ext}"),
         };
+        let pages = match &model {
+            Model::Picture(p) if p.pdf() => Some(Box::new(crate::pages::Pages::new(p.count))),
+            _ => None,
+        };
         Ok(Self::Other(Box::new(Native {
             model,
             name: name.into(),
             path: path.map(Path::to_owned),
             original,
             zoom: 1.,
-            fit: true,
+            fit: pages.is_none(),
+            pages,
             styles: vec![],
             origin: Default::default(),
             offset: (0., 0.),

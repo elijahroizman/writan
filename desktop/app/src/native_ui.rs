@@ -26,6 +26,11 @@ impl Workspace {
         } else {
             (0, 0)
         };
+        if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
+            && let (Some(pages), Model::Picture(p)) = (&mut n.pages, &n.model)
+        {
+            pages.sync(p, if n.fit { 0. } else { n.zoom });
+        }
         let tab = &self.tabs[self.active];
         w.set_window_title(&format!("{} — Writan", tab.title()));
         let File::Other(n) = tab else { unreachable!() };
@@ -472,35 +477,41 @@ impl Workspace {
                     list = Some(("Page", p.page, p.count))
                 }
                 let (width, height) = p.dimensions;
-                let image = div()
-                    .relative()
-                    .flex_none()
-                    .when_else(
-                        n.fit,
-                        |e| e.size_full(),
-                        |e| {
-                            e.w(px((width as f64 * n.zoom) as f32))
-                                .h(px((height as f64 * n.zoom) as f32))
-                        },
-                    )
-                    .child(
-                        img(p.image.for_display(w, cx))
-                            .absolute()
-                            .inset_0()
-                            .max_h_full()
-                            .max_w_full()
-                            .object_fit(ObjectFit::Contain)
-                            .size_full(),
-                    )
-                    .when(p.pdf(), |e| e.child(self.picture_overlay(cx)));
-                content = content.child(
-                    div()
-                        .size_full()
-                        .id("picture")
-                        .overflow_scroll()
-                        .flex()
-                        .child(image.mx_auto().my_auto()),
-                );
+                if let Some(pages) = &n.pages
+                    && !n.fit
+                {
+                    content = content.child(pages.render(width, cx));
+                } else {
+                    let image = div()
+                        .relative()
+                        .flex_none()
+                        .when_else(
+                            n.fit,
+                            |e| e.size_full(),
+                            |e| {
+                                e.w(px((width as f64 * n.zoom) as f32))
+                                    .h(px((height as f64 * n.zoom) as f32))
+                            },
+                        )
+                        .child(
+                            img(p.image.for_display(w, cx))
+                                .absolute()
+                                .inset_0()
+                                .max_h_full()
+                                .max_w_full()
+                                .object_fit(ObjectFit::Contain)
+                                .size_full(),
+                        )
+                        .when(p.pdf(), |e| e.child(Self::picture_overlay(cx)));
+                    content = content.child(
+                        div()
+                            .size_full()
+                            .id("picture")
+                            .overflow_scroll()
+                            .flex()
+                            .child(image.mx_auto().my_auto()),
+                    );
+                }
                 if !p.fields.is_empty() {
                     let mut fields = card("Form fields");
                     for (i, field) in p.fields.iter().enumerate() {
@@ -761,6 +772,9 @@ impl Workspace {
                 })
                 .flex_1()
                 .min_h_0()
+                .when_some(n.pages.as_ref(), |list, pages| {
+                    list.track_scroll(&pages.thumbs)
+                })
                 .w_full();
                 body = body.child(
                     col().h_full().w(px(244.)).p(px(8.)).child(
@@ -902,7 +916,7 @@ impl Workspace {
             self.redraw(w, cx)
         }
     }
-    fn picture_overlay(&self, cx: &Context<Self>) -> Div {
+    pub(crate) fn picture_overlay(cx: &Context<Self>) -> Div {
         let view = cx.entity();
         div()
             .absolute()

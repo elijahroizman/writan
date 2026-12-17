@@ -282,6 +282,21 @@ impl<S: Surface> Picture<S> {
     pub fn mark_saved(&mut self) {
         self.saved.clone_from(&self.changes)
     }
+    pub fn display_page(&self, i: usize) -> Result<Bitmap<S>>
+    where
+        S: Clone,
+    {
+        if i == self.page {
+            return Ok((self.image.clone(), self.dimensions));
+        }
+        ensure!(i < self.count, "Invalid PDF page");
+        render(
+            self.document
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Expected a PDF"))?,
+            i,
+        )
+    }
     pub fn thumbnail(&self, i: usize) -> Option<S> {
         let pdf = self.document.as_ref()?;
         if i >= self.count {

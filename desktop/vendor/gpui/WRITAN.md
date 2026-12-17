@@ -16,3 +16,8 @@ Linux text stack and PDF engine. The SVG resolver adapts the existing
 system and bundled fonts, emoji preference and bounded fallback storage
 to the split font selection and loading API. Resolve font keys against
 the initial set of faces, before adding owned copies of system files.
+
+Keep height estimates when invalidating list measurements. Previously the
+initial layout discarded even explicit estimates, so a zero-overdraw list
+with a tall first page could never scroll far enough to load the next page.
+Items are still measured when they enter the viewport.

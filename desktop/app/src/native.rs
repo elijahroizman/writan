@@ -417,6 +417,17 @@ impl Workspace {
                     self.text_input_changed(w, cx);
                     return;
                 }
+                Model::Picture(p) if p.pdf() && !n.fit && matches!(key, "up" | "down") => {
+                    if let Some(pages) = &n.pages {
+                        pages
+                            .list
+                            .scroll_by(px(if key == "up" { -48. } else { 48. }));
+                        crate::pages::Pages::after_scroll(cx.entity().downgrade(), p.generation, w);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    return;
+                }
                 _ => match key {
                     "left" | "pageup" | "up" => "Previous",
                     "right" | "pagedown" | "down" => "Next",
@@ -1146,6 +1157,7 @@ mod tests {
             original: None,
             zoom: 1.,
             fit: true,
+            pages: None,
             styles: vec![],
             origin: Default::default(),
             offset: (0., 0.),
