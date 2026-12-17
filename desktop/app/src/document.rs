@@ -27,6 +27,8 @@ pub struct Tab {
     pub caret_rect: Option<gpui::Bounds<gpui::Pixels>>,
     pub gesture: Option<crate::word_pointer::Gesture>,
     summary: std::cell::RefCell<Summary>,
+    pub spelling: crate::word_spelling::Spelling,
+    pub menu: Option<crate::word_spelling::WordMenu>,
 }
 
 /// Whole-document reads the footer and inspector show on every frame. On the
@@ -61,6 +63,8 @@ impl Tab {
             caret_rect: None,
             gesture: None,
             summary: Default::default(),
+            spelling: Default::default(),
+            menu: None,
         }
     }
     pub fn open(path: &Path) -> Result<Self> {

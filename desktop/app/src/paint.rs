@@ -379,8 +379,13 @@ impl Tab {
                 self.styles.extend(v.new_styles());
                 p.items(&page.items, &self.styles, &v.doc);
                 for (page, x, y, w, h, set, _) in &overlay.marks {
-                    if *page == i && set == "search" {
+                    if *page != i {
+                        continue;
+                    }
+                    if set == "search" {
                         p.rect(*x, *y, *w, *h, rgba(0xffd23f8c));
+                    } else if set == crate::word_spelling::SET {
+                        p.squiggle(*x, *y + *h, *w);
                     }
                 }
                 for &(page, x, y, w, h) in rects {
@@ -501,6 +506,23 @@ fn index_at(n: u32, at: f64, edge: impl Fn(u32) -> f64) -> u32 {
     lo
 }
 impl Painter<'_> {
+    /// A red wavy line ending at `bottom`, as main draws under misspelled words.
+    fn squiggle(&mut self, x: f64, bottom: f64, w: f64) {
+        let unit = 1. / self.scale;
+        let mut line = PathBuilder::stroke(px(1.));
+        let (top, low) = (bottom - 2.5 * unit, bottom - 0.5 * unit);
+        line.move_to(self.point(x, low));
+        let mut at = x;
+        let mut up = true;
+        while at < x + w {
+            at = (at + 1.5 * unit).min(x + w);
+            line.line_to(self.point(at, if up { top } else { low }));
+            up = !up;
+        }
+        if let Ok(path) = line.build() {
+            self.window.paint_path(path, rgb(0xe5484d));
+        }
+    }
     fn outline(&mut self, x: f64, y: f64, w: f64, h: f64) {
         let d = 1.5 / self.scale;
         for (x, y, w, h) in [

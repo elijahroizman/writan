@@ -5,6 +5,10 @@ use office_word::view::Move;
 impl Tab {
     /// Handles a key the editor owns. Answers false for keys left to text input.
     pub fn key(&mut self, key: &Keystroke, window: &Window, cx: &mut App) -> bool {
+        // Any key closes the right-click menu, and Escape does nothing else.
+        if self.menu.take().is_some() && key.key == "escape" {
+            return true;
+        }
         let Some(action) = word_key(key, crate::word_keys::MAC) else {
             return false;
         };

@@ -37,6 +37,7 @@ mod probe;
 mod ui;
 mod word_keys;
 mod word_pointer;
+mod word_spelling;
 use document::Tab;
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -750,6 +751,7 @@ impl Workspace {
                         return;
                     };
                     tab.marked = None;
+                    tab.menu = None;
                     this.focus.focus(w, cx);
                     let at = e.position - this.bounds.origin;
                     tab.press(
@@ -792,6 +794,13 @@ impl Workspace {
                     }
                 }
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                    let at = e.position - this.bounds.origin;
+                    this.word_context(f32::from(at.x).into(), f32::from(at.y).into(), w, cx)
+                }),
+            )
             .on_scroll(cx.listener(|this, e: &ScrollEvent, w, cx| {
                 this.scroll_word(e.delta.pixel_delta(px(32.)), w, cx)
             }))
@@ -809,12 +818,19 @@ impl Workspace {
                             if let Some(tab) =
                                 this.tabs.get_mut(this.active).and_then(File::word_mut)
                             {
-                                tab.paint(bounds, w, cx)
+                                tab.paint(bounds, w, cx);
+                                this.spelling_tick(w, cx)
                             }
                         });
                     },
                 )
                 .size_full(),
+            )
+            .children(
+                self.tabs
+                    .get(self.active)
+                    .and_then(File::word)
+                    .and_then(|t| self.word_menu(t, cx)),
             )
             .into_any_element()
     }

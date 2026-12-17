@@ -81,14 +81,18 @@ impl File {
 }
 
 #[cfg(target_os = "linux")]
-fn check(words: Vec<String>, learn: Option<String>) -> Result<Review, String> {
+pub fn linux_speller() -> &'static std::sync::Mutex<writan_spelling::linux::Hunspell> {
     use writan_spelling::linux::{Hunspell, SPELLER};
-    let speller = SPELLER.get_or_init(|| {
+    SPELLER.get_or_init(|| {
         std::sync::Mutex::new(Hunspell::load(
             crate::storage::profile().map(|p| p.join("spelling-words.txt")),
         ))
-    });
-    let mut speller = speller.lock().unwrap_or_else(|e| e.into_inner());
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn check(words: Vec<String>, learn: Option<String>) -> Result<Review, String> {
+    let mut speller = linux_speller().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(word) = learn {
         speller.learn(&word)
     }
