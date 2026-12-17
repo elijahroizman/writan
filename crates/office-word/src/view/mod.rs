@@ -1034,6 +1034,17 @@ impl WordView {
             .collect()
     }
 
+    /// The host changed top-level body blocks `first..end` in place, as comment markers do:
+    /// lay them out and check their spelling again.
+    pub fn body_blocks_changed(&mut self, first: u32, end: u32) {
+        let n = end.saturating_sub(first);
+        self.stale = true;
+        self.revision += 1;
+        self.dirty.splice(first, n, n);
+        self.spell_dirty.splice(first, n, n);
+        self.cached_mark_rects = None;
+    }
+
     /// A font finished loading: measure everything again.
     pub fn fonts_changed(&mut self) {
         self.measure.clear();

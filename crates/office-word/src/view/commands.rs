@@ -537,6 +537,19 @@ impl WordView {
         self.stale = true;
     }
 
+    /// Records several host-owned steps as one undoable change. Undo hands them back last
+    /// first, redo first first.
+    pub fn record_externals(&mut self, payloads: Vec<String>) {
+        if payloads.is_empty() {
+            return;
+        }
+        let before = (self.story, self.sel.clone());
+        let steps: Vec<WStep> = payloads.into_iter().map(WStep::External).collect();
+        self.shared_made(&steps);
+        self.history.record(steps, before.clone(), before, None);
+        self.stale = true;
+    }
+
     /// Host-owned step payloads from the last successful undo or redo.
     pub fn take_external_steps(&mut self) -> Vec<String> {
         std::mem::take(&mut self.external_steps)

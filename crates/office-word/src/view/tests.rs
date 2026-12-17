@@ -326,6 +326,28 @@ fn paragraph_moves_step_between_paragraph_starts() {
 }
 
 #[test]
+fn blocks_changed_in_place_are_laid_out_again() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["the quick brown"])).unwrap();
+    v.layout(&mut host);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 4), focus: Pos::new(Path::top(0), 9) });
+    let plain = v.overlay(&mut host).rects[0].1;
+    // A hidden marker before "quick", put in by the host.
+    let marker = Inline::Raw { xml: office_core::xml::Element::new(ns::W, "commentRangeStart").with_attr(ns::W, "id", "0") };
+    if let Body::Flow { blocks } = &mut v.doc.body {
+        let Block::Paragraph(p) = &mut blocks[0] else { panic!() };
+        let at = office_engine::text::boundary(p, 4);
+        p.content.insert(at, marker);
+    }
+    let revision = v.revision();
+    v.body_blocks_changed(0, 1);
+    assert!(v.revision() > revision);
+    v.layout(&mut host);
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 7), focus: Pos::new(Path::top(0), 12) });
+    assert_eq!(v.overlay(&mut host).rects[0].1, plain);
+}
+
+#[test]
 fn focus_band_follows_the_caret_paragraph_across_pages() {
     let mut host = FixedMeasurer::default();
     let long = "A paragraph long enough to cross a page. ".repeat(400);
