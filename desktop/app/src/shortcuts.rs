@@ -59,6 +59,17 @@ const KEYS: &[Binding] = &[
     ("Italic", "Italic", "Ctrl+I", Text),
     ("Underline", "Underline", "Ctrl+U", Text),
     ("Link", "Insert link", "Ctrl+Shift+K", Word),
+    // Main: Option+Command+A on macOS, Alt+Ctrl+M elsewhere.
+    (
+        "Comment",
+        "Add comment",
+        if cfg!(target_os = "macos") {
+            "Ctrl+Alt+A"
+        } else {
+            "Ctrl+Alt+M"
+        },
+        Word,
+    ),
     ("Header", "Edit header", "", Word),
     ("Footer", "Edit footer", "", Word),
     ("Equation", "Insert equation", "Alt+=", Word),
