@@ -1109,7 +1109,7 @@ fn when(date: Option<&str>) -> String {
     }
 }
 
-fn note_head(c: &office_word::Comment) -> Div {
+pub fn note_head(c: &office_word::Comment) -> Div {
     row()
         .gap(px(6.))
         .child(

@@ -5,7 +5,13 @@ use office_word::view::Move;
 impl Tab {
     /// Handles a key the editor owns. Answers false for keys left to text input.
     pub fn key(&mut self, key: &Keystroke, window: &Window, cx: &mut App) -> bool {
-        self.hover = None;
+        // A modifier alone keeps the tip, so Ctrl can turn the pointer into a hand.
+        if !matches!(
+            key.key.as_str(),
+            "control" | "shift" | "alt" | "platform" | "function"
+        ) {
+            self.hover = None;
+        }
         // Any key closes the right-click menu, and Escape does nothing else.
         if self.menu.take().is_some() && key.key == "escape" {
             return true;

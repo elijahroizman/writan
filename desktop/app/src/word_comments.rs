@@ -439,6 +439,18 @@ impl Tab {
         x: f64,
         y: f64,
     ) -> Option<String> {
+        self.comment_mark_at(host, page, x, y).map(|m| m.0)
+    }
+
+    /// The comment highlighted under a point on a page, and that highlight's
+    /// box on the page.
+    pub fn comment_mark_at(
+        &mut self,
+        host: &mut dyn office_engine::measure::Measurer,
+        page: usize,
+        x: f64,
+        y: f64,
+    ) -> Option<(String, [f64; 4])> {
         self.doc
             .overlay(host)
             .marks
@@ -446,7 +458,7 @@ impl Tab {
             .find(|(p, mx, my, mw, mh, set, _)| {
                 *p == page && set == SET && x >= *mx && x <= mx + mw && y >= *my && y <= my + mh
             })
-            .map(|m| m.6.clone())
+            .map(|m| (m.6.clone(), [m.1, m.2, m.3, m.4]))
     }
 
     /// Shows a thread: makes it the active one and selects its text.

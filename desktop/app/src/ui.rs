@@ -7,7 +7,7 @@ mod sheet_ui;
 #[path = "shortcuts.rs"]
 mod shortcuts;
 #[path = "word_inspector.rs"]
-mod word_inspector;
+pub(crate) mod word_inspector;
 // Geometry and colors follow src/styles/app.css and the Word inspector.
 use super::*;
 use icons::icon;
@@ -935,6 +935,9 @@ impl Render for Workspace {
             }))
             .capture_key_down(cx.listener(Self::palette_key))
             .on_key_down(cx.listener(Self::key))
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, cx| {
+                this.word_modifiers(crate::word_hover::link_modifier(&e.modifiers), cx)
+            }))
             // Files dropped on the window open in tabs, as on main.
             .on_drop(
                 cx.listener(|a, paths: &ExternalPaths, w, cx| {

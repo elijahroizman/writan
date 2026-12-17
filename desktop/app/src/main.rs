@@ -767,7 +767,19 @@ impl Workspace {
         div()
             .size_full()
             .overflow_hidden()
-            .cursor_text()
+            .map(|d| {
+                if self.word_link_cursor() {
+                    d.cursor_pointer()
+                } else {
+                    d.cursor_text()
+                }
+            })
+            .id("word-pages")
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if !over {
+                    this.word_unhover(cx)
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, w, cx| {
@@ -783,18 +795,30 @@ impl Workspace {
                     tab.hover = None;
                     this.focus.focus(w, cx);
                     let at = e.position - this.bounds.origin;
+                    let width = f32::from(this.bounds.size.width).into();
+                    let mut host = Host(w.text_system().clone());
+                    // Ctrl+Click opens the link drawn under the pointer, as on main.
+                    let link = word_hover::link_modifier(&e.modifiers)
+                        .then(|| {
+                            tab.link_under(
+                                &mut host,
+                                f32::from(at.x).into(),
+                                f32::from(at.y).into(),
+                                width,
+                            )
+                        })
+                        .flatten();
                     tab.press(
-                        &mut Host(w.text_system().clone()),
+                        &mut host,
                         word_pointer::Press {
                             x: f32::from(at.x).into(),
                             y: f32::from(at.y).into(),
                             shift: e.modifiers.shift,
                             count: e.click_count as u32,
                         },
-                        f32::from(this.bounds.size.width).into(),
+                        width,
                     );
-                    if (e.modifiers.control || e.modifiers.platform)
-                        && let Some(url) = tab.doc.link()
+                    if let Some(url) = link
                         && ["https://", "http://", "mailto:"]
                             .iter()
                             .any(|s| url.starts_with(s))
@@ -812,7 +836,14 @@ impl Workspace {
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
                 if !e.dragging() {
                     let at = e.position - this.bounds.origin;
-                    return this.word_hover(f32::from(at.x).into(), f32::from(at.y).into(), w, cx);
+                    let ctrl = word_hover::link_modifier(&e.modifiers);
+                    return this.word_hover(
+                        f32::from(at.x).into(),
+                        f32::from(at.y).into(),
+                        ctrl,
+                        w,
+                        cx,
+                    );
                 }
                 if this.dragging && e.dragging() {
                     let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) else {
