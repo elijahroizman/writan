@@ -1493,6 +1493,11 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|a, _, w, cx| {
                     a.dragging = false;
+                    if let Some(t) = a.tabs.get_mut(a.active).and_then(File::word_mut)
+                        && t.release()
+                    {
+                        a.redraw(w, cx)
+                    }
                     a.finish_gesture(w, cx)
                 }),
             )

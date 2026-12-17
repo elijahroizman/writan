@@ -36,6 +36,7 @@ mod presentation;
 mod probe;
 mod ui;
 mod word_keys;
+mod word_pointer;
 use document::Tab;
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -750,11 +751,16 @@ impl Workspace {
                     };
                     tab.marked = None;
                     this.focus.focus(w, cx);
-                    tab.pointer(
-                        e.position,
-                        Some(e),
-                        this.bounds,
+                    let at = e.position - this.bounds.origin;
+                    tab.press(
                         &mut Host(w.text_system().clone()),
+                        word_pointer::Press {
+                            x: f32::from(at.x).into(),
+                            y: f32::from(at.y).into(),
+                            shift: e.modifiers.shift,
+                            count: e.click_count as u32,
+                        },
+                        f32::from(this.bounds.size.width).into(),
                     );
                     if (e.modifiers.control || e.modifiers.platform)
                         && let Some(url) = tab.doc.link()
@@ -773,13 +779,17 @@ impl Workspace {
                     let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) else {
                         return;
                     };
-                    tab.pointer(
-                        e.position,
-                        None,
-                        this.bounds,
+                    let at = e.position - this.bounds.origin;
+                    let size = this.bounds.size;
+                    if tab.drag_to(
                         &mut Host(w.text_system().clone()),
-                    );
-                    this.redraw(w, cx)
+                        f32::from(at.x).into(),
+                        f32::from(at.y).into(),
+                        f32::from(size.width).into(),
+                        f32::from(size.height).into(),
+                    ) {
+                        this.redraw(w, cx)
+                    }
                 }
             }))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, w, cx| {

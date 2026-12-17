@@ -25,6 +25,7 @@ pub struct Tab {
     pub page: usize,
     pub marked: Option<std::ops::Range<usize>>,
     pub caret_rect: Option<gpui::Bounds<gpui::Pixels>>,
+    pub gesture: Option<crate::word_pointer::Gesture>,
 }
 
 impl Tab {
@@ -47,6 +48,7 @@ impl Tab {
             page: 0,
             marked: None,
             caret_rect: None,
+            gesture: None,
         }
     }
     pub fn open(path: &Path) -> Result<Self> {

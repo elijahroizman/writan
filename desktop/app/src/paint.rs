@@ -347,10 +347,17 @@ impl Tab {
         };
         let select = rgba(0x4184ed50);
         let caret = rgb(0x2462cd);
-        let v = &mut self.doc;
         // Workspace lays out the active Word document before painting.
         self.caret_rect = None;
+        let frame = self.image_frame(&mut host, width * z);
+        let v = &mut self.doc;
         let overlay = v.overlay(&mut host);
+        // A selected picture shows its frame, not its line's selection band.
+        let rects: &[_] = if overlay.image.is_some() {
+            &[]
+        } else {
+            &overlay.rects
+        };
         let sizes = v.page_sizes();
         let total = sizes.iter().map(|(_, h)| h + 16. / z).sum::<f64>() + 72. / z;
         self.left = self.left.clamp(
@@ -376,7 +383,7 @@ impl Tab {
                         p.rect(*x, *y, *w, *h, rgba(0xffd23f8c));
                     }
                 }
-                for &(page, x, y, w, h) in &overlay.rects {
+                for &(page, x, y, w, h) in rects {
                     if page == i {
                         p.rect(x, y, w, h, select);
                     }
@@ -385,10 +392,22 @@ impl Tab {
                     && page == i
                 {
                     self.caret_rect = Some(Bounds::new(p.point(x, y), size(px(1.), p.px(h))));
-                    p.rect(x, y, 1.5, h, caret);
+                    // The caret hides while text or a picture is selected.
+                    if overlay.rects.is_empty() && overlay.image.is_none() {
+                        p.rect(x - 0.75 / z, y, 1.5 / z, h, caret);
+                    }
                 }
             }
             top += h + 16. / z;
+        }
+        if let Some((_, x, y, w, h)) = frame {
+            p.origin = b.origin;
+            p.scale = 1.;
+            p.outline(x, y, w, h);
+            for (cx, cy) in [(x, y), (x + w, y), (x, y + h), (x + w, y + h)] {
+                p.rect(cx - 5.25, cy - 5.25, 10.5, 10.5, rgb(0x316ada));
+                p.rect(cx - 3.75, cy - 3.75, 7.5, 7.5, rgb(0xffffff));
+            }
         }
     }
 }
