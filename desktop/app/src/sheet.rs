@@ -10,6 +10,19 @@ use office_sheets::view::{ChartPatch, FormatPatch, SheetsView};
 use std::ops::{Deref, DerefMut};
 
 pub const HEAD_W: f64 = 46.;
+
+// gpui-base's Root binds Tab and Shift+Tab to moving focus, and bindings run
+// before key listeners. A deeper key context on the workspace while a sheet is
+// open takes them first, so they move the selected cell as in main.
+gpui::actions!(sheet, [GridTab, GridTabBack]);
+pub const GRID_CONTEXT: &str = "SheetGrid";
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        gpui::KeyBinding::new("tab", GridTab, Some(GRID_CONTEXT)),
+        gpui::KeyBinding::new("shift-tab", GridTabBack, Some(GRID_CONTEXT)),
+    ]);
+}
 pub const HEAD_H: f64 = 24.;
 pub const ZOOM_STEPS: [f64; 10] = [0.5, 0.67, 0.75, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2.];
 
@@ -847,6 +860,42 @@ pub fn reveal(
     }
     offset.0 = offset.0.max(g.x(c + 1) - width).min(g.x(c)).max(0.);
     offset.1 = offset.1.max(g.y(r + 1) - height).min(g.y(r)).max(0.);
+}
+
+/// Page Down and Page Up, as Excel does them: the view moves by the rows (or
+/// columns) that fit on screen, and the selected cell moves by as many, so it
+/// keeps its place on screen. `edge(i)` is where line `i` starts, `start` the
+/// scroll position and `span` the visible length. Returns the new line and scroll.
+pub fn page(
+    n: u32,
+    edge: impl Fn(u32) -> f64,
+    start: f64,
+    span: f64,
+    at: u32,
+    forward: bool,
+) -> (u32, f64) {
+    let last = n.saturating_sub(1);
+    let first = index_at(n, start, &edge);
+    let step = if forward {
+        // Lines wholly on screen, at least one.
+        let mut end = first + 1;
+        while end < n && edge(end + 1) <= edge(first) + span {
+            end += 1
+        }
+        end - first
+    } else {
+        let mut begin = first;
+        while begin > 0 && edge(first) - edge(begin - 1) <= span {
+            begin -= 1
+        }
+        (first - begin).max(1)
+    };
+    let (line, top) = if forward {
+        ((at + step).min(last), (first + step).min(last))
+    } else {
+        (at.saturating_sub(step), first.saturating_sub(step))
+    };
+    (line, edge(top))
 }
 
 pub fn index_at(n: u32, at: f64, edge: impl Fn(u32) -> f64) -> u32 {
@@ -2113,12 +2162,10 @@ impl Workspace {
         let sel = s.selection();
         let g = s.grid(sel.sheet);
         let (rows, cols) = (g.rows, g.cols);
-        let page = ((f32::from(viewport.height) as f64 - HEAD_H) / *zoom / g.default_height).floor()
-            as u32;
-        let page = page.saturating_sub(1).max(1);
-        let page_w =
-            ((f32::from(viewport.width) as f64 - HEAD_W) / *zoom / g.default_width).floor() as u32;
-        let page_w = page_w.saturating_sub(1).max(1);
+        let (view_w, view_h) = (
+            (f32::from(viewport.width) as f64 - HEAD_W) / *zoom,
+            (f32::from(viewport.height) as f64 - HEAD_H) / *zoom,
+        );
         let (r, c) = sel.focus;
         let clamp =
             |(r, c): (u32, u32)| (r.min(rows.saturating_sub(1)), c.min(cols.saturating_sub(1)));
@@ -2136,10 +2183,35 @@ impl Workspace {
             "right" => Some((r, c + 1)),
             "up" => Some((r.saturating_sub(1), c)),
             "down" => Some((r + 1, c)),
-            "pageup" if m.alt => Some((r, c.saturating_sub(page_w))),
-            "pagedown" if m.alt => Some((r, c + page_w)),
-            "pageup" => Some((r.saturating_sub(page), c)),
-            "pagedown" => Some((r + page, c)),
+            "pageup" | "pagedown" if primary => {
+                // Ctrl+Page Up and Page Down open the sheet before or after, as in Excel.
+                let shown: Vec<usize> = (0..s.sheets().len())
+                    .filter(|&j| !s.sheets()[j].hidden)
+                    .collect();
+                let at = shown.iter().position(|&j| j == sel.sheet).unwrap_or(0);
+                let to = if key == "pagedown" {
+                    shown.get(at + 1)
+                } else {
+                    at.checked_sub(1).and_then(|i| shown.get(i))
+                };
+                cx.stop_propagation();
+                if let Some(&j) = to {
+                    self.sheet_cmd(SheetCmd::OpenSheet(j), w, cx)
+                }
+                return;
+            }
+            "pageup" | "pagedown" if m.alt => {
+                let g = s.grid(sel.sheet);
+                let (col, x) = page(cols, |i| g.x(i), offset.0, view_w, c, key == "pagedown");
+                offset.0 = x;
+                Some((r, col))
+            }
+            "pageup" | "pagedown" => {
+                let g = s.grid(sel.sheet);
+                let (row, y) = page(rows, |i| g.y(i), offset.1, view_h, r, key == "pagedown");
+                offset.1 = y;
+                Some((row, c))
+            }
             "home" if primary => Some((0, 0)),
             "home" => Some((r, 0)),
             "end" if primary => {
@@ -2213,6 +2285,26 @@ impl Workspace {
         };
         cx.stop_propagation();
         self.sheet_cmd(cmd, w, cx)
+    }
+
+    /// Tab on the grid moves the cell; anywhere else in the window it moves focus.
+    pub fn sheet_grid_tab(&mut self, back: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.focus.is_focused(w) || self.sheet_ref().is_none() {
+            return if back {
+                w.focus_prev(cx)
+            } else {
+                w.focus_next(cx)
+            };
+        }
+        let k = Keystroke {
+            modifiers: Modifiers {
+                shift: back,
+                ..Default::default()
+            },
+            key: "tab".into(),
+            key_char: None,
+        };
+        self.sheet_key(&k, w, cx)
     }
 
     fn sheet_step_key(&mut self, mv: Move, w: &mut Window, cx: &mut Context<Self>) {
@@ -3076,6 +3168,22 @@ mod tests {
         let found = check(&s);
         assert!(found.iter().any(|p| p.fix), "{found:?}");
         assert!(found.iter().all(|p| p.place.contains('!')));
+    }
+
+    #[test]
+    fn page_keys_move_by_the_rows_on_screen() {
+        use super::page;
+        // Rows 20 high, except row 3 which is 100.
+        let edge = |i: u32| (i * 20 + if i > 3 { 80 } else { 0 }) as f64;
+        // From the top, 200 high: rows 0..=2 and 3 (ends at 160) and 4 (180), 5 (200) fit.
+        assert_eq!(page(1000, edge, 0., 200., 2, true), (8, edge(6)));
+        // Back again from there.
+        assert_eq!(page(1000, edge, edge(6), 200., 8, false), (2, 0.));
+        // A row taller than the screen still moves one.
+        assert_eq!(page(1000, edge, edge(3), 50., 3, true), (4, edge(4)));
+        // Clamped at both ends.
+        assert_eq!(page(10, |i| i as f64 * 20., 0., 400., 5, true), (9, 180.));
+        assert_eq!(page(10, |i| i as f64 * 20., 0., 400., 5, false), (4, 0.));
     }
 
     #[test]

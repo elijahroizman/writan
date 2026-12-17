@@ -915,6 +915,7 @@ fn main() {
     }
     application.run(move |cx| {
         gpui_component::init(cx);
+        sheet::bind_keys(cx);
         paint::add_fonts(cx);
         let job = writan_services::headless::job();
         let prefs=storage::Preferences::read();
