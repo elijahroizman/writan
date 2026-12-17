@@ -1576,6 +1576,9 @@ pub struct Window {
         SingleSubscriberSet<Box<dyn FnMut(WindowVisibility, &mut Window, &mut App) -> bool>>,
     hovered: Rc<Cell<bool>>,
     pub(crate) needs_present: Rc<Cell<bool>>,
+    // One-shot application diagnostics. Idle windows do not read the clock.
+    measure_frame: bool,
+    measured_frame: Option<[std::time::Duration; 2]>,
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
     scene_animation_interval: Rc<Cell<Option<Duration>>>,
@@ -1926,6 +1929,19 @@ fn default_bounds(
 }
 
 impl Window {
+    /// Measure CPU time building the next requested frame and submitting it
+    /// to the platform. This does not schedule a draw or wait for the GPU.
+    pub fn measure_next_draw(&mut self) {
+        self.measure_frame = true;
+        self.measured_frame = None;
+    }
+
+    /// Returns the last requested draw and submit durations, if drawn.
+    pub fn measured_draw(&self) -> Option<[std::time::Duration; 2]> {
+        self.measured_frame
+    }
+
+
     pub(crate) fn new(
         handle: AnyWindowHandle,
         options: WindowOptions,
@@ -2369,9 +2385,15 @@ impl Window {
                                     // atlas tile references after a GPU device recovery.
                                     window.refresh();
                                 }
+                                let start = std::mem::take(&mut window.measure_frame)
+                                    .then(std::time::Instant::now);
                                 let arena_clear_needed = window.draw(cx);
                                 window.advance_scene_animations(cx);
+                                let drawn = start.map(|_| std::time::Instant::now());
                                 window.present();
+                                if let (Some(start), Some(drawn)) = (start, drawn) {
+                                    window.measured_frame = Some([drawn - start, drawn.elapsed()]);
+                                }
                                 arena_clear_needed.clear(cx);
                             })
                             .with_context(|| {
@@ -2779,6 +2801,8 @@ impl Window {
             visibility_observers: SingleSubscriberSet::new(),
             hovered,
             needs_present,
+            measure_frame: false,
+            measured_frame: None,
             scene_animation_interval,
             input_rate_tracker,
             #[cfg(feature = "profiler")]

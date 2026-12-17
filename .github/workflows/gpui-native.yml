@@ -100,7 +100,7 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             display=(xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- bash -ec 'openbox & sleep 1; exec "$@"' desktop)
           fi
-          "${display[@]}" python bench/desktop.py paired ../../tests/stress/perf/generated/normal-document.docx bin/writan${{ matrix.suffix }} target/${{ matrix.target }}/release/writan${{ matrix.suffix }}
+          "${display[@]}" python bench/desktop.py paired ../../tests/stress/perf/generated/normal-document.docx bin/writan${{ matrix.suffix }} target/${{ matrix.target }}/release/writan${{ matrix.suffix }} --runs 11
           "${display[@]}" python bench/workspace.py target/${{ matrix.target }}/release/writan${{ matrix.suffix }} ../../tests/stress/perf/generated
       - uses: actions/upload-artifact@v4
         if: always()

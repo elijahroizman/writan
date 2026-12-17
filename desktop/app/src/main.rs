@@ -572,35 +572,15 @@ impl Workspace {
         };
         tab.scroll -= f32::from(delta.y) as f64 / tab.zoom;
         tab.left -= f32::from(delta.x) as f64 / tab.zoom;
-        // AppKit's displayLayer callback stops the display link, waits for
-        // Metal scheduling, and restarts the link. Scroll on the running
-        // display link instead so successive deltas share a presentation.
-        #[cfg(target_os = "macos")]
-        {
-            let _ = window;
-            cx.notify();
-        }
-        #[cfg(not(target_os = "macos"))]
         self.redraw(window, cx);
     }
     fn redraw(&self, window: &Window, cx: &mut Context<Self>) {
+        // On macOS, GPUI's frame waker can draw right after input. Forcing
+        // displayLayer instead stops the display link and synchronizes Metal
+        // submission with the AppKit transaction, including the next scroll.
         cx.notify();
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(windows))]
         let _ = window;
-        #[cfg(target_os = "macos")]
-        {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            if let Ok(handle) = HasWindowHandle::window_handle(window)
-                && let RawWindowHandle::AppKit(appkit) = handle.as_raw()
-            {
-                // SAFETY: GPUI lends the live NSView for this main-thread call.
-                // Let AppKit coalesce input in the current display transaction.
-                let view = appkit.ns_view.as_ptr().cast::<objc2::runtime::AnyObject>();
-                unsafe {
-                    let _: () = objc2::msg_send![view, setNeedsDisplay: true];
-                }
-            }
-        }
 
         // An ordinary key can request paint immediately. If the window has
         // an update region we may be inside GPUI's WM_PAINT callback, where
