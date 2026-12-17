@@ -15,18 +15,11 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        self.refresh_native_find(cx);
-        let dimensions = if right
-            && let Some(Native {
-                model: Model::Sheet(v),
-                ..
-            }) = self.tabs[self.active].native()
+        if matches!(self.tabs[self.active].native(), Some(n) if matches!(n.model, Model::Sheet(_)))
         {
-            let g = v.grid(v.selection().sheet);
-            (g.rows, g.cols)
-        } else {
-            (0, 0)
-        };
+            return self.sheet_body([left, right], w, cx);
+        }
+        self.refresh_native_find(cx);
         if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
             && let (Some(pages), Model::Picture(p)) = (&mut n.pages, &n.model)
         {
@@ -76,7 +69,7 @@ impl Workspace {
         w.set_window_title(&format!("{} — Writan", tab.title()));
         let File::Other(n) = tab else { unreachable!() };
         let mut body = row().size_full();
-        let mut center = col().flex_1().min_w_0().h_full();
+        let center = col().flex_1().min_w_0().h_full();
         let mut panel = col()
             .gap(px(8.))
             .p(px(8.))
@@ -92,265 +85,7 @@ impl Workspace {
             .text_color(rgb(MUTED));
         let mut content = div().flex_1().min_h_0().overflow_hidden();
         match &n.model {
-            Model::Sheet(s) => {
-                let sel = s.selection();
-                let i = sel.sheet;
-                let info = s.cell_info(
-                    i,
-                    office_core::model::CellRef::new(sel.focus.0, sel.focus.1),
-                );
-                if left {
-                    body = body.child(
-                        col()
-                            .w(px(244.))
-                            .p(px(8.))
-                            .h_full()
-                            .id("sheets")
-                            .overflow_y_scroll()
-                            .child(
-                                card("Sheets")
-                                    .child(
-                                        tool("New sheet", "Plus", cx)
-                                            .absolute()
-                                            .top(px(6.))
-                                            .right(px(6.)),
-                                    )
-                                    .children(
-                                        s.sheets()
-                                            .iter()
-                                            .enumerate()
-                                            .filter(|(_, s)| !s.hidden)
-                                            .map(|(j, s)| {
-                                                button(format!("Sheet {j}"), cx)
-                                                    .flex_none()
-                                                    .px(px(10.))
-                                                    .child(s.name.clone())
-                                                    .when(i == j, |e| {
-                                                        e.bg(rgb(0xeeeeef)).text_color(rgb(INK))
-                                                    })
-                                            }),
-                                    ),
-                            ),
-                    );
-                }
-                center = center.child(
-                    row()
-                        .h(px(46.))
-                        .gap(px(10.))
-                        .child(
-                            row()
-                                .h(px(30.))
-                                .bg(white())
-                                .rounded(px(7.))
-                                .w(px(72.))
-                                .px(px(10.))
-                                .child(info.address.clone()),
-                        )
-                        .child(div().italic().text_color(rgb(MUTED)).child("fx"))
-                        .child(
-                            button("Edit cell", cx)
-                                .flex_1()
-                                .h(px(30.))
-                                .min_w_0()
-                                .bg(white())
-                                .px(px(10.))
-                                .child(div().truncate().child(info.input)),
-                        ),
-                );
-                content = content.bg(white()).child(self.native_canvas(cx));
-                let count = s.sheets().len();
-                footer = footer
-                    .child(format!(
-                        "{count} sheet{}",
-                        if count == 1 { "" } else { "s" }
-                    ))
-                    .child(spacer())
-                    .child(s.sheets()[i].name.clone());
-                panel = panel
-                    .child(
-                        card("Cells")
-                            .child(
-                                row()
-                                    .absolute()
-                                    .top(px(10.))
-                                    .right(px(12.))
-                                    .text_color(rgb(MUTED))
-                                    .child(info.address),
-                            )
-                            .child(field("Number format", info.number_format, cx))
-                            .child(
-                                row()
-                                    .gap(px(6.))
-                                    .child(
-                                        field(
-                                            "Cell font",
-                                            info.font.unwrap_or_else(|| "Calibri".to_owned()),
-                                            cx,
-                                        )
-                                        .flex_1(),
-                                    )
-                                    .child(
-                                        button("Cell size", cx)
-                                            .bg(rgb(FIELD))
-                                            .w(px(54.))
-                                            .justify_center()
-                                            .child(format!("{}", info.size)),
-                                    ),
-                            )
-                            .child(tools(
-                                &[
-                                    ("Bold", info.bold),
-                                    ("Italic", info.italic),
-                                    ("Underline", info.underline),
-                                    ("Strikethrough", info.strike),
-                                    ("Baseline", info.color.is_some()),
-                                    ("PaintBucket", info.fill.is_some()),
-                                ],
-                                cx,
-                            )),
-                    )
-                    .child(
-                        card("Alignment")
-                            .child(tools(
-                                &[
-                                    ("AlignLeft", info.align.as_deref() == Some("left")),
-                                    ("AlignCenter", info.align.as_deref() == Some("center")),
-                                    ("AlignRight", info.align.as_deref() == Some("right")),
-                                    (
-                                        "AlignVerticalJustifyStart",
-                                        info.valign.as_deref() == Some("top"),
-                                    ),
-                                    (
-                                        "AlignVerticalJustifyCenter",
-                                        info.valign.as_deref() == Some("center"),
-                                    ),
-                                    (
-                                        "AlignVerticalJustifyEnd",
-                                        info.valign.as_deref().unwrap_or("bottom") == "bottom",
-                                    ),
-                                ],
-                                cx,
-                            ))
-                            .child(
-                                row()
-                                    .justify_between()
-                                    .child(item("Borders", "Grid2X2", cx))
-                                    .child(
-                                        item("Wrap", "WrapText", cx)
-                                            .when(info.wrap, |e| e.bg(rgb(0xe9f0ff))),
-                                    )
-                                    .child(item(
-                                        if info.merged { "Unmerge" } else { "Merge" },
-                                        "Merge",
-                                        cx,
-                                    )),
-                            ),
-                    )
-                    .child(if n.chart.is_some_and(|j| j < s.sheets()[i].charts.len()) {
-                        group(
-                            "Chart",
-                            &[
-                                "Chart title",
-                                "Column chart",
-                                "Bar chart",
-                                "Line chart",
-                                "Pie chart",
-                                "Area chart",
-                                "Doughnut",
-                                "Scatter",
-                                "Delete chart",
-                            ],
-                            cx,
-                        )
-                    } else {
-                        card("Chart").child(item("Insert chart", "ChartColumn", cx))
-                    })
-                    .child(
-                        if let Some(table) = s.table_at(
-                            i,
-                            office_core::model::CellRef::new(sel.focus.0, sel.focus.1),
-                        ) {
-                            card("Table")
-                                .child(field("Rename table", table.name, cx))
-                                .child(table.range)
-                        } else {
-                            card("Table").child(item("Make table", "Table", cx))
-                        },
-                    )
-                    .children(
-                        ["Conditional formatting", "Data validation"]
-                            .into_iter()
-                            .map(|name| {
-                                button(name, cx)
-                                    .bg(white())
-                                    .h(px(38.))
-                                    .px(px(12.))
-                                    .gap(px(6.))
-                                    .text_color(rgb(MUTED))
-                                    .child(name)
-                                    .child(icon("ChevronRight").size(px(13.)))
-                            }),
-                    )
-                    .child(
-                        card("Rows and columns")
-                            .child(
-                                row()
-                                    .child(item("Row above", "ArrowUpToLine", cx))
-                                    .child(item("Row below", "ArrowDownToLine", cx)),
-                            )
-                            .child(
-                                row()
-                                    .child(item("Column left", "ArrowLeftToLine", cx))
-                                    .child(item("Column right", "ArrowRightToLine", cx)),
-                            )
-                            .child(row().child(item("Delete row", "Minus", cx)).child(item(
-                                "Delete column",
-                                "Minus",
-                                cx,
-                            )))
-                            .child(
-                                row().gap(px(6.)).children(
-                                    [("Rows", dimensions.0), ("Columns", dimensions.1)]
-                                        .into_iter()
-                                        .map(|(cmd, n)| {
-                                            button(cmd, cx)
-                                                .flex_1()
-                                                .bg(rgb(FIELD))
-                                                .gap(px(8.))
-                                                .px(px(9.))
-                                                .child(cmd)
-                                                .child(
-                                                    div().text_color(rgb(INK)).child(n.to_string()),
-                                                )
-                                        }),
-                                ),
-                            ),
-                    )
-                    .child(group(
-                        "Sheet",
-                        &[
-                            "Rename sheet",
-                            "Delete sheet",
-                            "Fit columns",
-                            "Clear",
-                            "Find",
-                            "Replace",
-                        ],
-                        cx,
-                    ));
-                if let Some(validation) = info.validation {
-                    if let Some(prompt) = validation.prompt {
-                        panel = panel.child(card("Input message").child(prompt))
-                    }
-                    if let Some(list) = validation.list {
-                        panel = panel.child(card("Choose a value").children(
-                            list.into_iter().enumerate().map(|(index, value)| {
-                                button(format!("Choose value {index}"), cx).child(value)
-                            }),
-                        ))
-                    }
-                }
-            }
+            Model::Sheet(_) => {}
             Model::Slides(v) => {
                 list = Some(("Slide", v.selection().active, v.slides().len()));
                 content = content
@@ -1378,10 +1113,7 @@ impl Workspace {
         }
     }
     pub(super) fn finish_gesture(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
-            && n.finish_sheet_drag()
-        {
-            self.redraw(w, cx);
+        if self.sheet_release(w, cx) {
             return;
         }
         if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)

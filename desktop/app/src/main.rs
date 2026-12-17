@@ -14,6 +14,8 @@ mod pages;
 mod picture;
 mod recovery;
 mod sharing;
+mod sheet;
+mod sheet_formula;
 mod source;
 mod spelling;
 mod storage;
@@ -676,6 +678,23 @@ impl Workspace {
                 || bar.replacement.focus_handle(cx).is_focused(w))
                 && !((key.modifiers.platform || key.modifiers.control)
                     && matches!(key.key.as_str(), "f" | "h"))
+            {
+                return;
+            }
+        }
+        // The cell editor keeps its keys; Enter, Tab and Escape finish typing.
+        if self.sheet_editing(w, cx)
+            && (self.sheet_editor_key(key, w, cx) || self.sheet_editing(w, cx))
+        {
+            return;
+        }
+        if self.sheet_field_focused(w, cx) {
+            if key.key == "escape" {
+                self.focus.focus(w, cx);
+                cx.notify();
+            }
+            if !((key.modifiers.platform || key.modifiers.control)
+                && matches!(key.key.as_str(), "s" | "w" | "o" | "n" | "t" | "k"))
             {
                 return;
             }

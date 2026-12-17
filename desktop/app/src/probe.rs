@@ -179,14 +179,27 @@ fn check_tab(
     after_paint(w, cx, move |app, w, cx| {
         match index {
             0 => {
-                app.action("Type:Workspace test", w, cx);
-                app.action("Apply", w, cx);
+                use crate::sheet::{Move, SheetCmd};
+                app.sheet_begin(Some("Workspace test".into()), false, w, cx)
+                    .unwrap();
+                app.sheet_commit(Move::None, false, w, cx);
                 let Model::Sheet(s) = &mut app.tabs[index].native().unwrap().model else {
                     unreachable!()
                 };
                 s.select(0, (0, 0), (4, 3));
-                app.action("Insert chart", w, cx);
-                app.action("Line chart", w, cx);
+                app.sheet_cmd(
+                    SheetCmd::InsertChart(office_core::model::ChartKind::Column),
+                    w,
+                    cx,
+                );
+                app.sheet_cmd(
+                    SheetCmd::SetChart(Box::new(office_sheets::view::ChartPatch {
+                        kind: Some(office_core::model::ChartKind::Line),
+                        ..Default::default()
+                    })),
+                    w,
+                    cx,
+                );
                 assert!(app.status.is_empty(), "{}", app.status);
             }
             1 => app.action("New slide", w, cx),

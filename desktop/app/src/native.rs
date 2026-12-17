@@ -1,16 +1,18 @@
 use super::*;
 use anyhow::{Result, bail};
 use file::SourceMode;
-use office_core::model::CellRef;
 
 impl Workspace {
     pub fn native_command(&mut self, cmd: &str, w: &mut Window, cx: &mut Context<Self>) {
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return;
         };
-        if matches!(&n.model, Model::Slides(_) | Model::Sheet(_))
-            && matches!(cmd, "Find" | "Replace")
-        {
+        if matches!(n.model, Model::Sheet(_)) {
+            // Commands that do not apply to a workbook, such as Page break, do nothing.
+            self.sheet_named(cmd, w, cx);
+            return;
+        }
+        if matches!(&n.model, Model::Slides(_)) && matches!(cmd, "Find" | "Replace") {
             return self.open_find(cmd == "Replace", w, cx);
         }
         if cmd == "Toggle notes" {
@@ -131,16 +133,6 @@ impl Workspace {
             }
         }
         let mut host = Host(w.text_system().clone());
-        if matches!(n.model, Model::Sheet(_))
-            && matches!(
-                cmd,
-                "Conditional formatting" | "Data validation" | "Borders"
-            )
-        {
-            self.menu = cmd.to_owned();
-            cx.notify();
-            return;
-        }
         if let Model::Slides(v) = &mut n.model {
             match cmd {
                 "Shape" | "Theme" | "Layout" | "Transition" => {
@@ -212,73 +204,16 @@ impl Workspace {
             }
             Model::Slides(_) if cmd == "Video" => Some(String::new()),
             Model::Slides(v) if cmd == "Link" => Some(selected_link(v).unwrap_or_default()),
-
-            Model::Sheet(s) if cmd == "Rows" || cmd == "Columns" => {
-                let g = s.grid(s.selection().sheet);
-                Some(if cmd == "Rows" { g.rows } else { g.cols }.to_string())
-            }
-            Model::Sheet(s) if cmd == "Rename table" => {
-                s.table_at(s.selection().sheet, cell(s)).map(|t| t.name)
-            }
-            Model::Sheet(s) if matches!(cmd, "Baseline" | "PaintBucket") => {
-                let info = s.cell_info(s.selection().sheet, cell(s));
-                Some(
-                    if cmd == "Baseline" {
-                        info.color
-                    } else {
-                        info.fill
-                    }
-                    .unwrap_or_default(),
-                )
-            }
-            Model::Sheet(_) if is_condition(cmd) || is_validation(cmd) => Some(String::new()),
-
-            Model::Sheet(s) if matches!(cmd, "Number format" | "Cell font" | "Cell size") => {
-                let info = s.cell_info(s.selection().sheet, cell(s));
-                Some(match cmd {
-                    "Number format" => info.number_format,
-                    "Cell font" => info.font.unwrap_or_else(|| "Calibri".into()),
-                    _ => info.size.to_string(),
-                })
-            }
-            Model::Sheet(s) if cmd == "Chart title" => s.sheets()[s.selection().sheet]
-                .charts
-                .get(n.chart.unwrap_or(usize::MAX))
-                .map(|chart| chart.title.clone().unwrap_or_default()),
-            Model::Sheet(s) if cmd == "Edit cell" || cmd == "Rename sheet" => {
-                let sel = s.selection();
-                Some(if cmd == "Rename sheet" {
-                    s.sheets()[sel.sheet].name.clone()
-                } else {
-                    s.cell_info(sel.sheet, CellRef::new(sel.focus.0, sel.focus.1))
-                        .input
-                })
-            }
             Model::Slides(_) if cmd == "Equation" => Some(String::new()),
             Model::Slides(v) if cmd == "Notes" => {
                 Some(office_slides::notes_text(&v.doc, v.selection().active))
             }
-            _ => cmd.strip_prefix("Type:").map(str::to_owned),
+            _ => None,
         };
         if let Some(value) = initial {
             let input = cx.new(|cx| InputState::new(w, cx).default_value(value));
             input.focus_handle(cx).focus(w, cx);
-            let second = matches!(
-                cmd,
-                "Between" | "Whole numbers" | "Decimal numbers" | "Date range" | "Text length"
-            )
-            .then(|| cx.new(|cx| InputState::new(w, cx).placeholder("Maximum")));
-            self.dialog = Some((
-                match cmd {
-                    "Baseline" => "Text color (#RRGGBB)",
-                    "PaintBucket" => "Fill color (#RRGGBB)",
-                    _ if cmd.starts_with("Type:") => "Edit cell",
-                    _ => cmd,
-                }
-                .into(),
-                input,
-                second,
-            ));
+            self.dialog = Some((cmd.into(), input, None));
         } else if let Err(e) = n.command(cmd, &mut host, cx) {
             self.status = e.to_string();
         } else {
@@ -308,6 +243,9 @@ impl Workspace {
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return;
         };
+        if matches!(n.model, Model::Sheet(_)) {
+            return self.sheet_key(k, w, cx);
+        }
         if let Model::Source { mode, .. } = &n.model {
             if *mode == SourceMode::Read && (k.modifiers.control || k.modifiers.platform) {
                 let command = match k.key.as_str() {
@@ -341,47 +279,6 @@ impl Workspace {
             }
         } else {
             match &mut n.model {
-                Model::Sheet(s) => {
-                    let sel = s.selection();
-                    if n.chart.is_some() && matches!(key, "backspace" | "delete") {
-                        return self.action("Delete chart", w, cx);
-                    }
-                    n.chart = None;
-                    let (r, c) = sel.focus;
-                    let next = match key {
-                        "left" | "tab" if key == "left" || k.modifiers.shift => {
-                            (r, c.saturating_sub(1))
-                        }
-                        "right" | "tab" => (r, c + 1),
-                        "up" => (r.saturating_sub(1), c),
-                        "down" => (r + 1, c),
-                        "home" => (r, 0),
-                        "pageup" => (r.saturating_sub(20), c),
-                        "pagedown" => (r + 20, c),
-                        "delete" | "backspace" => return self.action("Clear", w, cx),
-                        "enter" | "f2" => return self.action("Edit cell", w, cx),
-                        _ => {
-                            if let Some(t) = &k.key_char {
-                                self.action(&format!("Type:{t}"), w, cx)
-                            }
-                            return;
-                        }
-                    };
-                    let g = s.grid(sel.sheet);
-                    let next = (
-                        next.0.min(g.rows.saturating_sub(1)),
-                        next.1.min(g.cols.saturating_sub(1)),
-                    );
-                    s.select(
-                        sel.sheet,
-                        if k.modifiers.shift { sel.anchor } else { next },
-                        next,
-                    );
-                    n.reveal_cell(self.bounds.size);
-                    cx.stop_propagation();
-                    self.text_input_changed(w, cx);
-                    return;
-                }
                 Model::Slides(v) if v.selection().editing.is_some() => {
                     match key {
                         "escape" => v.end_edit(),
@@ -521,103 +418,8 @@ fn video_poster() -> Result<Vec<u8>> {
     )?;
     Ok(bytes)
 }
-fn is_condition(name: &str) -> bool {
-    matches!(
-        name,
-        "Greater than" | "Less than" | "Equal to" | "Between" | "Text contains" | "Formula rule"
-    )
-}
-fn is_validation(name: &str) -> bool {
-    matches!(
-        name,
-        "List of values"
-            | "Whole numbers"
-            | "Decimal numbers"
-            | "Date range"
-            | "Text length"
-            | "Custom formula"
-    )
-}
-fn apply_condition(
-    v: &mut office_sheets::view::SheetsView,
-    name: &str,
-    text: &str,
-    by: &str,
-) -> Result<()> {
-    let sel = v.selection();
-    let (kind, op) = match name {
-        "Greater than" => ("cellIs", "greaterThan"),
-        "Less than" => ("cellIs", "lessThan"),
-        "Equal to" => ("cellIs", "equal"),
-        "Between" => ("cellIs", "between"),
-        "Text contains" => ("containsText", ""),
-        "Formula rule" => ("expression", ""),
-        "Above average" | "Below average" => ("aboveAverage", ""),
-        "Duplicate values" => ("duplicateValues", ""),
-        "Unique values" => ("uniqueValues", ""),
-        "Color scale" => ("colorScale", ""),
-        "Data bars" => ("dataBar", ""),
-        _ => bail!("Unknown conditional format"),
-    };
-    let colors = match kind {
-        "colorScale" => vec!["F8696B".into(), "FFEB84".into(), "63BE7B".into()],
-        "dataBar" => vec!["638EC6".into()],
-        _ => vec![],
-    };
-    let spec = office_sheets::rules::RuleSpec {
-        range: sel.range().to_string(),
-        kind: kind.into(),
-        operator: op.into(),
-        value1: text.into(),
-        value2: by.into(),
-        text: text.into(),
-        below: name == "Below average",
-        fill: colors.is_empty().then(|| "FFC7CE".into()),
-        color: colors.is_empty().then(|| "9C0006".into()),
-        colors,
-        ..Default::default()
-    };
-    v.set_conditional(sel.sheet, None, &spec)
-        .map_err(anyhow::Error::msg)
-}
-fn apply_validation(
-    v: &mut office_sheets::view::SheetsView,
-    name: &str,
-    text: &str,
-    by: &str,
-) -> Result<()> {
-    let sel = v.selection();
-    let kind = match name {
-        "List of values" => "list",
-        "Whole numbers" => "whole",
-        "Decimal numbers" => "decimal",
-        "Date range" => "date",
-        "Text length" => "textLength",
-        "Custom formula" => "custom",
-        _ => bail!("Unknown validation rule"),
-    };
-    let mut spec = v.validation_spec(sel.sheet, cell(v)).unwrap_or_else(|| {
-        office_sheets::rules::ValidationSpec {
-            allow_blank: true,
-            dropdown: true,
-            show_error: true,
-            error_style: "stop".into(),
-            ..Default::default()
-        }
-    });
-    spec.kind = kind.into();
-    spec.operator = "between".into();
-    spec.value1 = text.into();
-    spec.value2 = by.into();
-    v.set_validation(sel.sheet, sel.range(), &spec)
-        .map_err(anyhow::Error::msg)
-}
-fn cell(s: &office_sheets::view::SheetsView) -> CellRef {
-    let (r, c) = s.selection().focus;
-    CellRef::new(r, c)
-}
 impl Native {
-    fn apply(&mut self, name: &str, text: &str, by: &str) -> Result<()> {
+    fn apply(&mut self, name: &str, text: &str, _by: &str) -> Result<()> {
         match &mut self.model {
             Model::Picture(p) if matches!(name, "Add text" | "Add initials" | "Date") => {
                 anyhow::ensure!(
@@ -634,91 +436,6 @@ impl Native {
             }
             Model::Picture(p) if name.starts_with("PDF field ") => {
                 p.fill_field(name[10..].parse()?, text)?
-            }
-
-            Model::Sheet(v) => {
-                let sel = v.selection();
-                match name {
-                    "Rows" | "Columns" => {
-                        let value = text.parse::<u32>()?;
-                        let g = v.grid(sel.sheet);
-                        let (rows, cols) = if name == "Rows" {
-                            (value, g.cols)
-                        } else {
-                            (g.rows, value)
-                        };
-                        anyhow::ensure!(
-                            (1..=office_sheets::MAX_ROWS).contains(&rows)
-                                && (1..=office_sheets::MAX_COLS).contains(&cols),
-                            "Enter a valid sheet size"
-                        );
-                        v.set_sheet_size(sel.sheet, rows, cols);
-                    }
-                    "Rename table" => {
-                        let t = v
-                            .table_at(sel.sheet, cell(v))
-                            .ok_or_else(|| anyhow::anyhow!("Select a table"))?;
-                        v.rename_table(&t.name, text).map_err(anyhow::Error::msg)?;
-                    }
-                    "Text color (#RRGGBB)" | "Fill color (#RRGGBB)" => {
-                        let color = text.trim().trim_start_matches('#').to_uppercase();
-                        anyhow::ensure!(
-                            color.is_empty()
-                                || color.len() == 6 && color.bytes().all(|c| c.is_ascii_hexdigit()),
-                            "Enter six hex digits, or clear for automatic"
-                        );
-                        let mut patch = office_sheets::view::FormatPatch::default();
-                        if name.starts_with("Text") {
-                            patch.color = Some(color)
-                        } else {
-                            patch.fill = Some(color)
-                        }
-                        v.format(sel.sheet, sel.range(), &patch);
-                    }
-                    _ if is_condition(name) => apply_condition(v, name, text, by)?,
-                    _ if is_validation(name) => apply_validation(v, name, text, by)?,
-                    "Edit cell" => {
-                        if let Some(reason) = v.refusal(sel.sheet, cell(v), text) {
-                            bail!(
-                                "{}",
-                                reason
-                                    .message
-                                    .as_deref()
-                                    .unwrap_or("Value rejected by cell validation")
-                            )
-                        }
-                        v.set_input(sel.sheet, cell(v), text)
-                    }
-                    "Number format" | "Cell font" | "Cell size" => {
-                        let mut patch = office_sheets::view::FormatPatch::default();
-                        match name {
-                            "Number format" => patch.number_format = Some(text.into()),
-                            "Cell font" => patch.font = Some(text.into()),
-                            _ => {
-                                let size: f64 = text.parse()?;
-                                if !(1.0..=409.).contains(&size) {
-                                    bail!("Choose a size from 1 to 409")
-                                };
-                                patch.size = Some(size)
-                            }
-                        }
-                        v.format(sel.sheet, sel.range(), &patch)
-                    }
-                    "Chart title" => {
-                        if let Some(index) = self.chart {
-                            v.set_chart(
-                                sel.sheet,
-                                index,
-                                &office_sheets::view::ChartPatch {
-                                    title: Some(text.into()),
-                                    ..Default::default()
-                                },
-                            )
-                        }
-                    }
-                    "Rename sheet" => v.rename_sheet(sel.sheet, text),
-                    _ => bail!("Unavailable command"),
-                }
             }
             Model::Slides(v) => {
                 if matches!(name, "Advance after (s)" | "Duration (s)") {
@@ -829,6 +546,7 @@ impl Native {
                 _ => bail!("Use the editor keyboard shortcut"),
             },
             Model::Source { .. } => bail!("This view is available for Markdown files"),
+            Model::Sheet(_) => bail!("Unavailable command"),
             Model::Picture(p) => {
                 if cmd == "Copy" && p.pdf() {
                     if let Some(s) = &p.selection
@@ -845,151 +563,6 @@ impl Native {
                     p.go(i.parse()?)?
                 } else {
                     p.command(cmd)?
-                }
-            }
-            Model::Sheet(v) => {
-                let sel = v.selection();
-                let i = sel.sheet;
-                let r = sel.range();
-                let info = v.cell_info(i, cell(v));
-                if matches!(cmd, "Undo" | "Redo" | "New sheet" | "Delete sheet")
-                    || cmd.starts_with("Sheet ")
-                {
-                    self.chart = None
-                }
-                let mut patch = office_sheets::view::FormatPatch::default();
-                match cmd {
-                    "Copy" | "Cut" => {
-                        let (text, data) = v.copy(i, r, None);
-                        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
-                            text,
-                            serde_json::to_string(&data)?,
-                        ));
-                        if cmd == "Cut" {
-                            v.clear(i, r)
-                        }
-                    }
-                    "Paste" => {
-                        if let Some(it) = cx.read_from_clipboard()
-                            && let Some(text) = it.text()
-                        {
-                            v.paste(
-                                i,
-                                r,
-                                &text,
-                                it.metadata().and_then(|m| serde_json::from_str(m).ok()),
-                            )
-                        }
-                    }
-                    "Undo" => {
-                        v.undo();
-                    }
-                    "Redo" => {
-                        v.redo();
-                    }
-                    "Insert chart" => {
-                        let Some(index) = v.add_chart(i, r, office_core::model::ChartKind::Column)
-                        else {
-                            bail!("Select cells with numbers to plot")
-                        };
-                        let anchor = v.sheets()[i].charts[index].anchor;
-                        let (x, y, _, _) = v.grid(i).chart_rect(&anchor);
-                        self.offset = ((x - 48.).max(0.), (y - 24.).max(0.));
-                        self.chart = Some(index);
-                    }
-                    "Delete chart" => {
-                        if let Some(index) = self.chart.take() {
-                            v.delete_chart(i, index)
-                        }
-                    }
-                    "Column chart" | "Bar chart" | "Line chart" | "Pie chart" | "Area chart"
-                    | "Doughnut" | "Scatter" => {
-                        if let Some(index) = self.chart {
-                            use office_core::model::ChartKind::*;
-                            let kind = match cmd {
-                                "Bar chart" => Bar,
-                                "Line chart" => Line,
-                                "Pie chart" => Pie,
-                                "Area chart" => Area,
-                                "Doughnut" => Doughnut,
-                                "Scatter" => Scatter,
-                                _ => Column,
-                            };
-                            v.set_chart(
-                                i,
-                                index,
-                                &office_sheets::view::ChartPatch {
-                                    kind: Some(kind),
-                                    ..Default::default()
-                                },
-                            )
-                        }
-                    }
-                    "Clear" => v.clear(i, r),
-                    "New sheet" => v.add_sheet(),
-                    "Delete sheet" if v.sheets().len() > 1 => v.delete_sheet(i),
-                    "Merge" | "Unmerge" => v.toggle_merge(i, r),
-                    "Clear validation" => v.clear_validation(i, r).map_err(anyhow::Error::msg)?,
-                    "Duplicate values" | "Unique values" | "Above average" | "Below average"
-                    | "Color scale" | "Data bars" => apply_condition(v, cmd, "", "")?,
-                    _ if cmd.starts_with("Delete rule ") => v
-                        .delete_conditional(i, &cmd[12..])
-                        .map_err(anyhow::Error::msg)?,
-                    _ if cmd.starts_with("Choose value ") => {
-                        let index = cmd[13..].parse::<usize>()?;
-                        let choices = info
-                            .validation
-                            .and_then(|rule| rule.list)
-                            .unwrap_or_default();
-                        if let Some(value) = choices.get(index) {
-                            v.set_input(i, cell(v), value)
-                        }
-                    }
-                    "Fit columns" => v.fit_columns(host, i),
-                    "Row below" => v.shift_rows(i, r.end.row + 1, 1),
-                    "Column right" => v.shift_cols(i, r.end.col + 1, 1),
-                    "Make table" => {
-                        v.create_table(i, r).map_err(anyhow::Error::msg)?;
-                    }
-                    "Row above" => v.shift_rows(i, r.start.row, 1),
-                    "Delete row" => v.shift_rows(i, r.start.row, -1),
-                    "Column left" => v.shift_cols(i, r.start.col, 1),
-                    "Delete column" => v.shift_cols(i, r.start.col, -1),
-                    "Select All" => {
-                        let (rows, cols) = v.grid(i).content;
-                        v.select(i, (0, 0), (rows.saturating_sub(1), cols.saturating_sub(1)))
-                    }
-                    _ if cmd.starts_with("Sheet ") => {
-                        let idx = cmd[6..].parse()?;
-                        if idx < v.sheets().len() {
-                            v.select(idx, (0, 0), (0, 0));
-                            self.offset = (0., 0.)
-                        }
-                    }
-                    _ => {
-                        match cmd {
-                            "Bold" => patch.bold = Some(!info.bold),
-                            "Italic" => patch.italic = Some(!info.italic),
-                            "Underline" => patch.underline = Some(!info.underline),
-                            "Wrap" => patch.wrap = Some(!info.wrap),
-                            "AlignVerticalJustifyStart" => patch.valign = Some("top".into()),
-                            "AlignVerticalJustifyCenter" => patch.valign = Some("center".into()),
-                            "AlignVerticalJustifyEnd" => patch.valign = Some("bottom".into()),
-                            "All borders" => patch.borders = Some("all".into()),
-                            "Outside borders" => patch.borders = Some("outside".into()),
-                            "Bottom border" => patch.borders = Some("bottom".into()),
-                            "No borders" => patch.borders = Some("none".into()),
-                            "AlignLeft" | "AlignRight" | "AlignCenter" => {
-                                patch.align = Some(cmd[5..].to_lowercase())
-                            }
-                            "Strikethrough" => patch.strike = Some(!info.strike),
-                            "Percent" => patch.number_format = Some("0.00%".into()),
-                            "General" => patch.number_format = Some("General".into()),
-                            "Fill" => patch.fill = Some("FFF2CC".into()),
-                            _ => bail!("Unavailable command"),
-                        }
-                        v.format(i, r, &patch)
-                    }
                 }
             }
             Model::Slides(v) => {
@@ -1211,8 +784,7 @@ impl Native {
 
 #[cfg(test)]
 mod tests {
-    use super::{CellRef, Model, Native, Result};
-    use office_sheets::view::SheetsView;
+    use super::{Model, Native, Result};
     use office_slides::view::SlidesView;
 
     fn native(model: Model) -> Native {
@@ -1229,98 +801,13 @@ mod tests {
             origin: Default::default(),
             offset: (0., 0.),
             drag: None,
-            sheet_drag: None,
             draft: Default::default(),
             sharing: None,
             remote: None,
             links: Default::default(),
-            chart: None,
         }
     }
 
-    #[test]
-    fn cell_and_formula_round_trip() -> Result<()> {
-        let mut n = native(Model::Sheet(Box::new(SheetsView::blank(
-            office_core::Kind::Sheets,
-        ))));
-        n.apply("Edit cell", "21", "")?;
-        let Model::Sheet(v) = &mut n.model else {
-            unreachable!()
-        };
-        v.select(0, (0, 1), (0, 1));
-        n.apply("Edit cell", "=A1*2", "")?;
-        let Model::Sheet(v) = &mut n.model else {
-            unreachable!()
-        };
-        assert!(v.undo());
-        assert!(v.redo());
-        let bytes = v.save()?;
-        let book = SheetsView::open_with_now_arc(bytes.into(), "book.xlsx", None)?;
-        assert_eq!(book.cell_info(0, CellRef::new(0, 1)).display, "42");
-        Ok(())
-    }
-
-    #[test]
-    fn sheet_drag_translates_formulas_once_and_undo_restores_the_column() -> Result<()> {
-        use crate::paint::{SheetDrag, fill_target};
-        let mut n = native(Model::Sheet(Box::new(SheetsView::blank(
-            office_core::Kind::Sheets,
-        ))));
-        n.apply("Edit cell", "=B1+1", "")?;
-        let Model::Sheet(v) = &mut n.model else {
-            unreachable!()
-        };
-        let source = v.selection().range();
-        let target = fill_target(source, (3, 1));
-        assert_eq!(target.end, CellRef::new(3, 0));
-        n.sheet_drag = Some(SheetDrag::Fill { source, target });
-        assert!(n.finish_sheet_drag());
-        assert!(!n.finish_sheet_drag());
-        let Model::Sheet(v) = &mut n.model else {
-            unreachable!()
-        };
-        assert_eq!(v.cell_info(0, target.end).input, "=B4+1");
-        assert!(v.undo());
-        assert!(v.cell_info(0, target.end).input.is_empty());
-        let old = v.grid(0).width(0);
-        n.sheet_drag = Some(SheetDrag::Column {
-            index: 0,
-            edge: old + 50.,
-        });
-        n.finish_sheet_drag();
-        let Model::Sheet(v) = &mut n.model else {
-            unreachable!()
-        };
-        assert!(v.grid(0).width(0) > old);
-        assert!(v.undo());
-        assert_eq!(v.grid(0).width(0), old);
-        Ok(())
-    }
-
-    #[test]
-    fn worksheet_rules_survive_save_and_reject_invalid_edits() -> Result<()> {
-        let mut n = native(Model::Sheet(Box::new(SheetsView::blank(
-            office_core::Kind::Sheets,
-        ))));
-        n.apply("Whole numbers", "1", "10")?;
-        assert!(n.apply("Edit cell", "11", "").is_err());
-        n.apply("Edit cell", "7", "")?;
-        n.apply("Greater than", "4", "")?;
-        n.apply("Fill color (#RRGGBB)", "#884411", "")?;
-        n.apply("Rows", "500", "")?;
-        n.apply("Columns", "90", "")?;
-        let Model::Sheet(v) = &mut n.model else {
-            unreachable!()
-        };
-        let bytes = v.save()?;
-        let mut book = SheetsView::open_with_now_arc(bytes.into(), "rules.xlsx", None)?;
-        assert_eq!(book.grid(0).rows, 500);
-        assert_eq!(book.grid(0).cols, 90);
-        assert_eq!(book.conditional_rules(0)[0].spec.value1, "4");
-        assert!(book.refusal(0, CellRef::new(0, 0), "0").is_some());
-        assert_eq!(book.cell_info(0, CellRef::new(0, 0)).display, "7");
-        Ok(())
-    }
     #[test]
     fn every_bundled_theme_opens_without_the_source_directory() -> Result<()> {
         for name in SlidesView::theme_names() {

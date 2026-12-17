@@ -94,7 +94,7 @@ pub enum SourceMode {
     Read,
 }
 pub enum Model {
-    Sheet(Box<SheetsView>),
+    Sheet(Box<crate::sheet::Sheet>),
     Slides(Box<SlidesView>),
     Source {
         state: Entity<EditorState>,
@@ -152,8 +152,6 @@ pub struct Native {
     pub origin: Point<Pixels>,
     pub offset: (f64, f64),
     pub drag: Option<(f64, f64)>,
-    pub sheet_drag: Option<crate::paint::SheetDrag>,
-    pub chart: Option<usize>,
 }
 
 impl File {
@@ -269,14 +267,16 @@ impl File {
         let original = data.as_ref().map(|b| blake3::hash(b));
         let mut links = crate::links::Links::default();
         let model = match ext.as_str() {
-            "xlsx" | "xlsm" | "csv" | "tsv" => Model::Sheet(Box::new(match data {
-                Some(b) => SheetsView::open_with_now_arc(b, name, None)?,
-                None => SheetsView::blank(if ext == "csv" {
-                    Kind::Csv
-                } else {
-                    Kind::Sheets
-                }),
-            })),
+            "xlsx" | "xlsm" | "csv" | "tsv" => {
+                Model::Sheet(Box::new(crate::sheet::Sheet::new(match data {
+                    Some(b) => SheetsView::open_with_now_arc(b, name, None)?,
+                    None => SheetsView::blank(if ext == "csv" {
+                        Kind::Csv
+                    } else {
+                        Kind::Sheets
+                    }),
+                })))
+            }
             "pptx" => Model::Slides(Box::new(match data {
                 Some(b) => {
                     let v = SlidesView::open_arc(b.clone())?;
@@ -349,12 +349,10 @@ impl File {
             origin: Default::default(),
             offset: (0., 0.),
             drag: None,
-            sheet_drag: None,
             draft: Default::default(),
             sharing: None,
             remote: None,
             links,
-            chart: None,
         })))
     }
     pub fn bytes(&mut self, cx: &App) -> Result<Vec<u8>> {
