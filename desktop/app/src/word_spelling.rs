@@ -13,8 +13,6 @@ use std::time::{Duration, Instant};
 pub const SET: &str = "spelling";
 /// Underlining every word of a pasted foreign-language page is no help.
 const MAX_MARKS: usize = 2000;
-/// Answers kept from the system checker, for any number of documents.
-const MAX_KNOWN: usize = 50_000;
 const DELAY: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,8 +73,12 @@ pub enum MenuChoice {
     Learn,
 }
 
-static KNOWN: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
+/// Words to leave alone until Writan quits.
 static IGNORED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+/// Words learned this session, so a check that started before the system
+/// learned one can't underline it again. The system checker is asked every
+/// time: on Windows it takes 17 ms for 1,774 words off the UI thread.
+static LEARNED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 fn joins(c: Option<char>) -> bool {
     c.is_some_and(char::is_alphanumeric)
@@ -139,31 +141,21 @@ pub fn words_in(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
-/// Each paragraph's word ranges, the words to ask about and the ones known to be wrong.
-type Tokens = (Vec<Vec<(u32, u32)>>, Vec<String>, HashSet<String>);
+/// Each paragraph's word ranges and the distinct words to ask about.
+type Tokens = (Vec<Vec<(u32, u32)>>, Vec<String>);
 
 fn tokenize(paras: &[(Vec<u32>, String)]) -> Tokens {
-    let known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     let ignored = IGNORED.lock().unwrap_or_else(|e| e.into_inner());
+    let learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
     let mut ask = HashSet::new();
-    let mut bad = HashSet::new();
     let words = paras
         .iter()
         .map(|(_, text)| {
             let found = words_in(text);
             for &(a, b) in &found {
                 let w = &text[a..b];
-                if ignored.contains(w) {
-                    continue;
-                }
-                match known.get(w) {
-                    Some(false) => {
-                        bad.insert(w.to_owned());
-                    }
-                    Some(true) => {}
-                    None => {
-                        ask.insert(w.to_owned());
-                    }
+                if !ignored.contains(w) && !learned.contains(w) && !ask.contains(w) {
+                    ask.insert(w.to_owned());
                 }
             }
             found
@@ -172,28 +164,15 @@ fn tokenize(paras: &[(Vec<u32>, String)]) -> Tokens {
                 .collect()
         })
         .collect();
-    (words, ask.into_iter().collect(), bad)
+    (words, ask.into_iter().collect())
 }
 
-/// Remembers the checker's answers and lists each paragraph's misspelled words.
-fn finish(
-    paras: &[(Vec<u32>, String)],
-    words: Vec<Vec<(u32, u32)>>,
-    asked: &[String],
-    wrong: Vec<String>,
-    mut bad: HashSet<String>,
-) -> Found {
-    let wrong: HashSet<String> = wrong.into_iter().collect();
-    {
-        let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-        if known.len() + asked.len() > MAX_KNOWN {
-            known.clear()
-        }
-        for w in asked {
-            known.insert(w.clone(), !wrong.contains(w));
-        }
+/// Lists each paragraph's misspelled words, given the checker's answer.
+fn finish(paras: &[(Vec<u32>, String)], words: Vec<Vec<(u32, u32)>>, wrong: Vec<String>) -> Found {
+    let mut bad: HashSet<String> = wrong.into_iter().collect();
+    for w in LEARNED.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        bad.remove(w);
     }
-    bad.extend(wrong);
     paras
         .iter()
         .zip(words)
@@ -209,13 +188,13 @@ fn finish(
 
 /// Checks a job's paragraphs with a checker that names the misspelled words.
 pub fn check_with(job: &Job, checker: impl FnOnce(&[String]) -> Vec<String>) -> Found {
-    let (words, ask, bad) = tokenize(&job.paras);
+    let (words, ask) = tokenize(&job.paras);
     let wrong = if ask.is_empty() {
         Vec::new()
     } else {
         checker(&ask)
     };
-    finish(&job.paras, words, &ask, wrong, bad)
+    finish(&job.paras, words, wrong)
 }
 
 impl Tab {
@@ -413,10 +392,10 @@ impl Tab {
                 None
             }
             MenuChoice::Learn => {
-                KNOWN
+                LEARNED
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .insert(menu.mark.word.clone(), true);
+                    .insert(menu.mark.word.clone());
                 self.spelling.full = true;
                 Some(menu.mark.word)
             }
@@ -556,8 +535,7 @@ impl Workspace {
             let found = check_with(&job, misspelled_now);
             #[cfg(windows)]
             let found = {
-                let (words, ask, bad) = tokenize(&job.paras);
-                let asked = ask.clone();
+                let (words, ask) = tokenize(&job.paras);
                 let wrong = if ask.is_empty() {
                     Vec::new()
                 } else {
@@ -565,7 +543,7 @@ impl Workspace {
                         .await
                         .unwrap_or_default()
                 };
-                finish(&job.paras, words, &asked, wrong, bad)
+                finish(&job.paras, words, wrong)
             };
             let _ = this.update_in(cx, |a, w, cx| {
                 let Some(tab) = a.tabs.get_mut(index).and_then(File::word_mut) else {
@@ -781,6 +759,21 @@ mod tests {
             t.spelling_at(&mut host, ox + x + w + 30., oy + y + h / 2., 1200.)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_learned_word_stays_clear_when_the_checker_still_flags_it() {
+        let mut t = tab(&["zzlearned here"]);
+        let job = t.spelling_job().unwrap();
+        let found = check_with(&job, checker);
+        t.apply_spelling(job, found);
+        let mark = t.spelling.marks.values().next().unwrap().clone();
+        t.open_word_menu(mark, 0., 0., vec![]);
+        assert_eq!(t.choose(MenuChoice::Learn), Some("zzlearned".into()));
+        let job = t.spelling_job().expect("full recheck");
+        let found = check_with(&job, checker);
+        t.apply_spelling(job, found);
+        assert!(marked(&t).is_empty());
     }
 
     #[test]
