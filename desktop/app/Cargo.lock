@@ -677,9 +677,6 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
-dependencies = [
- "serde_core",
-]
 
 [[package]]
 name = "bitstream-io"
@@ -1151,6 +1148,7 @@ dependencies = [
 [[package]]
 name = "cosmic-text"
 version = "0.19.0"
+source = "git+https://github.com/elijahroizman/writan-gpui?rev=2a00fc66d5db2148c3b5e008192a8049601c1616#2a00fc66d5db2148c3b5e008192a8049601c1616"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb",
@@ -1327,7 +1325,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2320,12 +2318,13 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.62.2",
+ "windows 0.57.0",
 ]
 
 [[package]]
 name = "gpui"
 version = "0.3.0"
+source = "git+https://github.com/elijahroizman/writan-gpui?rev=2a00fc66d5db2148c3b5e008192a8049601c1616#2a00fc66d5db2148c3b5e008192a8049601c1616"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2633,6 +2632,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
+source = "git+https://github.com/elijahroizman/writan-gpui?rev=2a00fc66d5db2148c3b5e008192a8049601c1616#2a00fc66d5db2148c3b5e008192a8049601c1616"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2792,10 +2792,9 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
+source = "git+https://github.com/elijahroizman/writan-gpui?rev=2a00fc66d5db2148c3b5e008192a8049601c1616#2a00fc66d5db2148c3b5e008192a8049601c1616"
 dependencies = [
  "anyhow",
- "brotli",
- "brotli-decompressor 6.4.2",
  "bytemuck",
  "cosmic-text",
  "etagere",
@@ -2804,9 +2803,7 @@ dependencies = [
  "itertools 0.14.0",
  "js-sys",
  "log",
- "naga",
  "parking_lot",
- "postcard",
  "profiling",
  "raw-window-handle",
  "smallvec",
@@ -2915,7 +2912,6 @@ dependencies = [
  "cfg-if",
  "crunchy",
  "num-traits",
- "serde",
  "zerocopy",
 ]
 
@@ -2977,8 +2973,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
  "foldhash",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -3006,8 +3000,10 @@ checksum = "7386a71562102ab9cdf8c0d48b30112f0fcd44660539c6b671a1d48a91c58833"
 [[package]]
 name = "hayro-cmap"
 version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06be914cba56425c59b792fcfbb8af6ffa1e9c75c8bdb0fbca56037459c182e3"
 dependencies = [
- "brotli-decompressor 6.4.2",
+ "brotli",
  "hayro-postscript",
 ]
 
@@ -3265,7 +3261,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.57.0",
 ]
 
 [[package]]
@@ -3523,8 +3519,6 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -4716,7 +4710,6 @@ dependencies = [
  "num-traits",
  "once_cell",
  "rustc-hash 1.1.0",
- "serde",
  "spirv",
  "thiserror 2.0.21",
  "unicode-ident",
@@ -4732,7 +4725,6 @@ dependencies = [
  "hashbrown 0.17.2",
  "indexmap",
  "rustc-hash 1.1.0",
- "serde",
 ]
 
 [[package]]
@@ -5018,11 +5010,14 @@ dependencies = [
 [[package]]
 name = "notify-rust"
 version = "4.18.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4587364a9a0074333429b3df75a30a205340c56a536ca3eb6ca0e59b87bbf8af"
 dependencies = [
  "futures-lite",
  "log",
  "mac-notification-sys",
  "serde",
+ "tauri-winrt-notification",
  "zbus",
 ]
 
@@ -7706,6 +7701,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c1bbb9f3c5c463a01705937a24fdabc5047929ac764b2d5b9cf681c1f5041ed5"
 
 [[package]]
+name = "tauri-winrt-notification"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f37a6c354fd28fc9e322ed9bd47e3959576dad28c9d58ea1cf888cce1c7ccb36"
+dependencies = [
+ "thiserror 2.0.21",
+ "windows 0.62.2",
+ "windows-version",
+]
+
+[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9408,6 +9414,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-version"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4060a1da109b9d0326b7262c8e12c84df67cc0dbc9e33cf49e01ccc2eb63631"
+dependencies = [
+ "windows-link 0.2.1",
+]
+
+[[package]]
 name = "windows_aarch64_gnullvm"
 version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9567,8 +9582,8 @@ dependencies = [
  "log",
  "serde",
  "thiserror 2.0.21",
- "windows 0.62.2",
- "windows-core 0.62.2",
+ "windows 0.61.3",
+ "windows-core 0.61.2",
 ]
 
 [[package]]

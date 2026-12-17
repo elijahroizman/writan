@@ -34,10 +34,8 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     .sum::<f64>();
                 let delta=(tab.scroll-(height+18.)/2.)*tab.zoom;
                 app.scroll_word(point(px(0.),px(delta as f32)),w,cx);
-                w.measure_next_draw();
-                timed_frames(w,cx,t,move |app,w,cx,scroll_frame|{
+                timed_frames(w,cx,t,move |app,_,cx,scroll_frame|{
                     let scroll = ms(t);
-                    let work = w.measured_draw().map(|d| d.map(|v| v.as_secs_f64()*1000.));
                     let tab = app.tabs[0].word_mut().unwrap();
                     assert!(tab.scroll > 0. && tab.page > 0);
                     let t = Instant::now();
@@ -48,7 +46,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     let export = ms(t);
                     let result = json!({ "open": open, "load":load, "focused":focused, "pages": pages, "edit": edit,
                         "firstCallback":{"open":open_frame,"edit":edit_frame,"scroll":scroll_frame},
-                        "insert": insert, "layout": layout, "scroll": scroll, "scrollDrawSubmit":work, "save": save, "export": export });
+                        "insert": insert, "layout": layout, "scroll": scroll, "save": save, "export": export });
                     document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
                     cx.notify();
                 });

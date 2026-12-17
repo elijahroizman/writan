@@ -62,13 +62,13 @@ lto = "fat"
 panic = "abort"
 codegen-units = 1
 
+# Patched crates from https://github.com/elijahroizman/writan-gpui. Each commit there after the
+# crates.io import is one patch with its reason. Update the rev when a patch changes.
 [patch.crates-io]
-gpui_platform_linux = { path = "../vendor/gpui_platform_linux" }
-gpui = { path = "../vendor/gpui" }
-cosmic-text = { path = "../vendor/cosmic-text" }
-hayro-cmap = { path = "../vendor/hayro-cmap" }
-notify-rust = { path = "../vendor/notify-rust" }
-gpui_renderer_wgpu = { path = "../vendor/gpui_renderer_wgpu" }
+gpui = { git = "https://github.com/elijahroizman/writan-gpui", rev = "2a00fc66d5db2148c3b5e008192a8049601c1616" }
+gpui_platform_linux = { git = "https://github.com/elijahroizman/writan-gpui", rev = "2a00fc66d5db2148c3b5e008192a8049601c1616" }
+gpui_renderer_wgpu = { git = "https://github.com/elijahroizman/writan-gpui", rev = "2a00fc66d5db2148c3b5e008192a8049601c1616" }
+cosmic-text = { git = "https://github.com/elijahroizman/writan-gpui", rev = "2a00fc66d5db2148c3b5e008192a8049601c1616" }
 
 # The app benchmark always uses the shipping release profile. Unit tests
 # require unwinding and do not need to relink the entire renderer with LTO.

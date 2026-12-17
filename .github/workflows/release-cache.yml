@@ -11,7 +11,6 @@ on:
       - 'scripts/build-desktop.mjs'
       - 'scripts/wasm-tools.mjs'
       - 'desktop/services/**'
-      - 'desktop/vendor/**'
       - 'desktop/app/Cargo.toml'
       - 'desktop/app/Cargo.lock'
       - 'package-lock.json'
