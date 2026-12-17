@@ -10,9 +10,11 @@ pub struct Palette {
     active: usize,
     scroll: ScrollHandle,
     _subscription: Subscription,
+    walk: Option<Task<()>>,
+    files: Vec<PathBuf>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Pick {
     Command(&'static str),
     Tab(usize),
@@ -40,6 +42,15 @@ fn score(q: &str, label: &str) -> Option<i32> {
         return Some(
             10000 + 2000 * i32::from(at_start) - 10 * lower[..i].chars().count() as i32 - len,
         );
+    }
+    // Avoid building scoring rows for files that cannot possibly match.
+    let mut remaining = lower.chars();
+    if !q
+        .chars()
+        .filter(|c| *c != ' ')
+        .all(|needle| remaining.any(|c| c == needle))
+    {
+        return None;
     }
     // Match contiguous runs or initials. Work from right to left to avoid
     // recursive backtracking on long paths or pasted queries.
@@ -162,6 +173,13 @@ impl Workspace {
             if !q.is_empty()
                 && let Some(folder) = &self.folder
             {
+                if let Some(palette) = &self.palette {
+                    for path in &palette.files {
+                        if unopened(path) && !self.prefs.recent.contains(path) {
+                            file("Folder", path)
+                        }
+                    }
+                }
                 for (path, dir) in &folder.entries {
                     if !dir && unopened(path) && !self.prefs.recent.contains(path) {
                         file("Folder", path)
@@ -246,6 +264,64 @@ impl Workspace {
         rows
     }
 
+    fn search_folder(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let (Some(folder), Some(palette)) = (&self.folder, &mut self.palette) else {
+            return;
+        };
+        if palette.walk.is_some() {
+            return;
+        }
+        let root = folder.path.clone();
+        // The same 5,000-file and depth limits as the browser palette.
+        // The task and the resulting path list belong to this opening only.
+        palette.walk = Some(cx.spawn_in(w, async move |weak, cx| {
+            let extensions = crate::folders::EXTENSIONS
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            let result = writan_services::remote::client::run(writan_services::files::walk_dir(
+                root.to_string_lossy().into_owned(),
+                extensions,
+                5000,
+            ))
+            .await;
+            let Ok(paths) = result else { return };
+            let _ = weak.update_in(cx, |this, w, cx| {
+                if !this
+                    .folder
+                    .as_ref()
+                    .is_some_and(|folder| folder.path == root)
+                {
+                    return;
+                }
+                let Some(palette) = &mut this.palette else {
+                    return;
+                };
+                palette.files = paths
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .filter(|p| p.parent() != Some(root.as_path()))
+                    .collect();
+                let query = palette.query.read(cx).value();
+                if query.trim().is_empty() || query.starts_with('>') {
+                    return;
+                }
+                let rows = this.results(&query);
+                if let Some(palette) = &mut this.palette {
+                    let selected = palette
+                        .rows
+                        .get(palette.active)
+                        .filter(|_| palette.active > 0);
+                    palette.active = selected
+                        .and_then(|old| rows.iter().position(|r| r.pick == old.pick))
+                        .unwrap_or(0);
+                    palette.rows = rows;
+                    palette.scroll.scroll_to_item(palette.active);
+                    this.redraw(w, cx);
+                }
+            });
+        }));
+    }
     pub fn open_palette(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.menu.clear();
         let query =
@@ -254,7 +330,11 @@ impl Workspace {
             if !matches!(event, InputEvent::Change) {
                 return;
             }
-            let rows = this.results(&input.read(cx).value());
+            let text = input.read(cx).value();
+            if !text.trim().is_empty() && !text.starts_with('>') {
+                this.search_folder(w, cx);
+            }
+            let rows = this.results(&text);
             if let Some(palette) = &mut this.palette {
                 palette.rows = rows;
                 palette.active = 0;
@@ -269,6 +349,8 @@ impl Workspace {
             active: 0,
             scroll: ScrollHandle::new(),
             _subscription: subscription,
+            walk: None,
+            files: vec![],
         });
         self.redraw(w, cx)
     }

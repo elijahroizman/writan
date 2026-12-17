@@ -2,6 +2,11 @@
 //! it in full and closing the folder releases the listing.
 use super::*;
 
+pub const EXTENSIONS: &[&str] = &[
+    "docx", "pptx", "xlsx", "xlsm", "csv", "tsv", "md", "markdown", "txt", "tex", "pdf", "png",
+    "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "svg", "emf", "wmf", "heic", "heif",
+];
+
 pub struct Folder {
     pub path: PathBuf,
     pub entries: Vec<(PathBuf, bool)>,
@@ -20,34 +25,7 @@ impl Folder {
             let dir = path.is_dir();
             if dir
                 || path.extension().is_some_and(|ext| {
-                    matches!(
-                        ext.to_string_lossy().to_ascii_lowercase().as_str(),
-                        "docx"
-                            | "pptx"
-                            | "xlsx"
-                            | "xlsm"
-                            | "csv"
-                            | "tsv"
-                            | "md"
-                            | "markdown"
-                            | "txt"
-                            | "tex"
-                            | "pdf"
-                            | "png"
-                            | "jpg"
-                            | "jpeg"
-                            | "gif"
-                            | "webp"
-                            | "bmp"
-                            | "tif"
-                            | "tiff"
-                            | "ico"
-                            | "svg"
-                            | "emf"
-                            | "wmf"
-                            | "heic"
-                            | "heif"
-                    )
+                    EXTENSIONS.contains(&ext.to_string_lossy().to_ascii_lowercase().as_str())
                 })
             {
                 entries.push((path, dir));
