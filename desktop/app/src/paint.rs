@@ -204,6 +204,24 @@ impl Painter<'_> {
                     y2,
                     color: c,
                     w,
+                    dash,
+                } if matches!(*dash, "" | "solid") && (x1 == x2 || y1 == y2) => {
+                    // A solid line along an axis, such as a gridline, is a thin
+                    // rectangle. A quad skips the path's tessellation.
+                    let (x, y, lw, lh) = if x1 == x2 {
+                        (x1 - w / 2., y1.min(*y2), *w, (y2 - y1).abs())
+                    } else {
+                        (x1.min(*x2), y1 - w / 2., (x2 - x1).abs(), *w)
+                    };
+                    self.rect(x, y, lw, lh, color(c))
+                }
+                Item::Line {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    color: c,
+                    w,
                     ..
                 } => {
                     let mut line = PathBuilder::stroke(self.px(*w));

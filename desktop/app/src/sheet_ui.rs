@@ -2297,9 +2297,7 @@ fn paint_sheet(n: &mut Native, b: Bounds<Pixels>, window: &mut Window, cx: &mut 
         ),
     );
     let content_mask = ContentMask { bounds: clip };
-    let t0 = std::time::Instant::now();
     let scene = s.paint(&mut host, sheet, r0, r1, c0, c1);
-    let t_paint = t0.elapsed();
     styles.extend(s.new_styles());
     let pictures = s.pictures(sheet);
     let view = s.charts(sheet);
@@ -2311,14 +2309,7 @@ fn paint_sheet(n: &mut Native, b: Bounds<Pixels>, window: &mut Window, cx: &mut 
             origin: *origin,
             scale: z,
         };
-        let t1 = std::time::Instant::now();
         p.items(&scene.items, styles, s.doc());
-        eprintln!(
-            "PROFILE engine={:?} items={:?} n={}",
-            t_paint,
-            t1.elapsed(),
-            scene.items.len()
-        );
         // Pictures, back to front.
         for pic in &pictures {
             if pic.x + pic.w < x || pic.x > x + w || pic.y + pic.h < y || pic.y > y + h {
