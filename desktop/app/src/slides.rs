@@ -1298,4 +1298,38 @@ pub(crate) mod tests {
         assert!(apply(&mut v, SlideField::ChartTitle, "Sales", host).is_err());
         Ok(())
     }
+
+    pub fn native(v: SlidesView) -> crate::File {
+        crate::File::Other(Box::new(crate::Native {
+            notes: Default::default(),
+            links: Default::default(),
+            draft: Default::default(),
+            sharing: None,
+            remote: None,
+            model: Model::Slides(Box::new(v)),
+            name: "deck.pptx".into(),
+            path: None,
+            original: None,
+            zoom: 1.,
+            fit: true,
+            pages: None,
+            styles: vec![],
+            origin: Default::default(),
+            offset: (0., 0.),
+            slides: Default::default(),
+        }))
+    }
+
+    #[::core::prelude::v1::test]
+    fn pdf_export_leaves_out_hidden_slides() -> Result<()> {
+        let mut v = SlidesView::blank();
+        while v.slides().len() < 3 {
+            v.add_slide(0, None);
+        }
+        v.toggle_hidden(&[1]);
+        let mut file = native(v);
+        let pdf = file.export_pdf(&mut FixedMeasurer::default())?;
+        assert_eq!(lopdf::Document::load_mem(&pdf)?.get_pages().len(), 2);
+        Ok(())
+    }
 }

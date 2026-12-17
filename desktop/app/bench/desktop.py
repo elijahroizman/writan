@@ -6,8 +6,10 @@ Run it on an otherwise idle desktop with psutil installed. Each run starts a
 fresh process with a fresh profile and the WRITAN_GPUI_PROBE workflow from
 src/probe.rs: open the fixture, insert text, scroll to the middle, save a DOCX
 copy and export plain text. A workbook fixture (.xlsx) runs the sheet
-workflow in probe.rs instead and checks the saved workbook and CSV. The
-driver alternates which build starts first.
+workflow in probe.rs instead and checks the saved workbook and CSV. A deck
+fixture (.pptx) runs the deck workflow: open, retype the first title, switch
+through ten slides, save a PPTX copy and export a PDF. The driver alternates
+which build starts first.
 
 With --check it exits with status 1 when HEAD is clearly slower or heavier
 than BASE. THRESHOLDS below explains each limit.
@@ -38,10 +40,13 @@ WINDOWS = sys.platform == "win32"
 # medians differed by at most 0.08 ms and peak RSS by 0.16 MiB. Their limits,
 # 2 ms and 8 MiB, or 5% of a larger footprint, sit far above that noise. A
 # save that takes 1 ms fails once it takes more than 3 ms.
+# The deck workflow's switch metric covers ten slides of two frames each, so
+# its limit is two frames per five slides.
 THRESHOLDS = {
     "open": (0.25, 20.0),
     "edit": (0.25, 20.0),
     "scroll": (0.25, 20.0),
+    "switch": (0.25, 40.0),
     "save": (0.50, 2.0),
     "export": (0.50, 2.0),
     "peakMiB": (0.05, 8.0),
@@ -60,7 +65,8 @@ def measure(root, fixture, binary, pages=7, words=866):
     profile = root / "profile"
     profile.mkdir()
     sheet = fixture.suffix == ".xlsx"
-    stem = root / ("sheet" if sheet else "word")
+    deck = fixture.suffix == ".pptx"
+    stem = root / ("sheet" if sheet else "deck" if deck else "word")
     shutil.copyfile(fixture, stem.with_suffix(fixture.suffix))
     # The app keeps its probe profile next to the fixture. A fresh HOME also
     # gives every run an empty Mesa shader cache on Linux.
@@ -93,6 +99,13 @@ def measure(root, fixture, binary, pages=7, words=866):
                 return {"error": f"No result, exit={p.poll()}"}
             if "error" in result:
                 return result
+            if deck:
+                pdf = stem.with_suffix(".pdf").read_bytes()
+                with ZipFile(stem.with_suffix(".saved.pptx")) as book:
+                    xml = b"".join(book.read(n) for n in book.namelist() if n.startswith("ppt/slides/slide"))
+                if not pdf.startswith(b"%PDF") or b"Unsaved draft" not in xml:
+                    return {"error": "Missing edit in the saved deck or no PDF"}
+                return dict(result, peakMiB=round(peak / 1048576, 2), pdfBytes=len(pdf))
             if sheet:
                 csv = stem.with_suffix(".csv").read_text(encoding="utf-8-sig")
                 with ZipFile(stem.with_suffix(".saved.xlsx")) as book:
@@ -119,6 +132,8 @@ def compare(rows):
     lines = ["| Metric | Base | Head | Change | Limit | Result |", "| --- | ---: | ---: | ---: | ---: | --- |"]
     regressions = []
     for metric, (relative, absolute) in THRESHOLDS.items():
+        if metric not in rows[0]:
+            continue
         base = statistics.median(r[metric] for r in rows if r["kind"] == "base")
         head = statistics.median(r[metric] for r in rows if r["kind"] == "head")
         limit = max(base * relative, absolute)
@@ -157,7 +172,7 @@ def main():
                 sys.exit(f"{kind} run {i} failed: {trial['error']}. See {output / f'{kind}-{i}' / 'launch.log'}")
             rows.append(dict(kind=kind, run=i, **trial))
             (output / "measurements.json").write_text(json.dumps(rows, indent=2))
-            print({k: rows[-1][k] for k in ("kind", "run", *THRESHOLDS)}, flush=True)
+            print({k: rows[-1][k] for k in ("kind", "run", *THRESHOLDS) if k in rows[-1]}, flush=True)
             time.sleep(1)
     table, regressions = compare(rows)
     print(table)

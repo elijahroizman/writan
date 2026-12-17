@@ -8,6 +8,9 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
     if base.with_added_extension("xlsx").exists() {
         return sheet(base, window, cx);
     }
+    if base.with_added_extension("pptx").exists() {
+        return deck(base, window, cx);
+    }
     let file = move |ext: &str| base.with_added_extension(ext);
     cx.on_next_frame(window, move |app, w, cx| {
         let t = Instant::now();
@@ -100,6 +103,73 @@ fn sheet(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
             });
         });
     });
+}
+// The deck workflow: open, retype the first slide's title, switch through ten
+// slides with each one drawn, save a PPTX copy and export a PDF.
+fn deck(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
+    let file = move |ext: &str| base.with_added_extension(ext);
+    cx.on_next_frame(window, move |app, w, cx| {
+        let t = Instant::now();
+        app.open(vec![file("pptx")], w, cx);
+        let load = ms(t);
+        timed_frames(w, cx, t, move |app, w, cx, open_frame| {
+            let open = ms(t);
+            let t = Instant::now();
+            let n = app.tabs[0].native().unwrap();
+            let Model::Slides(v) = &mut n.model else {
+                unreachable!()
+            };
+            let slides = v.slides().len();
+            let id = v.slide_text()[0].0;
+            let host = &mut Host(w.text_system().clone());
+            assert!(v.begin_edit(host, id, None));
+            v.insert_text("Unsaved draft ");
+            app.text_input_changed(w, cx);
+            timed_frames(w, cx, t, move |app, w, cx, edit_frame| {
+                let edit = ms(t);
+                switch_slides(app, 1, Instant::now(), w, cx, move |app, w, cx, switch| {
+                    let t = Instant::now();
+                    let bytes = app.tabs[0].bytes(cx).unwrap();
+                    document::write_new(&file("saved.pptx"), &bytes).unwrap();
+                    let save = ms(t);
+                    let t = Instant::now();
+                    let pdf = app.tabs[0]
+                        .export_pdf(&mut Host(w.text_system().clone()))
+                        .unwrap();
+                    document::write_new(&file("pdf"), &pdf).unwrap();
+                    let export = ms(t);
+                    let result = json!({ "open": open, "load": load, "edit": edit, "switch": switch,
+                        "save": save, "export": export, "slides": slides,
+                        "firstCallback": { "open": open_frame, "edit": edit_frame } });
+                    document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
+                    cx.notify();
+                });
+            });
+        });
+    });
+}
+fn switch_slides(
+    app: &mut Workspace,
+    i: usize,
+    start: Instant,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+    done: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>, f64) + 'static,
+) {
+    let n = app.tabs[0].native().unwrap();
+    let Model::Slides(v) = &mut n.model else {
+        unreachable!()
+    };
+    let len = v.slides().len();
+    v.set_active(i % len);
+    app.redraw(w, cx);
+    timed_frames(w, cx, start, move |app, w, cx, _| {
+        if i == 10 {
+            done(app, w, cx, ms(start))
+        } else {
+            switch_slides(app, i + 1, start, w, cx, done)
+        }
+    })
 }
 fn type_cells(
     app: &mut Workspace,

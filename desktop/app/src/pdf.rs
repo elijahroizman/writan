@@ -66,7 +66,11 @@ impl crate::File {
                 }
                 Model::Slides(v) => {
                     let mut pages = Vec::new();
+                    // Hidden slides stay out of the PDF, as on main.
                     for i in 0..v.slides().len() {
+                        if v.slides()[i].hidden {
+                            continue;
+                        }
                         let slide = v.paint(host, i);
                         n.styles.extend(v.new_styles());
                         pages.push(office_pdf::PdfPageInput {
