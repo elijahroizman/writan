@@ -9,6 +9,7 @@ mod forms;
 mod links;
 mod markdown;
 mod native;
+mod outline;
 mod pages;
 mod picture;
 mod recovery;

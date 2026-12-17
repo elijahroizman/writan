@@ -532,67 +532,159 @@ impl Workspace {
                     panel = panel.child(fields);
                 }
                 if p.pdf() {
-                    for (title, commands) in [
-                        ("Annotate", ["Pointer", "Highlighter", "Pen"]),
-                        ("Sign", ["Add signature", "Check", "Cross"]),
-                    ] {
-                        panel = panel.child(card(title).child(row().gap(px(2.)).children(
-                            commands.map(|cmd| {
-                                button(cmd, cx)
-                                    .px(px(6.))
-                                    .when(annotation::Tool::from_name(cmd) == Some(p.tool), |e| {
+                    let icon_button =
+                        |cmd: &'static str, name: &'static str, label: &'static str| {
+                            tool(cmd, name, cx).flex_1().tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(label).build(w, cx)
+                            })
+                        };
+                    let act = |cmd: &'static str, name: &'static str, label: &'static str| {
+                        button(cmd, cx)
+                            .flex_1()
+                            .px(px(6.))
+                            .gap(px(6.))
+                            .child(icon(name).size(px(15.)))
+                            .child(label)
+                    };
+                    panel = panel.child(
+                        card("Annotate").child(
+                            row().gap(px(2.)).children(
+                                [
+                                    ("Pointer", "MousePointer2", "Select"),
+                                    ("Highlighter", "Highlighter", "Highlight"),
+                                    ("Pen", "PenLine", "Draw"),
+                                ]
+                                .map(|(cmd, name, label)| {
+                                    icon_button(cmd, name, label).when(
+                                        annotation::Tool::from_name(cmd) == Some(p.tool),
+                                        |e| e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE)),
+                                    )
+                                }),
+                            ),
+                        ),
+                    );
+                    panel = panel.child(
+                        card("Sign")
+                            .child(
+                                act("Add signature", "Plus", "Add signature")
+                                    .flex_none()
+                                    .justify_center()
+                                    .bg(rgb(0xf4f4f6))
+                                    .when(p.tool == annotation::Tool::Signature, |e| {
                                         e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE))
-                                    })
-                                    .child(cmd)
+                                    }),
+                            )
+                            .child(row().children([("Check", "Check"), ("Cross", "X")].map(
+                                |(cmd, name)| {
+                                    act(cmd, name, cmd).when(
+                                        annotation::Tool::from_name(cmd) == Some(p.tool),
+                                        |e| e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE)),
+                                    )
+                                },
+                            ))),
+                    );
+                    panel = panel.child(
+                        card(format!("Page {}", p.page + 1))
+                            .child(
+                                row().children(
+                                    [
+                                        ("Rotate left", "RotateCcw", true),
+                                        ("Rotate right", "RotateCw", true),
+                                        ("Move up", "ArrowUp", p.page > 0),
+                                        ("Move down", "ArrowDown", p.page + 1 < p.count),
+                                    ]
+                                    .map(
+                                        |(cmd, name, enabled)| {
+                                            if enabled {
+                                                icon_button(cmd, name, cmd).into_any_element()
+                                            } else {
+                                                row()
+                                                    .flex_1()
+                                                    .h(px(28.))
+                                                    .justify_center()
+                                                    .opacity(0.35)
+                                                    .child(icon(name))
+                                                    .into_any_element()
+                                            }
+                                        },
+                                    ),
+                                ),
+                            )
+                            .child(
+                                row()
+                                    .child(act("Duplicate", "Copy", "Duplicate"))
+                                    .child(act("Insert PDF", "FilePlus", "Insert")),
+                            )
+                            .child(
+                                row()
+                                    .child(act("Extract", "FileOutput", "Extract"))
+                                    .when_else(
+                                        p.count > 1,
+                                        |e| e.child(act("Delete page", "Trash2", "Delete")),
+                                        |e| {
+                                            e.child(
+                                                row()
+                                                    .flex_1()
+                                                    .px(px(6.))
+                                                    .gap(px(6.))
+                                                    .opacity(0.35)
+                                                    .child(icon("Trash2"))
+                                                    .child("Delete"),
+                                            )
+                                        },
+                                    ),
+                            )
+                            .child(
+                                act("Save flattened copy", "Stamp", "Save flattened copy…")
+                                    .flex_none(),
+                            ),
+                    );
+                    panel = panel.child(
+                        card("Edit")
+                            .child(
+                                act("Word (.docx)", "FileText", "Edit as Word document")
+                                    .flex_none(),
+                            )
+                            .child(act("Recognize text", "Search", "Recognize text").flex_none()),
+                    );
+                    let (size, version) = p.info();
+                    let paper = match (width.min(height), width.max(height)) {
+                        (612, 792) => "US Letter".to_string(),
+                        (595..=596, 841..=842) => "A4".to_string(),
+                        (612, 1008) => "US Legal".to_string(),
+                        (419..=420, 595..=596) => "A5".to_string(),
+                        _ => format!("{width} × {height} pt"),
+                    };
+                    panel = panel.child(
+                        card("Document").children(
+                            [
+                                ("Pages", p.count.to_string()),
+                                ("Page size", paper),
+                                ("File size", size),
+                                ("PDF version", version),
+                            ]
+                            .into_iter()
+                            .map(|(name, value)| {
+                                row()
+                                    .px(px(8.))
+                                    .text_color(rgb(SECONDARY))
+                                    .child(name)
+                                    .child(spacer())
+                                    .child(div().text_color(rgb(INK)).child(value))
                             }),
-                        )))
-                    }
-                }
-                panel = panel.child(group(
-                    if p.pdf() { "Page" } else { "Image" },
-                    if p.pdf() {
+                        ),
+                    );
+                } else {
+                    panel = panel.child(group(
+                        "Image",
                         &[
-                            "Word (.docx)",
-                            "Recognize text",
-                            "Rotate left",
-                            "Rotate right",
-                            "Move up",
-                            "Move down",
-                            "Duplicate",
-                            "Delete page",
-                            "Extract",
-                            "Save flattened copy",
-                        ]
-                    } else {
-                        &[
-                            "Recognize text",
                             "Rotate left",
                             "Rotate right",
                             "Flip horizontal",
                             "Flip vertical",
-                        ]
-                    },
-                    cx,
-                ));
-                if p.pdf() {
-                    panel = panel.child(
-                        card("Document")
-                            .child(
-                                row()
-                                    .px(px(8.))
-                                    .child("Pages")
-                                    .child(spacer())
-                                    .child(p.count.to_string()),
-                            )
-                            .child(
-                                row()
-                                    .px(px(8.))
-                                    .child("Page size")
-                                    .child(spacer())
-                                    .child(format!("{width} × {height} pt")),
-                            ),
-                    );
-                } else {
+                        ],
+                        cx,
+                    ));
                     footer = footer.child(format!("{width} × {height}"))
                 }
             }
@@ -810,7 +902,6 @@ impl Workspace {
             if left {
                 let slides = kind == "Slide";
                 let view = cx.entity();
-                let heading = if slides { "Slides" } else { "Pages" };
                 let list = uniform_list("navigator", count, move |range, w, cx| {
                     range
                         .map(|j| {
@@ -904,22 +995,113 @@ impl Workspace {
                     list.track_scroll(&pages.thumbs)
                 })
                 .w_full();
-                body = body.child(
-                    col().h_full().w(px(244.)).p(px(8.)).child(
-                        card(heading)
-                            .flex_1()
-                            .min_h_0()
-                            .when(slides, |e| {
-                                e.child(
-                                    tool("New slide", "Plus", cx)
-                                        .absolute()
-                                        .top(px(5.))
-                                        .right(px(6.)),
-                                )
-                            })
-                            .child(list),
-                    ),
-                );
+                let navigator = if let Model::Picture(p) = &n.model {
+                    let outline = p.outline.is_some();
+                    let tabs = row()
+                        .mx(px(6.))
+                        .h(px(28.))
+                        .rounded(px(8.))
+                        .bg(rgb(0xf1f1f3))
+                        .children(
+                            [
+                                ("Pages", "PDF thumbnails", !outline),
+                                ("Outline", "PDF outlines", outline),
+                            ]
+                            .map(|(label, cmd, on)| {
+                                button(cmd, cx)
+                                    .flex_1()
+                                    .justify_center()
+                                    .when(on, |e| e.bg(rgb(0xe1e6f3)).text_color(rgb(BLUE)))
+                                    .child(label)
+                            }),
+                        );
+                    let panel = col()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .gap(px(8.))
+                        .pt(px(10.))
+                        .rounded(px(11.))
+                        .bg(white())
+                        .child(tabs);
+                    if let Some(entries) = &p.outline {
+                        if entries.is_empty() {
+                            panel.child(div().p(px(14.)).text_color(rgb(MUTED)).child("No outline"))
+                        } else {
+                            let view = cx.entity();
+                            panel.child(
+                                uniform_list("pdf-outline", entries.len(), move |range, _, cx| {
+                                    let a = view.read(cx);
+                                    let Some(File::Other(n)) = a.tabs.get(a.active) else {
+                                        return Vec::new();
+                                    };
+                                    let Model::Picture(p) = &n.model else {
+                                        return Vec::new();
+                                    };
+                                    let Some(items) = &p.outline else {
+                                        return Vec::new();
+                                    };
+                                    range
+                                        .filter_map(|index| {
+                                            let entry = items.get(index)?;
+                                            let app = view.clone();
+                                            Some(
+                                                row()
+                                                    .id(("bookmark", index))
+                                                    .w_full()
+                                                    .h(px(30.))
+                                                    .pr(px(12.))
+                                                    .pl(px(12. + entry.depth.min(8) as f32 * 12.))
+                                                    .gap(px(6.))
+                                                    .text_color(rgb(SECONDARY))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .truncate()
+                                                            .child(entry.title.clone()),
+                                                    )
+                                                    .when_some(entry.page, |r, page| {
+                                                        r.cursor_pointer()
+                                                            .hover(|s| s.bg(rgb(0xf1f1f3)))
+                                                            .when(p.page == page, |r| {
+                                                                r.text_color(rgb(BLUE))
+                                                            })
+                                                            .child((page + 1).to_string())
+                                                            .on_click(move |_, w, cx| {
+                                                                app.update(cx, |a, cx| {
+                                                                    a.action(
+                                                                        &format!("Page {page}"),
+                                                                        w,
+                                                                        cx,
+                                                                    )
+                                                                })
+                                                            })
+                                                    }),
+                                            )
+                                        })
+                                        .collect::<Vec<_>>()
+                                })
+                                .flex_1()
+                                .min_h_0()
+                                .w_full(),
+                            )
+                        }
+                    } else {
+                        panel.child(list)
+                    }
+                } else {
+                    card("Slides")
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            tool("New slide", "Plus", cx)
+                                .absolute()
+                                .top(px(5.))
+                                .right(px(6.)),
+                        )
+                        .child(list)
+                };
+                body = body.child(col().h_full().w(px(244.)).p(px(8.)).child(navigator));
             }
             footer = footer
                 .child(format!(

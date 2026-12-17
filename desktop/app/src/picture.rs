@@ -24,6 +24,7 @@ pub struct Picture<S> {
     kind: String,
     pub revision: u64,
     pub generation: u64,
+    pub outline: Option<Vec<crate::outline::Bookmark>>,
     pub tool: Tool,
     pub fields: Vec<crate::forms::Field>,
     pub stroke: Vec<[f32; 2]>,
@@ -32,6 +33,7 @@ pub struct Picture<S> {
 enum Change {
     Rotate(usize, i64),
     Duplicate(usize),
+    Insert(usize, Arc<[u8]>),
     Move(usize, usize),
     Remove(usize),
     Flip(bool),
@@ -48,7 +50,7 @@ impl Change {
                     i
                 }
             }
-            Self::Duplicate(i) => i + usize::from(forward),
+            Self::Duplicate(i) | Self::Insert(i, _) => i + usize::from(forward),
             Self::Fill(i, _) | Self::Ink(i, _) | Self::Rotate(i, _) | Self::Remove(i) => i,
             Self::Flip(_) => 0,
         }
@@ -91,6 +93,32 @@ fn edit_pages(pdf: &mut lopdf::Document, changes: &[Change]) -> Result<()> {
         match *change {
             Change::Fill(_, ref edit) => edit.apply(pdf)?,
             Change::Ink(_, ref ink) => ink.attach(pdf, id)?,
+            Change::Insert(_, ref data) => {
+                let mut other = lopdf::Document::load_mem(data)?;
+                ensure!(
+                    !other.catalog()?.has(b"AcroForm"),
+                    "Save a flattened copy before inserting a form"
+                );
+                // Materialize inherited attributes before replacing the source
+                // page tree. Keep internal links among all the imported pages.
+                edit_pages(&mut other, &[])?;
+                other.renumber_objects_with(
+                    pdf.max_id
+                        .checked_add(1)
+                        .ok_or_else(|| anyhow::anyhow!("PDF object limit"))?,
+                );
+                let pages = other.get_pages().into_values().collect::<Vec<_>>();
+                ensure!(!pages.is_empty(), "No pages to insert");
+                for &page in &pages {
+                    other
+                        .get_object_mut(page)?
+                        .as_dict_mut()?
+                        .set("Parent", root);
+                }
+                ids.splice(i + 1..i + 1, pages);
+                pdf.max_id = other.max_id;
+                pdf.objects.append(&mut other.objects);
+            }
             Change::Rotate(_, angle) => {
                 let page = pdf.get_object(id)?.as_dict()?;
                 let old = if page.has(b"Rotate") {
@@ -201,9 +229,28 @@ impl<S: Surface> Picture<S> {
             kind: ext.into(),
             revision: 0,
             generation: next_generation(),
+            outline: None,
             tool: Tool::Select,
             stroke: vec![],
         })
+    }
+    pub fn info(&self) -> (String, String) {
+        let n = self.data.len();
+        let size = if n > 1024 * 1024 {
+            format!("{:.1} MB", n as f32 / 1048576.)
+        } else if n > 1024 {
+            format!("{} KB", n.div_ceil(1024))
+        } else {
+            format!("{n} B")
+        };
+        let version = self
+            .data
+            .windows(8)
+            .take(1024)
+            .find(|h| h.starts_with(b"%PDF-"))
+            .and_then(|h| std::str::from_utf8(&h[5..8]).ok())
+            .unwrap_or("—");
+        (size, version.into())
     }
     pub fn pdf(&self) -> bool {
         self.document.is_some()
@@ -349,6 +396,16 @@ impl<S: Surface> Picture<S> {
         let edit = field.edit(text);
         self.commit(Change::Fill(self.page, Arc::new(edit)))
     }
+    pub fn insert_pdf(&mut self, data: Arc<[u8]>) -> Result<()> {
+        ensure!(self.pdf(), "Open a PDF to insert pages");
+        let page = self.page;
+        self.page += 1;
+        if let Err(error) = self.commit(Change::Insert(page, data)) {
+            self.page = page;
+            return Err(error);
+        }
+        Ok(())
+    }
     fn commit(&mut self, change: Change) -> Result<()> {
         self.changes.push(change);
         if let Err(e) = self.refresh() {
@@ -359,6 +416,19 @@ impl<S: Surface> Picture<S> {
         Ok(())
     }
     pub fn command(&mut self, cmd: &str) -> Result<()> {
+        if let Some(doc) = &self.document {
+            match cmd {
+                "PDF outlines" => {
+                    self.outline = Some(crate::outline::read(doc));
+                    return Ok(());
+                }
+                "PDF thumbnails" => {
+                    self.outline = None;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
         self.stroke.clear();
         if self.pdf()
             && let Some(tool) = Tool::from_name(cmd)
@@ -421,6 +491,9 @@ impl<S: Surface> Picture<S> {
             let page = self.page.min(count - 1);
             (self.image, self.dimensions) = render(&doc, page)?;
             self.fields = crate::forms::visible(&doc, page);
+            if self.outline.is_some() {
+                self.outline = Some(crate::outline::read(&doc));
+            }
             self.count = count;
             self.page = page;
             self.document = Some(doc);
@@ -500,6 +573,35 @@ mod tests {
         assert!(!p.dirty());
         p.command("Flip horizontal")?;
         assert_eq!(decode(&p.bytes("png")?)?.to_rgb8().get_pixel(0, 0)[0], 255);
+        Ok(())
+    }
+
+    #[test]
+    fn insert_pdf_between_pages_undo_and_reopen() -> Result<()> {
+        let make = |a: &str, b: &str| -> Result<Arc<[u8]>> {
+            let mut word = crate::Tab::blank();
+            word.doc.insert_text(a);
+            word.doc.page_break();
+            word.doc.insert_text(b);
+            Ok(word
+                .pdf(&mut office_engine::measure::FixedMeasurer::default())?
+                .into())
+        };
+        let mut p = Picture::<Vec<u8>>::open("pdf", make("One", "Four")?)?;
+        assert!(p.insert_pdf(b"invalid".as_slice().into()).is_err());
+        assert!(!p.dirty());
+        assert_eq!(p.page, 0);
+        p.insert_pdf(make("Two", "Three")?)?;
+        assert_eq!((p.page, p.count), (1, 4));
+        p.command("Undo")?;
+        assert_eq!((p.page, p.count), (0, 2));
+        p.command("Redo")?;
+        assert_eq!((p.page, p.count), (1, 4));
+        let saved = Picture::<Vec<u8>>::open("pdf", p.bytes("pdf")?.into())?;
+        assert_eq!(
+            saved.text()?.split_whitespace().collect::<Vec<_>>(),
+            ["One", "Two", "Three", "Four"]
+        );
         Ok(())
     }
 

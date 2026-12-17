@@ -24,7 +24,8 @@ fn col() -> Div {
 fn spacer() -> Div {
     div().flex_1()
 }
-fn card(title: &'static str) -> Div {
+fn card(title: impl Into<SharedString>) -> Div {
+    let title = title.into();
     col()
         .bg(white())
         .rounded(px(11.))

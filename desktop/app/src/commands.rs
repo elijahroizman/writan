@@ -10,7 +10,7 @@ use office_word::{
 impl Workspace {
     pub fn command(&mut self, cmd: &str, w: &mut Window, cx: &mut Context<Self>) {
         match cmd {
-            "Image" => return self.choose_image(w, cx),
+            "Image" | "Insert PDF" => return self.choose_attachment(cmd == "Insert PDF", w, cx),
             "Home" => return self.activate(self.tabs.len(), w, cx),
             "Browse" => return self.choose(w, cx),
             "Minimize" => return w.minimize_window(),
@@ -222,7 +222,7 @@ impl Workspace {
         }
         cx.notify()
     }
-    fn choose_image(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn choose_attachment(&mut self, pdf: bool, w: &mut Window, cx: &mut Context<Self>) {
         let pick = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -237,7 +237,7 @@ impl Workspace {
                 if let Ok(Ok(Some(paths))) = result
                     && let Some(path) = paths.first()
                     && let Some(tab) = a.tabs.get_mut(a.active)
-                    && let Err(e) = picture(tab, path)
+                    && let Err(e) = attach(tab, path, pdf)
                 {
                     a.status = e.to_string()
                 }
@@ -247,7 +247,17 @@ impl Workspace {
         .detach()
     }
 }
-fn picture(tab: &mut File, path: &std::path::Path) -> Result<()> {
+fn attach(tab: &mut File, path: &std::path::Path, pdf: bool) -> Result<()> {
+    if pdf {
+        if let Some(Native {
+            model: Model::Picture(p),
+            ..
+        }) = tab.native()
+        {
+            return p.insert_pdf(std::fs::read(path)?.into());
+        }
+        anyhow::bail!("Open a PDF to insert pages")
+    }
     let bytes = std::fs::read(path)?;
     let (w, h) = office_word::view::image_size(&bytes)
         .ok_or_else(|| anyhow::anyhow!("Cannot read image dimensions"))?;
