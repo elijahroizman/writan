@@ -1206,26 +1206,37 @@ impl Workspace {
 }
 
 impl Workspace {
-    fn pdf_point(&mut self, position: Point<Pixels>, down: bool) {
+    fn pdf_point(&mut self, position: Point<Pixels>, clicks: usize) {
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return;
         };
         let Model::Picture(p) = &mut n.model else {
             return;
         };
-        if p.tool == annotation::Tool::Select || !self.bounds.contains(&position) {
+        if !self.bounds.contains(&position) {
             return;
         }
-        if down {
-            p.stroke.clear()
-        } else if p.stroke.is_empty() {
-            return;
-        }
+
         let at = position - self.bounds.origin;
         let coord = [
             at.x / self.bounds.size.width * p.dimensions.0 as f32,
             at.y / self.bounds.size.height * p.dimensions.1 as f32,
         ];
+        if p.tool == annotation::Tool::Select {
+            if clicks > 0 {
+                if let Some(layer) = p.text_layer() {
+                    layer.begin(coord, clicks)
+                }
+            } else if let Some(layer) = &mut p.selection {
+                layer.extend(coord)
+            }
+            return;
+        }
+        if clicks > 0 {
+            p.stroke.clear()
+        } else if p.stroke.is_empty() {
+            return;
+        }
         if p.stroke.last() != Some(&coord) {
             p.stroke.push(coord)
         }
@@ -1272,13 +1283,13 @@ impl Workspace {
                             return;
                         }
                     }
-                    a.pdf_point(e.position, true);
+                    a.pdf_point(e.position, e.click_count);
                     a.redraw(w, cx)
                 }),
             )
             .on_mouse_move(cx.listener(|a, e: &MouseMoveEvent, w, cx| {
                 if e.dragging() {
-                    a.pdf_point(e.position, false);
+                    a.pdf_point(e.position, 0);
                     a.redraw(w, cx)
                 }
             }))
@@ -1298,6 +1309,17 @@ impl Workspace {
                                 size(scale * width, scale * height),
                             );
                             if p.tool == annotation::Tool::Select {
+                                if let Some(text) = &p.selection {
+                                    for &[l, t, r, b] in &text.boxes {
+                                        w.paint_quad(fill(
+                                            Bounds::new(
+                                                a.bounds.origin + point(scale * l, scale * t),
+                                                gpui::size(scale * (r - l), scale * (b - t)),
+                                            ),
+                                            rgba(0x438bff50),
+                                        ));
+                                    }
+                                }
                                 for field in &p.fields {
                                     let [l, t, r, b] = field.rect;
                                     let size = a.bounds.size;

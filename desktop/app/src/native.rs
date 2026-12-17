@@ -857,7 +857,18 @@ impl Native {
             },
             Model::Source { .. } => bail!("This view is available for Markdown files"),
             Model::Picture(p) => {
-                if let Some(i) = cmd.strip_prefix("Page ") {
+                if cmd == "Copy" && p.pdf() {
+                    if let Some(s) = &p.selection
+                        && !s.selected().is_empty()
+                    {
+                        cx.write_to_clipboard(ClipboardItem::new_string(s.selected().into()));
+                    }
+                } else if cmd == "Select All" && p.pdf() {
+                    p.command("Pointer")?;
+                    if let Some(s) = p.text_layer() {
+                        s.all()
+                    }
+                } else if let Some(i) = cmd.strip_prefix("Page ") {
                     p.go(i.parse()?)?
                 } else {
                     p.command(cmd)?

@@ -15,6 +15,7 @@ use writan_services::cli::OpenRequest;
 
 #[derive(Default)]
 struct Layout {
+    selection: Option<crate::pdf_selection::Selection>,
     fragments: Vec<Value>,
     plain: Option<Plain>,
     rules: Vec<Value>,
@@ -52,6 +53,7 @@ impl<'a> pdf::Device<'a> for Layout {
         let mut start = None;
         let mut end = 0.;
         let mut last_y = 0.;
+        let base = self.selection.as_ref().map_or(0, |s| s.glyphs.len());
         for glyph in run.glyphs() {
             let [a, b, c, d, x, y] = (props.transform * glyph.transform()).as_coeffs();
             // The interpreter normalizes font outlines to 1000 units per em.
@@ -65,9 +67,25 @@ impl<'a> pdf::Device<'a> for Layout {
             start.get_or_insert((x, y, size, -b.atan2(a).to_degrees()));
             end = x + size * 0.5;
             last_y = y;
+            let pos = text.len();
             match unicode {
                 BfString::Char(ch) => text.push(ch),
                 BfString::String(s) => text.push_str(&s),
+            }
+            if let Some(s) = &mut self.selection
+                && pos < text.len()
+                && a.is_finite()
+                && b.is_finite()
+            {
+                s.glyphs.push(crate::pdf_selection::Glyph::new(
+                    pos..text.len(),
+                    [a, b, c, d, x, y],
+                    (match &**glyph {
+                        pdf::font::Glyph::Outline(g) => g.advance_width(),
+                        pdf::font::Glyph::Type3(g) => g.advance_width(),
+                    })
+                    .unwrap_or(500.) as f64,
+                ));
             }
         }
         let Some((x, baseline, size, angle)) = start else {
@@ -77,6 +95,13 @@ impl<'a> pdf::Device<'a> for Layout {
             let a = angle.to_radians();
             let along_end = (end - size * 0.5) * a.cos() - last_y * a.sin() + size * 0.5;
             plain.append(&text, x, baseline, size, angle, along_end);
+            if let Some(s) = &mut self.selection {
+                let offset = plain.text.len() - text.len();
+                for g in &mut s.glyphs[base..] {
+                    g.bytes.start += offset;
+                    g.bytes.end += offset;
+                }
+            }
             return;
         }
         if text.trim().is_empty() {
@@ -187,6 +212,28 @@ fn pictures(
             "contentType":"image/png","offset":offset,"length":media.len()-offset}));
     }
     Ok(pictures)
+}
+
+pub fn selection(doc: &hayro::hayro_syntax::Pdf, index: usize) -> crate::pdf_selection::Selection {
+    let page = &doc.pages()[index];
+    let (w, h) = page.render_dimensions();
+    let cache = pdf::InterpreterCache::default();
+    let mut ctx = pdf::Context::new(
+        page.initial_transform(true).to_kurbo(),
+        Rect::new(0., 0., w.into(), h.into()),
+        &cache,
+        page.xref(),
+        Default::default(),
+    );
+    let mut layout = Layout {
+        selection: Some(Default::default()),
+        plain: Some(Default::default()),
+        ..Default::default()
+    };
+    pdf::interpret_page(page, &mut ctx, &mut layout);
+    let mut selection = layout.selection.unwrap();
+    selection.text = layout.plain.unwrap().text;
+    selection
 }
 
 fn visit_pages(

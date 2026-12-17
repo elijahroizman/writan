@@ -31,6 +31,7 @@ mod input;
 mod menus;
 mod paint;
 mod pdf;
+mod pdf_selection;
 mod presentation;
 mod probe;
 mod ui;

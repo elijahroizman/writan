@@ -27,6 +27,7 @@ pub struct Picture<S> {
     pub outline: Option<Vec<crate::outline::Bookmark>>,
     pub tool: Tool,
     pub pending: Option<Mark>,
+    pub selection: Option<crate::pdf_selection::Selection>,
     pub fields: Vec<crate::forms::Field>,
     pub stroke: Vec<[f32; 2]>,
 }
@@ -239,6 +240,7 @@ impl<S: Surface> Picture<S> {
             outline: None,
             tool: Tool::Select,
             pending: None,
+            selection: None,
             stroke: vec![],
         })
     }
@@ -359,10 +361,18 @@ impl<S: Surface> Picture<S> {
         }
         scaled(pdf, i, 320.).ok().map(|(image, _)| image)
     }
+    pub fn text_layer(&mut self) -> Option<&mut crate::pdf_selection::Selection> {
+        let pdf = self.document.as_ref()?;
+        Some(
+            self.selection
+                .get_or_insert_with(|| crate::convert::selection(pdf, self.page)),
+        )
+    }
     pub fn go(&mut self, i: usize) -> Result<()> {
         if let Some(pdf) = &self.document {
             let page = i.min(self.count - 1);
             (self.image, self.dimensions) = render(pdf, page)?;
+            self.selection = None;
             self.fields = crate::forms::visible(pdf, page);
             self.page = page;
         }
@@ -455,6 +465,7 @@ impl<S: Surface> Picture<S> {
         if self.pdf()
             && let Some(tool) = Tool::from_name(cmd)
         {
+            self.selection = None;
             self.pending = None;
             self.tool = tool;
             return Ok(());
@@ -513,6 +524,7 @@ impl<S: Surface> Picture<S> {
             ensure!(count > 0, "No pages left");
             let page = self.page.min(count - 1);
             (self.image, self.dimensions) = render(&doc, page)?;
+            self.selection = None;
             self.fields = crate::forms::visible(&doc, page);
             if self.outline.is_some() {
                 self.outline = Some(crate::outline::read(&doc));
