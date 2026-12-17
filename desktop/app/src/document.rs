@@ -43,6 +43,8 @@ pub struct Tab {
     pub hover: Option<crate::word_hover::Hover>,
     pub hover_generation: u64,
     pub link_boxes: Option<crate::word_hover::LinkBoxes>,
+    /// Focus mode and typewriter scrolling, copied from the workspace.
+    pub focus: crate::ui::word_focus::View,
 }
 
 /// Whole-document reads the footer and inspector show on every frame. On the
@@ -88,6 +90,7 @@ impl Tab {
             hover: None,
             hover_generation: 0,
             link_boxes: None,
+            focus: Default::default(),
         }
     }
     pub fn open(path: &Path) -> Result<Self> {

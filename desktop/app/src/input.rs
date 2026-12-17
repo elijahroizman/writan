@@ -109,13 +109,16 @@ impl Tab {
                     .map(|(_, h)| h + 16. / self.zoom)
                     .sum::<f64>()
                 + y;
-            // Keep the same screen-space margins at every zoom level.
             let height = f64::from(f32::from(window.viewport_size().height)) - 82.;
-            let y = (top - self.scroll) * self.zoom;
-            if y < 24. {
-                self.scroll = (top - 48. / self.zoom).max(0.);
-            } else if y + h * self.zoom > height - 72. {
-                self.scroll = (top + h + (96. - height) / self.zoom).max(0.);
+            if let Some(scroll) = crate::ui::word_focus::reveal_scroll(
+                top,
+                h,
+                self.scroll,
+                self.zoom,
+                height,
+                self.focus.typewriter,
+            ) {
+                self.scroll = scroll
             }
         }
     }
