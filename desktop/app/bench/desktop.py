@@ -1,6 +1,7 @@
 """Run on a disposable, otherwise idle, interactive desktop with fresh profiles.
 
 Example: python desktop.py results normal-document.docx main/writan.exe native/writan.exe
+A workbook fixture (.xlsx) runs the sheet workflow in bench/sheet.js and probe.rs.
 On Windows use the console session (vm open on a .cmd) with psutil installed.
 macOS uses ps because WebKit's XPC processes are not children of the main app.
 """
@@ -49,8 +50,9 @@ def measure(root, fixture, binary, kind):
     root.mkdir()
     profile = root / "profile"
     profile.mkdir()
-    stem = root / "word"
-    shutil.copyfile(fixture, stem.with_suffix(".docx"))
+    sheet = fixture.suffix == ".xlsx"
+    stem = root / ("sheet" if sheet else "word")
+    shutil.copyfile(fixture, stem.with_suffix(fixture.suffix))
     env = os.environ.copy()
     if WINDOWS:
         env["WEBVIEW2_USER_DATA_FOLDER"] = str(profile)
@@ -88,6 +90,14 @@ def measure(root, fixture, binary, kind):
                 return {"error": f"No result, exit={p.poll()}"}
             if "error" in result:
                 return result
+            if sheet:
+                csv = stem.with_suffix(".csv").read_text(encoding="utf-8-sig")
+                with ZipFile(stem.with_suffix(".saved.xlsx")) as book:
+                    xml = b"".join(book.read(n) for n in book.namelist() if n.endswith(".xml"))
+                if "Unsaved draft 19" not in csv or b"Unsaved draft 19" not in xml:
+                    return {"error": "Missing edit in the saved workbook or CSV"}
+                return dict(result, peakMiB=round(peak / 1048576, 2), samples=samples,
+                            atPeak=peak_count, csvBytes=len(csv))
             text = stem.with_suffix(".txt").read_text(encoding="utf-8-sig")
             with ZipFile(stem.with_suffix(".saved.docx")) as doc:
                 xml = doc.read("word/document.xml")
@@ -138,7 +148,8 @@ def main():
     if failed:
         sys.exit("Missing desktop results for " + ", ".join(sorted(failed)))
     if not args.only:
-        for filename in ("word.txt", "word.saved.docx"):
+        outputs = ("sheet.csv",) if args.fixture.suffix == ".xlsx" else ("word.txt", "word.saved.docx")
+        for filename in outputs:
             hashes = {digest(output / f"{r['kind']}-{r['run']}" / filename) for r in rows}
             if len(hashes) != 1:
                 sys.exit(f"Different outputs for {filename}, inspect the artifacts")
