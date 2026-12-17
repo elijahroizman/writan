@@ -141,7 +141,7 @@ impl Workspace {
                 .rev()
                 .find(|e| x >= e.x && y >= e.y && x <= e.x + e.width && y <= e.y + e.height)
                 && let Some(link) = el.link.as_ref().and_then(|l| l.url.as_deref())
-                && crate::native::allowed_link(link)
+                && crate::slides::allowed_link(link)
             {
                 cx.open_url(link);
                 return;

@@ -19,51 +19,15 @@ impl Workspace {
         {
             return self.sheet_body([left, right], w, cx);
         }
+        if matches!(self.tabs[self.active].native(), Some(n) if matches!(n.model, Model::Slides(_)))
+        {
+            return self.slides_body([left, right], w, cx);
+        }
         self.refresh_native_find(cx);
         if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
             && let (Some(pages), Model::Picture(p)) = (&mut n.pages, &n.model)
         {
             pages.sync(p, if n.fit { 0. } else { n.zoom });
-        }
-        if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
-            && let Model::Slides(v) = &n.model
-        {
-            let slide = v.selection().active;
-            if n.notes.open(w) {
-                let value = office_slides::notes_text(&v.doc, slide);
-                if n.notes
-                    .editor
-                    .as_ref()
-                    .is_none_or(|e| e.slide != slide || e.state.read(cx).value().as_str() != value)
-                {
-                    use gpui_component::input::{EditorState, InputEvent};
-                    let state = cx.new(|cx| {
-                        EditorState::new(w, cx)
-                            .line_number(false)
-                            .soft_wrap(true)
-                            .placeholder("Click to add speaker notes")
-                            .default_value(value)
-                    });
-                    let changes = cx.subscribe(&state, move |a, editor, event: &InputEvent, cx| {
-                        if matches!(event, InputEvent::Change)
-                            && let Some(tab) = a.tabs.get_mut(a.active).and_then(File::native)
-                            && tab.notes.editor.as_ref().is_some_and(|e| e.state == editor)
-                            && let Model::Slides(v) = &mut tab.model
-                            && v.selection().active == slide
-                        {
-                            v.set_notes(slide, &editor.read(cx).value());
-                            cx.notify()
-                        }
-                    });
-                    n.notes.editor = Some(Box::new(file::NotesEditor {
-                        slide,
-                        state,
-                        _changes: changes,
-                    }));
-                }
-            } else {
-                n.notes.editor = None
-            }
         }
         let tab = &self.tabs[self.active];
         w.set_window_title(&format!("{} — Writan", tab.title()));
@@ -86,246 +50,7 @@ impl Workspace {
         let mut content = div().flex_1().min_h_0().overflow_hidden();
         match &n.model {
             Model::Sheet(_) => {}
-            Model::Slides(v) => {
-                list = Some(("Slide", v.selection().active, v.slides().len()));
-                content = content
-                    .flex()
-                    .flex_col()
-                    .child(div().flex_1().min_h_0().child(self.native_canvas(cx)))
-                    .when_some(n.notes.editor.as_ref(), |e, notes| {
-                        e.child(
-                            card("Notes").mt(px(10.)).h(px(132.)).flex_none().child(
-                                div().flex_1().min_h_0().overflow_hidden().child(
-                                    gpui_component::input::Editor::new(&notes.state)
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .font_family("Inter")
-                                        .text_size(px(13.))
-                                        .size_full(),
-                                ),
-                            ),
-                        )
-                    });
-                let index = v.selection().active;
-                let slide = &v.slides()[index];
-                let settings = office_slides::transition(slide);
-                let transition = settings
-                    .as_ref()
-                    .map(|t| {
-                        let mut label = t.kind.clone();
-                        if let Some(ch) = label.get_mut(..1) {
-                            ch.make_ascii_uppercase()
-                        }
-                        label
-                    })
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "None".into());
-                let named = |cmd: &'static str, label: &'static str, ico: &'static str| {
-                    button(cmd, cx)
-                        .flex_1()
-                        .px(px(7.))
-                        .gap(px(8.))
-                        .child(icon(ico).text_color(rgb(MUTED)))
-                        .child(label)
-                };
-                panel = panel
-                    .child(
-                        card("Insert")
-                            .child(
-                                row()
-                                    .child(item("Text box", "Type", cx))
-                                    .child(item("Shape", "Shapes", cx)),
-                            )
-                            .child(
-                                row()
-                                    .child(named("Insert table", "Table", "Table"))
-                                    .child(item("Image", "Image", cx)),
-                            )
-                            .child(
-                                row()
-                                    .child(item("Excel", "FileSpreadsheet", cx))
-                                    .child(item("Video", "Video", cx)),
-                            )
-                            .child(row().child(item("Equation", "Sigma", cx)).child(named(
-                                "New slide",
-                                "Slide",
-                                "Plus",
-                            ))),
-                    )
-                    .child(
-                        card("Slide")
-                            .child(
-                                row()
-                                    .absolute()
-                                    .top(px(10.))
-                                    .right(px(12.))
-                                    .text_color(rgb(MUTED))
-                                    .child(format!("{} of {}", index + 1, v.slides().len())),
-                            )
-                            .child(
-                                row()
-                                    .justify_between()
-                                    .child(tool("Duplicate slide", "Copy", cx))
-                                    .child(
-                                        tool("Move up", "ArrowUpToLine", cx)
-                                            .when(index == 0, |b| b.opacity(0.35)),
-                                    )
-                                    .child(
-                                        tool("Move down", "ArrowDownToLine", cx)
-                                            .when(index + 1 == v.slides().len(), |b| {
-                                                b.opacity(0.35)
-                                            }),
-                                    )
-                                    .child(tool(
-                                        "Hide slide",
-                                        if slide.hidden { "Eye" } else { "EyeOff" },
-                                        cx,
-                                    ))
-                                    .child(tool("Delete slide", "Trash2", cx)),
-                            ),
-                    )
-                    .child(
-                        card("Transition")
-                            .child(field("Transition", transition, cx))
-                            .when_some(settings.as_ref(), |e, t| {
-                                let e = e.when(
-                                    matches!(
-                                        t.kind.as_str(),
-                                        "push" | "cover" | "uncover" | "wipe"
-                                    ),
-                                    |e| {
-                                        e.child(
-                                            row().children(
-                                                [
-                                                    ("From right", "l", "ArrowLeft"),
-                                                    ("From left", "r", "ArrowRight"),
-                                                    ("From bottom", "u", "ArrowUp"),
-                                                    ("From top", "d", "ArrowDown"),
-                                                ]
-                                                .map(|(label, dir, ico)| {
-                                                    tool(label, ico, cx)
-                                                        .flex_1()
-                                                        .when(
-                                                            t.direction.as_deref().unwrap_or("l")
-                                                                == dir,
-                                                            |e| {
-                                                                e.bg(rgb(0xeaf0fc))
-                                                                    .text_color(rgb(BLUE))
-                                                            },
-                                                        )
-                                                        .tooltip(move |w, cx| {
-                                                            gpui_component::tooltip::Tooltip::new(
-                                                                label,
-                                                            )
-                                                            .build(w, cx)
-                                                        })
-                                                }),
-                                            ),
-                                        )
-                                    },
-                                );
-                                e.when(!matches!(t.kind.as_str(), "" | "none" | "cut"), |e| {
-                                    e.child(
-                                        button("Duration (s)", cx)
-                                            .px(px(7.))
-                                            .child("Duration")
-                                            .child(spacer())
-                                            .child(format!(
-                                                "{} s",
-                                                t.duration_ms.unwrap_or(700) as f64 / 1000.
-                                            )),
-                                    )
-                                })
-                                .child(
-                                    row()
-                                        .child(
-                                            button("On click", cx)
-                                                .flex_1()
-                                                .gap(px(4.))
-                                                .px(px(6.))
-                                                .child(icon("Check").opacity(if t.on_click {
-                                                    1.
-                                                } else {
-                                                    0.15
-                                                }))
-                                                .child("On click"),
-                                        )
-                                        .child(button("Advance after (s)", cx).flex_1().child(
-                                            t.after_ms.map_or_else(
-                                                || "After…".to_string(),
-                                                |ms| format!("After {} s", ms as f64 / 1000.),
-                                            ),
-                                        )),
-                                )
-                            })
-                            .child(item("Use on every slide", "Copy", cx)),
-                    )
-                    .child(card("Design").child(
-                        row().child(item("Theme", "Palette", cx)).child(item(
-                            "Layout",
-                            "LayoutTemplate",
-                            cx,
-                        )),
-                    ))
-                    .child(
-                        button("Linked Excel", cx)
-                            .bg(white())
-                            .h(px(38.))
-                            .px(px(12.))
-                            .gap(px(6.))
-                            .text_color(rgb(MUTED))
-                            .child("Linked Excel")
-                            .child(icon("ChevronRight").size(px(13.))),
-                    )
-                    .child(
-                        card("Present")
-                            .child(item("Play from this slide", "Play", cx))
-                            .child(item("Play from start", "Play", cx)),
-                    )
-                    .child(
-                        card("Check").child(
-                            button("Check layout", cx)
-                                .bg(rgb(FIELD))
-                                .justify_center()
-                                .child("Check layout"),
-                        ),
-                    );
-                if !v.selection().frames.is_empty() {
-                    panel = panel
-                        .child(
-                            card("Text")
-                                .child(tools(
-                                    &[("Bold", false), ("Italic", false), ("Underline", false)],
-                                    cx,
-                                ))
-                                .child(row().child(item("Bullets", "List", cx)).child(item(
-                                    "Numbering",
-                                    "ListOrdered",
-                                    cx,
-                                )))
-                                .child(
-                                    row()
-                                        .child(item("Edit text", "Type", cx))
-                                        .child(item("Link", "Link", cx)),
-                                )
-                                .child(row().child(item("Open link", "Link", cx))),
-                        )
-                        .child(group(
-                            "Arrange",
-                            &[
-                                "Group",
-                                "Ungroup",
-                                "Front",
-                                "Back",
-                                "Fill",
-                                "No fill",
-                                "Duplicate",
-                                "Delete",
-                            ],
-                            cx,
-                        ));
-                }
-            }
+            Model::Slides(_) => unreachable!("slides_body draws presentations"),
             Model::Picture(p) => {
                 if p.pdf() {
                     list = Some(("Page", p.page, p.count))
@@ -775,38 +500,13 @@ impl Workspace {
         }
         if let Some((kind, i, count)) = list {
             if left {
-                let slides = kind == "Slide";
                 let view = cx.entity();
                 let list = uniform_list("navigator", count, move |range, w, cx| {
                     range
                         .map(|j| {
                             let cmd = format!("{kind} {j}");
                             let app = view.clone();
-                            let preview = if slides {
-                                let target = view.clone();
-                                div()
-                                    .w(px(194.))
-                                    .h(px(108.))
-                                    .bg(white())
-                                    .overflow_hidden()
-                                    .child(
-                                        canvas(
-                                            |_, _, _| (),
-                                            move |b, _, w, cx| {
-                                                target.update(cx, |a, cx| {
-                                                    if let Some(n) = a
-                                                        .tabs
-                                                        .get_mut(a.active)
-                                                        .and_then(File::native)
-                                                    {
-                                                        n.slide_preview(j, b, w, cx)
-                                                    }
-                                                })
-                                            },
-                                        )
-                                        .size_full(),
-                                    )
-                            } else {
+                            let preview = {
                                 let id = match view.read(cx).tabs.get(view.read(cx).active) {
                                     Some(File::Other(n)) => match &n.model {
                                         Model::Picture(p) => p.generation,
@@ -844,16 +544,12 @@ impl Workspace {
                                 .border_1()
                                 .border_color(rgb(if j == i { BLUE } else { 0xe5e5e6 }));
                             let label = div().w(px(22.)).text_center().child((j + 1).to_string());
-                            let line = if slides {
-                                row().items_start().h(px(116.)).child(label).child(preview)
-                            } else {
-                                col()
-                                    .items_center()
-                                    .h(px(230.))
-                                    .gap(px(4.))
-                                    .child(preview)
-                                    .child(label)
-                            };
+                            let line = col()
+                                .items_center()
+                                .h(px(230.))
+                                .gap(px(4.))
+                                .child(preview)
+                                .child(label);
                             line.id(("thumb", j))
                                 .w_full()
                                 .cursor_pointer()
@@ -965,16 +661,7 @@ impl Workspace {
                         panel.child(list)
                     }
                 } else {
-                    card("Slides")
-                        .flex_1()
-                        .min_h_0()
-                        .child(
-                            tool("New slide", "Plus", cx)
-                                .absolute()
-                                .top(px(5.))
-                                .right(px(6.)),
-                        )
-                        .child(list)
+                    unreachable!("only PDFs list pages here")
                 };
                 body = body.child(col().h_full().w(px(244.)).p(px(8.)).child(navigator));
             }
@@ -999,80 +686,12 @@ impl Workspace {
             } else {
                 format!("{:.0}%", n.zoom * 100.)
             }))
-            .child(tool("Plus", "Plus", cx))
-            .when(matches!(n.model, Model::Slides(_)), |e| {
-                e.child(
-                    tool("Toggle notes", "StickyNote", cx)
-                        .when(n.notes.open(w), |e| {
-                            e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE))
-                        })
-                        .tooltip(|w, cx| {
-                            gpui_component::tooltip::Tooltip::new("Speaker notes").build(w, cx)
-                        }),
-                )
-                .child(tool("Play from this slide", "Play", cx).tooltip(|w, cx| {
-                    gpui_component::tooltip::Tooltip::new("Play from this slide").build(w, cx)
-                }))
-            });
+            .child(tool("Plus", "Plus", cx));
         if let Some(bar) = &self.find {
             content = content.relative().child(self.find_bar(bar, cx));
         }
         body.child(center.child(content).child(footer))
             .when(right, |b| b.child(panel))
-    }
-    fn native_canvas(&self, cx: &Context<Self>) -> Div {
-        let view = cx.entity();
-        div()
-            .size_full()
-            .overflow_hidden()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|a, e: &MouseDownEvent, w, cx| {
-                    if a.busy {
-                        return;
-                    }
-                    a.focus.focus(w, cx);
-                    a.dragging = true;
-                    if let Some(t) = a.tabs.get_mut(a.active).and_then(File::native)
-                        && t.pointer(e.position, Some(e), &mut Host(w.text_system().clone()))
-                    {
-                        a.dragging = false;
-                        a.action("Edit cell", w, cx)
-                    }
-                    a.redraw(w, cx)
-                }),
-            )
-            .on_mouse_move(cx.listener(|a, e: &MouseMoveEvent, w, cx| {
-                if a.dragging
-                    && e.dragging()
-                    && let Some(t) = a.tabs.get_mut(a.active).and_then(File::native)
-                {
-                    t.pointer(e.position, None, &mut Host(w.text_system().clone()));
-                    a.redraw(w, cx)
-                }
-            }))
-            .on_scroll(cx.listener(|a, e: &ScrollEvent, w, cx| {
-                if let Some(t) = a.tabs.get_mut(a.active).and_then(File::native) {
-                    let delta = e.delta.pixel_delta(px(32.));
-                    t.offset.0 -= f32::from(delta.x) as f64 / t.zoom;
-                    t.offset.1 -= f32::from(delta.y) as f64 / t.zoom;
-                    a.redraw(w, cx)
-                }
-            }))
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |b, _, w, cx| {
-                        view.update(cx, |a, cx| {
-                            a.bounds = b;
-                            if let Some(t) = a.tabs.get_mut(a.active).and_then(File::native) {
-                                t.paint(b, w, cx)
-                            }
-                        })
-                    },
-                )
-                .size_full(),
-            )
     }
 }
 
@@ -1113,7 +732,7 @@ impl Workspace {
         }
     }
     pub(super) fn finish_gesture(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.sheet_release(w, cx) {
+        if self.sheet_release(w, cx) || self.slide_release(w, cx) {
             return;
         }
         if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)

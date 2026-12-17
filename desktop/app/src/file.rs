@@ -151,7 +151,7 @@ pub struct Native {
     pub styles: Vec<office_engine::style::PaintStyle>,
     pub origin: Point<Pixels>,
     pub offset: (f64, f64),
-    pub drag: Option<(f64, f64)>,
+    pub slides: crate::slides::SlideUi,
 }
 
 impl File {
@@ -348,7 +348,7 @@ impl File {
             styles: vec![],
             origin: Default::default(),
             offset: (0., 0.),
-            drag: None,
+            slides: Default::default(),
             draft: Default::default(),
             sharing: None,
             remote: None,

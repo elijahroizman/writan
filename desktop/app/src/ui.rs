@@ -4,6 +4,7 @@ mod native_ui;
 pub mod palette;
 #[path = "sheet_ui.rs"]
 mod sheet_ui;
+pub(crate) mod slides_ui;
 #[path = "shortcuts.rs"]
 mod shortcuts;
 #[path = "word_inspector.rs"]
@@ -509,50 +510,7 @@ impl Workspace {
             "Connecting" => (-1., 38., &["Stop sharing"]),
             "Hosting" => (-1., 38., &["Copy join code", "Stop sharing"]),
             "Guest" => (-1., 38., &["Leave session"]),
-            "Shape" => (
-                -1.,
-                96.,
-                &[
-                    "Rectangle",
-                    "Rounded rectangle",
-                    "Ellipse",
-                    "Triangle",
-                    "Diamond",
-                    "Arrow",
-                    "Star",
-                    "Heart",
-                    "Hexagon",
-                    "Line",
-                ],
-            ),
-            "Transition" => (
-                -1.,
-                252.,
-                &[
-                    "None",
-                    "Fade",
-                    "Push",
-                    "Wipe",
-                    "Split",
-                    "Cover",
-                    "Uncover",
-                    "Cut transition",
-                    "Dissolve",
-                    "Zoom",
-                    "Blinds",
-                    "Checker",
-                    "Circle",
-                    "Comb",
-                    "Diamond transition",
-                    "Plus transition",
-                    "Random",
-                    "Wedge",
-                    "Wheel",
-                    "Duration (s)",
-                    "Advance after (s)",
-                ],
-            ),
-            "Theme" | "Layout" | "Slide checks" => (-1., 135., &[]),
+            _ if self.slide_menu_open().is_some() => (-1., 118., &[]),
             "Updates" => (8., 38., &["Download update"]),
             "File" => (
                 8.,
@@ -694,51 +652,11 @@ impl Workspace {
         if let Some(t) = self.tabs.get(self.active).and_then(File::word) {
             list = self.word_menu_items(t, list, cx);
         }
-        if let Some(File::Other(n)) = self.tabs.get(self.active)
-            && let Model::Slides(v) = &n.model
-        {
-            match self.menu.as_str() {
-                "Theme" => {
-                    if v.can_apply_theme() {
-                        for name in office_slides::view::SlidesView::theme_names() {
-                            list = list
-                                .child(button(format!("Theme {name}"), cx).px(px(8.)).child(name));
-                        }
-                    } else {
-                        list = list.child("Theme changes are unavailable while sharing.")
-                    }
-                }
-                "Layout" => {
-                    for info in v.layout_infos() {
-                        list = list.child(
-                            button(format!("Layout {}", info.path), cx)
-                                .px(px(8.))
-                                .child(info.name),
-                        );
-                    }
-                }
-                "Slide checks" => {
-                    list = list.w(px(325.));
-                    if self.slide_checks.is_empty() {
-                        list = list.child("No slide layout issues found.")
-                    }
-                    for (index, (slide, _, description)) in self.slide_checks.iter().enumerate() {
-                        list = list.child(
-                            button(format!("Show issue {index}"), cx)
-                                .min_h(px(46.))
-                                .child(format!("Slide {} · {description}", slide + 1)),
-                        );
-                    }
-                }
-                _ => {}
-            }
+        if let Some(menu) = self.slide_menu_open() {
+            list = self.slide_menu_items(menu, list, cx);
         }
         for &name in items {
-            let cmd = if matches!(self.menu.as_str(), "Shape" | "Transition") {
-                name.to_owned()
-            } else {
-                format!("{}:{name}", self.menu)
-            };
+            let cmd = format!("{}:{name}", self.menu);
             list = list.child(button(cmd, cx).px(px(10.)).child(name))
         }
         if matches!(self.menu.as_str(), "Hosting" | "Guest")

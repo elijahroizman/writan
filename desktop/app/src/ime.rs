@@ -77,6 +77,9 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if let Some(text) = self.slide_text_for_range(&r, actual) {
+            return text;
+        }
         let s = self.tabs.get(self.active)?.word()?.paragraph()?;
         let a = byte(&s, r.start);
         let b = byte(&s, r.end);
@@ -89,6 +92,9 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        if let Some(sel) = self.slide_selected_range() {
+            return sel;
+        }
         let t = self.tabs.get(self.active)?.word()?;
         let s = t.paragraph()?;
         let sel = t.doc.selection();
@@ -110,6 +116,10 @@ impl EntityInputHandler for Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.slide_set_selected_range(range.clone()) {
+            w.notify_text_selection_changed(&self.focus);
+            return cx.notify();
+        }
         if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             t.select_units(range);
             w.notify_text_selection_changed(&self.focus);
@@ -117,6 +127,9 @@ impl EntityInputHandler for Workspace {
         }
     }
     fn text_length_utf16(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        if let Some(n) = self.slide_text_length() {
+            return n;
+        }
         Some(
             self.tabs
                 .get(self.active)?
@@ -127,9 +140,16 @@ impl EntityInputHandler for Workspace {
         )
     }
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        if let Some(r) = self.slide_marked_range() {
+            return r;
+        }
         self.tabs.get(self.active)?.word()?.marked.clone()
     }
     fn unmark_text(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.slide_unmark() {
+            w.notify_text_input_changed(&self.focus);
+            return cx.notify();
+        }
         if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             t.marked = None;
             w.notify_text_input_changed(&self.focus);
@@ -145,6 +165,9 @@ impl EntityInputHandler for Workspace {
     ) {
         if self.busy || self.dialog.is_some() {
             return;
+        }
+        if self.slide_insert(r.clone(), s, false, None, w) {
+            return self.text_input_changed(w, cx);
         }
         if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             t.insert(r, s, false, None);
@@ -163,6 +186,9 @@ impl EntityInputHandler for Workspace {
         if self.busy || self.dialog.is_some() {
             return;
         }
+        if self.slide_insert(r.clone(), s, true, sel.clone(), w) {
+            return self.text_input_changed(w, cx);
+        }
         if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             t.insert(r, s, true, sel);
             t.reveal(w);
@@ -176,6 +202,9 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if let Some(b) = self.slide_caret_bounds() {
+            return b;
+        }
         self.tabs.get(self.active)?.word()?.caret_rect
     }
     fn character_index_for_point(
