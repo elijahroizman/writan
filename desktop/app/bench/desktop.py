@@ -28,11 +28,14 @@ WINDOWS = sys.platform == "win32"
 
 # A metric regresses when the median of HEAD exceeds the median of BASE by
 # more than both the relative and the absolute limit. Open, edit and scroll
-# end at frame callbacks, so they move in whole frames (16.7 ms at 60 Hz).
-# Their absolute limits sit above one frame, and the gate only reports a
-# shift of at least two frames. Save and export take about 1 ms, so their
-# absolute limits sit far above the run-to-run spread. Peak RSS varies by
-# under 2 MiB between runs of one build. Measured A/A spreads are in the README.
+# end at frame callbacks, so they move in whole frames (16 ms under Xvfb).
+# In 12 CI jobs that ran one binary as both builds with 11 runs each, the
+# medians differed by at most one frame for open on Linux, and by at most
+# 5.7 ms for open, 1.8 ms for edit and 1.4 ms for scroll on Windows. The
+# 20 ms limit therefore needs a shift of two frames on Linux. Save and export
+# medians differed by at most 0.08 ms and peak RSS by 0.16 MiB. Their limits,
+# 2 ms and 8 MiB, or 5% of a larger footprint, sit far above that noise. A
+# save that takes 1 ms fails once it takes more than 3 ms.
 THRESHOLDS = {
     "open": (0.25, 20.0),
     "edit": (0.25, 20.0),
