@@ -1496,34 +1496,41 @@ impl WordView {
         self.set_selection(Selection::caret(end));
     }
 
-    pub fn remove_link(&mut self) {
-        let mut sel = self.sel.clone();
-        if sel.is_collapsed() {
-            // The whole link around the caret.
-            let blocks = self.blocks(self.story);
-            if let Some(p) = pos::para(blocks, &sel.focus.path) {
-                let flat = text::flat(p);
-                if let Some((i, _)) = text::inline_at(p, sel.focus.offset.saturating_sub(1)) {
-                    if let Inline::Text(r) = &p.content[i] {
-                        let link = r.link.clone();
-                        if link.is_some() {
-                            let mut a = i;
-                            while a > 0 && matches!(&p.content[a - 1], Inline::Text(x) if x.link == link) {
-                                a -= 1;
-                            }
-                            let mut b = i;
-                            while b + 1 < p.content.len() && matches!(&p.content[b + 1], Inline::Text(x) if x.link == link) {
-                                b += 1;
-                            }
-                            sel = Selection {
-                                anchor: Pos::new(sel.focus.path.clone(), flat.spans[a].0),
-                                focus: Pos::new(sel.focus.path.clone(), flat.spans[b].1),
-                            };
-                        }
-                    }
-                }
-            }
+    /// The whole link around a collapsed caret.
+    fn link_around_caret(&self) -> Option<Selection> {
+        let sel = &self.sel;
+        if !sel.is_collapsed() {
+            return None;
         }
+        let p = pos::para(self.blocks(self.story), &sel.focus.path)?;
+        let flat = text::flat(p);
+        let (i, _) = text::inline_at(p, sel.focus.offset.saturating_sub(1))?;
+        let Inline::Text(r) = &p.content[i] else { return None };
+        let link = r.link.clone();
+        link.as_ref()?;
+        let mut a = i;
+        while a > 0 && matches!(&p.content[a - 1], Inline::Text(x) if x.link == link) {
+            a -= 1;
+        }
+        let mut b = i;
+        while b + 1 < p.content.len() && matches!(&p.content[b + 1], Inline::Text(x) if x.link == link) {
+            b += 1;
+        }
+        Some(Selection {
+            anchor: Pos::new(sel.focus.path.clone(), flat.spans[a].0),
+            focus: Pos::new(sel.focus.path.clone(), flat.spans[b].1),
+        })
+    }
+
+    /// Selects the whole link around a collapsed caret. Answers whether it did.
+    pub fn select_link(&mut self) -> bool {
+        let Some(sel) = self.link_around_caret() else { return false };
+        self.set_selection(sel);
+        true
+    }
+
+    pub fn remove_link(&mut self) {
+        let sel = self.link_around_caret().unwrap_or_else(|| self.sel.clone());
         let root = self.blocks_mut(self.story);
         let s = edit::set_link(root, &sel, None);
         self.record(s, None, None);
