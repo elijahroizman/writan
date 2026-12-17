@@ -45,7 +45,7 @@ def family(pid, previous):
         ids.update(children)
 
 
-def measure(root, fixture, binary, kind):
+def measure(root, fixture, binary, kind, pages=7, words=866):
     root.mkdir()
     profile = root / "profile"
     profile.mkdir()
@@ -91,7 +91,7 @@ def measure(root, fixture, binary, kind):
             text = stem.with_suffix(".txt").read_text(encoding="utf-8-sig")
             with ZipFile(stem.with_suffix(".saved.docx")) as doc:
                 xml = doc.read("word/document.xml")
-            if result["pages"] != 7 or len(text.split()) != 866 or b"Unsaved draft" not in xml or "Unsaved draft" not in text:
+            if result["pages"] != pages or len(text.split()) != words or b"Unsaved draft" not in xml or "Unsaved draft" not in text:
                 return {"error": "Invalid pagination or missing edit"}
             return dict(result, peakMiB=round(peak / 1048576, 2), samples=samples,
                         atPeak=peak_count, words=len(text.split()))
@@ -110,6 +110,9 @@ def main():
         parser.add_argument(arg, type=Path)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--only", choices=("main", "gpui"))
+    # Other fixtures: their page count, and words in the exported text after the edit.
+    parser.add_argument("--pages", type=int, default=7)
+    parser.add_argument("--words", type=int, default=866)
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir()
@@ -128,7 +131,8 @@ def main():
         for kind in order:
             if (args.only and args.only != kind) or kind in failed:
                 continue
-            trial = measure(output / f"{kind}-{i}", args.fixture, getattr(args, kind).resolve(), kind)
+            trial = measure(output / f"{kind}-{i}", args.fixture, getattr(args, kind).resolve(), kind,
+                            args.pages, args.words)
             if "error" in trial:
                 failed.add(kind)
             rows.append(dict(kind=kind, run=i, **trial))
