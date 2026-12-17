@@ -615,6 +615,7 @@ impl Workspace {
         let Some(tab) = self.tabs.get_mut(self.active).and_then(File::word_mut) else {
             return;
         };
+        tab.stamp();
         if let Some(word) = tab.choose(choice) {
             learn(word, cx)
         }

@@ -109,6 +109,7 @@ impl Workspace {
         let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) else {
             return;
         };
+        t.stamp();
         match c.run(&mut t.doc) {
             Ok(true) => t.goto(&mut Host(w.text_system().clone())),
             Ok(false) => {}
@@ -958,6 +959,15 @@ impl Workspace {
                     ))
                     .child(switch(v.tracking())),
             );
+        if v.tracking() && crate::word_author::author().is_empty() {
+            comments = comments.child(
+                button("Your name", cx)
+                    .px(px(8.))
+                    .bg(rgb(FIELD))
+                    .text_color(rgb(MUTED))
+                    .child("Your name for tracked changes"),
+            );
+        }
         if revisions.is_empty() {
             return comments;
         }

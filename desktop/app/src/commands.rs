@@ -79,6 +79,7 @@ impl Workspace {
         let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) else {
             return;
         };
+        t.stamp();
         let v = &mut t.doc;
         match cmd {
             "Select All" | "Copy" | "Cut" | "Paste" => {
@@ -87,7 +88,8 @@ impl Workspace {
             }
             "Find" | "Replace" => self.open_find(cmd == "Replace", w, cx),
             "Size" | "Custom color" | "Equation" | "Comment" | "Link" | "T" | "B" | "L" | "R"
-            | "Font:Custom font" | "Table:Custom table" | "Image width" | "Image height" => {
+            | "Font:Custom font" | "Table:Custom table" | "Image width" | "Image height"
+            | "Your name" => {
                 if matches!(cmd, "Comment" | "Link")
                     && !v.state().has_selection
                     && v.link().is_none()
@@ -126,6 +128,7 @@ impl Workspace {
                         .unwrap_or_default(),
                     "Table:Custom table" => "3".into(),
                     "Equation" => crate::word_commands::equation_source(v),
+                    "Your name" => crate::word_author::author(),
                     _ => String::new(),
                 };
                 let input = cx.new(|cx| InputState::new(w, cx).default_value(value));
@@ -211,6 +214,7 @@ impl Workspace {
             .as_ref()
             .map(|i| i.read(cx).value())
             .unwrap_or_default();
+        t.stamp();
         match apply(&mut t.doc, name, &value, &other) {
             Ok(()) => {
                 self.dialog = None;
@@ -399,8 +403,17 @@ fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
                 matches!(v.body().get(end), Some(Block::Paragraph(_))),
                 "Select a body paragraph"
             );
-            let id = office_word::add_comment(&mut v.doc, start, "Writan GPUI", None, None, value)
-                .ok_or_else(|| anyhow::anyhow!("Select a body paragraph"))?;
+            let name = Some(crate::word_author::author()).filter(|n| !n.is_empty());
+            let date = crate::word_author::now();
+            let id = office_word::add_comment(
+                &mut v.doc,
+                start,
+                name.as_deref().unwrap_or("Author"),
+                None,
+                Some(&date),
+                value,
+            )
+            .ok_or_else(|| anyhow::anyhow!("Select a body paragraph"))?;
             // add_comment wraps an entire paragraph. Move its three newly created
             // markers onto the selected run boundaries, including across paragraphs.
             if let Body::Flow { blocks } = &mut v.doc.body {
@@ -440,6 +453,10 @@ fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
             }
         }
         "Equation" => crate::word_commands::equation(v, value)?,
+        "Your name" => {
+            crate::word_author::set_author(value)?;
+            v.set_author(value)
+        }
         "Custom color" => {
             let hex = value.trim_start_matches('#');
             ensure!(

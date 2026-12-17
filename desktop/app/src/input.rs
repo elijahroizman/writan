@@ -12,6 +12,7 @@ impl Tab {
         let Some(action) = word_key(key, crate::word_keys::MAC) else {
             return false;
         };
+        self.stamp();
         let mut host = Host(window.text_system().clone());
         let v = &mut self.doc;
         let mut reveal = true;
