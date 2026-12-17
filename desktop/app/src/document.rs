@@ -39,6 +39,7 @@ pub struct Tab {
     pub active_comment: Option<String>,
     /// What the comment highlights were drawn from.
     pub comment_marks: Option<crate::word_comments::MarksKey>,
+    pub blink: crate::word_caret::Blink,
 }
 
 /// Whole-document reads the footer and inspector show on every frame. On the
@@ -80,6 +81,7 @@ impl Tab {
             revisions_shown: 50,
             active_comment: None,
             comment_marks: None,
+            blink: Default::default(),
         }
     }
     pub fn open(path: &Path) -> Result<Self> {

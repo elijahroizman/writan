@@ -208,6 +208,28 @@ impl Tab {
         }
     }
 
+    /// Ctrl+wheel (a trackpad pinch on Windows and Linux) zooms about the pointer, as main
+    /// does: small pixel deltas follow the fingers, a wheel notch steps by 20%.
+    pub fn wheel_zoom(&mut self, delta_y: f64, precise: bool, pointer_y: f64) {
+        let factor = if precise && delta_y.abs() < 50. {
+            (delta_y / 100.).exp()
+        } else if delta_y > 0. {
+            1.2
+        } else {
+            1. / 1.2
+        };
+        let before = self.zoom;
+        let after = (before * factor).clamp(0.25, 4.);
+        if (after - before).abs() < 1e-6 {
+            return;
+        }
+        // The document point under the pointer stays there.
+        let at = (pointer_y - TOP) / before + self.scroll;
+        self.zoom = after;
+        self.fit = false;
+        self.scroll = (at - (pointer_y - TOP) / after).max(0.);
+    }
+
     /// The primary button came up. Answers whether the document changed.
     pub fn release(&mut self) -> bool {
         match self.gesture.take() {
@@ -377,6 +399,23 @@ mod tests {
         assert_eq!(img.width_emu, ((w + 100.) * 9525.) as i64);
         assert_eq!(img.height_emu * 2, img.width_emu);
         assert!(undo_before && t.doc.can_undo());
+    }
+
+    #[test]
+    fn wheel_zoom_steps_and_keeps_the_point_under_the_pointer() {
+        let mut t = tab(&["one"]);
+        t.scroll = 100.;
+        let under = |t: &Tab| (300. - TOP) / t.zoom + t.scroll;
+        let before = under(&t);
+        t.wheel_zoom(120., false, 300.);
+        assert!((t.zoom - 1.2).abs() < 1e-9 && !t.fit);
+        assert!((under(&t) - before).abs() < 1e-9);
+        t.wheel_zoom(-10., true, 300.);
+        assert!((t.zoom - 1.2 * (-0.1f64).exp()).abs() < 1e-9);
+        for _ in 0..40 {
+            t.wheel_zoom(-120., false, 300.)
+        }
+        assert_eq!(t.zoom, 0.25);
     }
 
     #[test]

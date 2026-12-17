@@ -351,6 +351,7 @@ impl Tab {
         self.caret_rect = None;
         self.refresh_comment_marks();
         let active_comment = self.active_comment.clone();
+        let blink_on = self.caret_visible();
         let frame = self.image_frame(&mut host, width * z);
         let v = &mut self.doc;
         let overlay = v.overlay(&mut host);
@@ -410,7 +411,7 @@ impl Tab {
                 {
                     self.caret_rect = Some(Bounds::new(p.point(x, y), size(px(1.), p.px(h))));
                     // The caret hides while text or a picture is selected.
-                    if overlay.rects.is_empty() && overlay.image.is_none() {
+                    if overlay.rects.is_empty() && overlay.image.is_none() && blink_on {
                         p.rect(x - 0.75 / z, y, 1.5 / z, h, caret);
                     }
                 }

@@ -36,6 +36,7 @@ mod presentation;
 mod probe;
 mod ui;
 mod word_author;
+mod word_caret;
 mod word_commands;
 mod word_comments;
 mod word_keys;
@@ -813,6 +814,15 @@ impl Workspace {
                 }),
             )
             .on_scroll(cx.listener(|this, e: &ScrollEvent, w, cx| {
+                if (e.modifiers.control || e.modifiers.platform)
+                    && let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut)
+                {
+                    let precise = matches!(e.delta, ScrollDelta::Pixels(_));
+                    let dy = f32::from(e.delta.pixel_delta(px(32.)).y) as f64;
+                    let y = f32::from((e.position - this.bounds.origin).y) as f64;
+                    tab.wheel_zoom(dy, precise, y);
+                    return this.redraw(w, cx);
+                }
                 this.scroll_word(e.delta.pixel_delta(px(32.)), w, cx)
             }))
             .child(
@@ -830,7 +840,8 @@ impl Workspace {
                                 this.tabs.get_mut(this.active).and_then(File::word_mut)
                             {
                                 tab.paint(bounds, w, cx);
-                                this.spelling_tick(w, cx)
+                                this.spelling_tick(w, cx);
+                                this.caret_tick(w, cx)
                             }
                         });
                     },
