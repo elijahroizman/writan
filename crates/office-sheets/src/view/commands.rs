@@ -599,6 +599,20 @@ impl SheetsView {
         self.change_sheet(sheet, |v| crate::set_row_height(&mut v.doc, sheet, row, px.map(|p| p * 72.0 / 96.0)));
     }
 
+    /// Keeps the first `rows` rows and `cols` columns on screen while the rest scrolls.
+    /// Zero for both unfreezes. One undo step.
+    pub fn freeze(&mut self, sheet: usize, rows: u32, cols: u32) {
+        if sheet >= self.sheets().len() {
+            return;
+        }
+        let g = self.grid(sheet);
+        let (rows, cols) = (rows.min(g.rows.saturating_sub(1)), cols.min(g.cols.saturating_sub(1)));
+        if g.frozen == (rows, cols) {
+            return;
+        }
+        self.change_sheet(sheet, |v| crate::set_frozen(&mut v.doc, sheet, rows, cols));
+    }
+
     /// Inserts `n` rows above row `at` (or deletes `n` rows from it, for a negative `n`).
     pub fn shift_rows(&mut self, sheet: usize, at: u32, n: i64) {
         if n > 0 {

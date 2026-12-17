@@ -1666,3 +1666,29 @@ fn sol_review_excel_regressions() {
         assert_eq!(v.cell_info(0, CellRef::new(0, 4)).display, "7");
     }
 }
+
+#[test]
+fn freezing_panes_saves_reopens_and_undoes() {
+    let mut v = SheetsView::blank(office_core::Kind::Sheets);
+    v.set_input(0, CellRef::new(0, 0), "Name");
+    v.freeze(0, 1, 2);
+    assert_eq!(v.grid(0).frozen, (1, 2));
+    let bytes = v.save().unwrap();
+    let xml = sheet_xml(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(
+        xml.contains(r#"<sheetViews><sheetView workbookViewId="0"><pane xSplit="2" ySplit="1" topLeftCell="C2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>"#),
+        "{xml}"
+    );
+    let mut again = SheetsView::open(&bytes, "frozen.xlsx").unwrap();
+    assert_eq!(again.grid(0).frozen, (1, 2));
+    // Only the top row, then none: the pane goes, the view stays.
+    again.freeze(0, 1, 0);
+    assert_eq!(again.grid(0).frozen, (1, 0));
+    let xml = sheet_xml(&again.save().unwrap(), "xl/worksheets/sheet1.xml");
+    assert!(xml.contains(r#"<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>"#), "{xml}");
+    again.freeze(0, 0, 0);
+    let xml = sheet_xml(&again.save().unwrap(), "xl/worksheets/sheet1.xml");
+    assert!(!xml.contains("<pane"), "{xml}");
+    assert!(again.undo());
+    assert_eq!(again.grid(0).frozen, (1, 0));
+}

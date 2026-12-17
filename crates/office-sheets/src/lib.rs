@@ -1474,6 +1474,49 @@ pub fn set_column_width(doc: &mut Document, sheet_index: usize, col: u32, width:
     s.origin = Origin::new(root);
 }
 
+/// Freezes the first `rows` rows and `cols` columns of a sheet, as Excel's frozen pane in the
+/// first `sheetView` does. Zero for both unfreezes. Selections tied to the old panes go with them.
+pub fn set_frozen(doc: &mut Document, sheet_index: usize, rows: u32, cols: u32) {
+    let Some(s) = sheet_mut(doc, sheet_index) else { return };
+    let mut root = s.origin.get().cloned().unwrap_or_else(|| {
+        let mut ws = Element::new(ns::X, "worksheet");
+        ws.declare(None, ns::X);
+        ws.push(Element::new(ns::X, "sheetData"));
+        ws
+    });
+    let mut views = root.child(ns::X, "sheetViews").cloned().unwrap_or_else(|| Element::new(ns::X, "sheetViews"));
+    if views.child(ns::X, "sheetView").is_none() {
+        views.push(Element::new(ns::X, "sheetView").with_attr("", "workbookViewId", "0"));
+    }
+    let Some(view) = views.children.iter_mut().find_map(|n| match n {
+        Node::Element(e) if e.local == "sheetView" => Some(e),
+        _ => None,
+    }) else {
+        return;
+    };
+    view.children.retain(|n| !matches!(n, Node::Element(e) if e.local == "pane" || (e.local == "selection" && e.attr("pane").is_some())));
+    if rows > 0 || cols > 0 {
+        let mut pane = Element::new(ns::X, "pane");
+        if cols > 0 {
+            pane.set_attr("", "xSplit", cols.to_string());
+        }
+        if rows > 0 {
+            pane.set_attr("", "ySplit", rows.to_string());
+        }
+        pane.set_attr("", "topLeftCell", CellRef::new(rows, cols).to_string());
+        let active = match (rows > 0, cols > 0) {
+            (true, true) => "bottomRight",
+            (true, false) => "bottomLeft",
+            _ => "topRight",
+        };
+        pane.set_attr("", "activePane", active);
+        pane.set_attr("", "state", "frozen");
+        view.children.insert(0, Node::Element(pane));
+    }
+    root.place(views, BEFORE_COLS);
+    s.origin = Origin::new(root);
+}
+
 /// A row's height in points, if it has one of its own.
 pub fn row_height(doc: &Document, sheet_index: usize, row: u32) -> Option<f64> {
     let s = sheet(doc, sheet_index)?;
