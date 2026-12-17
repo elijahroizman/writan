@@ -885,7 +885,48 @@ impl Workspace {
             .border_color(rgba(0x0000001a))
             .shadow_lg()
             .text_size(px(13.));
+        // A color menu shows its colors as a grid of swatches.
+        if m.hex.is_some() {
+            let mut grid = div().flex().flex_wrap().gap(px(4.)).p(px(4.)).w(px(176.));
+            for (i, entry) in m.items.iter().enumerate() {
+                if let Entry::Item {
+                    label,
+                    cmd: cmd @ SheetCmd::Color(_, hex),
+                    ..
+                } = entry
+                    && !hex.is_empty()
+                {
+                    let (cmd, label, hex) = (cmd.clone(), label.clone(), hex.clone());
+                    grid = grid.child(
+                        div()
+                            .id(ElementId::Name(format!("swatch-{i}").into()))
+                            .size(px(18.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(rgba(0x00000026))
+                            .cursor_pointer()
+                            .when_some(hex_color(&hex), |d, c| d.bg(c))
+                            .tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(label.clone()).build(w, cx)
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |a, _, w, cx| {
+                                    cx.stop_propagation();
+                                    a.sheet_cmd(cmd.clone(), w, cx)
+                                }),
+                            ),
+                    );
+                }
+            }
+            list = list.child(grid);
+        }
         for (i, entry) in m.items.iter().enumerate() {
+            if m.hex.is_some()
+                && matches!(entry, Entry::Item { cmd: SheetCmd::Color(_, hex), .. } if !hex.is_empty())
+            {
+                continue;
+            }
             list = match entry {
                 Entry::Sep => list.child(div().h(px(1.)).my(px(4.)).bg(rgba(0x00000012))),
                 Entry::Item {
@@ -971,7 +1012,10 @@ impl Workspace {
                         MouseButton::Right,
                         cx.listener(|a, _, w, cx| a.sheet_cmd(SheetCmd::CloseMenu, w, cx)),
                     )
-                    .child(anchored().position(m.at).snap_to_window().child(list)),
+                    .child(anchored().position(m.at).snap_to_window().child(
+                        // Clicks inside the menu, such as in its hex box, keep it open.
+                        list.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                    )),
             )
             .with_priority(2)
             .into_any_element(),
