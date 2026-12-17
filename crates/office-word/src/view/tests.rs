@@ -305,6 +305,27 @@ fn caret_moves_and_overlay() {
 }
 
 #[test]
+fn paragraph_moves_step_between_paragraph_starts() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["abc", "defgh", "ij"])).unwrap();
+    v.layout(&mut host);
+    v.move_caret(&mut host, Move::ParagraphDown, false);
+    assert_eq!(v.selection().focus, Pos::new(Path::top(1), 0));
+    v.move_caret(&mut host, Move::Right, false);
+    v.move_caret(&mut host, Move::ParagraphUp, false);
+    assert_eq!(v.selection().focus, Pos::new(Path::top(1), 0));
+    v.move_caret(&mut host, Move::ParagraphUp, false);
+    assert_eq!(v.selection().focus, Pos::new(Path::top(0), 0));
+    v.move_caret(&mut host, Move::ParagraphUp, false);
+    assert_eq!(v.selection().focus, Pos::new(Path::top(0), 0));
+    v.move_caret(&mut host, Move::ParagraphDown, true);
+    v.move_caret(&mut host, Move::ParagraphDown, true);
+    v.move_caret(&mut host, Move::ParagraphDown, true);
+    assert_eq!(v.selection().anchor, Pos::new(Path::top(0), 0));
+    assert_eq!(v.selection().focus, Pos::new(Path::top(2), 2));
+}
+
+#[test]
 fn focus_band_follows_the_caret_paragraph_across_pages() {
     let mut host = FixedMeasurer::default();
     let long = "A paragraph long enough to cross a page. ".repeat(400);

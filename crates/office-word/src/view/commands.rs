@@ -72,6 +72,10 @@ pub enum Move {
     DocEnd,
     PageUp,
     PageDown,
+    /// To the start of this paragraph, or of the one before when already there.
+    ParagraphUp,
+    /// To the start of the next paragraph, or the end of the last.
+    ParagraphDown,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -322,6 +326,21 @@ impl WordView {
                     }
                 };
                 Pos::new(focus.path.clone(), off)
+            }
+            Move::ParagraphUp => {
+                let blocks = self.blocks(self.story);
+                if focus.offset > 0 {
+                    Pos::new(focus.path.clone(), 0)
+                } else {
+                    pos::prev_para(blocks, &focus.path).map(|n| Pos::new(n, 0)).unwrap_or(focus.clone())
+                }
+            }
+            Move::ParagraphDown => {
+                let blocks = self.blocks(self.story);
+                match pos::next_para(blocks, &focus.path) {
+                    Some(n) => Pos::new(n, 0),
+                    None => Pos::new(focus.path.clone(), pos::para(blocks, &focus.path).map(text::len).unwrap_or(focus.offset)),
+                }
             }
             Move::DocStart => pos::story_start(self.blocks(self.story)).unwrap_or(focus.clone()),
             Move::DocEnd => pos::story_end(self.blocks(self.story)).unwrap_or(focus.clone()),

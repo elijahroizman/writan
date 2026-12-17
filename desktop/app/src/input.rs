@@ -1,6 +1,7 @@
+use crate::word_keys::{WordKey, word_key};
 use crate::{document::Tab, paint::Host};
 use gpui::*;
-use office_word::view::{Move, Toggle};
+use office_word::view::Move;
 impl Tab {
     pub fn pointer(
         &mut self,
@@ -29,60 +30,56 @@ impl Tab {
             y -= h + 16. / self.zoom;
         }
     }
-    pub fn key(&mut self, key: &Keystroke, window: &Window, cx: &mut App) {
-        let primary = key.modifiers.platform || key.modifiers.control;
-        let shift = key.modifiers.shift;
+    /// Handles a key the editor owns. Answers false for keys left to text input.
+    pub fn key(&mut self, key: &Keystroke, window: &Window, cx: &mut App) -> bool {
+        let Some(action) = word_key(key, crate::word_keys::MAC) else {
+            return false;
+        };
         let mut host = Host(window.text_system().clone());
-        let k = key.key.as_str();
-        if primary
-            && let Some(cmd) = match k {
-                "a" => Some("Select All"),
-                "c" => Some("Copy"),
-                "x" => Some("Cut"),
-                "v" => Some("Paste"),
-                _ => None,
-            }
-        {
-            self.clipboard(cmd, cx);
-            self.reveal(window);
-            return;
-        }
         let v = &mut self.doc;
-        match (primary, k) {
-            (true, "z") if !shift => {
-                crate::commands::history(v, true);
+        let mut reveal = true;
+        match action {
+            WordKey::SelectAll => {
+                self.clipboard("Select All", cx);
+                return true;
             }
-            (true, "z" | "y") => {
-                crate::commands::history(v, false);
+            WordKey::Copy => {
+                self.clipboard("Copy", cx);
+                return true;
             }
-            (true, "b") => v.toggle(Toggle::Bold),
-            (true, "i") => v.toggle(Toggle::Italic),
-            (true, "u") => v.toggle(Toggle::Underline),
-            (_, "backspace") => v.backspace(primary),
-            (_, "delete") => v.delete_forward(primary),
-            (_, "enter") if shift => v.line_break(),
-            (_, "enter") => v.enter(),
-            (_, "tab") => v.tab(shift),
-            (_, "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown") => {
-                let m = match k {
-                    "left" if primary => Move::WordLeft,
-                    "right" if primary => Move::WordRight,
-                    "left" => Move::Left,
-                    "right" => Move::Right,
-                    "up" => Move::Up,
-                    "down" => Move::Down,
-                    "home" if primary => Move::DocStart,
-                    "end" if primary => Move::DocEnd,
-                    "home" => Move::LineStart,
-                    "end" => Move::LineEnd,
-                    "pageup" => Move::PageUp,
-                    _ => Move::PageDown,
-                };
-                v.move_caret(&mut host, m, shift);
+            WordKey::Cut => self.clipboard("Cut", cx),
+            WordKey::Paste => self.clipboard("Paste", cx),
+            WordKey::Undo => crate::commands::history(v, true),
+            WordKey::Redo => crate::commands::history(v, false),
+            WordKey::Toggle(t) => {
+                v.toggle(t);
+                reveal = false
             }
-            _ => {}
+            WordKey::Backspace { word } => v.backspace(word),
+            WordKey::DeleteToLineStart => {
+                if v.selection().is_collapsed() {
+                    v.move_caret(&mut host, Move::LineStart, true)
+                }
+                v.backspace(false)
+            }
+            WordKey::Delete { word } => v.delete_forward(word),
+            WordKey::Enter => v.enter(),
+            WordKey::LineBreak => v.line_break(),
+            WordKey::PageBreak => v.page_break(),
+            WordKey::Tab { shift } => v.tab(shift),
+            WordKey::Escape => {
+                let s = v.state();
+                if s.header_footer.is_none() && s.note.is_none() {
+                    return false;
+                }
+                v.exit_header_footer()
+            }
+            WordKey::Move(m, extend) => v.move_caret(&mut host, m, extend),
         }
-        self.reveal(window);
+        if reveal {
+            self.reveal(window);
+        }
+        true
     }
     pub fn clipboard(&mut self, cmd: &str, cx: &mut App) {
         match cmd {

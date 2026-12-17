@@ -35,6 +35,7 @@ mod pdf_selection;
 mod presentation;
 mod probe;
 mod ui;
+mod word_keys;
 use document::Tab;
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -680,8 +681,11 @@ impl Workspace {
                 return;
             }
         }
+        // Control+Alt is AltGr on Windows and Linux, which types characters.
+        let altgr = !cfg!(target_os = "macos") && key.modifiers.control && key.modifiers.alt;
         if key.modifiers.platform || key.modifiers.control {
             let cmd = match key.key.as_str() {
+                _ if altgr && key.key != "o" => "",
                 "o" if key.modifiers.alt => "Recognize text",
                 "o" => "Open",
                 "t" if key.modifiers.shift => "Reopen",
@@ -719,34 +723,11 @@ impl Workspace {
             return;
         }
         if let Some(tab) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
-            if !key.modifiers.control
-                && !key.modifiers.platform
-                && !matches!(
-                    key.key.as_str(),
-                    "escape"
-                        | "enter"
-                        | "backspace"
-                        | "delete"
-                        | "tab"
-                        | "left"
-                        | "right"
-                        | "up"
-                        | "down"
-                        | "home"
-                        | "end"
-                        | "pageup"
-                        | "pagedown"
-                )
-            {
+            if !tab.key(key, w, cx) {
                 return;
             }
             tab.marked = None;
-            if key.key == "escape" {
-                tab.doc.exit_header_footer()
-            } else {
-                tab.key(key, w, cx);
-                cx.stop_propagation();
-            }
+            cx.stop_propagation();
             self.status.clear();
             self.text_input_changed(w, cx)
         }
