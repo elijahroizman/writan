@@ -807,6 +807,13 @@ impl Native {
         }
         match &mut self.model {
             Model::Source { mode, .. } => match cmd {
+                "Cycle view" => {
+                    *mode = match *mode {
+                        SourceMode::Read => SourceMode::Split,
+                        SourceMode::Split => SourceMode::Edit,
+                        SourceMode::Edit => SourceMode::Read,
+                    }
+                }
                 "Read" => *mode = SourceMode::Read,
                 "Edit with preview" => *mode = SourceMode::Split,
                 "Edit source" => *mode = SourceMode::Edit,
@@ -1125,6 +1132,8 @@ impl Native {
                     "Flip horizontal" => v.flip(host, true),
                     "Flip vertical" => v.flip(host, false),
                     "Front" => v.restack("front"),
+                    "Forward" => v.restack("forward"),
+                    "Backward" => v.restack("backward"),
                     "Back" => v.restack("back"),
                     "Edit text" if !ids.is_empty() => {
                         v.begin_edit(host, ids[0], None);

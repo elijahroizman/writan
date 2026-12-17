@@ -59,6 +59,7 @@ struct Workspace {
     busy: bool,
     menu: String,
     palette: Option<ui::palette::Palette>,
+    record_key: Option<usize>,
     find: Option<find::FindBar>,
     dialog: Option<(String, Entity<InputState>, Option<Entity<InputState>>)>,
     prefs: storage::Preferences,
@@ -365,7 +366,14 @@ impl Workspace {
             "Command palette" => return self.open_palette(window, cx),
             "Computers" => self.show_computers(window, cx),
             _ if cmd.starts_with("Computer action ") => self.computer_action(cmd, window, cx),
-            "Settings" => self.menu = cmd.into(),
+            "Keyboard shortcuts" | "Reset all shortcuts" => self.shortcut_command(cmd, cx),
+            _ if cmd.starts_with("Record shortcut ") || cmd.starts_with("Restore shortcut ") => {
+                self.shortcut_command(cmd, cx)
+            }
+            "Settings" => {
+                self.record_key = None;
+                self.menu = cmd.into();
+            }
             "Toggle history" => {
                 self.prefs.history = !self.prefs.history;
                 self.save_preferences();
@@ -847,8 +855,9 @@ fn main() {
         gpui_component::init(cx);
         paint::add_fonts(cx);
         let job = writan_services::headless::job();
+        let prefs=storage::Preferences::read();
         if job.is_none() {
-            menus::install(cx);
+            menus::install(cx,&prefs.shortcuts);
             #[cfg(target_os = "macos")]
             writan_services::services::install(&writan_services::Services::new(move |event,payload| {
                 if event=="open-requested" && let Ok(files) = serde_json::from_value(payload) {
@@ -908,9 +917,10 @@ fn main() {
                         busy: false,
                         menu: String::new(),
                         palette: None,
+                        record_key:None,
                         find: None,
                         dialog: None,
-                        prefs: storage::Preferences::read(),
+                        prefs,
                         versions: vec![],
                         review: Default::default(),
                         requested: None,

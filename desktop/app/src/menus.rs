@@ -1,5 +1,6 @@
 // macOS keeps File, View and Help in the system menu bar.
 use gpui::{Action, App, Menu, MenuItem, SystemMenuType};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(no_json)]
@@ -34,6 +35,7 @@ fn action(id: &'static str, label: &'static str) -> Command {
         "close-tab" => "Close",
         "find" => "Find",
         "replace" => "Replace",
+        "view-cycle" => "Cycle view",
         "view-read" => "Read",
         "view-split" => "Edit with preview",
         "view-write" => "Edit source",
@@ -52,13 +54,14 @@ fn action(id: &'static str, label: &'static str) -> Command {
     })
 }
 
-fn entries(cx: &mut App, list: &[Entry]) -> Vec<MenuItem> {
+fn entries(cx: &mut App, custom: &BTreeMap<String, String>, list: &[Entry]) -> Vec<MenuItem> {
     list.iter()
         .map(|entry| match entry {
             Sep => MenuItem::separator(),
             Item(id, label, keys) => {
                 let cmd = action(id, label);
-                if let Some(keys) = keys {
+                let changed = custom.get(cmd.0).map(|s| s.replace("Ctrl+", "Cmd+"));
+                if let Some(keys) = changed.as_deref().or(*keys).filter(|s| !s.is_empty()) {
                     let key = keys
                         .replace("CmdOrCtrl+", "cmd-")
                         .replace("Ctrl+", "ctrl-")
@@ -78,10 +81,28 @@ fn entries(cx: &mut App, list: &[Entry]) -> Vec<MenuItem> {
         .collect()
 }
 
-pub fn install(cx: &mut App) {
+pub fn install(cx: &mut App, custom: &BTreeMap<String, String>) {
     if !cfg!(target_os = "macos") {
         return;
     }
+    // Remove our old accelerators only. Reinstalling the app menu must
+    // preserve every GPUI component's editing and navigation bindings.
+    let keys = cx.key_bindings();
+    if keys
+        .borrow()
+        .bindings()
+        .any(|b| b.action().as_any().is::<Command>())
+    {
+        let keep = keys
+            .borrow()
+            .bindings()
+            .filter(|b| !b.action().as_any().is::<Command>())
+            .cloned()
+            .collect::<Vec<_>>();
+        cx.clear_key_bindings();
+        cx.bind_keys(keep);
+    }
+    let entries = |cx: &mut App, items: &[Entry]| entries(cx, custom, items);
     let item = |name| MenuItem::action(name, Command(name));
     let app = Menu::new("Writan")
         .items([

@@ -9,6 +9,8 @@ pub struct Preferences {
     pub recent: Vec<PathBuf>,
     pub panels: [bool; 2],
     pub history: bool,
+    #[serde(default)]
+    pub shortcuts: std::collections::BTreeMap<String, String>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -16,6 +18,7 @@ impl Default for Preferences {
             recent: vec![],
             panels: [true, true],
             history: true,
+            shortcuts: Default::default(),
         }
     }
 }

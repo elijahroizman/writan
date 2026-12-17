@@ -173,7 +173,7 @@ impl Workspace {
             add(
                 "Commands",
                 label.into(),
-                detail.into(),
+                shortcuts::hint(&self.prefs.shortcuts, command).unwrap_or_else(|| detail.into()),
                 icon,
                 Pick::Command(command),
             )
@@ -236,6 +236,7 @@ impl Workspace {
             cmd("Clear recent files", "Clear recent", "X", "");
         }
         cmd("Settings", "Settings", "Settings", "");
+        cmd("Keyboard shortcuts", "Keyboard shortcuts", "Settings", "");
         cmd("Computers", "Computers", "Link", "");
         cmd("Check for updates", "Check for updates", "Search", "");
         if !q.is_empty() {
@@ -295,10 +296,9 @@ impl Workspace {
             return;
         }
         if self.palette.is_none() {
-            if primary && key.key == "k" && !key.modifiers.shift && !key.modifiers.alt {
+            if self.shortcut_key(key, w, cx) {
                 cx.stop_propagation();
                 w.prevent_default();
-                self.open_palette(w, cx)
             }
             return;
         }

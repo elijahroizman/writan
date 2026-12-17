@@ -2,6 +2,8 @@
 mod native_ui;
 #[path = "palette.rs"]
 pub mod palette;
+#[path = "shortcuts.rs"]
+mod shortcuts;
 // Geometry and colors follow src/styles/app.css and the Word inspector.
 use super::*;
 use icons::icon;
@@ -802,11 +804,10 @@ impl Workspace {
                             .child(icon("Search"))
                             .child("Search files and commands")
                             .child(spacer())
-                            .child(if cfg!(target_os = "macos") {
-                                "⌘K"
-                            } else {
-                                "Ctrl+K"
-                            }),
+                            .child(
+                                shortcuts::hint(&self.prefs.shortcuts, "Command palette")
+                                    .unwrap_or_default(),
+                            ),
                     )
                     .child(tool("Browse", "FolderOpen", cx)),
             )
@@ -870,6 +871,14 @@ impl Workspace {
             .gap(px(4.))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        if self.menu == "Keyboard shortcuts" {
+            return layer
+                .flex()
+                .justify_center()
+                .items_center()
+                .bg(rgba(0x00000020))
+                .child(self.shortcuts(body, cx));
+        }
         if let Some((name, input, second)) = &self.dialog {
             let field = name
                 .strip_prefix("PDF field ")
@@ -1158,6 +1167,7 @@ impl Workspace {
             list = list
                 .left(px(8.))
                 .top(px(38.))
+                .child(button("Keyboard shortcuts", cx).child("Keyboard shortcuts…"))
                 .child(button("Toggle history", cx).child(if self.prefs.history {
                     "✓ Keep version history"
                 } else {
