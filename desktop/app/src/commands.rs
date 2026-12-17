@@ -272,6 +272,9 @@ fn attach(tab: &mut File, path: &std::path::Path, pdf: bool) -> Result<()> {
         p.pending = Some(annotation::Mark::Image(bytes));
         return Ok(());
     }
+    if let File::Word(t) = tab {
+        return t.insert_picture(bytes);
+    }
     let (w, h) = office_word::view::image_size(&bytes)
         .ok_or_else(|| anyhow::anyhow!("Cannot read image dimensions"))?;
     let mime = if bytes.starts_with(b"\x89PNG") {
@@ -283,20 +286,14 @@ fn attach(tab: &mut File, path: &std::path::Path, pdf: bool) -> Result<()> {
     } else {
         bail!("Choose a PNG, GIF or JPEG")
     };
-    match tab {
-        File::Word(t) => {
-            t.doc.insert_image(bytes, mime, w.into(), h.into());
-        }
-        File::Other(n) => {
-            if let Model::Slides(v) = &mut n.model {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                v.insert_image(bytes, mime, w.into(), h.into(), &name);
-            } else {
-                bail!("Select a document or slide")
-            }
-        }
+    if let File::Other(n) = tab
+        && let Model::Slides(v) = &mut n.model
+    {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        v.insert_image(bytes, mime, w.into(), h.into(), &name);
+        return Ok(());
     }
-    Ok(())
+    bail!("Select a document or slide")
 }
 fn edit(v: &mut WordView, cmd: &str) -> Result<()> {
     if let Some(id) = cmd.strip_prefix("Delete comment ") {

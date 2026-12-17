@@ -38,6 +38,7 @@ mod ui;
 mod word_author;
 mod word_commands;
 mod word_keys;
+mod word_picture;
 mod word_pointer;
 mod word_print;
 mod word_spelling;

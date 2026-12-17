@@ -71,6 +71,16 @@ impl Tab {
                 cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(s, data))
             }
             "Paste" => {
+                // A copied picture goes in as a picture, as on main.
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(bytes) = item.entries().iter().find_map(|e| match e {
+                        ClipboardEntry::Image(i) => Some(i.bytes.clone()),
+                        _ => None,
+                    })
+                    && self.insert_picture(bytes).is_ok()
+                {
+                    return;
+                }
                 if let Some(item) = cx.read_from_clipboard()
                     && let Some(text) = item.text()
                 {
