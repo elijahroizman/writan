@@ -18,6 +18,7 @@ mod spelling;
 mod storage;
 mod terminal;
 mod tools;
+mod typeset;
 use file::{File, Model, Native};
 mod commands;
 mod computers;
@@ -488,6 +489,7 @@ impl Workspace {
                 cx.open_url("https://github.com/elijahroizman/writan/releases/latest")
             }
             "Check for updates" => return self.check_updates(window, cx),
+            _ if cmd.starts_with("TeX ") => return self.tex_command(cmd, window, cx),
             "Compile PDF" => return self.compile_tex(window, cx),
             "Convert File…" => self.menu = "Convert File…".into(),
             "Word (.docx)" | "Excel (.xlsx)" | "PowerPoint (.pptx)" | "CSV (.csv)"

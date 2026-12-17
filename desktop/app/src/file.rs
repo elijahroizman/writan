@@ -100,6 +100,7 @@ pub enum Model {
         state: Entity<EditorState>,
         _changes: Subscription,
         preview: Option<crate::markdown::Preview>,
+        typeset: Option<Box<crate::typeset::Typeset>>,
         saved: blake3::Hash,
         format: SourceFormat,
         mode: SourceMode,
@@ -280,7 +281,10 @@ impl File {
                         cx.notify()
                     }
                 });
+                let typeset =
+                    (ext == "tex").then(|| Box::new(crate::typeset::Typeset::new(&state, cx)));
                 Model::Source {
+                    typeset,
                     state,
                     _changes: changes,
                     preview,

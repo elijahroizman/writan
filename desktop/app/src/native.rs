@@ -806,7 +806,11 @@ impl Native {
             _ => {}
         }
         match &mut self.model {
-            Model::Source { mode, .. } => match cmd {
+            Model::Source {
+                mode,
+                preview: Some(_),
+                ..
+            } => match cmd {
                 "Cycle view" => {
                     *mode = match *mode {
                         SourceMode::Read => SourceMode::Split,
@@ -819,6 +823,7 @@ impl Native {
                 "Edit source" => *mode = SourceMode::Edit,
                 _ => bail!("Use the editor keyboard shortcut"),
             },
+            Model::Source { .. } => bail!("This view is available for Markdown files"),
             Model::Picture(p) => {
                 if let Some(i) = cmd.strip_prefix("Page ") {
                     p.go(i.parse()?)?

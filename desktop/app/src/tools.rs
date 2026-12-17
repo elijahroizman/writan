@@ -1,68 +1,8 @@
 use super::*;
 use anyhow::{Result, ensure};
-use writan_services::{Services, remote::client, tex};
+use writan_services::{Services, remote::client};
 
 impl Workspace {
-    pub fn compile_tex(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(File::Other(n)) = self.tabs.get(self.active) else {
-            return;
-        };
-        let Model::Source { state, .. } = &n.model else {
-            return;
-        };
-        if file::extension(&n.name) != "tex" {
-            return;
-        }
-        let source = state.read(cx).value().to_string();
-        let dir = n
-            .path
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_string_lossy().into_owned());
-        let key = format!("{}-{}", std::process::id(), state.entity_id().as_u64());
-        let title = self.tabs[self.active].title();
-        self.busy = true;
-        self.status = "Compiling…".into();
-        cx.notify();
-        cx.spawn_in(w, async move |this, cx| {
-            let services = Services::new(|_, _| {});
-            let build = tex::tex_compile(
-                services.clone(),
-                key.clone(),
-                source,
-                dir,
-                "pdflatex".into(),
-                title.clone(),
-                None,
-            );
-            let result = client::run(build).await.and_then(|(pdf, _, log)| {
-                pdf.ok_or_else(|| {
-                    log.lines()
-                        .find(|l| l.starts_with('!'))
-                        .unwrap_or("TeX produced no PDF")
-                        .to_string()
-                })
-            });
-            let _ = client::run(async move {
-                tex::tex_forget(services, key).await;
-                Ok(())
-            })
-            .await;
-            let _ = this.update_in(cx, |this, w, cx| {
-                this.busy = false;
-                this.status.clear();
-                match result.map_err(anyhow::Error::msg).and_then(|data| {
-                    File::from_bytes(None, &format!("{title}.pdf"), Some(data.into()), w, cx)
-                }) {
-                    Ok(tab) => this.show(tab, w, cx),
-                    Err(e) => this.status = e.to_string(),
-                }
-                cx.notify()
-            });
-        })
-        .detach();
-    }
-
     pub fn recognize(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(File::Other(n)) = self.tabs.get(self.active) else {
             return;

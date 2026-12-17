@@ -248,7 +248,9 @@ impl Workspace {
         let scope = match self.tabs.get(self.active) {
             Some(File::Word(_)) => Word,
             Some(File::Other(n)) => match n.model {
-                Model::Source { .. } => Source,
+                Model::Source {
+                    preview: Some(_), ..
+                } => Source,
                 Model::Slides(_) => Slides,
                 _ => Global,
             },
