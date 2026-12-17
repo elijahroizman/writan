@@ -39,6 +39,7 @@ mod word_author;
 mod word_caret;
 mod word_commands;
 mod word_comments;
+mod word_hover;
 mod word_keys;
 mod word_picture;
 mod word_pointer;
@@ -760,6 +761,7 @@ impl Workspace {
                     };
                     tab.marked = None;
                     tab.menu = None;
+                    tab.hover = None;
                     this.focus.focus(w, cx);
                     let at = e.position - this.bounds.origin;
                     tab.press(
@@ -789,6 +791,10 @@ impl Workspace {
                 }),
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
+                if !e.dragging() {
+                    let at = e.position - this.bounds.origin;
+                    return this.word_hover(f32::from(at.x).into(), f32::from(at.y).into(), w, cx);
+                }
                 if this.dragging && e.dragging() {
                     let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) else {
                         return;
@@ -814,6 +820,9 @@ impl Workspace {
                 }),
             )
             .on_scroll(cx.listener(|this, e: &ScrollEvent, w, cx| {
+                if let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) {
+                    tab.hover = None;
+                }
                 if (e.modifiers.control || e.modifiers.platform)
                     && let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut)
                 {
@@ -853,6 +862,12 @@ impl Workspace {
                     .get(self.active)
                     .and_then(File::word)
                     .and_then(|t| self.word_menu(t, cx)),
+            )
+            .children(
+                self.tabs
+                    .get(self.active)
+                    .and_then(File::word)
+                    .and_then(|t| self.word_tooltip(t)),
             )
             .into_any_element()
     }

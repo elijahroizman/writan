@@ -40,6 +40,9 @@ pub struct Tab {
     /// What the comment highlights were drawn from.
     pub comment_marks: Option<crate::word_comments::MarksKey>,
     pub blink: crate::word_caret::Blink,
+    pub hover: Option<crate::word_hover::Hover>,
+    pub hover_generation: u64,
+    pub link_boxes: Option<crate::word_hover::LinkBoxes>,
 }
 
 /// Whole-document reads the footer and inspector show on every frame. On the
@@ -82,6 +85,9 @@ impl Tab {
             active_comment: None,
             comment_marks: None,
             blink: Default::default(),
+            hover: None,
+            hover_generation: 0,
+            link_boxes: None,
         }
     }
     pub fn open(path: &Path) -> Result<Self> {
