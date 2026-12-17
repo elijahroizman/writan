@@ -532,8 +532,62 @@ pub fn add_comment(
         initials: initials.map(str::to_string),
         date: date.map(str::to_string),
         blocks: vec![Block::Paragraph(Paragraph::text(text))],
+        parent: None,
+        done: false,
     });
     Some(id)
+}
+
+/// Answers comment `parent` (a thread's first comment) and returns the reply's id. Its range
+/// markers and reference go beside the thread's, as Word puts them.
+pub fn add_reply(doc: &mut Document, parent: &str, author: &str, date: Option<&str>, text: &str) -> Option<String> {
+    let w = word_mut(doc);
+    if !w.comments.iter().any(|c| c.id == parent) {
+        return None;
+    }
+    let id = (0..).map(|n: u32| n.to_string()).find(|id| !w.comments.iter().any(|c| &c.id == id)).unwrap();
+    let Body::Flow { blocks } = &mut doc.body else { return None };
+    let is = |item: &Inline, local: &str| matches!(item, Inline::Raw { xml } if xml.is(ns::W, local) && xml.attr_ns(ns::W, "id") == Some(parent));
+    let marker = |local: &str| raw(Element::new(ns::W, local).with_attr(ns::W, "id", &id));
+    let reference = raw(Element::new(ns::W, "r")
+        .with_child(Element::new(ns::W, "rPr").with_child(Element::new(ns::W, "rStyle").with_attr(ns::W, "val", "CommentReference")))
+        .with_child(Element::new(ns::W, "commentReference").with_attr(ns::W, "id", &id)));
+    let (mut start, mut end) = (false, false);
+    for b in blocks.iter_mut() {
+        let Block::Paragraph(p) = b else { continue };
+        if let Some(i) = p.content.iter().position(|item| is(item, "commentRangeStart")) {
+            p.content.insert(i + 1, marker("commentRangeStart"));
+            start = true;
+        }
+        if let Some(i) = p.content.iter().position(|item| is(item, "commentRangeEnd")) {
+            p.content.splice(i + 1..i + 1, [marker("commentRangeEnd"), reference.clone()]);
+            end = true;
+        }
+    }
+    if !(start && end) {
+        return None;
+    }
+    word_mut(doc).comments.push(Comment {
+        id: id.clone(),
+        author: author.to_string(),
+        initials: None,
+        date: date.map(str::to_string),
+        blocks: vec![Block::Paragraph(Paragraph::text(text))],
+        parent: Some(parent.to_string()),
+        done: false,
+    });
+    Some(id)
+}
+
+/// Marks a thread resolved or open again. Answers whether the comment exists.
+pub fn set_comment_done(doc: &mut Document, id: &str, done: bool) -> bool {
+    match word_mut(doc).comments.iter_mut().find(|c| c.id == id) {
+        Some(c) => {
+            c.done = done;
+            true
+        }
+        None => false,
+    }
 }
 
 /// Removes a comment and its marks in the text.
