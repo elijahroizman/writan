@@ -1,7 +1,6 @@
 use super::*;
 use anyhow::{Result, bail, ensure};
 use office_core::units::Emu;
-use office_engine::pos::{Pos, Selection};
 use office_word::{StoryKind, view::WordView};
 
 impl Workspace {
@@ -87,6 +86,11 @@ impl Workspace {
                 t.reveal(w);
             }
             "Find" | "Replace" => self.open_find(cmd == "Replace", w, cx),
+            _ if cmd.starts_with("Reply ") => {
+                let input = cx.new(|cx| InputState::new(w, cx));
+                input.focus_handle(cx).focus(w, cx);
+                self.dialog = Some((cmd.into(), input, None));
+            }
             "Size" | "Custom color" | "Equation" | "Comment" | "Link" | "T" | "B" | "L" | "R"
             | "Font:Custom font" | "Table:Custom table" | "Image width" | "Image height"
             | "Your name" => {
@@ -297,9 +301,7 @@ fn attach(tab: &mut File, path: &std::path::Path, pdf: bool) -> Result<()> {
 }
 fn edit(v: &mut WordView, cmd: &str) -> Result<()> {
     if let Some(id) = cmd.strip_prefix("Delete comment ") {
-        comment_step(v, id, false)?;
-        office_word::remove_comment(&mut v.doc, id);
-        return Ok(());
+        return crate::word_comments::remove(v, id);
     }
     if let Some(n) = cmd
         .strip_prefix("Table:")
@@ -314,64 +316,8 @@ fn edit(v: &mut WordView, cmd: &str) -> Result<()> {
     }
     Ok(())
 }
-// Host-owned undo data contains only the comment and its paragraph markers.
-// Preserve the exact IDs and insertion points even after another comment is deleted.
-type Markers = Vec<(usize, usize, office_core::model::Inline)>;
-fn comment_step(v: &mut WordView, id: &str, added: bool) -> Result<()> {
-    use office_core::{
-        model::{Block, Inline},
-        xml::ns,
-    };
-    let word = office_word::word(&v.doc).ok_or_else(|| anyhow::anyhow!("No Word layer"))?;
-    let c = word
-        .comments
-        .iter()
-        .find(|c| c.id == id)
-        .ok_or_else(|| anyhow::anyhow!("No such comment"))?;
-    let mut markers = Markers::new();
-    for (i, b) in v.body().iter().enumerate() {
-        let Block::Paragraph(p) = b else { continue };
-        for (j, item) in p.content.iter().enumerate() {
-            let Inline::Raw { xml } = item else { continue };
-            if ((xml.is(ns::W, "commentRangeStart") || xml.is(ns::W, "commentRangeEnd"))
-                && xml.attr_ns(ns::W, "id") == Some(id))
-                || (xml.is(ns::W, "r")
-                    && xml
-                        .child(ns::W, "commentReference")
-                        .is_some_and(|m| m.attr_ns(ns::W, "id") == Some(id)))
-            {
-                markers.push((i, j, item.clone()))
-            }
-        }
-    }
-    ensure!(
-        markers.len() == 3,
-        "Only comments anchored in the document body can be removed here"
-    );
-    v.record_external(serde_json::to_string(&(added, c, markers))?);
-    Ok(())
-}
 pub fn history(v: &mut WordView, undo: bool) {
-    use office_core::model::{Block, Body};
-    if !(if undo { v.undo() } else { v.redo() }) {
-        return;
-    }
-    for step in v.take_external_steps() {
-        if let Ok((added, comment, markers)) =
-            serde_json::from_str::<(bool, office_word::Comment, Markers)>(&step)
-        {
-            if added == undo {
-                office_word::remove_comment(&mut v.doc, &comment.id)
-            } else if let Body::Flow { blocks } = &mut v.doc.body {
-                for (i, j, item) in markers {
-                    if let Some(Block::Paragraph(p)) = blocks.get_mut(i) {
-                        p.content.insert(j.min(p.content.len()), item)
-                    }
-                }
-                office_word::word_mut(&mut v.doc).comments.push(comment);
-            }
-        }
-    }
+    crate::word_comments::history(v, undo)
 }
 fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
     let number = |lo: f64, hi: f64| -> Result<f64> {
@@ -381,62 +327,14 @@ fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
     };
     match name {
         "Comment" => {
-            ensure!(!value.trim().is_empty(), "Enter a comment");
-            use office_core::model::{Block, Body};
-            use office_engine::text;
-            let (a, b) = v.selection().ordered();
-            let state = v.state();
-            ensure!(
-                state.header_footer.is_none()
-                    && state.note.is_none()
-                    && a.path.depth() == 0
-                    && b.path.depth() == 0
-                    && a != b,
-                "Select text in the document body"
-            );
-            let start = a.path.block() as usize;
-            let end = b.path.block() as usize;
-            ensure!(
-                matches!(v.body().get(end), Some(Block::Paragraph(_))),
-                "Select a body paragraph"
-            );
-            let name = Some(crate::word_author::author()).filter(|n| !n.is_empty());
-            let date = crate::word_author::now();
-            let id = office_word::add_comment(
-                &mut v.doc,
-                start,
-                name.as_deref().unwrap_or("Author"),
-                None,
-                Some(&date),
-                value,
-            )
-            .ok_or_else(|| anyhow::anyhow!("Select a body paragraph"))?;
-            // add_comment wraps an entire paragraph. Move its three newly created
-            // markers onto the selected run boundaries, including across paragraphs.
-            if let Body::Flow { blocks } = &mut v.doc.body {
-                let Block::Paragraph(p) = &mut blocks[start] else {
-                    unreachable!()
-                };
-                let reference = p.content.pop().unwrap();
-                let close = p.content.pop().unwrap();
-                let open = p.content.remove(0);
-                let left = text::boundary(p, a.offset);
-                let Block::Paragraph(p) = &mut blocks[end] else {
-                    unreachable!()
-                };
-                let right = text::boundary(p, b.offset);
-                p.content.splice(right..right, [close, reference]);
-                let Block::Paragraph(p) = &mut blocks[start] else {
-                    unreachable!()
-                };
-                p.content.insert(left, open);
-            }
-            comment_step(v, &id, true)?;
-            let marker = text::OBJECT.len_utf8() as u32;
-            v.set_selection(Selection {
-                anchor: Pos::new(a.path, a.offset + marker),
-                focus: Pos::new(b.path, b.offset + if start == end { marker } else { 0 }),
-            });
+            let name = crate::word_author::author();
+            let name = if name.is_empty() { "Author" } else { &name };
+            crate::word_comments::add(v, name, &crate::word_author::now(), value)?;
+        }
+        _ if name.starts_with("Reply ") => {
+            let author = crate::word_author::author();
+            let author = if author.is_empty() { "Author" } else { &author };
+            crate::word_comments::reply(v, &name[6..], author, &crate::word_author::now(), value)?;
         }
         "Link" => {
             if value.is_empty() {

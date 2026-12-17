@@ -913,6 +913,9 @@ impl Workspace {
         };
         let summary = t.summary();
         let revisions = &summary.revisions;
+        let threads = crate::word_comments::threads(v);
+        let open_threads = threads.iter().filter(|t| !t.root.done).count();
+        let active = t.active_comment.as_deref();
         let mut comments = col()
             .bg(white())
             .rounded(px(11.))
@@ -924,22 +927,22 @@ impl Workspace {
                     .text_size(px(12.))
                     .text_color(rgb(MUTED))
                     .child("Comments")
+                    .when(open_threads > 0, |r| {
+                        r.child(
+                            div()
+                                .ml(px(6.))
+                                .text_size(px(11.))
+                                .child(open_threads.to_string()),
+                        )
+                    })
                     .child(spacer())
                     .child(
                         tool("Comment", "MessageSquarePlus", cx)
                             .when(!s.has_selection, |s| s.opacity(0.35)),
                     ),
             );
-        if let Some(word) = office_word::word(&v.doc) {
-            for c in &word.comments {
-                comments = comments.child(
-                    row()
-                        .child(div().flex_1().child(format!("{}   {}", c.author, c.text())))
-                        .child(
-                            button(format!("Delete comment {}", c.id), cx).child(icon("Trash2")),
-                        ),
-                );
-            }
+        for t in threads {
+            comments = comments.child(thread_card(t, active, cx));
         }
         comments =
             comments.child(
@@ -1061,6 +1064,192 @@ impl Workspace {
     }
 }
 
+/// A W3C date-time such as 2026-12-17T09:30:00Z or 2026-12-17T09:30:00+10:00.
+fn parse_date(s: &str) -> Option<time::OffsetDateTime> {
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i32>().ok();
+    let date = time::Date::from_calendar_date(
+        n(0..4)?,
+        time::Month::try_from(n(5..7)? as u8).ok()?,
+        n(8..10)? as u8,
+    )
+    .ok()?;
+    let at = time::Time::from_hms(n(11..13)? as u8, n(14..16)? as u8, n(17..19)? as u8).ok()?;
+    let rest = s
+        .get(19..)?
+        .trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
+    let offset = match rest.as_bytes().first() {
+        Some(b'+' | b'-') => {
+            let sign = if rest.starts_with('-') { -1 } else { 1 };
+            let h: i8 = rest.get(1..3)?.parse().ok()?;
+            let m: i8 = rest.get(4..6).and_then(|m| m.parse().ok()).unwrap_or(0);
+            time::UtcOffset::from_hms(sign * h, sign * m, 0).ok()?
+        }
+        _ => time::UtcOffset::UTC,
+    };
+    Some(time::PrimitiveDateTime::new(date, at).assume_offset(offset))
+}
+
+/// How long ago a comment was written, as main shows it.
+fn when(date: Option<&str>) -> String {
+    let Some(d) = date.and_then(parse_date) else {
+        return String::new();
+    };
+    let now = time::OffsetDateTime::now_utc();
+    let minutes = (now - d).whole_minutes();
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = MONTHS[d.month() as usize - 1];
+    match minutes {
+        ..1 => "Just now".into(),
+        1..60 => format!("{minutes} min ago"),
+        _ if d.date() == now.date() => format!("{}:{:02}", d.hour(), d.minute()),
+        _ if d.year() == now.year() => format!("{} {month}", d.day()),
+        _ => format!("{} {month} {}", d.day(), d.year()),
+    }
+}
+
+fn note_head(c: &office_word::Comment) -> Div {
+    row()
+        .gap(px(6.))
+        .child(
+            div()
+                .size(px(20.))
+                .rounded_full()
+                .bg(rgb(0xe3eaf7))
+                .text_color(rgb(BLUE))
+                .text_size(px(9.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(crate::word_comments::initials(&c.author)),
+        )
+        .child(
+            div()
+                .text_color(rgb(INK))
+                .truncate()
+                .child(c.author.clone()),
+        )
+        .child(
+            div()
+                .text_size(px(11.))
+                .text_color(rgb(MUTED))
+                .child(when(c.date.as_deref())),
+        )
+        .child(spacer())
+}
+
+/// A comment action that runs at once, such as resolving a thread.
+fn comment_action(
+    id: String,
+    name: &'static str,
+    cx: &Context<Workspace>,
+    f: impl Fn(&mut office_word::view::WordView, &str) -> anyhow::Result<()> + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("{name} {id}")))
+        .size(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|s| s.bg(rgba(0x0000000d)))
+        .child(icon(name).size(px(13.)).text_color(rgb(SECONDARY)))
+        .on_click(cx.listener(move |a, _, w, cx| {
+            cx.stop_propagation();
+            let Some(t) = a.word_tab_mut() else { return };
+            t.stamp();
+            if let Err(e) = f(&mut t.doc, &id) {
+                a.status = e.to_string()
+            }
+            a.text_input_changed(w, cx)
+        }))
+}
+
+fn thread_card(
+    t: crate::word_comments::Thread,
+    active: Option<&str>,
+    cx: &Context<Workspace>,
+) -> Stateful<Div> {
+    let id = t.root.id.clone();
+    let on = active == Some(id.as_str());
+    let done = t.root.done;
+    let (resolve, label): (&'static str, &'static str) = if done {
+        ("RotateCcw", "Reopen")
+    } else {
+        ("Check", "Resolve")
+    };
+    let _ = label;
+    let mut card = col()
+        .id(SharedString::from(format!("Thread {id}")))
+        .p(px(8.))
+        .gap(px(4.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(if on { rgb(BLUE) } else { rgba(0x00000014) })
+        .cursor_pointer()
+        .when(done, |c| c.opacity(0.6))
+        .child(
+            note_head(&t.root)
+                .child(comment_action(id.clone(), resolve, cx, move |v, id| {
+                    crate::word_comments::set_done(v, id, !done)
+                }))
+                .child(comment_action(id.clone(), "Trash2", cx, |v, id| {
+                    crate::word_comments::remove(v, id)
+                })),
+        );
+    if !t.quote.is_empty() {
+        card = card.child(
+            div()
+                .pl(px(6.))
+                .border_l_2()
+                .border_color(rgb(0xffc400))
+                .text_size(px(12.))
+                .text_color(rgb(MUTED))
+                .truncate()
+                .child(t.quote.clone()),
+        );
+    }
+    card = card.child(div().text_color(rgb(INK)).child(t.root.text()));
+    for r in &t.replies {
+        let mut head = note_head(r);
+        if on {
+            head = head.child(comment_action(r.id.clone(), "Trash2", cx, |v, id| {
+                crate::word_comments::remove(v, id)
+            }));
+        }
+        card = card.child(
+            col()
+                .pl(px(10.))
+                .pt(px(4.))
+                .gap(px(2.))
+                .child(head)
+                .child(div().text_color(rgb(INK)).child(r.text())),
+        );
+    }
+    if on && !done {
+        card = card.child(
+            button(format!("Reply {id}"), cx)
+                .bg(rgb(FIELD))
+                .px(px(8.))
+                .text_color(rgb(MUTED))
+                .child("Reply"),
+        );
+    }
+    card.on_click(cx.listener(move |a, _, w, cx| {
+        if let Some(t) = a.word_tab_mut() {
+            t.focus_comment(&id);
+            t.goto(&mut Host(w.text_system().clone()));
+        }
+        // Reply opens a dialog from inside the card, which keeps the keyboard.
+        if a.dialog.is_none() {
+            a.focus.focus(w, cx);
+        }
+        cx.notify()
+    }))
+}
+
 /// Main's label for a tracked change.
 fn revision_label(r: &office_word::Revision) -> &'static str {
     use office_word::RevisionKind as K;
@@ -1155,7 +1344,7 @@ fn table_picker(hover: (u32, u32), cx: &Context<Workspace>) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{group, sorted_styles};
+    use super::{group, parse_date, sorted_styles};
     use office_word::view::StyleOption;
 
     #[test]
@@ -1177,5 +1366,9 @@ mod tests {
         assert_eq!(names, ["Normal", "Title", "Heading 2", "Alpha", "Zeta"]);
         assert_eq!(group(864), "864");
         assert_eq!(group(1234567), "1,234,567");
+        let a = parse_date("2026-12-17T09:30:00Z").unwrap();
+        let b = parse_date("2026-12-17T19:30:00.123+10:00").unwrap();
+        assert_eq!(a, b);
+        assert!(parse_date("yesterday").is_none());
     }
 }

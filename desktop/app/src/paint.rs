@@ -349,6 +349,8 @@ impl Tab {
         let caret = rgb(0x2462cd);
         // Workspace lays out the active Word document before painting.
         self.caret_rect = None;
+        self.refresh_comment_marks();
+        let active_comment = self.active_comment.clone();
         let frame = self.image_frame(&mut host, width * z);
         let v = &mut self.doc;
         let overlay = v.overlay(&mut host);
@@ -378,11 +380,21 @@ impl Tab {
                 let page = v.paint(&mut host, i);
                 self.styles.extend(v.new_styles());
                 p.items(&page.items, &self.styles, &v.doc);
-                for (page, x, y, w, h, set, _) in &overlay.marks {
+                for (page, x, y, w, h, set, id) in &overlay.marks {
                     if *page != i {
                         continue;
                     }
-                    if set == "search" {
+                    if set == crate::word_comments::SET {
+                        // Main's comment highlights, stronger for the active thread.
+                        let active = active_comment.as_deref() == Some(id.as_str());
+                        p.rect(
+                            *x,
+                            *y,
+                            *w,
+                            *h,
+                            rgba(if active { 0xffa6008c } else { 0xffc4004d }),
+                        );
+                    } else if set == "search" {
                         p.rect(*x, *y, *w, *h, rgba(0xffd23f8c));
                     } else if set == crate::word_spelling::SET {
                         p.squiggle(*x, *y + *h, *w);

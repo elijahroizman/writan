@@ -37,6 +37,7 @@ mod probe;
 mod ui;
 mod word_author;
 mod word_commands;
+mod word_comments;
 mod word_keys;
 mod word_picture;
 mod word_pointer;

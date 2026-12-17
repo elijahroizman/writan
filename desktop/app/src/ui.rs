@@ -408,7 +408,16 @@ impl Workspace {
                 .w(px(320.))
                 .gap(px(10.))
                 .p(px(14.))
-                .child(field.map_or_else(|| name.clone(), |f| f.label.clone()))
+                .child(field.map_or_else(
+                    || {
+                        if name.starts_with("Reply ") {
+                            "Reply".into()
+                        } else {
+                            name.clone()
+                        }
+                    },
+                    |f| f.label.clone(),
+                ))
                 .child(Input::new(input));
             if let Some(field) = field
                 && !field.choices.is_empty()

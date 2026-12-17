@@ -160,6 +160,10 @@ impl Tab {
             return;
         }
         v.click(host, page, x, y, p.shift, p.count);
+        // Clicking commented text shows its thread, and other text clears it.
+        if !p.shift {
+            self.active_comment = self.comment_at(host, page, x, y);
+        }
     }
 
     /// The pointer moved with the primary button down. Answers whether anything changed.

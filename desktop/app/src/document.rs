@@ -35,6 +35,10 @@ pub struct Tab {
     pub table_picker: Option<(u32, u32)>,
     /// How many tracked changes the inspector lists.
     pub revisions_shown: usize,
+    /// The comment thread shown as active.
+    pub active_comment: Option<String>,
+    /// What the comment highlights were drawn from.
+    pub comment_marks: Option<crate::word_comments::MarksKey>,
 }
 
 /// Whole-document reads the footer and inspector show on every frame. On the
@@ -74,6 +78,8 @@ impl Tab {
             highlight_open: false,
             table_picker: None,
             revisions_shown: 50,
+            active_comment: None,
+            comment_marks: None,
         }
     }
     pub fn open(path: &Path) -> Result<Self> {
