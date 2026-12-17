@@ -32,8 +32,8 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     .iter()
                     .map(|(_, h)| h + 18.)
                     .sum::<f64>();
-                tab.scroll = (height + 18.) / 2.;
-                app.redraw(w, cx);
+                let delta=(tab.scroll-(height+18.)/2.)*tab.zoom;
+                app.scroll_word(point(px(0.),px(delta as f32)),w,cx);
                 timed_frames(w,cx,t,move |app,_,cx,scroll_frame|{
                     let scroll = ms(t);
                     let tab = app.tabs[0].word_mut().unwrap();

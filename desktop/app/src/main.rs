@@ -555,6 +555,23 @@ impl Workspace {
         window.notify_text_input_changed(&self.focus);
         self.redraw(window, cx)
     }
+    fn scroll_word(&mut self, delta: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(self.active).and_then(File::word_mut) else {
+            return;
+        };
+        tab.scroll -= f32::from(delta.y) as f64 / tab.zoom;
+        tab.left -= f32::from(delta.x) as f64 / tab.zoom;
+        // AppKit's displayLayer callback stops the display link, waits for
+        // Metal scheduling, and restarts the link. Scroll on the running
+        // display link instead so successive deltas share a presentation.
+        #[cfg(target_os = "macos")]
+        {
+            let _ = window;
+            cx.notify();
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.redraw(window, cx);
+    }
     fn redraw(&self, window: &Window, cx: &mut Context<Self>) {
         cx.notify();
         #[cfg(not(any(windows, target_os = "macos")))]
@@ -778,13 +795,7 @@ impl Workspace {
                 }
             }))
             .on_scroll(cx.listener(|this, e: &ScrollEvent, w, cx| {
-                let delta = e.delta.pixel_delta(px(32.));
-                let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) else {
-                    return;
-                };
-                tab.scroll -= f32::from(delta.y) as f64 / tab.zoom;
-                tab.left -= f32::from(delta.x) as f64 / tab.zoom;
-                this.redraw(w, cx)
+                this.scroll_word(e.delta.pixel_delta(px(32.)), w, cx)
             }))
             .child(
                 canvas(
