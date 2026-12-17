@@ -55,7 +55,7 @@ impl Selection {
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
     }
-    fn select(&mut self, range: Range<usize>) {
+    pub fn select(&mut self, range: Range<usize>) {
         if self.range == range {
             return;
         }
@@ -121,9 +121,38 @@ impl Selection {
     }
 }
 
+// ASCII letters match either case. Other text matches exactly, so byte
+// offsets stay valid in the original string.
+pub fn find_all(text: &str, query: &str, limit: usize) -> Vec<Range<usize>> {
+    let (hay, needle) = (text.as_bytes(), query.as_bytes());
+    let mut hits = vec![];
+    let mut i = 0;
+    while !needle.is_empty() && i + needle.len() <= hay.len() && hits.len() < limit {
+        let end = i + needle.len();
+        if text.is_char_boundary(i)
+            && text.is_char_boundary(end)
+            && hay[i..end].eq_ignore_ascii_case(needle)
+        {
+            hits.push(i..end);
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    hits
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Glyph, Selection};
+    use super::{Glyph, Selection, find_all};
+    #[test]
+    fn find_ignores_ascii_case_and_keeps_utf8_boundaries() {
+        assert_eq!(find_all("Café CAFÉ café", "café", 10), [0..5, 12..17]);
+        assert_eq!(find_all("aaaa", "aa", 10), [0..2, 2..4]);
+        assert_eq!(find_all("aaaa", "aa", 1), [0..2]);
+        assert!(find_all("abc", "", 10).is_empty());
+        assert_eq!(find_all("頁頁", "頁", 10), [0..3, 3..6]);
+    }
     #[test]
     fn backwards_selection_keeps_ligatures_and_unicode_boundaries() {
         let mut selection = Selection {

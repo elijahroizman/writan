@@ -6,7 +6,10 @@ Run it on an otherwise idle desktop with psutil installed. Each run starts a
 fresh process with a fresh profile and the WRITAN_GPUI_PROBE workflow from
 src/probe.rs: open the fixture, insert text, scroll to the middle, save a DOCX
 copy and export plain text. A workbook fixture (.xlsx) runs the sheet
-workflow in probe.rs instead and checks the saved workbook and CSV. The
+workflow in probe.rs instead and checks the saved workbook and CSV. A PDF
+fixture runs the workflow in probe_pdf.rs: open, jump to the middle page,
+page through the whole file, draw an ink stroke, save and export the text.
+bench/pdf_fixtures.py writes a 300-page PDF and a scanned PDF for it. The
 driver alternates which build starts first.
 
 With --check it exits with status 1 when HEAD is clearly slower or heavier
@@ -45,8 +48,13 @@ THRESHOLDS = {
     "save": (0.50, 2.0),
     "export": (0.50, 2.0),
     "peakMiB": (0.05, 8.0),
+    # PDF only. scrollAll pages through the whole file, so a slower page
+    # render shows up once per page. rssScrolledMiB is the memory left after
+    # that scroll, which grows when off-screen pages keep their bitmaps.
+    "scrollAll": (0.25, 100.0),
+    "rssScrolledMiB": (0.05, 8.0),
 }
-UNITS = {"peakMiB": "MiB"}
+UNITS = {"peakMiB": "MiB", "rssScrolledMiB": "MiB"}
 
 
 def family_rss(pid):
@@ -59,8 +67,9 @@ def measure(root, fixture, binary, pages=7, words=866):
     root.mkdir()
     profile = root / "profile"
     profile.mkdir()
-    sheet = fixture.suffix == ".xlsx"
-    stem = root / ("sheet" if sheet else "word")
+    kind = {".xlsx": "sheet", ".pdf": "pdf"}.get(fixture.suffix, "word")
+    sheet = kind == "sheet"
+    stem = root / kind
     shutil.copyfile(fixture, stem.with_suffix(fixture.suffix))
     # The app keeps its probe profile next to the fixture. A fresh HOME also
     # gives every run an empty Mesa shader cache on Linux.
@@ -93,6 +102,12 @@ def measure(root, fixture, binary, pages=7, words=866):
                 return {"error": f"No result, exit={p.poll()}"}
             if "error" in result:
                 return result
+            if kind == "pdf":
+                text = stem.with_suffix(".txt").read_text(encoding="utf-8")
+                saved = stem.with_suffix(".saved.pdf").read_bytes()
+                if not saved.startswith(b"%PDF-") or b"/Ink" not in saved or not text.strip():
+                    return {"error": "Missing ink in the saved PDF or empty text"}
+                return dict(result, peakMiB=round(peak / 1048576, 2), words=len(text.split()))
             if sheet:
                 csv = stem.with_suffix(".csv").read_text(encoding="utf-8-sig")
                 with ZipFile(stem.with_suffix(".saved.xlsx")) as book:
@@ -119,6 +134,8 @@ def compare(rows):
     lines = ["| Metric | Base | Head | Change | Limit | Result |", "| --- | ---: | ---: | ---: | ---: | --- |"]
     regressions = []
     for metric, (relative, absolute) in THRESHOLDS.items():
+        if any(metric not in r for r in rows):
+            continue
         base = statistics.median(r[metric] for r in rows if r["kind"] == "base")
         head = statistics.median(r[metric] for r in rows if r["kind"] == "head")
         limit = max(base * relative, absolute)
@@ -157,7 +174,7 @@ def main():
                 sys.exit(f"{kind} run {i} failed: {trial['error']}. See {output / f'{kind}-{i}' / 'launch.log'}")
             rows.append(dict(kind=kind, run=i, **trial))
             (output / "measurements.json").write_text(json.dumps(rows, indent=2))
-            print({k: rows[-1][k] for k in ("kind", "run", *THRESHOLDS)}, flush=True)
+            print({k: rows[-1][k] for k in ("kind", "run", *THRESHOLDS) if k in rows[-1]}, flush=True)
             time.sleep(1)
     table, regressions = compare(rows)
     print(table)
