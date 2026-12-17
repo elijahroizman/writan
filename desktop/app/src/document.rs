@@ -45,6 +45,9 @@ pub struct Tab {
     pub hover: Option<crate::word_hover::Hover>,
     pub hover_generation: u64,
     pub link_boxes: Option<crate::word_hover::LinkBoxes>,
+    /// The link popover's address, and where it sits.
+    pub link_preview: Option<String>,
+    pub link_anchor: Option<(f64, f64, f64)>,
     /// Focus mode and typewriter scrolling, copied from the workspace.
     pub focus: crate::ui::word_focus::View,
 }
@@ -93,6 +96,8 @@ impl Tab {
             hover: None,
             hover_generation: 0,
             link_boxes: None,
+            link_preview: None,
+            link_anchor: None,
             focus: Default::default(),
         }
     }

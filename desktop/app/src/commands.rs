@@ -86,24 +86,21 @@ impl Workspace {
                 t.reveal(w);
             }
             "Find" | "Replace" => self.open_find(cmd == "Replace", w, cx),
+            "Link" => self.open_link(w, cx),
             _ if cmd.starts_with("Reply ") => {
                 let input = cx.new(|cx| InputState::new(w, cx));
                 input.focus_handle(cx).focus(w, cx);
                 self.dialog = Some((cmd.into(), input, None));
             }
-            "Size" | "Custom color" | "Equation" | "Comment" | "Link" | "T" | "B" | "L" | "R"
+            "Size" | "Custom color" | "Equation" | "Comment" | "T" | "B" | "L" | "R"
             | "Font:Custom font" | "Table:Custom table" | "Image width" | "Image height"
             | "Your name" => {
-                if matches!(cmd, "Comment" | "Link")
-                    && !v.state().has_selection
-                    && v.link().is_none()
-                {
+                if cmd == "Comment" && !v.state().has_selection {
                     return;
                 }
                 let s = v.state();
                 let margins = v.page_setup_state().margins_twips;
                 let value = match cmd {
-                    "Link" => v.link().unwrap_or_default(),
                     "Size" => format!("{}", s.size.unwrap_or(22) as f64 / 2.),
                     "Custom color" => s.color.unwrap_or_else(|| "000000".into()),
                     "T" | "B" | "L" | "R" => format!(
@@ -337,15 +334,9 @@ fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
             crate::word_comments::reply(v, &name[6..], author, &crate::word_author::now(), value)?;
         }
         "Link" => {
-            if value.is_empty() {
-                v.remove_link()
-            } else if value.contains(':') {
-                v.set_link(value)
-            } else if value.contains('@') {
-                v.set_link(&format!("mailto:{value}"))
-            } else {
-                v.set_link(&format!("https://{value}"))
-            }
+            // As on main, Apply needs an address; Remove is on the preview.
+            ensure!(!value.trim().is_empty(), "Paste or type a link");
+            v.set_link(&crate::word_link::normalize(value))
         }
         "Equation" => crate::word_commands::equation(v, value)?,
         "Your name" => {

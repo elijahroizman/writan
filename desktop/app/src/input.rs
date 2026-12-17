@@ -11,6 +11,7 @@ impl Tab {
             "control" | "shift" | "alt" | "platform" | "function"
         ) {
             self.hover = None;
+            self.link_preview = None;
         }
         // While cropping, Enter keeps the crop, Escape drops it, and typing waits.
         if self.crop.is_some() {

@@ -44,6 +44,7 @@ mod word_comments;
 mod word_crop;
 mod word_hover;
 mod word_keys;
+mod word_link;
 mod word_picture;
 mod word_pointer;
 mod word_print;
@@ -805,6 +806,7 @@ impl Workspace {
                     tab.marked = None;
                     tab.menu = None;
                     tab.hover = None;
+                    tab.link_preview = None;
                     this.focus.focus(w, cx);
                     let at = e.position - this.bounds.origin;
                     let width = f32::from(this.bounds.size.width).into();
@@ -830,12 +832,7 @@ impl Workspace {
                         },
                         width,
                     );
-                    if let Some(url) = link
-                        && ["https://", "http://", "mailto:"]
-                            .iter()
-                            .any(|s| url.starts_with(s))
-                        && !url.chars().any(char::is_control)
-                    {
+                    if let Some(url) = link.filter(|u| word_link::openable(u)) {
                         cx.open_url(&url);
                     }
                     // Double-clicking an equation opens it for editing, as on main.
@@ -884,6 +881,7 @@ impl Workspace {
             .on_scroll(cx.listener(|this, e: &ScrollEvent, w, cx| {
                 if let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) {
                     tab.hover = None;
+                    tab.link_preview = None;
                 }
                 if (e.modifiers.control || e.modifiers.platform)
                     && let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut)
@@ -930,6 +928,12 @@ impl Workspace {
                     .get(self.active)
                     .and_then(File::word)
                     .and_then(|t| self.crop_bar(t, cx)),
+            )
+            .children(
+                self.tabs
+                    .get(self.active)
+                    .and_then(File::word)
+                    .and_then(|t| self.link_popover(t, cx)),
             )
             .children(
                 self.tabs

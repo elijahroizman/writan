@@ -761,9 +761,25 @@ impl Workspace {
         ] {
             insert = insert.child(
                 row()
-                    .child(
-                        item(a, i, cx).when(a == "Link" && !s.has_selection, |s| s.opacity(0.35)),
-                    )
+                    .child(if a == "Link" && !s.has_selection {
+                        // A link needs words to sit on, as on main.
+                        row()
+                            .id("Link disabled")
+                            .h(px(28.))
+                            .flex_1()
+                            .px(px(7.))
+                            .gap(px(8.))
+                            .opacity(0.35)
+                            .text_color(rgb(SECONDARY))
+                            .child(icon(i).text_color(rgb(MUTED)))
+                            .child(a)
+                            .tooltip(|w, cx| {
+                                gpui_component::tooltip::Tooltip::new("Select some text to link")
+                                    .build(w, cx)
+                            })
+                    } else {
+                        item(a, i, cx)
+                    })
                     .child(item(b, j, cx)),
             );
         }
