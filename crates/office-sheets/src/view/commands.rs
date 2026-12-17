@@ -599,6 +599,20 @@ impl SheetsView {
         self.change_sheet(sheet, |v| crate::set_row_height(&mut v.doc, sheet, row, px.map(|p| p * 72.0 / 96.0)));
     }
 
+    /// Keeps the first `rows` rows and `cols` columns on screen while the rest scrolls.
+    /// Zero for both unfreezes. One undo step.
+    pub fn freeze(&mut self, sheet: usize, rows: u32, cols: u32) {
+        if sheet >= self.sheets().len() {
+            return;
+        }
+        let g = self.grid(sheet);
+        let (rows, cols) = (rows.min(g.rows.saturating_sub(1)), cols.min(g.cols.saturating_sub(1)));
+        if g.frozen == (rows, cols) {
+            return;
+        }
+        self.change_sheet(sheet, |v| crate::set_frozen(&mut v.doc, sheet, rows, cols));
+    }
+
     /// Inserts `n` rows above row `at` (or deletes `n` rows from it, for a negative `n`).
     pub fn shift_rows(&mut self, sheet: usize, at: u32, n: i64) {
         if n > 0 {
@@ -869,7 +883,7 @@ impl SheetsView {
                     .map(|x| x.styles.format(cell.style.unwrap_or(0)).number_format)
                     .unwrap_or_else(|| "General".into());
                 let display = crate::numfmt::format(&cell.value, &code, date_system).text;
-                text.push_str(&display);
+                push_tsv_field(&mut text, &display);
                 if let (Some(clipboard), Some(formulas)) = (&mut clipboard, &mut formulas) {
                     let at = CellRef::new(r, c);
                     if let Some(cell) = formulas.remove(&at) {
@@ -910,8 +924,10 @@ impl SheetsView {
             self.paste_clipboard(sheet, at, clipboard);
             return;
         }
-        let rows: Vec<Vec<&str>> =
-            text.trim_end_matches(['\n', '\r']).split('\n').map(|l| l.trim_end_matches('\r').split('\t').collect()).collect();
+        let rows = parse_tsv(text);
+        if rows.is_empty() {
+            return;
+        }
         let single = rows.len() == 1 && rows[0].len() == 1;
         let cells = if single {
             all_cells(at, 20_000)
@@ -923,7 +939,7 @@ impl SheetsView {
         };
         self.change_cells(sheet, &cells, |v, dest| {
             let (r, c) = if single { (0, 0) } else { (dest.row - at.start.row, dest.col - at.start.col) };
-            v.put_input(sheet, dest, rows[r as usize][c as usize]);
+            v.put_input(sheet, dest, &rows[r as usize][c as usize]);
         });
     }
 
@@ -1218,6 +1234,73 @@ fn all_cells(range: Range, max: usize) -> Vec<CellRef> {
         }
     }
     out
+}
+
+/// Writes a cell's text for the clipboard as Excel does: quoted, with its quotes doubled,
+/// when it holds a tab, a line break or a quote, so other apps read it as one cell.
+fn push_tsv_field(out: &mut String, field: &str) {
+    if field.contains(['\t', '\n', '\r', '"']) {
+        out.push('"');
+        out.push_str(&field.replace('"', "\"\""));
+        out.push('"');
+    } else {
+        out.push_str(field);
+    }
+}
+
+/// Splits tab-separated text from the clipboard into rows of cells. A cell that starts with
+/// a quote runs to its closing quote, across tabs and line breaks, with `""` for a quote, as
+/// Excel, LibreOffice and Google Sheets write cells that hold them. A quote that doesn't
+/// close a cell is kept as text. Line breaks at the end are dropped.
+pub(super) fn parse_tsv(text: &str) -> Vec<Vec<String>> {
+    let text = text.trim_end_matches(['\n', '\r']);
+    let mut rows = vec![];
+    let mut row = vec![];
+    let mut rest = text;
+    loop {
+        let mut field = String::new();
+        let mut quoted = false;
+        if let Some(body) = rest.strip_prefix('"') {
+            // Find the closing quote: one not doubled, followed by a tab, a line break or the end.
+            let mut out = String::new();
+            let mut chars = body.char_indices().peekable();
+            while let Some((i, ch)) = chars.next() {
+                if ch != '"' {
+                    out.push(ch);
+                    continue;
+                }
+                if matches!(chars.peek(), Some((_, '"'))) {
+                    chars.next();
+                    out.push('"');
+                    continue;
+                }
+                let after = &body[i + 1..];
+                if after.is_empty() || after.starts_with(['\t', '\n', '\r']) {
+                    field = out;
+                    rest = after;
+                    quoted = true;
+                }
+                break;
+            }
+        }
+        if !quoted {
+            let end = rest.find(['\t', '\n']).unwrap_or(rest.len());
+            field = rest[..end].trim_end_matches('\r').to_string();
+            rest = &rest[end..];
+        }
+        row.push(field);
+        let rest_trimmed = rest.strip_prefix('\r').unwrap_or(rest);
+        if let Some(r) = rest_trimmed.strip_prefix('\t') {
+            rest = r;
+        } else if let Some(r) = rest_trimmed.strip_prefix('\n') {
+            rows.push(std::mem::take(&mut row));
+            rest = r;
+        } else {
+            rows.push(row);
+            break;
+        }
+    }
+    rows
 }
 
 fn overlaps(a: &Range, b: &Range) -> bool {

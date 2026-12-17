@@ -112,7 +112,8 @@ def measure(root, fixture, binary, pages=7, words=866):
                     xml = b"".join(book.read(n) for n in book.namelist() if n.endswith(".xml"))
                 if "Unsaved draft 19" not in csv or b"Unsaved draft 19" not in xml:
                     return {"error": "Missing edit in the saved workbook or CSV"}
-                return dict(result, peakMiB=round(peak / 1048576, 2), csvBytes=len(csv))
+                # Typing twenty cells, each one drawn, is the sheet workflow's edit.
+                return dict(result, edit=result["type"], peakMiB=round(peak / 1048576, 2), csvBytes=len(csv))
             text = stem.with_suffix(".txt").read_text(encoding="utf-8-sig")
             with ZipFile(stem.with_suffix(".saved.docx")) as doc:
                 xml = doc.read("word/document.xml")

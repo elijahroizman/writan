@@ -838,6 +838,13 @@ impl Render for Workspace {
             .text_size(px(13.))
             .line_height(px(18.))
             .track_focus(&self.focus)
+            .when(self.sheet_ref().is_some(), |d| {
+                d.key_context(sheet::GRID_CONTEXT)
+            })
+            .on_action(cx.listener(|a, _: &sheet::GridTab, w, cx| a.sheet_grid_tab(false, w, cx)))
+            .on_action(
+                cx.listener(|a, _: &sheet::GridTabBack, w, cx| a.sheet_grid_tab(true, w, cx)),
+            )
             .on_action(cx.listener(|this, command: &menus::Command, w, cx| {
                 if this.dialog.is_none() {
                     this.action(command.0, w, cx);

@@ -303,7 +303,8 @@ fn clipboard_copies_formula_blocks_and_keeps_tab_separated_values() {
     v.set_input(0, CellRef::new(4, 4), "old");
 
     let (text, clipboard) = v.copy(0, Range { start: source, end: CellRef::new(2, 2) }, None);
-    assert_eq!(text, "12\t4\nline one\nline two\t\n");
+    // Quoted, so other apps keep the two lines in one cell.
+    assert_eq!(text, "12\t4\n\"line one\nline two\"\t\n");
     v.paste(0, Range { start: dest, end: dest }, &text, clipboard);
     assert_eq!(crate::formula(&v.doc, 0, dest).as_deref(), Some("C3+$A3+C$1+$A$1"));
     assert_eq!(v.cell_info(0, CellRef::new(3, 4)).input, "4");
@@ -1665,4 +1666,107 @@ fn sol_review_excel_regressions() {
         assert_eq!(v.cell_info(0, CellRef::new(0, 3)).display, "7");
         assert_eq!(v.cell_info(0, CellRef::new(0, 4)).display, "7");
     }
+}
+
+#[test]
+fn freezing_panes_saves_reopens_and_undoes() {
+    let mut v = SheetsView::blank(office_core::Kind::Sheets);
+    v.set_input(0, CellRef::new(0, 0), "Name");
+    v.freeze(0, 1, 2);
+    assert_eq!(v.grid(0).frozen, (1, 2));
+    let bytes = v.save().unwrap();
+    let xml = sheet_xml(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(
+        xml.contains(r#"<sheetViews><sheetView workbookViewId="0"><pane xSplit="2" ySplit="1" topLeftCell="C2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>"#),
+        "{xml}"
+    );
+    let mut again = SheetsView::open(&bytes, "frozen.xlsx").unwrap();
+    assert_eq!(again.grid(0).frozen, (1, 2));
+    // Only the top row, then none: the pane goes, the view stays.
+    again.freeze(0, 1, 0);
+    assert_eq!(again.grid(0).frozen, (1, 0));
+    let xml = sheet_xml(&again.save().unwrap(), "xl/worksheets/sheet1.xml");
+    assert!(xml.contains(r#"<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>"#), "{xml}");
+    again.freeze(0, 0, 0);
+    let xml = sheet_xml(&again.save().unwrap(), "xl/worksheets/sheet1.xml");
+    assert!(!xml.contains("<pane"), "{xml}");
+    assert!(again.undo());
+    assert_eq!(again.grid(0).frozen, (1, 0));
+}
+
+#[test]
+fn sorting_moves_rows_with_their_formulas_and_keeps_blanks_last() {
+    let mut v = SheetsView::blank(office_core::Kind::Sheets);
+    for (r, (name, n)) in [("Name", ""), ("pear", "3"), ("apple", ""), ("Fig", "1"), ("kiwi", "2")].iter().enumerate() {
+        v.set_input(0, CellRef::new(r as u32, 0), name);
+        v.set_input(0, CellRef::new(r as u32, 1), n);
+        let total = if r == 0 { "Total".to_string() } else { format!("=B{}*10", r + 1) };
+        v.set_input(0, CellRef::new(r as u32, 2), &total);
+    }
+    // One cell picks its block, less the header row.
+    let range = v.sort_range(0, CellRef::new(2, 1));
+    assert_eq!(range, Range { start: CellRef::new(1, 0), end: CellRef::new(4, 2) });
+    assert!(v.sort(0, range, 1, false));
+    let col = |v: &SheetsView, c: u32| (1..=4).map(|r| v.cell_info(0, CellRef::new(r, c)).display).collect::<Vec<_>>();
+    assert_eq!(col(&v, 0), ["Fig", "kiwi", "pear", "apple"]);
+    assert_eq!(col(&v, 2), ["10", "20", "30", "0"]);
+    assert_eq!(v.cell_info(0, CellRef::new(1, 2)).input, "=B2*10");
+    // Text sorts without case; descending keeps the blank last.
+    assert!(v.sort(0, range, 0, true));
+    assert_eq!(col(&v, 0), ["pear", "kiwi", "Fig", "apple"]);
+    assert!(v.undo());
+    assert_eq!(col(&v, 0), ["Fig", "kiwi", "pear", "apple"]);
+    // Merged cells across the range refuse.
+    v.toggle_merge(0, Range { start: CellRef::new(1, 0), end: CellRef::new(2, 0) });
+    assert!(!v.sort(0, range, 1, false));
+}
+
+#[test]
+fn filtering_hides_other_rows_saves_and_shows_them_again() {
+    let mut v = SheetsView::blank(office_core::Kind::Sheets);
+    for (r, fruit) in ["Fruit", "pear", "fig", "pear", "kiwi"].iter().enumerate() {
+        v.set_input(0, CellRef::new(r as u32, 0), fruit);
+    }
+    let range = Range { start: CellRef::new(0, 0), end: CellRef::new(4, 0) };
+    v.filter(0, range, 0, Some("pear"));
+    let heights = |v: &mut SheetsView| (0..5).map(|r| v.grid(0).height(r) > 0.).collect::<Vec<_>>();
+    assert_eq!(heights(&mut v), [true, true, false, true, false]);
+    let bytes = v.save().unwrap();
+    let xml = sheet_xml(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(
+        xml.contains(
+            r#"<autoFilter ref="A1:A5"><filterColumn colId="0"><filters><filter val="pear"/></filters></filterColumn></autoFilter>"#
+        ),
+        "{xml}"
+    );
+    assert!(xml.contains(r#"<row hidden="1" r="3">"#), "{xml}");
+    let mut again = SheetsView::open(&bytes, "filtered.xlsx").unwrap();
+    assert_eq!(again.filter_range(0), Some(range));
+    assert_eq!(heights(&mut again), [true, true, false, true, false]);
+    again.filter(0, range, 0, None);
+    assert_eq!(heights(&mut again), [true; 5]);
+    assert_eq!(again.filter_range(0), None);
+    assert!(again.undo());
+    assert_eq!(heights(&mut again), [true, true, false, true, false]);
+}
+
+#[test]
+fn clipboard_text_quotes_cells_with_tabs_breaks_and_quotes_as_excel_does() {
+    use super::commands::parse_tsv;
+    // Excel and LibreOffice write these; Windows apps end lines with CR LF.
+    assert_eq!(parse_tsv("a\tb\r\nc\td\r\n"), [vec!["a", "b"], vec!["c", "d"]]);
+    assert_eq!(parse_tsv("\"two\nlines\"\tx\n\"say \"\"hi\"\"\"\t\n"), [vec!["two\nlines", "x"], vec!["say \"hi\"", ""]]);
+    // A quote that doesn't close a cell is text.
+    assert_eq!(parse_tsv("\"6\" ruler\t2"), [vec!["\"6\" ruler", "2"]]);
+    assert_eq!(parse_tsv("only"), [vec!["only"]]);
+    // Copying writes the same, and pasting it back gives the cells.
+    let mut v = SheetsView::blank(office_core::Kind::Sheets);
+    v.set_input(0, CellRef::new(0, 0), "two\nlines");
+    v.set_input(0, CellRef::new(0, 1), "say \"hi\"");
+    let range = Range { start: CellRef::new(0, 0), end: CellRef::new(0, 1) };
+    let (text, _) = v.copy(0, range, None);
+    assert_eq!(text, "\"two\nlines\"\t\"say \"\"hi\"\"\"\n");
+    v.paste(0, Range { start: CellRef::new(2, 0), end: CellRef::new(2, 0) }, &text, None);
+    assert_eq!(v.cell_info(0, CellRef::new(2, 0)).input, "two\nlines");
+    assert_eq!(v.cell_info(0, CellRef::new(2, 1)).input, "say \"hi\"");
 }

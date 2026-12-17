@@ -622,10 +622,14 @@ impl Workspace {
         let Some(g) = s.cached_grid(st.sheet) else {
             return vec![];
         };
+        let pane = sheet::Pane::new(g, z, n.offset);
         let rect = |r: u32, c: u32| {
-            let x = HEAD_W + (g.x(c) - n.offset.0) * z;
-            let y = HEAD_H + (g.y(r) - n.offset.1) * z;
-            (x, y, g.width(c) * z, g.height(r) * z)
+            (
+                pane.sx(g.x(c)),
+                pane.sy(g.y(r)),
+                g.width(c) * z,
+                g.height(r) * z,
+            )
         };
         let mut out = vec![];
         let info = s.info();
@@ -638,16 +642,31 @@ impl Workspace {
         {
             let (x, y, w, h) = rect(e.at.row, e.at.col);
             let size = (info.size.max(1.) * 96. / 72. * z).max(11.);
-            // Wide enough for what is typed, as the web editor's box grows.
+            // Wide enough for what is typed without wrapping, as main's box grows
+            // to fit its text. Measured in the font the box types in.
+            let face = crate::paint::face(
+                info.font.as_deref().unwrap_or("Calibri"),
+                info.bold,
+                info.italic,
+            );
+            let sys = cx.text_system();
+            let id = sys.resolve_font(&face);
             let longest = e
                 .input
                 .read(cx)
                 .value()
                 .lines()
-                .map(|l| l.chars().count())
-                .max()
-                .unwrap_or(0);
-            let w = w.max(longest as f64 * size * 0.62 + 12.).min(640.);
+                .map(|l| {
+                    l.chars()
+                        .map(|c| {
+                            sys.advance(id, px(size as f32), c)
+                                .map_or(size * 0.6, |a| f32::from(a.width) as f64)
+                        })
+                        .sum::<f64>()
+                })
+                .fold(0., f64::max);
+            // The text box pads its text on both sides inside the border.
+            let w = w.max(longest + 36.).min(640.);
             out.push(
                 div()
                     .absolute()
@@ -656,6 +675,9 @@ impl Workspace {
                     .min_w(px(w as f32))
                     .min_h(px(h as f32))
                     .max_w(px(640.))
+                    .font_family(face.family)
+                    .font_weight(face.weight)
+                    .when(info.italic, |d| d.italic())
                     .bg(white())
                     .border_2()
                     .border_color(rgb(BLUE))
@@ -1410,6 +1432,13 @@ impl Workspace {
                             SheetCmd::DeleteCols,
                             cx,
                         )),
+                )
+                .child(
+                    menu_button("freeze", |at| SheetCmd::Pick(Pick::Freeze, at), cx)
+                        .px(px(7.))
+                        .gap(px(8.))
+                        .child(icon("PanelTop").text_color(rgb(MUTED)))
+                        .child("Freeze"),
                 )
                 .child(row().gap(px(6.)).child(rows_field).child(cols_field)),
         );
@@ -2259,197 +2288,226 @@ fn paint_sheet(n: &mut Native, b: Bounds<Pixels>, window: &mut Window, cx: &mut 
     let x = offset.0.clamp(0., (g.x(g.cols) - w).max(0.));
     let y = offset.1.clamp(0., (g.y(g.rows) - h).max(0.));
     *offset = (x, y);
-    let c0 = sheet::index_at(g.cols, x, |i| g.x(i));
+    let pane = sheet::Pane::new(g, z, *offset);
+    let (fx, fy) = pane.frozen;
+    let (fr, fc) = pane.lines;
+    let c0 = sheet::index_at(g.cols, x + fx, |i| g.x(i)).max(fc);
     let c1 = (sheet::index_at(g.cols, x + w, |i| g.x(i)) + 1).min(g.cols);
-    let r0 = sheet::index_at(g.rows, y, |i| g.y(i));
+    let r0 = sheet::index_at(g.rows, y + fy, |i| g.y(i)).max(fr);
     let r1 = (sheet::index_at(g.rows, y + h, |i| g.y(i)) + 1).min(g.rows);
+    // Each pane: its rows and columns, where it is scrolled to, and its part of
+    // the canvas. Frozen rows and columns stay put while the rest scrolls.
+    let (left, top) = (HEAD_W + fx * z, HEAD_H + fy * z);
+    let area = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        Bounds::new(
+            b.origin + point(px(x0 as f32), px(y0 as f32)),
+            size(px((x1 - x0).max(0.) as f32), px((y1 - y0).max(0.) as f32)),
+        )
+    };
+    let mut panes = vec![(r0..r1, c0..c1, (x, y), area(left, top, width, height))];
+    if fr > 0 {
+        panes.push((0..fr, c0..c1, (x, 0.), area(left, HEAD_H, width, top)));
+    }
+    if fc > 0 {
+        panes.push((r0..r1, 0..fc, (0., y), area(HEAD_W, top, left, height)));
+    }
+    if fr > 0 && fc > 0 {
+        panes.push((0..fr, 0..fc, (0., 0.), area(HEAD_W, HEAD_H, left, top)));
+    }
+    let pictures = s.pictures(sheet);
+    let view = s.charts(sheet);
+    for (i, (rows, cols, (sx, sy), clip)) in panes.into_iter().enumerate() {
+        let scene = s.paint(&mut host, sheet, rows.start, rows.end, cols.start, cols.end);
+        styles.extend(s.new_styles());
+        s.grid(sheet);
+        let g = s.cached_grid(sheet).expect("grid worked out above");
+        let origin_at = b.origin
+            + point(
+                px(((HEAD_W / z - sx) * z) as f32),
+                px(((HEAD_H / z - sy) * z) as f32),
+            );
+        if i == 0 {
+            *origin = origin_at;
+        }
+        // The part of the sheet this pane shows, for skipping what is off it.
+        let (vx, vy) = (
+            if cols.start < fc { 0. } else { x + fx },
+            if rows.start < fr { 0. } else { y + fy },
+        );
+        let (vw, vh) = (
+            if cols.start < fc { fx } else { w - fx },
+            if rows.start < fr { fy } else { h - fy },
+        );
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            let origin = origin_at;
+            let mut p = Painter {
+                window,
+                cx: &mut *cx,
+                origin,
+                scale: z,
+            };
+            p.items(&scene.items, styles, s.doc());
+            // Pictures, back to front.
+            for pic in &pictures {
+                if pic.x + pic.w < vx || pic.x > vx + vw || pic.y + pic.h < vy || pic.y > vy + vh {
+                    continue;
+                }
+                let item = office_engine::display::Item::Image {
+                    x: pic.x,
+                    y: pic.y,
+                    w: pic.w,
+                    h: pic.h,
+                    media: pic.media.clone(),
+                    crop: pic.crop,
+                    id: None,
+                };
+                paint_picture(&mut p, s, &item);
+            }
+            let range = sel.range();
+            let (a, bb) = (g.x(range.start.col), g.y(range.start.row));
+            let (sw, sh) = (g.x(range.end.col + 1) - a, g.y(range.end.row + 1) - bb);
+            if range.start != range.end {
+                p.rect(a, bb, sw, sh, rgba(0x4084ed18));
+            }
+            p.outline(a, bb, sw, sh);
+            let (fr, fc) = sel.focus;
+            if range.start != range.end {
+                let (fx, fy) = (g.x(fc), g.y(fr));
+                p.outline(fx, fy, g.x(fc + 1) - fx, g.y(fr + 1) - fy);
+            }
+            // References in the formula being typed, in their colors.
+            if let Some(e) = &s.edit {
+                let text = e.input.read(p.cx).value().to_string();
+                let here = s.sheets()[sheet].name.to_lowercase();
+                for (i, r) in formula::refs_in(&text).into_iter().enumerate() {
+                    let on_sheet = match &r.sheet {
+                        Some(name) => name.to_lowercase() == here,
+                        None => e.sheet == sheet,
+                    };
+                    if !on_sheet {
+                        continue;
+                    }
+                    let color = rgb(formula::REF_COLORS[i % formula::REF_COLORS.len()]);
+                    let (rx, ry) = (g.x(r.c0), g.y(r.r0));
+                    let (rw, rh) = (g.x(r.c1 + 1) - rx, g.y(r.r1 + 1) - ry);
+                    let mut fill = color;
+                    fill.a = 0.08;
+                    p.rect(rx, ry, rw, rh, fill);
+                    p.outline_color(rx, ry, rw, rh, color);
+                }
+            }
+            if s.edit.is_none() && s.chart.is_none() {
+                let handle = 7. / z;
+                p.rect(
+                    a + sw - handle / 2.,
+                    bb + sh - handle / 2.,
+                    handle,
+                    handle,
+                    rgb(0x316ada),
+                );
+            }
+            if let Some(Drag::Fill {
+                target: Some(t), ..
+            }) = s.drag
+            {
+                let (tx, ty) = (g.x(t.start.col), g.y(t.start.row));
+                p.dashed(tx, ty, g.x(t.end.col + 1) - tx, g.y(t.end.row + 1) - ty);
+            }
+            for (index, cv) in view.iter().enumerate() {
+                let (a, bb, cw, ch) = match s.drag {
+                    Some(Drag::Chart { index: j, to, .. }) if j == index => to,
+                    _ => (cv.x, cv.y, cv.w, cv.h),
+                };
+                if a + cw < vx || a > vx + vw || bb + ch < vy || bb > vy + vh {
+                    continue;
+                }
+                p.rect(a, bb, cw, ch, rgb(0xffffff));
+                if let Some((item, chart_styles)) = office_slides::view::paint_sheet_chart(
+                    &mut host,
+                    s.doc(),
+                    s.sheets(),
+                    &s.sheets()[sheet].charts[index],
+                    cw,
+                    ch,
+                ) {
+                    p.origin = p.point(a, bb);
+                    p.items(&[item], &chart_styles, s.doc());
+                    p.origin = origin;
+                } else {
+                    p.label(a + cw / 2., bb + ch / 2., "Chart preview unavailable")
+                }
+                if s.chart == Some(index) {
+                    p.outline(a, bb, cw, ch);
+                    let hs = 8. / z;
+                    for hd in Handle::all() {
+                        let (fx, fy) = hd.at();
+                        let (hx, hy) = (a + cw * fx, bb + ch * fy);
+                        p.rect(hx - hs / 2., hy - hs / 2., hs, hs, rgb(0xffffff));
+                        p.outline_color(hx - hs / 2., hy - hs / 2., hs, hs, rgb(0x316ada));
+                    }
+                }
+            }
+        });
+    }
     let mut p = Painter {
         window,
         cx,
         origin: b.origin,
         scale: z,
     };
-    *origin = p.point(HEAD_W / z - x, HEAD_H / z - y);
-    p.origin = *origin;
-    let clip = Bounds::new(
-        b.origin + point(px(HEAD_W as f32), px(HEAD_H as f32)),
-        size(
-            px((width - HEAD_W).max(0.) as f32),
-            px((height - HEAD_H).max(0.) as f32),
-        ),
-    );
-    let content_mask = ContentMask { bounds: clip };
-    let t0 = std::time::Instant::now();
-    let scene = s.paint(&mut host, sheet, r0, r1, c0, c1);
-    let t_paint = t0.elapsed();
-    styles.extend(s.new_styles());
-    let pictures = s.pictures(sheet);
-    let view = s.charts(sheet);
-    s.grid(sheet);
-    p.window.with_content_mask(Some(content_mask), |window| {
-        let mut p = Painter {
-            window,
-            cx: p.cx,
-            origin: *origin,
-            scale: z,
-        };
-        let t1 = std::time::Instant::now();
-        p.items(&scene.items, styles, s.doc());
-        eprintln!(
-            "PROFILE engine={:?} items={:?} n={}",
-            t_paint,
-            t1.elapsed(),
-            scene.items.len()
-        );
-        // Pictures, back to front.
-        for pic in &pictures {
-            if pic.x + pic.w < x || pic.x > x + w || pic.y + pic.h < y || pic.y > y + h {
-                continue;
-            }
-            let item = office_engine::display::Item::Image {
-                x: pic.x,
-                y: pic.y,
-                w: pic.w,
-                h: pic.h,
-                media: pic.media.clone(),
-                crop: pic.crop,
-                id: None,
-            };
-            paint_picture(&mut p, s, &item);
-        }
-        let g = s.cached_grid(sheet).expect("grid worked out above");
-        let range = sel.range();
-        let (a, bb) = (g.x(range.start.col), g.y(range.start.row));
-        let (sw, sh) = (g.x(range.end.col + 1) - a, g.y(range.end.row + 1) - bb);
-        if range.start != range.end {
-            p.rect(a, bb, sw, sh, rgba(0x4084ed18));
-        }
-        p.outline(a, bb, sw, sh);
-        let (fr, fc) = sel.focus;
-        if range.start != range.end {
-            let (fx, fy) = (g.x(fc), g.y(fr));
-            p.outline(fx, fy, g.x(fc + 1) - fx, g.y(fr + 1) - fy);
-        }
-        // References in the formula being typed, in their colors.
-        if let Some(e) = &s.edit {
-            let text = e.input.read(p.cx).value().to_string();
-            let here = s.sheets()[sheet].name.to_lowercase();
-            for (i, r) in formula::refs_in(&text).into_iter().enumerate() {
-                let on_sheet = match &r.sheet {
-                    Some(name) => name.to_lowercase() == here,
-                    None => e.sheet == sheet,
-                };
-                if !on_sheet {
-                    continue;
-                }
-                let color = rgb(formula::REF_COLORS[i % formula::REF_COLORS.len()]);
-                let (rx, ry) = (g.x(r.c0), g.y(r.r0));
-                let (rw, rh) = (g.x(r.c1 + 1) - rx, g.y(r.r1 + 1) - ry);
-                let mut fill = color;
-                fill.a = 0.08;
-                p.rect(rx, ry, rw, rh, fill);
-                p.outline_color(rx, ry, rw, rh, color);
-            }
-        }
-        if s.edit.is_none() && s.chart.is_none() {
-            let handle = 7. / z;
-            p.rect(
-                a + sw - handle / 2.,
-                bb + sh - handle / 2.,
-                handle,
-                handle,
-                rgb(0x316ada),
-            );
-        }
-        if let Some(Drag::Fill {
-            target: Some(t), ..
-        }) = s.drag
-        {
-            let (tx, ty) = (g.x(t.start.col), g.y(t.start.row));
-            p.dashed(tx, ty, g.x(t.end.col + 1) - tx, g.y(t.end.row + 1) - ty);
-        }
-        for (index, cv) in view.iter().enumerate() {
-            let (a, bb, cw, ch) = match s.drag {
-                Some(Drag::Chart { index: j, to, .. }) if j == index => to,
-                _ => (cv.x, cv.y, cv.w, cv.h),
-            };
-            if a + cw < x || a > x + w || bb + ch < y || bb > y + h {
-                continue;
-            }
-            p.rect(a, bb, cw, ch, rgb(0xffffff));
-            if let Some((item, chart_styles)) = office_slides::view::paint_sheet_chart(
-                &mut host,
-                s.doc(),
-                s.sheets(),
-                &s.sheets()[sheet].charts[index],
-                cw,
-                ch,
-            ) {
-                p.origin = p.point(a, bb);
-                p.items(&[item], &chart_styles, s.doc());
-                p.origin = *origin;
-            } else {
-                p.label(a + cw / 2., bb + ch / 2., "Chart preview unavailable")
-            }
-            if s.chart == Some(index) {
-                p.outline(a, bb, cw, ch);
-                let hs = 8. / z;
-                for hd in Handle::all() {
-                    let (fx, fy) = hd.at();
-                    let (hx, hy) = (a + cw * fx, bb + ch * fy);
-                    p.rect(hx - hs / 2., hy - hs / 2., hs, hs, rgb(0xffffff));
-                    p.outline_color(hx - hs / 2., hy - hs / 2., hs, hs, rgb(0x316ada));
-                }
-            }
-        }
-    });
-    let mut p = Painter {
-        window: p.window,
-        cx: p.cx,
-        origin: *origin,
-        scale: z,
-    };
+    // The lines that frozen rows and columns end at.
+    let edge = rgb(0xb8bcc4);
+    if fr > 0 {
+        p.rect(0., top / z, width / z, 1. / z, edge);
+    }
+    if fc > 0 {
+        p.rect(left / z, 0., 1. / z, height / z, edge);
+    }
+    // Headers, in canvas units over the zoom: scrolled lines first, then the
+    // frozen ones over them.
+    let drag = s.drag;
     let g = s.grid(sheet);
     let range = sel.range();
     let bg = rgb(0xffffff);
     let line = rgb(0xe4e5e8);
     let chosen = rgb(SELECTED);
-    p.rect(x - HEAD_W / z, y - HEAD_H / z, width / z, HEAD_H / z, bg);
-    for i in c0..c1 {
-        if g.width(i) > 0. {
+    let (hw, hh) = (HEAD_W / z, HEAD_H / z);
+    p.rect(0., 0., width / z, hh, bg);
+    for i in (c0..c1).chain(0..fc) {
+        let (at, size) = (pane.sx(g.x(i)) / z, g.width(i));
+        if size > 0. {
+            if i < fc {
+                p.rect(at, 0., size, hh, bg)
+            }
             if (range.start.col..=range.end.col).contains(&i) {
-                p.rect(g.x(i), y - HEAD_H / z, g.width(i), HEAD_H / z, chosen)
+                p.rect(at, 0., size, hh, chosen)
             }
-            p.rect(g.x(i + 1), y - HEAD_H / z, 1. / z, HEAD_H / z, line);
-            p.label(
-                g.x(i) + g.width(i) / 2.,
-                y - HEAD_H / 2. / z,
-                &CellRef::column_name(i),
-            )
+            p.rect(at + size, 0., 1. / z, hh, line);
+            p.label(at + size / 2., hh / 2., &CellRef::column_name(i))
         }
     }
-    p.rect(x - HEAD_W / z, y - HEAD_H / z, HEAD_W / z, height / z, bg);
-    for i in r0..r1 {
-        if g.height(i) > 0. {
+    p.rect(0., 0., hw, height / z, bg);
+    for i in (r0..r1).chain(0..fr) {
+        let (at, size) = (pane.sy(g.y(i)) / z, g.height(i));
+        if size > 0. {
+            if i < fr {
+                p.rect(0., at, hw, size, bg)
+            }
             if (range.start.row..=range.end.row).contains(&i) {
-                p.rect(x - HEAD_W / z, g.y(i), HEAD_W / z, g.height(i), chosen)
+                p.rect(0., at, hw, size, chosen)
             }
-            p.rect(x - HEAD_W / z, g.y(i + 1), HEAD_W / z, 1. / z, line);
-            p.label(
-                x - HEAD_W / 2. / z,
-                g.y(i) + g.height(i) / 2.,
-                &(i + 1).to_string(),
-            )
+            p.rect(0., at + size, hw, 1. / z, line);
+            p.label(hw / 2., at + size / 2., &(i + 1).to_string())
         }
     }
-    p.rect(x - HEAD_W / z, y, width / z, 1. / z, line);
-    p.rect(x, y - HEAD_H / z, 1. / z, height / z, line);
-    match s.drag {
+    p.rect(0., hh, width / z, 1. / z, line);
+    p.rect(hw, 0., 1. / z, height / z, line);
+    match drag {
         Some(Drag::Column { edge, .. }) => {
-            p.rect(edge, y - HEAD_H / z, 1.5 / z, height / z, rgb(0x316ada))
+            p.rect(pane.sx(edge) / z, 0., 1.5 / z, height / z, rgb(0x316ada))
         }
         Some(Drag::Row { edge, .. }) => {
-            p.rect(x - HEAD_W / z, edge, width / z, 1.5 / z, rgb(0x316ada))
+            p.rect(0., pane.sy(edge) / z, width / z, 1.5 / z, rgb(0x316ada))
         }
         _ => {}
     }

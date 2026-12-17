@@ -151,7 +151,7 @@ impl SheetsView {
 
     /// The block of filled cells around `at`, as Excel picks it for a table: cells touching,
     /// even at a corner, count as one block.
-    fn current_region(&self, sheet: usize, at: CellRef) -> Range {
+    pub(super) fn current_region(&self, sheet: usize, at: CellRef) -> Range {
         let mut r = Range { start: at, end: at };
         let Some(s) = self.sheets().get(sheet) else { return r };
         let filled = |row: u32, col: u32| !s.value(CellRef::new(row, col)).is_empty();
