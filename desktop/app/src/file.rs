@@ -108,7 +108,35 @@ pub enum Model {
     Picture(Box<Picture<PictureImage>>),
 }
 
+pub struct NotesEditor {
+    pub slide: usize,
+    pub state: Entity<EditorState>,
+    pub _changes: Subscription,
+}
+#[derive(Default)]
+pub struct NotesPane {
+    pub hidden: bool,
+    pub show_short: bool,
+    pub editor: Option<Box<NotesEditor>>,
+}
+impl NotesPane {
+    pub fn open(&self, w: &Window) -> bool {
+        !self.hidden && (w.viewport_size().height >= px(720.) || self.show_short)
+    }
+    pub fn toggle(&mut self, w: &Window) {
+        if w.viewport_size().height < px(720.) {
+            self.show_short = !self.open(w);
+            self.hidden = false;
+        } else {
+            self.hidden = !self.hidden
+        }
+        if !self.open(w) {
+            self.editor = None
+        }
+    }
+}
 pub struct Native {
+    pub notes: NotesPane,
     pub links: crate::links::Links,
     pub draft: crate::recovery::Draft,
     pub sharing: Option<crate::sharing::Live>,
@@ -309,6 +337,7 @@ impl File {
             _ => None,
         };
         Ok(Self::Other(Box::new(Native {
+            notes: Default::default(),
             model,
             name: name.into(),
             path: path.map(Path::to_owned),

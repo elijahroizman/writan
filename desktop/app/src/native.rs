@@ -8,6 +8,12 @@ impl Workspace {
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return;
         };
+        if cmd == "Toggle notes" {
+            n.notes.toggle(w);
+            self.focus.focus(w, cx);
+            cx.notify();
+            return;
+        }
         if matches!(cmd, "Add text" | "Add initials" | "Date")
             && matches!(&n.model,Model::Picture(p) if p.pdf())
         {
@@ -1208,6 +1214,7 @@ mod tests {
 
     fn native(model: Model) -> Native {
         Native {
+            notes: Default::default(),
             model,
             name: String::new(),
             path: None,

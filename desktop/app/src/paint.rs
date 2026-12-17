@@ -931,7 +931,7 @@ impl Native {
             Model::Slides(v) => {
                 let (w, h) = v.size();
                 if self.fit {
-                    self.zoom = ((width - 48.) / w).min((height - 48.) / h).clamp(0.1, 4.)
+                    self.zoom = ((width - 72.) / w).min((height - 80.) / h).clamp(0.1, 4.)
                 }
                 let z = self.zoom;
                 p.scale = z;
@@ -941,6 +941,15 @@ impl Native {
                 self.offset.1 = self.offset.1.clamp(0., (h - height / z).max(0.));
                 self.origin = p.point(dx - self.offset.0, dy - self.offset.1);
                 p.origin = self.origin;
+                p.window.paint_drop_shadows(
+                    Bounds::new(p.origin, size(p.px(w), p.px(h))),
+                    Corners::default(),
+                    &[
+                        BoxShadow::new(px(0.), px(2.), rgba(0x0000001f).into()).blur_radius(px(6.)),
+                        BoxShadow::new(px(0.), px(14.), rgba(0x0000002e).into())
+                            .blur_radius(px(36.)),
+                    ],
+                );
                 p.rect(0., 0., w, h, rgb(0xffffff));
                 let scene = v.paint(&mut host, v.selection().active);
                 self.styles.extend(v.new_styles());

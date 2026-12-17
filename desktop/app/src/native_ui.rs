@@ -31,6 +31,46 @@ impl Workspace {
         {
             pages.sync(p, if n.fit { 0. } else { n.zoom });
         }
+        if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
+            && let Model::Slides(v) = &n.model
+        {
+            let slide = v.selection().active;
+            if n.notes.open(w) {
+                let value = office_slides::notes_text(&v.doc, slide);
+                if n.notes
+                    .editor
+                    .as_ref()
+                    .is_none_or(|e| e.slide != slide || e.state.read(cx).value().as_str() != value)
+                {
+                    use gpui_component::input::{EditorState, InputEvent};
+                    let state = cx.new(|cx| {
+                        EditorState::new(w, cx)
+                            .line_number(false)
+                            .soft_wrap(true)
+                            .placeholder("Click to add speaker notes")
+                            .default_value(value)
+                    });
+                    let changes = cx.subscribe(&state, move |a, editor, event: &InputEvent, cx| {
+                        if matches!(event, InputEvent::Change)
+                            && let Some(tab) = a.tabs.get_mut(a.active).and_then(File::native)
+                            && tab.notes.editor.as_ref().is_some_and(|e| e.state == editor)
+                            && let Model::Slides(v) = &mut tab.model
+                            && v.selection().active == slide
+                        {
+                            v.set_notes(slide, &editor.read(cx).value());
+                            cx.notify()
+                        }
+                    });
+                    n.notes.editor = Some(Box::new(file::NotesEditor {
+                        slide,
+                        state,
+                        _changes: changes,
+                    }));
+                }
+            } else {
+                n.notes.editor = None
+            }
+        }
         let tab = &self.tabs[self.active];
         w.set_window_title(&format!("{} — Writan", tab.title()));
         let File::Other(n) = tab else { unreachable!() };
@@ -312,25 +352,24 @@ impl Workspace {
             }
             Model::Slides(v) => {
                 list = Some(("Slide", v.selection().active, v.slides().len()));
-                let notes = office_slides::notes_text(&v.doc, v.selection().active);
                 content = content
                     .flex()
                     .flex_col()
                     .child(div().flex_1().min_h_0().child(self.native_canvas(cx)))
-                    .child(
-                        card("Notes").h(px(132.)).child(
-                            button("Notes", cx)
-                                .h(px(88.))
-                                .items_start()
-                                .px(px(8.))
-                                .overflow_hidden()
-                                .child(if notes.is_empty() {
-                                    "Click to add speaker notes".to_owned()
-                                } else {
-                                    notes
-                                }),
-                        ),
-                    );
+                    .when_some(n.notes.editor.as_ref(), |e, notes| {
+                        e.child(
+                            card("Notes").mt(px(10.)).h(px(132.)).flex_none().child(
+                                div().flex_1().min_h_0().overflow_hidden().child(
+                                    gpui_component::input::Editor::new(&notes.state)
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .font_family("Inter")
+                                        .text_size(px(13.))
+                                        .size_full(),
+                                ),
+                            ),
+                        )
+                    });
                 let index = v.selection().active;
                 let slide = &v.slides()[index];
                 let transition = office_slides::transition(slide)
@@ -1145,7 +1184,21 @@ impl Workspace {
             } else {
                 format!("{:.0}%", n.zoom * 100.)
             }))
-            .child(tool("Plus", "Plus", cx));
+            .child(tool("Plus", "Plus", cx))
+            .when(matches!(n.model, Model::Slides(_)), |e| {
+                e.child(
+                    tool("Toggle notes", "StickyNote", cx)
+                        .when(n.notes.open(w), |e| {
+                            e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE))
+                        })
+                        .tooltip(|w, cx| {
+                            gpui_component::tooltip::Tooltip::new("Speaker notes").build(w, cx)
+                        }),
+                )
+                .child(tool("Play from this slide", "Play", cx).tooltip(|w, cx| {
+                    gpui_component::tooltip::Tooltip::new("Play from this slide").build(w, cx)
+                }))
+            });
         body.child(center.child(content).child(footer))
             .when(right, |b| b.child(panel))
     }

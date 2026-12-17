@@ -651,6 +651,21 @@ impl Workspace {
             }
             return;
         }
+        if let Some(File::Other(n)) = self.tabs.get(self.active)
+            && let Some(notes) = &n.notes.editor
+            && notes.state.focus_handle(cx).is_focused(w)
+        {
+            if key.key == "escape" {
+                self.focus.focus(w, cx);
+                cx.stop_propagation();
+                return;
+            }
+            if !((key.modifiers.control || key.modifiers.platform)
+                && matches!(key.key.as_str(), "s" | "w" | "o" | "n" | "k"))
+            {
+                return;
+            }
+        }
         if let Some(bar) = &self.find {
             if key.key == "escape" {
                 self.close_find(w, cx);
