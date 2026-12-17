@@ -81,6 +81,14 @@ least two frames before it fails. In A/A runs on CI, with one binary as both
 builds, the medians never moved by more than one frame, 0.08 ms for save and
 export, or 0.16 MiB for peak RSS.
 
+A deck fixture runs the deck workflow instead: open, retype the first slide's
+title, switch through ten slides with each one drawn, save a PPTX copy and
+export a PDF.
+
+```sh
+python3 desktop/app/bench/desktop.py out tests/stress/perf/generated/normal-deck.pptx old/writan new/writan --check
+```
+
 `bench/keyboard.py` measures key-to-screen latency on Windows. It types
 letters and Backspace into fresh processes of two or more builds and times
 each key from injection to the DXGI desktop timestamp of the first changed
@@ -106,8 +114,13 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
 - Word uses `WordView` from `crates/office-word` (`src/document.rs`,
   `src/input.rs`). `src/paint.rs` paints the engine's display list, and text
   is measured through GPUI's text system.
-- Sheets and slides use the view models in `crates/office-sheets` and
-  `crates/office-slides` (`src/native.rs`, `src/native_ui.rs`).
+- Sheets use the view model in `crates/office-sheets` (`src/sheet.rs`,
+  `src/sheet_ui.rs`).
+- Slides use the view model in `crates/office-slides`. `src/slides.rs` holds
+  the typed `SlideCmd` commands and dialogs, `src/slides_canvas.rs` the
+  canvas, handles and gestures, `src/slides_keys.rs` keys and input methods,
+  `src/slides_ui.rs` the strip, inspector and menus, and
+  `src/presentation.rs` with `src/slides_builds.rs` the slideshow.
 - PDFs render with hayro. Edits are an operation list applied to the original
   bytes (`src/annotation.rs`, `src/forms.rs`, `src/flatten.rs`).
 - Markdown, plain text and TeX source use the editor from `gpui-component`.
@@ -141,8 +154,11 @@ on `main` with real files before a release.
   accessibility need wider coverage.
 - Sheets: the inspector, validation, conditional formatting, charts, selection
   gestures and keyboard behavior differ from the Tauri app.
-- Slides: video opens an external link. Playback effects, chart tools, layout
-  checks and presenter features are incomplete.
+- Slides: video opens in the browser. Pictures cannot be cropped. Charts
+  edit only their title. Slide text has no spelling underlines. Turned text
+  and pictures draw upright. The slideshow plays transitions as slides, fades
+  or wipes, and builds as Fly, Appear or a fade. Slides have no per-slide
+  history.
 - PDF: form editing covers single-line Western text, checkboxes, radio buttons
   and single-choice fields. Protected, signed and XFA forms are excluded.
   Connected annotations, cross-page selection, OCR and signing tools are
