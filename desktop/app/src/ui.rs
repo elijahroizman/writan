@@ -4,9 +4,10 @@ mod native_ui;
 pub mod palette;
 #[path = "sheet_ui.rs"]
 mod sheet_ui;
-pub(crate) mod slides_ui;
 #[path = "shortcuts.rs"]
 mod shortcuts;
+#[path = "slides_ui.rs"]
+pub(crate) mod slides_ui;
 #[path = "word_inspector.rs"]
 mod word_inspector;
 // Geometry and colors follow src/styles/app.css and the Word inspector.
@@ -117,15 +118,6 @@ fn field(cmd: &'static str, label: impl Into<SharedString>, cx: &Context<Workspa
         .justify_between()
         .child(label.into())
         .child(icon("ChevronDown").size(px(14.)).text_color(rgb(MUTED)))
-}
-fn tools(items: &[(&'static str, bool)], cx: &Context<Workspace>) -> Div {
-    row().gap(px(2.)).children(items.iter().map(|&(name, on)| {
-        button(name, cx)
-            .justify_center()
-            .flex_1()
-            .child(icon(name).text_color(rgb(if on { BLUE } else { SECONDARY })))
-            .when(on, |e| e.bg(rgb(0xe9f0ff)).text_color(rgb(BLUE)))
-    }))
 }
 fn item(cmd: &'static str, name: &'static str, cx: &Context<Workspace>) -> Button {
     button(cmd, cx)

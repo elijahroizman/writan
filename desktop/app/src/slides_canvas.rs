@@ -68,7 +68,8 @@ fn rotate_handle(b: &Boxed, zoom: f64) -> (f64, f64) {
 
 /// The handle under a point of the only selected object.
 pub fn handle_at(b: &Boxed, x: f64, y: f64, zoom: f64) -> Option<Option<(i8, i8)>> {
-    let near = |(hx, hy): (f64, f64)| (hx - x).abs() <= HANDLE / zoom && (hy - y).abs() <= HANDLE / zoom;
+    let near =
+        |(hx, hy): (f64, f64)| (hx - x).abs() <= HANDLE / zoom && (hy - y).abs() <= HANDLE / zoom;
     if near(rotate_handle(b, zoom)) {
         return Some(None);
     }
@@ -79,11 +80,25 @@ pub fn handle_at(b: &Boxed, x: f64, y: f64, zoom: f64) -> Option<Option<(i8, i8)
 }
 
 /// The box a resize drag gives. The opposite edge or corner stays put.
-pub fn resized(start: &Boxed, handle: (i8, i8), from: (f64, f64), to: (f64, f64), aspect: bool) -> Boxed {
+pub fn resized(
+    start: &Boxed,
+    handle: (i8, i8),
+    from: (f64, f64),
+    to: (f64, f64),
+    aspect: bool,
+) -> Boxed {
     let (hx, hy) = (f64::from(handle.0), f64::from(handle.1));
     let (dx, dy) = rotate((to.0 - from.0, to.1 - from.1), -start.rot);
-    let mut w = if hx == 0. { start.w } else { (start.w + hx * dx).max(1.) };
-    let mut h = if hy == 0. { start.h } else { (start.h + hy * dy).max(1.) };
+    let mut w = if hx == 0. {
+        start.w
+    } else {
+        (start.w + hx * dx).max(1.)
+    };
+    let mut h = if hy == 0. {
+        start.h
+    } else {
+        (start.h + hy * dy).max(1.)
+    };
     if aspect && start.w > 0. && start.h > 0. {
         let scale = if hx == 0. {
             h / start.h
@@ -98,8 +113,16 @@ pub fn resized(start: &Boxed, handle: (i8, i8), from: (f64, f64), to: (f64, f64)
     // Keep the anchor fixed: the centre moves by half the growth towards the handle.
     let shift = rotate(
         (
-            if hx == 0. && !aspect { 0. } else { hx * (w - start.w) / 2. },
-            if hy == 0. && !aspect { 0. } else { hy * (h - start.h) / 2. },
+            if hx == 0. && !aspect {
+                0.
+            } else {
+                hx * (w - start.w) / 2.
+            },
+            if hy == 0. && !aspect {
+                0.
+            } else {
+                hy * (h - start.h) / 2.
+            },
         ),
         start.rot,
     );
@@ -110,7 +133,7 @@ pub fn resized(start: &Boxed, handle: (i8, i8), from: (f64, f64), to: (f64, f64)
         y: cy - h / 2.,
         w,
         h,
-        ..start.clone()
+        ..*start
     }
 }
 /// The rotation a rotate drag gives, in degrees from 0 to 360.
@@ -142,7 +165,7 @@ pub fn press(
         && let [(id, b)] = v.selected_boxes(host).as_slice()
         && let Some(handle) = handle_at(b, x, y, zoom)
     {
-        let (id, start) = (*id, b.clone());
+        let (id, start) = (*id, *b);
         v.begin_group();
         return Some(match handle {
             None => Gesture::Rotate { id, start },
@@ -204,7 +227,7 @@ pub fn drag(
         Gesture::Rotate { id, start } => {
             let b = Boxed {
                 rot: rotated(start, (x, y), shift),
-                ..start.clone()
+                ..*start
             };
             v.set_box(host, *id, b)
         }
@@ -293,7 +316,13 @@ impl Native {
                 let (x, y) = on_box(b, hx.into(), hy.into());
                 p.rect(x - r, y - r, 2. * r, 2. * r, blue);
                 let i = 1. / z;
-                p.rect(x - r + i, y - r + i, 2. * (r - i), 2. * (r - i), rgb(0xffffff));
+                p.rect(
+                    x - r + i,
+                    y - r + i,
+                    2. * (r - i),
+                    2. * (r - i),
+                    rgb(0xffffff),
+                );
             }
             p.rect(knob.0 - r, knob.1 - r, 2. * r, 2. * r, blue);
         }
@@ -307,7 +336,10 @@ impl Native {
                 overlay_quad(&mut p, &t, (x, y, 1.5 / z, h), rgb(0x2462cd));
                 let (a, b) = to_slide(&t, x, y + h);
                 let at = p.point(a, b);
-                self.slides.caret = Some(Bounds::new(at - point(px(0.), p.px(h)), size(px(1.), p.px(h))));
+                self.slides.caret = Some(Bounds::new(
+                    at - point(px(0.), p.px(h)),
+                    size(px(1.), p.px(h)),
+                ));
             }
         }
         if let Some(Gesture::Marquee { from, to, .. }) = &self.slides.gesture {
@@ -318,7 +350,13 @@ impl Native {
         }
     }
 
-    pub fn slide_preview(&mut self, index: usize, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    pub fn slide_preview(
+        &mut self,
+        index: usize,
+        b: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let Model::Slides(deck) = &mut self.model else {
             return;
         };
@@ -350,12 +388,20 @@ pub fn to_slide(t: &TextOverlay, x: f64, y: f64) -> (f64, f64) {
     let (dx, dy) = rotate((x - t.w / 2., y - t.h / 2.), t.rot);
     (t.x + t.w / 2. + dx, t.y + t.h / 2. + dy)
 }
-fn overlay_quad(p: &mut crate::paint::Painter, t: &TextOverlay, (x, y, w, h): (f64, f64, f64, f64), c: Rgba) {
+fn overlay_quad(
+    p: &mut crate::paint::Painter,
+    t: &TextOverlay,
+    (x, y, w, h): (f64, f64, f64, f64),
+    c: Rgba,
+) {
     if t.rot == 0. {
         return p.rect(t.x + x, t.y + y, w, h, c);
     }
     let mut path = PathBuilder::fill();
-    for (i, (a, b)) in [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].into_iter().enumerate() {
+    for (i, (a, b)) in [(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+        .into_iter()
+        .enumerate()
+    {
         let at = {
             let (sx, sy) = to_slide(t, a, b);
             p.point(sx, sy)
@@ -408,9 +454,17 @@ impl Workspace {
                         n.slides.context = None;
                         if let Model::Slides(v) = &mut n.model {
                             let host = &mut Host(w.text_system().clone());
-                            let additive = e.modifiers.shift || e.modifiers.control || e.modifiers.platform;
-                            n.slides.gesture =
-                                press(v, host, at, zoom, e.modifiers.shift, additive, e.click_count);
+                            let additive =
+                                e.modifiers.shift || e.modifiers.control || e.modifiers.platform;
+                            n.slides.gesture = press(
+                                v,
+                                host,
+                                at,
+                                zoom,
+                                e.modifiers.shift,
+                                additive,
+                                e.click_count,
+                            );
                             // Double-clicking an equation opens its LaTeX, as on main.
                             if e.click_count == 2 && crate::slides::selected_math(v).is_some() {
                                 n.slides.gesture = None;
@@ -460,7 +514,13 @@ impl Workspace {
                 if let Some(n) = a.tabs.get_mut(a.active).and_then(File::native) {
                     let at = n.slide_point(e.position);
                     if let (Model::Slides(v), Some(g)) = (&mut n.model, &mut n.slides.gesture) {
-                        drag(v, &mut Host(w.text_system().clone()), g, at, e.modifiers.shift);
+                        drag(
+                            v,
+                            &mut Host(w.text_system().clone()),
+                            g,
+                            at,
+                            e.modifiers.shift,
+                        );
                         a.redraw(w, cx)
                     }
                 }
@@ -534,7 +594,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn resize_keeps_the_opposite_corner() {
         let start = b(100., 100., 200., 100., 0.);
         let r = resized(&start, (1, 1), (300., 200.), (350., 250.), false);
@@ -551,7 +611,7 @@ mod tests {
         assert!((r.w - 240.).abs() < 1e-9 && (r.h - 100.).abs() < 1e-9);
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn rotation_snaps_with_shift() {
         let start = b(0., 0., 100., 100., 0.);
         assert_eq!(rotated(&start, (100., 50.), false), 90.);
@@ -559,32 +619,41 @@ mod tests {
         assert_eq!(rotated(&start, (103., 47.), true), 90.);
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn a_drag_is_one_undo_step_and_handles_resize() {
         let mut v = SlidesView::blank();
         let host = &mut FixedMeasurer::default();
         let id = v.insert_shape("rect");
         v.select_frames(vec![id]);
-        let before = v.selected_boxes(host)[0].1.clone();
+        let before = v.selected_boxes(host)[0].1;
         let (cx, cy) = center(&before);
         let mut g = press(&mut v, host, (cx, cy), 1., false, false, 1).unwrap();
         for step in 1..=10 {
             drag(&mut v, host, &mut g, (cx + step as f64 * 3., cy), false);
         }
         release(&mut v, host, g);
-        let moved = v.selected_boxes(host)[0].1.clone();
+        let moved = v.selected_boxes(host)[0].1;
         assert!((moved.x - before.x - 30.).abs() < 0.01);
         assert!(v.undo());
-        let back = v.selected_boxes(host)[0].1.clone();
-        assert!((back.x - before.x).abs() < 0.01, "one undo restores the start");
+        let back = v.selected_boxes(host)[0].1;
+        assert!(
+            (back.x - before.x).abs() < 0.01,
+            "one undo restores the start"
+        );
 
         // The bottom-right handle resizes.
         let corner = on_box(&before, 1., 1.);
         let mut g = press(&mut v, host, corner, 1., false, false, 1).unwrap();
         assert!(matches!(g, Gesture::Resize { handle: (1, 1), .. }));
-        drag(&mut v, host, &mut g, (corner.0 + 20., corner.1 + 10.), false);
+        drag(
+            &mut v,
+            host,
+            &mut g,
+            (corner.0 + 20., corner.1 + 10.),
+            false,
+        );
         release(&mut v, host, g);
-        let r = v.selected_boxes(host)[0].1.clone();
+        let r = v.selected_boxes(host)[0].1;
         assert!((r.w - before.w - 20.).abs() < 0.01 && (r.h - before.h - 10.).abs() < 0.01);
 
         // The rotate handle turns it.
@@ -597,7 +666,7 @@ mod tests {
         assert_eq!(v.selected_boxes(host)[0].1.rot.round(), 90.);
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn marquee_selects_objects_inside() {
         let mut v = SlidesView::blank();
         let host = &mut FixedMeasurer::default();

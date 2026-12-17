@@ -32,7 +32,13 @@ fn sitem(label: &'static str, ico: &'static str, cmd: SlideCmd, cx: &Context<Wor
         .child(icon(ico).text_color(rgb(MUTED)))
         .child(label)
 }
-fn stool(tip: &'static str, ico: &'static str, cmd: SlideCmd, on: bool, cx: &Context<Workspace>) -> Button {
+fn stool(
+    tip: &'static str,
+    ico: &'static str,
+    cmd: SlideCmd,
+    on: bool,
+    cx: &Context<Workspace>,
+) -> Button {
     sb(tip, cmd, cx)
         .justify_center()
         .flex_1()
@@ -41,7 +47,13 @@ fn stool(tip: &'static str, ico: &'static str, cmd: SlideCmd, on: bool, cx: &Con
         .when(on, |e| e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE)))
         .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip).build(w, cx))
 }
-fn sfield(id: &'static str, label: impl Into<SharedString>, value: impl Into<SharedString>, cmd: SlideCmd, cx: &Context<Workspace>) -> Button {
+fn sfield(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    value: impl Into<SharedString>,
+    cmd: SlideCmd,
+    cx: &Context<Workspace>,
+) -> Button {
     sb(id, cmd, cx)
         .flex_1()
         .h(px(30.))
@@ -118,7 +130,12 @@ impl Workspace {
         }));
     }
 
-    pub(super) fn slides_body(&mut self, [left, right]: [bool; 2], w: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn slides_body(
+        &mut self,
+        [left, right]: [bool; 2],
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         self.refresh_native_find(cx);
         self.sync_notes(w, cx);
         let host = &mut Host(w.text_system().clone());
@@ -130,7 +147,9 @@ impl Workspace {
         let context = n.slides.context;
         let picked = n.slides.picked.clone();
         let strip_drag = n.slides.strip_drag;
-        let Model::Slides(v) = &mut n.model else { unreachable!() };
+        let Model::Slides(v) = &mut n.model else {
+            unreachable!()
+        };
         let index = v.selection().active;
         let count = v.slides().len();
         let selected: Vec<Element> = if v.selection().frames.is_empty() {
@@ -143,7 +162,9 @@ impl Workspace {
                 .collect()
         };
         let panel = self.slides_inspector(&selected, &picked, cx);
-        let File::Other(n) = &self.tabs[self.active] else { unreachable!() };
+        let File::Other(n) = &self.tabs[self.active] else {
+            unreachable!()
+        };
         let mut content = div()
             .flex_1()
             .min_h_0()
@@ -173,7 +194,10 @@ impl Workspace {
             .px(px(12.))
             .text_size(px(12.))
             .text_color(rgb(MUTED))
-            .child(format!("{count} slide{}", if count == 1 { "" } else { "s" }))
+            .child(format!(
+                "{count} slide{}",
+                if count == 1 { "" } else { "s" }
+            ))
             .child(spacer())
             .child(sb("Previous", SlideCmd::Previous, cx).px(px(8.)).child("‹"))
             .child(format!("{} / {}", index + 1, count))
@@ -188,7 +212,16 @@ impl Workspace {
                 format!("{:.0}%", zoom * 100.)
             }))
             .child(tool("Plus", "Plus", cx))
-            .child(stool("Speaker notes", "StickyNote", SlideCmd::ToggleNotes, notes_open, cx).flex_none())
+            .child(
+                stool(
+                    "Speaker notes",
+                    "StickyNote",
+                    SlideCmd::ToggleNotes,
+                    notes_open,
+                    cx,
+                )
+                .flex_none(),
+            )
             .child(
                 stool(
                     "Play from this slide",
@@ -203,12 +236,28 @@ impl Workspace {
         if left {
             body = body.child(self.slide_strip(index, count, &picked, strip_drag, cx));
         }
-        body.child(col().flex_1().min_w_0().h_full().child(content).child(footer))
-            .when(right, |b| b.child(panel))
-            .when_some(context, |b, (at, popup)| b.child(self.slide_context(at, popup, cx)))
+        body.child(
+            col()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(content)
+                .child(footer),
+        )
+        .when(right, |b| b.child(panel))
+        .when_some(context, |b, (at, popup)| {
+            b.child(self.slide_context(at, popup, cx))
+        })
     }
 
-    fn slide_strip(&self, active: usize, count: usize, picked: &[usize], drag: Option<(usize, usize)>, cx: &Context<Self>) -> Div {
+    fn slide_strip(
+        &self,
+        active: usize,
+        count: usize,
+        picked: &[usize],
+        drag: Option<(usize, usize)>,
+        cx: &Context<Self>,
+    ) -> Div {
         let view = cx.entity();
         let picked = picked.to_vec();
         let list = uniform_list("slide-strip", count, move |range, _, cx| {
@@ -219,9 +268,9 @@ impl Workspace {
                         Model::Slides(v) => range
                             .clone()
                             .map(|j| {
-                                v.slides()
-                                    .get(j)
-                                    .map_or((false, false), |s| (s.hidden, office_slides::transition(s).is_some()))
+                                v.slides().get(j).map_or((false, false), |s| {
+                                    (s.hidden, office_slides::transition(s).is_some())
+                                })
                             })
                             .collect(),
                         _ => vec![(false, false); range.len()],
@@ -248,7 +297,9 @@ impl Workspace {
                                 |_, _, _| (),
                                 move |b, _, w, cx| {
                                     target.update(cx, |a, cx| {
-                                        if let Some(n) = a.tabs.get_mut(a.active).and_then(File::native) {
+                                        if let Some(n) =
+                                            a.tabs.get_mut(a.active).and_then(File::native)
+                                        {
                                             n.slide_preview(j, b, w, cx)
                                         }
                                     })
@@ -261,9 +312,17 @@ impl Workspace {
                         .items_center()
                         .gap(px(4.))
                         .child((j + 1).to_string())
-                        .when(transition, |e| e.child(icon("Sparkles").size(px(11.))))
+                        .when(transition, |e| e.child(icon("Play").size(px(11.))))
                         .when(hidden, |e| e.child(icon("EyeOff").size(px(11.))));
-                    let line = |above: bool| div().absolute().left(px(22.)).right_0().h(px(2.)).bg(rgb(BLUE)).when_else(above, |e| e.top_0(), |e| e.bottom_0());
+                    let line = |above: bool| {
+                        div()
+                            .absolute()
+                            .left(px(22.))
+                            .right_0()
+                            .h(px(2.))
+                            .bg(rgb(BLUE))
+                            .when_else(above, |e| e.top_0(), |e| e.bottom_0())
+                    };
                     let press = view.clone();
                     let over = view.clone();
                     let up = view.clone();
@@ -278,7 +337,10 @@ impl Workspace {
                         .text_color(rgb(if on { INK } else { MUTED }))
                         .child(label)
                         .child(preview)
-                        .when_some(drag.filter(|(from, to)| *to == j && from != to), |e, (from, _)| e.child(line(from > j)))
+                        .when_some(
+                            drag.filter(|(from, to)| *to == j && from != to),
+                            |e, (from, _)| e.child(line(from > j)),
+                        )
                         .on_mouse_down(MouseButton::Left, move |e, w, cx| {
                             press.update(cx, |a, cx| a.strip_press(j, e.modifiers, w, cx))
                         })
@@ -287,7 +349,9 @@ impl Workspace {
                                 over.update(cx, |a, cx| a.strip_over(j, w, cx))
                             }
                         })
-                        .on_mouse_up(MouseButton::Left, move |_, w, cx| up.update(cx, |a, cx| a.strip_release(w, cx)))
+                        .on_mouse_up(MouseButton::Left, move |_, w, cx| {
+                            up.update(cx, |a, cx| a.strip_release(w, cx))
+                        })
                         .on_mouse_down(MouseButton::Right, move |e, w, cx| {
                             menu.update(cx, |a, cx| a.strip_context(j, e.position, w, cx))
                         })
@@ -302,19 +366,29 @@ impl Workspace {
                 .flex_1()
                 .min_h_0()
                 .child(
-                    stool("New slide", "Plus", SlideCmd::Menu(SlideMenu::NewSlide), false, cx)
-                        .flex_none()
-                        .absolute()
-                        .top(px(5.))
-                        .right(px(6.)),
+                    stool(
+                        "New slide",
+                        "Plus",
+                        SlideCmd::Menu(SlideMenu::NewSlide),
+                        false,
+                        cx,
+                    )
+                    .flex_none()
+                    .absolute()
+                    .top(px(5.))
+                    .right(px(6.)),
                 )
                 .child(list),
         )
     }
 
     fn strip_press(&mut self, j: usize, m: Modifiers, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else { return };
-        let Model::Slides(v) = &mut n.model else { return };
+        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
+            return;
+        };
+        let Model::Slides(v) = &mut n.model else {
+            return;
+        };
         n.slides.context = None;
         self.menu.clear();
         let ui = &mut n.slides;
@@ -344,7 +418,9 @@ impl Workspace {
         self.redraw(w, cx)
     }
     fn strip_over(&mut self, j: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else { return };
+        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
+            return;
+        };
         if let Some((_, to)) = &mut n.slides.strip_drag
             && *to != j
         {
@@ -353,7 +429,9 @@ impl Workspace {
         }
     }
     fn strip_release(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else { return };
+        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
+            return;
+        };
         if let Some((from, to)) = n.slides.strip_drag.take()
             && from != to
         {
@@ -362,11 +440,25 @@ impl Workspace {
             self.redraw(w, cx)
         }
     }
-    fn strip_context(&mut self, j: usize, at: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else { return };
-        let Model::Slides(v) = &mut n.model else { return };
+    fn strip_context(
+        &mut self,
+        j: usize,
+        at: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
+            return;
+        };
+        let Model::Slides(v) = &mut n.model else {
+            return;
+        };
         // Right-clicking inside the picked set acts on all of it.
-        if !n.slides.targets(v.selection().active, v.slides().len()).contains(&j) {
+        if !n
+            .slides
+            .targets(v.selection().active, v.slides().len())
+            .contains(&j)
+        {
             n.slides.picked.clear();
             v.set_active(j);
         }
@@ -382,7 +474,8 @@ impl Workspace {
         let Model::Slides(v) = &n.model else {
             return div().into_any_element();
         };
-        let entry = |label: String, cmd: SlideCmd| sb(label.clone(), cmd, cx).px(px(10.)).child(label);
+        let entry =
+            |label: String, cmd: SlideCmd| sb(label.clone(), cmd, cx).px(px(10.)).child(label);
         let mut list = col()
             .w(px(220.))
             .rounded(px(10.))
@@ -398,21 +491,32 @@ impl Workspace {
                     list = list
                         .child(entry("Paste".into(), SlideCmd::Paste))
                         .child(entry("Select all".into(), SlideCmd::SelectAll))
-                        .child(entry("New slide".into(), SlideCmd::Menu(SlideMenu::NewSlide)));
+                        .child(entry(
+                            "New slide".into(),
+                            SlideCmd::Menu(SlideMenu::NewSlide),
+                        ));
                 } else {
                     let group = frames == 1
-                        && v.frame(v.selection().frames[0])
-                            .is_some_and(|f| matches!(f.content, office_core::model::FrameContent::Group { .. }));
+                        && v.frame(v.selection().frames[0]).is_some_and(|f| {
+                            matches!(f.content, office_core::model::FrameContent::Group { .. })
+                        });
                     list = list
                         .child(entry("Cut".into(), SlideCmd::Cut))
                         .child(entry("Copy".into(), SlideCmd::Copy))
                         .child(entry("Paste".into(), SlideCmd::Paste))
                         .when(crate::slides::selected_math(v).is_some(), |l| {
-                            l.child(entry("Edit equation".into(), SlideCmd::Dialog(SlideField::Equation)))
+                            l.child(entry(
+                                "Edit equation".into(),
+                                SlideCmd::Dialog(SlideField::Equation),
+                            ))
                         })
                         .child(entry("Duplicate".into(), SlideCmd::Duplicate))
-                        .when(frames > 1, |l| l.child(entry("Group".into(), SlideCmd::Group)))
-                        .when(group, |l| l.child(entry("Ungroup".into(), SlideCmd::Ungroup)))
+                        .when(frames > 1, |l| {
+                            l.child(entry("Group".into(), SlideCmd::Group))
+                        })
+                        .when(group, |l| {
+                            l.child(entry("Ungroup".into(), SlideCmd::Ungroup))
+                        })
                         .child(entry("Bring to front".into(), SlideCmd::Restack("front")))
                         .child(entry("Bring forward".into(), SlideCmd::Restack("forward")))
                         .child(entry("Send backward".into(), SlideCmd::Restack("backward")))
@@ -424,16 +528,34 @@ impl Workspace {
                 let targets = n.slides.targets(v.selection().active, v.slides().len());
                 let many = targets.len() > 1;
                 let hidden = v.slides().get(j).is_some_and(|s| s.hidden);
-                let what = if many { format!("{} slides", targets.len()) } else { "slide".into() };
+                let what = if many {
+                    format!("{} slides", targets.len())
+                } else {
+                    "slide".into()
+                };
                 list = list
-                    .when(!many, |l| l.child(entry("New slide after".into(), SlideCmd::NewSlide)))
-                    .child(entry(format!("Duplicate {what}"), SlideCmd::DuplicateSlides))
+                    .when(!many, |l| {
+                        l.child(entry("New slide after".into(), SlideCmd::NewSlide))
+                    })
                     .child(entry(
-                        if hidden { "Show in slideshow" } else { "Hide in slideshow" }.into(),
+                        format!("Duplicate {what}"),
+                        SlideCmd::DuplicateSlides,
+                    ))
+                    .child(entry(
+                        if hidden {
+                            "Show in slideshow"
+                        } else {
+                            "Hide in slideshow"
+                        }
+                        .into(),
                         SlideCmd::ToggleHidden,
                     ))
-                    .when(!many && j > 0, |l| l.child(entry("Move up".into(), SlideCmd::MoveUp)))
-                    .when(!many && j + 1 < v.slides().len(), |l| l.child(entry("Move down".into(), SlideCmd::MoveDown)))
+                    .when(!many && j > 0, |l| {
+                        l.child(entry("Move up".into(), SlideCmd::MoveUp))
+                    })
+                    .when(!many && j + 1 < v.slides().len(), |l| {
+                        l.child(entry("Move down".into(), SlideCmd::MoveDown))
+                    })
                     .child(entry(format!("Delete {what}"), SlideCmd::DeleteSlides));
             }
         }
@@ -453,20 +575,26 @@ impl Workspace {
                         a.redraw(w, cx)
                     }),
                 )
-                .child(
-                    anchored()
-                        .position(at)
-                        .snap_to_window()
-                        .child(list.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())),
-                ),
+                .child(anchored().position(at).snap_to_window().child(
+                    list.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )),
         )
         .with_priority(2)
         .into_any_element()
     }
 
-    fn slides_inspector(&self, selected: &[Element], picked: &[usize], cx: &Context<Self>) -> Stateful<Div> {
-        let Some(File::Other(n)) = self.tabs.get(self.active) else { return div().id("inspector") };
-        let Model::Slides(v) = &n.model else { return div().id("inspector") };
+    fn slides_inspector(
+        &self,
+        selected: &[Element],
+        picked: &[usize],
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let Some(File::Other(n)) = self.tabs.get(self.active) else {
+            return div().id("inspector");
+        };
+        let Model::Slides(v) = &n.model else {
+            return div().id("inspector");
+        };
         let mut panel = col()
             .gap(px(8.))
             .p(px(8.))
@@ -476,25 +604,46 @@ impl Workspace {
             .overflow_y_scroll();
         panel = panel.child(
             card("Insert")
-                .child(row().child(sitem("Text box", "Type", SlideCmd::TextBox, cx)).child(sitem(
-                    "Shape",
-                    "Shapes",
-                    SlideCmd::Menu(SlideMenu::Shape),
-                    cx,
-                )))
-                .child(row().child(sitem("Table", "Table", SlideCmd::InsertTable, cx)).child(item("Image", "Image", cx)))
-                .child(row().child(item("Excel", "FileSpreadsheet", cx)).child(sitem(
-                    "Video",
-                    "Video",
-                    SlideCmd::Dialog(SlideField::Video),
-                    cx,
-                )))
-                .child(row().child(sitem("Equation", "Sigma", SlideCmd::Dialog(SlideField::Equation), cx)).child(sitem(
-                    "Slide",
-                    "Plus",
-                    SlideCmd::Menu(SlideMenu::NewSlide),
-                    cx,
-                ))),
+                .child(
+                    row()
+                        .child(sitem("Text box", "Type", SlideCmd::TextBox, cx))
+                        .child(sitem(
+                            "Shape",
+                            "Shapes",
+                            SlideCmd::Menu(SlideMenu::Shape),
+                            cx,
+                        )),
+                )
+                .child(
+                    row()
+                        .child(sitem("Table", "Table", SlideCmd::InsertTable, cx))
+                        .child(item("Image", "Image", cx)),
+                )
+                .child(
+                    row()
+                        .child(item("Excel", "FileSpreadsheet", cx))
+                        .child(sitem(
+                            "Video",
+                            "Video",
+                            SlideCmd::Dialog(SlideField::Video),
+                            cx,
+                        )),
+                )
+                .child(
+                    row()
+                        .child(sitem(
+                            "Equation",
+                            "Sigma",
+                            SlideCmd::Dialog(SlideField::Equation),
+                            cx,
+                        ))
+                        .child(sitem(
+                            "Slide",
+                            "Plus",
+                            SlideCmd::Menu(SlideMenu::NewSlide),
+                            cx,
+                        )),
+                ),
         );
         if !selected.is_empty() {
             return self.object_inspector(panel, selected, cx);
@@ -509,49 +658,96 @@ impl Workspace {
             .find(|l| slide.layout.as_deref() == Some(l.path.as_str()))
             .map_or_else(|| "Layout".to_owned(), |l| l.name);
         panel = panel.child(
-            card(if many { format!("{} slides", picked.len()) } else { "Slide".into() })
-                .child(
-                    row()
-                        .absolute()
-                        .top(px(10.))
-                        .right(px(12.))
-                        .text_color(rgb(MUTED))
-                        .child(format!("{} of {}", index + 1, count)),
-                )
-                .child(sfield("Layout field", "Layout", layout, SlideCmd::Menu(SlideMenu::Layout), cx))
-                .child(
-                    row()
-                        .gap(px(2.))
-                        .child(stool("Duplicate slide", "Copy", SlideCmd::DuplicateSlides, false, cx))
-                        .child(stool("Move up", "ArrowUpToLine", SlideCmd::MoveUp, false, cx).when(index == 0 || many, |b| b.opacity(0.35)))
-                        .child(
-                            stool("Move down", "ArrowDownToLine", SlideCmd::MoveDown, false, cx)
-                                .when(index + 1 == count || many, |b| b.opacity(0.35)),
-                        )
-                        .child(stool(
-                            if slide.hidden { "Show in slideshow" } else { "Hide in slideshow" },
-                            if slide.hidden { "Eye" } else { "EyeOff" },
-                            SlideCmd::ToggleHidden,
+            card(if many {
+                format!("{} slides", picked.len())
+            } else {
+                "Slide".into()
+            })
+            .child(
+                row()
+                    .absolute()
+                    .top(px(10.))
+                    .right(px(12.))
+                    .text_color(rgb(MUTED))
+                    .child(format!("{} of {}", index + 1, count)),
+            )
+            .child(sfield(
+                "Layout field",
+                "Layout",
+                layout,
+                SlideCmd::Menu(SlideMenu::Layout),
+                cx,
+            ))
+            .child(
+                row()
+                    .gap(px(2.))
+                    .child(stool(
+                        "Duplicate slide",
+                        "Copy",
+                        SlideCmd::DuplicateSlides,
+                        false,
+                        cx,
+                    ))
+                    .child(
+                        stool("Move up", "ArrowUpToLine", SlideCmd::MoveUp, false, cx)
+                            .when(index == 0 || many, |b| b.opacity(0.35)),
+                    )
+                    .child(
+                        stool(
+                            "Move down",
+                            "ArrowDownToLine",
+                            SlideCmd::MoveDown,
                             false,
                             cx,
-                        ))
-                        .child(stool("Delete slide", "Trash2", SlideCmd::DeleteSlides, false, cx)),
-                ),
+                        )
+                        .when(index + 1 == count || many, |b| b.opacity(0.35)),
+                    )
+                    .child(stool(
+                        if slide.hidden {
+                            "Show in slideshow"
+                        } else {
+                            "Hide in slideshow"
+                        },
+                        if slide.hidden { "Eye" } else { "EyeOff" },
+                        SlideCmd::ToggleHidden,
+                        false,
+                        cx,
+                    ))
+                    .child(stool(
+                        "Delete slide",
+                        "Trash2",
+                        SlideCmd::DeleteSlides,
+                        false,
+                        cx,
+                    )),
+            ),
         );
         let settings = office_slides::transition(slide);
-        let kind = settings.as_ref().map(|t| t.kind.clone()).filter(|k| !k.is_empty());
+        let kind = settings
+            .as_ref()
+            .map(|t| t.kind.clone())
+            .filter(|k| !k.is_empty());
         let mut transition = card("Transition").child(sfield(
             "Transition field",
             "Effect",
-            kind.as_deref().map_or_else(|| "None".to_owned(), title_case),
+            kind.as_deref()
+                .map_or_else(|| "None".to_owned(), title_case),
             SlideCmd::Menu(SlideMenu::Transition),
             cx,
         ));
         if let Some(t) = &settings {
             if directional(&t.kind) {
-                transition = transition.child(row().gap(px(2.)).children(DIRECTIONS.map(|(label, dir, ico)| {
-                    stool(label, ico, SlideCmd::Direction(dir), t.direction.as_deref().unwrap_or("l") == dir, cx)
-                })));
+                transition = transition.child(row().gap(px(2.)).children(DIRECTIONS.map(
+                    |(label, dir, ico)| {
+                        stool(
+                            label,
+                            ico,
+                            SlideCmd::Direction(dir),
+                            t.direction.as_deref().unwrap_or("l") == dir,
+                            cx,
+                        )
+                    },
+                )));
             }
             if !matches!(t.kind.as_str(), "" | "none" | "cut") {
                 transition = transition.child(sfield(
@@ -577,17 +773,44 @@ impl Workspace {
                             .child(icon("Check").opacity(if on_click { 1. } else { 0.15 }))
                             .child("On click"),
                     )
-                    .child(sb("Advance after", SlideCmd::Dialog(SlideField::AdvanceAfter), cx).flex_1().child(after.map_or_else(
-                        || "After…".to_string(),
-                        |ms| format!("After {} s", ms as f64 / 1000.),
-                    ))),
+                    .child(
+                        sb(
+                            "Advance after",
+                            SlideCmd::Dialog(SlideField::AdvanceAfter),
+                            cx,
+                        )
+                        .flex_1()
+                        .child(after.map_or_else(
+                            || "After…".to_string(),
+                            |ms| format!("After {} s", ms as f64 / 1000.),
+                        )),
+                    ),
             )
-            .child(sitem("Use on every slide", "Copy", SlideCmd::TransitionEverywhere, cx));
+            .child(sitem(
+                "Use on every slide",
+                "Copy",
+                SlideCmd::TransitionEverywhere,
+                cx,
+            ));
         panel
             .child(transition)
-            .child(card("Design").child(row().child(sitem("Theme", "Palette", SlideCmd::Menu(SlideMenu::Theme), cx)).child(
-                sitem("Layout", "LayoutTemplate", SlideCmd::Menu(SlideMenu::Layout), cx),
-            )))
+            .child(
+                card("Design").child(
+                    row()
+                        .child(sitem(
+                            "Theme",
+                            "Palette",
+                            SlideCmd::Menu(SlideMenu::Theme),
+                            cx,
+                        ))
+                        .child(sitem(
+                            "Layout",
+                            "LayoutTemplate",
+                            SlideCmd::Menu(SlideMenu::Layout),
+                            cx,
+                        )),
+                ),
+            )
             .child(
                 button("Linked Excel", cx)
                     .bg(white())
@@ -600,23 +823,62 @@ impl Workspace {
             )
             .child(
                 card("Present")
-                    .child(sitem("Play from this slide", "Play", SlideCmd::Play { from_start: false }, cx))
-                    .child(sitem("Play from start", "Play", SlideCmd::Play { from_start: true }, cx)),
+                    .child(sitem(
+                        "Play from this slide",
+                        "Play",
+                        SlideCmd::Play { from_start: false },
+                        cx,
+                    ))
+                    .child(sitem(
+                        "Play from start",
+                        "Play",
+                        SlideCmd::Play { from_start: true },
+                        cx,
+                    )),
             )
-            .child(card("Check").child(sb("Check layout", SlideCmd::CheckLayout, cx).bg(rgb(FIELD)).justify_center().child("Check layout")))
+            .child(
+                card("Check").child(
+                    sb("Check layout", SlideCmd::CheckLayout, cx)
+                        .bg(rgb(FIELD))
+                        .justify_center()
+                        .child("Check layout"),
+                ),
+            )
     }
 
-    fn object_inspector(&self, mut panel: Stateful<Div>, selected: &[Element], cx: &Context<Self>) -> Stateful<Div> {
+    fn object_inspector(
+        &self,
+        mut panel: Stateful<Div>,
+        selected: &[Element],
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let one = (selected.len() == 1).then(|| &selected[0]);
-        let text = selected.iter().find_map(|e| e.text_style.as_ref().or_else(|| e.table.as_ref()?.text_style.as_ref()));
-        let has_text = text.is_some() || selected.iter().any(|e| matches!(e.kind, "text" | "shape" | "table"));
+        let text = selected.iter().find_map(|e| {
+            e.text_style
+                .as_ref()
+                .or_else(|| e.table.as_ref()?.text_style.as_ref())
+        });
+        let has_text = text.is_some()
+            || selected
+                .iter()
+                .any(|e| matches!(e.kind, "text" | "shape" | "table"));
         if let Some(math) = one.filter(|e| e.math_tag.is_some()) {
             let _ = math;
-            panel = panel.child(card("Equation").child(sitem("Edit equation", "Sigma", SlideCmd::Dialog(SlideField::Equation), cx)));
+            panel = panel.child(card("Equation").child(sitem(
+                "Edit equation",
+                "Sigma",
+                SlideCmd::Dialog(SlideField::Equation),
+                cx,
+            )));
         }
         if let Some(chart) = one.filter(|e| e.kind == "chart") {
             let _ = chart;
-            panel = panel.child(card("Chart").child(sitem("Chart title", "Type", SlideCmd::Dialog(SlideField::ChartTitle), cx)));
+            panel = panel.child(card("Chart").child(sitem(
+                "Chart title",
+                "Type",
+                SlideCmd::Dialog(SlideField::ChartTitle),
+                cx,
+            )));
         }
         if let Some(t) = one.and_then(|e| e.table.as_ref()) {
             let look = TABLE_STYLES
@@ -625,79 +887,234 @@ impl Workspace {
                 .map_or("Custom", |(l, _)| l);
             panel = panel.child(
                 card("Table")
-                    .child(sfield("Table look", "Look", look, SlideCmd::Menu(SlideMenu::TableStyle), cx))
+                    .child(sfield(
+                        "Table look",
+                        "Look",
+                        look,
+                        SlideCmd::Menu(SlideMenu::TableStyle),
+                        cx,
+                    ))
                     .child(
                         row()
                             .gap(px(4.))
-                            .child(stool("Header row", "PanelTop", SlideCmd::Table("header", None), t.header, cx))
-                            .child(stool("Banded rows", "Rows3", SlideCmd::Table("banded", None), t.banded, cx)),
+                            .child(stool(
+                                "Header row",
+                                "PanelTop",
+                                SlideCmd::Table("header", None),
+                                t.header,
+                                cx,
+                            ))
+                            .child(stool(
+                                "Banded rows",
+                                "Grid2X2",
+                                SlideCmd::Table("banded", None),
+                                t.banded,
+                                cx,
+                            )),
                     )
                     .child(
                         row()
                             .gap(px(4.))
-                            .child(sfield("Rows field", "Rows", t.rows.to_string(), SlideCmd::Dialog(SlideField::Rows), cx))
-                            .child(sfield("Columns field", "Columns", t.columns.to_string(), SlideCmd::Dialog(SlideField::Columns), cx)),
+                            .child(sfield(
+                                "Rows field",
+                                "Rows",
+                                t.rows.to_string(),
+                                SlideCmd::Dialog(SlideField::Rows),
+                                cx,
+                            ))
+                            .child(sfield(
+                                "Columns field",
+                                "Columns",
+                                t.columns.to_string(),
+                                SlideCmd::Dialog(SlideField::Columns),
+                                cx,
+                            )),
                     ),
             );
         }
         if has_text {
-            let font = text.and_then(|t| t.font_family.clone()).unwrap_or_else(|| "Font".into());
-            let size = text.and_then(|t| t.font_size).map_or_else(|| "Size".into(), |s| format!("{} pt", n(s)));
-            let on = |f: fn(&office_slides::view::TextLook) -> bool| text.is_some_and(f);
+            let font = text
+                .and_then(|t| t.font_family.clone())
+                .unwrap_or_else(|| "Font".into());
+            let size = text
+                .and_then(|t| t.font_size)
+                .map_or_else(|| "Size".into(), |s| format!("{} pt", n(s)));
+            let on = |b: Option<bool>| b.unwrap_or(false);
             let align = text.map_or("left", |t| t.align);
             panel = panel.child(
                 card("Text")
-                    .child(sfield("Font field", "Font", font, SlideCmd::Menu(SlideMenu::Font), cx))
+                    .child(sfield(
+                        "Font field",
+                        "Font",
+                        font,
+                        SlideCmd::Menu(SlideMenu::Font),
+                        cx,
+                    ))
                     .child(
                         row()
                             .gap(px(4.))
-                            .child(sfield("Size field", "Size", size, SlideCmd::Dialog(SlideField::FontSize), cx))
-                            .child(sfield("Color field", "Color", text.and_then(|t| t.color.clone()).unwrap_or_default(), SlideCmd::Dialog(SlideField::TextColor), cx)),
+                            .child(sfield(
+                                "Size field",
+                                "Size",
+                                size,
+                                SlideCmd::Dialog(SlideField::FontSize),
+                                cx,
+                            ))
+                            .child(sfield(
+                                "Color field",
+                                "Color",
+                                text.and_then(|t| t.color.clone()).unwrap_or_default(),
+                                SlideCmd::Dialog(SlideField::TextColor),
+                                cx,
+                            )),
                     )
-                    .child(row().gap(px(4.)).justify_between().children(SWATCHES.iter().map(|&hex| swatch(format!("Text {hex}"), hex, SlideCmd::TextColor(hex.into()), cx))))
+                    .child(
+                        row()
+                            .gap(px(4.))
+                            .justify_between()
+                            .children(SWATCHES.iter().map(|&hex| {
+                                swatch(
+                                    format!("Text {hex}"),
+                                    hex,
+                                    SlideCmd::TextColor(hex.into()),
+                                    cx,
+                                )
+                            })),
+                    )
                     .child(
                         row()
                             .gap(px(2.))
-                            .child(stool("Bold", "Bold", SlideCmd::Bold, on(|t| t.bold), cx))
-                            .child(stool("Italic", "Italic", SlideCmd::Italic, on(|t| t.italic), cx))
-                            .child(stool("Underline", "Underline", SlideCmd::Underline, on(|t| t.underline), cx))
-                            .child(stool("Strikethrough", "Strikethrough", SlideCmd::Strikethrough, on(|t| t.strikethrough), cx)),
+                            .child(stool(
+                                "Bold",
+                                "Bold",
+                                SlideCmd::Bold,
+                                on(text.map(|t| t.bold)),
+                                cx,
+                            ))
+                            .child(stool(
+                                "Italic",
+                                "Italic",
+                                SlideCmd::Italic,
+                                on(text.map(|t| t.italic)),
+                                cx,
+                            ))
+                            .child(stool(
+                                "Underline",
+                                "Underline",
+                                SlideCmd::Underline,
+                                on(text.map(|t| t.underline)),
+                                cx,
+                            ))
+                            .child(stool(
+                                "Strikethrough",
+                                "Strikethrough",
+                                SlideCmd::Strikethrough,
+                                on(text.map(|t| t.strikethrough)),
+                                cx,
+                            )),
                     )
                     .child(
                         row()
                             .gap(px(2.))
-                            .child(stool("Align left", "AlignLeft", SlideCmd::TextAlign("left"), align == "left", cx))
-                            .child(stool("Align center", "AlignCenter", SlideCmd::TextAlign("center"), align == "center", cx))
-                            .child(stool("Align right", "AlignRight", SlideCmd::TextAlign("right"), align == "right", cx))
-                            .child(stool("Justify", "AlignJustify", SlideCmd::TextAlign("justify"), align == "justify", cx)),
+                            .child(stool(
+                                "Align left",
+                                "AlignLeft",
+                                SlideCmd::TextAlign("left"),
+                                align == "left",
+                                cx,
+                            ))
+                            .child(stool(
+                                "Align center",
+                                "AlignCenter",
+                                SlideCmd::TextAlign("center"),
+                                align == "center",
+                                cx,
+                            ))
+                            .child(stool(
+                                "Align right",
+                                "AlignRight",
+                                SlideCmd::TextAlign("right"),
+                                align == "right",
+                                cx,
+                            ))
+                            .child(stool(
+                                "Justify",
+                                "AlignJustify",
+                                SlideCmd::TextAlign("justify"),
+                                align == "justify",
+                                cx,
+                            )),
                     )
                     .child(
                         row()
                             .child(sitem("Bullets", "List", SlideCmd::Bullets, cx))
                             .child(sitem("Numbering", "ListOrdered", SlideCmd::Numbering, cx)),
                     )
-                    .when(one.is_some(), |c| c.child(row().child(sitem("Edit text", "Type", SlideCmd::EditText, cx)))),
+                    .when(one.is_some(), |c| {
+                        c.child(row().child(sitem("Edit text", "Type", SlideCmd::EditText, cx)))
+                    }),
             );
         }
         if selected.iter().any(|e| e.shape_style.is_some()) {
             let look = selected.iter().find_map(|e| e.shape_style.as_ref());
-            let fill = look.and_then(|l| l.fill_color.clone()).filter(|_| look.is_some_and(|l| l.fill_mode == "solid"));
+            let fill = look
+                .and_then(|l| l.fill_color.clone())
+                .filter(|_| look.is_some_and(|l| l.fill_mode == "solid"));
             panel = panel.child(
                 card("Fill and line")
                     .child(
                         row()
                             .gap(px(4.))
-                            .child(sfield("Fill field", "Fill", fill.unwrap_or_else(|| "None".into()), SlideCmd::Dialog(SlideField::FillColor), cx))
-                            .child(sb("No fill", SlideCmd::Fill(None), cx).px(px(8.)).child("None")),
+                            .child(sfield(
+                                "Fill field",
+                                "Fill",
+                                fill.unwrap_or_else(|| "None".into()),
+                                SlideCmd::Dialog(SlideField::FillColor),
+                                cx,
+                            ))
+                            .child(
+                                sb("No fill", SlideCmd::Fill(None), cx)
+                                    .px(px(8.))
+                                    .child("None"),
+                            ),
                     )
-                    .child(row().gap(px(4.)).justify_between().children(SWATCHES.iter().map(|&hex| swatch(format!("Fill {hex}"), hex, SlideCmd::Fill(Some(hex.into())), cx))))
                     .child(
                         row()
                             .gap(px(4.))
-                            .child(sfield("Line field", "Line", look.and_then(|l| l.stroke_color.clone()).unwrap_or_else(|| "None".into()), SlideCmd::Dialog(SlideField::LineColor), cx))
-                            .child(sfield("Width field", "Width", format!("{} pt", n(look.map_or(0., |l| l.stroke_width))), SlideCmd::Dialog(SlideField::LineWidth), cx)),
+                            .justify_between()
+                            .children(SWATCHES.iter().map(|&hex| {
+                                swatch(
+                                    format!("Fill {hex}"),
+                                    hex,
+                                    SlideCmd::Fill(Some(hex.into())),
+                                    cx,
+                                )
+                            })),
                     )
-                    .child(sb("No line", SlideCmd::LineColor(None), cx).px(px(8.)).child("No line")),
+                    .child(
+                        row()
+                            .gap(px(4.))
+                            .child(sfield(
+                                "Line field",
+                                "Line",
+                                look.and_then(|l| l.stroke_color.clone())
+                                    .unwrap_or_else(|| "None".into()),
+                                SlideCmd::Dialog(SlideField::LineColor),
+                                cx,
+                            ))
+                            .child(sfield(
+                                "Width field",
+                                "Width",
+                                format!("{} pt", n(look.map_or(0., |l| l.stroke_width))),
+                                SlideCmd::Dialog(SlideField::LineWidth),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        sb("No line", SlideCmd::LineColor(None), cx)
+                            .px(px(8.))
+                            .child("No line"),
+                    ),
             );
         }
         if let Some(e) = one {
@@ -706,21 +1123,69 @@ impl Workspace {
                     .child(
                         row()
                             .gap(px(4.))
-                            .child(sfield("X field", "X", n(e.x), SlideCmd::Dialog(SlideField::X), cx))
-                            .child(sfield("Y field", "Y", n(e.y), SlideCmd::Dialog(SlideField::Y), cx)),
+                            .child(sfield(
+                                "X field",
+                                "X",
+                                n(e.x),
+                                SlideCmd::Dialog(SlideField::X),
+                                cx,
+                            ))
+                            .child(sfield(
+                                "Y field",
+                                "Y",
+                                n(e.y),
+                                SlideCmd::Dialog(SlideField::Y),
+                                cx,
+                            )),
                     )
                     .child(
                         row()
                             .gap(px(4.))
-                            .child(sfield("W field", "W", n(e.width), SlideCmd::Dialog(SlideField::Width), cx))
-                            .child(sfield("H field", "H", n(e.height), SlideCmd::Dialog(SlideField::Height), cx)),
+                            .child(sfield(
+                                "W field",
+                                "W",
+                                n(e.width),
+                                SlideCmd::Dialog(SlideField::Width),
+                                cx,
+                            ))
+                            .child(sfield(
+                                "H field",
+                                "H",
+                                n(e.height),
+                                SlideCmd::Dialog(SlideField::Height),
+                                cx,
+                            )),
                     )
                     .child(
                         row()
                             .gap(px(4.))
-                            .child(sfield("Angle field", "∠", format!("{}°", n(e.rotation)), SlideCmd::Dialog(SlideField::Rotation), cx))
-                            .child(stool("Flip horizontal", "FlipHorizontal2", SlideCmd::Flip { horizontal: true }, e.flip_horizontal, cx).flex_none())
-                            .child(stool("Flip vertical", "FlipVertical2", SlideCmd::Flip { horizontal: false }, e.flip_vertical, cx).flex_none()),
+                            .child(sfield(
+                                "Angle field",
+                                "∠",
+                                format!("{}°", n(e.rotation)),
+                                SlideCmd::Dialog(SlideField::Rotation),
+                                cx,
+                            ))
+                            .child(
+                                stool(
+                                    "Flip horizontal",
+                                    "ArrowRightToLine",
+                                    SlideCmd::Flip { horizontal: true },
+                                    e.flip_horizontal,
+                                    cx,
+                                )
+                                .flex_none(),
+                            )
+                            .child(
+                                stool(
+                                    "Flip vertical",
+                                    "ArrowDownToLine",
+                                    SlideCmd::Flip { horizontal: false },
+                                    e.flip_vertical,
+                                    cx,
+                                )
+                                .flex_none(),
+                            ),
                     ),
             );
         }
@@ -728,15 +1193,39 @@ impl Workspace {
             .child(
                 row()
                     .gap(px(2.))
-                    .child(stool("Bring to front", "BringToFront", SlideCmd::Restack("front"), false, cx))
-                    .child(stool("Bring forward", "ArrowUp", SlideCmd::Restack("forward"), false, cx))
-                    .child(stool("Send backward", "ArrowDown", SlideCmd::Restack("backward"), false, cx))
-                    .child(stool("Send to back", "SendToBack", SlideCmd::Restack("back"), false, cx)),
+                    .child(stool(
+                        "Bring to front",
+                        "ArrowUpToLine",
+                        SlideCmd::Restack("front"),
+                        false,
+                        cx,
+                    ))
+                    .child(stool(
+                        "Bring forward",
+                        "ArrowUp",
+                        SlideCmd::Restack("forward"),
+                        false,
+                        cx,
+                    ))
+                    .child(stool(
+                        "Send backward",
+                        "ArrowDown",
+                        SlideCmd::Restack("backward"),
+                        false,
+                        cx,
+                    ))
+                    .child(stool(
+                        "Send to back",
+                        "ArrowDownToLine",
+                        SlideCmd::Restack("back"),
+                        false,
+                        cx,
+                    )),
             )
             .child(
                 row()
-                    .child(sitem("Group", "Group", SlideCmd::Group, cx))
-                    .child(sitem("Ungroup", "Ungroup", SlideCmd::Ungroup, cx)),
+                    .child(sitem("Group", "Merge", SlideCmd::Group, cx))
+                    .child(sitem("Ungroup", "Grid2X2", SlideCmd::Ungroup, cx)),
             )
             .child(
                 row()
@@ -748,45 +1237,122 @@ impl Workspace {
                 .child(
                     row()
                         .gap(px(2.))
-                        .child(stool("Align left edges", "AlignStartVertical", SlideCmd::Align("left"), false, cx))
-                        .child(stool("Align centers", "AlignCenterVertical", SlideCmd::Align("center"), false, cx))
-                        .child(stool("Align right edges", "AlignEndVertical", SlideCmd::Align("right"), false, cx))
-                        .child(stool("Align top edges", "AlignStartHorizontal", SlideCmd::Align("top"), false, cx))
-                        .child(stool("Align middles", "AlignCenterHorizontal", SlideCmd::Align("middle"), false, cx))
-                        .child(stool("Align bottom edges", "AlignEndHorizontal", SlideCmd::Align("bottom"), false, cx)),
+                        .child(stool(
+                            "Align left edges",
+                            "AlignLeft",
+                            SlideCmd::Align("left"),
+                            false,
+                            cx,
+                        ))
+                        .child(stool(
+                            "Align centers",
+                            "AlignCenter",
+                            SlideCmd::Align("center"),
+                            false,
+                            cx,
+                        ))
+                        .child(stool(
+                            "Align right edges",
+                            "AlignRight",
+                            SlideCmd::Align("right"),
+                            false,
+                            cx,
+                        ))
+                        .child(stool(
+                            "Align top edges",
+                            "AlignVerticalJustifyStart",
+                            SlideCmd::Align("top"),
+                            false,
+                            cx,
+                        ))
+                        .child(stool(
+                            "Align middles",
+                            "AlignVerticalJustifyCenter",
+                            SlideCmd::Align("middle"),
+                            false,
+                            cx,
+                        ))
+                        .child(stool(
+                            "Align bottom edges",
+                            "AlignVerticalJustifyEnd",
+                            SlideCmd::Align("bottom"),
+                            false,
+                            cx,
+                        )),
                 )
                 .when(selected.len() > 2, |c| {
                     c.child(
                         row()
-                            .child(sitem("Space across", "AlignHorizontalSpaceAround", SlideCmd::Distribute { horizontal: true }, cx))
-                            .child(sitem("Space down", "AlignVerticalSpaceAround", SlideCmd::Distribute { horizontal: false }, cx)),
+                            .child(sitem(
+                                "Space across",
+                                "AlignJustify",
+                                SlideCmd::Distribute { horizontal: true },
+                                cx,
+                            ))
+                            .child(sitem(
+                                "Space down",
+                                "SeparatorHorizontal",
+                                SlideCmd::Distribute { horizontal: false },
+                                cx,
+                            )),
                     )
                 });
         }
-        let linked = one.and_then(|e| e.link.as_ref()).and_then(|l| l.url.clone());
+        let linked = one
+            .and_then(|e| e.link.as_ref())
+            .and_then(|l| l.url.clone());
         panel.child(arrange).child(
             card("Link")
-                .child(sfield("Link field", "Link", linked.clone().unwrap_or_default(), SlideCmd::Dialog(SlideField::Link), cx))
-                .when(linked.is_some(), |c| c.child(sitem("Open link", "Link", SlideCmd::OpenLink, cx))),
+                .child(sfield(
+                    "Link field",
+                    "Link",
+                    linked.clone().unwrap_or_default(),
+                    SlideCmd::Dialog(SlideField::Link),
+                    cx,
+                ))
+                .when(linked.is_some(), |c| {
+                    c.child(sitem("Open link", "Link", SlideCmd::OpenLink, cx))
+                }),
         )
     }
 
     /// Rows of the open presentation popover menu.
-    pub(super) fn slide_menu_items(&self, menu: SlideMenu, mut list: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
-        let Some(File::Other(n)) = self.tabs.get(self.active) else { return list };
-        let Model::Slides(v) = &n.model else { return list };
-        let entry = |id: String, label: String, cmd: SlideCmd| sb(id, cmd, cx).px(px(10.)).child(label);
+    pub(super) fn slide_menu_items(
+        &self,
+        menu: SlideMenu,
+        mut list: Stateful<Div>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let Some(File::Other(n)) = self.tabs.get(self.active) else {
+            return list;
+        };
+        let Model::Slides(v) = &n.model else {
+            return list;
+        };
+        let entry =
+            |id: String, label: String, cmd: SlideCmd| sb(id, cmd, cx).px(px(10.)).child(label);
         match menu {
             SlideMenu::NewSlide => {
                 // Starters are offered until a design theme brings its own layouts.
-                let themed = v.layout_infos().iter().any(|l| l.path.contains("writan-design"));
+                let themed = v
+                    .layout_infos()
+                    .iter()
+                    .any(|l| l.path.contains("writan-design"));
                 if !themed {
                     for (id, label) in TEMPLATES {
-                        list = list.child(entry(format!("Template {id}"), label.into(), SlideCmd::NewFromTemplate(id)));
+                        list = list.child(entry(
+                            format!("Template {id}"),
+                            label.into(),
+                            SlideCmd::NewFromTemplate(id),
+                        ));
                     }
                 }
                 for info in v.layout_infos() {
-                    list = list.child(entry(format!("New {}", info.path), info.name.clone(), SlideCmd::NewFromLayout(info.path.clone())));
+                    list = list.child(entry(
+                        format!("New {}", info.path),
+                        info.name.clone(),
+                        SlideCmd::NewFromLayout(info.path.clone()),
+                    ));
                 }
             }
             SlideMenu::Shape => {
@@ -796,13 +1362,21 @@ impl Workspace {
             }
             SlideMenu::Transition => {
                 for (label, kind) in TRANSITIONS {
-                    list = list.child(entry(format!("Transition {label}"), label.into(), SlideCmd::Transition(kind)));
+                    list = list.child(entry(
+                        format!("Transition {label}"),
+                        label.into(),
+                        SlideCmd::Transition(kind),
+                    ));
                 }
             }
             SlideMenu::Theme => {
                 if v.can_apply_theme() {
                     for name in office_slides::view::SlidesView::theme_names() {
-                        list = list.child(entry(format!("Theme {name}"), (*name).into(), SlideCmd::Theme((*name).into())));
+                        list = list.child(entry(
+                            format!("Theme {name}"),
+                            (*name).into(),
+                            SlideCmd::Theme((*name).into()),
+                        ));
                     }
                 } else {
                     list = list.child("Theme changes are unavailable while sharing.")
@@ -810,17 +1384,29 @@ impl Workspace {
             }
             SlideMenu::Layout => {
                 for info in v.layout_infos() {
-                    list = list.child(entry(format!("Layout {}", info.path), info.name.clone(), SlideCmd::Layout(info.path.clone())));
+                    list = list.child(entry(
+                        format!("Layout {}", info.path),
+                        info.name.clone(),
+                        SlideCmd::Layout(info.path.clone()),
+                    ));
                 }
             }
             SlideMenu::Font => {
                 for font in FONTS {
-                    list = list.child(entry(format!("Font {font}"), font.into(), SlideCmd::Font(font.into())));
+                    list = list.child(entry(
+                        format!("Font {font}"),
+                        font.into(),
+                        SlideCmd::Font(font.into()),
+                    ));
                 }
             }
             SlideMenu::TableStyle => {
                 for (label, id) in TABLE_STYLES {
-                    list = list.child(entry(format!("Look {label}"), label.into(), SlideCmd::Table("style", Some(id.into()))));
+                    list = list.child(entry(
+                        format!("Look {label}"),
+                        label.into(),
+                        SlideCmd::Table("style", Some(id.into())),
+                    ));
                 }
             }
             SlideMenu::Checks => {
@@ -829,7 +1415,11 @@ impl Workspace {
                     list = list.child("No slide layout issues found.")
                 }
                 for (i, (slide, _, description)) in self.slide_checks.iter().enumerate() {
-                    list = list.child(sb(format!("Show issue {i}"), SlideCmd::ShowIssue(i), cx).min_h(px(46.)).child(format!("Slide {} · {description}", slide + 1)));
+                    list = list.child(
+                        sb(format!("Show issue {i}"), SlideCmd::ShowIssue(i), cx)
+                            .min_h(px(46.))
+                            .child(format!("Slide {} · {description}", slide + 1)),
+                    );
                 }
             }
         }

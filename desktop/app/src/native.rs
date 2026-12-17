@@ -1,4 +1,5 @@
 use super::*;
+pub use crate::slides::allowed_link;
 use anyhow::{Result, bail};
 use file::SourceMode;
 

@@ -57,7 +57,10 @@ pub const TRANSITIONS: [(&str, &str); 21] = [
 ];
 /// Kinds that take a direction, as in main's transition section.
 pub fn directional(kind: &str) -> bool {
-    matches!(kind, "push" | "wipe" | "cover" | "uncover" | "flip" | "cube")
+    matches!(
+        kind,
+        "push" | "wipe" | "cover" | "uncover" | "flip" | "cube"
+    )
 }
 pub const DIRECTIONS: [(&str, &str, &str); 4] = [
     ("From right", "l", "ArrowLeft"),
@@ -179,7 +182,10 @@ const FIELDS: [(SlideField, &str); 19] = [
 ];
 impl SlideField {
     pub fn label(self) -> &'static str {
-        FIELDS.iter().find(|(f, _)| *f == self).map_or("", |(_, l)| l)
+        FIELDS
+            .iter()
+            .find(|(f, _)| *f == self)
+            .map_or("", |(_, l)| l)
     }
     pub fn from_label(label: &str) -> Option<Self> {
         FIELDS.iter().find(|(_, l)| *l == label).map(|(f, _)| *f)
@@ -259,7 +265,10 @@ impl SlideCmd {
         if let Some(t) = name.strip_prefix("Layout ") {
             return Some(Layout(t.into()));
         }
-        if let Some(i) = name.strip_prefix("Show issue ").and_then(|s| s.parse().ok()) {
+        if let Some(i) = name
+            .strip_prefix("Show issue ")
+            .and_then(|s| s.parse().ok())
+        {
             return Some(ShowIssue(i));
         }
         if let Some(&(_, preset)) = SHAPES.iter().find(|(l, _)| *l == name) {
@@ -573,7 +582,9 @@ pub fn run(
         Numbering => v.toggle_bullets("numbered"),
         Table(op, value) => v.table_op(op, value.as_deref()),
         EditText => {
-            let id = *ids.first().ok_or_else(|| anyhow!("Select an object to edit"))?;
+            let id = *ids
+                .first()
+                .ok_or_else(|| anyhow!("Select an object to edit"))?;
             v.begin_edit(host, id, None);
         }
         OpenLink => {
@@ -620,7 +631,13 @@ pub fn run(
                 }
             }
         }
-        Menu(_) | Dialog(_) | CheckLayout | ShowIssue(_) | Find { .. } | ToggleNotes | Play { .. } => {
+        Menu(_)
+        | Dialog(_)
+        | CheckLayout
+        | ShowIssue(_)
+        | Find { .. }
+        | ToggleNotes
+        | Play { .. } => {
             bail!("Unavailable command")
         }
     }
@@ -632,7 +649,7 @@ pub fn initial(v: &mut SlidesView, field: SlideField, host: &mut dyn Measurer) -
     let i = v.selection().active;
     let t = office_slides::transition(&v.slides()[i]);
     let seconds = |ms: Option<u32>| ms.map(|ms| (ms as f64 / 1000.).to_string());
-    let boxed = v.selected_boxes(host).first().map(|(_, b)| b.clone());
+    let boxed = v.selected_boxes(host).first().map(|(_, b)| *b);
     let n = |x: f64| format!("{}", (x * 10.).round() / 10.);
     match field {
         SlideField::Duration => seconds(t.and_then(|t| t.duration_ms)),
@@ -1007,10 +1024,16 @@ pub(crate) mod tests {
         }
     }
     pub fn exec(v: &mut SlidesView, cmd: SlideCmd) -> Result<()> {
-        run(v, &cmd, &[], &mut FixedMeasurer::default(), &mut Clip::default())
+        run(
+            v,
+            &cmd,
+            &[],
+            &mut FixedMeasurer::default(),
+            &mut Clip::default(),
+        )
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn every_bundled_theme_opens_without_the_source_directory() -> Result<()> {
         for name in SlidesView::theme_names() {
             let mut v = SlidesView::blank();
@@ -1039,7 +1062,7 @@ pub(crate) mod tests {
         }
         Ok(())
     }
-    #[test]
+    #[::core::prelude::v1::test]
     fn video_poster_and_link_round_trip() -> Result<()> {
         let mut v = SlidesView::blank();
         let host = &mut FixedMeasurer::default();
@@ -1059,7 +1082,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn slide_text_notes_and_history() -> Result<()> {
         let mut v = SlidesView::blank();
         let host = &mut FixedMeasurer::default();
@@ -1079,13 +1102,39 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn every_name_maps_to_a_command() {
         for name in [
-            "New slide", "Duplicate", "Group", "Ungroup", "Front", "Forward", "Backward", "Back",
-            "Bold", "Italic", "Underline", "Undo", "Redo", "Copy", "Cut", "Paste", "Select All",
-            "Find", "Replace", "Previous", "Next", "Toggle notes", "Equation", "Video", "Link",
-            "Play from start", "Play from this slide", "Slide 3", "Theme Grove", "Rectangle",
+            "New slide",
+            "Duplicate",
+            "Group",
+            "Ungroup",
+            "Front",
+            "Forward",
+            "Backward",
+            "Back",
+            "Bold",
+            "Italic",
+            "Underline",
+            "Undo",
+            "Redo",
+            "Copy",
+            "Cut",
+            "Paste",
+            "Select All",
+            "Find",
+            "Replace",
+            "Previous",
+            "Next",
+            "Toggle notes",
+            "Equation",
+            "Video",
+            "Link",
+            "Play from start",
+            "Play from this slide",
+            "Slide 3",
+            "Theme Grove",
+            "Rectangle",
         ] {
             assert!(SlideCmd::from_name(name).is_some(), "{name}");
         }
@@ -1093,5 +1142,160 @@ pub(crate) mod tests {
         for (field, label) in FIELDS {
             assert_eq!(SlideField::from_label(label), Some(field));
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn transitions_apply_to_every_picked_slide_and_keep_their_timing() -> Result<()> {
+        let mut v = SlidesView::blank();
+        exec(&mut v, SlideCmd::NewSlide)?;
+        exec(&mut v, SlideCmd::NewSlide)?;
+        let host = &mut FixedMeasurer::default();
+        let clip = &mut Clip::default();
+        apply(&mut v, SlideField::AdvanceAfter, "3", host)?;
+        run(&mut v, &SlideCmd::Transition("cube"), &[0, 2], host, clip)?;
+        run(&mut v, &SlideCmd::Direction("u"), &[0, 2], host, clip)?;
+        let t = |v: &SlidesView, i: usize| office_slides::transition(&v.slides()[i]);
+        let saved = SlidesView::open(&v.save()?)?;
+        for i in [0, 2] {
+            let t = t(&saved, i).expect("transition");
+            assert_eq!(
+                (t.kind.as_str(), t.direction.as_deref()),
+                ("cube", Some("u"))
+            );
+        }
+        assert!(t(&saved, 1).is_none());
+        // The slide that had a timing keeps it when its effect changes.
+        assert_eq!(t(&saved, 2).and_then(|t| t.after_ms), Some(3000));
+        // One undo step for the whole set.
+        assert!(v.undo());
+        assert_eq!(t(&v, 0).map(|t| t.direction), Some(Some("l".into())));
+        Ok(())
+    }
+
+    #[::core::prelude::v1::test]
+    fn slide_commands_duplicate_hide_move_and_delete_the_picked_slides() -> Result<()> {
+        let mut v = SlidesView::blank();
+        let host = &mut FixedMeasurer::default();
+        let clip = &mut Clip::default();
+        while v.slides().len() > 1 {
+            v.delete_slides(&[1]);
+        }
+        exec(&mut v, SlideCmd::NewFromTemplate("quote"))?;
+        exec(&mut v, SlideCmd::NewFromTemplate("closing"))?;
+        assert_eq!(v.slides().len(), 3);
+        run(&mut v, &SlideCmd::DuplicateSlides, &[1, 2], host, clip)?;
+        assert_eq!(v.slides().len(), 5);
+        run(&mut v, &SlideCmd::ToggleHidden, &[0, 4], host, clip)?;
+        assert!(v.slides()[0].hidden && v.slides()[4].hidden && !v.slides()[2].hidden);
+        exec(&mut v, SlideCmd::MoveSlide { from: 4, to: 0 })?;
+        assert!(v.slides()[0].hidden && v.slides()[1].hidden);
+        run(&mut v, &SlideCmd::DeleteSlides, &[0, 1], host, clip)?;
+        assert_eq!(v.slides().len(), 3);
+        // Ctrl+D with no object selected duplicates the slide, as on main.
+        v.select_frames(vec![]);
+        exec(&mut v, SlideCmd::Duplicate)?;
+        assert_eq!(v.slides().len(), 4);
+        Ok(())
+    }
+
+    #[::core::prelude::v1::test]
+    fn object_formatting_arrangement_and_clipboard_round_trip() -> Result<()> {
+        let mut v = SlidesView::blank();
+        let host = &mut FixedMeasurer::default();
+        let clip = &mut Clip::default();
+        let a = v.insert_shape("rect");
+        let b = v.insert_shape("ellipse");
+        v.select_frames(vec![a, b]);
+        exec(&mut v, SlideCmd::Align("left"))?;
+        let boxes = v.selected_boxes(host);
+        assert_eq!(boxes[0].1.x, boxes[1].1.x);
+        v.select_frames(vec![a]);
+        apply(&mut v, SlideField::Width, "321", host)?;
+        apply(&mut v, SlideField::Rotation, "-30", host)?;
+        apply(&mut v, SlideField::FillColor, "#12ab34", host)?;
+        apply(&mut v, SlideField::LineWidth, "4", host)?;
+        assert!(apply(&mut v, SlideField::FillColor, "blue", host).is_err());
+        exec(&mut v, SlideCmd::Font("Georgia".into()))?;
+        apply(&mut v, SlideField::FontSize, "40", host)?;
+        exec(&mut v, SlideCmd::TextColor("C0392B".into()))?;
+        exec(&mut v, SlideCmd::Strikethrough)?;
+        exec(&mut v, SlideCmd::TextAlign("justify"))?;
+        let e = v
+            .elements(host, 0)
+            .into_iter()
+            .find(|e| e.id == a.to_string())
+            .unwrap();
+        assert!((e.width - 321.).abs() < 0.5 && (e.rotation - 330.).abs() < 0.5);
+        let shape = e.shape_style.unwrap();
+        assert_eq!(
+            shape.fill_color.as_deref().map(str::to_ascii_uppercase),
+            Some("#12AB34".into())
+        );
+        assert_eq!(shape.stroke_width, 4.);
+        let text = e.text_style.unwrap();
+        assert_eq!(text.font_family.as_deref(), Some("Georgia"));
+        assert_eq!(text.font_size, Some(40.));
+        assert!(text.strikethrough);
+        assert_eq!(text.align, "justify");
+        run(&mut v, &SlideCmd::Copy, &[], host, clip)?;
+        run(&mut v, &SlideCmd::Paste, &[], host, clip)?;
+        assert_eq!(v.slides()[0].frames.len(), 4 + 1);
+        exec(&mut v, SlideCmd::SelectAll)?;
+        assert_eq!(v.selection().frames.len(), v.slides()[0].frames.len());
+        exec(&mut v, SlideCmd::Delete)?;
+        assert!(v.slides()[0].frames.is_empty());
+        Ok(())
+    }
+
+    #[::core::prelude::v1::test]
+    fn tables_change_look_and_size() -> Result<()> {
+        let mut v = SlidesView::blank();
+        let host = &mut FixedMeasurer::default();
+        exec(&mut v, SlideCmd::InsertTable)?;
+        let banded = v
+            .elements(host, 0)
+            .into_iter()
+            .find_map(|e| e.table)
+            .unwrap()
+            .banded;
+        exec(
+            &mut v,
+            SlideCmd::Table("style", Some(TABLE_STYLES[6].1.into())),
+        )?;
+        exec(&mut v, SlideCmd::Table("banded", None))?;
+        apply(&mut v, SlideField::Rows, "5", host)?;
+        apply(&mut v, SlideField::Columns, "2", host)?;
+        assert!(apply(&mut v, SlideField::Rows, "60", host).is_err());
+        let mut deck = SlidesView::open(&v.save()?)?;
+        let table = deck
+            .elements(host, 0)
+            .into_iter()
+            .find_map(|e| e.table)
+            .unwrap();
+        assert_eq!((table.rows, table.columns), (5, 2));
+        assert_eq!(table.style.as_deref(), Some(TABLE_STYLES[6].1));
+        assert_eq!(table.banded, !banded);
+        Ok(())
+    }
+
+    #[::core::prelude::v1::test]
+    fn equations_edit_in_place_and_links_open_only_on_the_web() -> Result<()> {
+        let mut v = SlidesView::blank();
+        let host = &mut FixedMeasurer::default();
+        apply(&mut v, SlideField::Equation, "x^2", host)?;
+        let id = *v.slides()[0].frames.last().map(|f| &f.id).unwrap();
+        v.select_frames(vec![id]);
+        assert_eq!(selected_math(&v).map(|(_, s)| s), Some("x^2".into()));
+        apply(&mut v, SlideField::Equation, "y^3", host)?;
+        assert_eq!(selected_math(&v).map(|(_, s)| s), Some("y^3".into()));
+        let count = v.slides()[0].frames.len();
+        apply(&mut v, SlideField::Link, "example.com", host)?;
+        let clip = &mut Clip::default();
+        run(&mut v, &SlideCmd::OpenLink, &[], host, clip)?;
+        assert_eq!(clip.1, ["https://example.com"]);
+        assert!(apply(&mut v, SlideField::Link, "javascript:alert(1)", host).is_err());
+        assert_eq!(v.slides()[0].frames.len(), count);
+        assert!(apply(&mut v, SlideField::ChartTitle, "Sales", host).is_err());
+        Ok(())
     }
 }

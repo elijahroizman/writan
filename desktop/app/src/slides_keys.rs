@@ -52,10 +52,28 @@ pub fn key_action(v: &SlidesView, k: &Keystroke, mac: bool) -> KeyAction {
             "g" if m.shift => SlideCmd::Ungroup,
             "g" => SlideCmd::Group,
             _ if !editing => return None,
-            "left" | "right" if mac => return Caret(if key == "left" { "lineStart" } else { "lineEnd" }, m.shift),
-            "up" | "down" if mac => return Caret(if key == "up" { "start" } else { "end" }, m.shift),
+            "left" | "right" if mac => {
+                return Caret(
+                    if key == "left" {
+                        "lineStart"
+                    } else {
+                        "lineEnd"
+                    },
+                    m.shift,
+                );
+            }
+            "up" | "down" if mac => {
+                return Caret(if key == "up" { "start" } else { "end" }, m.shift);
+            }
             "left" | "right" if by_word => {
-                return Caret(if key == "left" { "wordLeft" } else { "wordRight" }, m.shift);
+                return Caret(
+                    if key == "left" {
+                        "wordLeft"
+                    } else {
+                        "wordRight"
+                    },
+                    m.shift,
+                );
             }
             "home" | "end" => return Caret(if key == "home" { "start" } else { "end" }, m.shift),
             "backspace" if by_word => return Backspace(true),
@@ -72,7 +90,14 @@ pub fn key_action(v: &SlidesView, k: &Keystroke, mac: bool) -> KeyAction {
             "tab" => Tab(m.shift),
             "backspace" => Backspace(by_word),
             "delete" => DeleteForward(by_word),
-            "left" | "right" if by_word => Caret(if key == "left" { "wordLeft" } else { "wordRight" }, m.shift),
+            "left" | "right" if by_word => Caret(
+                if key == "left" {
+                    "wordLeft"
+                } else {
+                    "wordRight"
+                },
+                m.shift,
+            ),
             "left" | "right" | "up" | "down" => Caret(
                 match key {
                     "left" => "left",
@@ -126,7 +151,7 @@ pub fn act(v: &mut SlidesView, host: &mut Host, a: &KeyAction) -> bool {
         EndEdit => v.end_edit(),
         BeginEdit => {
             let id = v.selection().frames[0];
-            v.begin_edit(host, id, None);
+            v.begin_edit(host, id, Option::None);
         }
         Deselect => v.select_frames(vec![]),
         Nudge(x, y) => {
@@ -326,14 +351,22 @@ pub fn insert(
         select_units(v, r)
     }
     if value.is_empty() {
-        if v.selection().editing.as_ref().is_some_and(|e| !e.sel.is_collapsed()) {
+        if v.selection()
+            .editing
+            .as_ref()
+            .is_some_and(|e| !e.sel.is_collapsed())
+        {
             v.backspace(false)
         }
     } else {
         v.insert_text(value)
     }
     if composing && let Some((_, _, s)) = paragraph(v) {
-        let offset = v.selection().editing.as_ref().map_or(0, |e| e.sel.focus.offset);
+        let offset = v
+            .selection()
+            .editing
+            .as_ref()
+            .map_or(0, |e| e.sel.focus.offset);
         let end = units(&s, offset as usize);
         let start = end.saturating_sub(value.encode_utf16().count());
         ui.marked = Some(start..end);
@@ -348,7 +381,7 @@ mod tests {
     use super::*;
     use office_engine::measure::FixedMeasurer;
 
-    fn key(s: &str) -> Keystroke {
+    fn key(s: &'static str) -> Keystroke {
         Keystroke::parse(s).unwrap()
     }
     fn edited() -> (SlidesView, u32) {
@@ -359,22 +392,46 @@ mod tests {
         (v, id)
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn home_and_end_go_to_the_line_and_ctrl_to_the_story() {
         let (v, _) = edited();
-        assert_eq!(key_action(&v, &key("home"), false), KeyAction::Caret("lineStart", false));
-        assert_eq!(key_action(&v, &key("shift-end"), false), KeyAction::Caret("lineEnd", true));
-        assert_eq!(key_action(&v, &key("ctrl-home"), false), KeyAction::Caret("start", false));
-        assert_eq!(key_action(&v, &key("cmd-up"), true), KeyAction::Caret("start", false));
-        assert_eq!(key_action(&v, &key("ctrl-left"), false), KeyAction::Caret("wordLeft", false));
-        assert_eq!(key_action(&v, &key("alt-right"), true), KeyAction::Caret("wordRight", false));
-        assert_eq!(key_action(&v, &key("ctrl-backspace"), false), KeyAction::Backspace(true));
-        assert_eq!(key_action(&v, &key("alt-backspace"), true), KeyAction::Backspace(true));
+        assert_eq!(
+            key_action(&v, &key("home"), false),
+            KeyAction::Caret("lineStart", false)
+        );
+        assert_eq!(
+            key_action(&v, &key("shift-end"), false),
+            KeyAction::Caret("lineEnd", true)
+        );
+        assert_eq!(
+            key_action(&v, &key("ctrl-home"), false),
+            KeyAction::Caret("start", false)
+        );
+        assert_eq!(
+            key_action(&v, &key("cmd-up"), true),
+            KeyAction::Caret("start", false)
+        );
+        assert_eq!(
+            key_action(&v, &key("ctrl-left"), false),
+            KeyAction::Caret("wordLeft", false)
+        );
+        assert_eq!(
+            key_action(&v, &key("alt-right"), true),
+            KeyAction::Caret("wordRight", false)
+        );
+        assert_eq!(
+            key_action(&v, &key("ctrl-backspace"), false),
+            KeyAction::Backspace(true)
+        );
+        assert_eq!(
+            key_action(&v, &key("alt-backspace"), true),
+            KeyAction::Backspace(true)
+        );
         assert_eq!(key_action(&v, &key("tab"), false), KeyAction::Tab(false));
         assert_eq!(key_action(&v, &key("a"), false), KeyAction::Type);
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn word_keys_edit_by_word() {
         let (mut v, _) = edited();
         let host = &mut FixedMeasurer::default();
@@ -386,22 +443,40 @@ mod tests {
         assert!(paragraph(&v).unwrap().2.starts_with('1'));
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn objects_and_slides_keys() {
         let mut v = SlidesView::blank();
-        assert_eq!(key_action(&v, &key("pagedown"), false), KeyAction::Cmd(SlideCmd::Next));
-        assert_eq!(key_action(&v, &key("end"), false), KeyAction::Cmd(SlideCmd::Go(0)));
+        assert_eq!(
+            key_action(&v, &key("pagedown"), false),
+            KeyAction::Cmd(SlideCmd::Next)
+        );
+        let last = v.slides().len() - 1;
+        assert_eq!(
+            key_action(&v, &key("end"), false),
+            KeyAction::Cmd(SlideCmd::Go(last))
+        );
         let id = v.insert_shape("rect");
         v.select_frames(vec![id]);
         assert_eq!(key_action(&v, &key("f2"), false), KeyAction::BeginEdit);
         assert_eq!(key_action(&v, &key("enter"), false), KeyAction::BeginEdit);
-        assert_eq!(key_action(&v, &key("shift-left"), false), KeyAction::Nudge(-10., 0.));
-        assert_eq!(key_action(&v, &key("delete"), false), KeyAction::Cmd(SlideCmd::Delete));
-        assert_eq!(key_action(&v, &key("x"), false), KeyAction::Type);
-        assert_eq!(key_action(&v, &key("ctrl-g"), false), KeyAction::Cmd(SlideCmd::Group));
+        assert_eq!(
+            key_action(&v, &key("shift-left"), false),
+            KeyAction::Nudge(-10., 0.)
+        );
+        assert_eq!(
+            key_action(&v, &key("delete"), false),
+            KeyAction::Cmd(SlideCmd::Delete)
+        );
+        let mut x = key("x");
+        x.key_char = Some("x".into());
+        assert_eq!(key_action(&v, &x, false), KeyAction::Type);
+        assert_eq!(
+            key_action(&v, &key("ctrl-g"), false),
+            KeyAction::Cmd(SlideCmd::Group)
+        );
     }
 
-    #[test]
+    #[::core::prelude::v1::test]
     fn input_method_composes_and_commits() {
         let (mut v, _) = edited();
         let mut ui = crate::slides::SlideUi::default();
