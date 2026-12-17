@@ -2,10 +2,7 @@ use super::*;
 use anyhow::{Result, bail, ensure};
 use office_core::units::Emu;
 use office_engine::pos::{Pos, Selection};
-use office_word::{
-    ListKind, StoryKind,
-    view::{BorderScope, TableOp, Toggle, WordView},
-};
+use office_word::{StoryKind, view::WordView};
 
 impl Workspace {
     pub fn command(&mut self, cmd: &str, w: &mut Window, cx: &mut Context<Self>) {
@@ -297,98 +294,21 @@ fn attach(tab: &mut File, path: &std::path::Path, pdf: bool) -> Result<()> {
     Ok(())
 }
 fn edit(v: &mut WordView, cmd: &str) -> Result<()> {
-    match cmd {
-        "Undo" | "Redo" => history(v, cmd == "Undo"),
-        "Bold" => v.toggle(Toggle::Bold),
-        "Italic" => v.toggle(Toggle::Italic),
-        "Underline" => v.toggle(Toggle::Underline),
-        "Strikethrough" => v.toggle(Toggle::Strike),
-        "Superscript" => v.toggle(Toggle::Superscript),
-        "Subscript" => v.toggle(Toggle::Subscript),
-        "RemoveFormatting" => v.clear_formatting(),
-        "AlignLeft" => v.align("left"),
-        "AlignCenter" => v.align("center"),
-        "AlignRight" => v.align("right"),
-        "AlignJustify" => v.align("justify"),
-        "PilcrowLeft" | "PilcrowRight" => v.set_direction(cmd == "PilcrowLeft"),
-        "List" => v.list(Some(ListKind::Bullets)),
-        "ListOrdered" => v.list(Some(ListKind::Numbers)),
-        "IndentDecrease" => v.indent(-1),
-        "IndentIncrease" => v.indent(1),
-        "Page break" => v.page_break(),
-        "Show markup" => v.show_markup(!v.markup_shown()),
-        "Accept all" | "Reject all" => {
-            v.resolve_revisions(cmd == "Accept all");
-        }
-        "Track" => v.set_tracking(!v.tracking()),
-        "Page number" => v.insert_page_field("PAGE"),
-        "Done" => v.exit_header_footer(),
-        "Remove" => v.remove_header_footer(),
-        "Row above" | "Row below" => v.table_op(TableOp::InsertRow {
-            below: cmd == "Row below",
-        }),
-        "Column left" | "Column right" => v.table_op(TableOp::InsertColumn {
-            right: cmd == "Column right",
-        }),
-        "Delete row" => v.table_op(TableOp::DeleteRow),
-        "Delete column" => v.table_op(TableOp::DeleteColumn),
-        "Delete table" => v.table_op(TableOp::Delete),
-        "All" | "Outside" | "None" => v.table_op(TableOp::Borders(match cmd {
-            "All" => BorderScope::All,
-            "Outside" => BorderScope::Outside,
-            _ => BorderScope::None,
-        })),
-        "Reset size" => v.reset_image_size(),
-        "Portrait" | "Landscape" => v.set_page_setup(&|s| {
-            let landscape = cmd == "Landscape";
-            if s.landscape != landscape {
-                std::mem::swap(&mut s.page_width, &mut s.page_height);
-                s.landscape = landscape
-            }
-        }),
-        _ => {
-            if let Some(id) = cmd.strip_prefix("Delete comment ") {
-                comment_step(v, id, false)?;
-                office_word::remove_comment(&mut v.doc, id);
-                return Ok(());
-            }
-            if let Some((tag, value)) = cmd.split_once([' ', ':']) {
-                match tag {
-                    "Color" => v.set_color(value),
-                    "Style" => v.set_style(value),
-                    "Font" => v.set_font(value),
-                    "Spacing" => v.line_spacing(value.parse()?),
-                    "Highlight" => v.set_highlight(value),
-                    "Table" => {
-                        let n = value.split_whitespace().next().unwrap().parse()?;
-                        v.insert_table(n, n)
-                    }
-                    "Paper" => v.set_page_setup(&|s| {
-                        let (mut a, mut b) = match value {
-                            "A4" => (11906, 16838),
-                            "A3" => (16838, 23811),
-                            "Legal" => (12240, 20160),
-                            _ => (12240, 15840),
-                        };
-                        if s.landscape {
-                            std::mem::swap(&mut a, &mut b)
-                        }
-                        s.page_width = Emu::from_twips(a);
-                        s.page_height = Emu::from_twips(b)
-                    }),
-                    "Revision" => {
-                        v.select_revision(value.parse()?);
-                    }
-                    "Accept" | "Reject" => {
-                        ensure!(
-                            v.resolve_revision(value.parse()?, tag == "Accept") > 0,
-                            "Couldn’t match both ends of this change. It remains unchanged."
-                        );
-                    }
-                    _ => {}
-                }
-            }
-        }
+    if let Some(id) = cmd.strip_prefix("Delete comment ") {
+        comment_step(v, id, false)?;
+        office_word::remove_comment(&mut v.doc, id);
+        return Ok(());
+    }
+    if let Some(n) = cmd
+        .strip_prefix("Table:")
+        .and_then(|s| s.split_whitespace().next()?.parse::<u32>().ok())
+    {
+        return crate::word_commands::WordCommand::InsertTable { rows: n, cols: n }
+            .run(v)
+            .map(drop);
+    }
+    if let Some(c) = crate::word_commands::WordCommand::parse(cmd, v) {
+        c.run(v)?;
     }
     Ok(())
 }

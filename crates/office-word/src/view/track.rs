@@ -546,6 +546,11 @@ impl WordView {
         self.specs.author_color(author)
     }
 
+    /// An author's color without assigning one, for reading while drawing panels.
+    pub fn known_author_color(&self, author: &str) -> &'static str {
+        self.specs.known_author_color(author).unwrap_or(super::resolve::AUTHOR_COLORS[0])
+    }
+
     pub fn markup_shown(&self) -> bool {
         !self.specs.hide_markup
     }

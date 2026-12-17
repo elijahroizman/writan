@@ -29,6 +29,12 @@ pub struct Tab {
     summary: std::cell::RefCell<Summary>,
     pub spelling: crate::word_spelling::Spelling,
     pub menu: Option<crate::word_spelling::WordMenu>,
+    /// The inspector's highlight colors are showing.
+    pub highlight_open: bool,
+    /// The table size grid, with the size under the pointer.
+    pub table_picker: Option<(u32, u32)>,
+    /// How many tracked changes the inspector lists.
+    pub revisions_shown: usize,
 }
 
 /// Whole-document reads the footer and inspector show on every frame. On the
@@ -65,6 +71,9 @@ impl Tab {
             summary: Default::default(),
             spelling: Default::default(),
             menu: None,
+            highlight_open: false,
+            table_picker: None,
+            revisions_shown: 50,
         }
     }
     pub fn open(path: &Path) -> Result<Self> {

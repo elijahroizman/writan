@@ -35,6 +35,7 @@ mod pdf_selection;
 mod presentation;
 mod probe;
 mod ui;
+mod word_commands;
 mod word_keys;
 mod word_pointer;
 mod word_spelling;

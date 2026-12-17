@@ -116,6 +116,11 @@ impl SpecCache {
         AUTHOR_COLORS[i % AUTHOR_COLORS.len()]
     }
 
+    /// The color an author's changes were given, if they have been drawn.
+    pub fn known_author_color(&self, author: &str) -> Option<&'static str> {
+        self.authors.iter().position(|a| a == author).map(|i| AUTHOR_COLORS[i % AUTHOR_COLORS.len()])
+    }
+
     pub fn clear(&mut self) {
         self.map.clear();
         self.tables.clear();
