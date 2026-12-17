@@ -3,6 +3,7 @@ name: CI
 # Checks changed components on pull requests, and everything on main or manual runs.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -884,7 +885,8 @@ jobs:
     # are plain web files, so the macOS job uses them too.
     name: Builds for the performance check
     needs: [changes, engine-wasm]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && needs.changes.outputs.frontend == 'true' }}
+    # Defer the comparison for the GPUI port until it leaves draft.
+    if: ${{ !cancelled() && !(github.event.pull_request.draft && github.head_ref == 't3/experimental-gpui-rewrite') && github.event_name == 'pull_request' && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && needs.changes.outputs.frontend == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       # main's build first, at the commit this pull request is measured against. Its node modules

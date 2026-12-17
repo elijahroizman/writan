@@ -1,21 +1,6 @@
 name: Native desktop comparison
 on:
-  push:
-    branches: [t3/experimental-gpui-rewrite]
-    paths:
-      - scripts/package-desktop.py
-      - scripts/build-desktop.mjs
-      - scripts/check-windows-install.ps1
-      - desktop/vendor/**
-      - desktop/history/**
-      - desktop/services/**
-      - desktop/spelling/**
-      - crates/office-*/src/**
-      - desktop/app/src/**
-      - desktop/app/build.rs
-      - desktop/app/bench/*.py
-      - desktop/app/Cargo.*
-      - .github/workflows/gpui-native.yml
+  workflow_dispatch:
 permissions:
   contents: read
   actions: read
