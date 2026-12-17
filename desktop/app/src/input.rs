@@ -5,7 +5,19 @@ use office_word::view::Move;
 impl Tab {
     /// Handles a key the editor owns. Answers false for keys left to text input.
     pub fn key(&mut self, key: &Keystroke, window: &Window, cx: &mut App) -> bool {
-        self.hover = None;
+        // A modifier alone keeps the tip, so Ctrl can turn the pointer into a hand.
+        if !matches!(
+            key.key.as_str(),
+            "control" | "shift" | "alt" | "platform" | "function"
+        ) {
+            self.hover = None;
+            self.link_preview = None;
+        }
+        // While cropping, Enter keeps the crop, Escape drops it, and typing waits.
+        if self.crop.is_some() {
+            self.crop_key(&key.key);
+            return true;
+        }
         // Any key closes the right-click menu, and Escape does nothing else.
         if self.menu.take().is_some() && key.key == "escape" {
             return true;
@@ -103,13 +115,16 @@ impl Tab {
                     .map(|(_, h)| h + 16. / self.zoom)
                     .sum::<f64>()
                 + y;
-            // Keep the same screen-space margins at every zoom level.
             let height = f64::from(f32::from(window.viewport_size().height)) - 82.;
-            let y = (top - self.scroll) * self.zoom;
-            if y < 24. {
-                self.scroll = (top - 48. / self.zoom).max(0.);
-            } else if y + h * self.zoom > height - 72. {
-                self.scroll = (top + h + (96. - height) / self.zoom).max(0.);
+            if let Some(scroll) = crate::ui::word_focus::reveal_scroll(
+                top,
+                h,
+                self.scroll,
+                self.zoom,
+                height,
+                self.focus.typewriter,
+            ) {
+                self.scroll = scroll
             }
         }
     }

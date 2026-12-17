@@ -364,7 +364,9 @@ impl Tab {
             0.,
             (sizes.iter().map(|s| s.0).fold(0., f64::max) + 48. / z - width).max(0.),
         );
-        self.scroll = self.scroll.clamp(0., (total - height).max(0.));
+        let (low, high) = crate::ui::word_focus::scroll_range(total, height, self.focus.typewriter);
+        self.scroll = self.scroll.clamp(low, high);
+        let veil = self.focus.veil;
         let mut top = 24. / z - self.scroll;
         for (i, (w, h)) in sizes.into_iter().enumerate() {
             if top > height {
@@ -378,6 +380,11 @@ impl Tab {
                 let page = v.paint(&mut host, i);
                 self.styles.extend(v.new_styles());
                 p.items(&page.items, &self.styles, &v.doc);
+                if veil {
+                    for (x, y, vw, vh) in crate::ui::word_focus::veils(i, w, h, &overlay) {
+                        p.rect(x, y, vw, vh, rgba(crate::ui::word_focus::VEIL));
+                    }
+                }
                 for (page, x, y, w, h, set, id) in &overlay.marks {
                     if *page != i {
                         continue;
@@ -415,7 +422,13 @@ impl Tab {
             }
             top += h + 16. / z;
         }
-        if let Some((_, x, y, w, h)) = frame {
+        if let Some(crop) = &self.crop
+            && let Some((ox, oy)) = self.page_origin(crop.page, width * z)
+        {
+            p.origin = b.origin + point(px(ox as f32), px(oy as f32));
+            p.scale = z;
+            crate::word_crop::paint(&mut p, crop, &self.styles, &self.doc.doc);
+        } else if let Some((_, x, y, w, h)) = frame {
             p.origin = b.origin;
             p.scale = 1.;
             p.outline(x, y, w, h);

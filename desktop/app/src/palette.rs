@@ -230,6 +230,15 @@ impl Workspace {
                 cmd("Replace", "Replace", "Search", &format!("{modifier}H"));
                 cmd("Check spelling", "Check spelling", "Search", "");
                 cmd("Check layout", "Check layout", "Search", "");
+                // Main's Word commands.
+                cmd("Link", "Link", "Link", &format!("{modifier}Shift+K"));
+                let add_comment =
+                    super::shortcuts::hint(&self.prefs.shortcuts, "Comment").unwrap_or_default();
+                cmd("Add comment", "Comment", "MessageSquarePlus", &add_comment);
+                cmd("Header", "Header", "PanelTop", "");
+                cmd("Footer", "Footer", "PanelBottom", "");
+                cmd("Track changes", "Track", "FileText", "");
+                cmd("Show markup", "Show markup", "FileText", "");
                 cmd("Export PDF", "Export PDF", "FileText", "");
                 cmd("Export text", "Export text", "FileText", "");
                 cmd("Copy as Markdown", "Copy as Markdown", "Copy", "");

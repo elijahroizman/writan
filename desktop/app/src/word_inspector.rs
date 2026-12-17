@@ -401,14 +401,61 @@ impl Workspace {
             .child(
                 row()
                     .gap(px(6.))
-                    .child(
-                        wb("Original size", WordCommand::ResetImageSize, cx)
+                    .child({
+                        // As on main: a rotated picture cannot be cropped here.
+                        let can = img.can_crop && img.rotation_degrees == 0. && !linked;
+                        row()
+                            .id("Crop image")
+                            .h(px(28.))
+                            .rounded(px(7.))
                             .flex_1()
                             .bg(rgb(FIELD))
                             .justify_center()
-                            .when(!img.can_resize || linked, |e| e.opacity(0.4))
-                            .child("Original size"),
-                    )
+                            .gap(px(4.))
+                            .text_color(rgb(SECONDARY))
+                            .child(icon("Crop"))
+                            .child("Crop")
+                            .map(|e| {
+                                if can {
+                                    e.cursor_pointer()
+                                        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+                                        .on_click(cx.listener(|a, _, w, cx| a.begin_crop(w, cx)))
+                                } else {
+                                    e.opacity(0.4)
+                                }
+                            })
+                            .when(img.rotation_degrees != 0., |e| {
+                                e.tooltip(|w, cx| {
+                                    gpui_component::tooltip::Tooltip::new(
+                                        "A rotated picture can’t be cropped here",
+                                    )
+                                    .build(w, cx)
+                                })
+                            })
+                    })
+                    .child({
+                        let can = img.can_resize && !linked;
+                        row()
+                            .id("Original size")
+                            .h(px(28.))
+                            .rounded(px(7.))
+                            .flex_1()
+                            .bg(rgb(FIELD))
+                            .justify_center()
+                            .text_color(rgb(SECONDARY))
+                            .child("Original size")
+                            .map(|e| {
+                                if can {
+                                    e.cursor_pointer()
+                                        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+                                        .on_click(cx.listener(|a, _, w, cx| {
+                                            a.word_command(WordCommand::ResetImageSize, w, cx)
+                                        }))
+                                } else {
+                                    e.opacity(0.4)
+                                }
+                            })
+                    })
                     .child(
                         wb("Delete image", WordCommand::Delete, cx)
                             .flex_1()
@@ -714,9 +761,25 @@ impl Workspace {
         ] {
             insert = insert.child(
                 row()
-                    .child(
-                        item(a, i, cx).when(a == "Link" && !s.has_selection, |s| s.opacity(0.35)),
-                    )
+                    .child(if a == "Link" && !s.has_selection {
+                        // A link needs words to sit on, as on main.
+                        row()
+                            .id("Link disabled")
+                            .h(px(28.))
+                            .flex_1()
+                            .px(px(7.))
+                            .gap(px(8.))
+                            .opacity(0.35)
+                            .text_color(rgb(SECONDARY))
+                            .child(icon(i).text_color(rgb(MUTED)))
+                            .child(a)
+                            .tooltip(|w, cx| {
+                                gpui_component::tooltip::Tooltip::new("Select some text to link")
+                                    .build(w, cx)
+                            })
+                    } else {
+                        item(a, i, cx)
+                    })
                     .child(item(b, j, cx)),
             );
         }
@@ -1109,7 +1172,7 @@ fn when(date: Option<&str>) -> String {
     }
 }
 
-fn note_head(c: &office_word::Comment) -> Div {
+pub fn note_head(c: &office_word::Comment) -> Div {
     row()
         .gap(px(6.))
         .child(

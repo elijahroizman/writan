@@ -46,8 +46,10 @@ mod word_author;
 mod word_caret;
 mod word_commands;
 mod word_comments;
+mod word_crop;
 mod word_hover;
 mod word_keys;
+mod word_link;
 mod word_picture;
 mod word_pointer;
 mod word_print;
@@ -92,6 +94,8 @@ struct Workspace {
 
     dragging: bool,
     checkpoint_pending: bool,
+    /// Word's focus mode, for this session only, as on main.
+    focus_mode: bool,
 }
 
 impl Workspace {
@@ -443,13 +447,16 @@ impl Workspace {
                     cx.reveal_path(path);
                 }
             }
+            "Focus mode" | "Exit focus mode" | "Typewriter" | "Focus dim" => {
+                if let Some(c) = ui::word_focus::FocusCommand::parse(cmd) {
+                    self.focus_command(c)
+                }
+            }
             "Actual size" => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     match tab {
-                        File::Word(t) => {
-                            t.fit = false;
-                            t.zoom = 1.
-                        }
+                        // Main's Ctrl+0 fits a document's page width.
+                        File::Word(t) => t.fit = true,
                         File::Other(n) => {
                             n.fit = false;
                             n.zoom = 1.
@@ -759,9 +766,15 @@ impl Workspace {
         }
         if let Some(tab) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             if !tab.key(key, w, cx) {
+                // Esc leaves focus mode when nothing else used it.
+                if key.key == "escape" && self.focus_mode {
+                    self.focus_mode = false;
+                    cx.stop_propagation();
+                    self.redraw(w, cx);
+                }
                 return;
             }
-            tab.marked = None;
+            tab.end_composition();
             cx.stop_propagation();
             self.status.clear();
             self.text_input_changed(w, cx)
@@ -772,7 +785,19 @@ impl Workspace {
         div()
             .size_full()
             .overflow_hidden()
-            .cursor_text()
+            .map(|d| {
+                if self.word_link_cursor() {
+                    d.cursor_pointer()
+                } else {
+                    d.cursor_text()
+                }
+            })
+            .id("word-pages")
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                if !over {
+                    this.word_unhover(cx)
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, w, cx| {
@@ -783,28 +808,36 @@ impl Workspace {
                     let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) else {
                         return;
                     };
-                    tab.marked = None;
+                    tab.end_composition();
                     tab.menu = None;
                     tab.hover = None;
+                    tab.link_preview = None;
                     this.focus.focus(w, cx);
                     let at = e.position - this.bounds.origin;
+                    let width = f32::from(this.bounds.size.width).into();
+                    let mut host = Host(w.text_system().clone());
+                    // Ctrl+Click opens the link drawn under the pointer, as on main.
+                    let link = word_hover::link_modifier(&e.modifiers)
+                        .then(|| {
+                            tab.link_under(
+                                &mut host,
+                                f32::from(at.x).into(),
+                                f32::from(at.y).into(),
+                                width,
+                            )
+                        })
+                        .flatten();
                     tab.press(
-                        &mut Host(w.text_system().clone()),
+                        &mut host,
                         word_pointer::Press {
                             x: f32::from(at.x).into(),
                             y: f32::from(at.y).into(),
                             shift: e.modifiers.shift,
                             count: e.click_count as u32,
                         },
-                        f32::from(this.bounds.size.width).into(),
+                        width,
                     );
-                    if (e.modifiers.control || e.modifiers.platform)
-                        && let Some(url) = tab.doc.link()
-                        && ["https://", "http://", "mailto:"]
-                            .iter()
-                            .any(|s| url.starts_with(s))
-                        && !url.chars().any(char::is_control)
-                    {
+                    if let Some(url) = link.filter(|u| word_link::openable(u)) {
                         cx.open_url(&url);
                     }
                     // Double-clicking an equation opens it for editing, as on main.
@@ -817,7 +850,14 @@ impl Workspace {
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, w, cx| {
                 if !e.dragging() {
                     let at = e.position - this.bounds.origin;
-                    return this.word_hover(f32::from(at.x).into(), f32::from(at.y).into(), w, cx);
+                    let ctrl = word_hover::link_modifier(&e.modifiers);
+                    return this.word_hover(
+                        f32::from(at.x).into(),
+                        f32::from(at.y).into(),
+                        ctrl,
+                        w,
+                        cx,
+                    );
                 }
                 if this.dragging && e.dragging() {
                     let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) else {
@@ -846,6 +886,7 @@ impl Workspace {
             .on_scroll(cx.listener(|this, e: &ScrollEvent, w, cx| {
                 if let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut) {
                     tab.hover = None;
+                    tab.link_preview = None;
                 }
                 if (e.modifiers.control || e.modifiers.platform)
                     && let Some(tab) = this.tabs.get_mut(this.active).and_then(File::word_mut)
@@ -886,6 +927,18 @@ impl Workspace {
                     .get(self.active)
                     .and_then(File::word)
                     .and_then(|t| self.word_menu(t, cx)),
+            )
+            .children(
+                self.tabs
+                    .get(self.active)
+                    .and_then(File::word)
+                    .and_then(|t| self.crop_bar(t, cx)),
+            )
+            .children(
+                self.tabs
+                    .get(self.active)
+                    .and_then(File::word)
+                    .and_then(|t| self.link_popover(t, cx)),
             )
             .children(
                 self.tabs
@@ -997,6 +1050,7 @@ fn main() {
 
                         dragging: false,
                         checkpoint_pending: false,
+                        focus_mode: false,
                     };
                     if let Some(out) = std::env::var_os("WRITAN_PERF_STARTUP_FILE") {
                         cx.on_next_frame(w,move |_,w,cx|{

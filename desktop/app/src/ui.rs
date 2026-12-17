@@ -8,8 +8,10 @@ mod sheet_ui;
 mod shortcuts;
 #[path = "slides_ui.rs"]
 pub(crate) mod slides_ui;
+#[path = "word_focus.rs"]
+pub mod word_focus;
 #[path = "word_inspector.rs"]
-mod word_inspector;
+pub(crate) mod word_inspector;
 // Geometry and colors follow src/styles/app.css and the Word inspector.
 use super::*;
 use icons::icon;
@@ -695,7 +697,13 @@ impl Render for Workspace {
             return self.stage(show, w, cx);
         }
         let width = w.viewport_size().width;
-        let [l, r] = self.visible(width);
+        // Focus mode shows the document and nothing else.
+        let focus = self.in_focus_mode();
+        let [l, r] = if focus {
+            [false, false]
+        } else {
+            self.visible(width)
+        };
         let mut body = row()
             .flex_1()
             .min_h_0()
@@ -704,7 +712,7 @@ impl Render for Workspace {
             .rounded(px(14.))
             .bg(rgb(PANEL))
             .overflow_hidden();
-        if let Some(folder) = self.folder.as_ref().filter(|f| f.visible) {
+        if let Some(folder) = self.folder.as_ref().filter(|f| f.visible && !focus) {
             let mut pane = col()
                 .w(px(212.))
                 .h_full()
@@ -755,7 +763,9 @@ impl Render for Workspace {
         }
         if let Some(File::Other(_)) = self.tabs.get(self.active) {
             body = body.child(self.native_body([l, r], w, cx));
-        } else if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
+        } else if let view = self.word_view()
+            && let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut)
+        {
             w.set_window_title(&format!("{} — Writan", t.title()));
             if let Some(bar) = &mut self.find
                 && bar.matches.revision != t.doc.revision()
@@ -780,6 +790,7 @@ impl Render for Workspace {
             {
                 t.check_layout(w);
             }
+            t.focus = view;
             let sizes = t.doc.page_sizes();
             if t.fit {
                 let available = f32::from(width) as f64
@@ -816,11 +827,14 @@ impl Render for Workspace {
                             .overflow_hidden()
                             .relative()
                             .child(self.editor(cx))
-                            .when_some(self.find.as_ref(), |d, bar| {
-                                d.child(self.find_bar(bar, cx))
-                            }),
+                            .when_some(self.find.as_ref(), |d, bar| d.child(self.find_bar(bar, cx)))
+                            .when(focus, |d| d.child(self.focus_hud(cx))),
                     )
-                    .child(self.footer(t, cx)),
+                    // The footer stays out of sight until the pointer goes there.
+                    .child(
+                        self.footer(t, cx)
+                            .when(focus, |f| f.opacity(0.).hover(|s| s.opacity(1.))),
+                    ),
             );
             if r {
                 body = body.child(self.inspector(t, cx))
@@ -845,6 +859,9 @@ impl Render for Workspace {
             }))
             .capture_key_down(cx.listener(Self::palette_key))
             .on_key_down(cx.listener(Self::key))
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, cx| {
+                this.word_modifiers(crate::word_hover::link_modifier(&e.modifiers), cx)
+            }))
             // Files dropped on the window open in tabs, as on main.
             .on_drop(
                 cx.listener(|a, paths: &ExternalPaths, w, cx| {
@@ -863,8 +880,25 @@ impl Render for Workspace {
                     a.finish_gesture(w, cx)
                 }),
             )
-            .child(self.header(w, cx))
-            .child(body)
+            .map(|e| {
+                // The tab bar floats over the document in focus mode,
+                // hidden until the pointer goes there.
+                let header = self.header(w, cx);
+                if focus {
+                    e.child(body.mt(px(8.))).child(
+                        header
+                            .absolute()
+                            .top(px(0.))
+                            .left(px(0.))
+                            .right(px(0.))
+                            .bg(rgb(0xececec))
+                            .opacity(0.)
+                            .hover(|s| s.opacity(1.)),
+                    )
+                } else {
+                    e.child(header).child(body)
+                }
+            })
             .when(!self.menu.is_empty() || self.dialog.is_some(), |e| {
                 e.child(self.popover(cx))
             })

@@ -120,6 +120,9 @@ impl Tab {
     /// The primary button went down on the pages.
     pub fn press(&mut self, host: &mut dyn Measurer, p: Press, width: f64) {
         self.gesture = None;
+        if self.crop.is_some() && self.crop_press(p.x, p.y, width) {
+            return;
+        }
         if p.count == 1
             && !p.shift
             && let Some(corner) = self.corner_at(host, p.x, p.y, width)
@@ -175,6 +178,13 @@ impl Tab {
         width: f64,
         height: f64,
     ) -> bool {
+        if self
+            .crop
+            .as_ref()
+            .is_some_and(crate::word_crop::Crop::dragging)
+        {
+            return self.crop_drag(x, y, width);
+        }
         match self.gesture {
             Some(Gesture::Resize {
                 corner,
@@ -232,6 +242,12 @@ impl Tab {
 
     /// The primary button came up. Answers whether the document changed.
     pub fn release(&mut self) -> bool {
+        if let Some(c) = &mut self.crop
+            && c.dragging()
+        {
+            c.release();
+            return true;
+        }
         match self.gesture.take() {
             Some(Gesture::Resize {
                 width,

@@ -75,6 +75,18 @@ impl Workspace {
             self.native_command(cmd, w, cx);
             return;
         }
+        // A new comment shows in the inspector, so open it as main does.
+        if cmd == "Comment"
+            && self
+                .tabs
+                .get(self.active)
+                .and_then(File::word)
+                .is_some_and(|t| t.doc.state().has_selection)
+            && !self.visible(w.viewport_size().width)[1]
+        {
+            self.prefs.panels[1] = true;
+            self.save_preferences();
+        }
         let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) else {
             return;
         };
@@ -86,24 +98,21 @@ impl Workspace {
                 t.reveal(w);
             }
             "Find" | "Replace" => self.open_find(cmd == "Replace", w, cx),
+            "Link" => self.open_link(w, cx),
             _ if cmd.starts_with("Reply ") => {
                 let input = cx.new(|cx| InputState::new(w, cx));
                 input.focus_handle(cx).focus(w, cx);
                 self.dialog = Some((cmd.into(), input, None));
             }
-            "Size" | "Custom color" | "Equation" | "Comment" | "Link" | "T" | "B" | "L" | "R"
+            "Size" | "Custom color" | "Equation" | "Comment" | "T" | "B" | "L" | "R"
             | "Font:Custom font" | "Table:Custom table" | "Image width" | "Image height"
             | "Your name" => {
-                if matches!(cmd, "Comment" | "Link")
-                    && !v.state().has_selection
-                    && v.link().is_none()
-                {
+                if cmd == "Comment" && !v.state().has_selection {
                     return;
                 }
                 let s = v.state();
                 let margins = v.page_setup_state().margins_twips;
                 let value = match cmd {
-                    "Link" => v.link().unwrap_or_default(),
                     "Size" => format!("{}", s.size.unwrap_or(22) as f64 / 2.),
                     "Custom color" => s.color.unwrap_or_else(|| "000000".into()),
                     "T" | "B" | "L" | "R" => format!(
@@ -229,10 +238,12 @@ impl Workspace {
         cx.notify()
     }
     fn choose_attachment(&mut self, pdf: bool, w: &mut Window, cx: &mut Context<Self>) {
+        // Word takes several pictures at once, as on main.
+        let word = matches!(self.tabs.get(self.active), Some(File::Word(_)));
         let pick = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
-            multiple: false,
+            multiple: word,
             prompt: None,
         });
         self.busy = true;
@@ -241,11 +252,15 @@ impl Workspace {
             let _ = this.update(cx, |a, cx| {
                 a.busy = false;
                 if let Ok(Ok(Some(paths))) = result
-                    && let Some(path) = paths.first()
                     && let Some(tab) = a.tabs.get_mut(a.active)
-                    && let Err(e) = attach(tab, path, pdf)
                 {
-                    a.status = e.to_string()
+                    let take = if word { paths.len() } else { 1 };
+                    for path in paths.iter().take(take) {
+                        if let Err(e) = attach(tab, path, pdf) {
+                            a.status = e.to_string();
+                            break;
+                        }
+                    }
                 }
                 cx.notify()
             });
@@ -337,15 +352,9 @@ fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
             crate::word_comments::reply(v, &name[6..], author, &crate::word_author::now(), value)?;
         }
         "Link" => {
-            if value.is_empty() {
-                v.remove_link()
-            } else if value.contains(':') {
-                v.set_link(value)
-            } else if value.contains('@') {
-                v.set_link(&format!("mailto:{value}"))
-            } else {
-                v.set_link(&format!("https://{value}"))
-            }
+            // As on main, Apply needs an address; Remove is on the preview.
+            ensure!(!value.trim().is_empty(), "Paste or type a link");
+            v.set_link(&crate::word_link::normalize(value))
         }
         "Equation" => crate::word_commands::equation(v, value)?,
         "Your name" => {
@@ -360,7 +369,8 @@ fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
             );
             v.set_color(hex)
         }
-        "Size" => v.set_size((number(1., 1638.)? * 2.).round() as u32),
+        // Main's font size field takes 1 to 400 points.
+        "Size" => v.set_size((number(1., 400.)? * 2.).round() as u32),
         "Font:Custom font" => v.set_font(value),
         "Table:Custom table" => {
             let (rows, cols) = (value.parse()?, other.parse()?);
@@ -373,7 +383,8 @@ fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
         "Image width" | "Image height" => {
             if let Some(image) = v.state().image {
                 let ratio = image.width_emu as f64 / image.height_emu.max(1) as f64;
-                let emu = number(0.01, 100.)? * 914400.;
+                // Main's picture fields take 0.1 to 50 inches.
+                let emu = number(0.1, 50.)? * 914400.;
                 let (w, h) = if name == "Image width" {
                     (emu, emu / ratio)
                 } else {
@@ -429,6 +440,21 @@ mod tests {
         assert_eq!(blocks_text(v.body()), "first second first");
         Ok(())
     }
+    #[test]
+    fn sizes_and_links_take_what_main_takes() -> Result<()> {
+        let mut v = WordView::blank();
+        v.insert_text("word");
+        v.select_all();
+        assert!(apply(&mut v, "Size", "401", "").is_err());
+        apply(&mut v, "Size", "400", "")?;
+        assert_eq!(v.state().size, Some(800));
+        assert!(apply(&mut v, "Link", "  ", "").is_err());
+        apply(&mut v, "Link", "#intro", "")?;
+        v.select_all();
+        assert_eq!(v.link().as_deref(), Some("#intro"));
+        Ok(())
+    }
+
     #[test]
     fn page_format_and_table_survive_save() -> Result<()> {
         let mut v = WordView::blank();
