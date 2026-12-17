@@ -39,6 +39,7 @@ mod word_author;
 mod word_commands;
 mod word_keys;
 mod word_pointer;
+mod word_print;
 mod word_spelling;
 use document::Tab;
 use gpui::{prelude::*, *};
@@ -507,6 +508,7 @@ impl Workspace {
                 }
             }
             "Recognize text" => return self.recognize(window, cx),
+            "Print" | "Print…" => return self.print(window, cx),
             "Open" => return self.choose(window, cx),
             "Save"
             | "Save As"
@@ -692,6 +694,7 @@ impl Workspace {
                 _ if altgr && key.key != "o" => "",
                 "o" if key.modifiers.alt => "Recognize text",
                 "o" => "Open",
+                "p" => "Print",
                 "t" if key.modifiers.shift => "Reopen",
                 "t" => "Home",
                 "d" if key.modifiers.shift => "Duplicate tab",
