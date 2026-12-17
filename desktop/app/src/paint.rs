@@ -418,7 +418,13 @@ impl Tab {
             }
             top += h + 16. / z;
         }
-        if let Some((_, x, y, w, h)) = frame {
+        if let Some(crop) = &self.crop
+            && let Some((ox, oy)) = self.page_origin(crop.page, width * z)
+        {
+            p.origin = b.origin + point(px(ox as f32), px(oy as f32));
+            p.scale = z;
+            crate::word_crop::paint(&mut p, crop, &self.styles, &self.doc.doc);
+        } else if let Some((_, x, y, w, h)) = frame {
             p.origin = b.origin;
             p.scale = 1.;
             p.outline(x, y, w, h);

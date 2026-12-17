@@ -41,6 +41,7 @@ mod word_author;
 mod word_caret;
 mod word_commands;
 mod word_comments;
+mod word_crop;
 mod word_hover;
 mod word_keys;
 mod word_picture;
@@ -923,6 +924,12 @@ impl Workspace {
                     .get(self.active)
                     .and_then(File::word)
                     .and_then(|t| self.word_menu(t, cx)),
+            )
+            .children(
+                self.tabs
+                    .get(self.active)
+                    .and_then(File::word)
+                    .and_then(|t| self.crop_bar(t, cx)),
             )
             .children(
                 self.tabs

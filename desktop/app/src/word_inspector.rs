@@ -401,14 +401,61 @@ impl Workspace {
             .child(
                 row()
                     .gap(px(6.))
-                    .child(
-                        wb("Original size", WordCommand::ResetImageSize, cx)
+                    .child({
+                        // As on main: a rotated picture cannot be cropped here.
+                        let can = img.can_crop && img.rotation_degrees == 0. && !linked;
+                        row()
+                            .id("Crop image")
+                            .h(px(28.))
+                            .rounded(px(7.))
                             .flex_1()
                             .bg(rgb(FIELD))
                             .justify_center()
-                            .when(!img.can_resize || linked, |e| e.opacity(0.4))
-                            .child("Original size"),
-                    )
+                            .gap(px(4.))
+                            .text_color(rgb(SECONDARY))
+                            .child(icon("Crop"))
+                            .child("Crop")
+                            .map(|e| {
+                                if can {
+                                    e.cursor_pointer()
+                                        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+                                        .on_click(cx.listener(|a, _, w, cx| a.begin_crop(w, cx)))
+                                } else {
+                                    e.opacity(0.4)
+                                }
+                            })
+                            .when(img.rotation_degrees != 0., |e| {
+                                e.tooltip(|w, cx| {
+                                    gpui_component::tooltip::Tooltip::new(
+                                        "A rotated picture can’t be cropped here",
+                                    )
+                                    .build(w, cx)
+                                })
+                            })
+                    })
+                    .child({
+                        let can = img.can_resize && !linked;
+                        row()
+                            .id("Original size")
+                            .h(px(28.))
+                            .rounded(px(7.))
+                            .flex_1()
+                            .bg(rgb(FIELD))
+                            .justify_center()
+                            .text_color(rgb(SECONDARY))
+                            .child("Original size")
+                            .map(|e| {
+                                if can {
+                                    e.cursor_pointer()
+                                        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+                                        .on_click(cx.listener(|a, _, w, cx| {
+                                            a.word_command(WordCommand::ResetImageSize, w, cx)
+                                        }))
+                                } else {
+                                    e.opacity(0.4)
+                                }
+                            })
+                    })
                     .child(
                         wb("Delete image", WordCommand::Delete, cx)
                             .flex_1()

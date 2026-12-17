@@ -12,6 +12,11 @@ impl Tab {
         ) {
             self.hover = None;
         }
+        // While cropping, Enter keeps the crop, Escape drops it, and typing waits.
+        if self.crop.is_some() {
+            self.crop_key(&key.key);
+            return true;
+        }
         // Any key closes the right-click menu, and Escape does nothing else.
         if self.menu.take().is_some() && key.key == "escape" {
             return true;
