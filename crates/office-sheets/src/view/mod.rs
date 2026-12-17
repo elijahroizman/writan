@@ -10,6 +10,7 @@ mod commands;
 pub mod history;
 mod print;
 mod rules;
+mod sort;
 
 use std::collections::HashMap;
 

@@ -1692,3 +1692,30 @@ fn freezing_panes_saves_reopens_and_undoes() {
     assert!(again.undo());
     assert_eq!(again.grid(0).frozen, (1, 0));
 }
+
+#[test]
+fn sorting_moves_rows_with_their_formulas_and_keeps_blanks_last() {
+    let mut v = SheetsView::blank(office_core::Kind::Sheets);
+    for (r, (name, n)) in [("Name", ""), ("pear", "3"), ("apple", ""), ("Fig", "1"), ("kiwi", "2")].iter().enumerate() {
+        v.set_input(0, CellRef::new(r as u32, 0), name);
+        v.set_input(0, CellRef::new(r as u32, 1), n);
+        let total = if r == 0 { "Total".to_string() } else { format!("=B{}*10", r + 1) };
+        v.set_input(0, CellRef::new(r as u32, 2), &total);
+    }
+    // One cell picks its block, less the header row.
+    let range = v.sort_range(0, CellRef::new(2, 1));
+    assert_eq!(range, Range { start: CellRef::new(1, 0), end: CellRef::new(4, 2) });
+    assert!(v.sort(0, range, 1, false));
+    let col = |v: &SheetsView, c: u32| (1..=4).map(|r| v.cell_info(0, CellRef::new(r, c)).display).collect::<Vec<_>>();
+    assert_eq!(col(&v, 0), ["Fig", "kiwi", "pear", "apple"]);
+    assert_eq!(col(&v, 2), ["10", "20", "30", "0"]);
+    assert_eq!(v.cell_info(0, CellRef::new(1, 2)).input, "=B2*10");
+    // Text sorts without case; descending keeps the blank last.
+    assert!(v.sort(0, range, 0, true));
+    assert_eq!(col(&v, 0), ["pear", "kiwi", "Fig", "apple"]);
+    assert!(v.undo());
+    assert_eq!(col(&v, 0), ["Fig", "kiwi", "pear", "apple"]);
+    // Merged cells across the range refuse.
+    v.toggle_merge(0, Range { start: CellRef::new(1, 0), end: CellRef::new(2, 0) });
+    assert!(!v.sort(0, range, 1, false));
+}

@@ -555,6 +555,8 @@ pub enum SheetCmd {
     FitColumns,
     /// Keeps this many rows and columns on screen; zero for both unfreezes.
     Freeze(u32, u32),
+    /// Sorts by the selected cell's column, Z to A when true.
+    Sort(bool),
     AddSheet,
     OpenSheet(usize),
     StartRename(usize),
@@ -1393,6 +1395,17 @@ impl Workspace {
                 s.shift_cols(i, r.start.col, -((r.end.col - r.start.col + 1) as i64))
             }
             SheetCmd::FitColumns => s.fit_columns(&mut Host(w.text_system().clone()), i),
+            SheetCmd::Sort(descending) => {
+                // A single cell sorts its block, as Excel does.
+                let range = if r.start == r.end {
+                    s.sort_range(i, r.start)
+                } else {
+                    r
+                };
+                if !s.sort(i, range, sel.focus.1, descending) {
+                    bail!("Unmerge the cells to sort them.")
+                }
+            }
             SheetCmd::Freeze(rows, cols) => {
                 s.freeze(i, rows, cols);
                 // Start the scrolled part right after the frozen lines.
@@ -3032,6 +3045,9 @@ fn cell_menu(s: &Sheet, at: gpui::Point<Pixels>) -> Menu {
             if merged { "Unmerge" } else { "Merge cells" },
             SheetCmd::Merge,
         ),
+        Entry::Sep,
+        Entry::item("Sort A to Z", SheetCmd::Sort(false)),
+        Entry::item("Sort Z to A", SheetCmd::Sort(true)),
     ];
     if !s.csv() {
         items.push(Entry::Sep);
