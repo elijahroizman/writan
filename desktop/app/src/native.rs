@@ -8,6 +8,11 @@ impl Workspace {
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return;
         };
+        if matches!(&n.model, Model::Slides(_) | Model::Sheet(_))
+            && matches!(cmd, "Find" | "Replace")
+        {
+            return self.open_find(cmd == "Replace", w, cx);
+        }
         if cmd == "Toggle notes" {
             n.notes.toggle(w);
             self.focus.focus(w, cx);
@@ -253,7 +258,6 @@ impl Workspace {
             Model::Slides(v) if cmd == "Notes" => {
                 Some(office_slides::notes_text(&v.doc, v.selection().active))
             }
-            _ if matches!(cmd, "Find" | "Replace") => Some(String::new()),
             _ => cmd.strip_prefix("Type:").map(str::to_owned),
         };
         if let Some(value) = initial {
@@ -261,22 +265,9 @@ impl Workspace {
             input.focus_handle(cx).focus(w, cx);
             let second = matches!(
                 cmd,
-                "Replace"
-                    | "Between"
-                    | "Whole numbers"
-                    | "Decimal numbers"
-                    | "Date range"
-                    | "Text length"
+                "Between" | "Whole numbers" | "Decimal numbers" | "Date range" | "Text length"
             )
-            .then(|| {
-                cx.new(|cx| {
-                    InputState::new(w, cx).placeholder(if cmd == "Replace" {
-                        "Replace with"
-                    } else {
-                        "Maximum"
-                    })
-                })
-            });
+            .then(|| cx.new(|cx| InputState::new(w, cx).placeholder("Maximum")));
             self.dialog = Some((
                 match cmd {
                     "Baseline" => "Text color (#RRGGBB)",
@@ -627,9 +618,6 @@ fn cell(s: &office_sheets::view::SheetsView) -> CellRef {
 }
 impl Native {
     fn apply(&mut self, name: &str, text: &str, by: &str) -> Result<()> {
-        if matches!(name, "Find" | "Replace") && text.is_empty() {
-            bail!("Enter a search term")
-        }
         match &mut self.model {
             Model::Picture(p) if matches!(name, "Add text" | "Add initials" | "Date") => {
                 anyhow::ensure!(
@@ -729,18 +717,6 @@ impl Native {
                         }
                     }
                     "Rename sheet" => v.rename_sheet(sel.sheet, text),
-                    "Find" | "Replace" => {
-                        let hits = v.find(text);
-                        let Some(&(i, p)) = hits.first() else {
-                            bail!("No results")
-                        };
-                        if name == "Replace" {
-                            v.replace(&hits, text, by);
-                        } else {
-                            v.select(i, (p.row, p.col), (p.row, p.col));
-                            self.offset = (v.grid(i).x(p.col), v.grid(i).y(p.row))
-                        }
-                    }
                     _ => bail!("Unavailable command"),
                 }
             }
@@ -812,16 +788,7 @@ impl Native {
                 } else if name == "Notes" {
                     v.set_notes(v.selection().active, text)
                 } else {
-                    let hits = v.find(text);
-                    let Some(&(i, id)) = hits.first() else {
-                        bail!("No results")
-                    };
-                    if name == "Replace" {
-                        v.replace(&hits, text, by);
-                    } else {
-                        v.set_active(i);
-                        v.select_frames(vec![id]);
-                    }
+                    bail!("Unavailable command")
                 }
             }
             _ => bail!("Unavailable command"),
@@ -885,10 +852,8 @@ impl Native {
                 let i = sel.sheet;
                 let r = sel.range();
                 let info = v.cell_info(i, cell(v));
-                if matches!(
-                    cmd,
-                    "Undo" | "Redo" | "New sheet" | "Delete sheet" | "Find" | "Replace"
-                ) || cmd.starts_with("Sheet ")
+                if matches!(cmd, "Undo" | "Redo" | "New sheet" | "Delete sheet")
+                    || cmd.starts_with("Sheet ")
                 {
                     self.chart = None
                 }

@@ -15,6 +15,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.refresh_native_find(cx);
         let dimensions = if right
             && let Some(Native {
                 model: Model::Sheet(v),
@@ -1199,6 +1200,9 @@ impl Workspace {
                     gpui_component::tooltip::Tooltip::new("Play from this slide").build(w, cx)
                 }))
             });
+        if let Some(bar) = &self.find {
+            content = content.relative().child(self.find_bar(bar, cx));
+        }
         body.child(center.child(content).child(footer))
             .when(right, |b| b.child(panel))
     }

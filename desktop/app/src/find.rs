@@ -16,6 +16,7 @@ pub struct Matches {
     pub index: usize,
     pub count: usize,
     pub revision: u64,
+    native_version: Option<[u64; 5]>,
 }
 
 #[derive(Clone, Copy)]
@@ -87,7 +88,86 @@ impl Matches {
     }
 }
 
+fn version(n: &Native) -> Option<[u64; 5]> {
+    match &n.model {
+        Model::Sheet(v) => Some([v.revision(), 0, 0, 0, 0]),
+        Model::Slides(v) => Some(v.versions()),
+        _ => None,
+    }
+}
+impl Matches {
+    fn advance(&mut self, step: Step, count: usize) -> std::ops::Range<usize> {
+        self.count = count;
+        if count == 0 {
+            self.index = 0;
+            return 0..0;
+        }
+        self.index = match step {
+            Step::Search => 0,
+            Step::Next => (self.index + 1) % count,
+            Step::Previous => (self.index + count - 1) % count,
+            _ => self.index.min(count - 1),
+        };
+        match step {
+            Step::Replace => self.index..self.index + 1,
+            Step::All => 0..count,
+            _ => 0..0,
+        }
+    }
+    fn native(&mut self, n: &mut Native, q: &str, by: &str, step: Step, viewport: Size<Pixels>) {
+        match &mut n.model {
+            Model::Slides(v) => {
+                let mut hits = v.find(q);
+                let range = self.advance(step, hits.len());
+                if !range.is_empty() {
+                    v.replace(&hits[range], q, by);
+                    hits = v.find(q);
+                    self.advance(Step::Refresh, hits.len());
+                }
+                if !matches!(step, Step::Refresh)
+                    && let Some(&(i, id)) = hits.get(self.index)
+                {
+                    v.set_active(i);
+                    v.select_frames(vec![id]);
+                }
+            }
+            Model::Sheet(v) => {
+                let mut hits = v.find(q);
+                let range = self.advance(step, hits.len());
+                if !range.is_empty() {
+                    v.replace(&hits[range], q, by);
+                    hits = v.find(q);
+                    self.advance(Step::Refresh, hits.len());
+                }
+                if !matches!(step, Step::Refresh)
+                    && let Some(&(i, pos)) = hits.get(self.index)
+                {
+                    let cell = (pos.row, pos.col);
+                    v.select(i, cell, cell);
+                    n.reveal_cell(viewport);
+                }
+            }
+            _ => return,
+        }
+        self.native_version = version(n);
+    }
+}
 impl Workspace {
+    pub fn refresh_native_find(&mut self, cx: &App) {
+        if let Some(bar) = &mut self.find
+            && let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
+            && bar.matches.native_version != version(n)
+        {
+            bar.matches.native(
+                n,
+                &bar.query.read(cx).value(),
+                "",
+                Step::Refresh,
+                self.bounds.size,
+            );
+        }
+    }
+
     pub fn open_find(&mut self, expanded: bool, w: &mut Window, cx: &mut Context<Self>) {
         let bar = self.find.get_or_insert_with(|| {
             let query = cx.new(|cx| InputState::new(w, cx).placeholder("Find"));
@@ -128,6 +208,17 @@ impl Workspace {
 
     pub fn find_step(&mut self, step: Step, w: &mut Window, cx: &mut Context<Self>) {
         let Some(bar) = &mut self.find else { return };
+        if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) {
+            bar.matches.native(
+                n,
+                &bar.query.read(cx).value(),
+                &bar.replacement.read(cx).value(),
+                step,
+                self.bounds.size,
+            );
+            self.redraw(w, cx);
+            return;
+        }
         let Some(tab) = self.tabs.get_mut(self.active).and_then(File::word_mut) else {
             return;
         };
@@ -201,5 +292,20 @@ mod tests {
         assert_eq!(blocks_text(doc.body()), "other content");
         state.run(&mut doc, "", "wrong", Step::All);
         assert_eq!(blocks_text(doc.body()), "other content");
+    }
+
+    #[test]
+    fn native_matches_wrap_and_limit_replacements_to_the_current_result() {
+        let mut hits = Matches::default();
+        hits.advance(Step::Search, 12);
+        hits.advance(Step::Previous, 12);
+        assert_eq!(hits.advance(Step::Replace, 12), 11..12);
+        hits.advance(Step::Next, 12);
+        assert_eq!(hits.index, 0);
+        hits.advance(Step::Next, 12);
+        assert_eq!(hits.advance(Step::Replace, 12), 1..2);
+        assert_eq!(hits.advance(Step::All, 11), 0..11);
+        assert_eq!(hits.advance(Step::Replace, 0), 0..0);
+        assert_eq!((hits.index, hits.count), (0, 0));
     }
 }
