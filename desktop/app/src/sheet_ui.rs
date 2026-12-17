@@ -638,16 +638,31 @@ impl Workspace {
         {
             let (x, y, w, h) = rect(e.at.row, e.at.col);
             let size = (info.size.max(1.) * 96. / 72. * z).max(11.);
-            // Wide enough for what is typed, as the web editor's box grows.
+            // Wide enough for what is typed without wrapping, as main's box grows
+            // to fit its text. Measured in the font the box types in.
+            let face = crate::paint::face(
+                info.font.as_deref().unwrap_or("Calibri"),
+                info.bold,
+                info.italic,
+            );
+            let sys = cx.text_system();
+            let id = sys.resolve_font(&face);
             let longest = e
                 .input
                 .read(cx)
                 .value()
                 .lines()
-                .map(|l| l.chars().count())
-                .max()
-                .unwrap_or(0);
-            let w = w.max(longest as f64 * size * 0.62 + 12.).min(640.);
+                .map(|l| {
+                    l.chars()
+                        .map(|c| {
+                            sys.advance(id, px(size as f32), c)
+                                .map_or(size * 0.6, |a| f32::from(a.width) as f64)
+                        })
+                        .sum::<f64>()
+                })
+                .fold(0., f64::max);
+            // The text box pads its text on both sides inside the border.
+            let w = w.max(longest + 36.).min(640.);
             out.push(
                 div()
                     .absolute()
@@ -656,6 +671,9 @@ impl Workspace {
                     .min_w(px(w as f32))
                     .min_h(px(h as f32))
                     .max_w(px(640.))
+                    .font_family(face.family)
+                    .font_weight(face.weight)
+                    .when(info.italic, |d| d.italic())
                     .bg(white())
                     .border_2()
                     .border_color(rgb(BLUE))

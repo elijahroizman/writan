@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 pub struct Host(pub Rc<WindowTextSystem>);
 
-fn face(family: &str, bold: bool, italic: bool) -> Font {
+pub fn face(family: &str, bold: bool, italic: bool) -> Font {
     let name = family
         .split(',')
         .next()
