@@ -1719,3 +1719,32 @@ fn sorting_moves_rows_with_their_formulas_and_keeps_blanks_last() {
     v.toggle_merge(0, Range { start: CellRef::new(1, 0), end: CellRef::new(2, 0) });
     assert!(!v.sort(0, range, 1, false));
 }
+
+#[test]
+fn filtering_hides_other_rows_saves_and_shows_them_again() {
+    let mut v = SheetsView::blank(office_core::Kind::Sheets);
+    for (r, fruit) in ["Fruit", "pear", "fig", "pear", "kiwi"].iter().enumerate() {
+        v.set_input(0, CellRef::new(r as u32, 0), fruit);
+    }
+    let range = Range { start: CellRef::new(0, 0), end: CellRef::new(4, 0) };
+    v.filter(0, range, 0, Some("pear"));
+    let heights = |v: &mut SheetsView| (0..5).map(|r| v.grid(0).height(r) > 0.).collect::<Vec<_>>();
+    assert_eq!(heights(&mut v), [true, true, false, true, false]);
+    let bytes = v.save().unwrap();
+    let xml = sheet_xml(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(
+        xml.contains(
+            r#"<autoFilter ref="A1:A5"><filterColumn colId="0"><filters><filter val="pear"/></filters></filterColumn></autoFilter>"#
+        ),
+        "{xml}"
+    );
+    assert!(xml.contains(r#"<row hidden="1" r="3">"#), "{xml}");
+    let mut again = SheetsView::open(&bytes, "filtered.xlsx").unwrap();
+    assert_eq!(again.filter_range(0), Some(range));
+    assert_eq!(heights(&mut again), [true, true, false, true, false]);
+    again.filter(0, range, 0, None);
+    assert_eq!(heights(&mut again), [true; 5]);
+    assert_eq!(again.filter_range(0), None);
+    assert!(again.undo());
+    assert_eq!(heights(&mut again), [true, true, false, true, false]);
+}

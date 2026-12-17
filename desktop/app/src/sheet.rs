@@ -557,6 +557,9 @@ pub enum SheetCmd {
     Freeze(u32, u32),
     /// Sorts by the selected cell's column, Z to A when true.
     Sort(bool),
+    /// Shows only the rows whose cell in this column reads as the selected one's.
+    FilterToValue,
+    ShowAllRows,
     AddSheet,
     OpenSheet(usize),
     StartRename(usize),
@@ -1404,6 +1407,20 @@ impl Workspace {
                 };
                 if !s.sort(i, range, sel.focus.1, descending) {
                     bail!("Unmerge the cells to sort them.")
+                }
+            }
+            SheetCmd::FilterToValue => {
+                let at = s.focus();
+                let range = s.filter_region(i, at);
+                if at.row == range.start.row {
+                    bail!("Pick a cell under the headers to filter by it.")
+                }
+                let keep = s.cell_info(i, at).display;
+                s.filter(i, range, at.col, Some(&keep))
+            }
+            SheetCmd::ShowAllRows => {
+                if let Some(range) = s.filter_range(i) {
+                    s.filter(i, range, range.start.col, None)
                 }
             }
             SheetCmd::Freeze(rows, cols) => {
@@ -3048,7 +3065,11 @@ fn cell_menu(s: &Sheet, at: gpui::Point<Pixels>) -> Menu {
         Entry::Sep,
         Entry::item("Sort A to Z", SheetCmd::Sort(false)),
         Entry::item("Sort Z to A", SheetCmd::Sort(true)),
+        Entry::item("Filter to this value", SheetCmd::FilterToValue),
     ];
+    if s.filter_range(s.selection().sheet).is_some() {
+        items.push(Entry::item("Show all rows", SheetCmd::ShowAllRows));
+    }
     if !s.csv() {
         items.push(Entry::Sep);
         items.push(Entry::item(

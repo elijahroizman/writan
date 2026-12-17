@@ -1549,5 +1549,26 @@ pub fn set_row_height(doc: &mut Document, sheet_index: usize, row: u32, height: 
     r.origin = Origin::new(el);
 }
 
+/// Hides a row, as a filter does, or shows it again. The row is made if it's empty.
+pub fn set_row_hidden(doc: &mut Document, sheet_index: usize, row: u32, hidden: bool) {
+    let Some(s) = sheet_mut(doc, sheet_index) else { return };
+    let i = match s.rows.binary_search_by_key(&row, |r| r.index) {
+        Ok(i) => i,
+        Err(_) if !hidden => return,
+        Err(i) => {
+            s.rows.insert(i, office_core::model::SheetRow { index: row, ..Default::default() });
+            i
+        }
+    };
+    let r = &mut s.rows[i];
+    let mut el = r.origin.get().cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
+    if hidden {
+        el.set_attr("", "hidden", "1");
+    } else {
+        el.remove_attr("", "hidden");
+    }
+    r.origin = Origin::new(el);
+}
+
 #[cfg(test)]
 mod tests;

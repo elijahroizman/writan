@@ -1,9 +1,11 @@
-//! Sorting a range's rows by one of its columns, as Excel's Sort A to Z and Z to A do.
+//! Sorting a range's rows by one of its columns, as Excel's Sort A to Z and Z to A do,
+//! and filtering them to one value of a column.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use office_core::model::{CellRef, Range, SheetCell, Value};
+use office_core::model::{CellRef, Origin, Range, SheetCell, Value};
+use office_core::xml::{ns, Element};
 
 use super::SheetsView;
 
@@ -121,5 +123,53 @@ impl SheetsView {
             }
         });
         true
+    }
+
+    /// What a filter from the cell at `at` covers, header row first: the sheet's filter
+    /// when the cell is in it, or else the cell's block of filled cells.
+    pub fn filter_region(&self, sheet: usize, at: CellRef) -> Range {
+        self.filter_range(sheet).filter(|r| r.contains(at)).unwrap_or_else(|| self.current_region(sheet, at))
+    }
+
+    /// The range a sheet's filter covers, header row first, if it has one.
+    pub fn filter_range(&self, sheet: usize) -> Option<Range> {
+        let root = self.sheets().get(sheet)?.origin.get()?;
+        Range::parse(root.child(ns::X, "autoFilter")?.attr("ref")?)
+    }
+
+    /// Filters the rows under `range`'s header row to those whose column `col` shows `keep`,
+    /// as Excel's AutoFilter does with one value ticked, and records it in the sheet's
+    /// `autoFilter`. `None` shows every row and removes the filter. One undo step.
+    pub fn filter(&mut self, sheet: usize, range: Range, col: u32, keep: Option<&str>) {
+        if sheet >= self.sheets().len() || !(range.start.col..=range.end.col).contains(&col) {
+            return;
+        }
+        let rows = (range.start.row + 1)..=range.end.row;
+        let hide: Vec<(u32, bool)> =
+            rows.map(|r| (r, keep.is_some_and(|k| crate::display(&self.doc, sheet, CellRef::new(r, col)) != k))).collect();
+        self.change_sheet(sheet, |v| {
+            for &(row, hidden) in &hide {
+                crate::set_row_hidden(&mut v.doc, sheet, row, hidden);
+            }
+            let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
+            let mut root = s.origin.get().cloned().unwrap_or_else(|| {
+                let mut ws = Element::new(ns::X, "worksheet");
+                ws.declare(None, ns::X);
+                ws.push(Element::new(ns::X, "sheetData"));
+                ws
+            });
+            root.remove_children(ns::X, "autoFilter");
+            if let Some(k) = keep {
+                let filter = Element::new(ns::X, "filter").with_attr("", "val", k);
+                let mut filters = Element::new(ns::X, "filters");
+                filters.push(filter);
+                let mut column = Element::new(ns::X, "filterColumn").with_attr("", "colId", (col - range.start.col).to_string());
+                column.push(filters);
+                let mut auto = Element::new(ns::X, "autoFilter").with_attr("", "ref", format!("{}:{}", range.start, range.end));
+                auto.push(column);
+                root.place(auto, crate::rules::WORKSHEET);
+            }
+            s.origin = Origin::new(root);
+        });
     }
 }
