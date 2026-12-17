@@ -1226,6 +1226,38 @@ impl SheetsView {
         self.changed(Some(sheet));
     }
 
+    /// The width in pixels that fits the widest text in a column, as a double click on its
+    /// header's edge asks for in Excel, or None when it holds no text. Cells merged across
+    /// columns don't count.
+    pub fn fit_column(&mut self, host: &mut dyn Measurer, sheet: usize, col: u32) -> Option<f64> {
+        let s = self.sheets().get(sheet)?;
+        let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
+        let merged = |row: u32| s.merges.iter().any(|m| m.start.col != m.end.col && m.contains(CellRef::new(row, col)));
+        let mut texts = Vec::new();
+        for row in &s.rows {
+            let Ok(i) = row.cells.binary_search_by_key(&col, |c| c.col) else { continue };
+            let c = &row.cells[i];
+            if matches!(c.value, Value::Empty) || merged(row.index) {
+                continue;
+            }
+            let f = format_of(&self.doc, sheet, CellRef::new(row.index, col));
+            let text = crate::numfmt::format(&c.value, &f.number_format, system).text;
+            if !text.is_empty() {
+                texts.push((f, text));
+            }
+        }
+        let mut widest: Option<f64> = None;
+        for (f, text) in texts {
+            let style = self.style_of(&f);
+            let w = text
+                .lines()
+                .map(|line| Ctx { host, measure: &mut self.measure, styles: &mut self.styles }.text_width(style, line))
+                .fold(0.0, f64::max);
+            widest = Some(widest.unwrap_or(0.0).max(w + 10.0));
+        }
+        widest.map(|w| w.ceil().min(1800.0))
+    }
+
     /// A cell, as the formula bar and inspector see it.
     pub fn cell_info(&self, sheet: usize, at: CellRef) -> CellInfo {
         let f = format_of(&self.doc, sheet, at);

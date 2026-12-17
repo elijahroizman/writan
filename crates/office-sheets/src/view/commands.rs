@@ -829,6 +829,11 @@ impl SheetsView {
         self.pending_cut.as_ref().filter(|cut| self.sheets().get(sheet).is_some_and(|s| s.name == cut.sheet))
     }
 
+    /// The id of the cut that a paste would move, while its cells are untouched since.
+    pub fn pending_cut_id(&self) -> Option<&str> {
+        self.pending_cut.as_ref().map(|cut| cut.id.as_str())
+    }
+
     fn cancel_cut_on_sheet(&mut self, sheet: usize) {
         if self.cut_on_sheet(sheet).is_some() {
             self.pending_cut = None;

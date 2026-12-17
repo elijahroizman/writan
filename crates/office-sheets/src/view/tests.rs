@@ -569,6 +569,34 @@ fn fit_columns_truncates_on_character_boundaries() {
     assert!(v.grid(0).width(0) > v.grid(0).default_width);
 }
 
+#[test]
+fn fit_column_measures_the_widest_text_and_skips_merged_cells() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    let mut host = FixedMeasurer::default();
+    assert_eq!(v.fit_column(&mut host, 0, 0), None);
+    v.set_input(0, CellRef::new(0, 0), "short");
+    v.set_input(0, CellRef::new(5, 0), "a much longer piece of text");
+    let wide = v.fit_column(&mut host, 0, 0).unwrap();
+    v.set_input(0, CellRef::new(5, 0), "mid length");
+    let mid = v.fit_column(&mut host, 0, 0).unwrap();
+    assert!(wide > mid, "{wide} > {mid}");
+    // Text in a cell merged across columns doesn't widen the first one.
+    v.set_input(0, CellRef::new(7, 0), "merged across two columns and much wider still");
+    v.toggle_merge(0, Range { start: CellRef::new(7, 0), end: CellRef::new(7, 1) });
+    assert_eq!(v.fit_column(&mut host, 0, 0), Some(mid));
+}
+
+#[test]
+fn a_cut_stays_pending_until_its_cells_change() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.set_input(0, CellRef::new(0, 0), "x");
+    let a1 = Range { start: CellRef::new(0, 0), end: CellRef::new(0, 0) };
+    v.cut(0, a1, "first".into());
+    assert_eq!(v.pending_cut_id(), Some("first"));
+    v.set_input(0, CellRef::new(0, 0), "y");
+    assert_eq!(v.pending_cut_id(), None);
+}
+
 fn put_shared(v: &mut SheetsView, at: CellRef, value: Value, formula: Option<&str>, si: &str, range: Option<&str>) {
     let cell = v.sheets_mut()[0].cell_mut(at);
     cell.value = value;
@@ -1743,11 +1771,62 @@ fn filtering_hides_other_rows_saves_and_shows_them_again() {
     let mut again = SheetsView::open(&bytes, "filtered.xlsx").unwrap();
     assert_eq!(again.filter_range(0), Some(range));
     assert_eq!(heights(&mut again), [true, true, false, true, false]);
+    assert_eq!(again.active_filter(0, CellRef::new(3, 0)), Some(range));
     again.filter(0, range, 0, None);
     assert_eq!(heights(&mut again), [true; 5]);
-    assert_eq!(again.filter_range(0), None);
+    // Clearing keeps the filter's buttons, as Excel's Clear Filter does, and filters nothing.
+    assert_eq!(again.filter_range(0), Some(range));
+    assert_eq!(again.active_filter(0, CellRef::new(3, 0)), None);
+    let xml = sheet_xml(&again.save().unwrap(), "xl/worksheets/sheet1.xml");
+    assert!(xml.contains(r#"<autoFilter ref="A1:A5"/>"#), "{xml}");
     assert!(again.undo());
     assert_eq!(heights(&mut again), [true, true, false, true, false]);
+    // A filter somewhere else on the sheet replaces this one and shows its rows.
+    for (r, n) in ["N", "1", "2"].iter().enumerate() {
+        again.set_input(0, CellRef::new(r as u32, 3), n);
+    }
+    let other = Range { start: CellRef::new(0, 3), end: CellRef::new(2, 3) };
+    again.filter(0, other, 3, Some("2"));
+    assert_eq!(heights(&mut again), [true, false, true, true, true]);
+    assert_eq!(again.filter_range(0), Some(other));
+}
+
+#[test]
+fn a_table_filters_and_sorts_in_its_own_part() {
+    let mut v = SheetsView::blank(office_core::Kind::Sheets);
+    for (r, (fruit, n)) in [("Fruit", "N"), ("pear", "3"), ("fig", "1"), ("pear", "2")].iter().enumerate() {
+        v.set_input(0, CellRef::new(r as u32, 0), fruit);
+        v.set_input(0, CellRef::new(r as u32, 1), n);
+    }
+    let table = Range { start: CellRef::new(0, 0), end: CellRef::new(3, 1) };
+    v.create_table(0, table).unwrap();
+    // A cell in the table picks the table, header row first, and sorting skips the header.
+    assert_eq!(v.filter_region(0, CellRef::new(2, 1)), table);
+    let rows = v.sort_range(0, CellRef::new(2, 1));
+    assert_eq!(rows, Range { start: CellRef::new(1, 0), end: CellRef::new(3, 1) });
+    assert!(v.sort(0, rows, 1, false));
+    let fruit = |v: &SheetsView| (1..=3).map(|r| v.cell_info(0, CellRef::new(r, 0)).display).collect::<Vec<_>>();
+    assert_eq!(fruit(&v), ["fig", "pear", "pear"]);
+    v.filter(0, table, 0, Some("pear"));
+    let heights = |v: &mut SheetsView| (0..4).map(|r| v.grid(0).height(r) > 0.).collect::<Vec<_>>();
+    assert_eq!(heights(&mut v), [true, false, true, true]);
+    assert_eq!(v.active_filter(0, CellRef::new(1, 0)), Some(table));
+    let bytes = v.save().unwrap();
+    // Excel refuses a sheet filter over a table: the filter goes in the table's own part.
+    let sheet = sheet_xml(&bytes, "xl/worksheets/sheet1.xml");
+    assert!(!sheet.contains("<autoFilter"), "{sheet}");
+    let part = sheet_xml(&bytes, "xl/tables/table1.xml");
+    assert!(
+        part.contains(r#"<autoFilter ref="A1:B4"><filterColumn colId="0"><filters><filter val="pear"/></filters></filterColumn></autoFilter>"#),
+        "{part}"
+    );
+    v.filter(0, table, 0, None);
+    assert_eq!(heights(&mut v), [true; 4]);
+    assert_eq!(v.active_filter(0, CellRef::new(1, 0)), None);
+    assert!(v.undo());
+    assert_eq!(heights(&mut v), [true, false, true, true]);
+    let part = sheet_xml(&v.save().unwrap(), "xl/tables/table1.xml");
+    assert!(part.contains("<filterColumn"), "{part}");
 }
 
 #[test]
