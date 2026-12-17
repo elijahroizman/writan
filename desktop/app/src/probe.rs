@@ -77,12 +77,8 @@ fn sheet(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                 let rows = g.content.0;
                 n.offset.1 = g.y(g.rows) / 2.;
                 app.redraw(w, cx);
-                w.measure_next_draw();
-                timed_frames(w, cx, t, move |app, w, cx, scroll_frame| {
+                timed_frames(w, cx, t, move |app, _, cx, scroll_frame| {
                     let scroll = ms(t);
-                    let work = w
-                        .measured_draw()
-                        .map(|d| d.map(|v| v.as_secs_f64() * 1000.));
                     let t = Instant::now();
                     let bytes = app.tabs[0].bytes(cx).unwrap();
                     document::write_new(&file("saved.xlsx"), &bytes).unwrap();
@@ -96,7 +92,7 @@ fn sheet(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     document::write_new(&file("csv"), &csv).unwrap();
                     let export = ms(t);
                     let result = json!({ "open": open, "load": load, "type": typing, "scroll": scroll,
-                        "save": save, "export": export, "rows": rows, "scrollDrawSubmit": work,
+                        "save": save, "export": export, "rows": rows,
                         "firstCallback": { "open": open_frame, "scroll": scroll_frame } });
                     document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
                     cx.notify();
