@@ -774,6 +774,10 @@ impl Workspace {
                     {
                         cx.open_url(&url);
                     }
+                    // Double-clicking an equation opens it for editing, as on main.
+                    if e.click_count == 2 && tab.doc.state().math_tag.is_some() {
+                        return this.action("Equation", w, cx);
+                    }
                     this.redraw(w, cx)
                 }),
             )

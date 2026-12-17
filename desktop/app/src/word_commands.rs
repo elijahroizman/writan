@@ -285,6 +285,63 @@ impl WordCommand {
     }
 }
 
+/// The JSON stored after the LaTeX tag prefix on an equation.
+fn latex_spec(tag: &str) -> Option<serde_json::Value> {
+    serde_json::from_str(tag.strip_prefix(office_word::view::LATEX_MATH_PREFIX)?).ok()
+}
+
+/// What the equation dialog starts with: the selected equation's LaTeX, or
+/// selected text on one short line, as main does.
+pub fn equation_source(v: &mut WordView) -> String {
+    if let Some(spec) = v.state().math_tag.as_deref().and_then(latex_spec) {
+        return spec["latex"].as_str().unwrap_or_default().to_owned();
+    }
+    if !v.state().has_selection {
+        return String::new();
+    }
+    let (text, _) = v.copy();
+    let text = text.trim();
+    if text.contains('\n') || text.chars().count() > 500 {
+        String::new()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Inserts an equation, or replaces the selected one keeping its size,
+/// color and display mode.
+pub fn equation(v: &mut WordView, latex: &str) -> Result<()> {
+    ensure!(!latex.trim().is_empty(), "Enter an equation");
+    let s = v.state();
+    let existing = s.math_tag.as_deref().and_then(latex_spec);
+    let (display, pt, color) = match &existing {
+        Some(spec) => (
+            spec["display"].as_bool().unwrap_or(false),
+            spec["fontSizePt"].as_f64().unwrap_or(11.),
+            spec["color"].as_str().unwrap_or("#000000").to_owned(),
+        ),
+        None => (
+            false,
+            s.size.map_or(12., |n| (n as f64 / 2. * 10.).round() / 10.),
+            format!("#{}", s.color.as_deref().unwrap_or("000000")),
+        ),
+    };
+    let eq = office_math::tex_to_omml(latex, display, pt, 0, office_math::OmmlTarget::Word)
+        .map_err(anyhow::Error::msg)?;
+    let spec =
+        serde_json::json!({"latex": latex, "display": display, "fontSizePt": pt, "color": color});
+    let tag = format!("{}{spec}", office_word::view::LATEX_MATH_PREFIX);
+    if existing.is_some() {
+        ensure!(
+            v.update_selected_math(&tag, &eq.xml),
+            "Cannot update equation"
+        );
+    } else {
+        ensure!(v.insert_math(&tag, &eq.xml), "Cannot insert equation");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,6 +401,25 @@ mod tests {
         let s = v.page_setup_state();
         assert_eq!((s.page_width_twips, s.page_height_twips), (20160, 12240));
         assert_eq!(Paper::of(12000, 12000), None);
+    }
+
+    #[test]
+    fn editing_an_equation_replaces_it_in_place() {
+        let mut v = blank();
+        v.insert_text("x = ");
+        equation(&mut v, "a^2").unwrap();
+        // Select the equation, as a click on it does.
+        let end = v.selection().focus.clone();
+        let start = office_engine::pos::Pos::new(end.path.clone(), 4);
+        v.set_selection(office_engine::pos::Selection {
+            anchor: start,
+            focus: end,
+        });
+        assert_eq!(equation_source(&mut v), "a^2");
+        equation(&mut v, "b^3").unwrap();
+        let text = format!("{:?}", v.body());
+        assert!(text.contains("b^3") && !text.contains("a^2"), "{text}");
+        assert!(equation(&mut v, " ").is_err());
     }
 
     #[test]

@@ -125,6 +125,7 @@ impl Workspace {
                         })
                         .unwrap_or_default(),
                     "Table:Custom table" => "3".into(),
+                    "Equation" => crate::word_commands::equation_source(v),
                     _ => String::new(),
                 };
                 let input = cx.new(|cx| InputState::new(w, cx).default_value(value));
@@ -438,20 +439,7 @@ fn apply(v: &mut WordView, name: &str, value: &str, other: &str) -> Result<()> {
                 v.set_link(&format!("https://{value}"))
             }
         }
-        "Equation" => {
-            let pt = v.state().size.unwrap_or(22) as f64 / 2.;
-            let eq = office_math::tex_to_omml(value, false, pt, 0, office_math::OmmlTarget::Word)
-                .map_err(anyhow::Error::msg)?;
-            let spec =
-                serde_json::json!({"latex":value,"display":false,"fontSizePt":pt,"color":"000000"});
-            ensure!(
-                v.insert_math(
-                    &format!("{}{spec}", office_word::view::LATEX_MATH_PREFIX),
-                    &eq.xml
-                ),
-                "Cannot insert equation"
-            );
-        }
+        "Equation" => crate::word_commands::equation(v, value)?,
         "Custom color" => {
             let hex = value.trim_start_matches('#');
             ensure!(
