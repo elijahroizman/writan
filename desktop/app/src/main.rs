@@ -36,6 +36,7 @@ mod ime;
 mod input;
 mod menus;
 mod paint;
+mod paint_transform;
 mod pdf;
 mod pdf_selection;
 mod presentation;

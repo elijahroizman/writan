@@ -213,6 +213,10 @@ impl Painter<'_> {
                         self.window.paint_path(path, color(c));
                     }
                 }
+                Item::Group { rot, fh, fv, .. } if *rot != 0. || *fh || *fv => {
+                    let flat = crate::paint_transform::flatten_group(item);
+                    self.items(&flat, styles, doc)
+                }
                 Item::Group {
                     x,
                     y,

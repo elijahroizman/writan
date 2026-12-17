@@ -740,3 +740,52 @@ mod tests {
         assert!(v.selection().frames.contains(&a));
     }
 }
+
+#[cfg(test)]
+mod samples {
+    use super::*;
+    use office_engine::measure::FixedMeasurer;
+
+    // Real and hostile decks from tests/: every object can be selected,
+    // dragged, resized and turned, and the deck still saves and reopens.
+    #[::core::prelude::v1::test]
+    fn gestures_on_every_object_of_the_sample_decks() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/stress/samples");
+        let mut opened = 0;
+        for entry in std::fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "pptx") {
+                continue;
+            }
+            let Ok(mut v) = SlidesView::open(&std::fs::read(&path).unwrap()) else {
+                continue;
+            };
+            opened += 1;
+            let host = &mut FixedMeasurer::default();
+            for i in 0..v.slides().len().min(8) {
+                v.set_active(i);
+                let ids: Vec<u32> = v.slides()[i].frames.iter().map(|f| f.id).collect();
+                for id in ids {
+                    v.select_frames(vec![id]);
+                    let Some((_, b)) = v.selected_boxes(host).into_iter().next() else {
+                        continue;
+                    };
+                    for at in [center(&b), on_box(&b, 1., 1.), rotate_handle(&b, 1.)] {
+                        v.select_frames(vec![id]);
+                        if let Some(mut g) = press(&mut v, host, at, 1., false, false, 1) {
+                            drag(&mut v, host, &mut g, (at.0 + 7., at.1 + 5.), true);
+                            release(&mut v, host, g);
+                        }
+                    }
+                    v.end_edit();
+                }
+            }
+            let bytes = v
+                .save()
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            SlidesView::open(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        }
+        assert!(opened >= 4, "{opened}");
+    }
+}

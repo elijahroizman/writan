@@ -332,6 +332,10 @@ impl SlideCmd {
 /// The clipboard and browser, so commands run in tests without a window.
 pub trait Outside {
     fn read(&mut self) -> Option<String>;
+    /// A copied picture's bytes.
+    fn image(&mut self) -> Option<Vec<u8>> {
+        None
+    }
     fn write(&mut self, text: String);
     fn open(&mut self, url: &str);
 }
@@ -339,6 +343,16 @@ pub struct AppOutside<'a>(pub &'a mut App);
 impl Outside for AppOutside<'_> {
     fn read(&mut self) -> Option<String> {
         self.0.read_from_clipboard().and_then(|i| i.text())
+    }
+    fn image(&mut self) -> Option<Vec<u8>> {
+        self.0
+            .read_from_clipboard()?
+            .entries()
+            .iter()
+            .find_map(|e| match e {
+                ClipboardEntry::Image(i) => Some(i.bytes.clone()),
+                _ => None,
+            })
     }
     fn write(&mut self, text: String) {
         self.0.write_to_clipboard(ClipboardItem::new_string(text))
@@ -621,7 +635,16 @@ pub fn run(
             }
         }
         Paste => {
-            if let Some(text) = out.read() {
+            let text = out.read();
+            // Copied slide objects first, then a picture, then plain text.
+            if !editing
+                && !text.as_deref().is_some_and(|t| t.contains("\"frames\""))
+                && let Some(bytes) = out.image()
+            {
+                let (mime, w, h) =
+                    picture(&bytes).ok_or_else(|| anyhow!("Paste a PNG, GIF or JPEG"))?;
+                v.insert_image(bytes, mime, w, h, "Pasted picture");
+            } else if let Some(text) = text {
                 if editing {
                     v.insert_text(&text)
                 } else if !v.paste_frames(&text) {
@@ -642,6 +665,21 @@ pub fn run(
         }
     }
     Ok(())
+}
+
+/// A picture's type and size in pixels.
+pub fn picture(bytes: &[u8]) -> Option<(&'static str, f64, f64)> {
+    let mime = if bytes.starts_with(b"\x89PNG") {
+        "image/png"
+    } else if bytes.starts_with(b"\xff\xd8") {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF") {
+        "image/gif"
+    } else {
+        return None;
+    };
+    let (w, h) = office_word::view::image_size(bytes)?;
+    Some((mime, w.into(), h.into()))
 }
 
 /// The value a dialog starts with.
@@ -1011,8 +1049,11 @@ pub(crate) mod tests {
     use office_engine::measure::FixedMeasurer;
 
     #[derive(Default)]
-    pub struct Clip(pub Option<String>, pub Vec<String>);
+    pub struct Clip(pub Option<String>, pub Vec<String>, pub Option<Vec<u8>>);
     impl Outside for Clip {
+        fn image(&mut self) -> Option<Vec<u8>> {
+            self.2.clone()
+        }
         fn read(&mut self) -> Option<String> {
             self.0.clone()
         }
@@ -1330,6 +1371,28 @@ pub(crate) mod tests {
         let mut file = native(v);
         let pdf = file.export_pdf(&mut FixedMeasurer::default())?;
         assert_eq!(lopdf::Document::load_mem(&pdf)?.get_pages().len(), 2);
+        Ok(())
+    }
+
+    #[::core::prelude::v1::test]
+    fn pasting_a_copied_picture_inserts_it() -> Result<()> {
+        let mut v = SlidesView::blank();
+        let host = &mut FixedMeasurer::default();
+        let before = v.slides()[0].frames.len();
+        let mut clip = Clip(Some("caption".into()), vec![], Some(video_poster()?));
+        run(&mut v, &SlideCmd::Paste, &[], host, &mut clip)?;
+        let frames = &v.slides()[0].frames;
+        assert_eq!(frames.len(), before + 1);
+        assert!(matches!(
+            frames.last().unwrap().content,
+            office_core::model::FrameContent::Picture { .. }
+        ));
+        // Copied objects still paste as objects.
+        v.select_frames(vec![frames.last().unwrap().id]);
+        run(&mut v, &SlideCmd::Copy, &[], host, &mut clip)?;
+        v.select_frames(vec![]);
+        run(&mut v, &SlideCmd::Paste, &[], host, &mut clip)?;
+        assert_eq!(v.slides()[0].frames.len(), before + 2);
         Ok(())
     }
 }
