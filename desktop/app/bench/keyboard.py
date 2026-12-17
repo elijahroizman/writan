@@ -1,8 +1,17 @@
-"""Measure keyboard input to desktop composition on an isolated Windows VM.
+"""Measure key-to-screen latency of GPUI release builds on Windows.
+
+Usage: python keyboard.py OUTPUT FIXTURE BUILD [BUILD ...] [--pairs N] [--rounds N]
 
 Requires Python 3.13, dxcam==0.3.0, one 1280x800 desktop at 100%, US layout,
-and the same instrumented binaries and normal-document.docx as desktop.py.
-This drives the foreground desktop. Do not interact with it during the run.
+and the normal-document.docx from tests/stress/perf/generate.py. Each trial
+starts a fresh process with WRITAN_GPUI_PROBE, waits for the probe to finish,
+then types letters and Backspace into the editor. Timing starts just before
+the key is injected and ends at the DXGI desktop timestamp of the first frame
+that changes a strip of text away from the caret. Each trial also types a
+30-letter burst, saves with Ctrl+S and checks the saved prefix.
+
+Every round runs each order of the builds once. This drives the foreground
+desktop. Do not interact with it during the run.
 """
 import argparse
 import ctypes
@@ -158,12 +167,11 @@ def burst(camera, process, path):
     raise RuntimeError("Saved document did not reproduce the typed prefix")
 
 
-def trial(camera, root, fixture, binary, kind, count, seed):
+def trial(camera, root, fixture, binary, count, seed):
     root.mkdir()
     stem = root / 'word'
     shutil.copyfile(fixture, stem.with_suffix('.docx'))
-    env = dict(os.environ, WEBVIEW2_USER_DATA_FOLDER=str(root / 'profile'))
-    env['WRITAN_PERF_STARTUP_FILE' if kind == 'main' else 'WRITAN_GPUI_PROBE'] = str(stem)
+    env = dict(os.environ, WRITAN_GPUI_PROBE=str(stem))
     process = subprocess.Popen([str(binary)], env=env)
     try:
         deadline = time.monotonic() + 45
@@ -176,8 +184,8 @@ def trial(camera, root, fixture, binary, kind, count, seed):
             raise RuntimeError("Unexpected document")
         times = measure(camera, process, count, seed)
         time.sleep(.3)
-        target = stem.with_suffix('.docx' if kind == 'main' else '.saved.docx')
-        return times, burst(camera, process, target)
+        # The probe's save leaves the tab on the saved copy, so Ctrl+S writes there.
+        return times, burst(camera, process, stem.with_suffix('.saved.docx'))
     finally:
         if process.poll() is None:
             subprocess.run(['taskkill', '/T', '/F', '/PID', str(process.pid)],
@@ -187,26 +195,28 @@ def trial(camera, root, fixture, binary, kind, count, seed):
 
 def main():
     parser = argparse.ArgumentParser()
-    for arg in ('output', 'fixture', 'main', 'before', 'after'):
-        parser.add_argument(arg, type=Path)
+    parser.add_argument('output', type=Path)
+    parser.add_argument('fixture', type=Path)
+    parser.add_argument('builds', type=Path, nargs='+')
     parser.add_argument('--pairs', type=int, default=12)
+    parser.add_argument('--rounds', type=int, default=3)
     args = parser.parse_args()
     if (user.GetSystemMetrics(0), user.GetSystemMetrics(1), user.GetDpiForSystem()) != (1280, 800, 96):
         raise SystemExit("Expected 1280x800 at 100%")
     root = args.output.resolve()
     root.mkdir()
-    kinds = ('main', 'before', 'after')
+    kinds = [f'{i}-{path.stem}' for i, path in enumerate(args.builds)]
+    builds = dict(zip(kinds, (path.resolve() for path in args.builds)))
     data = dict(platform=platform.platform(), device=dxcam.device_info().strip(),
-                sha256={name: hashlib.sha256(getattr(args, name).read_bytes()).hexdigest()
-                        for name in ('fixture', *kinds)}, trials=[])
+                sha256={name: hashlib.sha256(path.read_bytes()).hexdigest()
+                        for name, path in [('fixture', args.fixture), *builds.items()]}, trials=[])
+    orders = list(itertools.permutations(kinds)) * args.rounds
     camera = dxcam.create(output_color='BGRA')
     try:
-        for block, order in enumerate(itertools.permutations(kinds)):
+        for block, order in enumerate(orders):
             for kind in order:
-                times, stream = trial(
-                    camera, root / f'{kind}-{block}', args.fixture,
-                    getattr(args, kind).resolve(), kind, args.pairs, block + 42,
-                )
+                times, stream = trial(camera, root / f'{kind}-{block}', args.fixture,
+                                      builds[kind], args.pairs, block + 42)
                 data['trials'].append(dict(block=block, kind=kind, insert=times[::2],
                                            backspace=times[1::2], burst=stream))
                 (root / 'keyboard.json').write_text(json.dumps(data, indent=2))
@@ -214,6 +224,10 @@ def main():
                 time.sleep(.5)
     finally:
         camera.release()
+    for kind in kinds:
+        rows = [t for t in data['trials'] if t['kind'] == kind]
+        print(kind, 'insert median', statistics.median(v for t in rows for v in t['insert']),
+              'backspace median', statistics.median(v for t in rows for v in t['backspace']))
 
 
 if __name__ == '__main__':

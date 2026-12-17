@@ -1,85 +1,84 @@
-"""Run on a disposable, otherwise idle, interactive desktop with fresh profiles.
+"""Compare two native release builds on the normal Word workflow.
 
-Example: python desktop.py results normal-document.docx main/writan.exe native/writan.exe
-On Windows use the console session (vm open on a .cmd) with psutil installed.
-macOS uses ps because WebKit's XPC processes are not children of the main app.
+Usage: python bench/desktop.py OUTPUT FIXTURE BASE HEAD [--runs N] [--check]
+
+Run it on an otherwise idle desktop with psutil installed. Each run starts a
+fresh process with a fresh profile and the WRITAN_GPUI_PROBE workflow from
+src/probe.rs: open the fixture, insert text, scroll to the middle, save a DOCX
+copy and export plain text. The driver alternates which build starts first.
+
+With --check it exits with status 1 when HEAD is clearly slower or heavier
+than BASE. THRESHOLDS below explains each limit.
 """
 import argparse
 import json
-import hashlib
-import platform
 import os
 from pathlib import Path
+import platform
 import shutil
+import statistics
 import subprocess as sp
 import sys
 import time
 from zipfile import ZipFile
 
+import psutil
+
 WINDOWS = sys.platform == "win32"
-MAC = sys.platform == "darwin"
-if not MAC:
-    import psutil
+
+# A metric regresses when the median of HEAD exceeds the median of BASE by
+# more than both the relative and the absolute limit. Open, edit and scroll
+# end at frame callbacks, so they move in whole frames (16.7 ms at 60 Hz).
+# Their absolute limits sit above one frame, and the gate only reports a
+# shift of at least two frames. Save and export take about 1 ms, so their
+# absolute limits sit far above the run-to-run spread. Peak RSS varies by
+# under 2 MiB between runs of one build. Measured A/A spreads are in the README.
+THRESHOLDS = {
+    "open": (0.25, 20.0),
+    "edit": (0.25, 20.0),
+    "scroll": (0.25, 20.0),
+    "save": (0.50, 2.0),
+    "export": (0.50, 2.0),
+    "peakMiB": (0.05, 8.0),
+}
+UNITS = {"peakMiB": "MiB"}
 
 
-def mac_processes():
-    rows = sp.check_output(["ps", "-axo", "pid=,ppid=,rss=,comm="], text=True)
-    for row in rows.splitlines():
-        pid, parent, rss, name = row.split(None, 3)
-        yield int(pid), int(parent), int(rss) * 1024, name
+def family_rss(pid):
+    root = psutil.Process(pid)
+    processes = [root] + root.children(recursive=True)
+    return sum(p.memory_info().rss for p in processes if p.is_running())
 
 
-def family(pid, previous):
-    if not MAC:
-        root = psutil.Process(pid)
-        return {p.pid: p.memory_info().rss for p in [root] + root.children(recursive=True)
-                if p.is_running()}
-    processes = list(mac_processes())
-    ids = {pid}
-    # The test desktop must have no other applications opening new WebViews.
-    ids.update(i for i, _, _, name in processes if i not in previous and "com.apple.WebKit." in name)
-    while True:
-        children = {i for i, parent, _, _ in processes if parent in ids}
-        if children <= ids:
-            return {i: rss for i, _, rss, _ in processes if i in ids}
-        ids.update(children)
-
-
-def measure(root, fixture, binary, kind):
+def measure(root, fixture, binary):
     root.mkdir()
     profile = root / "profile"
     profile.mkdir()
     stem = root / "word"
     shutil.copyfile(fixture, stem.with_suffix(".docx"))
-    env = os.environ.copy()
-    if WINDOWS:
-        env["WEBVIEW2_USER_DATA_FOLDER"] = str(profile)
-    else:
-        env.update(HOME=str(profile), CFFIXED_USER_HOME=str(profile))
-    env["WRITAN_GPUI_PROBE" if kind == "gpui" else "WRITAN_PERF_STARTUP_FILE"] = str(stem)
-    previous = set() if not MAC else {i for i, *_ in mac_processes()}
+    # The app keeps its probe profile next to the fixture. A fresh HOME also
+    # gives every run an empty Mesa shader cache on Linux.
+    env = dict(os.environ, WRITAN_GPUI_PROBE=str(stem))
+    if not WINDOWS:
+        env["HOME"] = str(profile)
     with (root / "launch.log").open("w") as log:
         start = time.monotonic()
         p = sp.Popen([str(binary)], env=env, stdout=log, stderr=sp.STDOUT)
         try:
             deadline = time.monotonic() + 55
-            peak, samples, peak_count = 0, 0, 0
+            peak = 0
             result = None
             while time.monotonic() < deadline:
                 if p.poll() is None:
                     try:
-                        rss = family(p.pid, previous)
-                    except Exception as err:
-                        if MAC or not isinstance(err, psutil.NoSuchProcess):
-                            raise
-                        continue
-                    if sum(rss.values()) > peak:
-                        peak, peak_count = sum(rss.values()), len(rss)
-                    samples += 1
+                        peak = max(peak, family_rss(p.pid))
+                    except psutil.Error:
+                        pass
                 path = stem.with_suffix(".json")
                 if result is None and path.exists():
                     result = json.loads(path.read_bytes())
                     result["launchThroughExport"] = (time.monotonic() - start) * 1000
+                    # Keep sampling memory briefly after the last operation.
                     deadline = time.monotonic() + 0.3
                 if p.poll() is not None:
                     break
@@ -93,8 +92,7 @@ def measure(root, fixture, binary, kind):
                 xml = doc.read("word/document.xml")
             if result["pages"] != 7 or len(text.split()) != 866 or b"Unsaved draft" not in xml or "Unsaved draft" not in text:
                 return {"error": "Invalid pagination or missing edit"}
-            return dict(result, peakMiB=round(peak / 1048576, 2), samples=samples,
-                        atPeak=peak_count, words=len(text.split()))
+            return dict(result, peakMiB=round(peak / 1048576, 2), words=len(text.split()))
         finally:
             if p.poll() is None:
                 if WINDOWS:
@@ -104,45 +102,54 @@ def measure(root, fixture, binary, kind):
                 p.wait(timeout=10)
 
 
+def compare(rows):
+    lines = ["| Metric | Base | Head | Change | Limit | Result |", "| --- | ---: | ---: | ---: | ---: | --- |"]
+    regressions = []
+    for metric, (relative, absolute) in THRESHOLDS.items():
+        base = statistics.median(r[metric] for r in rows if r["kind"] == "base")
+        head = statistics.median(r[metric] for r in rows if r["kind"] == "head")
+        limit = max(base * relative, absolute)
+        unit = UNITS.get(metric, "ms")
+        failed = head - base > limit
+        if failed:
+            regressions.append(metric)
+        change = f"{head - base:+.2f} {unit}" + (f" ({(head - base) / base:+.0%})" if base else "")
+        lines.append(f"| {metric} | {base:.2f} {unit} | {head:.2f} {unit} | {change} | +{limit:.2f} {unit} | "
+                     + ("slower" if failed else "ok") + " |")
+    return "\n".join(lines), regressions
+
+
 def main():
     parser = argparse.ArgumentParser()
-    for arg in ("output", "fixture", "main", "gpui"):
+    for arg in ("output", "fixture", "base", "head"):
         parser.add_argument(arg, type=Path)
-    parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--only", choices=("main", "gpui"))
+    parser.add_argument("--runs", type=int, default=11)
+    parser.add_argument("--check", action="store_true", help="exit 1 when HEAD regresses")
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir()
-    def digest(path):
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-
+    binaries = {"base": args.base.resolve(), "head": args.head.resolve()}
     (output / "host.json").write_text(json.dumps({
         "platform": platform.platform(), "machine": platform.machine(),
-        "runner": os.environ.get("RUNNER_ARCH"), "fixture": digest(args.fixture),
-        "binaryBytes": {k: getattr(args, k).stat().st_size for k in ("main", "gpui")},
+        "binaryBytes": {k: v.stat().st_size for k, v in binaries.items()},
     }, indent=2))
     rows = []
-    failed = set()
     for i in range(args.runs):
-        order = ("main", "gpui") if i % 2 == 0 else ("gpui", "main")
-        for kind in order:
-            if (args.only and args.only != kind) or kind in failed:
-                continue
-            trial = measure(output / f"{kind}-{i}", args.fixture, getattr(args, kind).resolve(), kind)
+        for kind in ("base", "head") if i % 2 == 0 else ("head", "base"):
+            trial = measure(output / f"{kind}-{i}", args.fixture, binaries[kind])
             if "error" in trial:
-                failed.add(kind)
+                sys.exit(f"{kind} run {i} failed: {trial['error']}. See {output / f'{kind}-{i}' / 'launch.log'}")
             rows.append(dict(kind=kind, run=i, **trial))
             (output / "measurements.json").write_text(json.dumps(rows, indent=2))
-            print(rows[-1], flush=True)
+            print({k: rows[-1][k] for k in ("kind", "run", *THRESHOLDS)}, flush=True)
             time.sleep(1)
-    if failed:
-        sys.exit("Missing desktop results for " + ", ".join(sorted(failed)))
-    if not args.only:
-        for filename in ("word.txt", "word.saved.docx"):
-            hashes = {digest(output / f"{r['kind']}-{r['run']}" / filename) for r in rows}
-            if len(hashes) != 1:
-                sys.exit(f"Different outputs for {filename}, inspect the artifacts")
-            print(filename, hashes.pop())
+    table, regressions = compare(rows)
+    print(table)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write(f"### Desktop performance, {platform.system()} {platform.machine()}\n\n{table}\n\n")
+    if args.check and regressions:
+        sys.exit("Head is slower or heavier than base: " + ", ".join(regressions))
 
 
 if __name__ == "__main__":

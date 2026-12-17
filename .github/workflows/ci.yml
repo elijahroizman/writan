@@ -7,6 +7,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      desktop-base:
+        description: Compare the desktop app's size and speed with this commit or branch. Empty skips the comparison.
+        type: string
+        default: ''
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -28,6 +33,9 @@ jobs:
       engine: ${{ steps.filter.outputs.engine }}
       collab-wasm: ${{ steps.filter.outputs.collab-wasm }}
       app: ${{ steps.filter.outputs.app }}
+      desktop: ${{ steps.filter.outputs.desktop }}
+      desktop-base: ${{ steps.desktop-base.outputs.sha }}
+      desktop-head: ${{ steps.desktop-base.outputs.head }}
       frontend: ${{ steps.filter.outputs.frontend }}
       web: ${{ steps.filter.outputs.web }}
       packaging: ${{ steps.filter.outputs.packaging }}
@@ -75,6 +83,15 @@ jobs:
               - '.cargo/**'
               - 'desktop/**'
               - 'tests/fixtures/ocr/**'
+              - '.github/workflows/ci.yml'
+              - '.github/actions/**'
+            desktop:
+              - '.cargo/**'
+              - 'desktop/**'
+              - 'crates/**'
+              - 'src/engine/fonts/**'
+              - 'scripts/build-desktop.mjs'
+              - 'tests/stress/perf/generate.py'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
             packaging:
@@ -141,6 +158,28 @@ jobs:
               - 'crates/**'
               - '.github/workflows/ci.yml'
               - '.github/actions/**'
+      # The size and speed comparisons build the desktop app at the pull request's merge base.
+      # Main still ships the Tauri app, so a base without desktop/app skips them.
+      - name: Find the desktop app base
+        id: desktop-base
+        if: (github.event_name == 'pull_request' && steps.filter.outputs.desktop == 'true') || (github.event_name == 'workflow_dispatch' && inputs.desktop-base != '')
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || inputs.desktop-base }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse --verify --quiet "$BASE^{commit}" > /dev/null; then
+            git fetch --no-tags origin "$BASE"
+            BASE=FETCH_HEAD
+          fi
+          base="$(git merge-base "$BASE" "$HEAD_SHA")"
+          if git cat-file -e "$base:desktop/app/Cargo.toml" 2> /dev/null; then
+            echo "Comparing the desktop app at $HEAD_SHA with its merge base $base"
+            echo "sha=$base" >> "$GITHUB_OUTPUT"
+            echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Desktop comparison skipped::The merge base $base has no desktop/app, so there is no GPUI build to compare the size and speed with."
+          fi
       # Read the preinstalled rustc cachekey locally (same YYYYMMDD<4-char-hash> formula as
       # dtolnay/rust-toolchain) without a network roundtrip blocking every downstream job. If the
       # runner image ever lags latest stable, engine-lookup misses and `engine-wasm` resolves
@@ -590,6 +629,292 @@ jobs:
       # Windows' OCR reads the scans in tests/fixtures/ocr, and prints how well and how fast.
       - run: cargo test --lib system_ocr -- --nocapture
 
+  desktop-lint:
+    name: Desktop app format and lint
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+    defaults:
+      run:
+        working-directory: desktop/app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Linux build dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          name: app
+          run: sudo apt-get install -y --no-install-recommends libssl-dev libxdo-dev libxkbcommon-x11-dev libfontconfig1-dev libxcb1-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mold
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/app
+          key: desktop-lint-debug0-mold
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+  desktop-test:
+    name: Desktop app tests
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+    defaults:
+      run:
+        working-directory: desktop/app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Linux build dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          name: app
+          run: sudo apt-get install -y --no-install-recommends libssl-dev libxdo-dev libxkbcommon-x11-dev libfontconfig1-dev libxcb1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest, mold
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/app
+          key: desktop-test-verification-mold
+      # The shipping profile without fat LTO (desktop/app/Cargo.toml), so the tests exercise
+      # optimized code without the slow link.
+      - run: cargo nextest run --locked --cargo-profile verification --no-fail-fast
+      # These two crates have no lockfile or verification profile of their own.
+      - run: cargo nextest run --manifest-path ../history/Cargo.toml --target-dir target --no-fail-fast
+      - run: cargo nextest run --manifest-path ../spelling/Cargo.toml --target-dir target --no-fail-fast
+
+  desktop-other-os:
+    name: Desktop app lint and tests on ${{ matrix.name }}
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.desktop == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+          - name: Windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        working-directory: desktop/app
+        shell: bash
+    steps:
+      - name: Exclude workspace and Cargo from Defender scanning
+        if: runner.os == 'Windows'
+        working-directory: .
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+          } catch {}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/app
+          key: desktop-${{ runner.os }}-debug0-verification
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo nextest run --locked --cargo-profile verification --no-fail-fast
+
+  desktop-release:
+    # Release builds of the desktop app at the merge base and at the pull request's head, with the
+    # shipping profile and linker options (scripts/build-desktop.mjs), for the size and speed checks
+    # below. Each binary is cached by its commit, so pushes to one pull request build its base once.
+    name: Desktop release build (${{ matrix.name }}, ${{ matrix.side }})
+    needs: changes
+    if: needs.changes.outputs.desktop-base != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [Linux x64, Windows x64]
+        side: [base, head]
+        include:
+          - name: Linux x64
+            os: ubuntu-22.04
+            binary: writan
+          - name: Windows x64
+            os: windows-latest
+            binary: writan.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Exclude workspace and Cargo from Defender scanning
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+          } catch {}
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.side == 'base' && needs.changes.outputs.desktop-base || needs.changes.outputs.desktop-head }}
+      - id: toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Binary cache
+        id: binary
+        uses: actions/cache@v4
+        with:
+          path: desktop-bin
+          key: desktop-bin-${{ runner.os }}-${{ steps.toolchain.outputs.cachekey }}-${{ matrix.side == 'base' && needs.changes.outputs.desktop-base || needs.changes.outputs.desktop-head }}
+      - name: Linux build dependencies
+        if: runner.os == 'Linux' && steps.binary.outputs.cache-hit != 'true'
+        uses: ./.github/actions/apt-install
+        with:
+          name: release
+          run: sudo apt-get install -y libxkbcommon-x11-dev libxdo-dev libfontconfig1-dev libxcb1-dev libssl-dev libvulkan1 rpm zstd
+      # Both sides restore the base's dependencies. Only the base saves them, once per merge base.
+      - uses: swatinem/rust-cache@v2
+        if: steps.binary.outputs.cache-hit != 'true'
+        with:
+          workspaces: desktop/app
+          shared-key: desktop-release
+          save-if: ${{ matrix.side == 'base' }}
+      - name: Build
+        if: steps.binary.outputs.cache-hit != 'true'
+        run: |
+          node scripts/build-desktop.mjs
+          mkdir -p desktop-bin
+          cp desktop/app/target/release/${{ matrix.binary }} desktop-bin/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ runner.os }}-${{ matrix.side }}
+          path: desktop-bin/${{ matrix.binary }}
+          if-no-files-found: error
+          retention-days: 7
+
+  desktop-size:
+    name: Desktop binary size
+    needs: [changes, desktop-release]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-Linux-base
+          path: base
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-Linux-head
+          path: head
+      # Fails above 500 KB of growth, or 2% for a binary under 25 MB.
+      - name: Compare the Linux x64 release binaries
+        env:
+          BASE_SHA: ${{ needs.changes.outputs.desktop-base }}
+        run: |
+          set -euo pipefail
+          base=$(stat -c %s base/writan)
+          head=$(stat -c %s head/writan)
+          limit=$(( base / 50 < 500000 ? base / 50 : 500000 ))
+          growth=$(( head - base ))
+          line="Linux x64 release binary: $base bytes at ${BASE_SHA:0:8}, $head bytes here ($(printf '%+d' "$growth") bytes, limit +$limit)."
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          if (( growth > limit )); then
+            echo "::error title=Desktop binary grew::$line"
+            exit 1
+          fi
+
+  desktop-perf:
+    # Runs the normal Word workflow (open, edit, scroll, save, export) in fresh processes of both
+    # release builds, alternating which starts first, and fails when the pull request is clearly
+    # slower or heavier (desktop/app/bench/desktop.py explains the limits).
+    name: Desktop performance against base (${{ matrix.name }})
+    needs: [changes, desktop-release]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x64
+            os: ubuntu-22.04
+            binary: writan
+          - name: Windows x64
+            os: windows-latest
+            binary: writan.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            desktop/app/bench
+            tests/stress/perf
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Linux desktop and software rendering
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/apt-install
+        with:
+          name: desktop-perf
+          run: sudo apt-get install -y --no-install-recommends libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers xvfb xauth openbox dbus-x11
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-${{ runner.os }}-base
+          path: base
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-${{ runner.os }}-head
+          path: head
+      - name: Compare both builds
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet psutil==7.2.2
+          python tests/stress/perf/generate.py
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            chmod +x base/writan head/writan
+            display=(xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- bash -ec 'openbox & sleep 1; exec "$@"' desktop)
+          else
+            display=()
+          fi
+          "${display[@]}" python desktop/app/bench/desktop.py desktop-perf tests/stress/perf/generated/normal-document.docx base/${{ matrix.binary }} head/${{ matrix.binary }} --runs 11 --check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-perf-${{ runner.os }}
+          path: |
+            desktop-perf/*.json
+            desktop-perf/*/launch.log
+          if-no-files-found: ignore
+
   windows-hooks:
     name: Windows installer hooks
     needs: changes
@@ -881,9 +1206,11 @@ jobs:
           key: collab-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.cachekey }}-wb-${{ env.WASM_BINDGEN }}-${{ hashFiles('.cargo/**', 'crates/.cargo/**', 'crates/collab-wasm/**', '!crates/collab-wasm/target/**', 'scripts/engine.mjs', 'scripts/wasm-tools.mjs') }}
 
   perf-builds:
-    # Builds main and this pull request once, for the performance comparisons below. The builds
-    # are plain web files, so the macOS job uses them too.
-    name: Builds for the performance check
+    # Builds main and this pull request once, for the frontend performance comparisons below. The
+    # builds are plain web files, so the macOS job uses them too. The desktop app no longer ships
+    # this frontend, but the web client for shared documents runs the same editors. The desktop
+    # app's own comparison is desktop-perf.
+    name: Builds for the frontend performance check
     needs: [changes, engine-wasm]
     # Defer the comparison for the GPUI port until it leaves draft.
     if: ${{ !cancelled() && !(github.event.pull_request.draft && github.head_ref == 't3/experimental-gpui-rewrite') && github.event_name == 'pull_request' && needs.changes.result == 'success' && (needs.engine-wasm.result == 'success' || needs.engine-wasm.result == 'skipped') && needs.changes.outputs.frontend == 'true' }}
@@ -1045,7 +1372,7 @@ jobs:
     # Runs the performance corpus on main's build and on this pull request's build across six
     # shards in parallel, failing when a change makes the app slower, jankier, or heavier
     # (scripts/perf-compare.mjs).
-    name: Performance against main (${{ matrix.shard }}/6)
+    name: Frontend performance against main (${{ matrix.shard }}/6)
     needs: perf-builds
     if: ${{ !cancelled() && needs.perf-builds.result == 'success' }}
     strategy:
@@ -1109,7 +1436,7 @@ jobs:
   perf-compare-webkit:
     # The same comparison in WebKit on macOS, split across five shards so all shards run in
     # parallel within the hosted macOS runner concurrency limit.
-    name: Performance against main (WebKit on macOS, ${{ matrix.shard }}/5)
+    name: Frontend performance against main (WebKit on macOS, ${{ matrix.shard }}/5)
     needs: perf-builds
     if: ${{ !cancelled() && needs.perf-builds.result == 'success' }}
     strategy:
@@ -1239,7 +1566,7 @@ jobs:
 
   ci:
     name: ci
-    needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, collab-wasm, app-lint, app-test, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, windows-hooks, frontend, perf-builds, perf-compare, perf-compare-webkit, web, workers, packaging, release, properties]
+    needs: [changes, repo, engine-wasm, engine-lint, engine-test, engine-samples, collab-wasm, app-lint, app-test, app-macos-lint, app-macos-test, app-windows-lint, app-windows-test, desktop-lint, desktop-test, desktop-other-os, desktop-release, desktop-size, desktop-perf, windows-hooks, frontend, perf-builds, perf-compare, perf-compare-webkit, web, workers, packaging, release, properties]
     if: always()
     runs-on: ubuntu-24.04
     steps:

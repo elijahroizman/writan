@@ -1,9 +1,10 @@
-name: Native desktop comparison
+name: Native desktop builds
+# Builds, tests, smoke-tests and packages the desktop app on all six release targets. Run it by
+# hand before a release. Pull requests compare size and speed with their base in ci.yml.
 on:
   workflow_dispatch:
 permissions:
   contents: read
-  actions: read
 jobs:
   native:
     strategy:
@@ -61,43 +62,16 @@ jobs:
       - run: cargo test --manifest-path ../../desktop/history/Cargo.toml --release --target-dir target --target ${{ matrix.target }}
       - run: cargo test --manifest-path ../../desktop/spelling/Cargo.toml --release --target-dir target --target ${{ matrix.target }}
       - run: cargo test --locked --profile verification --target ${{ matrix.target }}
-      # Instrumented main was built once at f45f01ff8bc7fb66cf48898808b37408feb3d17c.
-      - uses: actions/download-artifact@v4
-        with:
-          name: main-${{ matrix.target }}
-          path: desktop/app/bin
-          run-id: 49728746811
-          github-token: ${{ github.token }}
-      - name: Compare both apps on this desktop
-        timeout-minutes: 12
-        env:
-          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+      - name: Workspace smoke test
+        timeout-minutes: 5
         run: |
-          python -c 'import platform; print(platform.platform(), platform.machine())'
-          if [[ "$RUNNER_OS" != macOS ]]; then
-            python -m pip install psutil==7.2.2
-          else
-            system_profiler SPDisplaysDataType
-          fi
-          if [[ "$RUNNER_OS" != Windows ]]; then chmod +x bin/writan; fi
           python ../../tests/stress/perf/generate.py
           display=()
           if [[ "$RUNNER_OS" == Linux ]]; then
             display=(xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- bash -ec 'openbox & sleep 1; exec "$@"' desktop)
           fi
-          "${display[@]}" python bench/desktop.py paired ../../tests/stress/perf/generated/normal-document.docx bin/writan${{ matrix.suffix }} target/${{ matrix.target }}/release/writan${{ matrix.suffix }} --runs 11
           "${display[@]}" python bench/workspace.py target/${{ matrix.target }}/release/writan${{ matrix.suffix }} ../../tests/stress/perf/generated
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: paired-${{ matrix.os }}
-          path: |
-            desktop/app/paired/measurements.json
-            desktop/app/paired/host.json
-            desktop/app/paired/*/launch.log
-            desktop/app/paired/*/word.txt
-            desktop/app/paired/*/word.saved.docx
-      - name: Package the measured binary without release credentials
+      - name: Package the binary without release credentials
         working-directory: .
         run: |
           if [[ "$RUNNER_OS" == Windows && ! -e '/c/Program Files (x86)/NSIS/makensis.exe' ]]; then
