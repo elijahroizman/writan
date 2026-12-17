@@ -32,37 +32,8 @@ impl crate::File {
             Self::Word(t) => t.pdf(host),
             Self::Other(n) => match &mut n.model {
                 Model::Sheet(v) => {
-                    let mut pages = Vec::new();
-                    for i in 0..v.sheets().len() {
-                        if v.sheets()[i].hidden {
-                            continue;
-                        }
-                        let g = v.grid(i);
-                        let (rows, cols) = g.content;
-                        let (r, c) = (rows.clamp(1, 1000), cols.clamp(1, 100));
-                        if r < rows || c < cols {
-                            eprintln!(
-                                "writan: {} uses {rows} rows and {cols} columns. Rendering the first {r} rows and {c} columns.",
-                                v.sheets()[i].name
-                            );
-                        }
-                        let g = v.grid(i);
-                        let (width, height) = (g.x(c), g.y(r));
-                        let sheet = v.paint(host, i, 0, r, 0, c);
-                        n.styles.extend(v.new_styles());
-                        pages.push(office_pdf::PdfPageInput {
-                            width_pt: width * 0.75,
-                            height_pt: height * 0.75,
-                            scale_x: 0.75,
-                            scale_y: 0.75,
-                            offset_x_pt: 0.,
-                            offset_y_pt: 0.,
-                            clip_rect_px: None,
-                            items: serde_json::from_value(serde_json::to_value(sheet.items)?)?,
-                            svgs: vec![],
-                        });
-                    }
-                    render(pages, &n.styles, v.doc())
+                    let (pages, styles) = crate::sheet_pdf::pages(v, &mut n.styles, host)?;
+                    render(pages, &styles, v.doc())
                 }
                 Model::Slides(v) => {
                     let mut pages = Vec::new();

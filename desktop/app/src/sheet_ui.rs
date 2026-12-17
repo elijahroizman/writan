@@ -1046,6 +1046,7 @@ impl Workspace {
 
     fn sheet_canvas(&self, cx: &Context<Self>) -> Div {
         let view = cx.entity();
+        let zones_view = view.clone();
         div()
             .size_full()
             .overflow_hidden()
@@ -1078,8 +1079,24 @@ impl Workspace {
             .on_scroll(cx.listener(|a, e: &ScrollEvent, w, cx| a.sheet_scroll(e, w, cx)))
             .child(
                 canvas(
-                    |_, _, _| (),
-                    move |b, _, w, cx| {
+                    // Where the pointer shows a resize, fill or move cursor.
+                    move |b, w, cx| {
+                        let zones = zones_view.update(cx, |a, _| {
+                            a.tabs
+                                .get_mut(a.active)
+                                .and_then(File::native)
+                                .map(|n| cursor_zones(n, b))
+                                .unwrap_or_default()
+                        });
+                        zones
+                            .into_iter()
+                            .map(|(at, style)| (w.insert_hitbox(at, HitboxBehavior::Normal), style))
+                            .collect::<Vec<_>>()
+                    },
+                    move |b, zones, w, cx| {
+                        for (hitbox, style) in &zones {
+                            w.set_cursor_style(*style, hitbox)
+                        }
                         view.update(cx, |a, cx| {
                             a.bounds = b;
                             if let Some(n) = a.tabs.get_mut(a.active).and_then(File::native) {
@@ -1473,7 +1490,7 @@ impl Workspace {
         panel = panel.child(self.sheet_checks(cx));
         let path = self.tabs[self.active]
             .path()
-            .map(|p| p.display().to_string())
+            .map(|p| home_short(p))
             .unwrap_or_else(|| "Not saved yet".into());
         let mut file = collapsible("File", open.file, "file", cx);
         if open.file {
@@ -2241,6 +2258,120 @@ impl Workspace {
     }
 }
 
+/// A path with the home folder written `~`, as main's file block shows it.
+fn home_short(p: &std::path::Path) -> String {
+    match dirs::home_dir().and_then(|h| p.strip_prefix(h).ok().map(|r| r.to_path_buf())) {
+        Some(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
+        None => p.display().to_string(),
+    }
+}
+
+/// The cursors over the grid, latest first to win: header edges resize, the fill handle
+/// fills, charts move and resize, and the scroll bars point. A drag keeps its cursor
+/// wherever the pointer goes.
+fn cursor_zones(n: &mut Native, b: Bounds<Pixels>) -> Vec<(Bounds<Pixels>, CursorStyle)> {
+    let Native {
+        model: Model::Sheet(s),
+        zoom,
+        offset,
+        ..
+    } = n
+    else {
+        return vec![];
+    };
+    let z = *zoom;
+    let (width, height) = (
+        f32::from(b.size.width) as f64,
+        f32::from(b.size.height) as f64,
+    );
+    let at = |x: f64, y: f64, w: f64, h: f64| {
+        Bounds::new(
+            b.origin + point(px(x as f32), px(y as f32)),
+            size(px(w.max(0.) as f32), px(h.max(0.) as f32)),
+        )
+    };
+    let whole = at(0., 0., width, height);
+    match s.drag {
+        Some(Drag::Column { .. }) => return vec![(whole, CursorStyle::ResizeColumn)],
+        Some(Drag::Row { .. }) => return vec![(whole, CursorStyle::ResizeRow)],
+        Some(Drag::Fill { .. }) => return vec![(whole, CursorStyle::Crosshair)],
+        Some(Drag::Chart { handle, .. }) => return vec![(whole, handle_cursor(handle))],
+        _ => {}
+    }
+    let sheet = s.selection().sheet;
+    let range = s.selection().range();
+    let plain = s.edit.is_none() && s.chart.is_none();
+    let chosen = s.chart;
+    let anchors: Vec<_> = s.sheets()[sheet].charts.iter().map(|c| c.anchor).collect();
+    let g = s.grid(sheet);
+    let pane = sheet::Pane::new(g, z, *offset);
+    let (fx, fy) = pane.frozen;
+    let (fr, fc) = pane.lines;
+    let (view_w, view_h) = ((width - HEAD_W) / z, (height - HEAD_H) / z);
+    let c0 = sheet::index_at(g.cols, offset.0 + fx, |i| g.x(i)).max(fc);
+    let c1 = (sheet::index_at(g.cols, offset.0 + view_w, |i| g.x(i)) + 1).min(g.cols);
+    let r0 = sheet::index_at(g.rows, offset.1 + fy, |i| g.y(i)).max(fr);
+    let r1 = (sheet::index_at(g.rows, offset.1 + view_h, |i| g.y(i)) + 1).min(g.rows);
+    let mut out = vec![];
+    for i in (0..fc).chain(c0..c1) {
+        if g.width(i) > 0. {
+            let x = pane.sx(g.x(i + 1));
+            out.push((at(x - 4., 0., 8., HEAD_H), CursorStyle::ResizeColumn));
+        }
+    }
+    for i in (0..fr).chain(r0..r1) {
+        if g.height(i) > 0. {
+            let y = pane.sy(g.y(i + 1));
+            out.push((at(0., y - 4., HEAD_W, 8.), CursorStyle::ResizeRow));
+        }
+    }
+    for (k, anchor) in anchors.iter().enumerate() {
+        let (x, y, w, h) = g.chart_rect(anchor);
+        let (sx, sy) = (pane.sx(x), pane.sy(y));
+        out.push((at(sx, sy, w * z, h * z), CursorStyle::OpenHand));
+        if chosen == Some(k) {
+            for hd in Handle::all() {
+                let (hx, hy) = hd.at();
+                let (cx, cy) = (sx + w * z * hx, sy + h * z * hy);
+                out.push((at(cx - 6., cy - 6., 12., 12.), handle_cursor(hd)));
+            }
+        }
+    }
+    if plain {
+        let (x, y) = (
+            pane.sx(g.x(range.end.col + 1)),
+            pane.sy(g.y(range.end.row + 1)),
+        );
+        if x >= HEAD_W && y >= HEAD_H {
+            out.push((at(x - 5., y - 5., 10., 10.), CursorStyle::Crosshair));
+        }
+    }
+    for (i, bar) in sheet::bars(g, z, *offset, (width, height))
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(bar) = bar {
+            let zone = if i == 0 {
+                at(width - sheet::BAR, bar.start, sheet::BAR, bar.len)
+            } else {
+                at(bar.start, height - sheet::BAR, bar.len, sheet::BAR)
+            };
+            out.push((zone, CursorStyle::Arrow));
+        }
+    }
+    out
+}
+
+fn handle_cursor(h: Handle) -> CursorStyle {
+    match (h.n || h.s, h.e || h.w) {
+        (false, false) => CursorStyle::ClosedHand,
+        (true, false) => CursorStyle::ResizeUpDown,
+        (false, true) => CursorStyle::ResizeLeftRight,
+        _ if h.n == h.w => CursorStyle::ResizeUpLeftDownRight,
+        _ => CursorStyle::ResizeUpRightDownLeft,
+    }
+}
+
 fn check_row(label: &'static str, on: bool, cmd: SheetCmd, cx: &Context<Workspace>) -> Button {
     cmd_button(label, cmd, cx)
         .px(px(6.))
@@ -2281,6 +2412,11 @@ fn paint_sheet(n: &mut Native, b: Bounds<Pixels>, window: &mut Window, cx: &mut 
         f32::from(b.size.height) as f64,
     );
     let z = *zoom;
+    // A CSV file keeps no widths: fit its columns to what they hold once, as main does.
+    if s.csv() && !s.fitted {
+        s.fitted = true;
+        s.fit_columns(&mut host, 0);
+    }
     let sel = s.selection();
     let sheet = sel.sheet;
     let g = s.grid(sheet);
@@ -2510,6 +2646,36 @@ fn paint_sheet(n: &mut Native, b: Bounds<Pixels>, window: &mut Window, cx: &mut 
             p.rect(0., pane.sy(edge) / z, width / z, 1.5 / z, rgb(0x316ada))
         }
         _ => {}
+    }
+    // Scroll bars along the right and bottom edges, over the cells.
+    let bar = sheet::BAR;
+    for (i, b2) in sheet::bars(g, z, *offset, (width, height))
+        .into_iter()
+        .enumerate()
+    {
+        let Some(sb) = b2 else { continue };
+        let held = matches!(drag, Some(Drag::Scroll { vertical, .. }) if vertical == (i == 0));
+        let place = |x: f64, y: f64, w: f64, h: f64| {
+            Bounds::new(
+                b.origin + point(px(x as f32), px(y as f32)),
+                size(px(w as f32), px(h as f32)),
+            )
+        };
+        let (track, thumb) = if i == 0 {
+            (
+                place(width - bar, sb.start, bar, sb.len),
+                place(width - bar + 2., sb.thumb, bar - 4., sb.thumb_len),
+            )
+        } else {
+            (
+                place(sb.start, height - bar, sb.len, bar),
+                place(sb.thumb, height - bar + 2., sb.thumb_len, bar - 4.),
+            )
+        };
+        p.window.paint_quad(fill(track, rgba(0x00000008)));
+        p.window.paint_quad(
+            fill(thumb, rgba(if held { 0x00000070 } else { 0x0000003d })).corner_radii(px(3.)),
+        );
     }
 }
 

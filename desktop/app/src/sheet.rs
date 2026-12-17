@@ -41,10 +41,23 @@ pub struct Sheet {
     pub open: Blocks,
     /// Circular references already announced.
     pub circular: Vec<(usize, CellRef)>,
-    /// The cut that the next copy belongs to, so a repeated Ctrl+X keeps its data.
-    pub cut: Option<String>,
+    /// The last cut, so cutting the same cells again (a held Ctrl+X) keeps its data
+    /// instead of cutting the cells it just emptied.
+    pub cut: Option<CutMemo>,
+    /// Whether a CSV file's columns were widened to fit, once, as main does on open.
+    pub fitted: bool,
     /// The layout check's problems, once asked for.
     pub checks: Option<Vec<Problem>>,
+}
+
+/// What a cut put on the clipboard: its id, cells, and the text and data written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CutMemo {
+    pub id: String,
+    pub sheet: usize,
+    pub range: Range,
+    pub text: String,
+    pub data: String,
 }
 
 /// A problem the layout check lists: numbers stored as text and broken references.
@@ -144,8 +157,15 @@ impl Sheet {
             open: Blocks::default(),
             circular,
             cut: None,
+            fitted: false,
             checks: None,
         }
+    }
+    /// Whether the cell being typed into holds text that isn't in the cell yet.
+    pub fn draft_dirty(&self, cx: &App) -> bool {
+        self.edit
+            .as_ref()
+            .is_some_and(|e| e.input.read(cx).value() != e.original.as_str())
     }
     pub fn csv(&self) -> bool {
         self.view.kind == office_core::Kind::Csv
@@ -328,6 +348,11 @@ pub enum Drag {
     Row {
         index: u32,
         edge: f64,
+    },
+    /// A scroll bar's thumb, held `grab` pixels from its start.
+    Scroll {
+        vertical: bool,
+        grab: f64,
     },
     Chart {
         index: usize,
@@ -919,6 +944,77 @@ impl Pane {
     }
 }
 
+/// How thick the scroll bars are, in canvas pixels.
+pub const BAR: f64 = 10.;
+
+/// A scroll bar along one side of the grid: where its track and thumb lie along it, in
+/// canvas pixels, and the farthest the sheet scrolls that way, in sheet pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bar {
+    pub start: f64,
+    pub len: f64,
+    pub thumb: f64,
+    pub thumb_len: f64,
+    pub max: f64,
+}
+
+impl Bar {
+    /// A bar for `view` of `total` sheet pixels scrolled to `offset`, or none when all fits.
+    fn new(start: f64, len: f64, total: f64, view: f64, offset: f64) -> Option<Bar> {
+        if total <= view + 0.5 || len < 24. || view <= 0. {
+            return None;
+        }
+        let max = total - view;
+        let thumb_len = (len * view / total).clamp(24., len);
+        let thumb = start + (len - thumb_len) * (offset / max).clamp(0., 1.);
+        Some(Bar {
+            start,
+            len,
+            thumb,
+            thumb_len,
+            max,
+        })
+    }
+    /// The scroll position that puts the thumb's start at `at` along the track.
+    pub fn offset_at(&self, at: f64) -> f64 {
+        ((at - self.start) / (self.len - self.thumb_len).max(1.)).clamp(0., 1.) * self.max
+    }
+    pub fn on_thumb(&self, at: f64) -> bool {
+        (self.thumb..=self.thumb + self.thumb_len).contains(&at)
+    }
+}
+
+/// The vertical and horizontal scroll bars over a canvas `size` wide and high, along the
+/// part that scrolls: past the headers and the frozen rows and columns.
+pub fn bars(
+    g: &office_sheets::view::Grid,
+    zoom: f64,
+    offset: (f64, f64),
+    (width, height): (f64, f64),
+) -> [Option<Bar>; 2] {
+    let pane = Pane::new(g, zoom, offset);
+    let (fx, fy) = pane.frozen;
+    let (view_w, view_h) = ((width - HEAD_W) / zoom, (height - HEAD_H) / zoom);
+    let top = HEAD_H + fy * zoom;
+    let left = HEAD_W + fx * zoom;
+    [
+        Bar::new(
+            top,
+            height - BAR - top,
+            g.y(g.rows) - fy,
+            view_h - fy,
+            offset.1,
+        ),
+        Bar::new(
+            left,
+            width - BAR - left,
+            g.x(g.cols) - fx,
+            view_w - fx,
+            offset.0,
+        ),
+    ]
+}
+
 pub fn reveal(
     s: &mut Sheet,
     (r, c): (u32, u32),
@@ -1078,6 +1174,20 @@ impl Workspace {
         })
     }
 
+    /// Escape in one of the sheet's text boxes: back to the grid. A sheet name being typed
+    /// is left as it was, as in main; other boxes keep what was typed.
+    pub fn sheet_field_escape(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(s) = self.sheet_mut()
+            && s.rename
+                .as_ref()
+                .is_some_and(|r| r.1.focus_handle(cx).is_focused(w))
+        {
+            s.rename = None;
+        }
+        self.focus.focus(w, cx);
+        cx.notify();
+    }
+
     /// Runs a command named by the app's menus or keys. False if it isn't one.
     pub fn sheet_named(&mut self, cmd: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(cmd) = named(cmd) else {
@@ -1218,14 +1328,31 @@ impl Workspace {
             }
             SheetCmd::Copy | SheetCmd::Cut => {
                 if cmd == SheetCmd::Cut {
+                    // The same cells cut again, untouched since: they are empty now, so
+                    // write what the first cut took, as main does for a held Ctrl+X.
+                    if let Some(memo) = s.cut.clone().filter(|m| {
+                        m.sheet == i && m.range == r && s.pending_cut_id() == Some(m.id.as_str())
+                    }) {
+                        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
+                            memo.text, memo.data,
+                        ));
+                        return Ok(());
+                    }
                     let id = move_id();
                     let (text, data) = s.copy(i, r, Some(&id));
+                    let data = serde_json::to_string(&data)?;
                     cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
-                        text,
-                        serde_json::to_string(&data)?,
+                        text.clone(),
+                        data.clone(),
                     ));
                     s.cut(i, r, id.clone());
-                    s.cut = Some(id);
+                    s.cut = Some(CutMemo {
+                        id,
+                        sheet: i,
+                        range: r,
+                        text,
+                        data,
+                    });
                 } else {
                     let (text, data) = s.copy(i, r, None);
                     cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
@@ -1419,7 +1546,7 @@ impl Workspace {
                 s.filter(i, range, at.col, Some(&keep))
             }
             SheetCmd::ShowAllRows => {
-                if let Some(range) = s.filter_range(i) {
+                if let Some(range) = s.active_filter(i, s.focus()) {
                     s.filter(i, range, range.start.col, None)
                 }
             }
@@ -2225,6 +2352,11 @@ impl Workspace {
         } else {
             m.control
         };
+        // A cell left half typed when focus went elsewhere is put in first, so the
+        // key acts on the grid and typing starts afresh.
+        if self.sheet_ref().is_some_and(|s| s.edit.is_some()) {
+            self.sheet_flush(w, cx);
+        }
         let Some((s, zoom, offset)) = self.sheet_tab().and_then(parts) else {
             return;
         };
@@ -2671,6 +2803,11 @@ impl Workspace {
         let (ex0, ex1, ey0, ey1) = (g.x(cell.1), g.x(cell.1 + 1), g.y(cell.0), g.y(cell.0 + 1));
         let source = sel.range();
         let (hx, hy) = (g.x(source.end.col + 1), g.y(source.end.row + 1));
+        let (bw, bh) = (
+            f32::from(bounds.size.width) as f64,
+            f32::from(bounds.size.height) as f64,
+        );
+        let [vbar, hbar] = bars(g, z, *offset, (bw, bh));
         let Some(e) = down else {
             // A drag.
             let Some(drag) = s.drag else {
@@ -2695,10 +2832,6 @@ impl Workspace {
                         return;
                     }
                     // Scroll while the pointer is near an edge.
-                    let (bw, bh) = (
-                        f32::from(bounds.size.width) as f64,
-                        f32::from(bounds.size.height) as f64,
-                    );
                     let edge = 28.;
                     let speed = |d: f64| (d * 0.45).clamp(6., 48.) / z;
                     if sy > bh - edge {
@@ -2719,6 +2852,13 @@ impl Workspace {
                         start,
                         moved: true,
                     });
+                }
+                Drag::Scroll { vertical, grab } => {
+                    if vertical && let Some(b) = vbar {
+                        offset.1 = b.offset_at(sy - grab)
+                    } else if !vertical && let Some(b) = hbar {
+                        offset.0 = b.offset_at(sx - grab)
+                    }
                 }
                 Drag::Column { index, .. } => {
                     let left = s.grid(sheet).x(index);
@@ -2754,6 +2894,34 @@ impl Workspace {
             return self.redraw(w, cx);
         };
         s.menu = None;
+        // The scroll bars: drag the thumb, or click the track to move a screen that way.
+        let on_v = vbar.filter(|b| sx >= bw - BAR && (b.start..=b.start + b.len).contains(&sy));
+        let on_h = hbar.filter(|b| sy >= bh - BAR && (b.start..=b.start + b.len).contains(&sx));
+        if let Some((b, at, vertical)) =
+            on_v.map(|b| (b, sy, true)).or(on_h.map(|b| (b, sx, false)))
+        {
+            if b.on_thumb(at) {
+                s.drag = Some(Drag::Scroll {
+                    vertical,
+                    grab: at - b.thumb,
+                });
+            } else {
+                // The track is about as long as the part of the sheet on screen.
+                let page = if at < b.thumb { -b.len / z } else { b.len / z };
+                let o = if vertical {
+                    &mut offset.1
+                } else {
+                    &mut offset.0
+                };
+                *o = (*o + page).clamp(0., b.max);
+            }
+            // Typing goes on in the cell; the canvas took focus on the press.
+            if let Some(e) = &s.edit {
+                let focus = e.input.focus_handle(cx);
+                focus.focus(w, cx);
+            }
+            return self.redraw(w, cx);
+        }
         let extend = e.modifiers.shift;
         let add = if cfg!(target_os = "macos") {
             e.modifiers.platform
@@ -2804,7 +2972,9 @@ impl Workspace {
             };
             if (x - edge).abs() < margin {
                 if double {
-                    s.set_column_width(sheet, near - 1, None)
+                    // Excel's double click: as wide as the widest text, or the default if none.
+                    let fit = s.fit_column(&mut Host(w.text_system().clone()), sheet, near - 1);
+                    s.set_column_width(sheet, near - 1, fit)
                 } else {
                     s.drag = Some(Drag::Column {
                         index: near - 1,
@@ -3011,8 +3181,13 @@ impl Workspace {
                 n.fit = false;
             }
         } else {
-            n.offset.0 = (n.offset.0 - f32::from(delta.x) as f64 / n.zoom).max(0.);
-            n.offset.1 = (n.offset.1 - f32::from(delta.y) as f64 / n.zoom).max(0.);
+            let (mut dx, mut dy) = (f32::from(delta.x) as f64, f32::from(delta.y) as f64);
+            // Shift turns a wheel sideways, as browsers and Excel do on Windows and Linux.
+            if e.modifiers.shift && dx == 0. {
+                (dx, dy) = (dy, 0.)
+            }
+            n.offset.0 = (n.offset.0 - dx / n.zoom).max(0.);
+            n.offset.1 = (n.offset.1 - dy / n.zoom).max(0.);
         }
         self.redraw(w, cx)
     }
@@ -3067,7 +3242,7 @@ fn cell_menu(s: &Sheet, at: gpui::Point<Pixels>) -> Menu {
         Entry::item("Sort Z to A", SheetCmd::Sort(true)),
         Entry::item("Filter to this value", SheetCmd::FilterToValue),
     ];
-    if s.filter_range(s.selection().sheet).is_some() {
+    if s.active_filter(s.selection().sheet, s.focus()).is_some() {
         items.push(Entry::item("Show all rows", SheetCmd::ShowAllRows));
     }
     if !s.csv() {

@@ -16,6 +16,7 @@ mod recovery;
 mod sharing;
 mod sheet;
 mod sheet_formula;
+mod sheet_pdf;
 mod slides;
 mod slides_builds;
 mod slides_canvas;
@@ -338,6 +339,8 @@ impl Workspace {
         }
         self.menu.clear();
         self.status.clear();
+        // A cell being typed into is put in first, so Save and the rest see it.
+        self.sheet_flush(window, cx);
         self.focus_editor(window, cx);
         match cmd {
             "Play from start" | "Play from this slide" => {
@@ -706,8 +709,7 @@ impl Workspace {
         }
         if self.sheet_field_focused(w, cx) {
             if key.key == "escape" {
-                self.focus.focus(w, cx);
-                cx.notify();
+                self.sheet_field_escape(w, cx);
             }
             if !((key.modifiers.platform || key.modifiers.control)
                 && matches!(key.key.as_str(), "s" | "w" | "o" | "n" | "t" | "k"))

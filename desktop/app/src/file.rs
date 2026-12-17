@@ -213,7 +213,7 @@ impl File {
         match self {
             Self::Word(t) => t.doc.is_dirty(),
             Self::Other(n) => match &n.model {
-                Model::Sheet(v) => v.is_dirty(),
+                Model::Sheet(v) => v.is_dirty() || v.draft_dirty(cx),
                 Model::Slides(v) => v.is_dirty(),
                 Model::Source { state, saved, .. } => {
                     &blake3::hash(state.read(cx).value().as_bytes()) != saved
