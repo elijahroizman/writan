@@ -1,7 +1,7 @@
 // Probes and verification runs must never write to the installed profile.
 use super::{Context, File, PathBuf, Window, Workspace, document, file};
 use anyhow::{Result, ensure};
-use std::{io::Write, path::Path};
+use std::{collections::BTreeMap, io::Write, path::Path};
 use writan_history as history;
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -48,6 +48,44 @@ pub struct Preferences {
     /// PDFs keep their real pages in dark mode while other documents turn dark.
     #[serde(default)]
     pub pdf_real_pages: bool,
+    /// When each recent file was last opened, in milliseconds since 1970.
+    #[serde(default)]
+    pub recent_opened: BTreeMap<PathBuf, i64>,
+    /// Days a file stays in Home's Recent list after it was last opened, as main's recentDays.
+    #[serde(default = "three_days")]
+    pub recent_days: u32,
+    /// Autosave per kind of document, by main's kind ids. A kind not listed autosaves.
+    #[serde(default)]
+    pub autosave_kinds: BTreeMap<String, bool>,
+    /// The inspector's blocks for slides, sheets, PDFs and Markdown, by main's kind ids.
+    #[serde(default)]
+    pub sidebars: BTreeMap<String, crate::ui::word_inspector::Blocks>,
+    /// The app icon: dark, blue or light.
+    #[serde(default = "dark_icon")]
+    pub app_icon: String,
+    /// stable or nightly.
+    #[serde(default = "stable")]
+    pub update_channel: String,
+    /// Whether anonymous usage data may be sent; None until asked.
+    #[serde(default)]
+    pub analytics: Option<bool>,
+    /// The first-run setup was finished, here or in the Tauri app.
+    #[serde(default)]
+    pub setup_done: bool,
+    /// The folder sidebar's folder, and whether it shows.
+    #[serde(default)]
+    pub folder: Option<PathBuf>,
+    #[serde(default)]
+    pub folder_visible: bool,
+}
+fn three_days() -> u32 {
+    3
+}
+fn dark_icon() -> String {
+    "dark".into()
+}
+fn stable() -> String {
+    "stable".into()
 }
 fn writan_theme() -> String {
     crate::theme::DEFAULT_THEME_ID.into()
@@ -78,6 +116,16 @@ impl Default for Preferences {
             custom_themes: vec![],
             theme_picked: false,
             pdf_real_pages: false,
+            recent_opened: BTreeMap::new(),
+            recent_days: 3,
+            autosave_kinds: BTreeMap::new(),
+            sidebars: BTreeMap::new(),
+            app_icon: dark_icon(),
+            update_channel: stable(),
+            analytics: None,
+            setup_done: false,
+            folder: None,
+            folder_visible: false,
         }
     }
 }
@@ -95,10 +143,20 @@ pub fn history_dir() -> Option<PathBuf> {
 }
 impl Preferences {
     pub fn read() -> Self {
-        profile()
-            .and_then(|p| std::fs::read(p.join("workspace.json")).ok())
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        let Some(dir) = profile() else {
+            return Self::default();
+        };
+        match std::fs::read(dir.join("workspace.json")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            // The first start after an update from the Tauri app takes its settings.
+            Err(_) => match crate::migrate::import(&dir) {
+                Some(prefs) => {
+                    let _ = prefs.write();
+                    prefs
+                }
+                None => Self::default(),
+            },
+        }
     }
     pub fn write(&self) -> Result<()> {
         let dir = profile().ok_or_else(|| anyhow::anyhow!("No profile directory"))?;
@@ -109,9 +167,14 @@ impl Preferences {
         Ok(())
     }
     pub fn remember(&mut self, path: PathBuf) {
+        let now = time::OffsetDateTime::now_utc().unix_timestamp() * 1000;
         self.recent.retain(|p| p != &path);
+        self.recent_opened.insert(path.clone(), now);
         self.recent.insert(0, path);
-        self.recent.truncate(24);
+        // Main keeps 30.
+        for gone in self.recent.drain(30.min(self.recent.len())..) {
+            self.recent_opened.remove(&gone);
+        }
     }
     pub fn versions(&self) -> Option<PathBuf> {
         if self.history { history_dir() } else { None }

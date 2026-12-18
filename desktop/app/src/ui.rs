@@ -262,11 +262,7 @@ impl Workspace {
                 .children(self.autosave_chip(cx))
                 .child(tool("Save", "Save", cx).text_color(tc().fg_faint))
         }
-        bar = bar.child(
-            tool("About", "CircleArrowUp", cx)
-                .text_color(tc().fg_faint)
-                .mx(px(4.)),
-        );
+        bar = bar.child(self.update_button(cx).mx(px(4.)));
         if !home {
             if matches!(&self.tabs[self.active], File::Word(_))
                 || matches!(&self.tabs[self.active],File::Other(n) if matches!(n.model,Model::Sheet(_)|Model::Slides(_)))
@@ -954,6 +950,7 @@ impl Render for Workspace {
                 d.child(self.palette_layer(p, w, cx))
             })
             .children(self.word_layer(cx))
+            .children(self.update_panel(cx))
             .children(crate::prompt::layer(w, cx))
     }
 }

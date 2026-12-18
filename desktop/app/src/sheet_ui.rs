@@ -12,7 +12,6 @@ use office_core::model::{CellRef, ChartGrouping, ChartKind};
 use office_sheets::view::ChartPatch;
 
 const SELECTED: u32 = 0xe9f0ff;
-const RED: u32 = 0xc4314b;
 
 fn cmd_button(id: impl Into<SharedString>, cmd: SheetCmd, cx: &Context<Workspace>) -> Button {
     row()

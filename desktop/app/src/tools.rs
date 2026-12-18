@@ -74,28 +74,6 @@ pub(super) fn recognize_text(bytes: &[u8]) -> Result<String> {
 }
 
 impl Workspace {
-    pub fn check_updates(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.status = "Checking for updates…".into();
-        cx.notify();
-        cx.spawn_in(w, async move |this, cx| {
-            let answer = client::run(writan_services::update::check_update(None)).await;
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.status = match answer {
-                    Ok(Some(feed)) => {
-                        this.menu = "Updates".into();
-                        format!(
-                            "Writan {} is available",
-                            feed["version"].as_str().unwrap_or_default()
-                        )
-                    }
-                    Ok(None) => "Writan is up to date".into(),
-                    Err(e) => format!("Could not check for updates · {e}"),
-                };
-                cx.notify();
-            });
-        })
-        .detach()
-    }
     pub fn set_default(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active) else {
             self.status = "Open the file type you want to associate".into();

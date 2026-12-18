@@ -798,6 +798,16 @@ fn launch_bundle() -> Option<std::path::PathBuf> {
     LAUNCH_BUNDLE.get().cloned()
 }
 
+/// The app bundle this process started from, for an update to replace.
+#[cfg(target_os = "macos")]
+pub fn running_bundle() -> Option<std::path::PathBuf> {
+    launch_bundle().or_else(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| crate::launch_services::bundle_app_dir(&exe))
+    })
+}
+
 #[cfg(target_os = "macos")]
 static LAUNCH_BUNDLE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 

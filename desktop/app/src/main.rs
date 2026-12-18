@@ -45,6 +45,7 @@ mod tex_prose;
 mod theme;
 mod tools;
 mod typeset;
+mod updates;
 use file::{File, Model, Native};
 mod commands;
 mod computers;
@@ -55,6 +56,7 @@ mod image_edit;
 mod ime;
 mod input;
 mod menus;
+mod migrate;
 mod paint;
 mod paint_transform;
 mod pdf;
@@ -137,6 +139,10 @@ struct Workspace {
     last_input: Option<(String, PathBuf)>,
     /// The themes there are and the system's appearance.
     themes: appearance::Themes,
+    /// Update checks, the downloaded update and the update panel.
+    update: updates::Update,
+    /// Quit installs the downloaded update and opens the new version.
+    install_after_quit: bool,
 }
 
 impl Workspace {
@@ -619,10 +625,19 @@ impl Workspace {
                 }
             }
             "Default application" => return self.set_default(window, cx),
-            "Download update" => {
-                cx.open_url("https://github.com/elijahroizman/writan/releases/latest")
+            "Check for updates" => {
+                self.update.open = true;
+                return self.check_updates(window, cx);
             }
-            "Check for updates" => return self.check_updates(window, cx),
+            // Linux asks for a password and reopens Writan itself; elsewhere
+            // Quit asks about unsaved work, then the installer takes over.
+            "Install update" if cfg!(target_os = "linux") => {
+                self.install_update(true, window, cx);
+            }
+            "Install update" => {
+                self.install_after_quit = true;
+                return self.command("Quit", window, cx);
+            }
             "Convert File…" => self.menu = "Convert File…".into(),
             "Word (.docx)" | "Excel (.xlsx)" | "PowerPoint (.pptx)" | "CSV (.csv)"
             | "Markdown (.md)" | "Plain text (.txt)" => {
@@ -661,7 +676,10 @@ impl Workspace {
                     return self.ask(question, window, cx, |this, answer, w, cx| match answer {
                         0 => this.action("Discard", w, cx),
                         2 => this.save_and_close(w, cx),
-                        _ => this.quitting = false,
+                        _ => {
+                            this.quitting = false;
+                            this.install_after_quit = false
+                        }
                     });
                 }
                 return self.action("Discard", window, cx);
@@ -1087,6 +1105,9 @@ impl Workspace {
 fn main() {
     sheet::remember_offset();
     let started = std::time::Instant::now();
+    // Before an update can move this bundle aside (services' update.rs).
+    #[cfg(target_os = "macos")]
+    writan_services::update::remember_bundle();
     if let Some(code) = writan_services::command::run() {
         std::process::exit(code);
     }
@@ -1204,6 +1225,8 @@ fn main() {
                             system_dark: appearance::system_dark(w.appearance()),
                             ..Default::default()
                         },
+                        update: Default::default(),
+                        install_after_quit: false,
                     };
                     app.apply_theme(w, cx);
                     cx.observe_window_appearance(w, |this, w, cx| {
@@ -1244,6 +1267,7 @@ fn main() {
                         cx.on_next_frame(w, |this: &mut Workspace, w, cx| {
                             this.read_themes(w, cx);
                             this.watch_themes(w, cx);
+                            this.schedule_update_checks(w, cx);
                         });
                     }
                     app
