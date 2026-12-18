@@ -93,12 +93,24 @@ impl Workspace {
         let (def, mode) = self.shown_theme();
         self.themes.monospace = def.omarchy;
         let colors = theme::colors(&def, mode);
-        if theme::set(colors) {
+        let changed = theme::set(colors);
+        self.sync_pdf_pages();
+        if changed {
             sync_widgets(&colors, cx);
             set_window_theme(self.prefs.theme_mode, window);
             window.refresh();
         }
         self.sync_omarchy_icon(cx);
+    }
+
+    /// PDF pages turn dark with the app, unless Settings keeps real pages.
+    pub fn sync_pdf_pages(&self) {
+        let c = theme::c();
+        crate::paint::dark::set_pages_dark(c.dark && !self.prefs.real_pages);
+        let dark = c.dark && !self.prefs.real_pages && !self.prefs.pdf_real_pages;
+        crate::paint::dark::set_pdf_dark(
+            dark.then(|| (crate::paint::dark::page(), crate::paint::dark::ink())),
+        );
     }
 
     /// Picks the theme for one appearance, or both when `mode` is None.

@@ -65,9 +65,7 @@ impl Workspace {
             "Toggle dark pages" | "Page colors" => {
                 self.prefs.real_pages = !self.prefs.real_pages;
                 self.save_preferences();
-                if cmd == "Toggle dark pages" {
-                    self.menu = "Settings".into()
-                }
+                self.sync_pdf_pages();
                 return;
             }
             _ => {}

@@ -199,6 +199,8 @@ pub struct Pages {
     view: Rc<Cell<Bounds<Pixels>>>,
     anchor: Option<Anchor>,
     generation: u64,
+    /// The page colors the cached bitmaps were drawn in.
+    colors: u64,
     selected: usize,
     zoom: f64,
     // The zoom the pages are laid out at. Fit width derives it from the view.
@@ -238,6 +240,7 @@ impl Pages {
             view: Rc::new(Cell::new(Bounds::default())),
             anchor: None,
             generation: 0,
+            colors: crate::paint::dark::pdf_colors(),
             selected: 0,
             zoom: -1.,
             scale: 1.,
@@ -452,6 +455,14 @@ impl Pages {
         if top != self.top || self.zoom != zoom {
             self.top = top;
             self.moved = Instant::now();
+        }
+        // Drawn in other colors: dark pages turned on or off.
+        let colors = crate::paint::dark::pdf_colors();
+        if self.colors != colors {
+            self.colors = colors;
+            self.cache.clear();
+            self.bytes = 0;
+            self.jobs.clear();
         }
         let edited = self.generation != picture.generation;
         let mut reshaped = false;
@@ -698,7 +709,7 @@ impl Pages {
                     .flex_none()
                     .w(px(size.0 * scale))
                     .h(px(size.1 * scale))
-                    .bg(white())
+                    .bg(page_paper())
                     .shadow_md()
                     .when_some(image, |e, image| {
                         e.child(
@@ -828,9 +839,23 @@ impl Pages {
     }
 }
 
+/// The paper behind a page until its bitmap arrives: the dark page's color
+/// while PDF pages are drawn dark.
+fn page_paper() -> Hsla {
+    match crate::paint::dark::pdf_dark() {
+        Some((page, _)) => crate::paint::dark::rgba(page, 1.).into(),
+        None => white(),
+    }
+}
+
 // Draw the page with the same background as Surface::page, converted for GPUI.
 fn draw(pdf: &hayro::hayro_syntax::Pdf, page: usize, width: u32) -> Result<Arc<RenderImage>> {
-    match PictureImage::page(crate::picture::pixmap(pdf, page, width as f32)?)? {
+    let mut pixmap = crate::picture::pixmap(pdf, page, width as f32)?;
+    // Dark pages in dark mode, on screen only.
+    if let Some(colors) = crate::paint::dark::pdf_dark() {
+        crate::paint::dark::turn_pixels(pixmap.data_as_u8_slice_mut(), colors);
+    }
+    match PictureImage::page(pixmap)? {
         PictureImage::Page(image) => Ok(image),
         PictureImage::Encoded(_) => anyhow::bail!("Unexpected page image"),
     }
@@ -1167,14 +1192,14 @@ impl Workspace {
     pub fn pdf_thumbnail(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let tile = div().w(px(THUMB_WIDTH)).h(px(196.));
         let Some((size, image, _)) = self.page_image(index, Some(THUMB_WIDTH), w, cx) else {
-            return tile.bg(white());
+            return tile.bg(page_paper());
         };
         let fit = (THUMB_WIDTH / size.0).min(196. / size.1);
         tile.flex().items_center().justify_center().child(
             div()
                 .w(px(size.0 * fit))
                 .h(px(size.1 * fit))
-                .bg(white())
+                .bg(page_paper())
                 .when_some(image, |e, image| {
                     e.child(img(image.for_display(w, cx)).size_full())
                 }),

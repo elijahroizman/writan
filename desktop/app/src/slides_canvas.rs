@@ -258,7 +258,13 @@ impl Native {
         )
     }
 
-    pub fn paint_slide(&mut self, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    pub fn paint_slide(
+        &mut self,
+        b: Bounds<Pixels>,
+        real_pages: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let mut host = Host(window.text_system().clone());
         let (width, height) = (
             f32::from(b.size.width) as f64,
@@ -296,10 +302,23 @@ impl Native {
                 BoxShadow::new(px(0.), px(14.), rgba(0x0000002e).into()).blur_radius(px(36.)),
             ],
         );
-        p.rect(0., 0., w, h, rgb(0xffffff));
         let scene = v.paint(&mut host, v.selection().active);
         self.styles.extend(v.new_styles());
-        p.items(&scene.items, &self.styles, &v.doc);
+        // A light slide is drawn dark in dark mode, as main's slidePaper.
+        let dark = crate::paint::dark::on(crate::theme::c().dark, real_pages)
+            && crate::paint::dark::light_slide(&scene.items);
+        p.rect(
+            0.,
+            0.,
+            w,
+            h,
+            if dark {
+                crate::paint::dark::rgba(crate::paint::dark::page(), 1.)
+            } else {
+                rgb(0xffffff)
+            },
+        );
+        p.items_on(&scene.items, &self.styles, &v.doc, dark);
         // Misspelled words, hidden while objects move, resize or turn.
         let moving = matches!(
             self.slides.gesture,
@@ -397,8 +416,20 @@ impl Native {
             origin,
             scale,
         };
-        painter.rect(0., 0., scene.width, scene.height, rgb(0xffffff));
-        painter.items(&scene.items, &self.styles, &deck.doc);
+        let dark =
+            crate::paint::dark::pages_dark() && crate::paint::dark::light_slide(&scene.items);
+        painter.rect(
+            0.,
+            0.,
+            scene.width,
+            scene.height,
+            if dark {
+                crate::paint::dark::rgba(crate::paint::dark::page(), 1.)
+            } else {
+                rgb(0xffffff)
+            },
+        );
+        painter.items_on(&scene.items, &self.styles, &deck.doc, dark);
     }
 }
 
@@ -645,8 +676,9 @@ impl Workspace {
                         view.update(cx, |a, cx| {
                             a.bounds = b;
                             w.handle_input(&a.focus, ElementInputHandler::new(b, cx.entity()), cx);
+                            let real = a.prefs.real_pages;
                             if let Some(t) = a.tabs.get_mut(a.active).and_then(File::native) {
-                                t.paint_slide(b, w, cx)
+                                t.paint_slide(b, real, w, cx)
                             }
                         })
                     },

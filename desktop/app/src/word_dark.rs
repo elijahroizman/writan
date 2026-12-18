@@ -197,6 +197,84 @@ pub fn map(c: Rgba, role: Role) -> Rgba {
     rgba(map_rgb(rgb, role), c.a)
 }
 
+/// Whether a slide is drawn for a dark page, as main's slidePaper: its first
+/// item is a solid background light enough that black text was meant to read
+/// on it, with no picture laid over it. A dark slide, or one on a picture,
+/// keeps its colors.
+pub fn light_slide(items: &[Item]) -> bool {
+    let Some(Item::Rect {
+        x,
+        y,
+        fill: Some(fill),
+        ..
+    }) = items.first()
+    else {
+        return false;
+    };
+    if *x != 0. || *y != 0. {
+        return false;
+    }
+    if matches!(items.get(1), Some(Item::Image { x, y, .. }) if *x == 0. && *y == 0.) {
+        return false;
+    }
+    Rgba::try_from(fill.as_str())
+        .is_ok_and(|c| c.a >= 1. && luminance([c.r, c.g, c.b].map(|v| f64::from(v) * 255.)) > 0.4)
+}
+
+/// PDF pages on screen: their page and ink colors while they're drawn dark,
+/// and a count that goes up each time that changes, so the page viewer drops
+/// bitmaps drawn in the old colors. Pages are drawn on background threads.
+static PDF_DARK: std::sync::RwLock<Option<(Rgb, Rgb)>> = std::sync::RwLock::new(None);
+static PDF_COLORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Sets the colors PDF pages are drawn in: dark ones, or None for real pages.
+pub fn set_pdf_dark(colors: Option<(Rgb, Rgb)>) {
+    let Ok(mut now) = PDF_DARK.write() else {
+        return;
+    };
+    if *now != colors {
+        *now = colors;
+        PDF_COLORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Whether documents' pages show dark now: dark mode, and Settings doesn't
+/// keep real pages. Set with the theme, read where pages are painted.
+static PAGES_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_pages_dark(on: bool) {
+    PAGES_DARK.store(on, std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn pages_dark() -> bool {
+    PAGES_DARK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn pdf_dark() -> Option<(Rgb, Rgb)> {
+    PDF_DARK.read().ok().and_then(|c| *c)
+}
+
+pub fn pdf_colors() -> u64 {
+    PDF_COLORS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A drawn PDF page, RGBA on opaque white, turned dark: each pixel's
+/// lightness turned over and its hue kept, white becoming the page and
+/// black the ink. Pictures in the page turn too; main keeps them, but
+/// hayro draws the page as one picture.
+pub fn turn_pixels(data: &mut [u8], (page, ink): (Rgb, Rgb)) {
+    let (page, ink) = (page.map(|v| v as f32), ink.map(|v| v as f32));
+    for px in data.as_chunks_mut::<4>().0 {
+        let c = [px[0] as f32, px[1] as f32, px[2] as f32];
+        let k = 255. - c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
+        for i in 0..3 {
+            px[i] = (page[i] + (ink[i] - page[i]) * (c[i] + k) / 255.)
+                .round()
+                .clamp(0., 255.) as u8;
+        }
+    }
+}
+
 /// Whether `item` is a chart, which keeps its real colors.
 pub fn chart(item: &Item) -> bool {
     matches!(item, Item::Group { id: Some(id), .. } if id == "chart")
@@ -354,6 +432,30 @@ mod tests {
                 .iter()
                 .any(|s| s.color.eq_ignore_ascii_case("#000000"))
         );
+    }
+
+    #[test]
+    fn pdf_pixels_turn_over() {
+        let page = [30., 30., 32.];
+        let ink = [228., 228., 230.];
+        let mut px = [255, 255, 255, 255, 0, 0, 0, 255];
+        turn_pixels(&mut px, (page, ink));
+        assert_eq!(px, [30, 30, 32, 255, 228, 228, 230, 255]);
+    }
+
+    #[test]
+    fn only_light_slides_turn_dark() {
+        let bg = |fill: &str| Item::Rect {
+            x: 0.,
+            y: 0.,
+            w: 960.,
+            h: 540.,
+            fill: Some(fill.into()),
+        };
+        assert!(light_slide(&[bg("#ffffff")]));
+        assert!(light_slide(&[bg("#f0f0f0")]));
+        assert!(!light_slide(&[bg("#1f2937")]));
+        assert!(!light_slide(&[]));
     }
 
     #[test]

@@ -1434,6 +1434,7 @@ impl Workspace {
                 Some(switch("dark-pages", !p.real_pages, "Dark pages in dark mode", true, cx, on(|this, w, cx| {
                     this.prefs.real_pages = !this.prefs.real_pages;
                     this.save_preferences();
+                    this.sync_pdf_pages();
                     w.refresh();
                     cx.notify()
                 })).into_any_element()),
@@ -1453,6 +1454,7 @@ impl Workspace {
                         on(|this, w, cx| {
                             this.prefs.pdf_real_pages = !this.prefs.pdf_real_pages;
                             this.save_preferences();
+                            this.sync_pdf_pages();
                             w.refresh();
                             cx.notify()
                         }),
