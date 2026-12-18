@@ -1,9 +1,13 @@
 name: GPUI baseline
 # Runs bench/baseline/run.sh on a GitHub-hosted Ubuntu runner: builds main (Tauri + React) and the
 # GPUI app as release builds, then times both through the same workflows under Xvfb. A hosted
-# runner has no other builds on it, so it gives quieter timing than a shared machine. Run it by
-# hand from the Actions tab.
+# runner has no other builds on it, so it gives quieter timing than a shared machine. Run it from
+# the Actions tab once this file is on the default branch. Until then, a push to t3/gpui-baseline
+# that changes bench/baseline/ci-request.json runs it with that file's refs, runs and cases.
 on:
+  push:
+    branches: [t3/gpui-baseline]
+    paths: [bench/baseline/ci-request.json]
   workflow_dispatch:
     inputs:
       main_ref:
@@ -58,6 +62,10 @@ jobs:
           CASES: ${{ inputs.cases }}
         # Four vCPUs: two for the app, one for Xvfb and Openbox, one for frametap and the driver.
         run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            req=bench/baseline/ci-request.json
+            MAIN_REF=$(jq -r .main "$req"); GPUI_REF=$(jq -r .gpui "$req"); RUNS=$(jq -r .runs "$req"); CASES=$(jq -r '.cases // ""' "$req")
+          fi
           bench/baseline/run.sh --main "$MAIN_REF" --gpui "$GPUI_REF" --runs "$RUNS" ${CASES:+--cases "$CASES"} \
             --work "$RUNNER_TEMP/baseline" --out "$RUNNER_TEMP/results" --cpus 0-1 --x-cpu 2 --tap-cpu 3
           cat "$RUNNER_TEMP/results/report.md" >> "$GITHUB_STEP_SUMMARY"
