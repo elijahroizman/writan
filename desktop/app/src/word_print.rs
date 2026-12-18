@@ -66,7 +66,17 @@ impl Workspace {
         if let File::Word(t) = &mut *tab {
             t.finish_progressive(&mut Host(w.text_system().clone()));
         }
-        let pdf = match tab.export_pdf(&mut Host(w.text_system().clone())) {
+        let mut host = Host(w.text_system().clone());
+        // Markdown and text print as their PDF export draws them.
+        let pdf = if let File::Other(n) = &*tab
+            && let crate::Model::Source { state, .. } = &n.model
+        {
+            let text = state.read(cx).value().to_string();
+            crate::pdf::source_pdf(&tab.name(), text.as_bytes(), &mut host)
+        } else {
+            tab.export_pdf(&mut host)
+        };
+        let pdf = match pdf {
             Ok(pdf) => pdf,
             Err(e) => {
                 self.status = format!("Couldn't print: {e}");
