@@ -523,16 +523,16 @@ impl Workspace {
                     } else {
                         ""
                     };
-                    Some(w.prompt(
-                        PromptLevel::Info,
-                        &format!("Allow {role}{name} to edit {}?", file.name()),
-                        None,
-                        &["Decline", "Allow"],
-                        cx,
+                    let ask = crate::prompt::Ask::info(format!(
+                        "Allow {role}{name} to edit {}?",
+                        file.name()
                     ))
+                    .cancel("Decline")
+                    .primary("Allow");
+                    Some(crate::prompt::ask(ask, w, cx))
                 });
                 let allow = match prompt {
-                    Ok(Some(prompt)) => matches!(prompt.await, Ok(1)),
+                    Ok(Some(prompt)) => prompt.await == 1,
                     _ => false,
                 };
                 let _ = client::run(collab::collab_approve_join(request, allow)).await;

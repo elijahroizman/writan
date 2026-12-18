@@ -5,6 +5,7 @@
 // parse shows its source in red with the reason on hover. Front matter shows
 // as main's Properties table.
 use crate::markdown_text::{self, Yaml};
+use crate::theme::c as tc;
 use gpui::{prelude::FluentBuilder, *};
 use gpui_base::text::{
     InlineElement, InlineRenderContext, MarkdownNode, MarkdownParseContext, MarkdownPlugin,
@@ -95,7 +96,7 @@ impl Equation {
             let error = SharedString::from(error.clone());
             return div()
                 .id(SharedString::from(format!("math-error-{}", eq.tex)))
-                .text_color(rgb(0xdc2626))
+                .text_color(tc().danger)
                 .text_size(px(size * 0.9))
                 .child(eq.tex.clone())
                 .tooltip(move |w, cx| {
@@ -242,26 +243,22 @@ impl MarkdownPlugin for Blocks {
                 .flex()
                 .justify_center()
                 .overflow_x_scroll()
-                .child(Equation::element(eq, BODY, rgb(0x18181a).into()))
+                .child(Equation::element(eq, BODY, tc().fg))
                 .into_any_element(),
             Some(BlockData::Matter(Some(map), _)) => properties(map).into_any_element(),
             Some(BlockData::Matter(None, raw)) => div()
                 .mb(px(BODY * 2.))
                 .p(px(12.))
                 .rounded(px(8.))
-                .bg(rgb(0xf1f1f1))
+                .bg(tc().field)
                 .text_size(px(13.))
-                .text_color(rgb(0x66666d))
+                .text_color(tc().fg_muted)
                 .child(raw.clone())
                 .into_any_element(),
             None => div().into_any_element(),
         }
     }
 }
-
-const LINE: u32 = 0xe4e4e4;
-const MUTED: u32 = 0x66666d;
-const FAINT: u32 = 0x8b8b91;
 
 fn chip(text: String) -> Div {
     div()
@@ -270,15 +267,21 @@ fn chip(text: String) -> Div {
         .mr(px(2.))
         .rounded_full()
         .border_1()
-        .border_color(rgb(LINE))
+        .border_color(tc().line)
         .text_size(px(BODY * 0.9 * 0.92))
         .child(text)
 }
 
 fn value(v: &Yaml) -> AnyElement {
     match v {
-        Yaml::Null => div().text_color(rgb(FAINT)).child("—").into_any_element(),
-        Yaml::Text(s) if s.is_empty() => div().text_color(rgb(FAINT)).child("—").into_any_element(),
+        Yaml::Null => div()
+            .text_color(tc().fg_faint)
+            .child("—")
+            .into_any_element(),
+        Yaml::Text(s) if s.is_empty() => div()
+            .text_color(tc().fg_faint)
+            .child("—")
+            .into_any_element(),
         Yaml::Text(s) => div().child(s.clone()).into_any_element(),
         Yaml::Bool(b) => div()
             .flex()
@@ -317,7 +320,7 @@ fn value(v: &Yaml) -> AnyElement {
                     .py(px(3.))
                     .child(
                         div()
-                            .text_color(rgb(MUTED))
+                            .text_color(tc().fg_faint)
                             .child(markdown_text::humanize(k)),
                     )
                     .child(div().flex_1().min_w_0().child(value(v)))
@@ -354,8 +357,8 @@ fn properties(map: &[(String, Yaml)]) -> Div {
         .mb(px(BODY * 2.))
         .rounded(px(12.))
         .border_1()
-        .border_color(rgb(LINE))
-        .bg(rgb(0xf1f1f1))
+        .border_color(tc().line)
+        .bg(tc().field)
         .overflow_hidden()
         .text_size(px(BODY * 0.9))
         .when(!skill, |d| {
@@ -364,17 +367,17 @@ fn properties(map: &[(String, Yaml)]) -> Div {
                     .px(px(16.))
                     .py(px(12.))
                     .border_b_1()
-                    .border_color(rgb(LINE))
+                    .border_color(tc().line)
                     .text_size(px(BODY * 0.9 * 0.75))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(FAINT))
+                    .text_color(tc().fg_faint)
                     .child("PROPERTIES"),
             )
         })
         .children(rows.into_iter().enumerate().map(|(i, (k, v))| {
             div()
                 .flex()
-                .when(i > 0, |d| d.border_t_1().border_color(rgb(0xececec)))
+                .when(i > 0, |d| d.border_t_1().border_color(tc().line))
                 .child(
                     div()
                         .w(relative(0.28))
@@ -382,7 +385,7 @@ fn properties(map: &[(String, Yaml)]) -> Div {
                         .px(px(16.))
                         .py(px(9.))
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child(k),
                 )
                 .child(

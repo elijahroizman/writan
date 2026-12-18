@@ -681,12 +681,8 @@ impl Workspace {
                 .items_center()
                 .rounded(px(7.))
                 .text_size(px(13.))
-                .bg(rgb(if primary { 0x2f66d8 } else { 0xffffff }))
-                .text_color(if primary {
-                    white()
-                } else {
-                    rgb(0x18181a).into()
-                })
+                .bg(if primary { tc().accent } else { tc().raised })
+                .text_color(if primary { tc().accent_fg } else { tc().fg })
                 .shadow_sm()
                 .child(label);
             match cmd {

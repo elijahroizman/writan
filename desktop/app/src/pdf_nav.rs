@@ -75,8 +75,8 @@ fn nb(id: impl Into<SharedString>, cmd: PageCmd, cx: &Context<Workspace>) -> But
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()
-        .text_color(rgb(SECONDARY))
-        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+        .text_color(tc().fg_muted)
+        .hover(|s| s.bg(tc().hover).text_color(tc().fg))
         .on_click(cx.listener(move |a, _, w, cx| a.page_cmd(cmd.clone(), w, cx)))
 }
 fn ntool(
@@ -436,7 +436,7 @@ impl Workspace {
             .mx(px(6.))
             .h(px(28.))
             .rounded(px(8.))
-            .bg(rgb(0xf1f1f3))
+            .bg(tc().field)
             .children(
                 [
                     ("Pages", PageCmd::Outline(false), !outline),
@@ -446,7 +446,7 @@ impl Workspace {
                     nb(label, cmd, cx)
                         .flex_1()
                         .justify_center()
-                        .when(on, |e| e.bg(rgb(0xe1e6f3)).text_color(rgb(BLUE)))
+                        .when(on, |e| e.bg(tc().accent_soft).text_color(tc().accent_ink))
                         .child(label)
                 }),
             );
@@ -456,7 +456,7 @@ impl Workspace {
             .w_full()
             .gap(px(8.))
             .pt(px(8.))
-            .bg(white())
+            .bg(tc().block)
             .rounded(px(11.))
             .child(tabs);
         let panel = if let Some(entries) = &p.outline {
@@ -484,7 +484,7 @@ impl Workspace {
                     let preview = preview
                         .rounded(px(4.))
                         .border_1()
-                        .border_color(rgb(if j == current { BLUE } else { 0xe5e5e6 }));
+                        .border_color(if j == current { tc().accent } else { tc().line });
                     let label = div().w(px(22.)).text_center().child((j + 1).to_string());
                     let before = drop.is_some_and(|d| d.to == j);
                     let after = drop.is_some_and(|d| d.to == count && j + 1 == count);
@@ -492,7 +492,7 @@ impl Workspace {
                         .items_center()
                         .h(px(THUMB_ROW))
                         .gap(px(4.))
-                        .border_color(rgb(BLUE))
+                        .border_color(tc().accent)
                         .when(before, |e| e.border_t_2())
                         .when(after, |e| e.border_b_2())
                         .child(preview)
@@ -503,7 +503,7 @@ impl Workspace {
                     line.id(("thumb", j))
                         .w_full()
                         .cursor_pointer()
-                        .text_color(rgb(if current == j { INK } else { MUTED }))
+                        .text_color(if current == j { tc().fg } else { tc().fg_faint })
                         .on_mouse_down(MouseButton::Left, move |e, _, cx| {
                             let at = e.position;
                             press.update(cx, |a, _| {
@@ -660,7 +660,7 @@ impl Workspace {
         if entries.is_empty() {
             return div()
                 .p(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .child("This PDF has no outline")
                 .into_any_element();
         }
@@ -714,7 +714,7 @@ impl Workspace {
                 .pr(px(12.))
                 .pl(px(6. + entry.depth.min(8) as f32 * 12.))
                 .gap(px(4.))
-                .text_color(rgb(SECONDARY))
+                .text_color(tc().fg_muted)
                 .child(toggle)
                 .child(div().flex_1().truncate().child(entry.title.clone()));
             match (entry.page, &entry.url) {
@@ -722,7 +722,7 @@ impl Workspace {
                     .min_h(px(28.))
                     .h_auto()
                     .child(
-                        line.when(page == target, |r| r.text_color(rgb(BLUE)))
+                        line.when(page == target, |r| r.text_color(tc().accent_ink))
                             .child((target + 1).to_string()),
                     )
                     .into_any_element(),
@@ -763,7 +763,7 @@ impl Workspace {
             .h(px(32.))
             .px(px(12.))
             .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .text_color(tc().fg_faint)
             .child(format!(
                 "{} {}",
                 p.count,
@@ -941,7 +941,7 @@ impl Workspace {
                     row()
                         .px(px(8.))
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child(format!("Reading scans {done}/{total}")),
                 )
             });
@@ -965,12 +965,12 @@ impl Workspace {
                 row()
                     .px(px(8.))
                     .gap(px(8.))
-                    .text_color(rgb(SECONDARY))
+                    .text_color(tc().fg_muted)
                     .child(name)
                     .child(spacer())
                     .child(
                         div()
-                            .text_color(rgb(INK))
+                            .text_color(tc().fg)
                             .max_w(px(160.))
                             .truncate()
                             .child(value),
@@ -997,13 +997,13 @@ impl Workspace {
             nb(label, cmd, cx)
                 .px(px(10.))
                 .gap(px(8.))
-                .child(icon(ico).size(px(14.)).text_color(rgb(MUTED)))
+                .child(icon(ico).size(px(14.)).text_color(tc().fg_faint))
                 .child(label)
         };
         let list = col()
             .w(px(240.))
             .rounded(px(10.))
-            .bg(white())
+            .bg(tc().raised)
             .shadow_lg()
             .p(px(6.))
             .gap(px(2.))

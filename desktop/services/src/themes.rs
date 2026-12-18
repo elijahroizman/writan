@@ -40,15 +40,15 @@ pub fn valid_id(id: &str) -> bool {
 
 #[derive(Serialize, PartialEq, Clone, Debug)]
 pub struct Background {
-    ext: String,
-    revision: String,
+    pub ext: String,
+    pub revision: String,
 }
 
 #[derive(Serialize, Clone, Debug)]
 pub struct ThemeEntry {
-    id: String,
-    text: String,
-    background: Option<Background>,
+    pub id: String,
+    pub text: String,
+    pub background: Option<Background>,
 }
 
 #[derive(Serialize)]

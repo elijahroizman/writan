@@ -20,7 +20,7 @@ fn idle(label: &'static str) -> Div {
         .h(px(28.))
         .px(px(8.))
         .rounded(px(7.))
-        .text_color(rgb(0xb8b8bd))
+        .text_color(tc().fg_faint)
         .child(label)
 }
 
@@ -29,7 +29,7 @@ fn hint(text: &'static str) -> Div {
         .px(px(8.))
         .py(px(4.))
         .text_size(px(12.))
-        .text_color(rgb(MUTED))
+        .text_color(tc().fg_faint)
         .child(text)
 }
 
@@ -91,7 +91,7 @@ impl Workspace {
             .min_h_0()
             .flex()
             .overflow_hidden()
-            .bg(white())
+            .bg(tc().block)
             .rounded(px(10.))
             .mt(px(8.))
             .mr(px(8.))
@@ -132,9 +132,9 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .bg(rgb(FIELD))
+                .bg(tc().field)
                 .when(mode == SourceMode::Split, |d| {
-                    d.border_l_1().border_color(rgba(0x00000012))
+                    d.border_l_1().border_color(tc().line)
                 });
             let measured = tex.pane.clone();
             let entity = cx.entity().downgrade();
@@ -181,9 +181,9 @@ impl Workspace {
                                 w.paint_quad(quad(
                                     rect,
                                     r,
-                                    rgba(0x2f66d833),
+                                    tc().accent_soft,
                                     px(2.),
-                                    rgb(BLUE),
+                                    tc().accent,
                                     BorderStyle::Solid,
                                 ));
                             },
@@ -212,7 +212,7 @@ impl Workspace {
                         .items_center()
                         .justify_center()
                         .p(px(24.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child(text),
                 );
             }
@@ -222,7 +222,7 @@ impl Workspace {
             .h(px(32.))
             .px(px(12.))
             .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .text_color(tc().fg_faint)
             .child(spacer())
             .children(
                 [
@@ -235,7 +235,9 @@ impl Workspace {
                     button(cmd, cx)
                         .px(px(9.))
                         .child(label)
-                        .when(m == mode, |e| e.bg(rgb(0xe1e8f6)).text_color(rgb(BLUE)))
+                        .when(m == mode, |e| {
+                            e.bg(tc().accent_soft).text_color(tc().accent_ink)
+                        })
                 }),
             );
         body.child(
@@ -268,9 +270,9 @@ impl Workspace {
                     .px(px(8.))
                     .text_size(px(12.))
                     .text_color(if tex.compiling.is_some() {
-                        rgb(BLUE)
+                        tc().accent_ink
                     } else {
-                        rgb(SECONDARY)
+                        tc().fg_muted
                     })
                     .child(tex.status(host)),
             )
@@ -278,26 +280,26 @@ impl Workspace {
                 row()
                     .gap(px(8.))
                     .px(px(8.))
-                    .child(div().text_color(rgb(MUTED)).child("Engine"))
+                    .child(div().text_color(tc().fg_faint).child("Engine"))
                     .child(
                         button("TeX engine", cx)
                             .flex_1()
                             .min_w_0()
                             .h(px(30.))
-                            .bg(rgb(FIELD))
-                            .text_color(rgb(INK))
+                            .bg(tc().field)
+                            .text_color(tc().fg)
                             .px(px(10.))
                             .gap(px(4.))
                             .child(div().flex_1().min_w_0().truncate().child(engine))
-                            .child(icon("ChevronDown").size(px(14.)).text_color(rgb(MUTED))),
+                            .child(icon("ChevronDown").size(px(14.)).text_color(tc().fg_faint)),
                     ),
             );
         if !installed && !install_choices().is_empty() {
             actions = actions.child(
                 button("TeX install", cx)
                     .px(px(8.))
-                    .bg(rgb(BLUE))
-                    .text_color(white())
+                    .bg(tc().accent)
+                    .text_color(tc().accent_fg)
                     .child("Install TeX…"),
             );
         }
@@ -358,7 +360,7 @@ impl Workspace {
                             div()
                                 .flex_none()
                                 .text_size(px(11.))
-                                .text_color(rgb(MUTED))
+                                .text_color(tc().fg_faint)
                                 .child(d),
                         )
                     }),
@@ -469,12 +471,12 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Install TeX for LaTeX documents?"),
             )
-            .child(div().text_color(rgb(SECONDARY)).child(
+            .child(div().text_color(tc().fg_muted).child(
                 "Writan compiles LaTeX with the TeX on your computer, and it doesn’t have one yet. You can install it now, or later from Settings.",
             ));
         let choices = install_choices();
         if choices.is_empty() {
-            dialog = dialog.child(div().text_color(rgb(SECONDARY)).child(
+            dialog = dialog.child(div().text_color(tc().fg_muted).child(
                 "Install TeX Live with your system’s package manager, then reopen the document.",
             ));
         }
@@ -489,16 +491,14 @@ impl Workspace {
                                 .items_start()
                                 .p(px(10.))
                                 .border_1()
-                                .border_color(if i == 0 { rgb(BLUE) } else { rgba(0x0000001f) })
-                                .child(
-                                    row().gap(px(6.)).text_color(rgb(INK)).child(*name).child(
-                                        div().text_color(rgb(MUTED)).child(format!("· {size}")),
-                                    ),
-                                )
+                                .border_color(if i == 0 { tc().accent } else { tc().line })
+                                .child(row().gap(px(6.)).text_color(tc().fg).child(*name).child(
+                                    div().text_color(tc().fg_faint).child(format!("· {size}")),
+                                ))
                                 .child(
                                     div()
                                         .text_size(px(12.))
-                                        .text_color(rgb(SECONDARY))
+                                        .text_color(tc().fg_muted)
                                         .child(*hint),
                                 ),
                         );
@@ -523,12 +523,12 @@ impl Workspace {
                             .h(px(4.))
                             .w_full()
                             .rounded(px(2.))
-                            .bg(rgb(FIELD))
+                            .bg(tc().field)
                             .child(
                                 div()
                                     .h_full()
                                     .rounded(px(2.))
-                                    .bg(rgb(BLUE))
+                                    .bg(tc().accent)
                                     .w(relative(part)),
                             ),
                     );
@@ -536,7 +536,7 @@ impl Workspace {
             }
         }
         if let Some(e) = &host.error {
-            dialog = dialog.child(div().text_color(rgb(RED)).child(e.clone()));
+            dialog = dialog.child(div().text_color(tc().danger).child(e.clone()));
         }
         dialog.child(
             row()
@@ -568,14 +568,14 @@ impl Workspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Remove TeX from this computer?"),
             )
-            .child(div().text_color(rgb(SECONDARY)).child(format!(
+            .child(div().text_color(tc().fg_muted).child(format!(
                 "Uninstalls it with {method}. Other programs that use TeX lose it too, and putting it back means downloading it again."
             )));
         if host.removing {
             dialog = dialog.child("Removing TeX… this can take a few minutes.");
         }
         if let Some(e) = &host.error {
-            dialog = dialog.child(div().text_color(rgb(RED)).child(e.clone()));
+            dialog = dialog.child(div().text_color(tc().danger).child(e.clone()));
         }
         dialog.child(
             row()
@@ -585,8 +585,8 @@ impl Workspace {
                 .child(
                     button("TeX remove", cx)
                         .px(px(10.))
-                        .bg(rgb(BLUE))
-                        .text_color(white())
+                        .bg(tc().accent)
+                        .text_color(tc().accent_fg)
                         .child("Remove TeX"),
                 ),
         )
@@ -609,7 +609,7 @@ impl Workspace {
             div()
                 .py(px(4.))
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .child(line),
         );
         if host.installing.is_some() {

@@ -449,8 +449,7 @@ impl Tab {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let dark = dark::on(window.appearance(), real_pages);
-        dark::follow_appearance(window);
+        let dark = dark::on(crate::theme::c().dark, real_pages);
         let mut host = Host(window.text_system().clone());
         let z = self.zoom;
         let width = f32::from(b.size.width) as f64 / z;
@@ -465,10 +464,10 @@ impl Tab {
         // 38%, the caret the page's ink and focus mode's veil the page at 70%.
         let (paper, select, caret, veil_color) = if dark {
             (
-                dark::rgba(dark::PAGE, 1.),
+                dark::rgba(dark::page(), 1.),
                 rgba(0x4f8cff61),
-                dark::rgba(dark::INK, 1.),
-                dark::rgba(dark::PAGE, 0.7),
+                dark::rgba(dark::ink(), 1.),
+                dark::rgba(dark::page(), 0.7),
             )
         } else {
             (

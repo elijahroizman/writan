@@ -280,8 +280,8 @@ impl Workspace {
                 .py(px(3.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(rgba(0x0000001f))
-                .bg(rgb(FIELD))
+                .border_color(tc().line)
+                .bg(tc().field)
                 .text_size(px(11.5))
                 .cursor_pointer()
                 .child(label)
@@ -315,7 +315,7 @@ impl Workspace {
                 .rounded(px(5.))
                 .text_size(px(11.5))
                 .cursor_pointer()
-                .when(on, |d| d.bg(rgb(BLUE)).text_color(white()))
+                .when(on, |d| d.bg(tc().accent).text_color(tc().accent_fg))
                 .child(label)
                 .on_click(
                     cx.listener(move |a, _, _, cx| a.equation_edit(cx, |e| e.display = display)),
@@ -324,7 +324,7 @@ impl Workspace {
         let mut colors = row().gap(px(5.)).child(
             div()
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .child("Color"),
         );
         for sw in SWATCHES {
@@ -338,7 +338,7 @@ impl Workspace {
                     .cursor_pointer()
                     .bg(rgb(u32::from_str_radix(&sw[1..], 16).unwrap_or(0)))
                     .border_2()
-                    .border_color(if on { rgb(BLUE) } else { rgba(0x00000026) })
+                    .border_color(if on { tc().accent } else { tc().line })
                     .on_click(cx.listener(move |a, _, w, cx| {
                         field.update(cx, |s, cx| s.set_value(&sw[1..], w, cx));
                         a.equation_edit(cx, |_| {})
@@ -350,7 +350,7 @@ impl Workspace {
             row()
                 .gap(px(2.))
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .child("#")
                 .child(div().w(px(72.)).child(Input::new(&e.color))),
         );
@@ -364,7 +364,7 @@ impl Workspace {
             Preview::Error(msg) => row()
                 .gap(px(6.))
                 .text_size(px(12.))
-                .text_color(rgb(0xdc2626))
+                .text_color(tc().danger)
                 .child(msg),
             Preview::Drawn {
                 paths,
@@ -395,178 +395,174 @@ impl Workspace {
         } else {
             "Insert LaTeX math into Word".to_string()
         };
-        let dialog =
-            col()
-                .w(px(520.))
-                .rounded(px(12.))
-                .bg(white())
-                .shadow_lg()
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    row()
-                        .px(px(16.))
-                        .py(px(12.))
-                        .border_b_1()
-                        .border_color(rgba(0x00000014))
-                        .gap(px(8.))
-                        .child(icon("Sigma"))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(spacer())
-                        .child(
-                            div()
-                                .id("Close equation")
-                                .size(px(26.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgba(0x0000000d)))
-                                .child(icon("X").text_color(rgb(MUTED)))
-                                .on_click(cx.listener(|a, _, w, cx| a.close_equation(w, cx))),
-                        ),
-                )
-                .child(
-                    col()
-                        .p(px(16.))
-                        .gap(px(12.))
-                        .child(
-                            row()
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(rgb(MUTED))
-                                        .child("LaTeX expression"),
-                                )
-                                .child(spacer())
-                                .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(
-                                    format!(
-                                        "{primary} to {}",
-                                        if e.edit { "update" } else { "insert" }
-                                    ),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .rounded(px(7.))
-                                .border_1()
-                                .border_color(rgba(0x0000001f))
-                                .bg(rgb(FIELD))
-                                .font_family("monospace")
-                                .child(
-                                    Textarea::new(&e.latex)
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .px(px(10.))
-                                        .py(px(8.))
-                                        .text_size(px(12.5)),
-                                ),
-                        )
-                        .child(snippets)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap(px(12.))
-                                .child(
-                                    row()
-                                        .gap(px(6.))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(rgb(MUTED))
-                                                .child("Style"),
-                                        )
-                                        .child(
-                                            row()
-                                                .p(px(2.))
-                                                .rounded(px(7.))
-                                                .border_1()
-                                                .border_color(rgba(0x0000001f))
-                                                .bg(rgb(FIELD))
-                                                .child(style(false, "Inline ($…$)"))
-                                                .child(style(true, "Display ($$…$$)")),
-                                        ),
-                                )
-                                .child(
-                                    row()
-                                        .gap(px(6.))
-                                        .text_size(px(12.))
-                                        .text_color(rgb(MUTED))
-                                        .child("Size")
-                                        .child(div().w(px(56.)).child(Input::new(&e.size)))
-                                        .child("pt"),
-                                )
-                                .child(colors),
-                        )
-                        .child(
-                            div()
-                                .min_h(px(82.))
-                                .max_h(px(200.))
-                                .rounded(px(8.))
-                                .border_1()
-                                .border_color(rgba(0x0000001f))
-                                .bg(rgb(if dark { 0x18181b } else { 0xffffff }))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .p(px(14.))
-                                .child(canvas_box),
-                        )
-                        .when_some(e.error.clone(), |d, msg| {
-                            d.child(
+        let dialog = col()
+            .w(px(520.))
+            .rounded(px(12.))
+            .bg(tc().raised)
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                row()
+                    .px(px(16.))
+                    .py(px(12.))
+                    .border_b_1()
+                    .border_color(tc().line)
+                    .gap(px(8.))
+                    .child(icon("Sigma"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                    .child(spacer())
+                    .child(
+                        div()
+                            .id("Close equation")
+                            .size(px(26.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(tc().hover))
+                            .child(icon("X").text_color(tc().fg_faint))
+                            .on_click(cx.listener(|a, _, w, cx| a.close_equation(w, cx))),
+                    ),
+            )
+            .child(
+                col()
+                    .p(px(16.))
+                    .gap(px(12.))
+                    .child(
+                        row()
+                            .child(
                                 div()
                                     .text_size(px(12.))
-                                    .text_color(rgb(0xdc2626))
-                                    .child(msg),
+                                    .text_color(tc().fg_faint)
+                                    .child("LaTeX expression"),
                             )
-                        }),
-                )
-                .child(
-                    row()
-                        .justify_end()
-                        .gap(px(8.))
-                        .px(px(16.))
-                        .py(px(10.))
-                        .border_t_1()
-                        .border_color(rgba(0x00000014))
-                        .child(
-                            div()
-                                .id("Cancel equation")
-                                .px(px(12.))
-                                .py(px(6.))
-                                .rounded(px(7.))
-                                .border_1()
-                                .border_color(rgba(0x0000001f))
-                                .cursor_pointer()
-                                .child("Cancel")
-                                .on_click(cx.listener(|a, _, w, cx| a.close_equation(w, cx))),
-                        )
-                        .child(
-                            div()
-                                .id("Commit equation")
-                                .px(px(14.))
-                                .py(px(6.))
-                                .rounded(px(7.))
-                                .map(|d| {
-                                    if can {
-                                        d.bg(rgb(BLUE)).text_color(white()).cursor_pointer()
-                                    } else {
-                                        d.bg(rgba(0x0000001f)).text_color(rgb(MUTED))
-                                    }
-                                })
-                                .child(if e.edit {
-                                    "Update equation"
+                            .child(spacer())
+                            .child(div().text_size(px(11.)).text_color(tc().fg_faint).child(
+                                format!(
+                                    "{primary} to {}",
+                                    if e.edit { "update" } else { "insert" }
+                                ),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .rounded(px(7.))
+                            .border_1()
+                            .border_color(tc().line)
+                            .bg(tc().field)
+                            .font_family("monospace")
+                            .child(
+                                Textarea::new(&e.latex)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .px(px(10.))
+                                    .py(px(8.))
+                                    .text_size(px(12.5)),
+                            ),
+                    )
+                    .child(snippets)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(
+                                row()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(tc().fg_faint)
+                                            .child("Style"),
+                                    )
+                                    .child(
+                                        row()
+                                            .p(px(2.))
+                                            .rounded(px(7.))
+                                            .border_1()
+                                            .border_color(tc().line)
+                                            .bg(tc().field)
+                                            .child(style(false, "Inline ($…$)"))
+                                            .child(style(true, "Display ($$…$$)")),
+                                    ),
+                            )
+                            .child(
+                                row()
+                                    .gap(px(6.))
+                                    .text_size(px(12.))
+                                    .text_color(tc().fg_faint)
+                                    .child("Size")
+                                    .child(div().w(px(56.)).child(Input::new(&e.size)))
+                                    .child("pt"),
+                            )
+                            .child(colors),
+                    )
+                    .child(
+                        div()
+                            .min_h(px(82.))
+                            .max_h(px(200.))
+                            .rounded(px(8.))
+                            .border_1()
+                            .border_color(tc().line)
+                            .bg(rgb(if dark { 0x18181b } else { 0xffffff }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .p(px(14.))
+                            .child(canvas_box),
+                    )
+                    .when_some(e.error.clone(), |d, msg| {
+                        d.child(div().text_size(px(12.)).text_color(tc().danger).child(msg))
+                    }),
+            )
+            .child(
+                row()
+                    .justify_end()
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .py(px(10.))
+                    .border_t_1()
+                    .border_color(tc().line)
+                    .child(
+                        div()
+                            .id("Cancel equation")
+                            .px(px(12.))
+                            .py(px(6.))
+                            .rounded(px(7.))
+                            .border_1()
+                            .border_color(tc().line)
+                            .cursor_pointer()
+                            .child("Cancel")
+                            .on_click(cx.listener(|a, _, w, cx| a.close_equation(w, cx))),
+                    )
+                    .child(
+                        div()
+                            .id("Commit equation")
+                            .px(px(14.))
+                            .py(px(6.))
+                            .rounded(px(7.))
+                            .map(|d| {
+                                if can {
+                                    d.bg(tc().accent)
+                                        .text_color(tc().accent_fg)
+                                        .cursor_pointer()
                                 } else {
-                                    "Insert equation"
-                                })
-                                .when(can, |d| {
-                                    d.on_click(cx.listener(|a, _, w, cx| a.commit_equation(w, cx)))
-                                }),
-                        ),
-                );
+                                    d.bg(tc().press).text_color(tc().fg_faint)
+                                }
+                            })
+                            .child(if e.edit {
+                                "Update equation"
+                            } else {
+                                "Insert equation"
+                            })
+                            .when(can, |d| {
+                                d.on_click(cx.listener(|a, _, w, cx| a.commit_equation(w, cx)))
+                            }),
+                    ),
+            );
         Some(
             div()
                 .absolute()
@@ -575,7 +571,7 @@ impl Workspace {
                 .flex()
                 .justify_center()
                 .items_center()
-                .bg(rgba(0x00000020))
+                .bg(tc().scrim)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|a, _, w, cx| a.close_equation(w, cx)),

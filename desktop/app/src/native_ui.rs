@@ -39,7 +39,7 @@ impl Workspace {
             .h(px(32.))
             .px(px(12.))
             .text_size(px(12.))
-            .text_color(rgb(MUTED));
+            .text_color(tc().fg_faint);
         let mut content = div().flex_1().min_h_0().overflow_hidden();
         match &n.model {
             Model::Sheet(_) => {}
@@ -73,7 +73,7 @@ impl Workspace {
                                     .px(px(8.))
                                     .py(px(4.))
                                     .text_size(px(12.5))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(tc().fg_faint)
                                     .child("No headings"),
                             )
                         } else {
@@ -86,7 +86,7 @@ impl Workspace {
                                 button(format!("Heading {}", h.offset), cx)
                                     .pl(px(8. + ((h.level - top) * 14) as f32))
                                     .when(active == Some(i), |b| {
-                                        b.bg(rgb(0xe1e8f6)).text_color(rgb(BLUE))
+                                        b.bg(tc().accent_soft).text_color(tc().accent_ink)
                                     })
                                     .child(div().truncate().child(title))
                             }))
@@ -109,10 +109,9 @@ impl Workspace {
                         ]
                         .into_iter()
                         .map(|(m, cmd)| {
-                            button(cmd, cx)
-                                .px(px(9.))
-                                .child(cmd)
-                                .when(m == *mode, |e| e.bg(rgb(0xe1e8f6)).text_color(rgb(BLUE)))
+                            button(cmd, cx).px(px(9.)).child(cmd).when(m == *mode, |e| {
+                                e.bg(tc().accent_soft).text_color(tc().accent_ink)
+                            })
                         }),
                     );
                 } else {
@@ -122,12 +121,12 @@ impl Workspace {
                     footer = footer
                         .child(tool("Undo", "Undo2", cx))
                         .child(tool("Redo", "Redo2", cx))
-                        .child(div().w(px(1.)).h(px(14.)).mx(px(6.)).bg(rgb(0xe4e4e4)))
+                        .child(div().w(px(1.)).h(px(14.)).mx(px(6.)).bg(tc().line))
                         .child(format!("Line {line}, column {column}"));
                 }
                 content = content
                     .flex()
-                    .bg(white())
+                    .bg(tc().block)
                     .rounded(px(10.))
                     .mt(px(8.))
                     .mr(px(8.));

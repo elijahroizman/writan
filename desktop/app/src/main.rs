@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod annotation;
+mod appearance;
 mod check;
 mod file;
 mod find;
@@ -14,7 +15,6 @@ mod native;
 mod outline;
 mod pages;
 mod picture;
-#[cfg(target_os = "linux")]
 mod prompt;
 mod recovery;
 mod sharing;
@@ -36,13 +36,13 @@ mod source_highlight;
 mod spelling;
 mod storage;
 mod terminal;
-mod theme;
 mod tex_commands;
 mod tex_complete;
 mod tex_highlight;
 mod tex_log;
 mod tex_outline;
 mod tex_prose;
+mod theme;
 mod tools;
 mod typeset;
 use file::{File, Model, Native};
@@ -91,6 +91,7 @@ use gpui_component::{
 };
 use paint::Host;
 use std::path::PathBuf;
+use theme::c as tc;
 
 struct Workspace {
     computers: computers::Browser,
@@ -119,6 +120,10 @@ struct Workspace {
     page_open: bool,
     file_open: bool,
     excel_open: bool,
+    /// Quit is closing tabs one by one, asking about each with changes.
+    quitting: bool,
+    /// The active tab closes once Save As writes it, as main's close prompt does.
+    close_after_save: bool,
 
     dragging: bool,
     checkpoint_pending: bool,
@@ -130,6 +135,8 @@ struct Workspace {
     tex: typeset::TexHost,
     /// The LaTeX document and \input file a PDF click last opened, which Show in PDF prefers.
     last_input: Option<(String, PathBuf)>,
+    /// The themes there are and the system's appearance.
+    themes: appearance::Themes,
 }
 
 impl Workspace {
@@ -370,10 +377,36 @@ impl Workspace {
                     Ok(Err(e)) => e.to_string(),
                     _ => String::new(),
                 };
+                // Save from the close question: close once the file is written.
+                if std::mem::take(&mut this.close_after_save) {
+                    if this.tabs.get(index).is_some_and(|t| !t.dirty(cx)) {
+                        this.active = index;
+                        return this.action("Discard", w, cx);
+                    }
+                    this.quitting = false;
+                }
                 cx.notify()
             });
         })
         .detach()
+    }
+
+    /// Save, then close the active tab, from the close question.
+    fn save_and_close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if tab.path().is_none() && tab.remote().is_none() {
+            // Save As asks where; the tab closes when it's written.
+            self.close_after_save = true;
+            return self.save("Save As", w, cx);
+        }
+        self.save("Save", w, cx);
+        if self.tabs[self.active].dirty(cx) {
+            self.quitting = false;
+        } else {
+            self.action("Discard", w, cx)
+        }
     }
 
     fn action(&mut self, cmd: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -620,28 +653,16 @@ impl Workspace {
                     return;
                 }
                 let Some(tab) = self.tabs.get(self.active) else {
+                    self.quitting = false;
                     return;
                 };
                 if tab.dirty(cx) {
-                    let prompt = window.prompt(
-                        PromptLevel::Warning,
-                        "Discard unsaved changes?",
-                        Some(tab.name()),
-                        &["Cancel", "Discard"],
-                        cx,
-                    );
-                    self.busy = true;
-                    cx.spawn_in(window, async move |this, cx| {
-                        let discard = prompt.await == Ok(1);
-                        let _ = this.update_in(cx, |this, w, cx| {
-                            this.busy = false;
-                            if discard {
-                                this.action("Discard", w, cx)
-                            }
-                        });
-                    })
-                    .detach();
-                    return;
+                    let question = prompt::Ask::save_changes(&tab.title());
+                    return self.ask(question, window, cx, |this, answer, w, cx| match answer {
+                        0 => this.action("Discard", w, cx),
+                        2 => this.save_and_close(w, cx),
+                        _ => this.quitting = false,
+                    });
                 }
                 return self.action("Discard", window, cx);
             }
@@ -658,7 +679,13 @@ impl Workspace {
                     self.closed.push(path.clone());
                 }
                 self.tabs.remove(self.active);
-                return self.activate(self.active.saturating_sub(1), window, cx);
+                // The tab to the right takes its place, as on main.
+                let next = self.active.min(self.tabs.len().saturating_sub(1));
+                self.activate(next, window, cx);
+                if self.quitting {
+                    self.command("Quit", window, cx)
+                }
+                return;
             }
             _ => self.command(cmd, window, cx),
         }
@@ -722,7 +749,11 @@ impl Workspace {
     }
 
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.palette.is_some() || self.word_field_open(w, cx) {
+        if self.busy
+            || self.palette.is_some()
+            || crate::prompt::open(cx)
+            || self.word_field_open(w, cx)
+        {
             return;
         }
         let key = &e.keystroke;
@@ -1078,8 +1109,7 @@ fn main() {
     }
     application.run(move |cx| {
         gpui_component::init(cx);
-        // Linux has no dialogs of its own; gpui's stand-in doesn't wrap long messages.
-        #[cfg(target_os = "linux")]
+        // Dialogs are drawn in the window on every system, as on main.
         cx.set_prompt_builder(prompt::render);
         sheet::bind_keys(cx);
         paint::add_fonts(cx);
@@ -1116,6 +1146,12 @@ fn main() {
                     traffic_light_position: Some(point(px(14.), px(14.))),
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // desktop.json's 480 by 360, or Omarchy's tiles, which can be smaller.
+                window_min_size: Some(if writan_services::omarchy::current_dir().is_some() {
+                    size(px(360.), px(240.))
+                } else {
+                    size(px(480.), px(360.))
+                }),
                 ..Default::default()
             },
             move |w, cx| {
@@ -1155,6 +1191,8 @@ fn main() {
                         page_open: true,
                         file_open: false,
                         excel_open: false,
+                        quitting: false,
+                        close_after_save: false,
 
                         dragging: false,
                         checkpoint_pending: false,
@@ -1162,7 +1200,17 @@ fn main() {
                         focus_mode: false,
                         tex: Default::default(),
                         last_input: None,
+                        themes: appearance::Themes {
+                            system_dark: appearance::system_dark(w.appearance()),
+                            ..Default::default()
+                        },
                     };
+                    app.apply_theme(w, cx);
+                    cx.observe_window_appearance(w, |this, w, cx| {
+                        this.themes.system_dark = appearance::system_dark(w.appearance());
+                        this.apply_theme(w, cx)
+                    })
+                    .detach();
                     if let Some(out) = std::env::var_os("WRITAN_PERF_STARTUP_FILE") {
                         cx.on_next_frame(w,move |_,w,cx|{
                             cx.on_next_frame(w,move |_,_,cx|{
@@ -1192,23 +1240,31 @@ fn main() {
                         if let Err(e) = app.recover(w, cx) {
                             app.status = e.to_string()
                         }
+                        // The themes folder and Omarchy's palette, after the first frame.
+                        cx.on_next_frame(w, |this: &mut Workspace, w, cx| {
+                            this.read_themes(w, cx);
+                            this.watch_themes(w, cx);
+                        });
                     }
                     app
                 });
                 let weak = view.downgrade();
-                w.on_window_should_close(cx, move |_, cx| {
-                    weak.update(cx, |app, cx| {
+                w.on_window_should_close(cx, move |w, cx| {
+                    let dirty = weak.update(cx, |app, cx| {
                         app.flush_autosave(cx);
-                        if let Some(i) = app.tabs.iter().position(|t| t.dirty(cx)) {
-                            app.active = i;
-                            app.status = "Save a copy or use Close to discard changes first".into();
-                            cx.notify();
+                        app.tabs.iter().any(|t| t.dirty(cx))
+                    });
+                    match dirty {
+                        // Asks about each document with changes, as Quit does, then closes.
+                        Ok(true) => {
+                            if !prompt::open(cx) {
+                                w.dispatch_action(Box::new(menus::Command("Quit")), cx);
+                            }
                             false
-                        } else {
-                            app.clear_clean_snapshots(cx)
                         }
-                    })
-                    .unwrap_or(true)
+                        Ok(false) => weak.update(cx, |app, cx| app.clear_clean_snapshots(cx)).unwrap_or(true),
+                        Err(_) => true,
+                    }
                 });
                 cx.new(|cx| Root::new(view, w, cx))
             },

@@ -5,6 +5,7 @@
 // a click elsewhere keeps the crop; Escape or Cancel drops it.
 use crate::document::Tab;
 use crate::paint::Painter;
+use crate::theme::c as tc;
 use gpui::{prelude::FluentBuilder, *};
 use office_engine::measure::Measurer;
 
@@ -423,9 +424,9 @@ impl crate::Workspace {
                 .text_size(px(13.))
                 .map(|d| {
                     if act == CropAction::Done {
-                        d.bg(rgb(0x2f66d8)).text_color(white())
+                        d.bg(tc().accent).text_color(tc().accent_fg)
                     } else {
-                        d.bg(rgb(0xf1f1f2)).text_color(rgb(0x18181a))
+                        d.bg(tc().field).text_color(tc().fg)
                     }
                 })
                 .when(!on, |d| d.opacity(0.4))
@@ -454,7 +455,7 @@ impl crate::Workspace {
                 .gap(px(6.))
                 .justify_center()
                 .rounded(px(10.))
-                .bg(white())
+                .bg(tc().raised)
                 .shadow_lg()
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

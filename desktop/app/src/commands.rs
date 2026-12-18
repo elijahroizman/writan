@@ -14,6 +14,8 @@ impl Workspace {
             "Full screen" => return w.toggle_fullscreen(),
             "Quit" => {
                 if let Some(i) = self.tabs.iter().position(|t| t.dirty(cx)) {
+                    // Each tab with changes asks in turn; Cancel stops quitting.
+                    self.quitting = true;
                     self.activate(i, w, cx);
                     self.action("Close", w, cx);
                 } else if self.clear_clean_snapshots(cx) {

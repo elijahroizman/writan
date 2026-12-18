@@ -395,7 +395,11 @@ impl Workspace {
     pub fn palette_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = &e.keystroke;
         let primary = key.modifiers.platform || key.modifiers.control;
-        if self.dialog.is_some() || self.presentation.is_some() || self.busy {
+        if self.dialog.is_some()
+            || self.presentation.is_some()
+            || self.busy
+            || crate::prompt::open(cx)
+        {
             return;
         }
         // A Word field (the equation editor, a comment) and the slide equation
@@ -467,7 +471,7 @@ impl Workspace {
                         .h(px(28.))
                         .px(px(10.))
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child(entry.group),
                 );
                 last = entry.group;
@@ -479,8 +483,8 @@ impl Workspace {
                 .gap(px(10.))
                 .rounded(px(6.))
                 .cursor_pointer()
-                .when(i == p.active, |e| e.bg(rgb(0xe4edfc)))
-                .hover(|s| s.bg(rgba(0x0000000d)))
+                .when(i == p.active, |e| e.bg(tc().accent_soft))
+                .hover(|s| s.bg(tc().hover))
                 .child(icon(entry.icon).size(px(14.)))
                 .child(div().truncate().child(entry.label.clone()))
                 .child(spacer())
@@ -489,7 +493,7 @@ impl Workspace {
                         .max_w(relative(0.52))
                         .truncate()
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child(entry.detail.clone()),
                 )
                 .on_click(cx.listener(move |this, _, w, cx| this.pick(Some(i), w, cx)));
@@ -500,7 +504,7 @@ impl Workspace {
                 row()
                     .justify_center()
                     .h(px(72.))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child(format!(
                         "Nothing matches “{}”.",
                         query.trim_start_matches('>').trim()
@@ -513,7 +517,7 @@ impl Workspace {
             .max_w(px(620.))
             .max_h(px((height * 0.72).min(520.)))
             .rounded(px(12.))
-            .bg(white())
+            .bg(tc().raised)
             .shadow_lg()
             .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -524,8 +528,8 @@ impl Workspace {
                     .pr(px(14.))
                     .gap(px(10.))
                     .border_b_1()
-                    .border_color(rgba(0x00000014))
-                    .child(icon("Search").size(px(16.)).text_color(rgb(MUTED)))
+                    .border_color(tc().line)
+                    .child(icon("Search").size(px(16.)).text_color(tc().fg_faint))
                     .child(
                         div()
                             .flex_1()
@@ -533,14 +537,19 @@ impl Workspace {
                             .text_size(px(14.))
                             .child(Input::new(&p.query).appearance(false)),
                     )
-                    .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child("Esc")),
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(tc().fg_faint)
+                            .child("Esc"),
+                    ),
             )
             .child(list);
         col()
             .absolute()
             .inset_0()
             .occlude()
-            .bg(rgba(0x00000032))
+            .bg(tc().scrim)
             .pt(px(height * 0.14))
             .px(px(16.))
             .items_center()

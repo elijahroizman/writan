@@ -9,7 +9,7 @@
 // takes back whole. The picture is never written anywhere else.
 use crate::{File, Workspace};
 use anyhow::{Result, bail};
-use gpui::{Context, PromptLevel, Window};
+use gpui::{Context, Window};
 use image::{ImageFormat, imageops::FilterType};
 use std::io::Cursor;
 
@@ -389,13 +389,7 @@ impl Workspace {
             return;
         };
         let picture = std::ptr::from_ref(&**n) as usize;
-        let prompt = w.prompt(
-            PromptLevel::Warning,
-            "Save changes to this picture?",
-            Some(&n.name),
-            &["Save", "Discard", "Cancel"],
-            cx,
-        );
+        let prompt = crate::prompt::ask(crate::prompt::Ask::save_changes(&n.name), w, cx);
         self.busy = true;
         cx.spawn_in(w, async move |this, cx| {
             let answer = prompt.await;
@@ -406,15 +400,19 @@ impl Workspace {
                 ) else {
                     return;
                 };
+                // Save, Don't Save or Cancel, as main asks before a picture closes.
                 match answer {
-                    Ok(0) => {
+                    2 => {
                         if let Some(Err(e)) = this.save_picture(i, cx) {
                             this.status = e.to_string();
                             return cx.notify();
                         }
                     }
-                    Ok(1) => {}
-                    _ => return cx.notify(),
+                    0 => {}
+                    _ => {
+                        this.quitting = false;
+                        return cx.notify();
+                    }
                 }
                 let doc = match &this.tabs[i] {
                     File::Other(n) => n.owner.as_ref().map(|o| o.doc),

@@ -4,6 +4,7 @@
 // (markdown_math.rs), resolves pictures beside the file, follows links, finds
 // text, and keeps its place with the source in split view.
 use crate::markdown_text::{self, Heading, OffsetMap};
+use crate::theme::c as tc;
 use crate::{File, Model, Workspace};
 use gpui::*;
 use gpui_base::text::{
@@ -507,15 +508,14 @@ fn data_image(url: &str) -> Option<Arc<Image>> {
 }
 
 fn style() -> TextViewStyle {
-    let code_bg = rgb(0xf1f1f1);
-    let line = rgb(0xe4e4e4);
-    const LINE: u32 = 0xe4e4e4;
+    let c = tc();
+    let code_bg = c.md_code_bg;
     TextViewStyle::default()
-        .with_foreground(rgb(0x18181a).into())
-        .with_muted_foreground(rgb(0x66666d).into())
-        .with_border(line.into())
-        .with_link(rgb(0x2f6fec).into())
-        .with_code_background(code_bg.into())
+        .with_foreground(c.fg)
+        .with_muted_foreground(c.fg_muted)
+        .with_border(c.line)
+        .with_link(c.accent_ink)
+        .with_code_background(code_bg)
         .with_paragraph_gap(rems(1.065625))
         .with_heading(|level| {
             let size = 15.5
@@ -535,7 +535,7 @@ fn style() -> TextViewStyle {
                 h = h
                     .mt(px(17.))
                     .border_b_1()
-                    .border_color(rgb(LINE))
+                    .border_color(tc().line)
                     .pb(px(size * 0.3))
                     .mb(px(size * 0.6));
             }
@@ -544,7 +544,7 @@ fn style() -> TextViewStyle {
         .with_inline_code_style(
             StyleRefinement::default()
                 .text_size(px(13.95))
-                .text_color(rgb(0x24292f))
+                .text_color(c.md_code)
                 .bg(code_bg),
         )
         .with_code_block(
@@ -554,7 +554,7 @@ fn style() -> TextViewStyle {
                 .rounded(px(8.))
                 .text_size(px(13.02))
                 .line_height(px(20.18))
-                .text_color(rgb(0x24292f))
+                .text_color(c.md_code)
                 .bg(code_bg),
         )
         .with_table_head(

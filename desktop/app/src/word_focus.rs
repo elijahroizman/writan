@@ -156,9 +156,9 @@ impl Workspace {
                 .rounded(px(7.))
                 .cursor_pointer()
                 .text_size(px(12.))
-                .text_color(rgb(if on { INK } else { MUTED }))
-                .when(on, |e| e.bg(rgb(0xe1e8f6)))
-                .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+                .text_color(if on { tc().fg } else { tc().fg_faint })
+                .when(on, |e| e.bg(tc().accent_soft))
+                .hover(|s| s.bg(tc().hover).text_color(tc().fg))
                 .child(icon(icon_name).size(px(14.)))
                 .child(match cmd {
                     "Typewriter" => "Typewriter",
@@ -189,14 +189,14 @@ impl Workspace {
                     .gap(px(2.))
                     .p(px(4.))
                     .rounded(px(10.))
-                    .bg(white())
+                    .bg(tc().raised)
                     .shadow_lg()
                     .child(
                         div()
                             .px(px(8.))
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED))
+                            .text_color(tc().fg_faint)
                             .child("Focus"),
                     )
                     .child(hud(
@@ -211,7 +211,7 @@ impl Workspace {
                         "Dim other paragraphs",
                         self.prefs.focus_dim,
                     ))
-                    .child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(rgba(0x00000012)))
+                    .child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(tc().selected))
                     .child(hud("Focus mode", "X", "Leave focus mode", false)),
             )
     }

@@ -304,7 +304,7 @@ impl Workspace {
                         .pt(px(12.))
                         .pb(px(4.))
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child(match b.3 {
                             Global => "Files, tabs and view",
                             Word => "Word",
@@ -327,7 +327,11 @@ impl Workspace {
                         button(format!("Record shortcut {i}"), cx)
                             .w(px(156.))
                             .justify_center()
-                            .bg(rgb(if recording { 0xe1e8f6 } else { FIELD }))
+                            .bg(if recording {
+                                tc().accent_soft
+                            } else {
+                                tc().field
+                            })
                             .child(if recording {
                                 "Press keys…".to_owned()
                             } else if key.is_empty() {
@@ -364,7 +368,7 @@ impl Workspace {
             .child(rows)
             .child(
                 div()
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child(if self.status.is_empty() {
                         "Select a shortcut to change it. Backspace clears it and Esc cancels."
                             .to_owned()

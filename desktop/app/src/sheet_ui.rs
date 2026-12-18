@@ -20,8 +20,8 @@ fn cmd_button(id: impl Into<SharedString>, cmd: SheetCmd, cx: &Context<Workspace
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()
-        .text_color(rgb(SECONDARY))
-        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+        .text_color(tc().fg_muted)
+        .hover(|s| s.bg(tc().hover).text_color(tc().fg))
         .on_click(cx.listener(move |a, _, w, cx| a.sheet_cmd(cmd.clone(), w, cx)))
 }
 /// A button that opens a menu where it was clicked.
@@ -35,8 +35,8 @@ fn menu_button(
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()
-        .text_color(rgb(SECONDARY))
-        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+        .text_color(tc().fg_muted)
+        .hover(|s| s.bg(tc().hover).text_color(tc().fg))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |a, e: &MouseDownEvent, w, cx| {
@@ -56,8 +56,8 @@ fn icon_tool(
     cmd_button(id, cmd, cx)
         .justify_center()
         .flex_1()
-        .child(icon(ico).text_color(rgb(if on { BLUE } else { SECONDARY })))
-        .when(on, |e| e.bg(rgb(SELECTED)))
+        .child(icon(ico).text_color(if on { tc().accent_ink } else { tc().fg_muted }))
+        .when(on, |e| e.bg(tc().accent_soft))
         .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(label).build(w, cx))
 }
 fn act(
@@ -71,7 +71,7 @@ fn act(
         .flex_1()
         .px(px(7.))
         .gap(px(8.))
-        .child(icon(ico).text_color(rgb(MUTED)))
+        .child(icon(ico).text_color(tc().fg_faint))
         .child(label.into())
 }
 fn select_box(
@@ -82,19 +82,19 @@ fn select_box(
 ) -> Button {
     menu_button(id, move |at| SheetCmd::Pick(pick, at), cx)
         .h(px(30.))
-        .bg(rgb(FIELD))
-        .text_color(rgb(INK))
+        .bg(tc().field)
+        .text_color(tc().fg)
         .px(px(11.))
         .justify_between()
         .child(div().truncate().child(label.into()))
-        .child(icon("ChevronDown").size(px(14.)).text_color(rgb(MUTED)))
+        .child(icon("ChevronDown").size(px(14.)).text_color(tc().fg_faint))
 }
 fn swatch(hex: Option<&str>) -> Div {
     div()
         .size(px(14.))
         .rounded(px(3.))
         .border_1()
-        .border_color(rgba(0x00000022))
+        .border_color(tc().line)
         .when_some(hex.and_then(hex_color), |d, c| d.bg(c))
 }
 fn hex_color(hex: &str) -> Option<Rgba> {
@@ -134,7 +134,7 @@ fn segmented(
     cx: &Context<Workspace>,
 ) -> Div {
     row()
-        .bg(rgb(FIELD))
+        .bg(tc().field)
         .rounded(px(7.))
         .p(px(2.))
         .gap(px(2.))
@@ -145,14 +145,14 @@ fn segmented(
                 .justify_center()
                 .text_size(px(12.))
                 .child(label)
-                .when(on, |e| e.bg(white()).text_color(rgb(INK)).shadow_sm())
+                .when(on, |e| e.bg(tc().block).text_color(tc().fg).shadow_sm())
         }))
 }
 fn note(text: impl Into<SharedString>) -> Div {
     div()
         .px(px(6.))
         .text_size(px(12.))
-        .text_color(rgb(MUTED))
+        .text_color(tc().fg_faint)
         .child(text.into())
 }
 fn collapsible(
@@ -166,11 +166,11 @@ fn collapsible(
         .px(px(6.))
         .justify_between()
         .text_size(px(12.))
-        .text_color(rgb(MUTED))
+        .text_color(tc().fg_faint)
         .child(title)
         .child(icon(if open { "ChevronDown" } else { "ChevronRight" }).size(px(13.)));
     col()
-        .bg(white())
+        .bg(tc().block)
         .rounded(px(11.))
         .px(px(6.))
         .pb(px(if open { 8. } else { 2. }))
@@ -264,7 +264,7 @@ impl Workspace {
         div()
             .h(px(30.))
             .rounded(px(7.))
-            .bg(rgb(FIELD))
+            .bg(tc().field)
             .px(px(4.))
             .flex()
             .items_center()
@@ -294,7 +294,7 @@ impl Workspace {
                 div()
                     .pl(px(4.))
                     .text_size(px(11.))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child(label),
             )
             .child(self.sheet_text(id, key, value, placeholder, w, cx))
@@ -347,7 +347,7 @@ impl Workspace {
                     .min_h_0()
                     .overflow_hidden()
                     .relative()
-                    .bg(white())
+                    .bg(tc().block)
                     .child(self.sheet_canvas(cx))
                     .children(self.sheet_overlays(cx))
                     .when_some(self.find.as_ref(), |d, bar| d.child(self.find_bar(bar, cx))),
@@ -443,7 +443,7 @@ impl Workspace {
                     div()
                         .h(px(28.))
                         .rounded(px(7.))
-                        .bg(rgb(FIELD))
+                        .bg(tc().field)
                         .px(px(4.))
                         .child(Input::new(input).appearance(false).bordered(false)),
                 );
@@ -456,9 +456,9 @@ impl Workspace {
                     .rounded(px(7.))
                     .px(px(10.))
                     .cursor_pointer()
-                    .text_color(rgb(if j == active { INK } else { SECONDARY }))
-                    .when(j == active, |e| e.bg(rgb(0xeeeeef)))
-                    .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+                    .text_color(if j == active { tc().fg } else { tc().fg_muted })
+                    .when(j == active, |e| e.bg(tc().field_hover))
+                    .hover(|s| s.bg(tc().hover).text_color(tc().fg))
                     .gap(px(6.))
                     .child(div().flex_1().truncate().child(sh.name.clone()))
                     .child(dots)
@@ -492,7 +492,7 @@ impl Workspace {
                     .px(px(8.))
                     .pt(px(8.))
                     .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child(if count == 1 {
                         "1 sheet".to_owned()
                     } else {
@@ -510,10 +510,10 @@ impl Workspace {
                 .flex_1()
                 .min_w_0()
                 .min_h(px(30.))
-                .bg(white())
+                .bg(tc().block)
                 .rounded(px(7.))
                 .border_1()
-                .border_color(rgb(BLUE))
+                .border_color(tc().accent)
                 .px(px(4.))
                 .child(
                     Textarea::new(&e.input)
@@ -530,9 +530,9 @@ impl Workspace {
                 div().flex_1().min_w_0().child(
                     cmd_button("formula", SheetCmd::EditBar, cx)
                         .h(px(30.))
-                        .bg(white())
+                        .bg(tc().block)
                         .px(px(10.))
-                        .text_color(rgb(INK))
+                        .text_color(tc().fg)
                         .cursor_text()
                         .child(div().truncate().child(text.replace('\n', " "))),
                 )
@@ -545,13 +545,13 @@ impl Workspace {
             .child(
                 row()
                     .h(px(30.))
-                    .bg(white())
+                    .bg(tc().block)
                     .rounded(px(7.))
                     .w(px(72.))
                     .px(px(10.))
                     .child(info.address.clone()),
             )
-            .child(div().italic().text_color(rgb(MUTED)).child("fx"))
+            .child(div().italic().text_color(tc().fg_faint).child("fx"))
             .child(field)
     }
 
@@ -563,7 +563,7 @@ impl Workspace {
             return row();
         };
         let st = s.selection();
-        let sep = || div().w(px(1.)).h(px(14.)).mx(px(6.)).bg(rgba(0x00000012));
+        let sep = || div().w(px(1.)).h(px(14.)).mx(px(6.)).bg(tc().selected);
         let circular = s
             .circular()
             .iter()
@@ -574,7 +574,7 @@ impl Workspace {
             .h(px(32.))
             .px(px(12.))
             .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .text_color(tc().fg_faint)
             .child(spacer())
             .child(
                 cmd_button("undo", SheetCmd::Undo, cx)
@@ -594,7 +594,7 @@ impl Workspace {
             .child(
                 div()
                     .px(px(6.))
-                    .text_color(rgb(SECONDARY))
+                    .text_color(tc().fg_muted)
                     .child(s.sheets()[st.sheet].name.clone()),
             )
             .child(sep())
@@ -602,7 +602,7 @@ impl Workspace {
                 e.child(
                     cmd_button("circular", SheetCmd::GoToCircular, cx)
                         .px(px(8.))
-                        .text_color(rgb(RED))
+                        .text_color(tc().danger)
                         .child(format!("Circular reference: {name}"))
                         .tooltip(|w, cx| {
                             gpui_component::tooltip::Tooltip::new(
@@ -708,9 +708,9 @@ impl Workspace {
                     .font_family(face.family)
                     .font_weight(face.weight)
                     .when(info.italic, |d| d.italic())
-                    .bg(white())
+                    .bg(tc().raised)
                     .border_2()
-                    .border_color(rgb(BLUE))
+                    .border_color(tc().accent)
                     .shadow_md()
                     .child(
                         Textarea::new(&e.input)
@@ -739,9 +739,9 @@ impl Workspace {
                     .min_w(px(cw as f32))
                     .h(px(ch as f32))
                     .px(px(3.))
-                    .bg(white())
+                    .bg(tc().block)
                     .border_2()
-                    .border_color(rgb(BLUE))
+                    .border_color(tc().accent)
                     .text_size(px((info.size.max(1.) * 96. / 72. * z) as f32))
                     .underline()
                     .child(marked)
@@ -764,9 +764,9 @@ impl Workspace {
                             .w(px(18.))
                             .h(px(ch.max(16.) as f32))
                             .justify_center()
-                            .bg(rgb(FIELD))
+                            .bg(tc().field)
                             .border_1()
-                            .border_color(rgba(0x0000001f))
+                            .border_color(tc().line)
                             .cursor_pointer()
                             .child("\u{25be}")
                             .on_mouse_down(
@@ -807,7 +807,7 @@ impl Workspace {
                             .rounded(px(7.))
                             .bg(rgb(0xfffbe6))
                             .border_1()
-                            .border_color(rgba(0x0000001a))
+                            .border_color(tc().line)
                             .shadow_sm()
                             .text_size(px(12.))
                             .when_some(v.prompt_title.clone(), |d, t| {
@@ -858,7 +858,7 @@ impl Workspace {
                     .px(px(4.))
                     .rounded_t(px(3.))
                     .bg(color)
-                    .text_color(white())
+                    .text_color(tc().accent_fg)
                     .text_size(px(11.))
                     .child(place.name.to_string())
                     .into_any_element(),
@@ -925,10 +925,10 @@ impl Workspace {
                 None => d.top(px(y as f32)),
             })
             .w(px(320.))
-            .bg(white())
+            .bg(tc().raised)
             .rounded(px(9.))
             .border_1()
-            .border_color(rgba(0x0000001a))
+            .border_color(tc().line)
             .shadow_lg()
             .text_size(px(13.))
             .overflow_hidden();
@@ -944,12 +944,12 @@ impl Workspace {
                         .px(px(10.))
                         .cursor_pointer()
                         .justify_between()
-                        .when(i == pick, |d| d.bg(rgb(SELECTED)))
+                        .when(i == pick, |d| d.bg(tc().accent_soft))
                         .child(div().font_family("Menlo").text_size(px(12.)).child(f.name))
                         .child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(rgb(MUTED))
+                                .text_color(tc().fg_faint)
                                 .child(f.group),
                         )
                         .on_mouse_down(
@@ -967,13 +967,13 @@ impl Workspace {
                     .p(px(10.))
                     .gap(px(4.))
                     .border_t_1()
-                    .border_color(rgba(0x00000012))
+                    .border_color(tc().line)
                     .child(sig(f, None))
                     .child(f.about)
                     .child(
                         div()
                             .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_color(tc().fg_faint)
                             .child("Tab to insert"),
                     ),
             );
@@ -998,10 +998,10 @@ impl Workspace {
             .max_h(px(420.))
             .overflow_y_scroll()
             .p(px(4.))
-            .bg(white())
+            .bg(tc().raised)
             .rounded(px(9.))
             .border_1()
-            .border_color(rgba(0x0000001a))
+            .border_color(tc().line)
             .shadow_lg()
             .text_size(px(13.));
         // A color menu shows its colors as a grid of swatches.
@@ -1022,7 +1022,7 @@ impl Workspace {
                             .size(px(18.))
                             .rounded(px(4.))
                             .border_1()
-                            .border_color(rgba(0x00000026))
+                            .border_color(tc().line)
                             .cursor_pointer()
                             .when_some(hex_color(&hex), |d, c| d.bg(c))
                             .tooltip(move |w, cx| {
@@ -1047,7 +1047,7 @@ impl Workspace {
                 continue;
             }
             list = match entry {
-                Entry::Sep => list.child(div().h(px(1.)).my(px(4.)).bg(rgba(0x00000012))),
+                Entry::Sep => list.child(div().h(px(1.)).my(px(4.)).bg(tc().selected)),
                 Entry::Item {
                     label,
                     cmd,
@@ -1067,11 +1067,11 @@ impl Workspace {
                             .px(px(10.))
                             .gap(px(8.))
                             .rounded(px(6.))
-                            .text_color(rgb(if *danger { RED } else { INK }))
+                            .text_color(if *danger { tc().danger } else { tc().fg })
                             .when(*disabled, |e| e.opacity(0.4))
                             .when(!*disabled, |e| {
                                 e.cursor_pointer()
-                                    .hover(|s| s.bg(rgba(0x0000000d)))
+                                    .hover(|s| s.bg(tc().hover))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |a, _, w, cx| {
@@ -1083,7 +1083,7 @@ impl Workspace {
                             .when_some(color, |e, hex| e.child(swatch(Some(&hex))))
                             .child(div().flex_1().child(label.clone()))
                             .when(*on, |e| {
-                                e.child(icon("Check").size(px(13.)).text_color(rgb(BLUE)))
+                                e.child(icon("Check").size(px(13.)).text_color(tc().accent_ink))
                             }),
                     )
                 }
@@ -1093,7 +1093,7 @@ impl Workspace {
             && let Some(f) = s.fields.iter().find(|f| f.id == Field::Hex)
         {
             list = list
-                .child(div().h(px(1.)).my(px(4.)).bg(rgba(0x00000012)))
+                .child(div().h(px(1.)).my(px(4.)).bg(tc().selected))
                 .child(
                     row()
                         .gap(px(6.))
@@ -1101,7 +1101,7 @@ impl Workspace {
                         .child(
                             div()
                                 .text_size(px(12.))
-                                .text_color(rgb(MUTED))
+                                .text_color(tc().fg_faint)
                                 .child("Other #"),
                         )
                         .child(
@@ -1109,7 +1109,7 @@ impl Workspace {
                                 .flex_1()
                                 .h(px(28.))
                                 .rounded(px(6.))
-                                .bg(rgb(FIELD))
+                                .bg(tc().field)
                                 .px(px(4.))
                                 .child(Input::new(&f.input).appearance(false).bordered(false)),
                         ),
@@ -1267,7 +1267,7 @@ impl Workspace {
                     .top(px(10.))
                     .right(px(12.))
                     .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child(title),
             )
             .child(select_box(
@@ -1413,12 +1413,12 @@ impl Workspace {
                             .flex_1()
                             .px(px(7.))
                             .gap(px(8.))
-                            .child(icon("Grid2X2").text_color(rgb(MUTED)))
+                            .child(icon("Grid2X2").text_color(tc().fg_faint))
                             .child("Borders"),
                     )
                     .child(
                         act("wrap", "WrapText", "Wrap", SheetCmd::Wrap, cx)
-                            .when(info.wrap, |e| e.bg(rgb(SELECTED))),
+                            .when(info.wrap, |e| e.bg(tc().accent_soft)),
                     )
                     .child(act(
                         "merge",
@@ -1436,7 +1436,7 @@ impl Workspace {
                         .px(px(7.))
                         .gap(px(8.))
                         .when(csv, |e| e.opacity(0.4))
-                        .child(icon("ChartColumn").text_color(rgb(MUTED)))
+                        .child(icon("ChartColumn").text_color(tc().fg_faint))
                         .child("Insert chart"),
                 ),
             )
@@ -1463,7 +1463,7 @@ impl Workspace {
                             .top(px(10.))
                             .right(px(12.))
                             .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_color(tc().fg_faint)
                             .child(t.range),
                     )
                     .child(field)
@@ -1572,7 +1572,7 @@ impl Workspace {
                     menu_button("freeze", |at| SheetCmd::Pick(Pick::Freeze, at), cx)
                         .px(px(7.))
                         .gap(px(8.))
-                        .child(icon("PanelTop").text_color(rgb(MUTED)))
+                        .child(icon("PanelTop").text_color(tc().fg_faint))
                         .child("Freeze"),
                 )
                 .child(row().gap(px(6.)).child(rows_field).child(cols_field)),
@@ -1596,9 +1596,9 @@ impl Workspace {
                     cmd_button("delete-sheet", SheetCmd::DeleteSheet(sheet), cx)
                         .justify_center()
                         .gap(px(6.))
-                        .bg(rgb(0xfdecef))
-                        .text_color(rgb(RED))
-                        .child(icon("Trash2").text_color(rgb(RED)))
+                        .bg(tc().field)
+                        .text_color(tc().danger)
+                        .child(icon("Trash2").text_color(tc().danger))
                         .child("Delete sheet")
                         .when(count <= 1, |e| e.opacity(0.4)),
                 );
@@ -1638,7 +1638,7 @@ impl Workspace {
                         .top(px(10.))
                         .right(px(12.))
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child(list.len().to_string()),
                 );
                 for (i, p) in list.iter().enumerate() {
@@ -1655,16 +1655,16 @@ impl Workspace {
                                     .child(
                                         div()
                                             .text_size(px(11.))
-                                            .text_color(rgb(MUTED))
+                                            .text_color(tc().fg_faint)
                                             .child(p.place.clone()),
                                     )
-                                    .child(div().text_color(rgb(INK)).child(p.text.clone())),
+                                    .child(div().text_color(tc().fg).child(p.text.clone())),
                             )
                             .when(p.fix, |c| {
                                 c.child(
                                     cmd_button(format!("fix-{i}"), SheetCmd::FixProblem(i), cx)
                                         .px(px(8.))
-                                        .bg(rgb(FIELD))
+                                        .bg(tc().field)
                                         .child("Make it a number"),
                                 )
                             }),
@@ -1707,7 +1707,7 @@ impl Workspace {
                     .px(px(6.))
                     .min_h(px(30.))
                     .rounded(px(7.))
-                    .when(editing, |e| e.bg(rgb(SELECTED)))
+                    .when(editing, |e| e.bg(tc().accent_soft))
                     .child(swatch)
                     .child(
                         col()
@@ -1717,7 +1717,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .text_size(px(11.))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(tc().fg_faint)
                                     .child(rule.spec.range.clone()),
                             ),
                     )
@@ -1886,7 +1886,7 @@ impl Workspace {
                         )
                         .px(px(8.))
                         .gap(px(8.))
-                        .bg(rgb(FIELD))
+                        .bg(tc().field)
                         .child(swatch(Some(c)))
                         .child(name),
                     );
@@ -1906,7 +1906,7 @@ impl Workspace {
                     )
                     .px(px(8.))
                     .gap(px(8.))
-                    .bg(rgb(FIELD))
+                    .bg(tc().field)
                     .child(swatch(Some(&c)))
                     .child("Bar"),
                 );
@@ -1959,15 +1959,15 @@ impl Workspace {
                     cmd_button("rule-cancel", SheetCmd::CancelRule, cx)
                         .flex_1()
                         .justify_center()
-                        .bg(rgb(FIELD))
+                        .bg(tc().field)
                         .child("Cancel"),
                 )
                 .child(
                     cmd_button("rule-save", SheetCmd::SaveRule, cx)
                         .flex_1()
                         .justify_center()
-                        .bg(rgb(BLUE))
-                        .text_color(white())
+                        .bg(tc().accent)
+                        .text_color(tc().accent_fg)
                         .child(if d.id.is_none() { "Add" } else { "Save" }),
                 ),
         )
@@ -2162,7 +2162,7 @@ impl Workspace {
                     cmd_button("validation-remove", SheetCmd::ClearValidation, cx)
                         .flex_1()
                         .justify_center()
-                        .bg(rgb(FIELD))
+                        .bg(tc().field)
                         .child("Remove")
                         .when(!d.had, |e| e.opacity(0.4)),
                 )
@@ -2170,8 +2170,8 @@ impl Workspace {
                     cmd_button("validation-apply", SheetCmd::ApplyValidation, cx)
                         .flex_1()
                         .justify_center()
-                        .bg(rgb(BLUE))
-                        .text_color(white())
+                        .bg(tc().accent)
+                        .text_color(tc().accent_fg)
                         .child("Apply"),
                 ),
         );
@@ -2365,7 +2365,7 @@ impl Workspace {
                                 cx,
                             )
                             .px(px(8.))
-                            .bg(rgb(FIELD))
+                            .bg(tc().field)
                             .child(swatch(Some(&color))),
                         ),
                 );
@@ -2494,16 +2494,16 @@ fn check_row(label: &'static str, on: bool, cmd: SheetCmd, cx: &Context<Workspac
     cmd_button(label, cmd, cx)
         .px(px(6.))
         .gap(px(8.))
-        .text_color(rgb(INK))
+        .text_color(tc().fg)
         .child(
             div()
                 .size(px(16.))
                 .rounded(px(4.))
                 .border_1()
-                .border_color(rgb(if on { BLUE } else { MUTED }))
+                .border_color(if on { tc().accent } else { tc().fg_faint })
                 .when(on, |d| {
-                    d.bg(rgb(BLUE))
-                        .child(icon("Check").size(px(12.)).text_color(white()))
+                    d.bg(tc().accent)
+                        .child(icon("Check").size(px(12.)).text_color(tc().accent_fg))
                 }),
         )
         .child(label)

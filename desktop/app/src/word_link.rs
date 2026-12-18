@@ -1,6 +1,7 @@
 // The link popover, as on main: with the caret or selection on a link it
 // previews the address, which opens on click, with Edit and Remove. Elsewhere
 // Link edits a new address for the selected text.
+use crate::theme::c as tc;
 use crate::{Context, File, Host, Window, Workspace, document::Tab};
 use gpui::{prelude::*, *};
 
@@ -152,8 +153,8 @@ impl Workspace {
                 .justify_center()
                 .rounded(px(6.))
                 .cursor_pointer()
-                .text_color(rgb(0x5b5b63))
-                .hover(|s| s.bg(rgb(0xf1f1f2)))
+                .text_color(tc().fg_muted)
+                .hover(|s| s.bg(tc().field))
                 .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(label).build(w, cx))
                 .on_click(cx.listener(move |ws, _, w, cx| ws.link_action(a, w, cx)))
                 .child(
@@ -176,10 +177,10 @@ impl Workspace {
                 .items_center()
                 .gap(px(6.))
                 .rounded(px(9.))
-                .bg(white())
+                .bg(tc().raised)
                 .shadow_lg()
                 .border_1()
-                .border_color(rgba(0x0000001a))
+                .border_color(tc().line)
                 .text_size(px(13.))
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -190,7 +191,7 @@ impl Workspace {
                         .min_w_0()
                         .truncate()
                         .cursor_pointer()
-                        .text_color(rgb(0x0563c1))
+                        .text_color(tc().accent_ink)
                         .hover(|s| s.underline())
                         .on_click(
                             cx.listener(|ws, _, w, cx| ws.link_action(LinkAction::Open, w, cx)),

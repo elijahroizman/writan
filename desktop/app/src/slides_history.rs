@@ -198,25 +198,30 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if path.is_none() {
-            drop(w.prompt(
-                PromptLevel::Info,
-                "No versions yet",
-                Some("Save this document first. Writan keeps a version each time you save a file."),
-                &["OK"],
+            drop(crate::prompt::ask(
+                crate::prompt::Ask::notice(
+                    "No versions yet",
+                    Some(
+                        "Save this document first. Writan keeps a version each time you save a file.",
+                    ),
+                ),
+                w,
                 cx,
             ));
             return;
         }
         if !self.prefs.history {
-            let answer = w.prompt(
-                PromptLevel::Info,
-                "Version history is off, so Writan isn\u{2019}t keeping copies when you save. Turn it on?",
-                None,
-                &["Turn On", "Cancel"],
+            let answer = crate::prompt::ask(
+                crate::prompt::Ask::info(
+                    "Version history is off, so Writan isn\u{2019}t keeping copies when you save. Turn it on?",
+                )
+                .cancel("Cancel")
+                .primary("Turn On"),
+                w,
                 cx,
             );
             cx.spawn_in(w, async move |this, cx| {
-                if answer.await == Ok(0) {
+                if answer.await == 1 {
                     let _ = this.update_in(cx, |a, w, cx| {
                         a.prefs.history = true;
                         a.save_preferences();
@@ -523,14 +528,14 @@ impl Workspace {
                 .when_else(
                     on,
                     |d| {
-                        d.bg(rgb(0x2f66d8))
-                            .text_color(white())
+                        d.bg(tc().accent)
+                            .text_color(tc().accent_fg)
                             .cursor_pointer()
                             .on_click(
                                 cx.listener(move |a, _, w, cx| a.slide_cmd(cmd.clone(), w, cx)),
                             )
                     },
-                    |d| d.bg(rgb(0xf1f1f2)).text_color(muted),
+                    |d| d.bg(tc().field).text_color(muted),
                 )
                 .child(label)
         };
@@ -540,7 +545,7 @@ impl Workspace {
             .gap(px(8.))
             .p(px(10.))
             .rounded(px(11.))
-            .bg(white())
+            .bg(tc().block)
             .child(
                 div()
                     .flex()
@@ -555,7 +560,7 @@ impl Workspace {
                             .cursor_pointer()
                             .px(px(6.))
                             .rounded(px(6.))
-                            .hover(|s| s.bg(rgba(0x0000000d)))
+                            .hover(|s| s.bg(tc().hover))
                             .child(crate::icons::icon("X").size(px(14.)))
                             .on_click(cx.listener(|a, _, w, cx| {
                                 a.slide_cmd(SlideCmd::HistoryClose, w, cx)
@@ -622,8 +627,8 @@ impl Workspace {
                             .rounded(px(6.))
                             .cursor_pointer()
                             .text_size(px(13.))
-                            .when(on, |d| d.bg(rgb(0xeaf0fc)).text_color(rgb(0x2f66d8)))
-                            .hover(|s| s.bg(rgba(0x0000000d)))
+                            .when(on, |d| d.bg(tc().accent_soft).text_color(tc().accent_ink))
+                            .hover(|s| s.bg(tc().hover))
                             .child(when(c.version.time, now_ms()))
                             .child(div().flex_1())
                             .child(div().text_color(muted).child(if c.state.is_none() {
@@ -663,7 +668,7 @@ impl Workspace {
             card = card.child(
                 div()
                     .text_size(px(13.))
-                    .text_color(rgb(0xc0392b))
+                    .text_color(tc().danger)
                     .child(m.clone()),
             );
         }

@@ -205,10 +205,6 @@ fn light(hex: &str) -> bool {
     (0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64) / 255. > 0.72
 }
 
-const MUTED: u32 = 0x6b6b70;
-const FIELD: u32 = 0xf1f1f2;
-const BLUE: u32 = 0x2f66d8;
-
 impl Workspace {
     /// Opens the equation editor on the selected equation, or for a new one.
     pub fn open_slide_equation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -332,8 +328,8 @@ impl Workspace {
                 .py(px(3.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(rgba(0x0000001f))
-                .bg(rgb(FIELD))
+                .border_color(tc().line)
+                .bg(tc().field)
                 .text_size(px(11.5))
                 .cursor_pointer()
                 .child(label)
@@ -360,7 +356,7 @@ impl Workspace {
                 .rounded(px(5.))
                 .text_size(px(11.5))
                 .cursor_pointer()
-                .when(on, |d| d.bg(rgb(BLUE)).text_color(white()))
+                .when(on, |d| d.bg(tc().accent).text_color(tc().accent_fg))
                 .child(label)
                 .on_click(cx.listener(move |a, _, _, cx| {
                     a.slide_equation_edit(cx, |e| e.display = display)
@@ -369,7 +365,7 @@ impl Workspace {
         let mut colors = row().gap(px(5.)).child(
             div()
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .child("Color"),
         );
         for sw in SWATCHES {
@@ -383,7 +379,7 @@ impl Workspace {
                     .cursor_pointer()
                     .bg(rgb(u32::from_str_radix(&sw[1..], 16).unwrap_or(0)))
                     .border_2()
-                    .border_color(if on { rgb(BLUE) } else { rgba(0x00000026) })
+                    .border_color(if on { tc().accent } else { tc().line })
                     .on_click(cx.listener(move |a, _, w, cx| {
                         field.update(cx, |s, cx| s.set_value(&sw[1..], w, cx));
                         a.slide_equation_edit(cx, |_| {})
@@ -394,7 +390,7 @@ impl Workspace {
             row()
                 .gap(px(2.))
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .child("#")
                 .child(div().w(px(72.)).child(Input::new(&e.color))),
         );
@@ -402,12 +398,9 @@ impl Workspace {
         let shown = match drawn {
             Ok(None) => div()
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .child("Live equation preview"),
-            Err(msg) => div()
-                .text_size(px(12.))
-                .text_color(rgb(0xdc2626))
-                .child(msg),
+            Err(msg) => div().text_size(px(12.)).text_color(tc().danger).child(msg),
             Ok(Some((paths, width, height))) => {
                 // Shrink an equation too big for the box.
                 let k = (488. / width).min(172. / height).min(1.);
@@ -452,12 +445,8 @@ impl Workspace {
                 .items_center()
                 .rounded(px(7.))
                 .text_size(px(13.))
-                .bg(rgb(if primary { BLUE } else { FIELD }))
-                .text_color(if primary {
-                    white()
-                } else {
-                    rgb(0x18181a).into()
-                })
+                .bg(if primary { tc().accent } else { tc().field })
+                .text_color(if primary { tc().accent_fg } else { tc().fg })
                 .when(!enabled, |d| d.opacity(0.5))
                 .when(enabled, |d| d.cursor_pointer())
                 .child(label)
@@ -468,7 +457,7 @@ impl Workspace {
                 .flex_col()
                 .w(px(520.))
                 .rounded(px(12.))
-                .bg(white())
+                .bg(tc().raised)
                 .shadow_lg()
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -477,7 +466,7 @@ impl Workspace {
                         .px(px(16.))
                         .py(px(12.))
                         .border_b_1()
-                        .border_color(rgba(0x00000014))
+                        .border_color(tc().line)
                         .gap(px(8.))
                         .child(crate::icons::icon("Sigma"))
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
@@ -491,8 +480,8 @@ impl Workspace {
                                 .justify_center()
                                 .rounded(px(6.))
                                 .cursor_pointer()
-                                .hover(|s| s.bg(rgba(0x0000000d)))
-                                .child(crate::icons::icon("X").text_color(rgb(MUTED)))
+                                .hover(|s| s.bg(tc().hover))
+                                .child(crate::icons::icon("X").text_color(tc().fg_faint))
                                 .on_click(cx.listener(|a, _, w, cx| a.close_slide_equation(w, cx))),
                         ),
                 )
@@ -507,11 +496,11 @@ impl Workspace {
                                 .child(
                                     div()
                                         .text_size(px(12.))
-                                        .text_color(rgb(MUTED))
+                                        .text_color(tc().fg_faint)
                                         .child("LaTeX expression"),
                                 )
                                 .child(div().flex_1())
-                                .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(
+                                .child(div().text_size(px(11.)).text_color(tc().fg_faint).child(
                                     format!(
                                         "{primary} to {}",
                                         if e.edit { "update" } else { "insert" }
@@ -522,8 +511,8 @@ impl Workspace {
                             div()
                                 .rounded(px(7.))
                                 .border_1()
-                                .border_color(rgba(0x0000001f))
-                                .bg(rgb(FIELD))
+                                .border_color(tc().line)
+                                .bg(tc().field)
                                 .font_family("monospace")
                                 .child(
                                     Textarea::new(&e.latex)
@@ -547,7 +536,7 @@ impl Workspace {
                                         .child(
                                             div()
                                                 .text_size(px(12.))
-                                                .text_color(rgb(MUTED))
+                                                .text_color(tc().fg_faint)
                                                 .child("Style"),
                                         )
                                         .child(
@@ -555,8 +544,8 @@ impl Workspace {
                                                 .p(px(2.))
                                                 .rounded(px(7.))
                                                 .border_1()
-                                                .border_color(rgba(0x0000001f))
-                                                .bg(rgb(FIELD))
+                                                .border_color(tc().line)
+                                                .bg(tc().field)
                                                 .child(style(false, "Inline ($…$)"))
                                                 .child(style(true, "Display ($$…$$)")),
                                         ),
@@ -565,7 +554,7 @@ impl Workspace {
                                     row()
                                         .gap(px(6.))
                                         .text_size(px(12.))
-                                        .text_color(rgb(MUTED))
+                                        .text_color(tc().fg_faint)
                                         .child("Size")
                                         .child(div().w(px(56.)).child(Input::new(&e.size)))
                                         .child("pt"),
@@ -577,7 +566,7 @@ impl Workspace {
                                 .min_h(px(72.))
                                 .rounded(px(8.))
                                 .border_1()
-                                .border_color(rgba(0x00000014))
+                                .border_color(tc().line)
                                 .bg(rgb(if light(&spec.color) {
                                     0x27272a
                                 } else {
@@ -590,12 +579,7 @@ impl Workspace {
                                 .child(shown),
                         )
                         .when_some(e.error.clone(), |d, err| {
-                            d.child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(0xdc2626))
-                                    .child(err),
-                            )
+                            d.child(div().text_size(px(12.)).text_color(tc().danger).child(err))
                         })
                         .child(
                             row()
@@ -624,7 +608,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(rgba(0x00000033))
+                    .bg(tc().scrim)
                     .id("slide-equation-layer")
                     .on_mouse_down(
                         MouseButton::Left,

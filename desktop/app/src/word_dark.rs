@@ -9,9 +9,8 @@
 //
 // Only the screen changes. Printing, PDF export, saving and sharing draw the
 // document again without this, so they keep the real colors.
-use gpui::{AnyWindowHandle, Rgba, Window, WindowAppearance};
+use gpui::Rgba;
 use office_engine::display::Item;
-use std::cell::RefCell;
 
 type Rgb = [f64; 3];
 
@@ -23,11 +22,23 @@ pub enum Role {
     Fill,
 }
 
-/// The page and the light text the document's black turns into: main's
-/// `--page` and `--page-ink` in app.css. The GPUI app has no dark theme of
-/// its own to take them from.
-pub const PAGE: Rgb = [30., 30., 32.];
-pub const INK: Rgb = [228., 228., 230.];
+/// The page and the light text the document's black turns into: the
+/// theme's `page` and `page_ink`, main's `--page` and `--page-ink`.
+/// Light themes have no dark page of their own, so they take Writan's.
+fn dark_colors() -> crate::theme::Colors {
+    let c = crate::theme::c();
+    if c.dark { *c } else { crate::theme::dark() }
+}
+pub fn page() -> Rgb {
+    channels(dark_colors().page)
+}
+pub fn ink() -> Rgb {
+    channels(dark_colors().page_ink)
+}
+fn channels(c: gpui::Hsla) -> Rgb {
+    let c = c.to_rgb();
+    [c.r, c.g, c.b].map(|v| (f64::from(v) * 255.).round())
+}
 
 const WHITE: Rgb = [255., 255., 255.];
 const BLACK: Rgb = [0., 0., 0.];
@@ -38,14 +49,10 @@ const PALE: f64 = 1.15;
 /// much on the page.
 const READS: f64 = 4.5;
 
-/// Whether the pages are drawn dark: the window is in dark mode and the
+/// Whether the pages are drawn dark: the app is in dark mode and the
 /// "Dark pages in dark mode" setting is on.
-pub fn on(appearance: WindowAppearance, real_pages: bool) -> bool {
-    !real_pages
-        && matches!(
-            appearance,
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        )
+pub fn on(dark: bool, real_pages: bool) -> bool {
+    dark && !real_pages
 }
 
 pub fn rgba(c: Rgb, alpha: f32) -> Rgba {
@@ -124,8 +131,9 @@ fn hsl(h: f64, s: f64, l: f64) -> Rgb {
 fn turn(c: Rgb) -> Rgb {
     // Adding the same amount to each channel keeps the hue and saturation;
     // this amount turns the HSL lightness over.
+    let (page, ink) = (page(), ink());
     let k = 255. - c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
-    std::array::from_fn(|i| PAGE[i] + (INK[i] - PAGE[i]) * (c[i] + k) / 255.)
+    std::array::from_fn(|i| page[i] + (ink[i] - page[i]) * (c[i] + k) / 255.)
 }
 
 /// The nearest shade of `c`, same hue and saturation, that passes `ok`:
@@ -163,16 +171,16 @@ fn map_rgb(c: Rgb, role: Role) -> Rgb {
                 return c;
             }
             let need = on_paper.min(READS);
-            shade(turn(c), |x| contrast(x, PAGE) >= need, true)
+            shade(turn(c), |x| contrast(x, page()) >= need, true)
         }
         Role::Fill => {
             // Dark enough that the ink reads on it: it stays, and so does
             // white text on it.
-            if contrast(c, INK) >= READS {
+            if contrast(c, ink()) >= READS {
                 return c;
             }
             let need = contrast(c, BLACK).min(READS);
-            shade(turn(c), |x| contrast(x, INK) >= need, false)
+            shade(turn(c), |x| contrast(x, ink()) >= need, false)
         }
     }
 }
@@ -192,23 +200,6 @@ pub fn map(c: Rgba, role: Role) -> Rgba {
 /// Whether `item` is a chart, which keeps its real colors.
 pub fn chart(item: &Item) -> bool {
     matches!(item, Item::Group { id: Some(id), .. } if id == "chart")
-}
-
-thread_local! {
-    static FOLLOWED: RefCell<Vec<AnyWindowHandle>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Draws `window` again when the system turns dark or light, once per window.
-pub fn follow_appearance(window: &mut Window) {
-    let handle = window.window_handle();
-    FOLLOWED.with_borrow_mut(|followed| {
-        if !followed.contains(&handle) {
-            followed.push(handle);
-            window
-                .observe_window_appearance(|window, _| window.refresh())
-                .detach();
-        }
-    })
 }
 
 fn css(c: Rgba) -> String {
@@ -367,9 +358,8 @@ mod tests {
 
     #[test]
     fn dark_mode_and_the_setting_turn_pages_dark() {
-        assert!(on(WindowAppearance::Dark, false));
-        assert!(on(WindowAppearance::VibrantDark, false));
-        assert!(!on(WindowAppearance::Dark, true));
-        assert!(!on(WindowAppearance::Light, false));
+        assert!(on(true, false));
+        assert!(!on(true, true));
+        assert!(!on(false, false));
     }
 }

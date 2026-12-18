@@ -15,11 +15,11 @@ const MAX_FILE_BYTES: u64 = 64 * 1024;
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct OmarchyTheme {
     /// The top-level string values in `colors.toml`, as written.
-    colors: BTreeMap<String, String>,
+    pub colors: BTreeMap<String, String>,
     /// A `light.mode` file beside it, which older themes use to say they're light.
-    light_mode_file: bool,
+    pub light_mode_file: bool,
     /// Hyprland's `decoration:rounding`, in pixels, when Hyprland answers.
-    radius: Option<u32>,
+    pub radius: Option<u32>,
 }
 
 /// The folders Omarchy may keep its current theme in: Omarchy 4's state folder, then Omarchy 3's,

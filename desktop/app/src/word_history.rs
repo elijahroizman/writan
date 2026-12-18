@@ -663,15 +663,16 @@ impl Workspace {
                 "on "
             }
         );
-        let prompt = w.prompt(
-            PromptLevel::Info,
-            &format!("Restore this version of “{}”?", t.title()),
+        let mut ask = crate::prompt::Ask::confirm(
+            format!("Restore this version of “{}”?", t.title()),
             Some(&detail),
-            &["Cancel", "Restore"],
-            cx,
+            "Restore",
+            false,
         );
+        ask.kind = crate::prompt::Kind::Info;
+        let prompt = crate::prompt::ask(ask, w, cx);
         cx.spawn_in(w, async move |this, cx| {
-            if prompt.await != Ok(1) {
+            if prompt.await != 1 {
                 return;
             }
             let _ = this.update_in(cx, |a, w, cx| {
@@ -777,15 +778,18 @@ impl Workspace {
         let Some(version) = v.list.get(v.selected).cloned() else {
             return;
         };
-        let prompt = w.prompt(
-            PromptLevel::Warning,
-            "Delete this version?",
-            Some("This copy is deleted for good."),
-            &["Cancel", "Delete"],
+        let prompt = crate::prompt::ask(
+            crate::prompt::Ask::confirm(
+                "Delete this version?",
+                Some("This copy is deleted for good."),
+                "Delete",
+                true,
+            ),
+            w,
             cx,
         );
         cx.spawn_in(w, async move |this, cx| {
-            if prompt.await != Ok(1) {
+            if prompt.await != 1 {
                 return;
             }
             let _ = this.update_in(cx, |a, w, cx| {
@@ -902,7 +906,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .child("No versions yet. Each time you save, Writan keeps a copy here.")
                 .into_any_element(),
             (Some((_, Err(_))), _) => div()
@@ -910,7 +914,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .child("This version couldn’t be read.")
                 .into_any_element(),
             _ => div()
@@ -998,7 +1002,7 @@ impl Workspace {
                         c.child(
                             div()
                                 .text_size(px(12.))
-                                .text_color(rgb(MUTED))
+                                .text_color(tc().fg_faint)
                                 .child(facts.join(", ")),
                         )
                     })
@@ -1016,7 +1020,7 @@ impl Workspace {
                         .justify_center()
                         .rounded(px(7.))
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgba(0x0000000d)))
+                        .hover(|s| s.bg(tc().hover))
                         .child(icon("Menu"))
                         .on_click(cx.listener(|a, _, _, cx| {
                             if let Some(v) = a.versions_mut() {
@@ -1029,9 +1033,9 @@ impl Workspace {
                     pill("Restore version", "Restore")
                         .map(|d| {
                             if can_restore {
-                                d.bg(rgb(BLUE)).text_color(white())
+                                d.bg(tc().accent).text_color(tc().accent_fg)
                             } else {
-                                d.bg(rgba(0x0000001f)).text_color(rgb(MUTED))
+                                d.bg(tc().press).text_color(tc().fg_faint)
                             }
                         })
                         .when(can_restore, |d| {
@@ -1048,7 +1052,7 @@ impl Workspace {
                 .justify_center()
                 .rounded(px(7.))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgba(0x0000000d)))
+                .hover(|s| s.bg(tc().hover))
                 .child(icon("X"))
                 .on_click(cx.listener(|a, _, w, cx| a.close_versions(w, cx))),
         );
@@ -1068,7 +1072,7 @@ impl Workspace {
                         .child(
                             div()
                                 .text_size(px(10.))
-                                .text_color(rgb(MUTED))
+                                .text_color(tc().fg_faint)
                                 .child(day.clone()),
                         )
                         .child(group),
@@ -1084,7 +1088,7 @@ impl Workspace {
                     .h(px(if x.label.is_some() { 20. } else { 14. }))
                     .rounded(px(2.))
                     .cursor_pointer()
-                    .bg(if on { rgb(BLUE) } else { rgba(0x00000040) })
+                    .bg(if on { tc().accent } else { tc().press })
                     .tooltip({
                         let tip = format!(
                             "{} at {}{}",
@@ -1104,7 +1108,12 @@ impl Workspace {
             timeline = timeline.child(
                 col()
                     .gap(px(2.))
-                    .child(div().text_size(px(10.)).text_color(rgb(MUTED)).child(day))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(tc().fg_faint)
+                            .child(day),
+                    )
                     .child(group),
             );
         }
@@ -1117,7 +1126,7 @@ impl Workspace {
                 .justify_center()
                 .rounded(px(6.))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgba(0x0000000d)))
+                .hover(|s| s.bg(tc().hover))
                 .child(icon(name))
                 .on_click(cx.listener(move |a, _, w, cx| a.step_version(to, w, cx)))
         };
@@ -1126,7 +1135,7 @@ impl Workspace {
             .gap(px(8.))
             .p(px(12.))
             .border_t_1()
-            .border_color(rgba(0x00000014))
+            .border_color(tc().line)
             .when(n > 0, |r| {
                 r.child(step("Older version", "ArrowLeft", i + 1))
                     .child(timeline)
@@ -1135,7 +1144,7 @@ impl Workspace {
             .when(dirty, |r| {
                 r.child(spacer()).child(
                     pill("Save version", "Save version")
-                        .bg(rgb(FIELD))
+                        .bg(tc().field)
                         .on_click(cx.listener(|a, _, w, cx| a.save_version(w, cx))),
                 )
             });
@@ -1149,7 +1158,7 @@ impl Workspace {
                     .items_center()
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(FIELD)))
+                    .hover(|s| s.bg(tc().field))
                     .child(label)
             };
             col()
@@ -1159,7 +1168,7 @@ impl Workspace {
                 .w(px(200.))
                 .p(px(5.))
                 .rounded(px(9.))
-                .bg(white())
+                .bg(tc().raised)
                 .shadow_lg()
                 .occlude()
                 .child(
@@ -1177,10 +1186,10 @@ impl Workspace {
                     entry("Open version copy", "Open as a copy".into())
                         .on_click(cx.listener(|a, _, w, cx| a.open_version_copy(w, cx))),
                 )
-                .child(div().h(px(1.)).my(px(4.)).bg(rgba(0x00000014)))
+                .child(div().h(px(1.)).my(px(4.)).bg(tc().selected))
                 .child(
                     entry("Delete version", "Delete version".into())
-                        .text_color(rgb(0xc4314b))
+                        .text_color(tc().danger)
                         .on_click(cx.listener(|a, _, w, cx| a.delete_version(w, cx))),
                 )
         });
@@ -1189,21 +1198,21 @@ impl Workspace {
                 .absolute()
                 .inset_0()
                 .occlude()
-                .bg(rgba(0x00000020))
+                .bg(tc().scrim)
                 .p(px(24.))
                 .child(
                     col()
                         .size_full()
                         .relative()
                         .rounded(px(12.))
-                        .bg(white())
+                        .bg(tc().raised)
                         .shadow_lg()
                         .overflow_hidden()
-                        .child(div().flex_1().min_h_0().bg(rgb(PANEL)).child(canvas_area))
+                        .child(div().flex_1().min_h_0().bg(tc().panel).child(canvas_area))
                         .child(
                             col()
                                 .border_t_1()
-                                .border_color(rgba(0x00000014))
+                                .border_color(tc().line)
                                 .child(head)
                                 .child(foot),
                         )
@@ -1384,7 +1393,7 @@ impl Workspace {
                 body = body.child(
                     div()
                         .px(px(6.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child("Reading versions…"),
                 )
             }
@@ -1392,7 +1401,7 @@ impl Workspace {
                 body = body.child(
                     div()
                         .px(px(6.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child("No saved version has this paragraph yet."),
                 )
             }
@@ -1402,7 +1411,9 @@ impl Workspace {
                 let now_text = t.paragraph_text(&p.id).replace('\u{fffc}', "▫");
                 let is_now = change.state.is_some() && change.state == t.live_hash(&p.id);
                 let preview = match (&change.state, &p.text) {
-                    (None, _) => div().text_color(rgb(MUTED)).child("Not in this version."),
+                    (None, _) => div()
+                        .text_color(tc().fg_faint)
+                        .child("Not in this version."),
                     (_, Some((id, Some(was)))) if id == &change.version.id => {
                         let was = was.replace('\u{fffc}', "▫");
                         let mut runs = vec![];
@@ -1412,16 +1423,16 @@ impl Workspace {
                                 // What comes back on restore, and what goes.
                                 Piece::Was(s) => div().bg(rgba(0x3ecf8e40)).child(s),
                                 Piece::Now(s) => {
-                                    div().text_color(rgb(0xc4314b)).line_through().child(s)
+                                    div().text_color(tc().danger).line_through().child(s)
                                 }
                             })
                         }
                         div().flex().flex_wrap().children(runs)
                     }
                     (_, Some((_, None))) => div()
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child("This version couldn’t be read."),
-                    _ => div().text_color(rgb(MUTED)).child("Reading…"),
+                    _ => div().text_color(tc().fg_faint).child("Reading…"),
                 };
                 let who = match &change.who {
                     Who::Before => "Before Writan first saved it".to_string(),
@@ -1439,7 +1450,7 @@ impl Workspace {
                             .h(px(14.))
                             .rounded(px(2.))
                             .cursor_pointer()
-                            .bg(if on { rgb(BLUE) } else { rgba(0x00000040) })
+                            .bg(if on { tc().accent } else { tc().press })
                             .on_click(cx.listener(move |a, _, w, cx| a.pick_change(i, w, cx))),
                     );
                 }
@@ -1450,7 +1461,7 @@ impl Workspace {
                             .mx(px(6.))
                             .p(px(8.))
                             .rounded(px(7.))
-                            .bg(rgb(FIELD))
+                            .bg(tc().field)
                             .max_h(px(240.))
                             .overflow_hidden()
                             .child(preview),
@@ -1465,7 +1476,7 @@ impl Workspace {
                                 day_name(change.version.time),
                                 time_of(change.version.time)
                             ))
-                            .child(div().text_color(rgb(MUTED)).child(who)),
+                            .child(div().text_color(tc().fg_faint).child(who)),
                     )
                     .child(div().px(px(6.)).child(ticks))
                     .child(
@@ -1479,9 +1490,11 @@ impl Workspace {
                                 .rounded(px(7.))
                                 .map(|d| {
                                     if can {
-                                        d.bg(rgb(BLUE)).text_color(white()).cursor_pointer()
+                                        d.bg(tc().accent)
+                                            .text_color(tc().accent_fg)
+                                            .cursor_pointer()
                                     } else {
-                                        d.bg(rgba(0x0000001f)).text_color(rgb(MUTED))
+                                        d.bg(tc().press).text_color(tc().fg_faint)
                                     }
                                 })
                                 .child("Restore")
@@ -1507,7 +1520,7 @@ impl Workspace {
                 div()
                     .px(px(6.))
                     .text_size(px(12.))
-                    .text_color(rgb(0xc4314b))
+                    .text_color(tc().danger)
                     .child(msg.clone()),
             );
         }

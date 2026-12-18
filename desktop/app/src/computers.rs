@@ -279,15 +279,20 @@ impl Workspace {
                 .detach()
             }
             Action::Forget(_) | Action::All(_) | Action::Remove(_) => {
-                let prompt = w.prompt(
-                    PromptLevel::Warning,
-                    &format!("{label}?"),
-                    Some("Paired computers can read and change files in the folders you share."),
-                    &["Cancel", "Continue"],
+                let prompt = crate::prompt::ask(
+                    crate::prompt::Ask::confirm(
+                        format!("{label}?"),
+                        Some(
+                            "Paired computers can read and change files in the folders you share.",
+                        ),
+                        "Continue",
+                        false,
+                    ),
+                    w,
                     cx,
                 );
                 cx.spawn_in(w, async move |this, cx| {
-                    if matches!(prompt.await, Ok(1)) {
+                    if prompt.await == 1 {
                         let _ = this.update_in(cx, |app, w, cx| {
                             app.fetch_remote(
                                 async move {
@@ -311,9 +316,20 @@ impl Workspace {
             }
             Action::Rename(name) => self.computer_dialog(NAME, name, w, cx),
             Action::Join(scope) => {
-                let prompt=w.prompt(PromptLevel::Warning,"Pair with another computer?",Some(&format!("The other computer will be able to read and edit files in {scope}. Only pair with computers you trust.")),&["Cancel","Enter code"],cx);
+                let prompt = crate::prompt::ask(
+                    crate::prompt::Ask::confirm(
+                        "Pair with another computer?",
+                        Some(&format!(
+                            "The other computer will be able to read and edit files in {scope}. Only pair with computers you trust."
+                        )),
+                        "Enter code",
+                        false,
+                    ),
+                    w,
+                    cx,
+                );
                 cx.spawn_in(w, async move |this, cx| {
-                    if matches!(prompt.await, Ok(1)) {
+                    if prompt.await == 1 {
                         let _ = this.update_in(cx, |app, w, cx| {
                             app.computer_dialog(JOIN, String::new(), w, cx)
                         });
@@ -403,10 +419,14 @@ impl Workspace {
                             else { format!("{} selected folders", status.folders.len()) };
                         let detail = format!("This computer will be able to read and edit files in {scope}. Only allow computers you trust.");
                         let prompt = this.update_in(cx, |_,w,cx| {
-                            w.prompt(PromptLevel::Warning, &format!("Pair with {name}?"), Some(&detail), &["Decline", "Pair"], cx)
+                            let ask = crate::prompt::Ask::warning(format!("Pair with {name}?"))
+                                .message(detail.clone())
+                                .cancel("Decline")
+                                .primary("Pair");
+                            crate::prompt::ask(ask, w, cx)
                         });
                         let allow = match prompt {
-                            Ok(p) => matches!(p.await, Ok(1)),
+                            Ok(p) => p.await == 1,
                             Err(_) => false,
                         };
                         pair::remote_pair_answer(request.into(), allow);

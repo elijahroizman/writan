@@ -16,8 +16,8 @@ fn wb(id: impl Into<SharedString>, c: WordCommand, cx: &Context<Workspace>) -> B
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()
-        .text_color(rgb(SECONDARY))
-        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+        .text_color(tc().fg_muted)
+        .hover(|s| s.bg(tc().hover).text_color(tc().fg))
         .on_click(cx.listener(move |a, _, w, cx| a.word_command(c.clone(), w, cx)))
 }
 
@@ -26,8 +26,8 @@ fn wtool(icon_name: &'static str, on: bool, c: WordCommand, cx: &Context<Workspa
     wb(icon_name, c, cx)
         .justify_center()
         .flex_1()
-        .child(icon(icon_name).text_color(rgb(if on { BLUE } else { SECONDARY })))
-        .when(on, |e| e.bg(rgb(0xe9f0ff)).text_color(rgb(BLUE)))
+        .child(icon(icon_name).text_color(if on { tc().accent_ink } else { tc().fg_muted }))
+        .when(on, |e| e.bg(tc().accent_soft).text_color(tc().accent_ink))
 }
 
 fn wtools(items: Vec<(&'static str, bool, WordCommand)>, cx: &Context<Workspace>) -> Div {
@@ -50,7 +50,7 @@ fn dot(
         .rounded_full()
         .bg(rgb(color))
         .border_1()
-        .border_color(if on { rgb(BLUE) } else { rgba(0x00000026) })
+        .border_color(if on { tc().accent } else { tc().line })
 }
 
 fn hex(s: &str) -> u32 {
@@ -214,7 +214,7 @@ impl Workspace {
                     .map(|d| {
                         if on {
                             d.cursor_pointer()
-                                .hover(|s| s.bg(rgba(0x0000000d)))
+                                .hover(|s| s.bg(tc().hover))
                                 .on_click(cx.listener(move |a, _, _, cx| {
                                     a.prefs.inspector.shift(id, by);
                                     a.save_preferences();
@@ -232,17 +232,17 @@ impl Workspace {
                     .px(px(8.))
                     .gap(px(6.))
                     .rounded(px(7.))
-                    .hover(|s| s.bg(rgb(FIELD)))
+                    .hover(|s| s.bg(tc().field))
                     .child(
                         col()
                             .flex_1()
                             .child(
                                 div()
-                                    .when(hidden, |d| d.text_color(rgb(MUTED)))
+                                    .when(hidden, |d| d.text_color(tc().fg_faint))
                                     .child(label),
                             )
                             .when_some(when, |c, w| {
-                                c.child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(w))
+                                c.child(div().text_size(px(11.)).text_color(tc().fg_faint).child(w))
                             }),
                     )
                     .child(arrow("ArrowUp", -1, i > 0))
@@ -256,7 +256,7 @@ impl Workspace {
                             .justify_center()
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgba(0x0000000d)))
+                            .hover(|s| s.bg(tc().hover))
                             .child(icon(if hidden { "EyeOff" } else { "Eye" }).size(px(14.)))
                             .tooltip(move |w, cx| {
                                 gpui_component::tooltip::Tooltip::new(if hidden {
@@ -295,8 +295,8 @@ impl Workspace {
                             .items_center()
                             .rounded(px(6.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgba(0x0000000d)))
-                            .text_color(rgb(SECONDARY))
+                            .hover(|s| s.bg(tc().hover))
+                            .text_color(tc().fg_muted)
                             .child("Reset")
                             .on_click(cx.listener(|a, _, _, cx| {
                                 a.prefs.inspector = Blocks::default();
@@ -306,7 +306,7 @@ impl Workspace {
                     ),
             )
             .child(
-                div().text_size(px(12.)).text_color(rgb(MUTED)).child(
+                div().text_size(px(12.)).text_color(tc().fg_faint).child(
                     "Choose which sections the inspector shows for documents, and their order.",
                 ),
             )
@@ -405,7 +405,7 @@ impl Workspace {
                     .h(px(28.))
                     .pl(px(8.))
                     .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child("No headings"),
             )
         }
@@ -422,9 +422,9 @@ impl Workspace {
                     .pl(px(8. + level as f32 * 14.))
                     .rounded(px(7.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(FIELD)))
+                    .hover(|s| s.bg(tc().field))
                     .when(current == Some(i), |r| {
-                        r.bg(rgb(0xe9f0ff)).text_color(rgb(BLUE))
+                        r.bg(tc().accent_soft).text_color(tc().accent_ink)
                     })
                     .child(div().truncate().child(label))
                     .on_click(cx.listener(move |a, _, w, cx| {
@@ -453,7 +453,7 @@ impl Workspace {
     pub(super) fn footer(&self, t: &Tab, cx: &Context<Self>) -> Div {
         let count = t.doc.page_count();
         let words = t.summary().words;
-        let sep = || div().w(px(1.)).h(px(14.)).mx(px(6.)).bg(rgba(0x00000012));
+        let sep = || div().w(px(1.)).h(px(14.)).mx(px(6.)).bg(tc().selected);
         let plural = |n: usize, one: &str| {
             if n == 1 {
                 format!("1 {one}")
@@ -466,7 +466,7 @@ impl Workspace {
             .pl(px(16.))
             .pr(px(6.))
             .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .text_color(tc().fg_faint)
             .child(plural(count, "page"))
             .child(div().ml(px(16.)).child(plural(words, "word")))
             .child(spacer())
@@ -481,7 +481,7 @@ impl Workspace {
                     let real = self.prefs.real_pages;
                     r.child(
                         tool("Page colors", "Contrast", cx)
-                            .when(real, |b| b.bg(rgba(0x0000000d)))
+                            .when(real, |b| b.bg(tc().hover))
                             .tooltip(move |w, cx| {
                                 gpui_component::tooltip::Tooltip::new(if real {
                                     "Dark pages"
@@ -509,7 +509,7 @@ impl Workspace {
                     .when(!t.doc.can_redo(), |s| s.opacity(0.3)),
             )
             .child(sep())
-            .child(div().px(px(9.)).text_color(rgb(SECONDARY)).child(format!(
+            .child(div().px(px(9.)).text_color(tc().fg_muted).child(format!(
                 "{} / {}",
                 (t.page + 1).min(count.max(1)),
                 count
@@ -527,9 +527,9 @@ impl Workspace {
 
     fn header_footer_card(&self, kind: &str, cx: &Context<Self>) -> Div {
         let primary = |b: Button| {
-            b.bg(rgb(BLUE))
-                .text_color(white())
-                .hover(|s| s.bg(rgb(0x2559c4)))
+            b.bg(tc().accent)
+                .text_color(tc().accent_fg)
+                .hover(|s| s.bg(tc().accent))
         };
         card(if kind == "footer" { "Footer" } else { "Header" }).child(
             div()
@@ -538,22 +538,22 @@ impl Workspace {
                 .gap(px(4.))
                 .child(
                     wb("Page number", WordCommand::PageNumber, cx)
-                        .bg(rgb(FIELD))
+                        .bg(tc().field)
                         .justify_center()
                         .child("Page number"),
                 )
                 .child(
                     wb("1 of N", WordCommand::PageOfPages, cx)
-                        .bg(rgb(FIELD))
+                        .bg(tc().field)
                         .justify_center()
                         .child("1 of N"),
                 )
                 .child(
                     wb("Remove", WordCommand::RemoveHeaderFooter, cx)
-                        .bg(rgb(FIELD))
+                        .bg(tc().field)
                         .justify_center()
                         .gap(px(4.))
-                        .text_color(rgb(0xc4314b))
+                        .text_color(tc().danger)
                         .child(icon("Trash2"))
                         .child("Remove"),
                 )
@@ -577,7 +577,7 @@ impl Workspace {
                     div()
                         .p(px(6.))
                         .rounded(px(6.))
-                        .bg(rgb(FIELD))
+                        .bg(tc().field)
                         .font_family("monospace")
                         .text_size(px(11.5))
                         .max_h(px(80.))
@@ -592,7 +592,7 @@ impl Workspace {
                     row()
                         .gap(px(4.))
                         .text_size(px(11.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child(icon("Sigma").size(px(12.)))
                         .child(format!(
                             "{} · {size} pt",
@@ -601,7 +601,7 @@ impl Workspace {
                 )
                 .child(
                     button("Equation", cx)
-                        .bg(rgb(FIELD))
+                        .bg(tc().field)
                         .justify_center()
                         .gap(px(4.))
                         .child(icon("PenLine"))
@@ -648,16 +648,16 @@ impl Workspace {
                             .h(px(28.))
                             .rounded(px(7.))
                             .flex_1()
-                            .bg(rgb(FIELD))
+                            .bg(tc().field)
                             .justify_center()
                             .gap(px(4.))
-                            .text_color(rgb(SECONDARY))
+                            .text_color(tc().fg_muted)
                             .child(icon("Crop"))
                             .child("Crop")
                             .map(|e| {
                                 if can {
                                     e.cursor_pointer()
-                                        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+                                        .hover(|s| s.bg(tc().hover).text_color(tc().fg))
                                         .on_click(cx.listener(|a, _, w, cx| a.begin_crop(w, cx)))
                                 } else {
                                     e.opacity(0.4)
@@ -679,14 +679,14 @@ impl Workspace {
                             .h(px(28.))
                             .rounded(px(7.))
                             .flex_1()
-                            .bg(rgb(FIELD))
+                            .bg(tc().field)
                             .justify_center()
-                            .text_color(rgb(SECONDARY))
+                            .text_color(tc().fg_muted)
                             .child("Original size")
                             .map(|e| {
                                 if can {
                                     e.cursor_pointer()
-                                        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+                                        .hover(|s| s.bg(tc().hover).text_color(tc().fg))
                                         .on_click(cx.listener(|a, _, w, cx| {
                                             a.word_command(WordCommand::ResetImageSize, w, cx)
                                         }))
@@ -706,10 +706,10 @@ impl Workspace {
                             .h(px(28.))
                             .rounded(px(7.))
                             .flex_1()
-                            .bg(rgb(FIELD))
+                            .bg(tc().field)
                             .justify_center()
                             .gap(px(4.))
-                            .text_color(rgb(SECONDARY))
+                            .text_color(tc().fg_muted)
                             .child(icon("Pencil"))
                             .child("Edit")
                             .map(|e| {
@@ -724,7 +724,7 @@ impl Workspace {
                                     })
                                 } else {
                                     e.cursor_pointer()
-                                        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+                                        .hover(|s| s.bg(tc().hover).text_color(tc().fg))
                                         .on_click(cx.listener(|a, _, w, cx| a.edit_picture(w, cx)))
                                         .tooltip(|w, cx| {
                                             gpui_component::tooltip::Tooltip::new(
@@ -738,10 +738,10 @@ impl Workspace {
                     .child(
                         wb("Delete image", WordCommand::Delete, cx)
                             .flex_1()
-                            .bg(rgb(FIELD))
+                            .bg(tc().field)
                             .justify_center()
                             .gap(px(4.))
-                            .text_color(rgb(0xc4314b))
+                            .text_color(tc().danger)
                             .child(icon("Trash2"))
                             .child("Delete"),
                     ),
@@ -767,7 +767,7 @@ impl Workspace {
                 .h(px(44.))
                 .justify_center()
                 .gap(px(2.))
-                .bg(rgb(FIELD))
+                .bg(tc().field)
                 .text_size(px(11.))
                 .child(icon(name))
                 .child(label)
@@ -779,7 +779,7 @@ impl Workspace {
                     .top(px(13.))
                     .right(px(12.))
                     .text_size(px(11.))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child(format!("{rows} × {columns}")),
             )
             .relative()
@@ -787,7 +787,7 @@ impl Workspace {
                 div()
                     .pl(px(6.))
                     .text_size(px(11.))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child("Rows"),
             )
             .child(wtools(
@@ -802,7 +802,7 @@ impl Workspace {
                 div()
                     .pl(px(6.))
                     .text_size(px(11.))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child("Columns"),
             )
             .child(wtools(
@@ -825,7 +825,7 @@ impl Workspace {
                 wb("Delete table", WordCommand::Table(TableOp::Delete), cx)
                     .px(px(7.))
                     .gap(px(8.))
-                    .child(icon("Trash2").text_color(rgb(MUTED)))
+                    .child(icon("Trash2").text_color(tc().fg_faint))
                     .child("Delete table"),
             )
     }
@@ -866,13 +866,13 @@ impl Workspace {
                     .size(px(24.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgba(0x0000000d)))
-                    .when(t.highlight_open || highlighted, |e| e.bg(rgb(0xe9f0ff)))
-                    .child(icon("Highlighter").text_color(rgb(if highlighted {
-                        BLUE
+                    .hover(|s| s.bg(tc().hover))
+                    .when(t.highlight_open || highlighted, |e| e.bg(tc().accent_soft))
+                    .child(icon("Highlighter").text_color(if highlighted {
+                        tc().accent_ink
                     } else {
-                        SECONDARY
-                    })))
+                        tc().fg_muted
+                    }))
                     .on_click(cx.listener(|a, _, _, cx| {
                         if let Some(t) = a.word_tab_mut() {
                             t.highlight_open = !t.highlight_open
@@ -890,8 +890,8 @@ impl Workspace {
                     )
                     .child(
                         button("Size", cx)
-                            .bg(rgb(FIELD))
-                            .text_color(rgb(INK))
+                            .bg(tc().field)
+                            .text_color(tc().fg)
                             .h(px(30.))
                             .w(px(56.))
                             .justify_center()
@@ -989,14 +989,14 @@ impl Workspace {
             .child(
                 button("Spacing", cx)
                     .h(px(30.))
-                    .bg(rgb(FIELD))
+                    .bg(tc().field)
                     .px(px(11.))
                     .gap(px(8.))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .text_size(px(12.))
                     .child("Line spacing")
                     .child(
-                        div().text_color(rgb(INK)).text_size(px(13.)).child(
+                        div().text_color(tc().fg).text_size(px(13.)).child(
                             s.line_spacing
                                 .map(|n| n.to_string())
                                 .unwrap_or_else(|| "From style".into()),
@@ -1018,10 +1018,10 @@ impl Workspace {
             .gap(px(8.))
             .rounded(px(7.))
             .cursor_pointer()
-            .text_color(rgb(SECONDARY))
-            .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
-            .when(t.table_picker.is_some(), |e| e.bg(rgb(0xe9f0ff)))
-            .child(icon("Table").text_color(rgb(MUTED)))
+            .text_color(tc().fg_muted)
+            .hover(|s| s.bg(tc().hover).text_color(tc().fg))
+            .when(t.table_picker.is_some(), |e| e.bg(tc().accent_soft))
+            .child(icon("Table").text_color(tc().fg_faint))
             .child("Table")
             .on_click(cx.listener(|a, _, _, cx| {
                 if let Some(t) = a.word_tab_mut() {
@@ -1049,8 +1049,8 @@ impl Workspace {
                             .px(px(7.))
                             .gap(px(8.))
                             .opacity(0.35)
-                            .text_color(rgb(SECONDARY))
-                            .child(icon(i).text_color(rgb(MUTED)))
+                            .text_color(tc().fg_muted)
+                            .child(icon(i).text_color(tc().fg_faint))
                             .child(a)
                             .tooltip(|w, cx| {
                                 gpui_component::tooltip::Tooltip::new("Select some text to link")
@@ -1070,7 +1070,7 @@ impl Workspace {
                         .px(px(7.))
                         .gap(px(8.))
                         .when(!in_body, |e| e.opacity(0.35))
-                        .child(icon("SeparatorHorizontal").text_color(rgb(MUTED)))
+                        .child(icon("SeparatorHorizontal").text_color(tc().fg_faint))
                         .child("Page break"),
                 )
                 .child(item("Excel", "FileSpreadsheet", cx)),
@@ -1098,7 +1098,7 @@ impl Workspace {
                 row()
                     .h(px(30.))
                     .rounded(px(7.))
-                    .bg(rgb(FIELD))
+                    .bg(tc().field)
                     .p(px(2.))
                     .children([("Portrait", false), ("Landscape", true)].map(|(n, l)| {
                         wb(n, WordCommand::Landscape(l), cx)
@@ -1106,7 +1106,7 @@ impl Workspace {
                             .justify_center()
                             .flex_1()
                             .when(setup.orientation.eq_ignore_ascii_case(n), |e| {
-                                e.bg(rgb(0xe3eaf7)).text_color(rgb(BLUE))
+                                e.bg(tc().accent_soft).text_color(tc().accent_ink)
                             })
                             .child(n)
                     })),
@@ -1114,7 +1114,7 @@ impl Workspace {
             .child(
                 div()
                     .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child("Margins, inches"),
             );
         for pair in [
@@ -1126,12 +1126,12 @@ impl Workspace {
                     .flex_1()
                     .h(px(30.))
                     .px(px(11.))
-                    .bg(rgb(FIELD))
+                    .bg(tc().field)
                     .gap(px(9.))
                     .child(label)
                     .child(
                         div()
-                            .text_color(rgb(INK))
+                            .text_color(tc().fg)
                             .child(format!("{}", (n as f64 / 14.4).round() / 100.)),
                     )
             })));
@@ -1180,7 +1180,7 @@ impl Workspace {
                     self.file_open,
                     |e| {
                         e.child(
-                            div().px(px(6.)).text_color(rgb(MUTED)).child(
+                            div().px(px(6.)).text_color(tc().fg_faint).child(
                                 t.path
                                     .as_deref()
                                     .map(home_path)
@@ -1216,8 +1216,8 @@ impl Workspace {
                 .gap(px(4.))
                 .rounded(px(6.))
                 .border_1()
-                .border_color(rgba(0x0000001f))
-                .bg(rgb(FIELD))
+                .border_color(tc().line)
+                .bg(tc().field)
                 .text_size(px(11.))
                 .cursor_pointer()
                 .child(icon(name).size(px(11.)))
@@ -1232,8 +1232,8 @@ impl Workspace {
                 .justify_center()
                 .rounded(px(5.))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgba(0x0000000d)))
-                .child(icon(name).size(px(11.)).text_color(rgb(SECONDARY)))
+                .hover(|s| s.bg(tc().hover))
+                .child(icon(name).size(px(11.)).text_color(tc().fg_muted))
                 .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip).build(w, cx))
         };
         let refresh = |i: usize| {
@@ -1268,12 +1268,12 @@ impl Workspace {
                     .p(px(8.))
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(rgba(0x2f66d866))
-                    .bg(rgb(0xeef3fd))
+                    .border_color(tc().accent)
+                    .bg(tc().accent_soft)
                     .child(
                         row()
                             .gap(px(5.))
-                            .text_color(rgb(BLUE))
+                            .text_color(tc().accent_ink)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(12.))
                             .child(icon("FileSpreadsheet").size(px(13.)))
@@ -1287,7 +1287,7 @@ impl Workspace {
                                 div()
                                     .text_size(px(10.5))
                                     .font_weight(FontWeight::NORMAL)
-                                    .text_color(rgb(MUTED))
+                                    .text_color(tc().fg_faint)
                                     .child(l.status),
                             ),
                     )
@@ -1303,15 +1303,15 @@ impl Workspace {
                             .id("Excel auto")
                             .gap(px(6.))
                             .text_size(px(11.))
-                            .text_color(rgb(MUTED))
+                            .text_color(tc().fg_faint)
                             .cursor_pointer()
                             .child(
                                 div()
                                     .size(px(12.))
                                     .rounded(px(3.))
                                     .border_1()
-                                    .border_color(rgba(0x00000040))
-                                    .when(l.auto, |d| d.bg(rgb(BLUE)).border_color(rgb(BLUE))),
+                                    .border_color(tc().fg_faint)
+                                    .when(l.auto, |d| d.bg(tc().accent).border_color(tc().accent)),
                             )
                             .child("Auto-update")
                             .on_click(cx.listener(move |a, _, w, cx| {
@@ -1333,7 +1333,7 @@ impl Workspace {
                             })
                             .child(
                                 small("Excel unlink one".into(), "Unlink", "Unlink")
-                                    .text_color(rgb(0xc4314b))
+                                    .text_color(tc().danger)
                                     .on_click(unlink(i)),
                             ),
                     ),
@@ -1377,7 +1377,7 @@ impl Workspace {
                     .py(px(6.))
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(rgba(0x0000001f))
+                    .border_color(tc().line)
                     .text_size(px(11.))
                     .child(
                         col()
@@ -1388,16 +1388,13 @@ impl Workspace {
                                     .truncate()
                                     .child(format!("{} · {}", l.workbook, l.label)),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(rgb(MUTED))
-                                    .child(format!(
-                                        "{} · {}",
-                                        if l.chart { "Chart" } else { "Range" },
-                                        l.status
-                                    )),
-                            ),
+                            .child(div().text_size(px(10.)).text_color(tc().fg_faint).child(
+                                format!(
+                                    "{} · {}",
+                                    if l.chart { "Chart" } else { "Range" },
+                                    l.status
+                                ),
+                            )),
                     )
                     .child(
                         icon_button(format!("Excel update {i}").into(), "RotateCw", "Update now")
@@ -1438,7 +1435,7 @@ impl Workspace {
                 check = check.child(
                     button("Check layout", cx)
                         .justify_center()
-                        .bg(rgb(FIELD))
+                        .bg(tc().field)
                         .child("Check layout"),
                 )
             }
@@ -1446,7 +1443,7 @@ impl Workspace {
                 check = check.child(
                     div()
                         .px(px(6.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child("No problems found"),
                 )
             }
@@ -1462,7 +1459,7 @@ impl Workspace {
                         check = check.child(
                             button(format!("Fix {i}"), cx)
                                 .justify_center()
-                                .bg(rgb(FIELD))
+                                .bg(tc().field)
                                 .child(label),
                         );
                     }
@@ -1480,12 +1477,12 @@ impl Workspace {
                 .h(px(16.))
                 .px(px(2.))
                 .rounded_full()
-                .bg(rgb(0xededed))
-                .when(on, |r| r.justify_end().bg(rgb(BLUE)))
+                .bg(tc().field_hover)
+                .when(on, |r| r.justify_end().bg(tc().accent))
                 .child(div().size(px(12.)).rounded_full().bg(if on {
-                    rgb(0xffffff)
+                    tc().accent_fg
                 } else {
-                    rgb(SECONDARY)
+                    tc().fg_muted
                 }))
         };
         let summary = t.summary();
@@ -1494,7 +1491,7 @@ impl Workspace {
         let open_threads = threads.iter().filter(|t| !t.root.done).count();
         let active = t.active_comment.as_deref();
         let mut comments = col()
-            .bg(white())
+            .bg(tc().block)
             .rounded(px(11.))
             .p(px(6.))
             .gap(px(4.))
@@ -1502,7 +1499,7 @@ impl Workspace {
                 row()
                     .pl(px(6.))
                     .text_size(px(12.))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child("Comments")
                     .when(open_threads > 0, |r| {
                         r.child(
@@ -1546,7 +1543,7 @@ impl Workspace {
                         |r| {
                             r.child(
                                 div()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(tc().fg_faint)
                                     .text_size(px(11.))
                                     .child(revisions.len().to_string()),
                             )
@@ -1558,8 +1555,8 @@ impl Workspace {
             comments = comments.child(
                 button("Your name", cx)
                     .px(px(8.))
-                    .bg(rgb(FIELD))
-                    .text_color(rgb(MUTED))
+                    .bg(tc().field)
+                    .text_color(tc().fg_faint)
                     .child("Your name for tracked changes"),
             );
         }
@@ -1578,7 +1575,7 @@ impl Workspace {
                 let name = if accept { "Accept all" } else { "Reject all" };
                 wb(name, WordCommand::ResolveAll { accept }, cx)
                     .flex_1()
-                    .bg(rgb(FIELD))
+                    .bg(tc().field)
                     .justify_center()
                     .gap(px(4.))
                     .child(icon(if accept { "Check" } else { "X" }))
@@ -1597,9 +1594,9 @@ impl Workspace {
                             .px(px(6.))
                             .gap(px(6.))
                             .child(div().size(px(8.)).rounded_full().bg(rgb(color)))
-                            .child(div().text_color(rgb(INK)).child(kind))
+                            .child(div().text_color(tc().fg).child(kind))
                             .when(!r.author.is_empty(), |e| {
-                                e.child(div().text_color(rgb(MUTED)).child(r.author.clone()))
+                                e.child(div().text_color(tc().fg_faint).child(r.author.clone()))
                             })
                             .when(!r.text.is_empty(), |e| {
                                 e.child(div().truncate().child(r.text.clone()))
@@ -1641,7 +1638,7 @@ impl Workspace {
                     .h(px(28.))
                     .justify_center()
                     .rounded(px(7.))
-                    .bg(rgb(FIELD))
+                    .bg(tc().field)
                     .cursor_pointer()
                     .child(format!("Show {more} more"))
                     .on_click(cx.listener(|a, _, _, cx| {
@@ -1708,24 +1705,19 @@ pub fn note_head(c: &office_word::Comment) -> Div {
             div()
                 .size(px(20.))
                 .rounded_full()
-                .bg(rgb(0xe3eaf7))
-                .text_color(rgb(BLUE))
+                .bg(tc().accent_soft)
+                .text_color(tc().accent_ink)
                 .text_size(px(9.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(crate::word_comments::initials(&c.author)),
         )
-        .child(
-            div()
-                .text_color(rgb(INK))
-                .truncate()
-                .child(c.author.clone()),
-        )
+        .child(div().text_color(tc().fg).truncate().child(c.author.clone()))
         .child(
             div()
                 .text_size(px(11.))
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .child(when(c.date.as_deref())),
         )
         .child(spacer())
@@ -1746,8 +1738,8 @@ fn comment_action(
         .justify_center()
         .rounded(px(6.))
         .cursor_pointer()
-        .hover(|s| s.bg(rgba(0x0000000d)))
-        .child(icon(name).size(px(13.)).text_color(rgb(SECONDARY)))
+        .hover(|s| s.bg(tc().hover))
+        .child(icon(name).size(px(13.)).text_color(tc().fg_muted))
         .on_click(cx.listener(move |a, _, w, cx| {
             cx.stop_propagation();
             let Some(t) = a.word_tab_mut() else { return };
@@ -1780,7 +1772,7 @@ fn thread_card(
         .gap(px(4.))
         .rounded(px(9.))
         .border_1()
-        .border_color(if on { rgb(BLUE) } else { rgba(0x00000014) })
+        .border_color(if on { tc().accent } else { tc().line })
         .cursor_pointer()
         .when(done, |c| c.opacity(0.6))
         .child(
@@ -1799,12 +1791,12 @@ fn thread_card(
                 .border_l_2()
                 .border_color(rgb(0xffc400))
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .truncate()
                 .child(t.quote.clone()),
         );
     }
-    card = card.child(div().text_color(rgb(INK)).child(t.root.text()));
+    card = card.child(div().text_color(tc().fg).child(t.root.text()));
     for r in &t.replies {
         let mut head = note_head(r);
         if on {
@@ -1818,7 +1810,7 @@ fn thread_card(
                 .pt(px(4.))
                 .gap(px(2.))
                 .child(head)
-                .child(div().text_color(rgb(INK)).child(r.text())),
+                .child(div().text_color(tc().fg).child(r.text())),
         );
     }
     if on && !done {
@@ -1869,7 +1861,7 @@ fn group(n: usize) -> String {
 fn section(label: &'static str, cmd: &'static str, open: bool, cx: &Context<Workspace>) -> Div {
     col()
         .p(px(6.))
-        .bg(white())
+        .bg(tc().block)
         .rounded(px(11.))
         .gap(px(4.))
         .child(
@@ -1877,7 +1869,7 @@ fn section(label: &'static str, cmd: &'static str, open: bool, cx: &Context<Work
                 .h(px(26.))
                 .pl(px(6.))
                 .gap(px(4.))
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .text_size(px(12.))
                 .child(label)
                 .child(icon(if open { "ChevronDown" } else { "ChevronRight" }).size(px(12.))),
@@ -1899,8 +1891,8 @@ fn table_picker(hover: (u32, u32), cx: &Context<Workspace>) -> Div {
                     .size(px(18.))
                     .rounded(px(3.))
                     .border_1()
-                    .border_color(if on { rgb(BLUE) } else { rgba(0x00000026) })
-                    .when(on, |d| d.bg(rgb(0xe9f0ff)))
+                    .border_color(if on { tc().accent } else { tc().line })
+                    .when(on, |d| d.bg(tc().accent_soft))
                     .on_hover(cx.listener(move |a, over: &bool, _, cx| {
                         if *over && let Some(t) = a.word_tab_mut() {
                             t.table_picker = Some((r, c));
@@ -1927,7 +1919,7 @@ fn table_picker(hover: (u32, u32), cx: &Context<Workspace>) -> Div {
         div()
             .pt(px(4.))
             .text_size(px(11.))
-            .text_color(rgb(MUTED))
+            .text_color(tc().fg_faint)
             .child(caption),
     )
 }

@@ -31,6 +31,26 @@ pub struct Preferences {
     /// Seconds a LaTeX document waits after typing stops before it compiles, as main's previewDelay.
     #[serde(default = "three")]
     pub preview_delay: u64,
+    /// Light, dark or the system's, as main's themeMode.
+    #[serde(default)]
+    pub theme_mode: crate::theme::Mode,
+    /// The theme used in each appearance, by id.
+    #[serde(default = "writan_theme")]
+    pub theme_light: String,
+    #[serde(default = "writan_theme")]
+    pub theme_dark: String,
+    /// The user's own themes.
+    #[serde(default)]
+    pub custom_themes: Vec<crate::theme::ThemeDef>,
+    /// Whether a theme was ever picked. Until one is, Writan on Omarchy uses Omarchy's.
+    #[serde(default)]
+    pub theme_picked: bool,
+    /// PDFs keep their real pages in dark mode while other documents turn dark.
+    #[serde(default)]
+    pub pdf_real_pages: bool,
+}
+fn writan_theme() -> String {
+    crate::theme::DEFAULT_THEME_ID.into()
 }
 fn three() -> u64 {
     3
@@ -52,6 +72,12 @@ impl Default for Preferences {
             autosave_delay: 3,
             real_pages: false,
             preview_delay: 3,
+            theme_mode: Default::default(),
+            theme_light: writan_theme(),
+            theme_dark: writan_theme(),
+            custom_themes: vec![],
+            theme_picked: false,
+            pdf_real_pages: false,
         }
     }
 }

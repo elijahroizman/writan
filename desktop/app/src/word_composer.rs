@@ -288,8 +288,8 @@ impl Workspace {
         let field = |d: Div| {
             d.rounded(px(7.))
                 .border_1()
-                .border_color(rgba(0x0000001f))
-                .bg(white())
+                .border_color(tc().line)
+                .bg(tc().block)
         };
         col()
             .gap(px(6.))
@@ -317,9 +317,11 @@ impl Workspace {
                             .rounded(px(7.))
                             .map(|d| {
                                 if ready {
-                                    d.bg(rgb(BLUE)).text_color(white()).cursor_pointer()
+                                    d.bg(tc().accent)
+                                        .text_color(tc().accent_fg)
+                                        .cursor_pointer()
                                 } else {
-                                    d.bg(rgba(0x0000001f)).text_color(rgb(MUTED))
+                                    d.bg(tc().press).text_color(tc().fg_faint)
                                 }
                             })
                             .child(label)
@@ -337,7 +339,7 @@ impl Workspace {
                                 .flex()
                                 .items_center()
                                 .rounded(px(7.))
-                                .bg(rgb(FIELD))
+                                .bg(tc().field)
                                 .cursor_pointer()
                                 .child("Cancel")
                                 .on_click(cx.listener(|a, _, w, cx| a.cancel_comment(w, cx))),
@@ -355,14 +357,14 @@ impl Workspace {
                 .gap(px(6.))
                 .rounded(px(9.))
                 .border_1()
-                .border_color(rgb(BLUE))
+                .border_color(tc().accent)
                 .child(
                     div()
                         .pl(px(6.))
                         .border_l_2()
                         .border_color(rgb(0xffc400))
                         .text_size(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .truncate()
                         .child(d.quote.clone()),
                 )

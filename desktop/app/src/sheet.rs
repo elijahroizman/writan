@@ -2133,18 +2133,9 @@ impl Workspace {
             let message = format!(
                 "A formula refers to its own cell, directly or through other formulas ({name}), so it can\u{2019}t be worked out. It shows 0 until you change or remove it."
             );
-            // Windows closes a native dialog whose answer nobody waits for, so wait.
-            let answer = w.prompt(
-                PromptLevel::Warning,
-                "Circular reference",
-                Some(&message),
-                &[gpui::PromptButton::ok("OK")],
-                cx,
-            );
-            cx.background_spawn(async move {
-                answer.await.ok();
-            })
-            .detach();
+            let mut ask = crate::prompt::Ask::notice("Circular reference", Some(&message));
+            ask.kind = crate::prompt::Kind::Warning;
+            drop(crate::prompt::ask(ask, w, cx));
         }
     }
 
@@ -2321,33 +2312,22 @@ impl Workspace {
             .into()
         });
         // "No" and "Cancel" are what Escape answers, as main's cancel values.
-        let (level, message, answers) = match refusal.style.as_str() {
-            "stop" => (
-                PromptLevel::Critical,
-                message,
-                vec![gpui::PromptButton::ok("OK")],
-            ),
-            "warning" => (
-                PromptLevel::Warning,
-                format!("{message}\n\nContinue?"),
-                vec![
-                    gpui::PromptButton::ok("Yes"),
-                    gpui::PromptButton::cancel("No"),
-                ],
-            ),
-            _ => (
-                PromptLevel::Info,
-                message,
-                vec![
-                    gpui::PromptButton::ok("OK"),
-                    gpui::PromptButton::cancel("Cancel"),
-                ],
-            ),
+        use crate::prompt::Ask;
+        let ask = match refusal.style.as_str() {
+            "stop" => Ask::error(title).message(message).cancel("OK"),
+            "warning" => Ask::warning(title)
+                .message(format!("{message}\n\nContinue?"))
+                .cancel("No")
+                .primary("Yes"),
+            _ => Ask::info(title)
+                .message(message)
+                .cancel("Cancel")
+                .primary("OK"),
         };
-        let answer = w.prompt(level, &title, Some(&message), &answers, cx);
+        let answer = crate::prompt::ask(ask, w, cx);
         self.busy = true;
         cx.spawn_in(w, async move |this, cx| {
-            let yes = answer.await == Ok(0) && !stop;
+            let yes = answer.await == 1 && !stop;
             let _ = this.update_in(cx, |a, w, cx| {
                 a.busy = false;
                 if yes && let Some(s) = a.sheet_mut() {

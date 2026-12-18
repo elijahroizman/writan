@@ -220,16 +220,16 @@ impl Workspace {
                 .gap(px(5.))
                 .rounded(px(7.))
                 .text_size(px(12.))
-                .text_color(rgb(if text == "Couldn’t autosave" {
-                    0xc0392b
+                .text_color(if text == "Couldn’t autosave" {
+                    tc().danger
                 } else {
-                    MUTED
-                }))
+                    tc().fg_faint
+                })
                 .child(icon(name).size(px(14.)))
                 .when(!text.is_empty(), |s| s.child(text))
                 .when(clickable, |s| {
                     s.cursor_pointer()
-                        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+                        .hover(|s| s.bg(tc().hover).text_color(tc().fg))
                         .on_click(cx.listener(|a, _, w, cx| {
                             a.action(
                                 if a.tabs

@@ -1,5 +1,6 @@
 // Resting the pointer on the pages: a link shows where it goes and how to
 // open it, and commented text shows its comment, as on main.
+use crate::theme::c as tc;
 use crate::{Context, File, Host, Window, Workspace, document::Tab};
 use gpui::{prelude::*, *};
 use office_engine::display::Item;
@@ -269,10 +270,10 @@ impl Workspace {
             .flex_col()
             .gap(px(3.))
             .rounded(px(8.))
-            .bg(white())
+            .bg(tc().raised)
             .shadow_lg()
             .border_1()
-            .border_color(rgba(0x0000001a))
+            .border_color(tc().line)
             .text_size(px(12.));
         match &h.target {
             Target::Link(url) => {
@@ -283,7 +284,7 @@ impl Workspace {
                 };
                 tip = tip
                     .child(div().truncate().child(url.clone()))
-                    .child(div().text_color(rgb(0x8b8b93)).child(open));
+                    .child(div().text_color(tc().fg_faint).child(open));
             }
             Target::Comment(id) => {
                 let thread = crate::word_comments::threads(&tab.doc)
@@ -292,9 +293,9 @@ impl Workspace {
                 let replies = thread.replies.len();
                 tip = tip
                     .child(crate::ui::word_inspector::note_head(&thread.root))
-                    .child(div().text_color(rgb(0x18181a)).child(thread.root.text()))
+                    .child(div().text_color(tc().fg).child(thread.root.text()))
                     .when(replies > 0, |d| {
-                        d.child(div().text_color(rgb(0x8b8b93)).child(if replies == 1 {
+                        d.child(div().text_color(tc().fg_faint).child(if replies == 1 {
                             "1 reply".to_string()
                         } else {
                             format!("{replies} replies")

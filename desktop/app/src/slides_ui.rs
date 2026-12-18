@@ -23,12 +23,12 @@ fn sbo(id: impl Into<SharedString>, cmd: Option<SlideCmd>, cx: &Context<Workspac
         .id(ElementId::Name(id.into()))
         .h(px(28.))
         .rounded(px(7.))
-        .text_color(rgb(SECONDARY));
+        .text_color(tc().fg_muted);
     let Some(cmd) = cmd else {
         return b.opacity(0.35);
     };
     b.cursor_pointer()
-        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+        .hover(|s| s.bg(tc().hover).text_color(tc().fg))
         .on_click(cx.listener(move |a, e: &ClickEvent, w, cx| {
             // A menu hangs under what opened it.
             if matches!(cmd, SlideCmd::Menu(_) | SlideCmd::NewSlideAfter(_))
@@ -56,7 +56,7 @@ fn sitem_if(
         .flex_1()
         .px(px(7.))
         .gap(px(8.))
-        .child(icon(ico).text_color(rgb(MUTED)))
+        .child(icon(ico).text_color(tc().fg_faint))
         .child(label)
 }
 fn stool(
@@ -81,7 +81,7 @@ fn stool_if(
         .flex_1()
         .min_w(px(28.))
         .child(icon(ico))
-        .when(on, |e| e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE)))
+        .when(on, |e| e.bg(tc().accent_soft).text_color(tc().accent_ink))
         .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip).build(w, cx))
 }
 fn sfield(
@@ -94,11 +94,11 @@ fn sfield(
     sb(id, cmd, cx)
         .flex_1()
         .h(px(30.))
-        .bg(rgb(FIELD))
-        .text_color(rgb(INK))
+        .bg(tc().field)
+        .text_color(tc().fg)
         .px(px(9.))
         .gap(px(6.))
-        .child(div().text_color(rgb(MUTED)).child(label.into()))
+        .child(div().text_color(tc().fg_faint).child(label.into()))
         .child(spacer())
         .child(value.into())
 }
@@ -108,7 +108,7 @@ fn swatch(id: String, hex: &'static str, cmd: SlideCmd, cx: &Context<Workspace>)
         .h(px(20.))
         .rounded(px(10.))
         .border_1()
-        .border_color(rgb(0xd5d5da))
+        .border_color(tc().line)
         .bg(rgb(u32::from_str_radix(hex, 16).unwrap_or(0)))
 }
 /// Main's table stepper: the count with fewer and more buttons.
@@ -123,10 +123,10 @@ fn stepper(
         .flex_1()
         .h(px(30.))
         .rounded(px(7.))
-        .bg(rgb(FIELD))
+        .bg(tc().field)
         .px(px(6.))
         .gap(px(4.))
-        .child(div().flex_1().text_color(rgb(MUTED)).child(label))
+        .child(div().flex_1().text_color(tc().fg_faint).child(label))
         .child(
             sbo(
                 format!("Fewer {}", label.to_lowercase()),
@@ -306,7 +306,7 @@ impl Workspace {
             .h(px(32.))
             .px(px(12.))
             .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .text_color(tc().fg_faint)
             .child(format!(
                 "{count} slide{}",
                 if count == 1 { "" } else { "s" }
@@ -455,11 +455,11 @@ impl Workspace {
                     let preview = div()
                         .w(px(194.))
                         .h(px(108.))
-                        .bg(white())
+                        .bg(tc().block)
                         .overflow_hidden()
                         .rounded(px(4.))
                         .border_1()
-                        .border_color(rgb(if on { BLUE } else { 0xe5e5e6 }))
+                        .border_color(if on { tc().accent } else { tc().line })
                         .when(hidden, |e| e.opacity(0.45))
                         .child(
                             canvas(
@@ -489,7 +489,7 @@ impl Workspace {
                             .left(px(22.))
                             .right_0()
                             .h(px(2.))
-                            .bg(rgb(BLUE))
+                            .bg(tc().accent)
                             .when_else(above, |e| e.top_0(), |e| e.bottom_0())
                     };
                     let press = view.clone();
@@ -503,7 +503,7 @@ impl Workspace {
                         .h(px(116.))
                         .w_full()
                         .cursor_pointer()
-                        .text_color(rgb(if on { INK } else { MUTED }))
+                        .text_color(if on { tc().fg } else { tc().fg_faint })
                         .child(label)
                         .child(preview)
                         .when_some(
@@ -742,11 +742,11 @@ impl Workspace {
         let entry = |label: String, cmd: Option<SlideCmd>| {
             sbo(label.clone(), cmd, cx).px(px(10.)).child(label)
         };
-        let line = || div().h(px(1.)).my(px(3.)).bg(rgba(0x00000014));
+        let line = || div().h(px(1.)).my(px(3.)).bg(tc().selected);
         let mut list = col()
             .w(px(220.))
             .rounded(px(10.))
-            .bg(white())
+            .bg(tc().raised)
             .shadow_lg()
             .p(px(6.))
             .gap(px(2.))
@@ -912,7 +912,7 @@ impl Workspace {
                     .child(
                         sitem("Table", "Table", SlideCmd::TablePicker, cx)
                             .when(n.slides.table_pick.is_some(), |b| {
-                                b.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE))
+                                b.bg(tc().accent_soft).text_color(tc().accent_ink)
                             }),
                     )
                     .child(sitem("Image", "Image", SlideCmd::InsertImages, cx)),
@@ -996,7 +996,7 @@ impl Workspace {
                         .absolute()
                         .top(px(10.))
                         .right(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child(format!("{} of {}", index + 1, count)),
                 )
                 .when(layouts.len() > 1, |c| {
@@ -1168,11 +1168,11 @@ impl Workspace {
             )
             .child(
                 button("Linked Excel", cx)
-                    .bg(white())
+                    .bg(tc().block)
                     .h(px(38.))
                     .px(px(12.))
                     .gap(px(6.))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child("Linked Excel")
                     .child(icon("ChevronRight").size(px(13.))),
             )
@@ -1209,8 +1209,8 @@ impl Workspace {
                         .size(px(14.))
                         .rounded(px(2.))
                         .border_1()
-                        .border_color(rgb(if on { BLUE } else { 0xd5d5da }))
-                        .when(on, |d| d.bg(rgb(0xeaf0fc)))
+                        .border_color(if on { tc().accent } else { tc().line })
+                        .when(on, |d| d.bg(tc().accent_soft))
                         .cursor_pointer()
                         .on_hover(cx.listener(move |a, hovered: &bool, _, cx| {
                             if *hovered
@@ -1231,7 +1231,7 @@ impl Workspace {
         col().gap(px(6.)).items_center().child(grid).child(
             div()
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .child(format!("{rows} × {cols}")),
         )
     }
@@ -1278,7 +1278,7 @@ impl Workspace {
             .rounded(px(6.))
             .overflow_hidden()
             .border_1()
-            .border_color(rgb(0xe5e5e6))
+            .border_color(tc().line)
             .cursor_pointer()
             .bg(black())
             .child(stage)
@@ -1299,7 +1299,7 @@ impl Workspace {
             None => {
                 c = c.child(
                     sb("Check layout", SlideCmd::CheckLayout, cx)
-                        .bg(rgb(FIELD))
+                        .bg(tc().field)
                         .justify_center()
                         .child("Check layout"),
                 )
@@ -1309,7 +1309,7 @@ impl Workspace {
                     div()
                         .px(px(6.))
                         .text_size(px(13.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child("No problems found"),
                 )
             }
@@ -1319,7 +1319,7 @@ impl Workspace {
                         .absolute()
                         .top(px(10.))
                         .right(px(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child(list.len().to_string()),
                 );
                 for (i, p) in list.iter().enumerate() {
@@ -1334,11 +1334,11 @@ impl Workspace {
                                     .items_start()
                                     .flex_col()
                                     .text_size(px(13.))
-                                    .text_color(rgb(INK))
+                                    .text_color(tc().fg)
                                     .child(
                                         div()
                                             .text_size(px(11.))
-                                            .text_color(rgb(MUTED))
+                                            .text_color(tc().fg_faint)
                                             .child(p.place.clone()),
                                     )
                                     .child(div().whitespace_normal().child(p.text.clone())),
@@ -1346,7 +1346,7 @@ impl Workspace {
                             .when_some(p.fix_label.clone(), |d, label| {
                                 d.child(
                                     sb(format!("Fix issue {i}"), SlideCmd::CheckFix(i), cx)
-                                        .bg(rgb(FIELD))
+                                        .bg(tc().field)
                                         .px(px(8.))
                                         .justify_center()
                                         .child(label),
@@ -1910,7 +1910,7 @@ impl Workspace {
                 .min_w_0()
                 .h(px(28.))
                 .rounded(px(6.))
-                .bg(rgb(FIELD))
+                .bg(tc().field)
                 .px(px(6.))
                 .text_size(px(12.));
             match editing.filter(|e| e.0 == cell) {
@@ -1925,10 +1925,10 @@ impl Workspace {
                 None => {
                     base.id(SharedString::from(format!("chart {cell:?}")))
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgba(0x0000000d)))
+                        .hover(|s| s.bg(tc().hover))
                         .when(numeric, |d| d.justify_end())
                         .child(if text.is_empty() {
-                            div().text_color(rgb(MUTED)).child(placeholder)
+                            div().text_color(tc().fg_faint).child(placeholder)
                         } else {
                             div().truncate().child(text)
                         })
@@ -2004,7 +2004,7 @@ impl Workspace {
                         div()
                             .flex_1()
                             .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_color(tc().fg_faint)
                             .child(format!(
                                 "{} to {}",
                                 start + 1,
@@ -2029,7 +2029,7 @@ impl Workspace {
             row()
                 .gap(px(4.))
                 .text_size(px(11.))
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .child(div().flex_1().child(if labels {
                     if s.numeric { "X" } else { "Category" }
                 } else {
@@ -2055,7 +2055,7 @@ impl Workspace {
                         div()
                             .flex_1()
                             .text_size(px(12.))
-                            .text_color(rgb(MUTED))
+                            .text_color(tc().fg_faint)
                             .child((i + 1).to_string())
                             .into_any_element()
                     })
@@ -2134,7 +2134,7 @@ impl Workspace {
                 if layouts.len() > 1 {
                     for (i, info) in layouts.iter().filter(|l| !default(&l.path)).enumerate() {
                         if i == 0 && !themed {
-                            list = list.child(div().h(px(1.)).my(px(3.)).bg(rgba(0x00000014)));
+                            list = list.child(div().h(px(1.)).my(px(3.)).bg(tc().selected));
                         }
                         list = list.child(entry(
                             format!("New {}", info.path),

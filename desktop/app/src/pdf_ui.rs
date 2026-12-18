@@ -16,8 +16,8 @@ fn pb(id: impl Into<SharedString>, cmd: PdfCmd, cx: &Context<Workspace>) -> Butt
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()
-        .text_color(rgb(SECONDARY))
-        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+        .text_color(tc().fg_muted)
+        .hover(|s| s.bg(tc().hover).text_color(tc().fg))
         .on_click(cx.listener(move |a, _, w, cx| a.pdf_cmd(cmd.clone(), w, cx)))
 }
 fn ptool(
@@ -32,7 +32,7 @@ fn ptool(
         .flex_1()
         .min_w(px(28.))
         .child(icon(ico))
-        .when(on, |e| e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE)))
+        .when(on, |e| e.bg(tc().accent_soft).text_color(tc().accent_ink))
         .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip).build(w, cx))
 }
 fn pact(
@@ -59,7 +59,7 @@ fn dots(colors: &[u32], on: u32, cmd: impl Fn(u32) -> PdfCmd, cx: &Context<Works
                 .rounded_full()
                 .bg(rgb(c))
                 .border_2()
-                .border_color(rgb(if c == on { BLUE } else { 0xe5e5e6 }))
+                .border_color(if c == on { tc().accent } else { tc().line })
         }))
 }
 fn stepper(
@@ -72,7 +72,7 @@ fn stepper(
     row()
         .px(px(8.))
         .gap(px(4.))
-        .text_color(rgb(SECONDARY))
+        .text_color(tc().fg_muted)
         .child(label)
         .child(spacer())
         .child(
@@ -85,7 +85,7 @@ fn stepper(
             div()
                 .w(px(28.))
                 .text_center()
-                .text_color(rgb(INK))
+                .text_color(tc().fg)
                 .child(format!("{value:.0}")),
         )
         .child(
@@ -275,7 +275,7 @@ impl Workspace {
                     .h(h)
                     .min_h(px(24.))
                     .min_w(px(60.))
-                    .bg(white())
+                    .bg(tc().block)
                     .when(editor.field.font_size > 0., |e| {
                         e.text_size(px(editor.field.font_size * unit_now))
                     })
@@ -300,7 +300,7 @@ impl Workspace {
                     .top(t)
                     .min_w(px(160.))
                     .border_1()
-                    .border_color(rgb(BLUE))
+                    .border_color(tc().accent)
                     .bg(rgba(0xffffffcc))
                     .text_color(rgb(p.view.ink))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -324,7 +324,7 @@ impl Workspace {
                 .max_h(px(240.))
                 .id("field-choices")
                 .overflow_y_scroll()
-                .bg(white())
+                .bg(tc().raised)
                 .shadow_lg()
                 .rounded(px(8.))
                 .p(px(4.))
@@ -334,7 +334,7 @@ impl Workspace {
                 list = list.child(
                     pb(format!("Choice {i}"), PdfCmd::Choose(i), cx)
                         .px(px(8.))
-                        .when(field.selected == Some(i), |e| e.text_color(rgb(BLUE)))
+                        .when(field.selected == Some(i), |e| e.text_color(tc().accent_ink))
                         .child(label.clone()),
                 );
             }
@@ -404,7 +404,7 @@ impl Workspace {
             for r in boxes {
                 w.paint_quad(outline(
                     px_rect(b, size, [r[0] - 2., r[1] - 2., r[2] + 2., r[3] + 2.]),
-                    rgb(BLUE),
+                    tc().accent,
                     BorderStyle::Dashed,
                 ));
             }
@@ -419,7 +419,7 @@ impl Workspace {
                     b.origin + point(px(r[2] * unit), px(r[3] * unit)) - point(px(4.), px(4.));
                 w.paint_quad(fill(
                     Bounds::new(corner, gpui::size(px(8.), px(8.))),
-                    rgb(BLUE),
+                    tc().accent,
                 ));
             }
         }
@@ -521,7 +521,7 @@ impl Workspace {
                 div()
                     .px(px(8.))
                     .text_size(px(11.5))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child(note),
             );
         }
@@ -556,7 +556,7 @@ impl Workspace {
                                 .px(px(6.))
                                 .rounded(px(8.))
                                 .border_1()
-                                .border_color(rgb(if on { BLUE } else { 0xe5e5e6 }))
+                                .border_color(if on { tc().accent } else { tc().line })
                                 .when_some(picture, |e, image| {
                                     e.child(
                                         img(image)
@@ -602,7 +602,7 @@ impl Workspace {
                     pact(label, ico, PdfCmd::Sign(choice), cx)
                         .px(px(3.))
                         .gap(px(4.))
-                        .when(on, |e| e.bg(rgb(0xeaf0fc)).text_color(rgb(BLUE)))
+                        .when(on, |e| e.bg(tc().accent_soft).text_color(tc().accent_ink))
                 }),
             ),
         )
@@ -661,7 +661,9 @@ impl Workspace {
                     .h(px(28.))
                     .rounded(px(7.))
                     .cursor_pointer()
-                    .when(m == mode, |e| e.bg(rgb(0xe1e6f3)).text_color(rgb(BLUE)))
+                    .when(m == mode, |e| {
+                        e.bg(tc().accent_soft).text_color(tc().accent_ink)
+                    })
                     .child(label)
                     .on_click(cx.listener(move |a, _, w, cx| {
                         a.pad_update(w, cx, |pad| pad.mode = m);
@@ -681,8 +683,8 @@ impl Workspace {
             .h(px(PAD_H * 0.75))
             .rounded(px(8.))
             .border_1()
-            .border_color(rgb(0xd0d0d5))
-            .bg(white())
+            .border_color(tc().line)
+            .bg(tc().block)
             .relative()
             .cursor(CursorStyle::Crosshair)
             .on_mouse_down(
@@ -811,7 +813,7 @@ impl Workspace {
                 .cursor_pointer()
                 .bg(rgb(c))
                 .border_2()
-                .border_color(rgb(if c == pad.ink { BLUE } else { 0xe5e5e6 }))
+                .border_color(if c == pad.ink { tc().accent } else { tc().line })
                 .on_click(cx.listener(move |a, _, w, cx| a.pad_update(w, cx, |pad| pad.ink = c)))
         }));
         let tools = match mode {
@@ -852,7 +854,7 @@ impl Workspace {
                                         .justify_center()
                                         .rounded(px(8.))
                                         .border_1()
-                                        .border_color(rgb(if on { BLUE } else { 0xe5e5e6 }))
+                                        .border_color(if on { tc().accent } else { tc().line })
                                         .cursor_pointer()
                                         .child(match previews.get(i) {
                                             Some(image) => img(image.clone())
@@ -878,7 +880,7 @@ impl Workspace {
                         .px(px(10.))
                         .h(px(28.))
                         .rounded(px(7.))
-                        .bg(rgb(FIELD))
+                        .bg(tc().field)
                         .cursor_pointer()
                         .child("Choose picture…")
                         .on_click(cx.listener(|a, _, w, cx| a.pad_choose_picture(w, cx))),
@@ -905,7 +907,7 @@ impl Workspace {
             .p(px(16.))
             .gap(px(12.))
             .rounded(px(12.))
-            .bg(white())
+            .bg(tc().raised)
             .shadow_lg()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
@@ -913,7 +915,7 @@ impl Workspace {
                     .child(
                         div()
                             .text_size(px(15.))
-                            .text_color(rgb(INK))
+                            .text_color(tc().fg)
                             .child(format!("New {what}")),
                     )
                     .child(spacer())
@@ -940,8 +942,8 @@ impl Workspace {
                             .px(px(12.))
                             .h(px(30.))
                             .rounded(px(7.))
-                            .bg(rgb(if ready { BLUE } else { 0xb8c6e6 }))
-                            .text_color(white())
+                            .bg(if ready { tc().accent } else { tc().press })
+                            .text_color(tc().accent_fg)
                             .cursor_pointer()
                             .child("Save")
                             .on_click(cx.listener(|a, _, w, cx| a.pad_save(w, cx))),
@@ -954,7 +956,7 @@ impl Workspace {
             .justify_center()
             .items_start()
             .pt(px(40.))
-            .bg(rgba(0x00000020))
+            .bg(tc().scrim)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(dialog)
             .into_any_element()
@@ -1095,7 +1097,7 @@ impl Workspace {
             .overflow_scroll()
             .track_scroll(&p.view.image_scroll)
             .flex()
-            .bg(rgb(0xececee))
+            .bg(tc().field_hover)
             .on_scroll(cx.listener(|a, e: &ScrollEvent, w, cx| {
                 if e.modifiers.control || e.modifiers.platform {
                     let dy = f32::from(e.delta.pixel_delta(px(32.)).y);
@@ -1229,7 +1231,7 @@ impl Workspace {
             .h(px(32.))
             .px(px(12.))
             .text_size(px(12.))
-            .text_color(rgb(MUTED))
+            .text_color(tc().fg_faint)
             .child(format!(
                 "{width} × {height} · {} · {:.0}%",
                 p.format().to_uppercase(),
@@ -1415,7 +1417,7 @@ impl Workspace {
                 panel = panel.child(
                     div()
                         .px(px(8.))
-                        .text_color(rgb(MUTED))
+                        .text_color(tc().fg_faint)
                         .child(reading.status.clone()),
                 );
             }
@@ -1429,9 +1431,9 @@ impl Workspace {
                             .mx(px(6.))
                             .p(px(8.))
                             .rounded(px(8.))
-                            .bg(rgb(FIELD))
+                            .bg(tc().field)
                             .text_size(px(12.5))
-                            .text_color(rgb(INK))
+                            .text_color(tc().fg)
                             .child(text),
                     )
                     .when(!busy, |c| {
@@ -1475,8 +1477,8 @@ impl Workspace {
                                 pb("Done", PdfCmd::ReturnPicture, cx)
                                     .flex_1()
                                     .justify_center()
-                                    .bg(rgb(BLUE))
-                                    .text_color(white())
+                                    .bg(tc().accent)
+                                    .text_color(tc().accent_fg)
                                     .child("Done"),
                             )
                             .child(pact("Cancel", "X", PdfCmd::CancelPicture, cx)),

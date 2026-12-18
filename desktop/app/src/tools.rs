@@ -103,15 +103,16 @@ impl Workspace {
             return;
         };
         let ext = file::extension(tab.name());
-        let prompt = w.prompt(
-            PromptLevel::Info,
-            &format!("Open .{ext} files with Writan by default?"),
+        let mut ask = crate::prompt::Ask::confirm(
+            format!("Open .{ext} files with Writan by default?"),
             None,
-            &["Set default", "Cancel"],
-            cx,
+            "Set default",
+            false,
         );
+        ask.kind = crate::prompt::Kind::Info;
+        let prompt = crate::prompt::ask(ask, w, cx);
         cx.spawn_in(w, async move |this, cx| {
-            if !matches!(prompt.await, Ok(0)) {
+            if prompt.await != 1 {
                 return;
             }
             let answer = client::run(writan_services::defaults::set_default_apps(

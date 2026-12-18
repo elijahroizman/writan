@@ -423,12 +423,12 @@ impl Workspace {
                 .text_size(px(13.))
                 .when_some(choice, |d, choice| {
                     d.cursor_pointer()
-                        .hover(|s| s.bg(rgb(0xf1f1f2)))
+                        .hover(|s| s.bg(tc().field))
                         .on_click(cx.listener(move |a, _, w, cx| {
                             a.slide_cmd(crate::slides::SlideCmd::Spell(choice.clone()), w, cx)
                         }))
                 })
-                .when(id == usize::MAX, |d| d.text_color(rgb(0x8b8b93)))
+                .when(id == usize::MAX, |d| d.text_color(tc().fg_faint))
                 .child(label)
         };
         let mut list = div()
@@ -437,10 +437,10 @@ impl Workspace {
             .flex()
             .flex_col()
             .rounded(px(9.))
-            .bg(white())
+            .bg(tc().raised)
             .shadow_lg()
             .border_1()
-            .border_color(rgba(0x0000001a))
+            .border_color(tc().line)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if menu.suggestions.is_empty() {
             list = list.child(row("No Guesses Found".into(), None, usize::MAX));
@@ -453,7 +453,7 @@ impl Workspace {
             ));
         }
         let list = list
-            .child(div().h(px(1.)).my(px(4.)).bg(rgba(0x00000014)))
+            .child(div().h(px(1.)).my(px(4.)).bg(tc().selected))
             .child(row("Ignore Spelling".into(), Some(MenuChoice::Ignore), 100))
             .child(row("Learn Spelling".into(), Some(MenuChoice::Learn), 101));
         Some(

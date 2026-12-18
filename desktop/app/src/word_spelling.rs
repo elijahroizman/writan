@@ -2,6 +2,7 @@
 // (set `spelling`) a moment after typing stops, as src/engine/word/spelling.ts
 // does on main. Edits check only the top-level blocks the engine reports as
 // changed. The word being typed waits until the caret leaves it.
+use crate::theme::c as tc;
 use crate::{Context, File, Window, Workspace, document::Tab};
 use gpui::{prelude::*, *};
 use office_engine::pos::{Path, Pos, Selection};
@@ -651,11 +652,11 @@ impl Workspace {
                 .rounded(px(6.))
                 .text_size(px(13.))
                 .when_some(choice, |d, choice| {
-                    d.cursor_pointer().hover(|s| s.bg(rgb(0xf1f1f2))).on_click(
+                    d.cursor_pointer().hover(|s| s.bg(tc().field)).on_click(
                         cx.listener(move |a, _, w, cx| a.word_menu_choice(choice.clone(), w, cx)),
                     )
                 })
-                .when(id == usize::MAX, |d| d.text_color(rgb(0x8b8b93)))
+                .when(id == usize::MAX, |d| d.text_color(tc().fg_faint))
                 .child(label)
         };
         let mut list = div()
@@ -667,10 +668,10 @@ impl Workspace {
             .flex()
             .flex_col()
             .rounded(px(9.))
-            .bg(white())
+            .bg(tc().raised)
             .shadow_lg()
             .border_1()
-            .border_color(rgba(0x0000001a))
+            .border_color(tc().line)
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if menu.mark.is_some() {
@@ -685,13 +686,13 @@ impl Workspace {
                 ));
             }
             list = list
-                .child(div().h(px(1.)).my(px(4.)).bg(rgba(0x00000014)))
+                .child(div().h(px(1.)).my(px(4.)).bg(tc().selected))
                 .child(row("Ignore Spelling".into(), Some(MenuChoice::Ignore), 100))
                 .child(row("Learn Spelling".into(), Some(MenuChoice::Learn), 101));
         }
         if let Some(id) = &menu.history {
             if menu.mark.is_some() {
-                list = list.child(div().h(px(1.)).my(px(4.)).bg(rgba(0x00000014)));
+                list = list.child(div().h(px(1.)).my(px(4.)).bg(tc().selected));
             }
             list = list.child(row(
                 "History".into(),

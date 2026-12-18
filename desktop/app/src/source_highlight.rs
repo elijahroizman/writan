@@ -24,18 +24,22 @@ pub enum Token {
 }
 
 pub fn style(t: Token) -> HighlightStyle {
+    // Main's highlight.js colors: one palette for dark, a few darker for light.
+    let c = crate::theme::c();
+    let light = !c.dark;
+    let hex = |dark: u32, lite: u32| -> Hsla { rgb(if light { lite } else { dark }).into() };
     let (color, italic) = match t {
-        Token::Keyword => (0xa626a4, false),
-        Token::String => (0x50a14f, false),
-        Token::Number => (0x986801, false),
-        Token::Comment => (0x8b8b91, true),
-        Token::Function => (0x4078f2, false),
-        Token::Type => (0xc18401, false),
-        Token::Attr | Token::Variable => (0xc5762b, false),
-        Token::Meta => (0x66666d, false),
+        Token::Keyword => (hex(0xc678dd, 0xa626a4), false),
+        Token::String => (hex(0x98c379, 0x50a14f), false),
+        Token::Number => (hex(0xd19a66, 0x986801), false),
+        Token::Comment => (c.fg_faint, true),
+        Token::Function => (hex(0x61afef, 0x4078f2), false),
+        Token::Type => (hex(0xe5c07b, 0xc18401), false),
+        Token::Attr | Token::Variable => (hex(0xe5a052, 0xc5762b), false),
+        Token::Meta => (c.fg_muted, false),
     };
     HighlightStyle {
-        color: Some(rgb(color).into()),
+        color: Some(color),
         font_style: italic.then_some(FontStyle::Italic),
         ..Default::default()
     }
@@ -576,16 +580,29 @@ pub fn preview_code(lang: &str, source: &str) -> Vec<(Range<usize>, HighlightSty
 
 // ---- The Markdown source editor ----
 
-const FAINT: u32 = 0x8b8b91;
-const ACCENT: u32 = 0x2f6fec;
-const MUTED: u32 = 0x66666d;
+#[derive(Clone, Copy)]
+enum Ink {
+    Faint,
+    Accent,
+    Muted,
+    Code,
+}
 
-fn color(c: u32) -> HighlightStyle {
+fn color(ink: Ink) -> HighlightStyle {
+    let c = crate::theme::c();
     HighlightStyle {
-        color: Some(rgb(c).into()),
+        color: Some(match ink {
+            Ink::Faint => c.fg_faint,
+            Ink::Accent => c.accent_ink,
+            Ink::Muted => c.fg_muted,
+            Ink::Code => c.md_code,
+        }),
         ..Default::default()
     }
 }
+const FAINT: Ink = Ink::Faint;
+const ACCENT: Ink = Ink::Accent;
+const MUTED: Ink = Ink::Muted;
 
 #[derive(Clone, Default, PartialEq)]
 enum LineKind {
@@ -699,7 +716,7 @@ fn markdown_line(
         i += 1;
         i += line[i..].len() - line[i..].trim_start().len();
         base = HighlightStyle {
-            color: Some(rgb(MUTED).into()),
+            color: color(MUTED).color,
             font_style: Some(FontStyle::Italic),
             ..Default::default()
         };
@@ -780,7 +797,7 @@ fn inline(
                 let n = rest.bytes().take_while(|&c| c == b'`').count();
                 if let Some(j) = rest[n..].find(&rest[..n]) {
                     flush(out, plain, i);
-                    push(out, i..i + n + j + n, color(0x24292f));
+                    push(out, i..i + n + j + n, color(Ink::Code));
                     styled = Some(i + n + j + n);
                 }
             }
@@ -1071,7 +1088,7 @@ mod tests {
         };
         assert_eq!(style_of("Title").font_weight, Some(FontWeight::BOLD));
         assert_eq!(style_of("bold").font_weight, Some(FontWeight::BOLD));
-        assert_eq!(style_of("link").color, Some(rgb(ACCENT).into()));
+        assert_eq!(style_of("link").color, color(ACCENT).color);
         assert_eq!(style_of("fn main"), style(Token::Keyword));
         assert_eq!(style_of("Setext").font_weight, Some(FontWeight::BOLD));
         assert_eq!(style_of("Some"), HighlightStyle::default());

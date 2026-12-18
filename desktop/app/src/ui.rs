@@ -30,12 +30,6 @@ pub(crate) mod word_inspector;
 use super::*;
 use icons::icon;
 use office_engine::pos::{Pos, Selection};
-const MUTED: u32 = 0x8b8b93;
-const SECONDARY: u32 = 0x66666d;
-const PANEL: u32 = 0xf7f7f7;
-const FIELD: u32 = 0xf1f1f2;
-const BLUE: u32 = 0x2f66d8;
-const INK: u32 = 0x18181a;
 
 fn row() -> Div {
     div().flex().flex_row().items_center().flex_none()
@@ -49,7 +43,7 @@ fn spacer() -> Div {
 fn card(title: impl Into<SharedString>) -> Div {
     let title = title.into();
     col()
-        .bg(white())
+        .bg(tc().block)
         .rounded(px(11.))
         .px(px(6.))
         .pb(px(8.))
@@ -60,7 +54,7 @@ fn card(title: impl Into<SharedString>) -> Div {
                 .pt(px(6.))
                 .pl(px(6.))
                 .text_size(px(12.))
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .child(title),
         )
 }
@@ -93,17 +87,19 @@ fn color_wheel() -> Div {
 
 fn logo(size: f32) -> Div {
     let mut mark = div().relative().size(px(size));
+    // The sheets follow the theme's accent, as main's logo does.
+    let [left, front, back, right] = tc().logo;
     for (d, c) in [
-        ("M45 56 H67 L93 148 H71 Z", 0x7faaff),
-        ("M133 56 H155 L129 148 H107 Z", 0x2f66d8),
+        ("M45 56 H67 L93 148 H71 Z", left),
+        ("M133 56 H155 L129 148 H107 Z", right),
         (
             "M71 148 L89 88 H111 L129 148 H107 L100 124.7 L93 148 Z",
-            PANEL,
+            tc().panel,
         ),
-        ("M71 148 L89 88 H100 V124.7 L93 148 Z", 0x4f8cff),
-        ("M100 88 H111 L129 148 H107 L100 124.7 Z", 0x3b74ea),
+        ("M71 148 L89 88 H100 V124.7 L93 148 Z", front),
+        ("M100 88 H111 L129 148 H107 L100 124.7 Z", back),
     ] {
-        mark=mark.child(svg().absolute().inset_0().size_full().data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="40 42 120 120"><path d="{d}" stroke="black" stroke-linejoin="round" stroke-width="4"/></svg>"#).as_bytes()).text_color(rgb(c)));
+        mark=mark.child(svg().absolute().inset_0().size_full().data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="40 42 120 120"><path d="{d}" stroke="black" stroke-linejoin="round" stroke-width="4"/></svg>"#).as_bytes()).text_color(c));
     }
     mark
 }
@@ -115,8 +111,8 @@ fn button(cmd: impl Into<String>, cx: &Context<Workspace>) -> Button {
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()
-        .text_color(rgb(SECONDARY))
-        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+        .text_color(tc().fg_muted)
+        .hover(|s| s.bg(tc().hover).text_color(tc().fg))
         .on_click(cx.listener(move |a, _, w, cx| a.action(&cmd, w, cx)))
 }
 fn tool(cmd: &'static str, name: &'static str, cx: &Context<Workspace>) -> Button {
@@ -128,19 +124,19 @@ fn tool(cmd: &'static str, name: &'static str, cx: &Context<Workspace>) -> Butto
 fn field(cmd: &'static str, label: impl Into<SharedString>, cx: &Context<Workspace>) -> Button {
     button(cmd, cx)
         .h(px(30.))
-        .bg(rgb(FIELD))
-        .text_color(rgb(INK))
+        .bg(tc().field)
+        .text_color(tc().fg)
         .px(px(11.))
         .justify_between()
         .child(label.into())
-        .child(icon("ChevronDown").size(px(14.)).text_color(rgb(MUTED)))
+        .child(icon("ChevronDown").size(px(14.)).text_color(tc().fg_faint))
 }
 fn item(cmd: &'static str, name: &'static str, cx: &Context<Workspace>) -> Button {
     button(cmd, cx)
         .flex_1()
         .px(px(7.))
         .gap(px(8.))
-        .child(icon(name).text_color(rgb(MUTED)))
+        .child(icon(name).text_color(tc().fg_faint))
         .child(cmd)
 }
 impl Workspace {
@@ -182,7 +178,7 @@ impl Workspace {
                 .h(px(34.))
                 .justify_center()
                 .when(home, |s| {
-                    s.bg(rgb(PANEL)).rounded_t(px(10.)).rounded_b(px(0.))
+                    s.bg(tc().panel).rounded_t(px(10.)).rounded_b(px(0.))
                 })
                 .child(logo(16.)),
         );
@@ -206,17 +202,16 @@ impl Workspace {
                     .pr(px(5.))
                     .gap(px(8.))
                     .cursor_pointer()
-                    .when(active, |s| s.bg(rgb(PANEL)))
+                    .when(active, |s| s.bg(tc().panel))
                     .when(!active, |s| {
-                        s.text_color(rgb(SECONDARY))
-                            .hover(|s| s.bg(rgba(0x00000008)))
+                        s.text_color(tc().fg_muted).hover(|s| s.bg(tc().hover))
                     })
                     .on_click(cx.listener(move |a, _, w, cx| {
                         if !a.busy {
                             a.activate(i, w, cx)
                         }
                     }))
-                    .child(icon(t.icon()).text_color(rgb(SECONDARY)))
+                    .child(icon(t.icon()).text_color(tc().fg_muted))
                     .child(div().max_w(px(170.)).truncate().child(t.title()))
                     .child(
                         row()
@@ -226,9 +221,9 @@ impl Workspace {
                             })
                             .size(px(18.))
                             .justify_center()
-                            .text_color(rgb(MUTED))
+                            .text_color(tc().fg_faint)
                             .rounded(px(5.))
-                            .hover(|s| s.bg(rgba(0x0000000e)))
+                            .hover(|s| s.bg(tc().hover))
                             .on_click(cx.listener(move |a, _, w, cx| {
                                 cx.stop_propagation();
                                 if !a.busy {
@@ -246,7 +241,11 @@ impl Workspace {
         }
         bar = bar
             .child(tabs)
-            .child(tool("New", "Plus", cx).ml(px(10.)).text_color(rgb(MUTED)))
+            .child(
+                tool("New", "Plus", cx)
+                    .ml(px(10.))
+                    .text_color(tc().fg_faint),
+            )
             .child(
                 spacer()
                     .h_full()
@@ -261,11 +260,11 @@ impl Workspace {
         if !home {
             bar = bar
                 .children(self.autosave_chip(cx))
-                .child(tool("Save", "Save", cx).text_color(rgb(MUTED)))
+                .child(tool("Save", "Save", cx).text_color(tc().fg_faint))
         }
         bar = bar.child(
             tool("About", "CircleArrowUp", cx)
-                .text_color(rgb(MUTED))
+                .text_color(tc().fg_faint)
                 .mx(px(4.)),
         );
         if !home {
@@ -274,8 +273,8 @@ impl Workspace {
             {
                 bar = bar.child(
                     button("Share", cx)
-                        .bg(rgba(0x0000000c))
-                        .text_color(rgb(INK))
+                        .bg(tc().hover)
+                        .text_color(tc().fg)
                         .px(px(11.))
                         .mr(px(10.))
                         .child(self.tabs[self.active].sharing_label()),
@@ -284,7 +283,7 @@ impl Workspace {
             for (i, n) in ["PanelLeft", "PanelRight"].into_iter().enumerate() {
                 bar = bar.child(
                     tool(n, n, cx).when(self.visible(w.viewport_size().width)[i], |s| {
-                        s.text_color(rgb(INK))
+                        s.text_color(tc().fg)
                     }),
                 );
             }
@@ -306,7 +305,7 @@ impl Workspace {
                     .size(px(44.))
                     .rounded(px(10.))
                     .border_1()
-                    .border_color(rgba(0x00000012))
+                    .border_color(tc().line)
                     .justify_center()
                     .child(logo(30.)),
             )
@@ -319,13 +318,13 @@ impl Workspace {
                     .px(px(10.))
                     .rounded(px(12.))
                     .border_1()
-                    .border_color(rgba(0x00000012))
-                    .bg(rgb(0xececec))
+                    .border_color(tc().line)
+                    .bg(tc().chrome)
                     .child(
                         button("Command palette", cx)
                             .flex_1()
                             .gap(px(10.))
-                            .text_color(rgb(MUTED))
+                            .text_color(tc().fg_faint)
                             .child(icon("Search"))
                             .child("Search files and commands")
                             .child(spacer())
@@ -361,7 +360,7 @@ impl Workspace {
                     .max_w(px(900.))
                     .w(relative(0.8))
                     .gap(px(10.))
-                    .text_color(rgb(MUTED))
+                    .text_color(tc().fg_faint)
                     .child("Recent")
                     .when(self.prefs.recent.is_empty(), |e| {
                         e.child(
@@ -370,7 +369,7 @@ impl Workspace {
                                 .h(px(100.))
                                 .rounded(px(12.))
                                 .border_1()
-                                .border_color(rgba(0x00000012))
+                                .border_color(tc().line)
                                 .child("Files and folders you open show up here."),
                         )
                     })
@@ -391,7 +390,7 @@ impl Workspace {
         );
         let body = col()
             .rounded(px(10.))
-            .bg(white())
+            .bg(tc().raised)
             .shadow_lg()
             .p(px(8.))
             .gap(px(4.))
@@ -402,7 +401,7 @@ impl Workspace {
                 .flex()
                 .justify_center()
                 .items_center()
-                .bg(rgba(0x00000020))
+                .bg(tc().scrim)
                 .child(self.blocks_panel(body, cx));
         }
         if self.menu == tex_ui::INSTALL_MENU || self.menu == tex_ui::REMOVE_MENU {
@@ -416,7 +415,7 @@ impl Workspace {
                 .justify_center()
                 .items_start()
                 .pt(px(80.))
-                .bg(rgba(0x00000020))
+                .bg(tc().scrim)
                 .child(dialog);
         }
         if self.menu == "TeX engine" {
@@ -427,7 +426,7 @@ impl Workspace {
                 .flex()
                 .justify_center()
                 .items_center()
-                .bg(rgba(0x00000020))
+                .bg(tc().scrim)
                 .child(self.shortcuts(body, cx));
         }
         if let Some((name, input, second)) = &self.dialog {
@@ -448,7 +447,7 @@ impl Workspace {
                 .flex()
                 .justify_center()
                 .items_center()
-                .bg(rgba(0x00000020))
+                .bg(tc().scrim)
                 .child(
                     dialog.child(
                         row()
@@ -458,8 +457,8 @@ impl Workspace {
                             .child(
                                 button("Apply", cx)
                                     .px(px(10.))
-                                    .bg(rgb(BLUE))
-                                    .text_color(white())
+                                    .bg(tc().accent)
+                                    .text_color(tc().accent_fg)
                                     .child("Apply"),
                             ),
                     ),
@@ -733,7 +732,7 @@ impl Render for Workspace {
             .mx(px(8.))
             .mb(px(8.))
             .rounded(px(14.))
-            .bg(rgb(PANEL))
+            .bg(tc().panel)
             .overflow_hidden();
         if let Some(folder) = self.folder.as_ref().filter(|f| f.visible && !focus) {
             let mut pane = col()
@@ -774,7 +773,7 @@ impl Render for Workspace {
                         .px(px(6.))
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .hover(|s| s.bg(white()))
+                        .hover(|s| s.bg(tc().block))
                         .child(icon(if *dir { "FolderOpen" } else { "FileText" }))
                         .child(div().truncate().child(label))
                         .on_click(
@@ -871,21 +870,23 @@ impl Render for Workspace {
         col()
             .size_full()
             .relative()
-            .bg(rgb(0xececec))
-            .text_color(rgb(INK))
+            .bg(tc().chrome)
+            .text_color(tc().fg)
             .font_family("Inter")
             .text_size(px(13.))
             .line_height(px(18.))
             .track_focus(&self.focus)
-            .when(self.sheet_ref().is_some(), |d| {
-                d.key_context(sheet::GRID_CONTEXT)
-            })
+            // Tab moves between a dialog's buttons, not the grid's cells.
+            .when(
+                self.sheet_ref().is_some() && !crate::prompt::open(cx),
+                |d| d.key_context(sheet::GRID_CONTEXT),
+            )
             .on_action(cx.listener(|a, _: &sheet::GridTab, w, cx| a.sheet_grid_tab(false, w, cx)))
             .on_action(
                 cx.listener(|a, _: &sheet::GridTabBack, w, cx| a.sheet_grid_tab(true, w, cx)),
             )
             .on_action(cx.listener(|this, command: &menus::Command, w, cx| {
-                if this.dialog.is_none() {
+                if this.dialog.is_none() && !crate::prompt::open(cx) {
                     this.action(command.0, w, cx);
                 }
             }))
@@ -923,7 +924,7 @@ impl Render for Workspace {
                             .top(px(0.))
                             .left(px(0.))
                             .right(px(0.))
-                            .bg(rgb(0xececec))
+                            .bg(tc().chrome)
                             .opacity(0.)
                             .hover(|s| s.opacity(1.)),
                     )
@@ -943,7 +944,7 @@ impl Render for Workspace {
                         .max_w(relative(0.85))
                         .rounded(px(9.))
                         .shadow_lg()
-                        .bg(white())
+                        .bg(tc().raised)
                         .p(px(10.))
                         .child(self.status.clone())
                         .child(tool("Dismiss", "X", cx)),
@@ -953,6 +954,7 @@ impl Render for Workspace {
                 d.child(self.palette_layer(p, w, cx))
             })
             .children(self.word_layer(cx))
+            .children(crate::prompt::layer(w, cx))
     }
 }
 impl Workspace {
@@ -971,10 +973,9 @@ impl Workspace {
                 .h(px(24.))
                 .justify_center()
                 .rounded(px(6.))
-                .text_color(rgb(SECONDARY))
+                .text_color(tc().fg_muted)
         };
-        let control =
-            |id: &'static str| item(id).cursor_pointer().hover(|s| s.bg(rgba(0x0000000d)));
+        let control = |id: &'static str| item(id).cursor_pointer().hover(|s| s.bg(tc().hover));
         let step = |id: &'static str, action: Step| {
             if bar.matches.count == 0 {
                 item(id).opacity(0.4)
@@ -995,7 +996,7 @@ impl Workspace {
             .occlude()
             .rounded(px(12.))
             .shadow_lg()
-            .bg(white())
+            .bg(tc().raised)
             .p(px(4.))
             .pl(px(6.))
             .gap(px(2.))
@@ -1030,7 +1031,7 @@ impl Workspace {
                             .pr(px(4.))
                             .text_size(px(12.))
                             .text_right()
-                            .text_color(rgb(MUTED))
+                            .text_color(tc().fg_faint)
                             .child(count),
                     )
                     .child(
