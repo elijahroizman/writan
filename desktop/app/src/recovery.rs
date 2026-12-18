@@ -461,6 +461,58 @@ mod tests {
         Ok(())
     }
 
+    /// Every real Word file in tests/stress/samples that opens: edits, an
+    /// equation, a crash copy with its journal, recovery, and a save that
+    /// reopens with the same text.
+    #[test]
+    fn real_documents_recover_and_round_trip() -> Result<()> {
+        use crate::document::Tab;
+        use office_core::model::blocks_text;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/stress/samples");
+        let mut opened = 0;
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_none_or(|e| e != "docx") {
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            // Broken, encrypted and renamed files refuse to open; none may panic.
+            let Ok(mut t) = Tab::open(&path) else {
+                continue;
+            };
+            opened += 1;
+            let temp = tempfile::tempdir()?;
+            let root = temp.path();
+            t.finish_progressive(&mut office_engine::measure::FixedMeasurer::default());
+            t.doc.insert_text("Recovered edit ");
+            checkpoint_word(&mut t, root)?;
+            let spec = crate::word_commands::Spec {
+                latex: "x^2+1".into(),
+                display: false,
+                font_size_pt: 11.,
+                color: "#C00000".into(),
+            };
+            let _ = crate::word_commands::equation(&mut t.doc, &spec, false);
+            t.doc.insert_text(" and more");
+            checkpoint_word(&mut t, root)?;
+            let want = blocks_text(t.doc.body());
+            assert!(want.contains("Recovered edit"), "{name}");
+            let saved = t.bytes()?;
+
+            drop(t.draft.file.take());
+            let snapshot = pending(root)?.pop().unwrap();
+            let mut back = Tab::open(&snapshot.path)?;
+            replay(&mut back, &snapshot)?;
+            assert_eq!(blocks_text(back.doc.body()), want, "{name} recovered");
+            snapshot.remove()?;
+
+            let again = Tab::from_bytes(Path::new(&name), saved.into())?;
+            assert_eq!(blocks_text(again.doc.body()), want, "{name} saved");
+        }
+        assert!(opened >= 10, "only {opened} samples opened");
+        Ok(())
+    }
+
     #[test]
     fn many_changes_write_the_word_file_whole_again() -> Result<()> {
         let temp = tempfile::tempdir()?;

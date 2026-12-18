@@ -213,10 +213,57 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn local(ms: u64) -> Option<jiff::Zoned> {
-    jiff::Timestamp::from_millisecond(ms as i64)
-        .ok()
-        .map(|t| t.to_zoned(jiff::tz::TimeZone::system()))
+/// The local time at `ms`, from the system's time zone.
+fn local(ms: u64) -> Option<time::OffsetDateTime> {
+    let at = time::OffsetDateTime::from_unix_timestamp((ms / 1000) as i64).ok()?;
+    let offset = time::UtcOffset::from_whole_seconds(utc_offset(at.unix_timestamp())).ok()?;
+    Some(at.to_offset(offset))
+}
+
+/// Seconds east of UTC at unix time `secs`, as the system's time zone has it.
+#[cfg(unix)]
+fn utc_offset(secs: i64) -> i32 {
+    let t = secs as libc::time_t;
+    // SAFETY: localtime_r writes only into `tm`, which outlives the call.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&t, &mut tm) }.is_null() {
+        return 0;
+    }
+    tm.tm_gmtoff as i32
+}
+
+#[cfg(windows)]
+fn utc_offset(secs: i64) -> i32 {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{
+        FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime,
+    };
+    // FILETIME counts 100 ns from 1601.
+    let ticks = |s: i64| ((s + 11_644_473_600) * 10_000_000) as u64;
+    let split = |t: u64| FILETIME {
+        dwLowDateTime: t as u32,
+        dwHighDateTime: (t >> 32) as u32,
+    };
+    let join = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    // SAFETY: each call reads and writes only the structures passed to it.
+    unsafe {
+        let utc_file = split(ticks(secs));
+        let mut utc: SYSTEMTIME = std::mem::zeroed();
+        let mut here: SYSTEMTIME = std::mem::zeroed();
+        let mut here_file: FILETIME = std::mem::zeroed();
+        if FileTimeToSystemTime(&utc_file, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut here) == 0
+            || SystemTimeToFileTime(&here, &mut here_file) == 0
+        {
+            return 0;
+        }
+        ((join(here_file) as i64 - join(utc_file) as i64) / 10_000_000) as i32
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn utc_offset(_: i64) -> i32 {
+    0
 }
 
 const MONTHS: [&str; 12] = [
@@ -238,10 +285,10 @@ pub fn day_name(ms: u64) -> String {
     if d.date() == now.date() {
         return "Today".into();
     }
-    if now.date().yesterday().ok() == Some(d.date()) {
+    if now.date().previous_day() == Some(d.date()) {
         return "Yesterday".into();
     }
-    let month = MONTHS[d.month() as usize - 1];
+    let month = MONTHS[u8::from(d.month()) as usize - 1];
     if d.year() == now.year() {
         format!("{} {month}", d.day())
     } else {
@@ -1562,6 +1609,19 @@ impl Workspace {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn times_read_in_the_system_time_zone() {
+        let now = now_ms();
+        assert!(when_of(now).starts_with("today at "), "{}", when_of(now));
+        assert_eq!(day_name(now - 86_400_000 * 400).split(' ').count(), 3);
+        let at = time_of(now);
+        let (h, m) = at.split_once(':').unwrap();
+        assert!(h.parse::<u8>().unwrap() < 24 && m.len() == 2);
+        // Whole minutes east of UTC, within a day.
+        let offset = utc_offset((now / 1000) as i64);
+        assert!(offset.abs() < 86_400);
+    }
 
     fn version(id: &str, time: u64, source: &str) -> Version {
         Version {

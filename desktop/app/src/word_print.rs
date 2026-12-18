@@ -153,10 +153,11 @@ impl Workspace {
 /// chooses the printer and settings, and the portal prints the PDF.
 #[cfg(target_os = "linux")]
 mod portal {
-    use ashpd::desktop::print::{
-        PageSetup, PreparePrintOptions, PrintOptions, PrintProxy, Settings,
-    };
+    use futures_lite::StreamExt;
+    use std::collections::HashMap;
+    use std::os::fd::AsFd;
     use std::path::PathBuf;
+    use zbus::zvariant::{Fd, OwnedValue, Value};
 
     pub enum Failure {
         Unavailable,
@@ -164,53 +165,94 @@ mod portal {
         Other(String),
     }
 
-    fn cancelled(e: &ashpd::Error) -> bool {
-        matches!(
-            e,
-            ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)
-        )
+    const DESKTOP: &str = "org.freedesktop.portal.Desktop";
+    const PATH: &str = "/org/freedesktop/portal/desktop";
+    const PRINT: &str = "org.freedesktop.portal.Print";
+
+    type Options<'a> = HashMap<&'static str, Value<'a>>;
+
+    fn other(e: impl std::fmt::Display) -> Failure {
+        Failure::Other(e.to_string())
     }
 
-    pub async fn print(title: String, path: PathBuf) -> Result<(), Failure> {
-        let proxy = PrintProxy::new().await.map_err(|_| Failure::Unavailable)?;
-        let prepared = proxy
-            .prepare_print(
-                None,
-                &title,
-                Settings::default(),
-                PageSetup::default(),
-                PreparePrintOptions::default().set_modal(true),
-            )
+    /// A handle token of our own, so the request's path is known before the
+    /// call and its answer can't be missed.
+    fn token() -> String {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("writan{}_{n}", std::process::id())
+    }
+
+    /// Calls a Print portal method and waits for its request's Response.
+    async fn ask<B>(
+        bus: &zbus::Connection,
+        method: &str,
+        token: &str,
+        body: &B,
+    ) -> Result<HashMap<String, OwnedValue>, Failure>
+    where
+        B: serde::Serialize + zbus::zvariant::DynamicType,
+    {
+        let sender = bus.unique_name().ok_or(Failure::Unavailable)?;
+        let sender = sender.trim_start_matches(':').replace('.', "_");
+        let path = format!("{PATH}/request/{sender}/{token}");
+        let request = zbus::Proxy::new(bus, DESKTOP, path, "org.freedesktop.portal.Request")
             .await
-            .map_err(|_| Failure::Unavailable)?
-            .response()
-            .map_err(|e| {
-                if cancelled(&e) {
-                    Failure::Cancelled
-                } else {
-                    Failure::Other(e.to_string())
-                }
+            .map_err(other)?;
+        let mut answers = request.receive_signal("Response").await.map_err(other)?;
+        bus.call_method(Some(DESKTOP), PATH, Some(PRINT), method, body)
+            .await
+            .map_err(|e| match method {
+                // No portal, or one without printing.
+                "PreparePrint" => Failure::Unavailable,
+                _ => other(e),
             })?;
-        let file = std::fs::File::open(&path).map_err(|e| Failure::Other(e.to_string()))?;
-        proxy
-            .print(
-                None,
-                &title,
-                &file,
-                PrintOptions::default()
-                    .set_token(prepared.token)
-                    .set_modal(true),
-            )
+        let answer = answers.next().await.ok_or(Failure::Cancelled)?;
+        let (code, results): (u32, HashMap<String, OwnedValue>) =
+            answer.body().deserialize().map_err(other)?;
+        match code {
+            0 => Ok(results),
+            1 => Err(Failure::Cancelled),
+            _ => Err(Failure::Other("The print dialog closed".into())),
+        }
+    }
+
+    /// The portal's print dialog, then the PDF at `path` printed with its settings.
+    pub async fn print(title: String, path: PathBuf) -> Result<(), Failure> {
+        let bus = zbus::Connection::session()
             .await
-            .map_err(|e| Failure::Other(e.to_string()))?
-            .response()
-            .map_err(|e| {
-                if cancelled(&e) {
-                    Failure::Cancelled
-                } else {
-                    Failure::Other(e.to_string())
-                }
-            })
+            .map_err(|_| Failure::Unavailable)?;
+        let handle = token();
+        let options: Options = HashMap::from([
+            ("handle_token", Value::from(handle.as_str())),
+            ("modal", Value::from(true)),
+        ]);
+        let prepared = ask(
+            &bus,
+            "PreparePrint",
+            &handle,
+            &("", title.as_str(), Options::new(), Options::new(), options),
+        )
+        .await?;
+        let job = prepared
+            .get("token")
+            .and_then(|v| v.downcast_ref::<u32>().ok())
+            .ok_or_else(|| Failure::Other("The print dialog sent no settings".into()))?;
+        let file = std::fs::File::open(&path).map_err(other)?;
+        let handle = token();
+        let options: Options = HashMap::from([
+            ("handle_token", Value::from(handle.as_str())),
+            ("modal", Value::from(true)),
+            ("token", Value::from(job)),
+        ]);
+        ask(
+            &bus,
+            "Print",
+            &handle,
+            &("", title.as_str(), Fd::from(file.as_fd()), options),
+        )
+        .await
+        .map(|_| ())
     }
 }
 

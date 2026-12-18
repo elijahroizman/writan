@@ -125,9 +125,15 @@ impl Workspace {
             let _ = weak.update(cx, |a, cx| {
                 a.autosave_at = None;
                 let now = Instant::now();
+                let wait = Duration::from_secs(a.prefs.autosave_delay);
                 for i in 0..a.tabs.len() {
                     if a.tabs[i].autosave_mut().due.is_some_and(|d| d <= now) {
-                        a.autosave(i, cx);
+                        // Mid-entry: try again after the delay, as main's retryWhenIdle.
+                        if a.autosave_busy(i) {
+                            a.tabs[i].autosave_mut().due = Some(now + wait);
+                        } else {
+                            a.autosave(i, cx);
+                        }
                     }
                 }
                 // Draws again, which schedules what is still waiting.
@@ -135,6 +141,15 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Whether tab `i` is in the middle of an entry that a save would cut
+    /// short: a word being composed with an input method, or a cell being typed.
+    fn autosave_busy(&self, i: usize) -> bool {
+        match &self.tabs[i] {
+            File::Word(t) => t.marked.is_some(),
+            File::Other(n) => matches!(&n.model, Model::Sheet(s) if s.edit.is_some()),
+        }
     }
 
     /// Saves tab `i` if autosave covers it and it has changes. Answers whether it has none left.

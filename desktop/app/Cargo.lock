@@ -9591,19 +9591,19 @@ name = "writan"
 version = "1.1.0"
 dependencies = [
  "anyhow",
- "ashpd",
  "async-channel",
  "blake3",
  "brotli",
  "brotli-decompressor 6.4.2",
  "dirs",
+ "futures-lite",
  "gpui",
  "gpui-base",
  "gpui-component",
  "gpui_platform",
  "hayro",
  "image",
- "jiff 0.2.46",
+ "libc",
  "log",
  "lopdf",
  "objc2 0.6.5",
@@ -9630,6 +9630,7 @@ dependencies = [
  "writan-services",
  "writan-spelling",
  "wuff",
+ "zbus",
  "zip 4.6.1",
 ]
 

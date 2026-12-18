@@ -18,8 +18,6 @@ writan-spelling = { path = "../spelling" }
 writan-history = { path = "../history" }
 dirs = "6"
 time = { version = "0.3", features = ["local-offset"] }
-# Already in the binary through GPUI; local times for version history.
-jiff = "0.2.46"
 url = "2"
 tokio = { version = "1", features = ["sync","time"] }
 serde = { version = "1", features = ["derive"] }
@@ -52,11 +50,16 @@ async-channel = "2"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_UI_Controls_Dialogs"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Time", "Win32_UI_Controls_Dialogs"] }
+
+[target.'cfg(unix)'.dependencies]
+# Already in the binary; the system's time zone for version history.
+libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Already in the binary through GPUI; the print portal for Print.
-ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "print"] }
+# Already in the binary through GPUI's accessibility; the print portal for Print.
+zbus = { version = "5.19", default-features = false, features = ["async-io"] }
+futures-lite = "2"
 
 [profile.dev]
 debug = 0
