@@ -8,7 +8,13 @@ impl Workspace {
             return;
         };
         let Model::Picture(p) = &n.model else { return };
-        let image = p.image.clone();
+        let image = match p.page_picture(p.page) {
+            Ok(image) => image,
+            Err(e) => {
+                self.status = e.to_string();
+                return cx.notify();
+            }
+        };
         let work = cx
             .background_executor()
             .spawn(async move { image.recognize() });

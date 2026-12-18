@@ -11,6 +11,9 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
     if base.with_added_extension("pptx").exists() {
         return deck(base, window, cx);
     }
+    if base.with_added_extension("pdf").exists() {
+        return crate::probe_pdf::start(base, window, cx);
+    }
     let file = move |ext: &str| base.with_added_extension(ext);
     cx.on_next_frame(window, move |app, w, cx| {
         let t = Instant::now();

@@ -289,10 +289,7 @@ fn attach(tab: &mut File, path: &std::path::Path, pdf: bool) -> Result<()> {
     }) = tab.native()
         && p.pdf()
     {
-        image::guess_format(&bytes)?;
-        p.tool = annotation::Tool::Image;
-        p.pending = Some(annotation::Mark::Image(bytes));
-        return Ok(());
+        return crate::pdf_view::place_image(p, &bytes);
     }
     if let File::Word(t) = tab {
         return t.insert_picture(bytes);

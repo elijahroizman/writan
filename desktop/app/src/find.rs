@@ -92,6 +92,8 @@ fn version(n: &Native) -> Option<[u64; 5]> {
     match &n.model {
         Model::Sheet(v) => Some([v.revision(), 0, 0, 0, 0]),
         Model::Slides(v) => Some(v.versions()),
+        Model::Picture(p) if p.pdf() => Some([p.revision, 1, 0, 0, 0]),
+        Model::Picture(p) => Some([p.revision, 2, p.view.reading.rev, 0, 0]),
         _ => None,
     }
 }
@@ -146,6 +148,47 @@ impl Matches {
                     v.select(i, cell, cell);
                     n.reveal_cell(viewport);
                 }
+            }
+            // PDF text can't be replaced. The current match becomes the selection.
+            Model::Picture(p) if p.pdf() => {
+                let count = if matches!(step, Step::Search | Step::Refresh) {
+                    p.find(q)
+                } else {
+                    p.hits.len()
+                };
+                // A new search starts at the first match from the current page.
+                let first = p.first_hit();
+                self.advance(step, count);
+                if matches!(step, Step::Search) {
+                    self.index = first.min(count.saturating_sub(1));
+                }
+                if !matches!(step, Step::Refresh) && count > 0 {
+                    let _ = p.show_hit(self.index);
+                    if let Some(pages) = &mut n.pages {
+                        let page = p.page;
+                        let top = p
+                            .hit_boxes(page)
+                            .iter()
+                            .find(|b| b.1)
+                            .map_or(0., |b| b.0[1]);
+                        pages.reveal(page, top);
+                    }
+                }
+            }
+            // A picture's words come from reading it, which starts the
+            // first time Find needs them.
+            Model::Picture(p) => {
+                let geometry = p.geometry();
+                p.view.reading.query = q.to_string();
+                p.view.reading.matches = match p.view.reading.current(&geometry) {
+                    Some(read) => read.find(q),
+                    None => {
+                        p.view.reading.wanted = !q.trim().is_empty();
+                        vec![]
+                    }
+                };
+                self.advance(step, p.view.reading.matches.len());
+                p.view.reading.current = self.index;
             }
             _ => return,
         }
@@ -239,6 +282,11 @@ impl Workspace {
             && let Some(tab) = self.tabs.get_mut(self.active).and_then(File::word_mut)
         {
             tab.doc.set_marks("search", Vec::new());
+        }
+        if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
+            && let Model::Picture(p) = &mut n.model
+        {
+            p.clear_hits();
         }
     }
 

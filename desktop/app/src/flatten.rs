@@ -71,7 +71,10 @@ fn page(pdf: &mut Document, id: ObjectId) -> Result<()> {
     let mut content = String::from("Q\n");
     let mut number = 0;
     for item in p.get_deref(b"Annots", pdf)?.as_array()? {
-        let mark = pdf.dereference(item)?.1.as_dict()?;
+        // A damaged file can list annotations it no longer has.
+        let Ok(mark) = pdf.dereference(item).and_then(|(_, o)| o.as_dict()) else {
+            continue;
+        };
         let kind = mark.get_deref(b"Subtype", pdf)?.as_name()?;
         let flags = mark.get(b"F").and_then(Object::as_i64).unwrap_or(0);
         let print = flags & 4 != 0;
@@ -88,17 +91,34 @@ fn page(pdf: &mut Document, id: ObjectId) -> Result<()> {
         if rect[0] == rect[2] || rect[1] == rect[3] {
             continue;
         }
-        let normal = mark
+        // As in PDFium, which main flattens with, a mark without an
+        // appearance has nothing to draw. Filled fields got theirs above.
+        let Some(normal) = mark
             .get_deref(b"AP", pdf)
-            .context("Visible mark has no appearance")?
-            .as_dict()?
-            .get(b"N")?;
+            .ok()
+            .and_then(|ap| ap.as_dict().ok())
+            .and_then(|ap| ap.get(b"N").ok())
+        else {
+            continue;
+        };
         let (mut oid, mut form) = pdf.dereference(normal)?;
         if let Object::Dictionary(states) = form {
-            let state = mark.get_deref(b"AS", pdf)?.as_name()?;
-            (oid, form) = pdf.dereference(states.get(state)?)?;
+            // A state with no drawing of its own, such as an unticked box
+            // without an Off appearance, draws nothing.
+            let Some(state) = mark
+                .get_deref(b"AS", pdf)
+                .ok()
+                .and_then(|s| s.as_name().ok())
+                .and_then(|s| states.get(s).ok())
+            else {
+                continue;
+            };
+            (oid, form) = pdf.dereference(state)?;
         }
-        let form_id = oid.context("Missing appearance stream")?;
+        let Some(form_id) = oid else { continue };
+        if !matches!(form, Object::Stream(_)) {
+            continue;
+        }
         let dict = &form.as_stream()?.dict;
         let bbox = numbers(pdf, dict.get_deref(b"BBox", pdf)?)?;
         let matrix = if dict.has(b"Matrix") {
@@ -144,41 +164,78 @@ fn page(pdf: &mut Document, id: ObjectId) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn copy(bytes: &[u8]) -> Result<Vec<u8>> {
     let mut pdf = Document::load_mem(bytes)?;
-    let catalog = pdf.catalog()?;
-    if catalog.has(b"AcroForm") {
-        let form = catalog.get_deref(b"AcroForm", &pdf)?.as_dict()?;
-        ensure!(
-            !form.has(b"XFA") && !matches!(form.get(b"NeedAppearances"), Ok(Object::Boolean(true))),
-            "This form requires new field appearances"
-        );
-    }
-    for (index, id) in pdf.get_pages() {
-        page(&mut pdf, id)
-            .with_context(|| format!("Cannot flatten page {index} without losing visible marks"))?;
-    }
-    pdf.catalog_mut()?.remove(b"AcroForm");
-    pdf.prune_objects();
+    flatten(&mut pdf)?;
     let mut out = vec![];
     pdf.save_to(&mut out)?;
     Ok(out)
 }
+
+/// Makes every visible annotation and field part of its page.
+pub fn flatten(pdf: &mut Document) -> Result<()> {
+    // Filled fields without an appearance, or a form that asks readers to
+    // draw its fields again, get appearances first so their values stay.
+    let redraw_all = pdf
+        .catalog()?
+        .get_deref(b"AcroForm", pdf)
+        .ok()
+        .and_then(|f| f.as_dict().ok())
+        .is_some_and(|f| matches!(f.get(b"NeedAppearances"), Ok(Object::Boolean(true))));
+    let widgets = pdf
+        .objects
+        .iter()
+        .filter_map(|(id, o)| {
+            let d = o.as_dict().ok()?;
+            let widget = d.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Widget");
+            (widget && (redraw_all || !d.has(b"AP"))).then_some(*id)
+        })
+        .collect::<Vec<_>>();
+    for id in widgets {
+        // A field that can't be drawn keeps the appearance it had.
+        let _ = crate::forms::redraw(pdf, id);
+    }
+    for (index, id) in pdf.get_pages() {
+        page(pdf, id)
+            .with_context(|| format!("Cannot flatten page {index} without losing visible marks"))?;
+    }
+    pdf.catalog_mut()?.remove(b"AcroForm");
+    pdf.prune_objects();
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     #[test]
-    fn missing_appearance_must_not_silently_erase_a_visible_mark() -> anyhow::Result<()> {
-        use lopdf::{Document, dictionary};
-        let mut pdf = Document::new();
+    fn filled_fields_without_appearances_stay_visible() -> anyhow::Result<()> {
+        use lopdf::{Document, Object, dictionary};
+        let mut pdf = Document::with_version("1.7");
+        let pages = pdf.new_object_id();
+        let page = pdf.new_object_id();
+        // A stamp with nothing to draw goes, as in PDFium, which main uses.
         let mark = pdf.add_object(dictionary! {
             "Type"=>"Annot","Subtype"=>"Stamp","Rect"=>vec![1.into(),2.into(),30.into(),40.into()]
         });
-        let page = pdf.add_object(dictionary! {"Type"=>"Page","Annots"=>vec![mark.into()]});
-        assert!(super::page(&mut pdf, page).is_err());
-        assert_eq!(pdf.get_page_annotations(page)?.len(), 1);
-        pdf.get_object_mut(mark)?.as_dict_mut()?.set("F", 2);
-        super::page(&mut pdf, page)?;
-        assert!(pdf.get_page_annotations(page)?.is_empty());
+        let field = pdf.add_object(dictionary! {
+            "Type"=>"Annot","Subtype"=>"Widget","FT"=>"Tx","T"=>Object::string_literal("Name"),
+            "V"=>Object::string_literal("Visible value"),"F"=>4,"P"=>page,
+            "Rect"=>vec![20.into(),100.into(),200.into(),130.into()]
+        });
+        pdf.objects.insert(page, dictionary! {"Type"=>"Page","Parent"=>pages,"MediaBox"=>vec![0.into(),0.into(),300.into(),300.into()],"Annots"=>vec![mark.into(), field.into()]}.into());
+        pdf.objects.insert(
+            pages,
+            dictionary! {"Type"=>"Pages","Kids"=>vec![page.into()],"Count"=>1}.into(),
+        );
+        let root = pdf.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages,"AcroForm"=>dictionary!{"Fields"=>vec![field.into()],"XFA"=>Object::string_literal("x")}});
+        pdf.trailer.set("Root", root);
+        let mut bytes = vec![];
+        pdf.save_to(&mut bytes)?;
+        let flat = super::copy(&bytes)?;
+        let doc = hayro::hayro_syntax::Pdf::new(flat.clone()).unwrap();
+        assert!(crate::convert::pdf_text(&doc)?.contains("Visible value"));
+        let flat = Document::load_mem(&flat)?;
+        assert!(flat.get_page_annotations(flat.get_pages()[&1])?.is_empty());
+        assert!(!flat.catalog()?.has(b"AcroForm"));
         Ok(())
     }
     #[test]

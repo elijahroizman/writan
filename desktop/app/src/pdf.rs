@@ -90,6 +90,12 @@ pub(crate) fn render_with(
         styles: serde_json::from_value(serde_json::to_value(styles)?)?,
         metadata: Default::default(),
     };
+    office_pdf::render_document_to_pdf(&input, &media, &fonts()).map_err(anyhow::Error::msg)
+}
+
+/// The fonts Writan's PDFs embed: the document faces and Noto for other
+/// scripts.
+pub(crate) fn fonts() -> HashMap<String, Vec<u8>> {
     let mut fonts = HashMap::new();
     macro_rules! face {
         ($key:literal,$file:literal) => {
@@ -122,8 +128,9 @@ pub(crate) fn render_with(
     face!("noto-sans:regular", "pdf/NotoSans-Regular");
     face!("noto-arabic:regular", "pdf/NotoSansArabic-Regular");
     face!("noto-arabic:bold", "pdf/NotoSansArabic-Bold");
-    office_pdf::render_document_to_pdf(&input, &media, &fonts).map_err(anyhow::Error::msg)
+    fonts
 }
+
 #[test]
 fn export_unsaved_document() -> Result<()> {
     let mut t = Tab::blank();
