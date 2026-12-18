@@ -27,6 +27,29 @@ pub struct Themes {
     pub monospace: bool,
     /// The app icon last set: its variant and drawing, so it changes only when needed.
     pub app_icon: Option<(String, Option<String>)>,
+    /// The themes folder and Omarchy's palette as last read, to tell when either changed.
+    pub(crate) seen: Looks,
+}
+
+/// Cheap signatures of the themes folder and of Omarchy's palette file.
+#[derive(Default, Clone)]
+pub(crate) struct Looks {
+    folder: writan_services::themes::Signature,
+    omarchy: writan_services::themes::Signature,
+}
+
+impl Looks {
+    fn take(dir: Option<&std::path::Path>, omarchy: Option<&std::path::Path>) -> Self {
+        Self {
+            folder: dir.and_then(writan_services::themes::signature),
+            omarchy: omarchy.and_then(writan_services::omarchy::signature),
+        }
+    }
+    /// Whether `now` differs. A missing palette is Omarchy mid-switch, not a change yet.
+    fn changed(&self, now: &Self) -> bool {
+        (now.folder.is_some() && now.folder != self.folder)
+            || (now.omarchy.is_some() && now.omarchy != self.omarchy)
+    }
 }
 
 impl Themes {
@@ -232,6 +255,10 @@ impl Workspace {
             return;
         };
         let _ = std::fs::create_dir_all(&dir);
+        self.themes.seen = Looks::take(
+            Some(&dir),
+            writan_services::omarchy::current_dir().as_deref(),
+        );
         self.themes.published = writan_services::themes::read_folder(&dir)
             .into_iter()
             .filter(|entry| theme::is_theme_id(&entry.id))
@@ -257,26 +284,56 @@ impl Workspace {
         self.apply_theme(window, cx);
     }
 
-    /// Reads the themes again whenever the folder or Omarchy's theme changes.
+    /// Reads the themes again when the folder or Omarchy's theme changed:
+    /// each time the window comes to the front, as a theme file is edited in
+    /// another app, and on Omarchy every 2 seconds, as its theme switches while
+    /// Writan stays in the back. Main watched both folders with the notify
+    /// crate; comparing a few files' sizes and times does the same for less.
     pub fn watch_themes(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-        writan_services::themes::watch(writan_services::Services::new(move |event, _| {
-            if event == "themes-changed" {
-                let _ = tx.send(());
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.reread_themes(window, cx)
             }
-        }));
+        })
+        .detach();
+        let Some(current) = writan_services::omarchy::current_dir() else {
+            return;
+        };
         cx.spawn_in(window, async move |this, cx| {
-            while rx.recv().await.is_some() {
-                while rx.try_recv().is_ok() {}
-                if this
-                    .update_in(cx, |this, window, cx| this.read_themes(window, cx))
-                    .is_err()
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                let current = current.clone();
+                let palette = cx
+                    .background_executor()
+                    .spawn(async move { writan_services::omarchy::signature(&current) })
+                    .await;
+                let Ok(changed) = this.update(cx, |this, _| {
+                    palette.is_some() && palette != this.themes.seen.omarchy
+                }) else {
+                    return;
+                };
+                if changed
+                    && this
+                        .update_in(cx, |this, window, cx| this.read_themes(window, cx))
+                        .is_err()
                 {
-                    break;
+                    return;
                 }
             }
         })
         .detach();
+    }
+
+    fn reread_themes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Looks::take(
+            self.themes.dir.as_deref(),
+            writan_services::omarchy::current_dir().as_deref(),
+        );
+        if self.themes.seen.changed(&now) {
+            self.read_themes(window, cx)
+        }
     }
 
     /// On Omarchy, Writan's icon follows the Omarchy theme, as main's
