@@ -1,3 +1,5 @@
+#[path = "autosave.rs"]
+pub(crate) mod autosave;
 #[path = "native_ui.rs"]
 mod native_ui;
 #[path = "palette.rs"]
@@ -251,7 +253,9 @@ impl Workspace {
                     }),
             );
         if !home {
-            bar = bar.child(tool("Save", "Save", cx).text_color(rgb(MUTED)))
+            bar = bar
+                .children(self.autosave_chip(cx))
+                .child(tool("Save", "Save", cx).text_color(rgb(MUTED)))
         }
         bar = bar.child(
             tool("About", "CircleArrowUp", cx)
@@ -721,6 +725,7 @@ impl Render for Workspace {
             self.status = format!("Sharing stopped. Local edits kept · {e}");
         }
         self.schedule_recovery(cx);
+        self.schedule_autosave(cx);
         if let Some(show) = &self.presentation {
             return self.stage(show, w, cx);
         }

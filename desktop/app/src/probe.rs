@@ -54,9 +54,21 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     let t = Instant::now();
                     tab.export(&file("txt")).unwrap();
                     let export = ms(t);
+                    // Crash recovery: the whole file once, then one change in the journal.
+                    let copies = tempfile::tempdir().unwrap();
+                    tab.doc.insert_text("x");
+                    let t = Instant::now();
+                    crate::recovery::checkpoint_word(tab, copies.path()).unwrap();
+                    let recovery_whole = ms(t);
+                    tab.doc.insert_text("y");
+                    let t = Instant::now();
+                    crate::recovery::checkpoint_word(tab, copies.path()).unwrap();
+                    let recovery_change = ms(t);
+                    tab.draft = Default::default();
                     let result = json!({ "open": open, "load":load, "focused":focused, "pages": pages, "complete": complete, "edit": edit,
                         "firstCallback":{"open":open_frame,"edit":edit_frame,"scroll":scroll_frame},
-                        "insert": insert, "layout": layout, "scroll": scroll, "save": save, "export": export });
+                        "insert": insert, "layout": layout, "scroll": scroll, "save": save, "export": export,
+                        "recoveryWhole": recovery_whole, "recoveryChange": recovery_change });
                     document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
                     cx.notify();
                 });

@@ -99,6 +99,14 @@ fn label(link: &Value) -> String {
     )
 }
 impl Links {
+    /// A hash of the links as they would be written, to see whether they changed.
+    pub fn digest(&self) -> blake3::Hash {
+        let mut h = blake3::Hasher::new();
+        for r in &self.records {
+            h.update(r.to_string().as_bytes());
+        }
+        h.finalize()
+    }
     pub fn read(bytes: Arc<[u8]>) -> Result<Self> {
         let pkg = Package::read_arc(bytes)?;
         if !pkg.has(PART) {

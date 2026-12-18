@@ -94,6 +94,8 @@ struct Workspace {
 
     dragging: bool,
     checkpoint_pending: bool,
+    /// When the next autosave timer fires.
+    autosave_at: Option<std::time::Instant>,
     /// Word's focus mode, for this session only, as on main.
     focus_mode: bool,
 }
@@ -343,6 +345,12 @@ impl Workspace {
         self.menu.clear();
         self.status.clear();
         self.focus_editor(window, cx);
+        // Autosaved tabs just save; only the rest ask about unsaved changes.
+        match cmd {
+            "Quit" => self.flush_autosave(cx),
+            "Close" if self.active < self.tabs.len() => _ = self.autosave(self.active, cx),
+            _ => {}
+        }
         match cmd {
             "Play from start" | "Play from this slide" => {
                 return self.play(cmd == "Play from start", window, cx);
@@ -1096,6 +1104,7 @@ fn main() {
 
                         dragging: false,
                         checkpoint_pending: false,
+                        autosave_at: None,
                         focus_mode: false,
                     };
                     if let Some(out) = std::env::var_os("WRITAN_PERF_STARTUP_FILE") {
@@ -1133,6 +1142,7 @@ fn main() {
                 let weak = view.downgrade();
                 w.on_window_should_close(cx, move |_, cx| {
                     weak.update(cx, |app, cx| {
+                        app.flush_autosave(cx);
                         if let Some(i) = app.tabs.iter().position(|t| t.dirty(cx)) {
                             app.active = i;
                             app.status = "Save a copy or use Close to discard changes first".into();
