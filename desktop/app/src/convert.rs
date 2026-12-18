@@ -283,6 +283,8 @@ fn cjk(c: char) -> bool {
     matches!(c as u32, 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
 }
 
+/// A line's left and right ends, middle, height and angle.
+type Extent = (f64, f64, f64, f64, f64);
 #[derive(Default)]
 struct Plain {
     letters: Vec<Letter>,
@@ -387,20 +389,25 @@ impl Plain {
         }
         out
     }
+    // A line's left and right ends, middle, height and angle, in one pass.
+    fn extent(&self, line: &[usize]) -> Extent {
+        let (mut u0, mut u1, mut h, mut v) = (f64::MAX, f64::MIN, 0f64, 0.);
+        for &i in line {
+            let l = &self.letters[i];
+            u0 = u0.min(l.u0);
+            u1 = u1.max(l.u1);
+            h = h.max(l.size);
+            v += l.v;
+        }
+        let angle = line.first().map_or(0., |&i| self.letters[i].angle);
+        (u0, u1, v / line.len().max(1) as f64, h, angle)
+    }
     // Whether line `b` goes on the paragraph of line `a`, as main's
     // breaksBefore: the next line down, close below, the same size, under it,
     // not indented, and not after a short line that ends a sentence.
-    fn same_paragraph(&self, a: &[usize], b: &[usize], a_text: &str) -> bool {
-        let extent = |line: &[usize]| {
-            let l = |i: &usize| &self.letters[*i];
-            let u0 = line.iter().map(|i| l(i).u0).fold(f64::MAX, f64::min);
-            let u1 = line.iter().map(|i| l(i).u1).fold(f64::MIN, f64::max);
-            let h = line.iter().map(|i| l(i).size).fold(0., f64::max);
-            let v = line.iter().map(|i| l(i).v).sum::<f64>() / line.len().max(1) as f64;
-            (u0, u1, v, h, l(&line[0]).angle)
-        };
-        let (a0, a1, av, ah, aa) = extent(a);
-        let (b0, b1, bv, bh, ba) = extent(b);
+    fn same_paragraph(a: Extent, b: Extent, a_text: &str) -> bool {
+        let (a0, a1, av, ah, aa) = a;
+        let (b0, b1, bv, bh, ba) = b;
         let h = ah.min(bh);
         let (a_top, a_bottom) = (av - ah * 0.8, av + ah * 0.2);
         let b_top = bv - bh * 0.8;
@@ -607,12 +614,14 @@ impl Plain {
         mut joined: Option<&mut Vec<(usize, bool)>>,
     ) -> String {
         let mut text = String::new();
-        let mut last: Option<(Vec<usize>, usize)> = None;
+        let mut last: Option<(Extent, usize)> = None;
         for line in self.lines() {
-            let ordered = self.order(line.clone());
-            if let Some((before, from)) = &last
+            // Only joining lines into paragraphs needs their extents.
+            let extent = joined.is_some().then(|| self.extent(&line));
+            let ordered = self.order(line);
+            if let (Some((before, from)), Some(extent)) = (last, extent)
                 && let Some(joined) = joined.as_deref_mut()
-                && self.same_paragraph(before, &line, &text[*from..])
+                && Self::same_paragraph(before, extent, &text[from..])
             {
                 let lower = self.letters[ordered[0]]
                     .text
@@ -623,7 +632,7 @@ impl Plain {
                 joined.push((text.len(), broken));
             }
             let from = text.len() + usize::from(!text.is_empty());
-            last = Some((line, from));
+            last = extent.map(|e| (e, from));
             let line = ordered;
             if !text.is_empty() {
                 text.push('\n');
