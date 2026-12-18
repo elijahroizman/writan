@@ -19,8 +19,11 @@ fn sb(id: impl Into<SharedString>, cmd: SlideCmd, cx: &Context<Workspace>) -> Bu
 }
 /// A button, dimmed and inert without a command: what it does isn't possible now.
 fn sbo(id: impl Into<SharedString>, cmd: Option<SlideCmd>, cx: &Context<Workspace>) -> Button {
+    let id: SharedString = id.into();
     let b = row()
-        .id(ElementId::Name(id.into()))
+        .id(ElementId::Name(id.clone()))
+        .role(Role::Button)
+        .aria_label(crate::ui::a11y_name(&id))
         .h(px(28.))
         .rounded(px(7.))
         .text_color(tc().fg_muted);
@@ -81,6 +84,8 @@ fn stool_if(
         .flex_1()
         .min_w(px(28.))
         .child(icon(ico))
+        .aria_label(tip)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .when(on, |e| e.bg(tc().accent_soft).text_color(tc().accent_ink))
         .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip).build(w, cx))
 }

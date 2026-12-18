@@ -114,10 +114,41 @@ fn logo(size: f32) -> Div {
     mark
 }
 type Button = Stateful<Div>;
+
+/// A control's name for screen readers, from its command or icon:
+/// "PanelLeft" reads as "Toggle sidebar", "AlignCenter" as "Align center".
+pub(crate) fn a11y_name(id: &str) -> SharedString {
+    let named = match id {
+        "PanelLeft" | "Outline" => "Toggle sidebar",
+        "PanelRight" | "Inspector" => "Toggle inspector",
+        "Quit" => "Close window",
+        "New" => "New tab",
+        "Browse" => "Open",
+        "Dismiss" => "Dismiss",
+        "Plus" => "Zoom in",
+        "Minus" => "Zoom out",
+        _ => "",
+    };
+    if !named.is_empty() {
+        return named.into();
+    }
+    let mut out = String::with_capacity(id.len() + 4);
+    for (i, c) in id.char_indices() {
+        if c.is_uppercase() && i > 0 && !id[..i].ends_with(' ') {
+            out.push(' ');
+            out.extend(c.to_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out.into()
+}
 fn button(cmd: impl Into<String>, cx: &Context<Workspace>) -> Button {
     let cmd = cmd.into();
     row()
         .id(SharedString::from(cmd.clone()))
+        .role(Role::Button)
+        .aria_label(a11y_name(&cmd))
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()
@@ -194,6 +225,8 @@ impl Workspace {
         );
         let mut tabs = row()
             .id("strip")
+            .role(Role::TabList)
+            .aria_label("Tabs")
             .track_scroll(&self.strip)
             .flex_shrink(1.)
             .min_w_0()
@@ -205,6 +238,9 @@ impl Workspace {
             tabs = tabs.child(
                 row()
                     .id(("tab", i))
+                    .role(Role::Tab)
+                    .aria_label(SharedString::from(t.title()))
+                    .aria_selected(active)
                     .group("tab")
                     .h(px(34.))
                     .rounded_t(px(10.))
@@ -226,6 +262,8 @@ impl Workspace {
                     .child(
                         row()
                             .id(("close", i))
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(format!("Close {}", t.title())))
                             .when(!active && !t.dirty(cx), |e| {
                                 e.opacity(0.).group_hover("tab", |s| s.opacity(1.))
                             })
@@ -683,7 +721,13 @@ impl Workspace {
         }
         for &name in items {
             let cmd = format!("{}:{name}", self.menu);
-            list = list.child(button(cmd, cx).px(px(10.)).child(name))
+            list = list.child(
+                button(cmd, cx)
+                    .role(Role::MenuItem)
+                    .aria_label(name)
+                    .px(px(10.))
+                    .child(name),
+            )
         }
         if matches!(self.menu.as_str(), "Hosting" | "Guest")
             && let Some(tab) = self.tabs.get(self.active)
@@ -1086,5 +1130,16 @@ impl Workspace {
                         .child(step("replace-all", Step::All).px(px(8.)).child("All")),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod a11y_tests {
+    #[test]
+    fn controls_have_readable_names() {
+        assert_eq!(super::a11y_name("AlignCenter"), "Align center");
+        assert_eq!(super::a11y_name("PanelLeft"), "Toggle sidebar");
+        assert_eq!(super::a11y_name("Save As"), "Save As");
+        assert_eq!(super::a11y_name("Bold"), "Bold");
     }
 }

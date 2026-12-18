@@ -70,8 +70,11 @@ impl PageCmd {
 }
 
 fn nb(id: impl Into<SharedString>, cmd: PageCmd, cx: &Context<Workspace>) -> Button {
+    let id: SharedString = id.into();
     row()
-        .id(ElementId::Name(id.into()))
+        .id(ElementId::Name(id.clone()))
+        .role(Role::Button)
+        .aria_label(crate::ui::a11y_name(&id))
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()

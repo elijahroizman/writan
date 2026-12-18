@@ -14,8 +14,11 @@ use office_sheets::view::ChartPatch;
 const SELECTED: u32 = 0xe9f0ff;
 
 fn cmd_button(id: impl Into<SharedString>, cmd: SheetCmd, cx: &Context<Workspace>) -> Button {
+    let id: SharedString = id.into();
     row()
-        .id(ElementId::Name(id.into()))
+        .id(ElementId::Name(id.clone()))
+        .role(Role::Button)
+        .aria_label(crate::ui::a11y_name(&id))
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()
@@ -29,8 +32,11 @@ fn menu_button(
     open: impl Fn(gpui::Point<Pixels>) -> SheetCmd + 'static,
     cx: &Context<Workspace>,
 ) -> Button {
+    let id: SharedString = id.into();
     row()
-        .id(ElementId::Name(id.into()))
+        .id(ElementId::Name(id.clone()))
+        .role(Role::Button)
+        .aria_label(crate::ui::a11y_name(&id))
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()
@@ -56,6 +62,8 @@ fn icon_tool(
         .justify_center()
         .flex_1()
         .child(icon(ico).text_color(if on { tc().accent_ink } else { tc().fg_muted }))
+        .aria_label(label)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .when(on, |e| e.bg(tc().accent_soft))
         .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(label).build(w, cx))
 }
