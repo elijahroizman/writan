@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- No window frames. Both apps open a 1320 x 860 window, the size of the screen. -->
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <focus><focusNew>yes</focusNew><followMouse>no</followMouse></focus>
+  <placement><policy>Smart</policy></placement>
+  <desktops><number>1</number></desktops>
+  <applications>
+    <application class="*" type="normal">
+      <decor>no</decor>
+      
+      <focus>yes</focus>
+    </application>
+  </applications>
+</openbox_config>

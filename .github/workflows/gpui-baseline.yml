@@ -1,0 +1,69 @@
+name: GPUI baseline
+# Runs bench/baseline/run.sh on a GitHub-hosted Ubuntu runner: builds main (Tauri + React) and the
+# GPUI app as release builds, then times both through the same workflows under Xvfb. A hosted
+# runner has no other builds on it, so it gives quieter timing than a shared machine. Run it by
+# hand from the Actions tab.
+on:
+  workflow_dispatch:
+    inputs:
+      main_ref:
+        description: main's commit or branch
+        default: main
+      gpui_ref:
+        description: The GPUI commit or branch
+        default: d0e55986c6
+      runs:
+        description: Runs per workflow and app
+        default: '7'
+      cases:
+        description: Comma-separated cases, empty for all
+        default: ''
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and measurement dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev \
+            libxdo-dev patchelf libxkbcommon-x11-dev libfontconfig1-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers \
+            xvfb openbox xdotool x11-utils dbus-x11 libxdamage-dev libxtst-dev libxext-dev fuse3 \
+            xdg-desktop-portal xdg-desktop-portal-gtk python3-psutil python3-pil
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.129
+      - name: Binaryen wasm-opt
+        run: |
+          curl -fsSL -o binaryen.tar.gz https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+          echo "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  binaryen.tar.gz" | sha256sum -c
+          tar -xzf binaryen.tar.gz
+          echo "$PWD/binaryen-version_133/bin" >> "$GITHUB_PATH"
+      - name: Build both apps and measure them
+        env:
+          MAIN_REF: ${{ inputs.main_ref }}
+          GPUI_REF: ${{ inputs.gpui_ref }}
+          RUNS: ${{ inputs.runs }}
+          CASES: ${{ inputs.cases }}
+        # Four vCPUs: two for the app, one for Xvfb and Openbox, one for frametap and the driver.
+        run: |
+          bench/baseline/run.sh --main "$MAIN_REF" --gpui "$GPUI_REF" --runs "$RUNS" ${CASES:+--cases "$CASES"} \
+            --work "$RUNNER_TEMP/baseline" --out "$RUNNER_TEMP/results" --cpus 0-1 --x-cpu 2 --tap-cpu 3
+          cat "$RUNNER_TEMP/results/report.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gpui-baseline-results
+          path: ${{ runner.temp }}/results
+          if-no-files-found: warn
