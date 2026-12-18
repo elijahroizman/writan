@@ -197,8 +197,7 @@ pub(crate) fn finish(
 }
 
 /// Checks a job's paragraphs with a checker that names the misspelled words.
-/// Windows asks its spell checker on its own thread instead.
-#[cfg(any(not(windows), test))]
+#[cfg(test)]
 pub fn check_with(job: &Job, checker: impl FnOnce(&[String]) -> Vec<String>) -> Found {
     let (words, ask) = tokenize(&job.paras);
     let wrong = if ask.is_empty() {
@@ -427,71 +426,6 @@ impl Tab {
     }
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn misspelled_now(words: &[String]) -> Vec<String> {
-    use writan_spelling::Speller;
-    crate::spelling::linux_speller()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .misspelled(words)
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn misspelled_now(words: &[String]) -> Vec<String> {
-    use writan_spelling::{MAC_BATCH_WORDS, mac};
-    objc2::rc::autoreleasepool(|_| {
-        words
-            .chunks(MAC_BATCH_WORDS)
-            .flat_map(mac::check_chunk)
-            .collect()
-    })
-}
-
-pub(crate) async fn suggestions(word: String) -> Vec<String> {
-    #[cfg(target_os = "linux")]
-    {
-        use writan_spelling::Speller;
-        crate::spelling::linux_speller()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .suggest(&word)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use writan_spelling::Speller;
-        objc2::rc::autoreleasepool(|_| writan_spelling::mac::Mac.suggest(&word))
-    }
-    #[cfg(windows)]
-    {
-        writan_spelling::win::dispatch(move |s| s.suggest(&word))
-            .await
-            .unwrap_or_default()
-    }
-}
-
-pub(crate) fn learn(word: String, cx: &mut Context<Workspace>) {
-    #[cfg(target_os = "linux")]
-    {
-        use writan_spelling::Speller;
-        let _ = cx;
-        crate::spelling::linux_speller()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .learn(&word)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use writan_spelling::Speller;
-        let _ = cx;
-        writan_spelling::mac::Mac.learn(&word)
-    }
-    #[cfg(windows)]
-    cx.spawn(async move |_, _| {
-        let _ = writan_spelling::win::dispatch(move |s| s.learn(&word)).await;
-    })
-    .detach();
-}
-
 impl Workspace {
     /// After each paint of a Word tab: schedules a check once typing pauses.
     pub fn spelling_tick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -547,28 +481,15 @@ impl Workspace {
         };
         tab.spelling.running = true;
         cx.spawn_in(w, async move |this, cx| {
-            #[cfg(target_os = "linux")]
-            let (job, found) = cx
-                .background_executor()
+            let bg = cx.background_executor().clone();
+            let (job, words, ask) = bg
                 .spawn(async move {
-                    let found = check_with(&job, misspelled_now);
-                    (job, found)
+                    let (words, ask) = tokenize(&job.paras);
+                    (job, words, ask)
                 })
                 .await;
-            #[cfg(target_os = "macos")]
-            let found = check_with(&job, misspelled_now);
-            #[cfg(windows)]
-            let found = {
-                let (words, ask) = tokenize(&job.paras);
-                let wrong = if ask.is_empty() {
-                    Vec::new()
-                } else {
-                    writan_spelling::win::dispatch(move |s| s.misspelled(&ask))
-                        .await
-                        .unwrap_or_default()
-                };
-                finish(&job.paras, words, wrong)
-            };
+            let wrong = crate::spelling::misspelled(ask, &bg).await;
+            let found = finish(&job.paras, words, wrong);
             let _ = this.update_in(cx, |a, w, cx| {
                 let Some(tab) = a.tabs.get_mut(index).and_then(File::word_mut) else {
                     return;
@@ -606,10 +527,7 @@ impl Workspace {
         let revision = tab.doc.revision();
         cx.spawn_in(w, async move |this, cx| {
             let word = mark.word.clone();
-            #[cfg(target_os = "linux")]
-            let list = cx.background_executor().spawn(suggestions(word)).await;
-            #[cfg(not(target_os = "linux"))]
-            let list = suggestions(word).await;
+            let list = crate::spelling::suggestions(word, cx.background_executor()).await;
             let _ = this.update_in(cx, |a, w, cx| {
                 if let Some(tab) = a.tabs.get_mut(index).and_then(File::word_mut)
                     && tab.doc.revision() == revision
@@ -632,7 +550,7 @@ impl Workspace {
         }
         tab.stamp();
         if let Some(word) = tab.choose(choice) {
-            learn(word, cx)
+            crate::spelling::learn(word, cx.background_executor())
         }
         tab.spelling.seen = None;
         self.focus.focus(w, cx);

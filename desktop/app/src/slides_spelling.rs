@@ -2,7 +2,7 @@
 // checked a moment after its text changes (straight away on another slide),
 // placed by the engine's `text_ranges` and underlined with a wavy line.
 // Right-clicking one selects it and offers corrections, Ignore and Learn.
-// The word lists and the platform checkers are Word's (word_spelling.rs).
+// The tokenizer is Word's (word_spelling.rs) and the checker is spelling.rs's.
 use super::*;
 use crate::word_spelling::{self as ws, MenuChoice};
 use office_engine::pos::{Path, Pos, Selection};
@@ -243,31 +243,7 @@ impl Workspace {
         let checked = key(v);
         let (texts, (tokens, ask)) = job(v);
         cx.spawn_in(w, async move |this, cx| {
-            #[cfg(target_os = "linux")]
-            let wrong = cx
-                .background_executor()
-                .spawn(async move {
-                    if ask.is_empty() {
-                        Vec::new()
-                    } else {
-                        ws::misspelled_now(&ask)
-                    }
-                })
-                .await;
-            #[cfg(target_os = "macos")]
-            let wrong = if ask.is_empty() {
-                Vec::new()
-            } else {
-                ws::misspelled_now(&ask)
-            };
-            #[cfg(windows)]
-            let wrong = if ask.is_empty() {
-                Vec::new()
-            } else {
-                writan_spelling::win::dispatch(move |s| s.misspelled(&ask))
-                    .await
-                    .unwrap_or_default()
-            };
+            let wrong = crate::spelling::misspelled(ask, cx.background_executor()).await;
             let _ = this.update_in(cx, |a, w, cx| {
                 let Some(n) = a.tabs.get_mut(index).and_then(File::native) else {
                     return;
@@ -337,10 +313,7 @@ impl Workspace {
         n.slides.context = None;
         let text = word.word.clone();
         cx.spawn_in(w, async move |this, cx| {
-            #[cfg(target_os = "linux")]
-            let list = cx.background_executor().spawn(ws::suggestions(text)).await;
-            #[cfg(not(target_os = "linux"))]
-            let list = ws::suggestions(text).await;
+            let list = crate::spelling::suggestions(text, cx.background_executor()).await;
             let _ = this.update_in(cx, |a, w, cx| {
                 if let Some(n) = a.tabs.get_mut(index).and_then(File::native) {
                     n.slides.spelling.menu = Some(WordMenu {
@@ -392,12 +365,8 @@ impl Workspace {
                 n.slides.spelling.key = None;
             }
             MenuChoice::Learn => {
-                ws::LEARNED
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(word.word.clone());
                 n.slides.spelling.key = None;
-                ws::learn(word.word, cx);
+                crate::spelling::learn(word.word, cx.background_executor());
             }
             #[allow(unreachable_patterns)]
             _ => {}
@@ -576,22 +545,13 @@ impl gpui_component::input::SpellChecker for FieldSpelling {
             .collect();
         ask.sort();
         ask.dedup();
-        if !ask.is_empty() {
-            #[cfg(not(windows))]
-            let wrong = {
-                let _ = cx;
-                ws::misspelled_now(&ask)
-            };
-            #[cfg(windows)]
-            let wrong = {
-                let words = ask.clone();
-                wait(
-                    cx,
-                    writan_spelling::win::dispatch(move |s| s.misspelled(&words)),
-                )
-                .and_then(Result::ok)
-                .unwrap_or_default()
-            };
+        // A checker that doesn't answer in time leaves the words unknown, to ask again.
+        if !ask.is_empty()
+            && let Some(wrong) = wait(
+                cx,
+                crate::spelling::misspelled(ask.clone(), cx.background_executor()),
+            )
+        {
             if known.len() + ask.len() > FIELD_WORDS {
                 known.clear();
             }
@@ -613,38 +573,19 @@ impl gpui_component::input::SpellChecker for FieldSpelling {
     }
 
     fn guesses(&self, word: &str, cx: &App) -> Vec<SharedString> {
-        wait(cx, ws::suggestions(word.to_owned()))
-            .unwrap_or_default()
-            .into_iter()
-            .take(6)
-            .map(SharedString::from)
-            .collect()
+        wait(
+            cx,
+            crate::spelling::suggestions(word.to_owned(), cx.background_executor()),
+        )
+        .unwrap_or_default()
+        .into_iter()
+        .take(6)
+        .map(SharedString::from)
+        .collect()
     }
 
     fn learn(&self, word: &str, cx: &mut App) {
-        ws::LEARNED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(word.to_owned());
         self.known.borrow_mut().insert(word.to_owned(), false);
-        let word = word.to_owned();
-        #[cfg(not(windows))]
-        {
-            use writan_spelling::Speller;
-            let _ = cx;
-            #[cfg(target_os = "linux")]
-            crate::spelling::linux_speller()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .learn(&word);
-            #[cfg(target_os = "macos")]
-            writan_spelling::mac::Mac.learn(&word);
-        }
-        #[cfg(windows)]
-        cx.background_executor()
-            .spawn(async move {
-                let _ = writan_spelling::win::dispatch(move |s| s.learn(&word)).await;
-            })
-            .detach();
+        crate::spelling::learn(word.to_owned(), cx.background_executor());
     }
 }
