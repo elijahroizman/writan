@@ -2,15 +2,17 @@
 // main, one far wider than twice the text (a phone photo) is scaled down to
 // that: it still shows sharp, and the saved file is a fraction of the size.
 //
-// A document's picture also opens in the Images editor, as main's
+// A Word or Slides document's picture also opens in the Images editor, as main's
 // src/lib/editPicture.ts does. It opens in a tab of its own that has no
 // file. Saving that tab (Ctrl+S, or Save when it closes) puts the edited
 // picture back into the document as one change, which the document's undo
 // takes back whole. The picture is never written anywhere else.
+use crate::file::Model;
 use crate::{File, Workspace};
 use anyhow::{Result, bail};
 use gpui::{Context, Window};
 use image::{ImageFormat, imageops::FilterType};
+use office_slides::view::SlidesView;
 use std::io::Cursor;
 
 pub struct Picture {
@@ -94,10 +96,10 @@ impl crate::document::Tab {
     }
 }
 
-/// What ties a picture tab to the Word document it came out of.
+/// What ties a picture tab to the Word or Slides document it came out of.
 pub struct Owner {
-    /// The document's tab, by the address of its `Tab`, which stays put while
-    /// the tab is open. Picture tabs close before their document does.
+    /// The document's tab, by `doc_key`, which stays put while the tab is
+    /// open. Picture tabs close before their document does.
     pub doc: usize,
     /// Every media id the picture has had in the document, newest last, with
     /// its height over width and a digest of its bytes there. Undo in the
@@ -118,25 +120,72 @@ fn media(t: &crate::document::Tab, id: &str) -> Option<std::sync::Arc<[u8]>> {
         .or_else(|| model.package.as_ref()?.part_arc(id).ok())
 }
 
+/// A document whose pictures open in the Images editor.
+trait Pictures {
+    fn media(&self, id: &str) -> Option<std::sync::Arc<[u8]>>;
+    /// Puts `bytes` in place of picture `id`, answering its new id.
+    fn replace(
+        &mut self,
+        id: &str,
+        bytes: std::sync::Arc<[u8]>,
+        content_type: &str,
+        reshape: Option<f64>,
+    ) -> Option<String>;
+}
+
+impl Pictures for crate::document::Tab {
+    fn media(&self, id: &str) -> Option<std::sync::Arc<[u8]>> {
+        media(self, id)
+    }
+    fn replace(
+        &mut self,
+        id: &str,
+        bytes: std::sync::Arc<[u8]>,
+        content_type: &str,
+        reshape: Option<f64>,
+    ) -> Option<String> {
+        self.doc.replace_media(id, bytes, content_type, reshape)
+    }
+}
+
+impl Pictures for SlidesView {
+    fn media(&self, id: &str) -> Option<std::sync::Arc<[u8]>> {
+        SlidesView::media(self, id)
+    }
+    /// On every slide that shows it, as one change.
+    fn replace(
+        &mut self,
+        id: &str,
+        bytes: std::sync::Arc<[u8]>,
+        content_type: &str,
+        reshape: Option<f64>,
+    ) -> Option<String> {
+        self.replace_media(id, bytes, content_type, reshape)
+    }
+}
+
 impl Owner {
     /// Puts the edited picture `bytes` in place of this picture in document
     /// `t`, as one change. Answers false when `t` no longer has it.
     pub fn put_back(&mut self, t: &mut crate::document::Tab, bytes: std::sync::Arc<[u8]>) -> bool {
+        t.stamp();
+        self.put_back_in(t, bytes)
+    }
+
+    fn put_back_in(&mut self, doc: &mut impl Pictures, bytes: std::sync::Arc<[u8]>) -> bool {
         let content_type = if image::guess_format(&bytes).ok() == Some(ImageFormat::Jpeg) {
             "image/jpeg"
         } else {
             "image/png"
         };
         let shape = aspect(&bytes);
-        t.stamp();
         let now = self.versions.iter().rev().find_map(|(was, old, digest)| {
-            if media(t, was).is_none_or(|b| blake3::hash(&b) != *digest) {
+            if doc.media(was).is_none_or(|b| blake3::hash(&b) != *digest) {
                 return None;
             }
             // Cropped or turned: each copy keeps its width and takes the new shape.
             let reshape = shape.zip(*old).filter(|(new, old)| new != old).map(|s| s.0);
-            t.doc
-                .replace_media(was, bytes.clone(), content_type, reshape)
+            doc.replace(was, bytes.clone(), content_type, reshape)
         });
         let Some(now) = now else { return false };
         self.versions.push((now, shape, blake3::hash(&bytes)));
@@ -146,6 +195,53 @@ impl Owner {
 
 fn key(t: &crate::document::Tab) -> usize {
     std::ptr::from_ref(t) as usize
+}
+
+/// A Word or Slides tab's address, which stays put while the tab is open.
+fn doc_key(f: &File) -> Option<usize> {
+    match f {
+        File::Word(t) => Some(key(t)),
+        File::Other(n) if matches!(n.model, Model::Slides(_)) => {
+            Some(std::ptr::from_ref(&**n) as usize)
+        }
+        File::Other(_) => None,
+    }
+}
+
+/// The selected slide picture main opens in the Images editor: its media id,
+/// unless it's a link or an equation.
+fn slide_picture(
+    v: &mut SlidesView,
+    host: &mut dyn office_engine::measure::Measurer,
+) -> Option<String> {
+    let &[id] = v.selection().frames.as_slice() else {
+        return None;
+    };
+    v.elements(host, v.selection().active)
+        .into_iter()
+        .find(|e| e.id == id.to_string())
+        .filter(|e| e.kind == "image" && e.link_tag.is_none() && e.math_tag.is_none())?
+        .media
+}
+
+/// Whether the one selected object on the slide is a picture that opens in the Images editor.
+pub fn slide_picture_editable(
+    v: &mut SlidesView,
+    host: &mut dyn office_engine::measure::Measurer,
+) -> bool {
+    slide_picture(v, host).is_some()
+}
+
+/// The content type of a picture part, from its name.
+fn type_of(name: &str) -> &'static str {
+    match crate::file::extension(name).as_str() {
+        "emf" => "image/x-emf",
+        "wmf" => "image/x-wmf",
+        "svg" => "image/svg+xml",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        _ => "",
+    }
 }
 
 /// Height over width, when the bytes say.
@@ -272,9 +368,53 @@ impl Workspace {
         if let Some(i) = self.picture_tab(doc, Some(&image.media)) {
             return self.activate(i, w, cx);
         }
+        self.open_picture_tab(doc, image.media, bytes, &content_type, &title, w, cx)
+    }
+
+    /// Opens the selected slide picture in the Images editor, or the tab it is already open in.
+    pub fn edit_slide_picture(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let mut host = crate::paint::Host(w.text_system().clone());
+        let Some(f) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        let Some(doc) = doc_key(f) else { return };
+        let Some(n) = f.native() else { return };
+        let title = std::path::Path::new(&n.name)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let Model::Slides(v) = &mut n.model else {
+            return;
+        };
+        let Some(media) = slide_picture(v, &mut host) else {
+            return;
+        };
+        let bytes = v.media(&media);
+        let content_type = v
+            .media_type(&media)
+            .unwrap_or_else(|| type_of(&media).to_owned());
+        if let Some(i) = self.picture_tab(doc, Some(&media)) {
+            return self.activate(i, w, cx);
+        }
+        self.open_picture_tab(doc, media, bytes, &content_type, &title, w, cx)
+    }
+
+    /// Opens `bytes`, picture `media` of document `doc` titled `title`, in a picture tab of its own.
+    #[allow(clippy::too_many_arguments)]
+    fn open_picture_tab(
+        &mut self,
+        doc: usize,
+        media: String,
+        bytes: Option<std::sync::Arc<[u8]>>,
+        content_type: &str,
+        title: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((Ok((edit, ext)), digest)) = bytes.map(|b| {
             (
-                editable(&b, &content_type, |svg| draw_svg(svg, cx)),
+                editable(&b, content_type, |svg| draw_svg(svg, cx)),
                 blake3::hash(&b),
             )
         }) else {
@@ -288,7 +428,7 @@ impl Workspace {
                 if let Some(n) = file.native() {
                     n.owner = Some(Box::new(Owner {
                         doc,
-                        versions: vec![(image.media, shape, digest)],
+                        versions: vec![(media, shape, digest)],
                     }))
                 }
                 self.show(file, w, cx)
@@ -298,6 +438,16 @@ impl Workspace {
                 cx.notify()
             }
         }
+    }
+
+    /// The title of the document the active picture tab came out of, for the autosave chip.
+    pub fn picture_owner(&self, index: usize) -> Option<String> {
+        let File::Other(n) = self.tabs.get(index)? else {
+            return None;
+        };
+        let doc = n.owner.as_ref()?.doc;
+        let owner = self.tabs.iter().find(|f| doc_key(f) == Some(doc))?;
+        Some(owner.title().to_string())
     }
 
     /// Puts tab `index`'s picture back into its document as one change.
@@ -317,22 +467,27 @@ impl Workspace {
 
     fn put_back(&mut self, index: usize, doc: usize, cx: &mut Context<Self>) -> Result<()> {
         let bytes: std::sync::Arc<[u8]> = self.tabs[index].bytes(cx)?.into();
-        let Some(owner) = self
-            .tabs
-            .iter()
-            .position(|f| f.word().is_some_and(|t| key(t) == doc))
-        else {
+        let Some(owner) = self.tabs.iter().position(|f| doc_key(f) == Some(doc)) else {
             bail!("Its document is closed.")
         };
         let [picture, document] = self
             .tabs
             .get_disjoint_mut([index, owner])
             .map_err(|_| anyhow::anyhow!("Its document is closed."))?;
-        let (Some(n), File::Word(t)) = (picture.native(), &mut *document) else {
+        let title = document.title().to_string();
+        let Some(n) = picture.native() else {
             bail!("Its document is closed.")
         };
-        if !n.owner.as_mut().expect("a picture tab").put_back(t, bytes) {
-            bail!("“{}” no longer has this picture.", document.title())
+        let back = n.owner.as_mut().expect("a picture tab");
+        let put = match &mut *document {
+            File::Word(t) => back.put_back(t, bytes),
+            File::Other(d) => match &mut d.model {
+                Model::Slides(v) => back.put_back_in(&mut **v, bytes),
+                _ => false,
+            },
+        };
+        if !put {
+            bail!("“{title}” no longer has this picture.")
         }
         n.mark_saved(cx);
         let shared = document.flush_share();
@@ -354,8 +509,8 @@ impl Workspace {
                 self.ask_picture(None, w, cx);
                 true
             }
-            Some(File::Word(t)) => {
-                let doc = key(t);
+            Some(f) if doc_key(f).is_some() => {
+                let doc = doc_key(f).unwrap_or_default();
                 // Pictures without changes close at once.
                 while let Some(i) = self.tabs.iter().position(|f| {
                     matches!(f, File::Other(n) if n.owner.as_ref().is_some_and(|o| o.doc == doc))
@@ -419,11 +574,8 @@ impl Workspace {
                     File::Word(_) => None,
                 };
                 this.drop_tab(i);
-                let owner = doc.and_then(|doc| {
-                    this.tabs
-                        .iter()
-                        .position(|f| f.word().is_some_and(|t| key(t) == doc))
-                });
+                let owner =
+                    doc.and_then(|doc| this.tabs.iter().position(|f| doc_key(f) == Some(doc)));
                 this.activate(owner.unwrap_or(this.active.saturating_sub(1)), w, cx);
                 if closing.is_some() && closing == doc {
                     this.action("Close", w, cx)
@@ -543,6 +695,33 @@ mod tests {
             versions: vec![(selected(&mut another).media, None, blake3::hash(b"other"))],
         };
         assert!(!stranger.put_back(&mut another, png.into()));
+    }
+
+    #[test]
+    fn a_slide_picture_edited_in_its_tab_goes_back_on_the_slide_as_one_change() {
+        let mut host = office_engine::measure::FixedMeasurer::default();
+        let mut v = SlidesView::blank();
+        let png = encode(40, 20, ImageFormat::Png);
+        let id = v.insert_image(png.clone(), "image/png", 200., 100., "picture.png");
+        v.select_frames(vec![id]);
+        let media = slide_picture(&mut v, &mut host).expect("the picture");
+        assert!(slide_picture_editable(&mut v, &mut host));
+        let mut owner = Owner {
+            doc: 0,
+            versions: vec![(media.clone(), aspect(&png), blake3::hash(&png))],
+        };
+        // Turned a quarter in the Images editor.
+        let edited = encode(20, 40, ImageFormat::Png);
+        assert!(owner.put_back_in(&mut v, edited.clone().into()));
+        let now = slide_picture(&mut v, &mut host).expect("still the picture");
+        assert_ne!(now, media);
+        assert_eq!(&*v.media(&now).unwrap(), edited.as_slice());
+        assert!(v.undo());
+        assert_eq!(slide_picture(&mut v, &mut host), Some(media));
+        // Another deck doesn't have it.
+        let mut other = SlidesView::blank();
+        assert!(!owner.put_back_in(&mut other, png.into()));
+        assert_eq!(type_of("ppt/media/image1.emf"), "image/x-emf");
     }
 
     /// Save As writes the picture to a file of its own and leaves the tab a

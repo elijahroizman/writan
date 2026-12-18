@@ -1746,17 +1746,36 @@ impl Workspace {
             );
         }
         if let Some(e) = one.filter(|e| e.kind == "image") {
-            let _ = e;
-            panel = panel.child(card("Picture").child(row().child(
-                sitem_if("Crop", "Crop", SlideCmd::Crop, croppable, cx).tooltip(move |w, cx| {
-                    gpui_component::tooltip::Tooltip::new(if croppable {
-                        "Crop"
-                    } else {
-                        "A turned or flipped picture can\u{2019}t be cropped here"
-                    })
-                    .build(w, cx)
-                }),
-            )));
+            // As main, a linked or equation picture doesn't open in the Images editor.
+            let editable = e.media.is_some() && e.link_tag.is_none() && e.math_tag.is_none();
+            panel = panel.child(
+                card("Picture").child(
+                    row()
+                        .child(
+                            sitem_if("Crop", "Crop", SlideCmd::Crop, croppable, cx).tooltip(
+                                move |w, cx| {
+                                    gpui_component::tooltip::Tooltip::new(if croppable {
+                                        "Crop"
+                                    } else {
+                                        "A turned or flipped picture can\u{2019}t be cropped here"
+                                    })
+                                    .build(w, cx)
+                                },
+                            ),
+                        )
+                        .when(editable, |r| {
+                            r.child(
+                                sitem_if("Edit", "Pencil", SlideCmd::EditPicture, true, cx)
+                                    .tooltip(|w, cx| {
+                                        gpui_component::tooltip::Tooltip::new(
+                                            "Edit in the Images editor",
+                                        )
+                                        .build(w, cx)
+                                    }),
+                            )
+                        }),
+                ),
+            );
         }
         let layer = |tip: &'static str, ico: &'static str, how: &'static str| {
             stool_if(

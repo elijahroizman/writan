@@ -634,6 +634,14 @@ impl Workspace {
                                 n.slides.gesture = None;
                                 return a.slide_cmd(SlideCmd::PlayVideo, w, cx);
                             }
+                            // Double-clicking a picture opens it in the Images editor, as on main.
+                            if e.click_count == 2
+                                && v.selection().editing.is_none()
+                                && crate::word_picture::slide_picture_editable(v, host)
+                            {
+                                n.slides.gesture = None;
+                                return a.slide_cmd(SlideCmd::EditPicture, w, cx);
+                            }
                         }
                     }
                     a.text_input_changed(w, cx)

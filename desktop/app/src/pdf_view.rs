@@ -914,11 +914,9 @@ impl Workspace {
     /// in an image tab. When the user clicks Done, `done` gets the picture
     /// with its edits, in the same format when Writan can write it and as a
     /// PNG otherwise, with the extension it is in. The tab then closes.
-    /// Cancel closes the tab without calling `done`.
-    #[allow(
-        dead_code,
-        reason = "Word has its own picture tab; Slides will call this"
-    )]
+    /// Cancel closes the tab without calling `done`. Word and Slides
+    /// pictures open through `word_picture.rs` instead, where Save puts the
+    /// picture back, as on main.
     pub fn edit_picture_bytes(
         &mut self,
         name: &str,

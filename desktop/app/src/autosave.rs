@@ -209,7 +209,28 @@ impl Workspace {
             .path()
             .map(|p| crate::ui::word_inspector::home_path(p))
             .unwrap_or_default();
+        // A picture out of a document saves back into it, as on main.
+        let owner = self.picture_owner(i);
+        let picture = owner.as_ref().map(|o| {
+            if dirty {
+                format!("Save to {o}")
+            } else {
+                format!("In {o}")
+            }
+        });
         let (name, text, tip): (&str, &str, String) = match (block, &t.autosave().status) {
+            _ if let Some(o) = &owner => (
+                if dirty { "Save" } else { "Check" },
+                "",
+                format!(
+                    "Press {}S to put the picture back in \u{201c}{o}\u{201d}.",
+                    if cfg!(target_os = "macos") {
+                        "⌘"
+                    } else {
+                        "Ctrl+"
+                    }
+                ),
+            ),
             (Some(Block::Unsaved), _) => (
                 "Save",
                 "Save to enable autosave",
@@ -227,7 +248,8 @@ impl Workspace {
             }
             (None, _) => ("Save", "", format!("Autosaves to {path}")),
         };
-        let clickable = matches!(block, Some(Block::Unsaved | Block::Legacy));
+        let clickable = picture.is_some() || matches!(block, Some(Block::Unsaved | Block::Legacy));
+        let text: SharedString = picture.map_or(text.into(), SharedString::from);
         let tip = SharedString::from(tip);
         Some(
             row()
@@ -237,7 +259,7 @@ impl Workspace {
                 .gap(px(5.))
                 .rounded(px(7.))
                 .text_size(px(12.))
-                .text_color(if text == "Couldn’t autosave" {
+                .text_color(if text.as_ref() == "Couldn’t autosave" {
                     tc().danger
                 } else {
                     tc().fg_faint

@@ -302,6 +302,8 @@ pub enum SlideCmd {
     HistoryClose,
     /// Crop the one selected picture on the slide.
     Crop,
+    /// Open the selected picture in the Images editor.
+    EditPicture,
     CropDone,
     CropCancel,
     CropReset,
@@ -410,6 +412,7 @@ impl SlideCmd {
             "Play from start" => Play { from_start: true },
             "Play from this slide" => Play { from_start: false },
             "Crop" => Crop,
+            "Edit picture" => EditPicture,
             "Remove link" => RemoveLink,
             "Play video" => PlayVideo,
             _ => return None,
@@ -822,6 +825,7 @@ pub fn run(
         | HistoryRestore
         | HistoryClose
         | Crop
+        | EditPicture
         | CropDone
         | CropCancel
         | CropReset
@@ -1089,6 +1093,7 @@ impl Workspace {
                 n.slides.history = None;
                 self.focus.focus(w, cx);
             }
+            EditPicture => return self.edit_slide_picture(w, cx),
             Crop => match crate::slides_crop::Crop::start(v, &mut host) {
                 Ok(c) => n.slides.crop = Some(c),
                 Err(e) => self.status = e.to_string(),
