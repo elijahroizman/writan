@@ -19,6 +19,8 @@ writan-history = { path = "../history" }
 dirs = "6"
 time = { version = "0.3", features = ["local-offset"] }
 url = "2"
+# Already in the binary through writan-services; video thumbnails for slide posters.
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
 tokio = { version = "1", features = ["sync","time"] }
 serde = { version = "1", features = ["derive"] }
 anyhow = "1"
@@ -65,10 +67,10 @@ codegen-units = 1
 # Patched crates from https://github.com/elijahroizman/writan-gpui. Each commit there after the
 # crates.io import is one patch with its reason. Update the rev when a patch changes.
 [patch.crates-io]
-gpui = { git = "https://github.com/elijahroizman/writan-gpui", rev = "a03400ea0fb99297c0c14a987cd3eca52dfed1c2" }
-gpui_platform_linux = { git = "https://github.com/elijahroizman/writan-gpui", rev = "a03400ea0fb99297c0c14a987cd3eca52dfed1c2" }
-gpui_renderer_wgpu = { git = "https://github.com/elijahroizman/writan-gpui", rev = "a03400ea0fb99297c0c14a987cd3eca52dfed1c2" }
-cosmic-text = { git = "https://github.com/elijahroizman/writan-gpui", rev = "a03400ea0fb99297c0c14a987cd3eca52dfed1c2" }
+gpui = { git = "https://github.com/elijahroizman/writan-gpui", rev = "3920006286229f7f8fb3e9afe33ec37f427342a0" }
+gpui_platform_linux = { git = "https://github.com/elijahroizman/writan-gpui", rev = "3920006286229f7f8fb3e9afe33ec37f427342a0" }
+gpui_renderer_wgpu = { git = "https://github.com/elijahroizman/writan-gpui", rev = "3920006286229f7f8fb3e9afe33ec37f427342a0" }
+cosmic-text = { git = "https://github.com/elijahroizman/writan-gpui", rev = "3920006286229f7f8fb3e9afe33ec37f427342a0" }
 
 # The app benchmark always uses the shipping release profile. Unit tests
 # require unwinding and do not need to relink the entire renderer with LTO.

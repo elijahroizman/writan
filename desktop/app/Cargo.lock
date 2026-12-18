@@ -1148,7 +1148,7 @@ dependencies = [
 [[package]]
 name = "cosmic-text"
 version = "0.19.0"
-source = "git+https://github.com/elijahroizman/writan-gpui?rev=a03400ea0fb99297c0c14a987cd3eca52dfed1c2#a03400ea0fb99297c0c14a987cd3eca52dfed1c2"
+source = "git+https://github.com/elijahroizman/writan-gpui?rev=3920006286229f7f8fb3e9afe33ec37f427342a0#3920006286229f7f8fb3e9afe33ec37f427342a0"
 dependencies = [
  "bitflags 2.13.2",
  "fontdb",
@@ -2324,7 +2324,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/elijahroizman/writan-gpui?rev=a03400ea0fb99297c0c14a987cd3eca52dfed1c2#a03400ea0fb99297c0c14a987cd3eca52dfed1c2"
+source = "git+https://github.com/elijahroizman/writan-gpui?rev=3920006286229f7f8fb3e9afe33ec37f427342a0#3920006286229f7f8fb3e9afe33ec37f427342a0"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2632,7 +2632,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "git+https://github.com/elijahroizman/writan-gpui?rev=a03400ea0fb99297c0c14a987cd3eca52dfed1c2#a03400ea0fb99297c0c14a987cd3eca52dfed1c2"
+source = "git+https://github.com/elijahroizman/writan-gpui?rev=3920006286229f7f8fb3e9afe33ec37f427342a0#3920006286229f7f8fb3e9afe33ec37f427342a0"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2792,7 +2792,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/elijahroizman/writan-gpui?rev=a03400ea0fb99297c0c14a987cd3eca52dfed1c2#a03400ea0fb99297c0c14a987cd3eca52dfed1c2"
+source = "git+https://github.com/elijahroizman/writan-gpui?rev=3920006286229f7f8fb3e9afe33ec37f427342a0#3920006286229f7f8fb3e9afe33ec37f427342a0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -9622,6 +9622,7 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+ "ureq",
  "url",
  "windows-sys 0.61.2",
  "writan-history",

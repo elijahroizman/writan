@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 pub struct Host(pub Rc<WindowTextSystem>);
 
-fn face(family: &str, bold: bool, italic: bool) -> Font {
+pub(crate) fn face(family: &str, bold: bool, italic: bool) -> Font {
     let name = family
         .split(',')
         .next()
@@ -214,8 +214,7 @@ impl Painter<'_> {
                     }
                 }
                 Item::Group { rot, fh, fv, .. } if *rot != 0. || *fh || *fv => {
-                    let flat = crate::paint_transform::flatten_group(item);
-                    self.items(&flat, styles, doc)
+                    crate::paint_transform::paint_group(self, item, styles, doc)
                 }
                 Item::Group {
                     x,
