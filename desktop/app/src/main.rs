@@ -36,6 +36,7 @@ mod source_highlight;
 mod spelling;
 mod storage;
 mod terminal;
+mod theme;
 mod tex_commands;
 mod tex_complete;
 mod tex_highlight;
