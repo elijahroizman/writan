@@ -4,6 +4,8 @@ pub(crate) mod autosave;
 pub(crate) mod equation;
 #[path = "native_ui.rs"]
 mod native_ui;
+#[path = "new_file.rs"]
+pub(crate) mod new_file;
 #[path = "palette.rs"]
 pub mod palette;
 #[path = "pdf_nav.rs"]
@@ -19,7 +21,7 @@ pub(crate) mod settings_computers;
 #[path = "settings_latex.rs"]
 pub(crate) mod settings_latex;
 #[path = "setup.rs"]
-mod setup;
+pub(crate) mod setup;
 #[path = "sheet_ui.rs"]
 mod sheet_ui;
 #[path = "shortcuts.rs"]
@@ -259,7 +261,7 @@ pub(crate) fn a11y_name(id: &str) -> SharedString {
         "PanelLeft" | "Outline" => "Toggle sidebar",
         "PanelRight" | "Inspector" => "Toggle inspector",
         "Quit" => "Close window",
-        "New" => "New tab",
+        "New menu" => "New",
         "Browse" => "Open",
         "Dismiss" => "Dismiss",
         "Plus" => "Zoom in",
@@ -398,6 +400,28 @@ impl Workspace {
                             a.activate(i, w, cx)
                         }
                     }))
+                    // Dragging a tab over another moves it there, as on main.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |a, _, _, _| a.tab_drag = Some(i)),
+                    )
+                    .on_mouse_move(cx.listener(move |a, e: &MouseMoveEvent, w, cx| {
+                        if e.pressed_button == Some(MouseButton::Left)
+                            && let Some(from) = a.tab_drag
+                            && from != i
+                            && from < a.tabs.len()
+                        {
+                            a.move_tab(from, i, w, cx);
+                            a.tab_drag = Some(i);
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |a, e: &MouseDownEvent, _, cx| {
+                            a.tab_menu = Some((i, e.position));
+                            cx.notify()
+                        }),
+                    )
                     .child(icon(t.icon()).text_color(tc().fg_muted))
                     .child(div().max_w(px(170.)).truncate().child(entry.title.clone()))
                     .child(
@@ -434,7 +458,7 @@ impl Workspace {
         bar = bar
             .child(tabs)
             .child(
-                tool("New", "Plus", cx)
+                tool("New menu", "Plus", cx)
                     .ml(px(10.))
                     .text_color(tc().fg_faint),
             )
@@ -841,6 +865,9 @@ impl Workspace {
                 }),
             ))
     }
+    pub(crate) fn tex_dialog_open(&self) -> bool {
+        self.menu == tex_ui::INSTALL_MENU || self.menu == tex_ui::REMOVE_MENU
+    }
     fn popover(&self, cx: &Context<Self>) -> Div {
         let layer = div().absolute().inset_0().occlude().on_mouse_down(
             MouseButton::Left,
@@ -928,7 +955,7 @@ impl Workspace {
                 );
         }
         let (x, y, items): (f32, f32, &[&str]) = match self.menu.as_str() {
-            "New" => (
+            "New menu" => (
                 160.,
                 38.,
                 &[
@@ -1165,12 +1192,14 @@ impl Render for Workspace {
         if let Some(File::Other(_)) = self.tabs.get(self.active) {
             let agents = r && self.agents_shown();
             body = body
+                .relative()
                 .child(
                     self.native_body([l, r && !agents], w, cx)
                         .flex_1()
                         .min_w_0(),
                 )
-                .children(self.agents_panel(cx).filter(|_| agents));
+                .children(self.agents_panel(cx).filter(|_| agents))
+                .when(focus, |d| d.child(self.focus_hud(cx)));
         } else if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             w.set_window_title(&format!("{} — Writan", t.title()));
             if let Some(bar) = &mut self.find
@@ -1282,6 +1311,8 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, command: &menus::Command, w, cx| {
                 if this.dialog.is_none() && !crate::prompt::open(cx) {
+                    // A menu command goes to the document, not the New file picker.
+                    this.new_file = None;
                     this.action(command.0, w, cx);
                 }
             }))
@@ -1300,6 +1331,7 @@ impl Render for Workspace {
                 MouseButton::Left,
                 cx.listener(|a, _, w, cx| {
                     a.dragging = false;
+                    a.tab_drag = None;
                     if let Some(t) = a.tabs.get_mut(a.active).and_then(File::word_mut)
                         && t.release()
                     {
@@ -1329,9 +1361,10 @@ impl Render for Workspace {
                         .child(body)
                 }
             })
-            .when(!self.menu.is_empty() || self.dialog.is_some(), |e| {
-                e.child(self.popover(cx))
-            })
+            .when(
+                (!self.menu.is_empty() || self.dialog.is_some()) && !self.tex_dialog_open(),
+                |e| e.child(self.popover(cx)),
+            )
             .when(!self.status.is_empty(), |e| {
                 e.child(
                     row()
@@ -1352,9 +1385,13 @@ impl Render for Workspace {
             })
             .children(self.word_layer(cx))
             .children(self.update_panel(cx))
+            .children(self.tab_menu_layer(cx))
             .children(crate::window_frame::resize_edges(w))
             .children(self.setup_layer(cx))
+            .children(self.new_file_layer(cx))
             .children(self.settings_layer(w, cx))
+            // TeX's install and remove dialogs open from Settings and Setup too.
+            .when(self.tex_dialog_open(), |e| e.child(self.popover(cx)))
             .children(self.collab_layer(w, cx))
             .children(crate::prompt::layer(w, cx))
     }
@@ -1496,5 +1533,122 @@ mod home_tests {
         assert_eq!(super::relative_time(now - 5 * 60_000, now), "5m");
         assert_eq!(super::relative_time(now - 3 * 3_600_000, now), "3h");
         assert_eq!(super::relative_time(now - 2 * 86_400_000, now).len(), 3);
+    }
+}
+
+impl Workspace {
+    /// Moves tab `from` to `to`, keeping the one in front in front.
+    pub fn move_tab(&mut self, from: usize, to: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = moved_index(self.active, from, to);
+        self.redraw(w, cx)
+    }
+
+    /// A tab's menu, as main's: what can be done with that document.
+    fn tab_menu_layer(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let (i, at) = self.tab_menu?;
+        let t = self.tabs.get(i)?;
+        let c = tc();
+        let mut items: Vec<(&'static str, &'static str)> = vec![("Duplicate tab", "Duplicate tab")];
+        if t.word().is_some()
+            || matches!(t, File::Other(n) if matches!(n.model, Model::Sheet(_) | Model::Slides(_)))
+        {
+            items.push(("Share\u{2026}", "Share"));
+        }
+        items.push(("Convert file\u{2026}", "Convert File\u{2026}"));
+        items.push(("Copy as Markdown (LLM)", "Copy as Markdown"));
+        if self.tabs.len() > 1 {
+            items.push((
+                "Bundle open files to PDF\u{2026}",
+                "Bundle open files to PDF",
+            ));
+        }
+        if t.path().is_some() && t.remote().is_none() {
+            items.push((
+                if cfg!(target_os = "macos") {
+                    "Show in Finder"
+                } else if cfg!(windows) {
+                    "Show in File Explorer"
+                } else {
+                    "Show in folder"
+                },
+                "Reveal",
+            ));
+            items.push(("Version history\u{2026}", "Version history"));
+        }
+        items.push(("Close tab", "Close"));
+        if self.tabs.len() > 1 {
+            items.push(("Close other tabs", "Close other tabs"));
+        }
+        let mut menu = col()
+            .id("tab-menu")
+            .role(Role::Menu)
+            .absolute()
+            .left(at.x)
+            .top(at.y + px(4.))
+            .w(px(240.))
+            .p(px(4.))
+            .rounded(px(9.))
+            .bg(c.raised)
+            .border_1()
+            .border_color(c.line)
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|a, _, _, cx| {
+                a.tab_menu = None;
+                cx.notify()
+            }));
+        for (n, (label, cmd)) in items.into_iter().enumerate() {
+            if cmd == "Close" {
+                menu = menu.child(div().h(px(1.)).my(px(4.)).bg(c.line));
+            }
+            menu = menu.child(
+                row()
+                    .id(("tab-menu-item", n))
+                    .role(Role::MenuItem)
+                    .aria_label(label)
+                    .h(px(28.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c.hover))
+                    .on_click(cx.listener(move |a, _, w, cx| {
+                        a.tab_menu = None;
+                        a.activate(i, w, cx);
+                        a.action(cmd, w, cx)
+                    }))
+                    .child(label),
+            );
+        }
+        Some(menu.into_any_element())
+    }
+}
+
+/// Where tab `active` is after the tab at `from` moves to `to`.
+pub(crate) fn moved_index(active: usize, from: usize, to: usize) -> usize {
+    if active == from {
+        to
+    } else if from < active && to >= active {
+        active - 1
+    } else if from > active && to <= active {
+        active + 1
+    } else {
+        active
+    }
+}
+
+#[cfg(test)]
+mod tab_tests {
+    #[test]
+    fn the_tab_in_front_stays_in_front() {
+        // Tabs a b c d, c in front.
+        assert_eq!(super::moved_index(2, 2, 0), 0); // c moves first
+        assert_eq!(super::moved_index(2, 0, 3), 1); // a moves past c
+        assert_eq!(super::moved_index(2, 3, 1), 3); // d moves before c
+        assert_eq!(super::moved_index(2, 0, 1), 2); // a and b swap
     }
 }

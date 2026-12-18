@@ -156,8 +156,17 @@ struct Workspace {
     install_after_quit: bool,
     /// The Settings window, while it's open.
     settings: Option<ui::settings::Settings>,
+    /// The tab a right-click opened a menu for, and where; the tab being dragged.
+    tab_menu: Option<(usize, Point<Pixels>)>,
+    tab_drag: Option<usize>,
+    /// Close other tabs is closing them one by one, asking about changes.
+    closing_others: bool,
     /// The first-run setup's step, while it shows.
     setup: Option<usize>,
+    /// What Setup's last step read from the system.
+    setup_details: ui::setup::SetupDetails,
+    /// The New file picker, while it shows.
+    new_file: Option<ui::new_file::NewFile>,
     /// Usage events waiting to go.
     analytics: analytics::Analytics,
     /// Home: the Recent filter, the card whose menu is open, and the previews there are.
@@ -595,6 +604,21 @@ impl Workspace {
                     return self.open(vec![path], window, cx);
                 }
             }
+            // The tab in front stays; the rest close in turn, each asking about changes.
+            "Close other tabs" => {
+                // The kept tab goes first once, then the second closes until none is left.
+                if !self.closing_others && self.active < self.tabs.len() {
+                    let keep = self.tabs.remove(self.active);
+                    self.tabs.insert(0, keep);
+                    self.closing_others = true;
+                }
+                if self.tabs.len() > 1 {
+                    self.active = 1;
+                    return self.action("Close", window, cx);
+                }
+                self.closing_others = false;
+                return self.activate(0, window, cx);
+            }
             "Duplicate tab" => {
                 if let Err(e) = self.duplicate_tab(window, cx) {
                     self.status = e.to_string()
@@ -643,22 +667,9 @@ impl Workspace {
                 })
                 .detach(),
             "Icon dark" | "Icon light" | "Icon blue" => {
-                #[cfg(windows)]
-                let owner = {
-                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                    HasWindowHandle::window_handle(window).ok().and_then(|h| {
-                        if let RawWindowHandle::Win32(win) = h.as_raw() {
-                            Some(win.hwnd.get())
-                        } else {
-                            None
-                        }
-                    })
-                };
-                #[cfg(not(windows))]
-                let owner = None;
-                if let Err(e) = writan_services::icon::set_app_icon(owner, &cmd[5..], None) {
-                    self.status = e;
-                }
+                self.prefs.app_icon = cmd[5..].to_owned();
+                self.save_preferences();
+                self.sync_app_icon(window, cx);
             }
             "Copy as Markdown" => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -707,8 +718,8 @@ impl Workspace {
             "Document" => return self.create("Untitled Document.docx", window, cx),
             "Workbook" => return self.create("Untitled Workbook.xlsx", window, cx),
             "Presentation" => return self.create("Untitled Presentation.pptx", window, cx),
-            "Markdown" => return self.create("Untitled.md", window, cx),
-            "Plain text" => return self.create("Untitled.txt", window, cx),
+            "Markdown" => return self.create("Untitled Note.md", window, cx),
+            "Plain text" => return self.create("Untitled Text.txt", window, cx),
             "Close" => {
                 if self.close_pictures(window, cx) {
                     return;
@@ -724,7 +735,8 @@ impl Workspace {
                         2 => this.save_and_close(w, cx),
                         _ => {
                             this.quitting = false;
-                            this.install_after_quit = false
+                            this.install_after_quit = false;
+                            this.closing_others = false
                         }
                     });
                 }
@@ -749,6 +761,8 @@ impl Workspace {
                 self.activate(next, window, cx);
                 if self.quitting {
                     self.command("Quit", window, cx)
+                } else if self.closing_others {
+                    self.action("Close other tabs", window, cx)
                 }
                 return;
             }
@@ -825,6 +839,17 @@ impl Workspace {
         let key = &e.keystroke;
         if self.presentation.is_some() {
             self.navigate_show(key.key.as_str(), w, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // TeX's dialogs sit over Setup and Settings: Esc closes them, and
+        // nothing behind takes keys.
+        if self.tex_dialog_open() {
+            if key.key == "escape" {
+                self.tex_close_offer();
+                self.menu.clear();
+                cx.notify();
+            }
             cx.stop_propagation();
             return;
         }
@@ -958,6 +983,13 @@ impl Workspace {
             }
         }
         if matches!(self.tabs.get(self.active), Some(File::Other(_))) {
+            // Esc leaves focus mode, unless the find bar has it.
+            if key.key == "escape" && self.focus_mode && self.find.is_none() {
+                self.focus_mode = false;
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             self.native_key(key, w, cx);
             return;
         }
@@ -1294,6 +1326,11 @@ fn main() {
                         install_after_quit: false,
                         settings: None,
                         setup: None,
+                        new_file: None,
+                        setup_details: Default::default(),
+                        tab_menu: None,
+                        tab_drag: None,
+                        closing_others: false,
                         analytics: Default::default(),
                         home_filter: "all",
                         home_menu: None,

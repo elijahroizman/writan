@@ -46,13 +46,13 @@ fn is_legacy_command(path: &std::path::Path) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct CliStatus {
     /// This system can have the command installed from Settings.
-    supported: bool,
-    installed: bool,
+    pub supported: bool,
+    pub installed: bool,
     /// Something else called `writan` is already where the command would go.
-    taken: bool,
+    pub taken: bool,
     /// Installed by an older Writan, which only opened files. Installing it again updates it.
-    outdated: bool,
-    path: String,
+    pub outdated: bool,
+    pub path: String,
 }
 
 pub fn cli_status(app: crate::Services) -> CliStatus {

@@ -136,13 +136,13 @@ impl Workspace {
         let order: Vec<usize> = self
             .tabs
             .iter()
-            .filter(|t| kind_of(t.name()) != "")
+            .filter(|t| !kind_of(t.name()).is_empty())
             .map(key_of)
             .collect();
         let first = self
             .tabs
             .iter()
-            .find(|t| kind_of(t.name()) != "")
+            .find(|t| !kind_of(t.name()).is_empty())
             .map(|t| format!("{} bundle", t.title()))
             .unwrap_or_else(|| "Bundle".into());
         let name = cx.new(|cx| {
@@ -389,8 +389,9 @@ impl Workspace {
                 cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), Some(&file_name));
             cx.spawn_in(w, async move |this, cx| {
                 let answer = prompt.await;
-                let _ = this.update_in(cx, |app, w, cx| match answer {
-                    Ok(Ok(Some(path))) => match document::write_new(&path, &bytes) {
+                let _ = this.update_in(cx, |app, w, cx| {
+                    let Ok(Ok(Some(path))) = answer else { return };
+                    match document::write_new(&path, &bytes) {
                         Ok(()) => app.close_convert(w, cx),
                         Err(e) => {
                             if let Some(ConvertDialog::Bundle { error, .. }) =
@@ -400,8 +401,7 @@ impl Workspace {
                             }
                             cx.notify()
                         }
-                    },
-                    _ => {}
+                    }
                 });
             })
             .detach();

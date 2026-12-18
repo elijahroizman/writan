@@ -1004,7 +1004,7 @@ impl Workspace {
                     p.real_pages = false;
                     p.pdf_real_pages = false;
                     let icon = d.app_icon.clone();
-                    this.set_icon(&icon, w);
+                    this.set_icon(&icon, w, cx);
                 }
                 Page::Shortcuts => {
                     p.shortcuts.clear();
@@ -1028,27 +1028,10 @@ impl Workspace {
         });
     }
 
-    fn set_icon(&mut self, variant: &str, window: &mut Window) {
-        #[cfg(windows)]
-        let owner = {
-            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            HasWindowHandle::window_handle(window)
-                .ok()
-                .and_then(|h| match h.as_raw() {
-                    RawWindowHandle::Win32(win) => Some(win.hwnd.get()),
-                    _ => None,
-                })
-        };
-        #[cfg(not(windows))]
-        let owner = {
-            let _ = window;
-            None
-        };
+    fn set_icon(&mut self, variant: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs.app_icon = variant.to_owned();
         self.save_preferences();
-        if let Err(e) = writan_services::icon::set_app_icon(owner, variant, None) {
-            self.status = e
-        }
+        self.sync_app_icon(window, cx);
     }
 
     // ── General
@@ -1486,7 +1469,7 @@ impl Workspace {
                     })
                     .hover(|s| s.bg(c.hover))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        this.set_icon(value, w);
+                        this.set_icon(value, w, cx);
                         cx.notify()
                     }))
                     .child(icon_tile(value, 32.))

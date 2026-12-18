@@ -152,7 +152,7 @@ Click in a pane to work in it: a blue line along its top shows which one, and Sa
 
 ## New files
 
-⌘N asks which kind of file to make, from the plugins you have on. The Home tab has a button for each too. New Word documents are A4.
+⌘N asks which kind of file to make and what to call it. Press a kind's number to make it at once. LaTeX is in the list when it's on in Settings. The Home tab has a button for each kind too. New Word documents are A4.
 
 ## Autosave
 

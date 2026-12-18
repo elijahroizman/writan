@@ -1008,6 +1008,75 @@ fn hsla_of(c: [f64; 4]) -> Hsla {
     .into()
 }
 
+/// The logo's shapes in a 200 by 200 box, as main's LOGO_PATHS.
+const LOGO_PATHS: [&str; 5] = [
+    "M45 56 H67 L93 148 H71 Z",
+    "M133 56 H155 L129 148 H107 Z",
+    "M71 148 L89 88 H111 L129 148 H107 L100 124.7 L93 148 Z",
+    "M71 148 L89 88 H100 V124.7 L93 148 Z",
+    "M100 88 H111 L129 148 H107 L100 124.7 Z",
+];
+
+/// The app icon in a theme's colors on a 512 px canvas, as main's `drawIcon`, or None
+/// when the theme keeps the brand's blue and the bundled icons already show it. On a
+/// Mac the tile sits inset for the macOS icon grid with a soft shadow under it.
+pub fn app_icon_svg(
+    theme: &ThemeDef,
+    mode: Appearance,
+    variant: &str,
+    mac: bool,
+) -> Option<String> {
+    if theme.id == DEFAULT_THEME_ID && theme.variants.get(mode).is_empty() {
+        return None;
+    }
+    let a = *settle(theme, mode, theme.variants.get(mode)).get("accent")?;
+    let accent = hex_of([a[0], a[1], a[2]]);
+    if accent == presets()[0].accent {
+        return None;
+    }
+    let [left, front, back, right] = logo_shades(&accent);
+    let (h, s, l0) = to_hsl(&accent);
+    let base = rgb(&hsl(h, s, l0.clamp(0.5, 0.72)));
+    // main's mix: a share of the color over white.
+    let pale = |share: f64| hex_of(base.map(|v| v * share + 255. * (1. - share)));
+    let (tile, sheets, ring) = match variant {
+        "blue" => (
+            front.clone(),
+            ["#FFFFFF".to_owned(), pale(0.25), pale(0.07), pale(0.35)],
+            "",
+        ),
+        "light" => (
+            "#F5F5F7".to_owned(),
+            [left, right, front, back],
+            r##"stroke="#CFCFD4" stroke-width="2""##,
+        ),
+        _ => (
+            "#1C1C1C".to_owned(),
+            [left, right, front, back],
+            r##"stroke="#FFFFFF" stroke-opacity="0.12""##,
+        ),
+    };
+    let [p_left, p_right, p_gap, p_front, p_back] = LOGO_PATHS;
+    let sheet = |d: &str, color: &str, width: u32| {
+        format!(r#"<path d="{d}" fill="{color}" stroke="{color}" stroke-width="{width}"/>"#)
+    };
+    let (at, side) = if mac { (50, 412) } else { (16, 480) };
+    let shadow = if mac {
+        r##"<filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000" flood-opacity="0.3"/></filter>"##
+    } else {
+        ""
+    };
+    let filter = if mac { r#" filter="url(#s)""# } else { "" };
+    Some(format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><defs>{shadow}</defs><g{filter}><svg x="{at}" y="{at}" width="{side}" height="{side}" viewBox="0 0 200 200"><rect x="0.5" y="0.5" width="199" height="199" rx="43.5" fill="{tile}" {ring}/><g transform="translate(100 102) scale(1.12) translate(-100 -102)" stroke-linejoin="round">{}{}{}{}{}</g></svg></g></svg>"#,
+        sheet(p_left, &sheets[0], 4),
+        sheet(p_right, &sheets[1], 4),
+        sheet(p_gap, &tile, 9),
+        sheet(p_front, &sheets[2], 3),
+        sheet(p_back, &sheets[3], 3),
+    ))
+}
+
 /// One appearance's colors from a theme, as main's `themeVars` over app.css.
 pub fn colors(theme: &ThemeDef, mode: Appearance) -> Colors {
     let base = match mode {

@@ -41,17 +41,34 @@ pub fn latex_enabled() -> bool {
 }
 
 impl Workspace {
-    fn set_latex(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_latex(&mut self, on: bool, cx: &mut Context<Self>) {
         self.prefs.latex = Some(on);
         LATEX.store(if on { 1 } else { 2 }, Ordering::Relaxed);
         self.save_preferences();
         if on {
             self.tex_look(cx);
+            // As main's: turning LaTeX on offers TeX when the computer has none.
+            cx.spawn(async move |this, cx| {
+                let status = writan_services::remote::client::run(async {
+                    Ok(writan_services::tex::tex_status().await)
+                })
+                .await
+                .unwrap_or_default();
+                let _ = this.update(cx, |app, cx| {
+                    if !status.installed
+                        && app.prefs.latex_on()
+                        && !crate::typeset::install_choices().is_empty()
+                    {
+                        app.tex_offer(cx)
+                    }
+                });
+            })
+            .detach();
         }
         cx.notify()
     }
     /// Turns LaTeX off. Its tabs close first, and TeX can go too.
-    fn turn_off_latex(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn turn_off_latex(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let open: Vec<usize> = (0..self.tabs.len())
             .filter(|&i| file::extension(self.tabs[i].name()) == "tex")
             .collect();

@@ -103,15 +103,20 @@ impl Workspace {
                     }
                     footer = footer.child(spacer()).children(
                         [
-                            (SourceMode::Read, "Read"),
-                            (SourceMode::Split, "Edit with preview"),
-                            (SourceMode::Edit, "Edit source"),
+                            (SourceMode::Read, "Read", "BookOpen"),
+                            (SourceMode::Split, "Edit with preview", "Columns2"),
+                            (SourceMode::Edit, "Edit source", "SquarePen"),
                         ]
                         .into_iter()
-                        .map(|(m, cmd)| {
-                            button(cmd, cx).px(px(9.)).child(cmd).when(m == *mode, |e| {
-                                e.bg(tc().accent_soft).text_color(tc().accent_ink)
-                            })
+                        .map(|(m, cmd, ico)| {
+                            let on = m == *mode;
+                            button(cmd, cx)
+                                .px(px(9.))
+                                .gap(px(6.))
+                                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                                .child(icon(ico).size(px(13.)))
+                                .child(cmd)
+                                .when(on, |e| e.bg(tc().accent_soft).text_color(tc().accent_ink))
                         }),
                     );
                 } else {
@@ -172,7 +177,11 @@ impl Workspace {
                 {
                     content = content.relative().child(self.find_bar(bar, cx));
                 }
-                return body.child(center.child(content).child(footer));
+                let footer = footer.when(self.in_focus_mode(), |f| {
+                    f.opacity(0.).hover(|s| s.opacity(1.))
+                });
+                let body = body.child(center.child(content).child(footer));
+                return body.when(md && right, |b| b.child(self.markdown_inspector(panel, cx)));
             }
         }
         footer = footer
@@ -189,6 +198,9 @@ impl Workspace {
         if let Some(bar) = &self.find {
             content = content.relative().child(self.find_bar(bar, cx));
         }
+        let footer = footer.when(self.in_focus_mode(), |f| {
+            f.opacity(0.).hover(|s| s.opacity(1.))
+        });
         body.child(center.child(content).child(footer))
             .when(right, |b| b.child(panel))
     }
@@ -200,5 +212,26 @@ impl Workspace {
             return;
         }
         self.pdf_release(w, cx);
+    }
+
+    /// Main's Markdown inspector: one Export block, which Settings › Sidebars can hide.
+    fn markdown_inspector(&self, panel: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        let act = |cmd: &'static str, label: &'static str, ico: &'static str| {
+            button(cmd, cx)
+                .aria_label(label)
+                .px(px(7.))
+                .gap(px(8.))
+                .child(icon(ico).text_color(tc().fg_faint))
+                .child(label)
+        };
+        let export = card("Export")
+            .child(act("Save As", "Save a copy…", "Copy"))
+            .child(act("Print", "Print or save as PDF…", "Printer"));
+        crate::ui::word_inspector::lay_out(
+            panel,
+            vec![("export", export.into_any_element())],
+            &self.prefs.blocks("md"),
+            &crate::ui::word_inspector::MD_BLOCKS,
+        )
     }
 }

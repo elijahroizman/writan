@@ -38,6 +38,7 @@ const KEYS: &[Binding] = &[
     ("Share", "Share", "", Global),
     ("Ask an Agent…", "Ask an agent", "Ctrl+J", Global),
     ("Settings", "Settings", "Ctrl+,", Global),
+    ("Focus mode", "Focus mode", "Ctrl+.", Global),
     ("Command palette", "Command palette", "Ctrl+K", Global),
     ("Find", "Find", "Ctrl+F", Global),
     ("Replace", "Replace", "Ctrl+H", Global),
@@ -77,7 +78,6 @@ const KEYS: &[Binding] = &[
     ("Equation", "Insert equation", "Alt+=", Word),
     ("Track", "Track changes", "", Word),
     ("Show markup", "Show tracked changes markup", "", Word),
-    ("Focus mode", "Focus mode", "Ctrl+.", Word),
     ("Typewriter", "Typewriter scrolling", "Ctrl+Alt+T", Word),
     ("Focus dim", "Dim other paragraphs in focus mode", "", Word),
     ("New slide", "New slide", "Ctrl+M", Slides),
@@ -389,7 +389,14 @@ impl Workspace {
 }
 #[cfg(test)]
 mod tests {
-    use super::{KEYS, Keys, assigned, conflict, id};
+    use super::{KEYS, Keys, Scope, applies, assigned, conflict, id};
+    #[test]
+    fn focus_mode_works_in_every_kind_of_file() {
+        let b = KEYS.iter().find(|b| b.0 == "Focus mode").unwrap();
+        for editor in [Scope::Word, Scope::Slides, Scope::Source, Scope::Global] {
+            assert!(applies(b.3, editor));
+        }
+    }
     #[test]
     fn defaults_are_unique_in_each_editor_and_remapping_releases_the_old_key() {
         let mut keys = Keys::new();
