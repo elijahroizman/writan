@@ -722,7 +722,10 @@ impl Workspace {
         let history = std::mem::take(&mut t.history);
         let mut fresh = crate::document::Tab::from_bytes(&path, bytes.into())?;
         fresh.history = history;
+        // As main: the list again, with the restored version, newest, chosen.
         if let Some(v) = fresh.history.versions.as_mut() {
+            v.list = list(&path);
+            v.selected = 0;
             v.shown = None
         }
         let _ = self.tabs[index].clear_snapshot();
