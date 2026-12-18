@@ -436,12 +436,7 @@ impl Workspace {
                 .filter(|p| p.at["sheet"].as_str() == Some(sh.name.as_str()))
                 .take(4)
             {
-                dots = dots.child(
-                    div()
-                        .size(px(7.))
-                        .rounded_full()
-                        .bg(rgb(place.color)),
-                );
+                dots = dots.child(div().size(px(7.)).rounded_full().bg(rgb(place.color)));
             }
             if let Some((_, input)) = renaming.as_ref().filter(|(i, _)| *i == j) {
                 list = list.child(
@@ -865,7 +860,7 @@ impl Workspace {
                     .bg(color)
                     .text_color(white())
                     .text_size(px(11.))
-                    .child(place.name.clone())
+                    .child(place.name.to_string())
                     .into_any_element(),
             );
         }

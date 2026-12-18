@@ -788,12 +788,19 @@ mod tests {
         b.send_place(here.into())?;
         b.send_place(r#"{"sheet":"Data","a":[5,5],"f":[5,5]}"#.into())?;
         for want in [[3, 4], [5, 5]] {
-            let (p, _) = message(host.events.recv().await.unwrap())?;
-            assert_eq!(p["t"], "presence", "{p}");
+            // The shared file is a Word document, so its own caret presence
+            // arrives too. Skip to the sheet places this test sends.
+            let p = loop {
+                let (p, _) = message(host.events.recv().await.unwrap())?;
+                assert_eq!(p["t"], "presence", "{p}");
+                if p["data"]["sheet"] == "Data" {
+                    break p;
+                }
+            };
             a.apply_shared(&p)?;
             let places = a.places();
-            assert_eq!((places.len(), places[0].name.as_str()), (1, "Guest"));
-            assert_eq!(places[0].color, "#aa3377");
+            assert_eq!((places.len(), places[0].name), (1, "Guest"));
+            assert_eq!(places[0].color, 0xaa3377);
             assert_eq!(places[0].at["f"], json!(want));
         }
         // Only agents can originate chat. People can view it and get an

@@ -489,7 +489,7 @@ impl Workspace {
     /// The slide canvas element with its pointer handlers.
     pub fn slide_canvas(&self, cx: &Context<Self>) -> Div {
         let view = cx.entity();
-        let bar = self.crop_bar(cx);
+        let bar = self.slide_crop_bar(cx);
         div()
             .relative()
             .size_full()
@@ -657,7 +657,7 @@ impl Workspace {
     }
 
     /// Main's crop buttons, under the frame, or above it near the bottom.
-    fn crop_bar(&self, cx: &Context<Self>) -> Option<Div> {
+    fn slide_crop_bar(&self, cx: &Context<Self>) -> Option<Div> {
         let Some(File::Other(n)) = self.tabs.get(self.active) else {
             return None;
         };

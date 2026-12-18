@@ -194,11 +194,6 @@ pub fn chart(item: &Item) -> bool {
     matches!(item, Item::Group { id: Some(id), .. } if id == "chart")
 }
 
-/// Whether `item` is a chart or has one in it.
-pub fn has_chart(item: &Item) -> bool {
-    chart(item) || matches!(item, Item::Group { items, .. } if items.iter().any(has_chart))
-}
-
 thread_local! {
     static FOLLOWED: RefCell<Vec<AnyWindowHandle>> = const { RefCell::new(Vec::new()) };
 }
