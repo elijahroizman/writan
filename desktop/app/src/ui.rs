@@ -250,6 +250,10 @@ impl Workspace {
                 spacer()
                     .h_full()
                     .on_mouse_down(MouseButton::Left, |ev, w, _| {
+                        // Hyprland tiles the window on Omarchy, so the strip doesn't move it.
+                        if crate::window_frame::tiled() {
+                            return;
+                        }
                         if ev.click_count == 2 {
                             w.titlebar_double_click()
                         } else {
@@ -284,7 +288,8 @@ impl Workspace {
                 );
             }
         }
-        if !cfg!(target_os = "macos") {
+        // Hyprland has no minimize, tiles instead of maximizing, and closes with Super+W.
+        if crate::window_frame::window_buttons() {
             for (cmd, n) in [("Minimize", "Minus"), ("Maximize", "Square"), ("Quit", "X")] {
                 bar = bar.child(tool(cmd, n, cx).w(px(31.)));
             }
@@ -951,6 +956,7 @@ impl Render for Workspace {
             })
             .children(self.word_layer(cx))
             .children(self.update_panel(cx))
+            .children(crate::window_frame::resize_edges(w))
             .children(crate::prompt::layer(w, cx))
     }
 }

@@ -142,7 +142,8 @@ pub fn install(update: Downloaded, restart: bool) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        let bundle = crate::update::running_bundle().ok_or("Writan is not running from an app bundle.")?;
+        let bundle =
+            crate::update::running_bundle().ok_or("Writan is not running from an app bundle.")?;
         replace_bundle(&update.path, &bundle)?;
         if restart {
             crate::update::relaunch_in_place(crate::Services::new(|_, _| {}))?;

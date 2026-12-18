@@ -46,6 +46,7 @@ mod theme;
 mod tools;
 mod typeset;
 mod updates;
+mod window_frame;
 use file::{File, Model, Native};
 mod commands;
 mod computers;
@@ -1171,7 +1172,9 @@ fn main() {
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 // desktop.json's 480 by 360, or Omarchy's tiles, which can be smaller.
-                window_min_size: Some(if writan_services::omarchy::current_dir().is_some() {
+                window_decorations: window_frame::decorations(),
+                icon: window_frame::icon(),
+                window_min_size: Some(if window_frame::tiled() {
                     size(px(360.), px(240.))
                 } else {
                     size(px(480.), px(360.))

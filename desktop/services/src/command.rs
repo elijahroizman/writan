@@ -63,7 +63,6 @@ Options:
   -h, --help            show this help
   -v, --version         show the version
   --as docx             open PDFs as Word documents
-  --default-frontend    start with Writan's own interface instead of a changed one
 "
     )
 }
@@ -140,7 +139,6 @@ fn fail(message: &str) {
 fn open(args: &[String]) -> Option<i32> {
     let mut status = 0;
     let mut paths: Vec<String> = Vec::new();
-    let mut default_frontend = false;
     let mut as_format: Option<String> = None;
     let mut options = true;
     let mut rest = args.iter().skip(1);
@@ -148,7 +146,12 @@ fn open(args: &[String]) -> Option<i32> {
         if options && arg.starts_with('-') {
             match arg.as_str() {
                 "--" => options = false,
-                "--default-frontend" => default_frontend = true,
+                // The Tauri app could start with its own interface instead of a changed one.
+                // This app has no changeable interface.
+                "--default-frontend" => {
+                    fail("--default-frontend: a changed interface isn't supported in this version");
+                    return Some(2);
+                }
                 a if a == "--as" || a.starts_with("--as=") => {
                     let format = match a.strip_prefix("--as=") {
                         Some(format) => format,
@@ -214,15 +217,13 @@ fn open(args: &[String]) -> Option<i32> {
         return Some(status);
     }
     if cfg!(target_os = "macos") && std::env::var_os(CLI_ENV).is_some() {
-        return Some(
-            match open_on_mac(&paths, as_format.as_deref(), default_frontend) {
-                Ok(()) => status,
-                Err(e) => {
-                    fail(&e);
-                    1
-                }
-            },
-        );
+        return Some(match open_on_mac(&paths, as_format.as_deref()) {
+            Ok(()) => status,
+            Err(e) => {
+                fail(&e);
+                1
+            }
+        });
     }
     // Windows and Linux: this process is the app. It reads the paths that exist, and `--as`,
     // from its arguments (`cli::opens_from_args`), or hands them to the copy already running.
@@ -240,11 +241,7 @@ fn creatable(path: &Path) -> bool {
 /// Hands paths to the app bundle this executable is in, through Launch Services, so they reach
 /// the running app or start it. With `--as`, it hands over a request file that names the format
 /// and the paths (`cli::write_request`).
-fn open_on_mac(
-    paths: &[String],
-    as_format: Option<&str>,
-    default_frontend: bool,
-) -> Result<(), String> {
+fn open_on_mac(paths: &[String], as_format: Option<&str>) -> Result<(), String> {
     let exe = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|e| e.to_string())?;
@@ -271,9 +268,6 @@ fn open_on_mac(
         } else {
             cmd.arg(path);
         }
-    }
-    if default_frontend {
-        cmd.args(["--args", "--default-frontend"]);
     }
     cmd.env_remove(CLI_ENV);
     match cmd.status() {
@@ -646,6 +640,13 @@ mod tests {
         assert!(creatable(Path::new("x.txt")));
         assert!(!creatable(Path::new("deck.pptx")));
         assert!(!creatable(Path::new("folder")));
+    }
+
+    #[test]
+    fn a_changed_interface_is_refused() {
+        let args = ["writan".to_owned(), "--default-frontend".to_owned()];
+        assert_eq!(open(&args), Some(2));
+        assert!(!usage().contains("--default-frontend"));
     }
 
     #[test]

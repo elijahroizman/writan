@@ -279,19 +279,11 @@ Themes saved as `<name>.json` in the themes folder show up in Settings as you sa
 }
 ```
 
-An agent on this computer with Writan's MCP server can restyle Writan for you: ask it, for example, to "give Writan a solarized theme". It publishes a theme to the themes folder, switches Writan to it and looks at the window to check. Ask it to go back to Writan's own theme to undo it. A theme is for colors, a background picture and CSS. For anything else, the agent changes the interface itself, as the next section says.
+An agent on this computer with Writan's MCP server can restyle Writan for you: ask it, for example, to "give Writan a solarized theme". It publishes a theme to the themes folder, switches Writan to it and looks at the window to check. Ask it to go back to Writan's own theme to undo it. A theme sets colors. Theme files from the Tauri app can carry CSS and a background picture, which this version keeps but doesn't show.
 
 This all follows [T3 Code](https://github.com/pingdotgg/t3code)'s themes.
 
 **App icon** offers Dark (the default), Accent and Light, with the logo in the theme's accent color. On macOS, it updates the Dock icon and sets a custom icon on the app bundle so the choice stays in Finder and the Dock after you quit. When Writan is in the Dock, the Dock restarts once to drop the icon it cached, so it blinks for a moment. On Windows, it updates Writan's shortcuts in the Start menu, desktop and pinned taskbar, and Writan's taskbar button follows a few seconds later. A pinned button keeps the old picture until File Explorer restarts, as it does when you sign out and back in. On Linux, it updates the window icon and writes user overrides under `~/.local/share/icons/hicolor`. The choice is saved and applied again after updates.
-
-### Changing the interface
-
-Themes change colors. For anything else, an agent on this computer can change Writan's interface itself. Ask it to put the sidebar on the other side, below the document or floating over it, to square off the tabs, or to add a button. Writan's interface is open source, so the agent gets the source of your version, changes it, builds it and asks Writan to load the build. Only the interface changes. Opening and saving files, sharing and the agents' server stay as installed, and the agent builds with the Office engines of the Writan you have.
-
-When an agent asks to load a changed interface, Writan asks you first, because one can do anything Writan's own can, including opening, changing and deleting your files. Allow it only if you asked for it. While it's in use, Writan reloads it each time the agent builds it again, and the agent looks at the window to check its work. Your settings, open tabs and unsaved changes carry over. A **Changed interface** badge sits in the window's corner.
-
-To go back to Writan's own, click the badge, choose **View › Use Writan's Own Interface** on macOS, or use **Settings › Appearance › Interface**. If the changed interface hides those, hold Shift while Writan starts, or run `writan --default-frontend`. On a Mac, the command works when Writan isn't open, and a command line installed before this version needs installing again to know it. A changed interface that doesn't show anything within 20 seconds is replaced by Writan's own until the agent builds it again. It works only with the version of Writan it was built from, so after an update Writan starts with its own and says so, and the agent builds it again from the new version. To load a build yourself, click **Load…** under **Settings › Appearance › Interface** and pick the folder that `npm run frontend` wrote. Agents read the steps from Writan's MCP server, in `read_app_frontend` with `guide: true`.
 
 ## Command line
 
@@ -312,7 +304,6 @@ writan check deck.pptx --json  # the same, for scripts and agents
 writan render deck.pptx        # each slide as deck-1.png, deck-2.png… in this folder
 writan render report.docx --out pages --width 1600   # each page, 1600 pixels wide, in pages/
 writan --as docx report.pdf # the PDF as a Word document, in a new tab
-writan --default-frontend   # start with Writan's own interface, not a changed one
 ```
 
 `writan check` and `writan render` read PowerPoint, Word and Excel files without opening a window, so agents that make documents with other tools can see and check them. They use Writan's own layout engine and this computer's fonts, which is what Writan shows. A workbook renders as one picture per sheet, named with the sheet's number and name, showing the cells in use up to 1,000 rows and 100 columns, at most four times their size. `writan check` exits with 1 when it finds problems, 0 when it finds none, and 2 when it can't read the file. They work while Writan is open and don't disturb it. On Linux they need a desktop session; on a server, run them under `xvfb-run` (and `dbus-run-session`, or each run waits for the missing session bus).
