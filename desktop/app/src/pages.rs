@@ -689,6 +689,8 @@ impl Pages {
                 let Some((size, image, _)) = app.page_image(index, None, w, cx) else {
                     return div().into_any_element();
                 };
+                // The first frame lays the pages out once the view is measured.
+                let scale = app.pdf_unit().unwrap_or(scale);
                 let links = app.page_links(index);
                 let page = div()
                     .relative()
@@ -756,8 +758,14 @@ impl Pages {
         // scrolls, and runs the per-frame work for this tab.
         let cell = self.view.clone();
         let ws = cx.entity();
+        let measure = ws.clone();
         let watcher = canvas(
-            move |b, _, _| cell.set(b),
+            // Runs before the list lays out its rows, so the first frame can
+            // fit the pages to the view it has just measured.
+            move |b, _, cx| {
+                cell.set(b);
+                measure.update(cx, |a, _| a.pdf_measured());
+            },
             move |b, _, w, cx| {
                 let zoom = ws.clone();
                 w.on_mouse_event(move |e: &ScrollEvent, phase, w, cx| {
@@ -801,24 +809,21 @@ impl Pages {
         )
         .absolute()
         .inset_0();
-        div()
-            .size_full()
-            .relative()
-            .child(
-                div()
-                    .size_full()
-                    .id("pdf-scroll")
-                    .overflow_x_scroll()
-                    .track_scroll(&self.across)
-                    .child(
-                        div()
-                            .min_w_full()
-                            .w(px(self.widest * scale + 2. * SIDE))
-                            .h_full()
-                            .child(rows),
-                    ),
-            )
-            .child(watcher)
+        let measured = self.zoom >= 0.;
+        div().size_full().relative().child(watcher).child(
+            div()
+                .size_full()
+                .id("pdf-scroll")
+                .overflow_x_scroll()
+                .track_scroll(&self.across)
+                .child(
+                    div()
+                        .min_w_full()
+                        .when(measured, |d| d.w(px(self.widest * scale + 2. * SIDE)))
+                        .h_full()
+                        .child(rows),
+                ),
+        )
     }
 }
 
@@ -927,6 +932,24 @@ impl Workspace {
                 }
             }
         }));
+    }
+    fn pdf_unit(&self) -> Option<f32> {
+        match self.tabs.get(self.active) {
+            Some(File::Other(n)) => n.pages.as_ref().map(|p| p.unit()),
+            _ => None,
+        }
+    }
+    // The view was just measured: lay out pages still waiting for it.
+    fn pdf_measured(&mut self) {
+        let Some(File::Other(n)) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        let zoom = if n.fit { 0. } else { n.zoom };
+        if let (Some(pages), Model::Picture(p)) = (&mut n.pages, &n.model)
+            && pages.generation != p.generation
+        {
+            pages.sync(p, zoom);
+        }
     }
     fn selecting(&self) -> bool {
         use crate::pdf_view::Gesture;
