@@ -101,6 +101,8 @@ pub fn prune(recent: &[PathBuf]) {
 /// What the page looks like in PDF, to raster off the main thread.
 enum Source {
     Pdf(Vec<u8>),
+    /// An open PDF's own parsed document, so the file isn't copied and parsed again.
+    Document(std::sync::Arc<hayro::hayro_syntax::Pdf>),
     Image(Vec<u8>),
 }
 
@@ -152,7 +154,10 @@ fn source(file: &mut File, host: &mut Host) -> Option<Source> {
                     .ok()
                     .map(Source::Pdf)
             }
-            Model::Picture(p) if p.pdf() => p.bytes("pdf").ok().map(Source::Pdf),
+            Model::Picture(p) if p.pdf() => match p.document() {
+                Some(doc) => Some(Source::Document(doc)),
+                None => p.bytes("pdf").ok().map(Source::Pdf),
+            },
             Model::Picture(_) => n
                 .path
                 .as_ref()
@@ -167,32 +172,37 @@ fn source(file: &mut File, host: &mut Host) -> Option<Source> {
 fn raster(source: Source) -> Option<Vec<u8>> {
     let image = match source {
         Source::Pdf(bytes) => {
-            let pdf = hayro::hayro_syntax::Pdf::new(bytes);
-            let pdf = pdf.ok()?;
-            let page = pdf.pages().first()?;
-            let (width, _) = page.render_dimensions();
-            let scale = WIDTH / width;
-            let settings = hayro::PixmapSettings {
-                x_scale: scale,
-                y_scale: scale,
-                bg_color: hayro::vello_cpu::color::palette::css::WHITE,
-            };
-            return hayro::render(
-                page,
-                &hayro::RenderCache::new(),
-                &Default::default(),
-                &Default::default(),
-                &settings,
-            )
-            .into_png()
-            .ok();
+            let pdf = hayro::hayro_syntax::Pdf::new(bytes).ok()?;
+            return first_page(&pdf);
         }
+        Source::Document(pdf) => return first_page(&pdf),
         Source::Image(bytes) => image::load_from_memory(&bytes).ok()?,
     };
     let thumb = image.thumbnail(WIDTH as u32, WIDTH as u32);
     let mut out = std::io::Cursor::new(Vec::new());
     thumb.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some(out.into_inner())
+}
+
+/// A PDF's first page, `WIDTH` wide, as PNG.
+fn first_page(pdf: &hayro::hayro_syntax::Pdf) -> Option<Vec<u8>> {
+    let page = pdf.pages().first()?;
+    let (width, _) = page.render_dimensions();
+    let scale = WIDTH / width;
+    let settings = hayro::PixmapSettings {
+        x_scale: scale,
+        y_scale: scale,
+        bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+    };
+    hayro::render(
+        page,
+        &hayro::RenderCache::new(),
+        &Default::default(),
+        &Default::default(),
+        &settings,
+    )
+    .into_png()
+    .ok()
 }
 
 impl Workspace {
