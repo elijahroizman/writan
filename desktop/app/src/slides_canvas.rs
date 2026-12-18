@@ -297,6 +297,21 @@ impl Native {
         let scene = v.paint(&mut host, v.selection().active);
         self.styles.extend(v.new_styles());
         p.items(&scene.items, &self.styles, &v.doc);
+        // Misspelled words, hidden while objects move, resize or turn.
+        let moving = matches!(
+            self.slides.gesture,
+            Some(Gesture::Move { .. } | Gesture::Resize { .. } | Gesture::Rotate { .. })
+        );
+        if !moving
+            && let Some(shown) = &self.slides.spelling.shown
+            && shown.slide == v.selection().active
+        {
+            shown.paint(&mut p)
+        }
+        if let Some(crop) = &self.slides.crop {
+            crop.paint(&mut p);
+            return;
+        }
         let boxes = v.selected_boxes(&mut host);
         let blue = rgb(0x316ada);
         for (_, b) in &boxes {
@@ -417,57 +432,6 @@ fn overlay_quad(
         p.window.paint_path(path, c);
     }
 }
-impl Native {
-    /// Draws the parts of a slide that `keep` accepts: `None` for the
-    /// background and layout, or a frame's id. The slideshow draws builds
-    /// with it. The background draws only when `keep(None)`.
-    pub fn slide_layer(
-        &mut self,
-        index: usize,
-        b: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut App,
-        keep: &dyn Fn(Option<u32>) -> bool,
-    ) {
-        let Model::Slides(deck) = &mut self.model else {
-            return;
-        };
-        if index >= deck.slides().len() {
-            return;
-        }
-        let mut host = Host(window.text_system().clone());
-        let (scene, ranges) = deck.paint_by_frame(&mut host, index);
-        self.styles.extend(deck.new_styles());
-        let scale = (f32::from(b.size.width) as f64 / scene.width)
-            .min(f32::from(b.size.height) as f64 / scene.height);
-        let origin = b.center()
-            - point(
-                px((scene.width * scale / 2.) as f32),
-                px((scene.height * scale / 2.) as f32),
-            );
-        let mut painter = crate::paint::Painter {
-            window,
-            cx,
-            origin,
-            scale,
-        };
-        let mut at = 0;
-        for (id, r) in ranges
-            .iter()
-            .map(|(id, r)| (Some(*id), r.clone()))
-            .chain([(None, scene.items.len()..scene.items.len())])
-        {
-            if at < r.start && keep(None) {
-                painter.items(&scene.items[at..r.start], &self.styles, &deck.doc);
-            }
-            if id.is_some() && keep(id) {
-                painter.items(&scene.items[r.clone()], &self.styles, &deck.doc);
-            }
-            at = r.end.max(at);
-        }
-    }
-}
-
 fn polyline(p: &mut crate::paint::Painter, points: &[(f64, f64)], c: Rgba, width: f32) {
     let mut line = PathBuilder::stroke(px(width));
     for (i, &(x, y)) in points.iter().enumerate() {
@@ -487,7 +451,9 @@ impl Workspace {
     /// The slide canvas element with its pointer handlers.
     pub fn slide_canvas(&self, cx: &Context<Self>) -> Div {
         let view = cx.entity();
+        let bar = self.crop_bar(cx);
         div()
+            .relative()
             .size_full()
             .overflow_hidden()
             .on_mouse_down(
@@ -503,6 +469,15 @@ impl Workspace {
                         let at = n.slide_point(e.position);
                         let zoom = n.zoom;
                         n.slides.context = None;
+                        n.slides.strip_keys = false;
+                        n.slides.spelling.menu = None;
+                        // While cropping, a press outside the picture keeps the crop.
+                        if let Some(crop) = &mut n.slides.crop {
+                            if !crop.press(at, zoom) {
+                                return a.slide_cmd(SlideCmd::CropDone, w, cx);
+                            }
+                            return a.redraw(w, cx);
+                        }
                         if let Model::Slides(v) = &mut n.model {
                             let host = &mut Host(w.text_system().clone());
                             let additive =
@@ -525,6 +500,16 @@ impl Workspace {
                                     cx,
                                 );
                             }
+                            // Double-clicking a video plays it.
+                            if e.click_count == 2
+                                && v.selection().editing.is_none()
+                                && crate::slides::selected_link(v)
+                                    .and_then(|l| crate::slides::video_link(&l))
+                                    .is_some_and(|l| l.provider != "other")
+                            {
+                                n.slides.gesture = None;
+                                return a.slide_cmd(SlideCmd::PlayVideo, w, cx);
+                            }
                         }
                     }
                     a.text_input_changed(w, cx)
@@ -537,6 +522,17 @@ impl Workspace {
                         return;
                     };
                     let at = n.slide_point(e.position);
+                    if n.slides.crop.is_some() {
+                        return;
+                    }
+                    n.slides.strip_keys = false;
+                    a.menu.clear();
+                    if a.slide_word_menu(at, e.position, w, cx) {
+                        return a.redraw(w, cx);
+                    }
+                    let Some(n) = a.tabs.get_mut(a.active).and_then(File::native) else {
+                        return;
+                    };
                     let Model::Slides(v) = &mut n.model else {
                         return;
                     };
@@ -564,6 +560,10 @@ impl Workspace {
                 }
                 if let Some(n) = a.tabs.get_mut(a.active).and_then(File::native) {
                     let at = n.slide_point(e.position);
+                    if let Some(crop) = &mut n.slides.crop {
+                        crop.drag(at, n.zoom);
+                        return a.redraw(w, cx);
+                    }
                     if let (Model::Slides(v), Some(g)) = (&mut n.model, &mut n.slides.gesture) {
                         drag(
                             v,
@@ -577,6 +577,13 @@ impl Workspace {
                 }
             }))
             .on_scroll(cx.listener(|a, e: &ScrollEvent, w, cx| {
+                if a.tabs
+                    .get(a.active)
+                    .is_some_and(|t| matches!(t, File::Other(n) if n.slides.crop.is_some()))
+                {
+                    // Scrolling would move the picture from under the crop: keep it.
+                    a.slide_cmd(SlideCmd::CropDone, w, cx);
+                }
                 if let Some(t) = a.tabs.get_mut(a.active).and_then(File::native) {
                     let delta = e.delta.pixel_delta(px(32.));
                     if e.modifiers.control || e.modifiers.platform {
@@ -606,6 +613,65 @@ impl Workspace {
                 )
                 .size_full(),
             )
+            .when_some(bar, |d, bar| d.child(bar))
+    }
+
+    /// Main's crop buttons, under the frame, or above it near the bottom.
+    fn crop_bar(&self, cx: &Context<Self>) -> Option<Div> {
+        let Some(File::Other(n)) = self.tabs.get(self.active) else {
+            return None;
+        };
+        let crop = n.slides.crop.as_ref()?;
+        let z = n.zoom as f32;
+        let origin = n.origin - self.bounds.origin;
+        let f = crop.frame;
+        let x = origin.x + px((f.x + f.w / 2.) as f32 * z) - px(110.);
+        let below = origin.y + px((f.y + f.h) as f32 * z) + px(12.);
+        let y = if below + px(52.) < self.bounds.size.height {
+            below
+        } else {
+            (origin.y + px(f.y as f32 * z) - px(46.)).max(px(8.))
+        };
+        let b = |label: &'static str, cmd: Option<SlideCmd>, primary: bool| {
+            let base = div()
+                .id(label)
+                .h(px(30.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .rounded(px(7.))
+                .text_size(px(13.))
+                .bg(rgb(if primary { 0x2f66d8 } else { 0xffffff }))
+                .text_color(if primary {
+                    white()
+                } else {
+                    rgb(0x18181a).into()
+                })
+                .shadow_sm()
+                .child(label);
+            match cmd {
+                Some(cmd) => base
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |a, _, w, cx| a.slide_cmd(cmd.clone(), w, cx))),
+                None => base.opacity(0.5),
+            }
+        };
+        Some(
+            div()
+                .absolute()
+                .left(x.max(px(8.)))
+                .top(y)
+                .flex()
+                .gap(px(6.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(b(
+                    "Reset",
+                    crop.can_reset().then_some(SlideCmd::CropReset),
+                    false,
+                ))
+                .child(b("Cancel", Some(SlideCmd::CropCancel), false))
+                .child(b("Done", Some(SlideCmd::CropDone), true)),
+        )
     }
 
     /// Finishes a canvas gesture. Answers whether a slide gesture was open.
@@ -613,6 +679,11 @@ impl Workspace {
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return false;
         };
+        if let Some(crop) = &mut n.slides.crop {
+            crop.release();
+            self.redraw(w, cx);
+            return true;
+        }
         let Some(g) = n.slides.gesture.take() else {
             return false;
         };

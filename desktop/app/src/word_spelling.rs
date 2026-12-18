@@ -74,11 +74,11 @@ pub enum MenuChoice {
 }
 
 /// Words to leave alone until Writan quits.
-static IGNORED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+pub(crate) static IGNORED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 /// Words learned this session, so a check that started before the system
 /// learned one can't underline it again. The system checker is asked every
 /// time: on Windows it takes 17 ms for 1,774 words off the UI thread.
-static LEARNED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+pub(crate) static LEARNED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
 
 fn joins(c: Option<char>) -> bool {
     c.is_some_and(char::is_alphanumeric)
@@ -142,9 +142,9 @@ pub fn words_in(text: &str) -> Vec<(usize, usize)> {
 }
 
 /// Each paragraph's word ranges and the distinct words to ask about.
-type Tokens = (Vec<Vec<(u32, u32)>>, Vec<String>);
+pub(crate) type Tokens = (Vec<Vec<(u32, u32)>>, Vec<String>);
 
-fn tokenize(paras: &[(Vec<u32>, String)]) -> Tokens {
+pub(crate) fn tokenize(paras: &[(Vec<u32>, String)]) -> Tokens {
     let ignored = IGNORED.lock().unwrap_or_else(|e| e.into_inner());
     let learned = LEARNED.lock().unwrap_or_else(|e| e.into_inner());
     let mut ask = HashSet::new();
@@ -168,7 +168,11 @@ fn tokenize(paras: &[(Vec<u32>, String)]) -> Tokens {
 }
 
 /// Lists each paragraph's misspelled words, given the checker's answer.
-fn finish(paras: &[(Vec<u32>, String)], words: Vec<Vec<(u32, u32)>>, wrong: Vec<String>) -> Found {
+pub(crate) fn finish(
+    paras: &[(Vec<u32>, String)],
+    words: Vec<Vec<(u32, u32)>>,
+    wrong: Vec<String>,
+) -> Found {
     let mut bad: HashSet<String> = wrong.into_iter().collect();
     for w in LEARNED.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         bad.remove(w);
@@ -404,7 +408,7 @@ impl Tab {
 }
 
 #[cfg(target_os = "linux")]
-fn misspelled_now(words: &[String]) -> Vec<String> {
+pub(crate) fn misspelled_now(words: &[String]) -> Vec<String> {
     use writan_spelling::Speller;
     crate::spelling::linux_speller()
         .lock()
@@ -413,7 +417,7 @@ fn misspelled_now(words: &[String]) -> Vec<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn misspelled_now(words: &[String]) -> Vec<String> {
+pub(crate) fn misspelled_now(words: &[String]) -> Vec<String> {
     use writan_spelling::{MAC_BATCH_WORDS, mac};
     objc2::rc::autoreleasepool(|_| {
         words
@@ -423,7 +427,7 @@ fn misspelled_now(words: &[String]) -> Vec<String> {
     })
 }
 
-async fn suggestions(word: String) -> Vec<String> {
+pub(crate) async fn suggestions(word: String) -> Vec<String> {
     #[cfg(target_os = "linux")]
     {
         use writan_spelling::Speller;
@@ -445,7 +449,7 @@ async fn suggestions(word: String) -> Vec<String> {
     }
 }
 
-fn learn(word: String, cx: &mut Context<Workspace>) {
+pub(crate) fn learn(word: String, cx: &mut Context<Workspace>) {
     #[cfg(target_os = "linux")]
     {
         use writan_spelling::Speller;

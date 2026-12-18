@@ -10,19 +10,19 @@ use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ChartInfo {
-    title: String,
-    series: Vec<Series>,
+    pub title: String,
+    pub series: Vec<Series>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Series {
-    name: String,
-    color: String,
-    categories: Vec<String>,
-    numeric: bool,
-    values: Vec<Option<f64>>,
-    sizes: Vec<String>,
-    colors: Vec<String>,
+    pub name: String,
+    pub color: String,
+    pub categories: Vec<String>,
+    pub numeric: bool,
+    pub values: Vec<Option<f64>>,
+    pub sizes: Vec<String>,
+    pub colors: Vec<String>,
 }
 
 impl SlidesView {
