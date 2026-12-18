@@ -110,7 +110,9 @@ impl Workspace {
             return;
         };
         let name = self.tabs[index].name().to_owned();
-        let Some(p) = self.collab.versions.as_mut() else { return };
+        let Some(p) = self.collab.versions.as_mut() else {
+            return;
+        };
         let Some(version) = p.list.get(p.selected).cloned() else {
             p.shown = None;
             return;
@@ -123,7 +125,8 @@ impl Workspace {
             let pdf = if file::extension(&name) == "pdf" {
                 bytes
             } else {
-                let mut f = File::from_bytes(None, &name, Some(bytes.into()), w, cx).map_err(|e| e.to_string())?;
+                let mut f = File::from_bytes(None, &name, Some(bytes.into()), w, cx)
+                    .map_err(|e| e.to_string())?;
                 let mut host = Host(w.text_system().clone());
                 match &f {
                     File::Other(n) if matches!(n.model, Model::Source { .. }) => {
@@ -134,12 +137,25 @@ impl Workspace {
                 }
                 .map_err(|e| e.to_string())?
             };
-            let pdf = hayro::hayro_syntax::Pdf::new(pdf).map_err(|_| "This version couldn’t be read.".to_string())?;
-            let sizes = pdf.pages().iter().map(|pg| pg.render_dimensions()).collect();
-            Ok(Shown { pdf: Arc::new(pdf), sizes, drawn: vec![], drawing: vec![] })
+            let pdf = hayro::hayro_syntax::Pdf::new(pdf)
+                .map_err(|_| "This version couldn’t be read.".to_string())?;
+            let sizes = pdf
+                .pages()
+                .iter()
+                .map(|pg| pg.render_dimensions())
+                .collect();
+            Ok(Shown {
+                pdf: Arc::new(pdf),
+                sizes,
+                drawn: vec![],
+                drawing: vec![],
+            })
         });
         let p = self.collab.versions.as_mut().unwrap();
-        p.shown = Some((version.id, shown.map_err(|_| "This version couldn’t be read.".to_string())));
+        p.shown = Some((
+            version.id,
+            shown.map_err(|_| "This version couldn’t be read.".to_string()),
+        ));
     }
 
     fn step_panel(&mut self, to: isize, w: &mut Window, cx: &mut Context<Self>) {
@@ -156,7 +172,9 @@ impl Workspace {
         if let Some(p) = self.collab.versions.as_mut() {
             let list = list(&p.path);
             let id = p.list.get(p.selected).map(|x| x.id.clone());
-            p.selected = id.and_then(|id| list.iter().position(|x| x.id == id)).unwrap_or(0);
+            p.selected = id
+                .and_then(|id| list.iter().position(|x| x.id == id))
+                .unwrap_or(0);
             p.list = list;
             p.shown = None;
         }
@@ -166,8 +184,12 @@ impl Workspace {
 
     /// Draws the pages in view that aren't drawn yet, off the window's thread.
     fn draw_panel_pages(&mut self, wanted: Vec<usize>, cx: &mut Context<Self>) {
-        let Some(p) = self.collab.versions.as_mut() else { return };
-        let Some((id, Ok(s))) = p.shown.as_mut() else { return };
+        let Some(p) = self.collab.versions.as_mut() else {
+            return;
+        };
+        let Some((id, Ok(s))) = p.shown.as_mut() else {
+            return;
+        };
         for page in wanted {
             if s.drawn.iter().any(|(i, _)| *i == page) || s.drawing.contains(&page) {
                 continue;
@@ -189,8 +211,12 @@ impl Workspace {
                     })
                     .await;
                 let _ = this.update(cx, |app, cx| {
-                    let Some(p) = app.collab.versions.as_mut() else { return };
-                    let Some((now, Ok(s))) = p.shown.as_mut() else { return };
+                    let Some(p) = app.collab.versions.as_mut() else {
+                        return;
+                    };
+                    let Some((now, Ok(s))) = p.shown.as_mut() else {
+                        return;
+                    };
                     if *now != id {
                         return;
                     }
@@ -220,12 +246,25 @@ impl Workspace {
         };
         let day = day_name(version.time);
         let recent = matches!(day.as_str(), "Today" | "Yesterday");
-        let at = format!("{} at {}", if recent { day.to_lowercase() } else { day.clone() }, time_of(version.time));
+        let at = format!(
+            "{} at {}",
+            if recent {
+                day.to_lowercase()
+            } else {
+                day.clone()
+            },
+            time_of(version.time)
+        );
         let detail = format!(
             "The document goes back to how it was {}{at}. What it is now stays in the history, so you can come back to it.",
             if recent { "" } else { "on " }
         );
-        let mut ask = crate::prompt::Ask::confirm(format!("Restore this version of “{}”?", self.tabs[index].title()), Some(&detail), "Restore", false);
+        let mut ask = crate::prompt::Ask::confirm(
+            format!("Restore this version of “{}”?", self.tabs[index].title()),
+            Some(&detail),
+            "Restore",
+            false,
+        );
         ask.kind = crate::prompt::Kind::Info;
         self.ask(ask, w, cx, move |app, answer, w, cx| {
             if answer != 1 {
@@ -240,8 +279,16 @@ impl Workspace {
             app.refresh_panel(w, cx);
         });
     }
-    fn restore_panel_now(&mut self, version: &Version, at: &str, w: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<()> {
-        let index = self.panel_tab().ok_or_else(|| anyhow::anyhow!("The document closed."))?;
+    fn restore_panel_now(
+        &mut self,
+        version: &Version,
+        at: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let index = self
+            .panel_tab()
+            .ok_or_else(|| anyhow::anyhow!("The document closed."))?;
         let path = self.collab.versions.as_ref().unwrap().path.clone();
         let versions = self.prefs.versions();
         if self.tabs[index].dirty(cx)
@@ -256,7 +303,13 @@ impl Workspace {
         }
         crate::document::replace(&path, original, &bytes)?;
         if let Some(root) = versions.as_deref() {
-            writan_history::record(root, &path, &bytes, Some(format!("Restored from {at}")), writan_history::stamp(&path))?;
+            writan_history::record(
+                root,
+                &path,
+                &bytes,
+                Some(format!("Restored from {at}")),
+                writan_history::stamp(&path),
+            )?;
         }
         // The tab opens the restored file in place; a shared one stops following first.
         self.stop_sharing(index);
@@ -274,12 +327,17 @@ impl Workspace {
         let (Some(index), Some(p)) = (self.panel_tab(), self.collab.versions.as_ref()) else {
             return;
         };
-        let Some(version) = p.list.get(p.selected).cloned() else { return };
+        let Some(version) = p.list.get(p.selected).cloned() else {
+            return;
+        };
         let ext = file::extension(self.tabs[index].name());
-        let stamp = version
-            .label
-            .clone()
-            .unwrap_or_else(|| format!("{} {}", day_name(version.time), time_of(version.time).replace(':', ".")));
+        let stamp = version.label.clone().unwrap_or_else(|| {
+            format!(
+                "{} {}",
+                day_name(version.time),
+                time_of(version.time).replace(':', ".")
+            )
+        });
         let name = format!("{} ({stamp}).{ext}", self.tabs[index].title());
         match read(&p.path, &version.id)
             .map_err(anyhow::Error::msg)
@@ -293,16 +351,29 @@ impl Workspace {
         }
     }
     fn delete_panel_version(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.collab.versions.as_ref() else { return };
-        let Some(version) = p.list.get(p.selected).cloned() else { return };
+        let Some(p) = self.collab.versions.as_ref() else {
+            return;
+        };
+        let Some(version) = p.list.get(p.selected).cloned() else {
+            return;
+        };
         let path = p.path.clone();
-        let ask = crate::prompt::Ask::confirm("Delete this version?", Some("This copy is deleted for good."), "Delete", true);
+        let ask = crate::prompt::Ask::confirm(
+            "Delete this version?",
+            Some("This copy is deleted for good."),
+            "Delete",
+            true,
+        );
         self.ask(ask, w, cx, move |app, answer, w, cx| {
             if answer != 1 {
                 return;
             }
             if let Some(root) = root()
-                && let Err(e) = writan_history::delete(&root, path.to_string_lossy().into_owned(), version.id.clone())
+                && let Err(e) = writan_history::delete(
+                    &root,
+                    path.to_string_lossy().into_owned(),
+                    version.id.clone(),
+                )
             {
                 app.status = e
             }
@@ -310,14 +381,22 @@ impl Workspace {
         });
     }
     fn rename_panel_version(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.collab.versions.as_mut() else { return };
-        let (Some(version), Some(input)) = (p.list.get(p.selected).cloned(), p.renaming.take()) else {
+        let Some(p) = self.collab.versions.as_mut() else {
+            return;
+        };
+        let (Some(version), Some(input)) = (p.list.get(p.selected).cloned(), p.renaming.take())
+        else {
             return;
         };
         let label = input.read(cx).value().trim().to_owned();
         if label != version.label.clone().unwrap_or_default()
             && let Some(root) = root()
-            && let Err(e) = writan_history::label(&root, p.path.to_string_lossy().into_owned(), version.id.clone(), (!label.is_empty()).then_some(label))
+            && let Err(e) = writan_history::label(
+                &root,
+                p.path.to_string_lossy().into_owned(),
+                version.id.clone(),
+                (!label.is_empty()).then_some(label),
+            )
         {
             self.status = e
         }
@@ -325,14 +404,28 @@ impl Workspace {
         self.refresh_panel(w, cx)
     }
     fn begin_panel_rename(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.collab.versions.as_ref() else { return };
-        let label = p.list.get(p.selected).and_then(|v| v.label.clone()).unwrap_or_default();
-        let input = cx.new(|cx| InputState::new(w, cx).placeholder("Name this version. Named versions are always kept.").default_value(label));
-        let sub = cx.subscribe_in(&input, w, |app, _, e: &gpui_component::input::InputEvent, w, cx| {
-            if let gpui_component::input::InputEvent::PressEnter { .. } = e {
-                app.rename_panel_version(w, cx)
-            }
+        let Some(p) = self.collab.versions.as_ref() else {
+            return;
+        };
+        let label = p
+            .list
+            .get(p.selected)
+            .and_then(|v| v.label.clone())
+            .unwrap_or_default();
+        let input = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("Name this version. Named versions are always kept.")
+                .default_value(label)
         });
+        let sub = cx.subscribe_in(
+            &input,
+            w,
+            |app, _, e: &gpui_component::input::InputEvent, w, cx| {
+                if let gpui_component::input::InputEvent::PressEnter { .. } = e {
+                    app.rename_panel_version(w, cx)
+                }
+            },
+        );
         sub.detach();
         input.focus_handle(cx).focus(w, cx);
         let p = self.collab.versions.as_mut().unwrap();
@@ -341,8 +434,13 @@ impl Workspace {
         cx.notify()
     }
     fn panel_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.collab.versions.as_ref() else { return };
-        if p.renaming.as_ref().is_some_and(|r| r.focus_handle(cx).is_focused(w)) {
+        let Some(p) = self.collab.versions.as_ref() else {
+            return;
+        };
+        if p.renaming
+            .as_ref()
+            .is_some_and(|r| r.focus_handle(cx).is_focused(w))
+        {
             if e.keystroke.key == "escape" {
                 let p = self.collab.versions.as_mut().unwrap();
                 p.renaming = None;
@@ -366,7 +464,13 @@ impl Workspace {
             "end" => self.step_panel(0, w, cx),
             "pageup" | "pagedown" => {
                 let p = self.collab.versions.as_mut().unwrap();
-                p.scroll = (p.scroll + if e.keystroke.key == "pageup" { -600. } else { 600. }).max(0.);
+                p.scroll = (p.scroll
+                    + if e.keystroke.key == "pageup" {
+                        -600.
+                    } else {
+                        600.
+                    })
+                .max(0.);
                 cx.notify()
             }
             _ => return,
@@ -377,8 +481,12 @@ impl Workspace {
     /// Paints the shown version's pages fitted to the width, from its scroll, and asks for the
     /// ones in view that aren't drawn yet.
     fn paint_panel(&mut self, b: Bounds<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.collab.versions.as_mut() else { return };
-        let Some((_, Ok(s))) = p.shown.as_mut() else { return };
+        let Some(p) = self.collab.versions.as_mut() else {
+            return;
+        };
+        let Some((_, Ok(s))) = p.shown.as_mut() else {
+            return;
+        };
         let width = f32::from(b.size.width);
         let height = f32::from(b.size.height);
         let widest = s.sizes.iter().map(|s| s.0).fold(1., f32::max);
@@ -393,12 +501,22 @@ impl Workspace {
                 break;
             }
             if top + ph > 0. {
-                let bounds = Bounds::new(b.origin + point(px((width - pw) / 2.), px(top)), size(px(pw), px(ph)));
+                let bounds = Bounds::new(
+                    b.origin + point(px((width - pw) / 2.), px(top)),
+                    size(px(pw), px(ph)),
+                );
                 w.paint_quad(fill(bounds, rgb(0xffffff)));
                 match s.drawn.iter().position(|(k, _)| *k == i) {
                     Some(k) => {
                         let entry = s.drawn.remove(k);
-                        let _ = w.paint_image(bounds, bounds, Corners::default(), entry.1.clone(), 0, false);
+                        let _ = w.paint_image(
+                            bounds,
+                            bounds,
+                            Corners::default(),
+                            entry.1.clone(),
+                            0,
+                            false,
+                        );
                         s.drawn.push(entry);
                     }
                     None => wanted.push(i),
@@ -422,9 +540,20 @@ impl Workspace {
         let version = p.list.get(p.selected);
         let dirty = tab.dirty(cx);
         let view = cx.entity();
-        let center = |text: &'static str| div().size_full().flex().items_center().justify_center().text_color(tc().fg_faint).child(text);
+        let center = |text: &'static str| {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(tc().fg_faint)
+                .child(text)
+        };
         let canvas_area = match (&p.shown, p.list.is_empty()) {
-            (_, true) => center("No versions yet. Each time you save (or autosave), Writan keeps a copy here.").into_any_element(),
+            (_, true) => center(
+                "No versions yet. Each time you save (or autosave), Writan keeps a copy here.",
+            )
+            .into_any_element(),
             (Some((_, Err(_))), _) => center("This version couldn’t be read.").into_any_element(),
             _ => div()
                 .id("version-pages")
@@ -436,10 +565,15 @@ impl Workspace {
                     cx.notify()
                 }))
                 .child(
-                    canvas(|_, _, _| (), move |b, _, w, cx| {
-                        // Pages stay inside the canvas, under the dock.
-                        w.with_content_mask(Some(ContentMask { bounds: b }), |w| view.update(cx, |a, cx| a.paint_panel(b, w, cx)))
-                    })
+                    canvas(
+                        |_, _, _| (),
+                        move |b, _, w, cx| {
+                            // Pages stay inside the canvas, under the dock.
+                            w.with_content_mask(Some(ContentMask { bounds: b }), |w| {
+                                view.update(cx, |a, cx| a.paint_panel(b, w, cx))
+                            })
+                        },
+                    )
                     .size_full(),
                 )
                 .into_any_element(),
@@ -470,9 +604,28 @@ impl Workspace {
             .unwrap_or_default();
         let can_restore = version.is_some() && !(p.selected == 0 && !dirty);
         let square = |id: &'static str, name: &'static str| {
-            div().id(id).size(px(28.)).flex().items_center().justify_center().rounded(px(7.)).cursor_pointer().hover(|s| s.bg(tc().hover)).child(crate::icons::icon(name))
+            div()
+                .id(id)
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .hover(|s| s.bg(tc().hover))
+                .child(crate::icons::icon(name))
         };
-        let pill = |id: &'static str, label: &'static str| div().id(id).px(px(12.)).h(px(30.)).flex().items_center().rounded(px(7.)).cursor_pointer().child(label);
+        let pill = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(px(12.))
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .rounded(px(7.))
+                .cursor_pointer()
+                .child(label)
+        };
         let mut head = div().flex().items_center().gap(px(8.)).p(px(12.)).child(
             div().flex_1().min_w_0().child(match &p.renaming {
                 Some(input) => div().child(Input::new(input)).into_any_element(),
@@ -487,27 +640,49 @@ impl Workspace {
                             .text_size(px(15.))
                             .truncate()
                             .child(title)
-                            .when(version.is_some(), |d| d.on_click(cx.listener(|a, _, w, cx| a.begin_panel_rename(w, cx)))),
+                            .when(version.is_some(), |d| {
+                                d.on_click(cx.listener(|a, _, w, cx| a.begin_panel_rename(w, cx)))
+                            }),
                     )
-                    .when(!facts.is_empty(), |c| c.child(div().text_size(px(12.)).text_color(tc().fg_faint).child(facts.join(", "))))
+                    .when(!facts.is_empty(), |c| {
+                        c.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(tc().fg_faint)
+                                .child(facts.join(", ")),
+                        )
+                    })
                     .into_any_element(),
             }),
         );
         if version.is_some() {
             head = head
-                .child(square("Version menu", "Menu").on_click(cx.listener(|a, _, _, cx| {
-                    if let Some(p) = a.collab.versions.as_mut() {
-                        p.menu = !p.menu
-                    }
-                    cx.notify()
-                })))
+                .child(
+                    square("Version menu", "Menu").on_click(cx.listener(|a, _, _, cx| {
+                        if let Some(p) = a.collab.versions.as_mut() {
+                            p.menu = !p.menu
+                        }
+                        cx.notify()
+                    })),
+                )
                 .child(
                     pill("Restore version", "Restore")
-                        .map(|d| if can_restore { d.bg(tc().accent).text_color(tc().accent_fg) } else { d.bg(tc().press).text_color(tc().fg_faint) })
-                        .when(can_restore, |d| d.on_click(cx.listener(|a, _, w, cx| a.restore_panel_version(w, cx)))),
+                        .map(|d| {
+                            if can_restore {
+                                d.bg(tc().accent).text_color(tc().accent_fg)
+                            } else {
+                                d.bg(tc().press).text_color(tc().fg_faint)
+                            }
+                        })
+                        .when(can_restore, |d| {
+                            d.on_click(cx.listener(|a, _, w, cx| a.restore_panel_version(w, cx)))
+                        }),
                 );
         }
-        head = head.child(square("Close versions", "X").on_click(cx.listener(|a, _, w, cx| a.close_version_panel(w, cx))));
+        head = head.child(
+            square("Close versions", "X")
+                .on_click(cx.listener(|a, _, w, cx| a.close_version_panel(w, cx))),
+        );
         // The timeline: oldest on the left, one tick a version, grouped by day.
         let mut timeline = div().flex().flex_wrap().items_end().gap(px(10.)).flex_1();
         let mut day = String::new();
@@ -519,12 +694,26 @@ impl Workspace {
             let x = &p.list[i];
             let name = day_name(x.time);
             if name != day && !day.is_empty() {
-                timeline = timeline.child(div().flex().flex_col().gap(px(2.)).child(label(day.clone())).child(group));
+                timeline = timeline.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(label(day.clone()))
+                        .child(group),
+                );
                 group = div().flex().items_end().gap(px(3.));
             }
             day = name;
             let on = i == p.selected;
-            let tip = format!("{}{}", when(x.time), x.label.as_ref().map(|l| format!(" · {l}")).unwrap_or_default());
+            let tip = format!(
+                "{}{}",
+                when(x.time),
+                x.label
+                    .as_ref()
+                    .map(|l| format!(" · {l}"))
+                    .unwrap_or_default()
+            );
             group = group.child(
                 div()
                     .id(("version-tick", i))
@@ -533,12 +722,21 @@ impl Workspace {
                     .rounded(px(2.))
                     .cursor_pointer()
                     .bg(if on { tc().accent } else { tc().press })
-                    .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+                    .tooltip(move |w, cx| {
+                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                    })
                     .on_click(cx.listener(move |a, _, w, cx| a.step_panel(i as isize, w, cx))),
             );
         }
         if n > 0 {
-            timeline = timeline.child(div().flex().flex_col().gap(px(2.)).child(label(day)).child(group));
+            timeline = timeline.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(label(day))
+                    .child(group),
+            );
         }
         let i = p.selected as isize;
         let foot = div()
@@ -549,15 +747,26 @@ impl Workspace {
             .border_t_1()
             .border_color(tc().line)
             .when(n > 0, |r| {
-                r.child(square("Older version", "ArrowLeft").on_click(cx.listener(move |a, _, w, cx| a.step_panel(i + 1, w, cx))))
-                    .child(timeline)
-                    .child(square("Newer version", "ArrowRight").on_click(cx.listener(move |a, _, w, cx| a.step_panel(i - 1, w, cx))))
+                r.child(
+                    square("Older version", "ArrowLeft")
+                        .on_click(cx.listener(move |a, _, w, cx| a.step_panel(i + 1, w, cx))),
+                )
+                .child(timeline)
+                .child(
+                    square("Newer version", "ArrowRight")
+                        .on_click(cx.listener(move |a, _, w, cx| a.step_panel(i - 1, w, cx))),
+                )
             })
             .when(dirty, |r| {
                 r.child(div().flex_1()).child(
                     pill("Save version", "Save version")
                         .bg(tc().field)
-                        .tooltip(|w, cx| gpui_component::tooltip::Tooltip::new("Save the document now, as a new version").build(w, cx))
+                        .tooltip(|w, cx| {
+                            gpui_component::tooltip::Tooltip::new(
+                                "Save the document now, as a new version",
+                            )
+                            .build(w, cx)
+                        })
                         .on_click(cx.listener(|a, _, w, cx| {
                             if let Some(index) = a.panel_tab() {
                                 a.active = index;
@@ -568,7 +777,18 @@ impl Workspace {
                 )
             });
         let menu = p.menu.then(|| {
-            let entry = |id: &'static str, label: String| div().id(id).h(px(28.)).px(px(10.)).flex().items_center().rounded(px(6.)).cursor_pointer().hover(|s| s.bg(tc().field)).child(label);
+            let entry = |id: &'static str, label: String| {
+                div()
+                    .id(id)
+                    .h(px(28.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(tc().field))
+                    .child(label)
+            };
             div()
                 .flex()
                 .flex_col()
@@ -582,12 +802,26 @@ impl Workspace {
                 .shadow_lg()
                 .occlude()
                 .child(
-                    entry("Rename version", if version.is_some_and(|x| x.label.is_some()) { "Rename…".into() } else { "Name this version…".into() })
-                        .on_click(cx.listener(|a, _, w, cx| a.begin_panel_rename(w, cx))),
+                    entry(
+                        "Rename version",
+                        if version.is_some_and(|x| x.label.is_some()) {
+                            "Rename…".into()
+                        } else {
+                            "Name this version…".into()
+                        },
+                    )
+                    .on_click(cx.listener(|a, _, w, cx| a.begin_panel_rename(w, cx))),
                 )
-                .child(entry("Open version copy", "Open as a copy".into()).on_click(cx.listener(|a, _, w, cx| a.open_panel_copy(w, cx))))
+                .child(
+                    entry("Open version copy", "Open as a copy".into())
+                        .on_click(cx.listener(|a, _, w, cx| a.open_panel_copy(w, cx))),
+                )
                 .child(div().h(px(1.)).my(px(4.)).bg(tc().selected))
-                .child(entry("Delete version", "Delete version".into()).text_color(tc().danger).on_click(cx.listener(|a, _, w, cx| a.delete_panel_version(w, cx))))
+                .child(
+                    entry("Delete version", "Delete version".into())
+                        .text_color(tc().danger)
+                        .on_click(cx.listener(|a, _, w, cx| a.delete_panel_version(w, cx))),
+                )
         });
         Some(
             div()
@@ -609,7 +843,15 @@ impl Workspace {
                         .shadow_lg()
                         .overflow_hidden()
                         .child(div().flex_1().min_h_0().bg(tc().panel).child(canvas_area))
-                        .child(div().flex().flex_col().border_t_1().border_color(tc().line).child(head).child(foot))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .border_t_1()
+                                .border_color(tc().line)
+                                .child(head)
+                                .child(foot),
+                        )
                         .children(menu),
                 )
                 .into_any_element(),

@@ -276,6 +276,28 @@ pub struct Collab {
     pub range_history: Option<crate::range_history::RangeHistory>,
     /// Settings › Other computers, and its pairing dialog.
     pub computers_page: crate::ui::settings_computers::ComputersPage,
+    /// Each live shared tab, by client, for the usage events (main's followCollab).
+    sessions: HashMap<String, Session>,
+}
+
+/// A shared tab while it's live, for `collab_started` and `collab_ended`.
+struct Session {
+    kind: &'static str,
+    role: &'static str,
+    agents_only: bool,
+    started: Instant,
+    peak: usize,
+}
+
+/// main's minutesBucket.
+fn minutes_bucket(minutes: f64) -> &'static str {
+    match minutes {
+        m if m < 5. => "<5",
+        m if m < 15. => "5-15",
+        m if m < 60. => "15-60",
+        m if m < 180. => "60-180",
+        _ => "180+",
+    }
 }
 
 pub fn supported(kind: &str) -> bool {
@@ -918,6 +940,75 @@ impl File {
 }
 
 impl Workspace {
+    /// Shared documents: started or joined once live, ended when they stop, with how many took
+    /// part (main's followCollab).
+    pub fn track_collab(&mut self) {
+        let mut live: HashMap<String, (&'static str, bool, bool, usize)> = HashMap::new();
+        for f in &self.tabs {
+            if let Some(l) = f.live().filter(|l| l.status == Status::Live) {
+                live.insert(
+                    l.client.clone(),
+                    (
+                        crate::analytics::kind(f.name()),
+                        l.host,
+                        l.private,
+                        l.peers.len() + 1,
+                    ),
+                );
+            }
+        }
+        let mut events = vec![];
+        for (client, (kind, host, private, people)) in &live {
+            match self.collab.sessions.get_mut(client) {
+                Some(s) => {
+                    s.peak = s.peak.max(*people);
+                    if !private {
+                        s.agents_only = false;
+                    }
+                }
+                None => {
+                    let role = if *host { "host" } else { "guest" };
+                    self.collab.sessions.insert(
+                        client.clone(),
+                        Session {
+                            kind,
+                            role,
+                            agents_only: *private,
+                            started: Instant::now(),
+                            peak: *people,
+                        },
+                    );
+                    events.push((
+                        "collab_started",
+                        json!({ "kind": kind, "role": role, "agents_only": private }),
+                    ));
+                }
+            }
+        }
+        let ended: Vec<String> = self
+            .collab
+            .sessions
+            .keys()
+            .filter(|k| !live.contains_key(*k))
+            .cloned()
+            .collect();
+        for client in ended {
+            let s = self.collab.sessions.remove(&client).unwrap();
+            events.push((
+                "collab_ended",
+                json!({
+                    "kind": s.kind,
+                    "role": s.role,
+                    "agents_only": s.agents_only,
+                    "peak_participants": s.peak,
+                    "minutes_bucket": minutes_bucket(s.started.elapsed().as_secs_f64() / 60.),
+                }),
+            ));
+        }
+        for (event, properties) in events {
+            self.track(event, properties);
+        }
+    }
     /// The name others see, as last typed (main's `displayName`).
     pub fn display_name(&self) -> String {
         self.prefs.collab_name.clone()
@@ -1215,6 +1306,7 @@ impl Workspace {
                         if attempt.is_some() {
                             app.collab.join = None;
                         }
+                        app.track_collab();
                         cx.notify();
                         Some(events)
                     }
@@ -1291,6 +1383,7 @@ impl Workspace {
                     }
                     app.agents_tidy();
                     app.chat_seen();
+                    app.track_collab();
                     cx.notify();
                     result.is_ok()
                 });
@@ -1407,6 +1500,7 @@ impl Workspace {
             return;
         };
         file.detach_share();
+        self.track_collab();
         if self.collab.chat_shown.as_deref() == Some(&client_id) {
             self.collab.chat_shown = None;
         }

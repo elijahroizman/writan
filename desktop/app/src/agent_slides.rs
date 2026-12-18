@@ -352,7 +352,7 @@ pub fn find(c: &mut Copy, find: &str, match_case: bool, host: &mut Host) -> Stri
     let mut total = 0;
     let mut places = vec![];
     let infos = v.slide_infos();
-    for i in 0..v.slides().len() {
+    for (i, info) in infos.iter().enumerate() {
         let mut add = |where_: String, text: &str| {
             if let Some((count, around)) = found(text, find, match_case) {
                 total += count;
@@ -379,8 +379,8 @@ pub fn find(c: &mut Copy, find: &str, match_case: bool, host: &mut Host) -> Stri
         }
         let els = elements(v, host, i);
         walk(&els, i, &mut add);
-        if !infos[i].notes.is_empty() {
-            add(format!("slide {}, notes", i + 1), &infos[i].notes);
+        if !info.notes.is_empty() {
+            add(format!("slide {}, notes", i + 1), &info.notes);
         }
     }
     found_answer(find, &places, total)
