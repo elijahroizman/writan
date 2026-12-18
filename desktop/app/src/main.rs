@@ -161,6 +161,8 @@ struct Workspace {
     closing_others: bool,
     /// The first-run setup's step, while it shows.
     setup: Option<usize>,
+    /// The New file picker, while it shows.
+    new_file: Option<ui::new_file::NewFile>,
     /// Usage events waiting to go.
     analytics: analytics::Analytics,
     /// Home: the Recent filter, the card whose menu is open, and the previews there are.
@@ -725,8 +727,8 @@ impl Workspace {
             "Document" => return self.create("Untitled Document.docx", window, cx),
             "Workbook" => return self.create("Untitled Workbook.xlsx", window, cx),
             "Presentation" => return self.create("Untitled Presentation.pptx", window, cx),
-            "Markdown" => return self.create("Untitled.md", window, cx),
-            "Plain text" => return self.create("Untitled.txt", window, cx),
+            "Markdown" => return self.create("Untitled Note.md", window, cx),
+            "Plain text" => return self.create("Untitled Text.txt", window, cx),
             "Close" => {
                 if self.close_pictures(window, cx) {
                     return;
@@ -1314,6 +1316,7 @@ fn main() {
                         install_after_quit: false,
                         settings: None,
                         setup: None,
+                        new_file: None,
                         tab_menu: None,
                         tab_drag: None,
                         closing_others: false,

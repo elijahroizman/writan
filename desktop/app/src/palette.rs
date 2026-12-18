@@ -416,6 +416,14 @@ impl Workspace {
         {
             return;
         }
+        // The New file picker keeps its keys, and nothing behind it runs.
+        if self.new_file.is_some() {
+            if self.new_file_key(key, w, cx) {
+                cx.stop_propagation();
+                w.prevent_default();
+            }
+            return;
+        }
         // A Word field (the equation editor, a comment) and the slide equation
         // editor keep their keys.
         if self.word_field_key(key, w, cx) || self.slide_equation_key(key, w, cx) {

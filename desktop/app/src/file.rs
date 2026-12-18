@@ -225,11 +225,13 @@ impl File {
     pub fn icon(&self) -> &'static str {
         match self {
             Self::Word(_) => "FileText",
+            // Each kind's own icon, as main's KindIcon.
             Self::Other(n) => match n.model {
                 Model::Slides(_) => "Presentation",
                 Model::Sheet(_) => "FileSpreadsheet",
                 Model::Picture(ref p) if !p.pdf() => "Image",
-                _ => "FileText",
+                _ => crate::ui::settings::kind_of(&n.name)
+                    .map_or("FileText", crate::ui::settings::kind_icon),
             },
         }
     }

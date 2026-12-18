@@ -27,12 +27,14 @@ impl Workspace {
                 }
                 return;
             }
+            // Ctrl+N and File › New…, as main's: the New file picker.
+            "New" => return self.open_new_file(w, cx),
             "Cancel" => {
                 self.dialog = None;
                 return;
             }
             "Apply" => return self.apply_dialog(w, cx),
-            "File" | "New" | "View" | "Help" | "Style" | "Font" | "Highlight" | "Spacing"
+            "File" | "New menu" | "View" | "Help" | "Style" | "Font" | "Highlight" | "Spacing"
             | "Table" | "Paper" => {
                 self.menu = cmd.into();
                 return;
@@ -74,7 +76,14 @@ impl Workspace {
         if let Some((menu, name)) = cmd.split_once(':')
             && matches!(
                 menu,
-                "File" | "New" | "View" | "Help" | "Share" | "Hosting" | "Guest" | "Connecting"
+                "File"
+                    | "New menu"
+                    | "View"
+                    | "Help"
+                    | "Share"
+                    | "Hosting"
+                    | "Guest"
+                    | "Connecting"
             )
         {
             return self.action(name, w, cx);

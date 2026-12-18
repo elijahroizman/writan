@@ -2,6 +2,8 @@
 pub(crate) mod autosave;
 #[path = "native_ui.rs"]
 mod native_ui;
+#[path = "new_file.rs"]
+pub(crate) mod new_file;
 #[path = "palette.rs"]
 pub mod palette;
 #[path = "pdf_nav.rs"]
@@ -259,7 +261,7 @@ pub(crate) fn a11y_name(id: &str) -> SharedString {
         "PanelLeft" | "Outline" => "Toggle sidebar",
         "PanelRight" | "Inspector" => "Toggle inspector",
         "Quit" => "Close window",
-        "New" => "New tab",
+        "New menu" => "New",
         "Browse" => "Open",
         "Dismiss" => "Dismiss",
         "Plus" => "Zoom in",
@@ -449,7 +451,7 @@ impl Workspace {
         bar = bar
             .child(tabs)
             .child(
-                tool("New", "Plus", cx)
+                tool("New menu", "Plus", cx)
                     .ml(px(10.))
                     .text_color(tc().fg_faint),
             )
@@ -943,7 +945,7 @@ impl Workspace {
                 );
         }
         let (x, y, items): (f32, f32, &[&str]) = match self.menu.as_str() {
-            "New" => (
+            "New menu" => (
                 160.,
                 38.,
                 &[
@@ -1308,6 +1310,8 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, command: &menus::Command, w, cx| {
                 if this.dialog.is_none() && !crate::prompt::open(cx) {
+                    // A menu command goes to the document, not the New file picker.
+                    this.new_file = None;
                     this.action(command.0, w, cx);
                 }
             }))
@@ -1382,6 +1386,7 @@ impl Render for Workspace {
             .children(self.tab_menu_layer(cx))
             .children(crate::window_frame::resize_edges(w))
             .children(self.setup_layer(cx))
+            .children(self.new_file_layer(cx))
             .children(self.settings_layer(w, cx))
             .children(self.collab_layer(w, cx))
             .children(crate::prompt::layer(w, cx))
