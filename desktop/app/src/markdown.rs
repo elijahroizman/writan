@@ -1,78 +1,311 @@
-// Keep selection, parsing and heading navigation with the Markdown tab.
-// The source editor remains the sole owner of edits, undo and saved bytes.
+// The Markdown preview, as main's MarkdownEditor.tsx shows it. The source
+// editor owns edits, undo and the saved bytes. The preview parses a copy with
+// main's typography (markdown_text.rs), draws math and front matter
+// (markdown_math.rs), resolves pictures beside the file, follows links, finds
+// text, and keeps its place with the source in split view.
+use crate::markdown_text::{self, Heading, OffsetMap};
+use crate::{File, Model, Workspace};
 use gpui::*;
-use gpui_base::text::{CaretAffinity, TextView, TextViewState, TextViewStyle};
+use gpui_base::text::{
+    CaretAffinity, MarkdownExtensions, RangeHighlight, TextView, TextViewState, TextViewStyle,
+};
 use gpui_component::input::EditorState;
+use std::{
+    cell::RefCell,
+    ops::Range,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
+
+/// The pictures main shows. Anything else, such as /dev/zero, is never read.
+const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg"];
+/// Pictures written into the text as data URLs, decoded once. Freed with the tab.
+const DATA_IMAGES: usize = 16;
+const DATA_BYTES: usize = 32 << 20;
+
+#[derive(Default)]
+struct Inner {
+    headings: Vec<Heading>,
+    /// The editor changed since the preview last took its text.
+    stale: bool,
+    revision: u64,
+    /// The heading at the top of the preview, for the outline.
+    active: Option<usize>,
+    /// The editor's first visible line the preview last followed.
+    synced: Option<usize>,
+    find: Find,
+}
+
+#[derive(Default)]
+struct Find {
+    query: String,
+    hits: Vec<Range<usize>>,
+    index: usize,
+    revision: u64,
+}
 
 pub struct Preview {
     pub view: Entity<TextViewState>,
     scroll: ScrollHandle,
+    inner: Rc<RefCell<Inner>>,
+    /// Shared with the preview's handlers, which may not hold an `Rc`.
+    map: Arc<Mutex<OffsetMap>>,
+    images: Arc<Mutex<Vec<(u64, Arc<Image>)>>>,
 }
 
-fn align(scroll: &ScrollHandle, bounds: Bounds<Pixels>) {
-    let mut offset = scroll.offset();
-    offset.y += (scroll.bounds().origin.y + px(18.)) - bounds.origin.y;
-    offset.y = offset.y.clamp(-scroll.max_offset().y, px(0.));
-    scroll.set_offset(offset);
+/// What the editor's change handler keeps: a flag the next render reads.
+#[derive(Clone)]
+pub struct Stale(Rc<RefCell<Inner>>);
+impl Stale {
+    pub fn mark(&self) {
+        self.0.borrow_mut().stale = true;
+    }
+}
+
+fn wants_math(text: &str) -> bool {
+    text.contains('$') || text.contains("\\(") || text.contains("\\[")
+}
+
+fn extensions() -> MarkdownExtensions {
+    MarkdownExtensions::default()
+        .frontmatter()
+        .plugin(crate::markdown_math::InlineMath)
+        .plugin(crate::markdown_math::Blocks)
+        .parser_revision(1)
 }
 
 impl Preview {
     pub fn new(source: &str, cx: &mut App) -> Self {
+        if wants_math(source) && !office_math::has_font() {
+            office_math::set_font(crate::paint::math_font());
+        }
+        let (text, map) = markdown_text::render_source(source);
+        let inner = Inner {
+            headings: markdown_text::headings(source),
+            ..Default::default()
+        };
         Self {
             view: cx.new(|cx| {
-                TextViewState::markdown(source, cx)
+                TextViewState::markdown(&text, cx)
                     .scrollable(false)
                     .selectable(true)
                     .hit_testable(true)
             }),
             scroll: ScrollHandle::new(),
+            inner: Rc::new(RefCell::new(inner)),
+            map: Arc::new(Mutex::new(map)),
+            images: Default::default(),
         }
     }
+    fn map(&self) -> std::sync::MutexGuard<'_, OffsetMap> {
+        self.map.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub fn stale(&self) -> Stale {
+        Stale(self.inner.clone())
+    }
+    pub fn revision(&self) -> u64 {
+        self.inner.borrow().revision
+    }
+    /// Takes the editor's text if it changed. The outline needs it even
+    /// while only the source shows.
+    pub fn sync(&self, source: &str, cx: &mut App) {
+        let mut inner = self.inner.borrow_mut();
+        if !inner.stale {
+            return;
+        }
+        inner.stale = false;
+        inner.revision += 1;
+        if wants_math(source) && !office_math::has_font() {
+            office_math::set_font(crate::paint::math_font());
+        }
+        let (text, map) = markdown_text::render_source(source);
+        *self.map() = map;
+        inner.headings = markdown_text::headings(source);
+        self.view.update(cx, |v, cx| v.set_text(&text, cx));
+    }
+    pub fn headings(&self) -> std::cell::Ref<'_, [Heading]> {
+        std::cell::Ref::map(self.inner.borrow(), |i| i.headings.as_slice())
+    }
+    pub fn active(&self) -> Option<usize> {
+        self.inner.borrow().active
+    }
+
     /// Scrolls the preview to a fraction of its height, for the probe.
     pub fn scroll_to(&self, fraction: f32) {
         let max = self.scroll.max_offset().y;
         self.scroll.set_offset(point(px(0.), -max * fraction));
     }
+    /// Scrolls the preview to a source offset, as main's outline does.
     pub fn jump(&self, offset: usize, cx: &mut App) {
+        let at = self.map().to_rendered(offset);
         let state = self.view.read(cx);
-        if let Some(bounds) = state.bounds_for_source_offset(offset, CaretAffinity::Downstream) {
-            align(&self.scroll, bounds);
-        } else {
-            let text = state.rendered_text();
-            if let Some(range) = text.range_for_source(offset..offset + 1) {
-                self.view.update(cx, |state, cx| {
-                    let _ = state.reveal_range(range, cx);
-                });
-            }
+        if let Some(bounds) = state.bounds_for_source_offset(at, CaretAffinity::Downstream) {
+            align(&self.scroll, bounds, px(20.));
+        } else if let Some(range) = state.rendered_text().range_for_source(at..at + 1) {
+            self.view.update(cx, |state, cx| {
+                let _ = state.reveal_range(range, cx);
+            });
         }
     }
-    pub fn render(&self, editor: &Entity<EditorState>) -> impl IntoElement + use<> {
+    /// Split view: keeps the block at the top of the source at the top of
+    /// the preview, as main's syncPreviewToSource does.
+    pub fn follow(&self, editor: &Entity<EditorState>, cx: &mut App) {
+        let Some(top) = editor.read(cx).visible_row_range().map(|r| r.start) else {
+            return;
+        };
+        if self.inner.borrow().synced == Some(top) {
+            return;
+        }
+        self.inner.borrow_mut().synced = Some(top);
+        if top == 0 {
+            self.scroll.set_offset(point(px(0.), px(0.)));
+            return;
+        }
+        let source = editor.read(cx).value();
+        let state = self.view.read(cx);
+        let map = self.map();
+        let mut offset = line_start(&source, top);
+        // The first line from the top with text the preview draws.
+        for _ in 0..64 {
+            if offset >= source.len() {
+                break;
+            }
+            let at = map.to_rendered(content_start(&source, offset));
+            if let Some(bounds) = state.bounds_for_source_offset(at, CaretAffinity::Downstream) {
+                align(&self.scroll, bounds, px(24.));
+                return;
+            }
+            offset = source[offset..].find('\n').map_or(source.len(), |i| offset + i + 1);
+        }
+    }
+    /// The heading at the top of the preview, which the outline marks.
+    fn update_active(&self, cx: &App) {
+        let top = self.scroll.bounds().origin.y + px(80.);
+        let state = self.view.read(cx);
+        let map = self.map();
+        let mut inner = self.inner.borrow_mut();
+        let mut active = None;
+        for (i, h) in inner.headings.iter().enumerate() {
+            let at = map.to_rendered(h.body);
+            match state.bounds_for_source_offset(at, CaretAffinity::Downstream) {
+                Some(b) if b.origin.y < top => active = Some(i),
+                Some(_) => break,
+                None => {}
+            }
+        }
+        inner.active = active;
+    }
+
+    /// Find in the preview's text: highlights every match and shows the
+    /// current one. Answers the current index and the count.
+    pub fn find(&self, query: &str, step: Option<bool>, cx: &mut App) -> (usize, usize) {
+        let text = self.view.read(cx).rendered_text();
+        let mut inner = self.inner.borrow_mut();
+        let revision = inner.revision;
+        let f = &mut inner.find;
+        if f.query != query || f.revision != revision {
+            f.hits = find_all(text.as_str(), query);
+            if f.query != query {
+                f.index = 0;
+            }
+            f.query = query.to_owned();
+            f.revision = revision;
+        }
+        let count = f.hits.len();
+        if count == 0 {
+            f.index = 0;
+        } else {
+            f.index = match step {
+                Some(true) => (f.index + 1) % count,
+                Some(false) => (f.index + count - 1) % count,
+                None => f.index.min(count - 1),
+            };
+        }
+        let (hits, index) = (f.hits.clone(), f.index);
+        drop(inner);
+        self.view.update(cx, |v, cx| {
+            let marks = hits.iter().enumerate().map(|(i, r)| {
+                RangeHighlight::new(
+                    r.clone(),
+                    if i == index {
+                        rgba(0xff8c008c)
+                    } else {
+                        rgba(0xffc4004d)
+                    },
+                )
+            });
+            let _ = v.set_range_highlights(marks, cx);
+            if step.is_some()
+                && let Some(r) = hits.get(index)
+            {
+                let _ = v.reveal_range(r.clone(), cx);
+            }
+        });
+        (index, count)
+    }
+    pub fn finding(&self) -> bool {
+        !self.inner.borrow().find.query.is_empty()
+    }
+    pub fn clear_find(&self, cx: &mut App) {
+        self.inner.borrow_mut().find = Find::default();
+        self.view.update(cx, |v, cx| v.clear_range_highlights(cx));
+    }
+
+    pub fn render(
+        &self,
+        editor: &Entity<EditorState>,
+        dir: Option<PathBuf>,
+        cx: &mut Context<Workspace>,
+    ) -> impl IntoElement + use<> {
+        self.update_active(cx);
         let scroll = self.scroll.clone();
-        let editor = editor.clone();
+        let task_editor = editor.clone();
+        let workspace = cx.entity().downgrade();
+        let images = self.images.clone();
+        let image_dir = dir.clone();
+        let task_map = self.map.clone();
         let text = TextView::new(&self.view)
             .style(style())
+            .markdown_extensions(extensions())
+            .image_source(move |uri| image(uri, image_dir.as_deref(), &images))
             .code_block_highlighter(|block| {
                 let Some(lang) = block.lang() else {
                     return vec![];
                 };
-                highlight(&lang.to_ascii_lowercase(), &block.code())
+                crate::source_highlight::preview_code(&lang, &block.code())
             })
             .on_reveal(move |bounds, w, _| {
-                align(&scroll, bounds);
+                align(&scroll, bounds, px(20.));
                 w.refresh();
             })
-            .on_link_click(|url, _, _, cx| {
-                if crate::native::allowed_link(url)
+            .on_link_click(move |url, _, w, cx| {
+                if let Some(slug) = url.strip_prefix('#') {
+                    let slug = percent_decode(slug);
+                    let workspace = workspace.clone();
+                    w.defer(cx, move |_, cx| {
+                        let _ = workspace.update(cx, |app, cx| app.markdown_anchor(&slug, cx));
+                    });
+                } else if crate::native::allowed_link(url)
                     || url.starts_with("mailto:") && !url.chars().any(char::is_control)
                 {
                     cx.open_url(url);
+                } else if let Some(path) = document_link(url, dir.as_deref()) {
+                    // Links to other documents open as tabs.
+                    let workspace = workspace.clone();
+                    w.defer(cx, move |w, cx| {
+                        let _ = workspace.update(cx, |app, cx| app.open(vec![path], w, cx));
+                    });
                 }
             })
             .on_task_toggle(move |event, w, cx| {
                 // Validate the source range again in case a split-pane edit
                 // happened while the Markdown parser was catching up.
-                let range = event.marker_range();
-                editor.update(cx, |input, cx| {
+                let range = task_map
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .range_to_source(event.marker_range());
+                task_editor.update(cx, |input, cx| {
                     let source = input.value();
                     let replacement = match source.get(range.clone()) {
                         Some("[ ]") => "[x]",
@@ -85,6 +318,8 @@ impl Preview {
                     input.replace(replacement, w, cx);
                 });
             });
+        let view = self.view.clone();
+        let map = self.map.clone();
         div()
             .id("preview")
             .h_full()
@@ -92,6 +327,24 @@ impl Preview {
             .min_w_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, e: &MouseDownEvent, w, cx| {
+                    if e.click_count != 2 {
+                        return;
+                    }
+                    let hit = view.read(cx).source_offset_for_point(e.position);
+                    let Some(atom) = hit.and_then(|h| h.atom()) else {
+                        return;
+                    };
+                    let range = map
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .range_to_source(atom);
+                    app.markdown_picture(range, w, cx);
+                    cx.stop_propagation();
+                }),
+            )
             .child(
                 div()
                     .flex()
@@ -102,21 +355,173 @@ impl Preview {
                     .pt(px(48.))
                     .pb(px(140.))
                     .px(px(48.))
-                    .text_size(px(15.5))
+                    .text_size(px(crate::markdown_math::BODY))
                     .line_height(px(26.35))
                     .child(text),
             )
     }
 }
 
+fn align(scroll: &ScrollHandle, bounds: Bounds<Pixels>, margin: Pixels) {
+    let mut offset = scroll.offset();
+    offset.y += (scroll.bounds().origin.y + margin) - bounds.origin.y;
+    offset.y = offset.y.clamp(-scroll.max_offset().y, px(0.));
+    scroll.set_offset(offset);
+}
+
+fn line_start(text: &str, line: usize) -> usize {
+    if line == 0 {
+        return 0;
+    }
+    text.match_indices('\n')
+        .nth(line - 1)
+        .map_or(text.len(), |(i, _)| i + 1)
+}
+
+/// Past a line's indentation, quote markers and heading or list markers,
+/// where the preview draws its text.
+pub fn content_start(source: &str, offset: usize) -> usize {
+    let line = &source[offset.min(source.len())..];
+    let line = &line[..line.find('\n').unwrap_or(line.len())];
+    let mut i = 0;
+    loop {
+        let rest = &line[i..];
+        let t = rest.trim_start_matches([' ', '\t', '>']);
+        i += rest.len() - t.len();
+        let marker = t.bytes().take_while(|&c| c == b'#').count();
+        let marker = if marker > 0 && t[marker..].starts_with([' ', '\t']) {
+            marker
+        } else if t.starts_with(['-', '*', '+']) && t[1..].starts_with(' ') {
+            1
+        } else {
+            0
+        };
+        if marker == 0 {
+            break;
+        }
+        i += marker;
+    }
+    (offset + i).min(source.len())
+}
+
+/// Every case-insensitive match of `query` in `text`.
+fn find_all(text: &str, query: &str) -> Vec<Range<usize>> {
+    let q: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    if q.is_empty() {
+        return vec![];
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + q.len() <= chars.len() {
+        let hit = q
+            .iter()
+            .zip(&chars[i..])
+            .all(|(a, (_, b))| b.to_lowercase().eq(std::iter::once(*a)));
+        if hit {
+            let end = chars.get(i + q.len()).map_or(text.len(), |c| c.0);
+            out.push(chars[i].0..end);
+            i += q.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    url::Url::parse(&format!("file:///{s}"))
+        .ok()
+        .and_then(|u| u.to_file_path().ok())
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| s.to_owned())
+}
+
+/// A link or picture address resolved beside the document, as main joins it
+/// to the file's folder. `None` for web and data addresses.
+fn local_path(url: &str, dir: Option<&Path>) -> Option<PathBuf> {
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("data:") {
+        return None;
+    }
+    let path = Path::new(url);
+    if path.is_absolute() {
+        return Some(path.to_owned());
+    }
+    let base = url::Url::from_directory_path(dir?).ok()?;
+    let joined = base.join(url).ok()?;
+    (joined.scheme() == "file")
+        .then(|| joined.to_file_path().ok())
+        .flatten()
+}
+
+fn has_extension(path: &Path, list: &[&str]) -> bool {
+    path.extension()
+        .is_some_and(|e| list.contains(&e.to_string_lossy().to_ascii_lowercase().as_str()))
+}
+
+/// A link to another document Writan opens.
+fn document_link(url: &str, dir: Option<&Path>) -> Option<PathBuf> {
+    let path = local_path(url, dir)?;
+    has_extension(&path, crate::folders::EXTENSIONS).then_some(path)
+}
+
+/// Where a picture in the preview comes from: the web, a data URL decoded
+/// once, or a picture file beside the document. Other files never load.
+fn image(
+    uri: &SharedUri,
+    dir: Option<&Path>,
+    cache: &Mutex<Vec<(u64, Arc<Image>)>>,
+) -> ImageSource {
+    let url = uri.as_ref();
+    let lower = url.get(..5).unwrap_or("").to_ascii_lowercase();
+    if lower == "data:" {
+        let key = blake3::hash(url.as_bytes());
+        let key = u64::from_le_bytes(key.as_bytes()[..8].try_into().unwrap_or_default());
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, image)) = cache.iter().find(|(k, _)| *k == key) {
+            return ImageSource::Image(image.clone());
+        }
+        let Some(image) = data_image(url) else {
+            return ImageSource::Resource(Resource::Path(PathBuf::new().into()));
+        };
+        cache.push((key, image.clone()));
+        while cache.len() > DATA_IMAGES
+            || cache.iter().map(|(_, i)| i.bytes().len()).sum::<usize>() > DATA_BYTES
+        {
+            if cache.len() <= 1 {
+                break;
+            }
+            cache.remove(0);
+        }
+        return ImageSource::Image(image);
+    }
+    if lower.starts_with("http") {
+        return ImageSource::Resource(Resource::Uri(uri.clone()));
+    }
+    match local_path(url, dir) {
+        Some(path) if has_extension(&path, IMAGES) => ImageSource::Resource(Resource::Path(path.into())),
+        _ => ImageSource::Resource(Resource::Path(PathBuf::new().into())),
+    }
+}
+
+fn data_image(url: &str) -> Option<Arc<Image>> {
+    let data = data_url::DataUrl::process(url).ok()?;
+    let mime = data.mime_type();
+    let format = ImageFormat::from_mime_type(&format!("{}/{}", mime.type_, mime.subtype))?;
+    let (bytes, _) = data.decode_to_vec().ok()?;
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
 fn style() -> TextViewStyle {
-    let code_bg = rgb(0xf0f0f0);
+    let code_bg = rgb(0xf1f1f1);
     let line = rgb(0xe4e4e4);
+    const LINE: u32 = 0xe4e4e4;
     TextViewStyle::default()
-        .with_foreground(rgb(0x171717).into())
-        .with_muted_foreground(rgb(0x696969).into())
+        .with_foreground(rgb(0x18181a).into())
+        .with_muted_foreground(rgb(0x66666d).into())
         .with_border(line.into())
-        .with_link(rgb(0x2563eb).into())
+        .with_link(rgb(0x2f6fec).into())
         .with_code_background(code_bg.into())
         .with_paragraph_gap(rems(1.065625))
         .with_heading(|level| {
@@ -137,13 +542,18 @@ fn style() -> TextViewStyle {
                 h = h
                     .mt(px(17.))
                     .border_b_1()
-                    .border_color(rgb(0xe4e4e4))
+                    .border_color(rgb(LINE))
                     .pb(px(size * 0.3))
                     .mb(px(size * 0.6));
             }
             h
         })
-        .with_inline_code_style(StyleRefinement::default().text_size(px(13.95)).bg(code_bg))
+        .with_inline_code_style(
+            StyleRefinement::default()
+                .text_size(px(13.95))
+                .text_color(rgb(0x24292f))
+                .bg(code_bg),
+        )
         .with_code_block(
             StyleRefinement::default()
                 .px(px(18.))
@@ -151,6 +561,7 @@ fn style() -> TextViewStyle {
                 .rounded(px(8.))
                 .text_size(px(13.02))
                 .line_height(px(20.18))
+                .text_color(rgb(0x24292f))
                 .bg(code_bg),
         )
         .with_table_head(
@@ -161,94 +572,231 @@ fn style() -> TextViewStyle {
         .with_table_cell(StyleRefinement::default().py(px(6.)).px(px(12.)))
 }
 
-// Return byte ranges in the original fence. Unknown languages stay plain.
-fn highlight(lang: &str, source: &str) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
-    let comment = match lang {
-        "py" | "python" | "sh" | "bash" | "shell" | "zsh" | "rb" | "ruby" | "yaml" | "yml"
-        | "toml" => "#",
-        "sql" | "lua" => "--",
-        "rs" | "rust" | "c" | "cpp" | "c++" | "csharp" | "cs" | "swift" | "go" | "java" | "js"
-        | "javascript" | "ts" | "tsx" | "jsx" | "typescript" | "json" | "jsonc" | "kotlin"
-        | "php" => "//",
-        _ => return vec![],
-    };
-    let mut spans = Vec::new();
-    let mut chars = source.char_indices().peekable();
-    while let Some((start, c)) = chars.next() {
-        let color = if source[start..].starts_with(comment) {
-            while chars.next_if(|(_, ch)| *ch != '\n').is_some() {}
-            0x6a737d
-        } else if comment == "//" && source[start..].starts_with("/*") {
-            chars.next();
-            let mut star = false;
-            for (_, ch) in chars.by_ref() {
-                if star && ch == '/' {
-                    break;
-                }
-                star = ch == '*';
-            }
-            0x6a737d
-        } else if matches!(c, '"' | '\'' | '`') {
-            while let Some((_, ch)) = chars.next() {
-                if ch == '\\' {
-                    chars.next();
-                } else if ch == c || (ch == '\n' && c != '`') {
-                    break;
-                }
-            }
-            0x0a5079
-        } else if c.is_ascii_digit() {
-            while chars
-                .next_if(|(_, c)| c.is_ascii_alphanumeric() || matches!(c, '.' | '_'))
-                .is_some()
-            {}
-            0x986801
-        } else if c.is_alphabetic() || c == '_' {
-            while chars
-                .next_if(|(_, c)| c.is_alphanumeric() || *c == '_')
-                .is_some()
-            {}
-            let end = chars.peek().map_or(source.len(), |x| x.0);
-            match &source[start..end] {
-                "true" | "false" | "null" | "None" | "True" | "False" | "nil" | "undefined" => {
-                    0xbc4c00
-                }
-                "string" | "number" | "boolean" | "int" | "char" | "str" | "float" | "double"
-                | "bool" | "void" | "usize" | "i32" | "u32" | "self" | "this" => 0x4c6daf,
-                "var" | "let" | "const" | "mut" | "function" | "def" | "fn" | "pub" | "use"
-                | "type" | "class" | "struct" | "impl" | "enum" | "interface" | "async"
-                | "await" | "new" | "return" | "if" | "elif" | "else" | "for" | "in" | "while"
-                | "loop" | "match" | "switch" | "case" | "continue" | "break" | "from"
-                | "import" | "export" | "as" | "try" | "except" | "catch" | "throw" | "default"
-                | "public" | "private" | "static" | "select" | "SELECT" | "FROM" | "WHERE" => {
-                    0xa626a4
-                }
-                _ if chars.peek().is_some_and(|(_, c)| *c == '(') => 0x3368b7,
-                _ => continue,
-            }
-        } else {
-            continue;
-        };
-        let end = chars.peek().map_or(source.len(), |x| x.0);
-        spans.push((
-            start..end,
-            HighlightStyle {
-                color: Some(rgb(color).into()),
-                ..Default::default()
-            },
-        ));
+/// Spelling for Markdown and plain text, through the platform's checker as
+/// slide notes have it. Markdown leaves code, addresses and HTML alone, as
+/// main's markdownProse does. A very long file isn't checked, as each change
+/// checks the whole text.
+pub struct Spelling {
+    field: crate::slides_spelling::FieldSpelling,
+    markdown: bool,
+}
+const SPELL_LIMIT: usize = 512 << 10;
+
+impl Spelling {
+    pub fn new(markdown: bool) -> Self {
+        Self {
+            field: Default::default(),
+            markdown,
+        }
     }
-    spans
+}
+
+impl gpui_component::input::SpellChecker for Spelling {
+    fn misspelled_words(&self, text: &str, cx: &App) -> Vec<Range<usize>> {
+        if text.len() > SPELL_LIMIT {
+            return vec![];
+        }
+        if self.markdown {
+            self.field.misspelled_words(&markdown_text::prose(text), cx)
+        } else {
+            self.field.misspelled_words(text, cx)
+        }
+    }
+    fn guesses(&self, word: &str, cx: &App) -> Vec<SharedString> {
+        self.field.guesses(word, cx)
+    }
+    fn learn(&self, word: &str, cx: &mut App) {
+        self.field.learn(word, cx)
+    }
+}
+
+/// Plain base64, for a picture written back into the text.
+fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The address in a picture's source, `![alt](address "title")` or
+/// `<img src="address">`, and where it is.
+fn picture_address(source: &str, range: Range<usize>) -> Option<Range<usize>> {
+    let s = source.get(range.clone())?;
+    if let Some(open) = s.find("](") {
+        let rest = &s[open + 2..];
+        let (lead, rest) = match rest.strip_prefix('<') {
+            Some(r) => (1, r),
+            None => (0, rest),
+        };
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == ')' || c == '>')
+            .unwrap_or(rest.len());
+        let start = range.start + open + 2 + lead;
+        return Some(start..start + end);
+    }
+    let lower = s.to_ascii_lowercase();
+    let at = lower.find("src=")? + 4;
+    let quote = s[at..].chars().next()?;
+    let (start, len) = if quote == '"' || quote == '\'' {
+        (at + 1, s[at + 1..].find(quote)?)
+    } else {
+        (at, s[at..].find(|c: char| c.is_whitespace() || c == '>').unwrap_or(s.len() - at))
+    };
+    Some(range.start + start..range.start + start + len)
+}
+
+impl Workspace {
+    /// Follows a `#slug` link to its heading.
+    fn markdown_anchor(&mut self, slug: &str, cx: &mut Context<Self>) {
+        let Some(File::Other(n)) = self.tabs.get(self.active) else {
+            return;
+        };
+        let Model::Source {
+            preview: Some(p), ..
+        } = &n.model
+        else {
+            return;
+        };
+        let body = p.headings().iter().find(|h| h.slug == slug).map(|h| h.body);
+        if let Some(body) = body {
+            p.jump(body, cx);
+            cx.notify();
+        }
+    }
+    /// A double-clicked picture: one written into the text opens in the
+    /// Images editor and comes back as one change; a picture file opens as
+    /// itself, as main does.
+    fn markdown_picture(&mut self, range: Range<usize>, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(File::Other(n)) = self.tabs.get(self.active) else {
+            return;
+        };
+        let Model::Source { state, .. } = &n.model else {
+            return;
+        };
+        let dir = self.tabs[self.active]
+            .path()
+            .and_then(|p| p.parent())
+            .map(Path::to_owned);
+        let source = state.read(cx).value().to_string();
+        let Some(address) = picture_address(&source, range) else {
+            return;
+        };
+        let url = source[address.clone()].to_owned();
+        if let Some(data) = data_image(&url) {
+            let ext = match data.format() {
+                ImageFormat::Jpeg => "jpg",
+                ImageFormat::Gif => "gif",
+                ImageFormat::Webp => "webp",
+                ImageFormat::Bmp => "bmp",
+                ImageFormat::Svg => "svg",
+                _ => "png",
+            };
+            let editor = state.downgrade();
+            let from = self.tabs[self.active].name().to_owned();
+            let done: crate::pdf_view::Done = Box::new(move |app, bytes, ext, w, cx| {
+                let Some(editor) = editor.upgrade() else {
+                    return;
+                };
+                let mime = match ext.as_str() {
+                    "jpg" | "jpeg" => "image/jpeg".to_owned(),
+                    "svg" => "image/svg+xml".to_owned(),
+                    other => format!("image/{other}"),
+                };
+                let next = format!("data:{mime};base64,{}", base64(&bytes));
+                let ok = editor.update(cx, |e, cx| {
+                    let text = e.value();
+                    // The picture may have moved: take the copy nearest its old place.
+                    let found = text
+                        .match_indices(url.as_str())
+                        .map(|(i, _)| i)
+                        .min_by_key(|i| i.abs_diff(address.start));
+                    let Some(at) = found else { return false };
+                    e.set_selected_range(at..at + url.len(), cx);
+                    e.replace(&next, w, cx);
+                    true
+                });
+                if !ok {
+                    app.status = "The picture changed in the note, so the edit wasn't put back".into();
+                }
+                for (i, tab) in app.tabs.iter().enumerate() {
+                    if let File::Other(n) = tab
+                        && let Model::Source { state, .. } = &n.model
+                        && state == &editor
+                    {
+                        app.active = i;
+                    }
+                }
+                cx.notify();
+            });
+            if let Err(e) = self.edit_picture_bytes(
+                &format!("picture.{ext}"),
+                data.bytes().to_vec(),
+                &from,
+                done,
+                w,
+                cx,
+            ) {
+                self.status = e.to_string();
+            }
+        } else if let Some(path) = local_path(&url, dir.as_deref())
+            && has_extension(&path, IMAGES)
+        {
+            self.open(vec![path], w, cx);
+        }
+        cx.notify();
+    }
 }
 
 #[cfg(test)]
-#[::core::prelude::v1::test]
-fn code_ranges_follow_utf8_and_quoted_delimiters() {
-    let code = r#"let оne = get("a\"//b", 42); /* 三 */ // end"#;
-    let spans = highlight("ts", code);
-    assert_eq!(
-        spans.into_iter().map(|(r, _)| &code[r]).collect::<Vec<_>>(),
-        ["let", "get", r#""a\"//b""#, "42", "/* 三 */", "// end"]
-    );
-    assert!(highlight("plaintext", code).is_empty());
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn find_is_case_insensitive_over_utf8() {
+        let text = "Straße and STRASSE, Ωmega ωMEGA";
+        let hits = find_all(text, "ωmega");
+        assert_eq!(hits.iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(), ["Ωmega", "ωMEGA"]);
+        assert!(find_all(text, "").is_empty());
+    }
+
+    #[test]
+    fn addresses_resolve_beside_the_document() {
+        let dir = Path::new("/notes/sub");
+        assert_eq!(local_path("pic%20one.png", Some(dir)), Some(PathBuf::from("/notes/sub/pic one.png")));
+        assert_eq!(local_path("../a.md#part", Some(dir)), Some(PathBuf::from("/notes/a.md")));
+        assert_eq!(local_path("/abs/b.png", None), Some(PathBuf::from("/abs/b.png")));
+        assert_eq!(local_path("https://x.org/a.png", Some(dir)), None);
+        assert_eq!(local_path("rel.png", None), None);
+        assert!(document_link("other.docx", Some(dir)).is_some());
+        assert!(document_link("notes.zip", Some(dir)).is_none());
+    }
+
+    #[test]
+    fn picture_addresses_and_base64() {
+        let src = "x ![a](data:image/png;base64,AAAA \"t\") <img src='b.png'>";
+        let md = src.find("![").unwrap()..src.find(')').unwrap() + 1;
+        assert_eq!(&src[picture_address(src, md).unwrap()], "data:image/png;base64,AAAA");
+        let html = src.find("<img").unwrap()..src.len();
+        assert_eq!(&src[picture_address(src, html).unwrap()], "b.png");
+        assert_eq!(base64(b"Man"), "TWFu");
+        assert_eq!(base64(b"Ma"), "TWE=");
+        assert_eq!(base64(b"M"), "TQ==");
+    }
+
+    #[test]
+    fn heading_content_starts_after_markers() {
+        let src = "> ## Title\n- item";
+        assert_eq!(&src[content_start(src, 0)..content_start(src, 0) + 5], "Title");
+        assert_eq!(&src[content_start(src, 11)..], "item");
+    }
 }

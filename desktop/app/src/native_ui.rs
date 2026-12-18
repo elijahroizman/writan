@@ -52,6 +52,15 @@ impl Workspace {
                 use file::SourceMode;
                 let md = matches!(file::extension(&n.name).as_str(), "md" | "markdown");
                 let value = state.read(cx).value();
+                if let Some(preview) = preview {
+                    // The outline needs the text even while only the source shows.
+                    if *mode != SourceMode::Edit || left {
+                        preview.sync(&value, cx);
+                    }
+                    if self.find.is_none() && preview.finding() {
+                        preview.clear_find(cx);
+                    }
+                }
                 if let Some(tex) = typeset {
                     footer = footer
                         .child(button("TeX engine", cx).px(px(8.)).child(tex.engine))
@@ -87,8 +96,34 @@ impl Workspace {
                     }
                 }
                 if md {
-                    if left {
-                        let headers = crate::source::headings(&value);
+                    if left && let Some(preview) = preview {
+                        let headings = preview.headings();
+                        let top = headings.iter().map(|h| h.level).min().unwrap_or(1);
+                        let active = preview.active().filter(|_| *mode != SourceMode::Edit);
+                        let list = if headings.is_empty() {
+                            card("Outline").child(
+                                div()
+                                    .px(px(8.))
+                                    .py(px(4.))
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(MUTED))
+                                    .child("No headings"),
+                            )
+                        } else {
+                            card("Outline").children(headings.iter().enumerate().map(|(i, h)| {
+                                let title = if h.text.is_empty() {
+                                    "Untitled".to_owned()
+                                } else {
+                                    h.text.clone()
+                                };
+                                button(format!("Heading {}", h.offset), cx)
+                                    .pl(px(8. + ((h.level - top) * 14) as f32))
+                                    .when(active == Some(i), |b| {
+                                        b.bg(rgb(0xe1e8f6)).text_color(rgb(BLUE))
+                                    })
+                                    .child(div().truncate().child(title))
+                            }))
+                        };
                         body = body.child(
                             col()
                                 .w(px(244.))
@@ -96,13 +131,7 @@ impl Workspace {
                                 .h_full()
                                 .id("source-outline")
                                 .overflow_y_scroll()
-                                .child(card("Outline").children(headers.into_iter().map(
-                                    |(offset, depth, title)| {
-                                        button(format!("Heading {offset}"), cx)
-                                            .pl(px((depth * 14) as f32))
-                                            .child(div().truncate().child(title.to_owned()))
-                                    },
-                                ))),
+                                .child(list),
                         );
                     }
                     footer = footer.child(spacer()).children(
@@ -119,6 +148,18 @@ impl Workspace {
                                 .when(m == *mode, |e| e.bg(rgb(0xe1e8f6)).text_color(rgb(BLUE)))
                         }),
                     );
+                } else if typeset.is_none() {
+                    // Plain text, as main's: undo, redo and where the cursor is.
+                    let input = state.read(cx);
+                    let cursor = input.cursor();
+                    let before = &value[..cursor.min(value.len())];
+                    let line = before.matches('\n').count() + 1;
+                    let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+                    footer = footer
+                        .child(tool("Undo", "Undo2", cx))
+                        .child(tool("Redo", "Redo2", cx))
+                        .child(div().w(px(1.)).h(px(14.)).mx(px(6.)).bg(rgb(0xe4e4e4)))
+                        .child(format!("Line {line}, column {column}"));
                 }
                 content = content
                     .flex()
@@ -139,17 +180,29 @@ impl Workspace {
                 if *mode != SourceMode::Read {
                     content = content.child(
                         div()
+                            .id("source-editor")
                             .flex_1()
                             .min_w_0()
                             .h_full()
                             .p(px(14.))
+                            // The preview follows the source's scrolling in split view.
+                            .on_scroll(cx.listener(|_, _, w, cx| {
+                                let app = cx.entity().downgrade();
+                                w.on_next_frame(move |_, cx| {
+                                    let _ = app.update(cx, |_, cx| cx.notify());
+                                });
+                            }))
                             .child(gpui_component::input::Editor::new(state).size_full()),
                     );
                 }
                 if *mode != SourceMode::Edit
                     && let Some(preview) = preview
                 {
-                    content = content.child(preview.render(state));
+                    if *mode == SourceMode::Split {
+                        preview.follow(state, cx);
+                    }
+                    let dir = tab.path().and_then(|p| p.parent()).map(|p| p.to_owned());
+                    content = content.child(preview.render(state, dir, cx));
                 }
                 if let Some(tex) = typeset
                     && tex.visible
@@ -248,6 +301,11 @@ impl Workspace {
                                 .child(area),
                         )
                     }
+                }
+                if let Some(bar) = &self.find
+                    && preview.is_some()
+                {
+                    content = content.relative().child(self.find_bar(bar, cx));
                 }
                 return body.child(center.child(content).child(footer));
             }

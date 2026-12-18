@@ -94,6 +94,9 @@ fn version(n: &Native) -> Option<[u64; 5]> {
         Model::Slides(v) => Some(v.versions()),
         Model::Picture(p) if p.pdf() => Some([p.revision, 1, 0, 0, 0]),
         Model::Picture(p) => Some([p.revision, 2, p.view.reading.rev, 0, 0]),
+        Model::Source {
+            preview: Some(p), ..
+        } => Some([p.revision(), 3, 0, 0, 0]),
         _ => None,
     }
 }
@@ -116,8 +119,27 @@ impl Matches {
             _ => 0..0,
         }
     }
-    fn native(&mut self, n: &mut Native, q: &str, by: &str, step: Step, viewport: Size<Pixels>) {
+    fn native(
+        &mut self,
+        n: &mut Native,
+        q: &str,
+        by: &str,
+        step: Step,
+        viewport: Size<Pixels>,
+        cx: &mut App,
+    ) {
         match &mut n.model {
+            // The Markdown preview finds in what it shows; Replace is the source editor's.
+            Model::Source {
+                preview: Some(p), ..
+            } => {
+                let step = match step {
+                    Step::Next | Step::Replace | Step::All => Some(true),
+                    Step::Previous => Some(false),
+                    Step::Search | Step::Refresh => None,
+                };
+                (self.index, self.count) = p.find(q, step, cx);
+            }
             Model::Slides(v) => {
                 let mut hits = v.find(q);
                 let range = self.advance(step, hits.len());
@@ -196,7 +218,7 @@ impl Matches {
     }
 }
 impl Workspace {
-    pub fn refresh_native_find(&mut self, cx: &App) {
+    pub fn refresh_native_find(&mut self, cx: &mut App) {
         if let Some(bar) = &mut self.find
             && let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
             && bar.matches.native_version != version(n)
@@ -207,6 +229,7 @@ impl Workspace {
                 "",
                 Step::Refresh,
                 self.bounds.size,
+                cx,
             );
         }
     }
@@ -258,6 +281,7 @@ impl Workspace {
                 &bar.replacement.read(cx).value(),
                 step,
                 self.bounds.size,
+                cx,
             );
             self.redraw(w, cx);
             return;

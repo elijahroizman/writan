@@ -304,23 +304,47 @@ impl File {
                 None => SlidesView::blank(),
             })),
             "md" | "markdown" | "txt" | "tex" => {
-                let (format, value) = SourceFormat::read(data.as_deref().unwrap_or_default())?;
+                let md = matches!(ext.as_str(), "md" | "markdown");
+                let (format, mut value) = SourceFormat::read(data.as_deref().unwrap_or_default())?;
+                // A new note starts with a title, as main's does.
+                if md && data.is_none() {
+                    value = "# Untitled\n\n".into();
+                }
                 let saved = blake3::hash(value.as_bytes());
-                let preview = matches!(ext.as_str(), "md" | "markdown")
-                    .then(|| crate::markdown::Preview::new(&value, cx));
-                let view = preview.as_ref().map(|preview| preview.view.clone());
+                let preview = md.then(|| crate::markdown::Preview::new(&value, cx));
+                let stale = preview.as_ref().map(crate::markdown::Preview::stale);
+                let end = value.len();
                 let state = cx.new(|cx| {
-                    EditorState::new(w, cx)
+                    let state = EditorState::new(w, cx)
                         .searchable(true)
                         .line_number(ext == "tex")
-                        .soft_wrap(true)
-                        .default_value(value)
+                        .soft_wrap(true);
+                    let state = match ext.as_str() {
+                        "tex" => state,
+                        // Prose: no paired brackets, as main's CodeMirror has none.
+                        "txt" => state
+                            .language("text")
+                            .placeholder("Start typing…")
+                            .spell_checker(crate::markdown::Spelling::new(false)),
+                        _ => {
+                            crate::source_highlight::markdown_language(cx);
+                            let mut state = state
+                                .language("markdown")
+                                .placeholder("Start writing…")
+                                .spell_checker(crate::markdown::Spelling::new(true));
+                            state.set_highlighter_factory(crate::source_highlight::factory(), cx);
+                            state
+                        }
+                    };
+                    state.default_value(value)
                 });
-                let changes = cx.subscribe(&state, move |_, editor, event: &InputEvent, cx| {
+                if md && data.is_none() {
+                    state.update(cx, |s, cx| s.set_selected_range(end..end, cx));
+                }
+                let changes = cx.subscribe(&state, move |_, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
-                        if let Some(view) = &view {
-                            let value = editor.read(cx).value();
-                            view.update(cx, |v, cx| v.set_text(&value, cx));
+                        if let Some(stale) = &stale {
+                            stale.mark();
                         }
                         cx.notify()
                     }
@@ -334,10 +358,11 @@ impl File {
                     preview,
                     saved,
                     format,
-                    mode: if path.is_some() && matches!(ext.as_str(), "md" | "markdown") {
-                        SourceMode::Read
-                    } else {
-                        SourceMode::Edit
+                    // A document opens to read; a new one with its source showing.
+                    mode: match (md, data.is_some()) {
+                        (true, true) => SourceMode::Read,
+                        (true, false) => SourceMode::Split,
+                        _ => SourceMode::Edit,
                     },
                 }
             }
@@ -469,7 +494,7 @@ impl Native {
             Model::Slides(v) => self.links.write(v.save()?, || {
                 v.linked_tags().into_iter().map(|(_, _, s)| s).collect()
             })?,
-            Model::Source { state, format, .. } => format.encode(&state.read(cx).value()),
+            Model::Source { state, format, .. } => format.encode(&state.read(cx).value())?,
             Model::Picture(p) => {
                 // A drawing, text box or field being typed is part of the save.
                 p.flush(cx)?;

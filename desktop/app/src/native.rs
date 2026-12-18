@@ -41,9 +41,7 @@ impl Workspace {
                     && let Some(preview) = preview
                 {
                     let source = state.read(cx).value();
-                    let title = source.get(offset..).unwrap_or_default();
-                    let content = title.trim_start().trim_start_matches('#').trim_start();
-                    preview.jump(offset + title.len() - content.len(), cx);
+                    preview.jump(crate::markdown::content_start(&source, offset), cx);
                 }
                 if *mode != SourceMode::Read {
                     state.update(cx, |e, cx| e.set_selected_range(offset..offset, cx));
@@ -94,8 +92,17 @@ impl Workspace {
                 }
             }
             match cmd {
+                // Reading, Find searches the preview. Replace needs the
+                // source, so Read shows it beside the preview, as on main.
+                "Find" if *mode != SourceMode::Edit && preview.is_some() => {
+                    return self.open_find(false, w, cx);
+                }
                 "Find" | "Replace" => {
-                    *mode = SourceMode::Edit;
+                    if *mode == SourceMode::Read {
+                        *mode = SourceMode::Split;
+                    }
+                    let state = state.clone();
+                    self.clear_find();
                     state.update(cx, |input, cx| input.open_search(cmd == "Replace", cx));
                     state.focus_handle(cx).focus(w, cx);
                     cx.notify();

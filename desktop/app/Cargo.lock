@@ -9595,6 +9595,7 @@ dependencies = [
  "blake3",
  "brotli",
  "brotli-decompressor 6.4.2",
+ "data-url",
  "dirs",
  "futures-lite",
  "gpui",
