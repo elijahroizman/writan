@@ -151,6 +151,8 @@ pub struct View {
     pub reading: Reading,
     /// Where an edited picture goes back to, when another document opened it.
     pub return_to: Option<ReturnTo>,
+    /// Filled and total fields, for the document generation they were counted in.
+    pub form_stats: Option<(u64, (usize, usize))>,
 }
 
 /// Text recognized in a picture, and what is waiting for it.
@@ -215,6 +217,7 @@ impl Default for View {
             image_scroll: ScrollHandle::new(),
             reading: Reading::default(),
             return_to: None,
+            form_stats: None,
         }
     }
 }
@@ -429,6 +432,18 @@ impl Picture<PictureImage> {
     /// How many fields are filled, out of how many. Radio buttons in a
     /// group count once, and signature fields don't count, as on main.
     pub fn form_stats(&mut self) -> (usize, usize) {
+        // Counted once per edit: a long form would read every page's fields
+        // on every frame otherwise.
+        if let Some((generation, stats)) = self.view.form_stats
+            && generation == self.generation
+        {
+            return stats;
+        }
+        let stats = self.count_fields();
+        self.view.form_stats = Some((self.generation, stats));
+        stats
+    }
+    fn count_fields(&mut self) -> (usize, usize) {
         let mut groups = std::collections::HashMap::new();
         for (_, field) in self.all_fields() {
             if field.kind == FieldKind::Signature {

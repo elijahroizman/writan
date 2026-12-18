@@ -185,6 +185,13 @@ fn script_font(style: usize) -> std::sync::Arc<Vec<u8>> {
         .1
         .iter()
         .chain(LINUX_SCRIPT.iter())
+        .map(|path| {
+            // Windows may live on another drive.
+            match (path.strip_prefix("C:\\Windows"), std::env::var("WINDIR")) {
+                (Some(rest), Ok(dir)) => format!("{dir}{rest}"),
+                _ => path.to_string(),
+            }
+        })
         .find_map(|path| std::fs::read(path).ok())
         .filter(|data| ttf_parser::Face::parse(data, 0).is_ok())
         .or_else(|| {
