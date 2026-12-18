@@ -8,7 +8,7 @@ impl Workspace {
             return;
         };
         let Model::Picture(p) = &n.model else { return };
-        let image = match p.page_picture() {
+        let image = match p.page_picture(p.page) {
             Ok(image) => image,
             Err(e) => {
                 self.status = e.to_string();

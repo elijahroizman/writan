@@ -32,6 +32,7 @@ mod computers;
 mod convert;
 mod document;
 mod icons;
+mod image_edit;
 mod ime;
 mod input;
 mod menus;
@@ -40,9 +41,12 @@ mod paint_transform;
 mod pdf;
 mod pdf_links;
 mod pdf_selection;
+mod pdf_text;
+mod pdf_view;
 mod presentation;
 mod probe;
 mod probe_pdf;
+mod signatures;
 mod ui;
 mod word_author;
 mod word_caret;
@@ -288,7 +292,7 @@ impl Workspace {
                                     if flatten {
                                         crate::flatten::copy(&p.bytes("pdf")?)
                                     } else {
-                                        p.extract()
+                                        p.extract(p.page)
                                     }
                                 })
                                 .and_then(|data| document::write_new(&path, &data))

@@ -2,6 +2,10 @@
 mod native_ui;
 #[path = "palette.rs"]
 pub mod palette;
+#[path = "pdf_nav.rs"]
+pub(crate) mod pdf_nav;
+#[path = "pdf_ui.rs"]
+pub(crate) mod pdf_ui;
 #[path = "sheet_ui.rs"]
 mod sheet_ui;
 #[path = "shortcuts.rs"]
@@ -387,59 +391,16 @@ impl Workspace {
                 .child(self.shortcuts(body, cx));
         }
         if let Some((name, input, second)) = &self.dialog {
-            let field = name
-                .strip_prefix("PDF field ")
-                .and_then(|s| s.parse::<usize>().ok())
-                .and_then(|i| {
-                    let File::Other(n) = self.tabs.get(self.active)? else {
-                        return None;
-                    };
-                    let Model::Picture(p) = &n.model else {
-                        return None;
-                    };
-                    p.fields.get(i)
-                });
             let mut dialog = body
                 .w(px(320.))
                 .gap(px(10.))
                 .p(px(14.))
-                .child(field.map_or_else(
-                    || {
-                        if name.starts_with("Reply ") {
-                            "Reply".into()
-                        } else {
-                            name.clone()
-                        }
-                    },
-                    |f| f.label.clone(),
-                ))
+                .child(if name.starts_with("Reply ") {
+                    "Reply".into()
+                } else {
+                    name.clone()
+                })
                 .child(Input::new(input));
-            if let Some(field) = field
-                && !field.choices.is_empty()
-            {
-                let mut options = col()
-                    .max_h(px(200.))
-                    .id("field-options")
-                    .overflow_y_scroll();
-                for (index, value) in field.choices.iter().enumerate() {
-                    let value = value.clone();
-                    let input = input.clone();
-                    options = options.child(
-                        row()
-                            .id(("option", index))
-                            .cursor_pointer()
-                            .px(px(6.))
-                            .h(px(26.))
-                            .hover(|e| e.bg(rgb(FIELD)))
-                            .child(value.clone())
-                            .on_click(cx.listener(move |app, _, w, cx| {
-                                input.update(cx, |s, cx| s.set_value(value.clone(), w, cx));
-                                app.apply_dialog(w, cx)
-                            })),
-                    );
-                }
-                dialog = dialog.child(options);
-            }
             if let Some(input) = second {
                 dialog = dialog.child(Input::new(input))
             }

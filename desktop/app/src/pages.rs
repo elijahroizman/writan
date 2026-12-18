@@ -50,9 +50,45 @@ pub fn drawing(app: &Workspace) -> bool {
     }
 }
 
+/// How the pages fit the window when no zoom is set, as on main.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ZoomMode {
+    /// Fit the width, but no bigger than 125% for portrait pages.
+    Auto,
+    Width,
+    Page,
+}
+
+// main's zoom presets.
+const STEPS: [f64; 20] = [
+    0.1, 0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 2.5, 3., 4., 5., 6.4,
+    8.,
+];
+/// The next preset zoom in or out.
+pub fn step_zoom(zoom: f64, up: bool) -> f64 {
+    if up {
+        STEPS.into_iter().find(|s| *s > zoom + 0.001).unwrap_or(8.)
+    } else {
+        STEPS
+            .into_iter()
+            .rev()
+            .find(|s| *s < zoom - 0.001)
+            .unwrap_or(0.1)
+    }
+}
+
 pub struct Pages {
     pub list: ListState,
     pub thumbs: UniformListScrollHandle,
+    pub mode: ZoomMode,
+    /// The page list's context menu: where and which page.
+    pub menu: Option<(Point<Pixels>, usize)>,
+    /// A page dragged in the page list, and where it would go.
+    pub dragging: Option<(usize, usize)>,
+    /// Outline entries with their children hidden.
+    pub collapsed: HashSet<usize>,
+    /// A conversion to Word in progress.
+    pub word: Option<Task<()>>,
     generation: u64,
     selected: usize,
     zoom: f64,
@@ -72,6 +108,11 @@ impl Pages {
         Self {
             list: ListState::new(count, ListAlignment::Top, px(0.)),
             thumbs: UniformListScrollHandle::new(),
+            mode: ZoomMode::Auto,
+            menu: None,
+            dragging: None,
+            collapsed: HashSet::new(),
+            word: None,
             generation: 0,
             selected: 0,
             zoom: -1.,
@@ -84,6 +125,18 @@ impl Pages {
             missing: 0,
             links: HashMap::new(),
         }
+    }
+    /// The zoom the pages are shown at.
+    pub fn scale(&self) -> f64 {
+        self.scale
+    }
+    /// Scrolls so a point on a page, in points from its top, is in view.
+    pub fn reveal(&mut self, page: usize, y: f32) {
+        self.selected = page;
+        self.list.scroll_to(ListOffset {
+            item_ix: page,
+            offset_in_item: px((y * (self.scale * 96. / 72.) as f32 - 48.).max(0.)),
+        });
     }
     #[cfg(test)]
     fn bytes(&self) -> usize {
@@ -104,9 +157,19 @@ impl Pages {
         let scale = if zoom > 0. {
             zoom
         } else {
-            let view = f32::from(self.list.viewport_bounds().size.width);
-            if view > 0. {
-                (((view - 2. * GAP) / (self.widest * 96. / 72.)) as f64).clamp(0.1, 4.)
+            let view = self.list.viewport_bounds().size;
+            let (vw, vh) = (f32::from(view.width), f32::from(view.height));
+            if vw > 0. && vh > 0. {
+                let page = picture.page_size(picture.page).unwrap_or((612., 792.));
+                let width = ((vw - 2. * GAP) / (self.widest.max(page.0) * 96. / 72.)) as f64;
+                let height = ((vh - 2. * GAP) / (page.1 * 96. / 72.)) as f64;
+                match self.mode {
+                    ZoomMode::Width => width,
+                    ZoomMode::Page => width.min(height),
+                    ZoomMode::Auto if page.0 > page.1 => width.min(height),
+                    ZoomMode::Auto => width.min(1.25),
+                }
+                .clamp(0.1, 8.)
             } else {
                 self.scale
             }
@@ -214,7 +277,7 @@ impl Pages {
                 let (Some(pages), Model::Picture(p)) = (&mut n.pages, &mut n.model) else {
                     return;
                 };
-                if p.generation != generation || !p.stroke.is_empty() {
+                if p.generation != generation || p.view.gesture.is_some() {
                     return;
                 }
                 let top = pages.list.logical_scroll_top();
@@ -266,17 +329,9 @@ impl Pages {
                                 .object_fit(ObjectFit::Fill),
                         )
                     });
-                let page = if current {
-                    page.child(Workspace::picture_overlay(cx))
-                } else {
-                    page.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |app, _, w, cx| {
-                            app.action(&format!("Page {index}"), w, cx);
-                            cx.stop_propagation();
-                        }),
-                    )
-                };
+                // Annotations, fields, selection and tools draw over every page.
+                let _ = current;
+                let page = page.child(app.page_overlay(index, cx));
                 let page = page.children(links.iter().enumerate().map(|(i, link)| {
                     let [l, t, r, b] = link.rect;
                     let target = link.target.clone();
@@ -338,7 +393,7 @@ impl Workspace {
         let (Some(pages), Model::Picture(p)) = (&mut n.pages, &n.model) else {
             return Arc::new([]);
         };
-        if p.tool != crate::annotation::Tool::Select {
+        if p.view.tool != crate::annotation::Tool::Select {
             return Arc::new([]);
         }
         let Some(pdf) = p.document() else {
@@ -563,9 +618,14 @@ mod tests {
             pages.insert(Key { page, width: 816 }, size, bitmap(816, 1056));
         }
         p.go(1)?;
-        p.command("Pen")?;
-        p.stroke = vec![[40., 56.], [180., 123.]];
-        p.finish_stroke()?;
+        p.annotate(
+            1,
+            crate::annotation::Kind::Ink {
+                strokes: vec![vec![[40., 56.], [180., 123.]]],
+                color: 0,
+                width: 2.,
+            },
+        )?;
         pages.sync(&p, 1.);
         let exact = |pages: &mut Pages, page| pages.image(Key { page, width: 816 }).unwrap().1;
         assert!(exact(&mut pages, 0) && exact(&mut pages, 2));

@@ -150,12 +150,28 @@ impl Matches {
             }
             // PDF text can't be replaced. The current match becomes the selection.
             Model::Picture(p) if p.pdf() => {
-                let hits = p.find(q);
-                self.advance(step, hits.len());
-                if !matches!(step, Step::Refresh)
-                    && let Some((page, range)) = hits.get(self.index).cloned()
-                {
-                    let _ = p.show(page, range);
+                let count = if matches!(step, Step::Search | Step::Refresh) {
+                    p.find(q)
+                } else {
+                    p.hits.len()
+                };
+                // A new search starts at the first match from the current page.
+                let first = p.first_hit();
+                self.advance(step, count);
+                if matches!(step, Step::Search) {
+                    self.index = first.min(count.saturating_sub(1));
+                }
+                if !matches!(step, Step::Refresh) && count > 0 {
+                    let _ = p.show_hit(self.index);
+                    if let Some(pages) = &mut n.pages {
+                        let page = p.page;
+                        let top = p
+                            .hit_boxes(page)
+                            .iter()
+                            .find(|b| b.1)
+                            .map_or(0., |b| b.0[1]);
+                        pages.reveal(page, top);
+                    }
                 }
             }
             _ => return,
@@ -250,6 +266,11 @@ impl Workspace {
             && let Some(tab) = self.tabs.get_mut(self.active).and_then(File::word_mut)
         {
             tab.doc.set_marks("search", Vec::new());
+        }
+        if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
+            && let Model::Picture(p) = &mut n.model
+        {
+            p.clear_hits();
         }
     }
 

@@ -33,9 +33,15 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                         let t = Instant::now();
                         let p = picture(app);
                         let page = p.page;
-                        p.command("Pen").unwrap();
-                        p.stroke = vec![[60., 80.], [140., 120.], [220., 90.]];
-                        p.finish_stroke().unwrap();
+                        p.annotate(
+                            page,
+                            crate::annotation::Kind::Ink {
+                                strokes: vec![vec![[60., 80.], [140., 120.], [220., 90.]]],
+                                color: 0,
+                                width: 2.,
+                            },
+                        )
+                        .unwrap();
                         app.redraw(w, cx);
                         settled(w, cx, t, move |app, _, cx, edit_frame| {
                             let edit = ms(t);

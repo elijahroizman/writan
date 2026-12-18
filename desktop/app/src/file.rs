@@ -18,6 +18,29 @@ impl Surface for PictureImage {
     fn svg(bytes: Vec<u8>) -> Self {
         Self::Encoded(Arc::new(Image::from_bytes(ImageFormat::Svg, bytes)))
     }
+    fn encoded(ext: &str, data: &[u8]) -> Option<Self> {
+        let format = match ext {
+            "png" => ImageFormat::Png,
+            "jpg" | "jpeg" => ImageFormat::Jpeg,
+            "gif" => ImageFormat::Gif,
+            "webp" => ImageFormat::Webp,
+            "bmp" => ImageFormat::Bmp,
+            _ => return None,
+        };
+        Some(Self::Encoded(Arc::new(Image::from_bytes(
+            format,
+            data.to_vec(),
+        ))))
+    }
+    fn rgba(mut image: image::RgbaImage) -> Result<Self> {
+        // GPUI takes BGRA.
+        for pixel in image.pixels_mut() {
+            pixel.0.swap(0, 2)
+        }
+        Ok(Self::Page(Arc::new(RenderImage::new([image::Frame::new(
+            image,
+        )]))))
+    }
     fn page(pixmap: hayro::vello_cpu::Pixmap) -> Result<Self> {
         let (width, height) = (pixmap.width() as u32, pixmap.height() as u32);
         // PDF pages are composited onto opaque white. GPUI takes BGRA.
@@ -343,7 +366,7 @@ impl File {
             path: path.map(Path::to_owned),
             original,
             zoom: 1.,
-            fit: pages.is_none(),
+            fit: true,
             pages,
             styles: vec![],
             origin: Default::default(),
@@ -446,7 +469,11 @@ impl Native {
                 v.linked_tags().into_iter().map(|(_, _, s)| s).collect()
             })?,
             Model::Source { state, format, .. } => format.encode(&state.read(cx).value()),
-            Model::Picture(p) => p.bytes(&extension(&self.name))?,
+            Model::Picture(p) => {
+                // A drawing, text box or field being typed is part of the save.
+                p.flush(cx)?;
+                p.bytes(&extension(&self.name))?
+            }
         })
     }
 }

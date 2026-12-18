@@ -15,7 +15,7 @@ use writan_services::cli::OpenRequest;
 
 #[derive(Default)]
 struct Layout {
-    selection: Option<crate::pdf_selection::Selection>,
+    selection: Option<crate::pdf_selection::PageText>,
     fragments: Vec<Value>,
     plain: Option<Plain>,
     rules: Vec<Value>,
@@ -214,7 +214,8 @@ fn pictures(
     Ok(pictures)
 }
 
-pub fn selection(doc: &hayro::hayro_syntax::Pdf, index: usize) -> crate::pdf_selection::Selection {
+/// A page's text in reading order, with each glyph's box in display points.
+pub fn page_text(doc: &hayro::hayro_syntax::Pdf, index: usize) -> crate::pdf_selection::PageText {
     let page = &doc.pages()[index];
     let (w, h) = page.render_dimensions();
     let cache = pdf::InterpreterCache::default();
@@ -284,11 +285,15 @@ pub fn pdf_text(doc: &hayro::hayro_syntax::Pdf) -> Result<String> {
 fn word_from_pdf(bytes: Vec<u8>, name: &str) -> Result<(Vec<u8>, bool)> {
     let doc = hayro::hayro_syntax::Pdf::new(bytes)
         .map_err(|e| anyhow::anyhow!("Cannot read PDF: {e:?}"))?;
+    word_from_document(&doc, name)
+}
+/// A Word copy of an open PDF, and whether it had only pictures.
+pub fn word_from_document(doc: &hayro::hayro_syntax::Pdf, name: &str) -> Result<(Vec<u8>, bool)> {
     let mut pages = Vec::new();
     let mut media = Vec::new();
     let mut text = false;
-    visit_pages(&doc, false, |index, w, h, layout| {
-        let pictures = pictures(&doc, index, layout.images, &mut media)?;
+    visit_pages(doc, false, |index, w, h, layout| {
+        let pictures = pictures(doc, index, layout.images, &mut media)?;
         text |= !layout.fragments.is_empty();
         pages.push(json!({"width":w,"height":h,"fragments":layout.fragments,"rules":layout.rules,"pictures":pictures}));
         Ok(())

@@ -18,22 +18,11 @@ impl Workspace {
         {
             return self.slide_cmd(cmd, w, cx);
         }
-        if matches!(cmd, "Add text" | "Add initials" | "Date")
-            && matches!(&n.model,Model::Picture(p) if p.pdf())
-        {
-            let value = if cmd == "Date" {
-                time::OffsetDateTime::now_local()
-                    .unwrap_or_else(|_| time::OffsetDateTime::now_utc())
-                    .date()
-                    .to_string()
-            } else {
-                String::new()
-            };
-            let state = cx.new(|cx| InputState::new(w, cx).default_value(value));
-            state.focus_handle(cx).focus(w, cx);
-            state.update(cx, |s, cx| s.select_all(w, cx));
-            self.dialog = Some((cmd.into(), state, None));
-            cx.notify();
+        if matches!(n.model, Model::Picture(_)) {
+            if !self.picture_named(cmd, w, cx) && !self.page_named(cmd, w, cx) {
+                self.status = "Action unavailable for this file".into();
+                cx.notify();
+            }
             return;
         }
         if let Model::Source {
@@ -129,27 +118,6 @@ impl Workspace {
                 _ => {}
             }
         }
-        if let Model::Picture(p) = &mut n.model
-            && let Some(id) = cmd
-                .strip_prefix("PDF field ")
-                .and_then(|s| s.parse::<usize>().ok())
-        {
-            let Some(field) = p.fields.get(id) else {
-                return;
-            };
-            if field.button {
-                if let Err(e) = p.fill_field(id, "") {
-                    self.status = e.to_string()
-                }
-            } else {
-                let state = cx.new(|cx| InputState::new(w, cx).default_value(field.value.clone()));
-                state.focus_handle(cx).focus(w, cx);
-                state.update(cx, |s, cx| s.select_all(w, cx));
-                self.dialog = Some((cmd.into(), state, None));
-            }
-            cx.notify();
-            return;
-        }
         if let Err(e) = n.command(cmd, cx) {
             self.status = e.to_string();
         } else {
@@ -203,6 +171,12 @@ impl Workspace {
             self.slide_key(k, w, cx);
             return;
         }
+        if matches!(n.model, Model::Picture(_)) {
+            if self.picture_key(k, w, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
         let key = k.key.as_str();
         let primary = k.modifiers.platform || k.modifiers.control;
         let cmd = if primary {
@@ -221,24 +195,10 @@ impl Workspace {
                 _ => return,
             }
         } else {
-            match &mut n.model {
-                Model::Picture(p) if p.pdf() && key == "escape" => "Pointer",
-                Model::Picture(p) if p.pdf() && !n.fit && matches!(key, "up" | "down") => {
-                    if let Some(pages) = &n.pages {
-                        pages
-                            .list
-                            .scroll_by(px(if key == "up" { -48. } else { 48. }));
-                        crate::pages::Pages::after_scroll(cx.entity().downgrade(), p.generation, w);
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                    return;
-                }
-                _ => match key {
-                    "left" | "pageup" | "up" => "Previous",
-                    "right" | "pagedown" | "down" => "Next",
-                    _ => return,
-                },
+            match key {
+                "left" | "pageup" | "up" => "Previous",
+                "right" | "pagedown" | "down" => "Next",
+                _ => return,
             }
         };
         self.action(cmd, w, cx);
@@ -246,29 +206,10 @@ impl Workspace {
     }
 }
 impl Native {
-    fn apply(&mut self, name: &str, text: &str, _by: &str) -> Result<()> {
-        match &mut self.model {
-            Model::Picture(p) if matches!(name, "Add text" | "Add initials" | "Date") => {
-                anyhow::ensure!(
-                    !text.trim().is_empty() && text.chars().count() <= 256,
-                    "Enter up to 256 characters"
-                );
-                crate::forms::latin_hex(text)?;
-                p.tool = match name {
-                    "Date" => annotation::Tool::Date,
-                    "Add initials" => annotation::Tool::Initials,
-                    _ => annotation::Tool::Text,
-                };
-                p.pending = Some(annotation::Mark::Text(text.into()));
-            }
-            Model::Picture(p) if name.starts_with("PDF field ") => {
-                p.fill_field(name[10..].parse()?, text)?
-            }
-            _ => bail!("Unavailable command"),
-        }
-        Ok(())
+    fn apply(&mut self, _name: &str, _text: &str, _by: &str) -> Result<()> {
+        bail!("Unavailable command")
     }
-    fn command(&mut self, cmd: &str, cx: &mut App) -> Result<()> {
+    fn command(&mut self, cmd: &str, _cx: &mut App) -> Result<()> {
         match cmd {
             "Plus" | "Minus" => {
                 self.fit = false;
@@ -303,19 +244,7 @@ impl Native {
             },
             Model::Source { .. } => bail!("This view is available for Markdown files"),
             Model::Sheet(_) => bail!("Unavailable command"),
-            Model::Picture(p) => {
-                if cmd == "Copy" && p.pdf() {
-                    if let Some(text) = p.copied() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                } else if cmd == "Select All" && p.pdf() {
-                    p.select_all()
-                } else if let Some(i) = cmd.strip_prefix("Page ") {
-                    p.go(i.parse()?)?
-                } else {
-                    p.command(cmd)?
-                }
-            }
+            Model::Picture(p) => p.command(cmd)?,
             Model::Slides(_) => bail!("Unavailable command"),
         }
         Ok(())
