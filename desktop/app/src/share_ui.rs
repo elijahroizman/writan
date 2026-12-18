@@ -544,6 +544,7 @@ impl Workspace {
         out.extend(self.pairing_layer(cx));
         out.extend(self.version_panel_layer(cx));
         out.extend(self.convert_layer(cx));
+        out.extend(self.report_layer(cx));
         out
     }
 

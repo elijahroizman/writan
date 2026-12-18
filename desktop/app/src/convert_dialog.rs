@@ -16,7 +16,10 @@ pub struct Target {
 
 fn info(format: &'static str) -> Target {
     let (label, hint) = match format {
-        "md" => ("Markdown (LLM-ready)", "Clean headings, lists, tables and formatting"),
+        "md" => (
+            "Markdown (LLM-ready)",
+            "Clean headings, lists, tables and formatting",
+        ),
         "pdf" => ("PDF", "Rendered pages as a PDF document"),
         "docx" => ("Word (.docx)", "Editable Word document"),
         "pptx" => ("PowerPoint (.pptx)", "Slides deck"),
@@ -24,7 +27,11 @@ fn info(format: &'static str) -> Target {
         "csv" => ("CSV (.csv)", "Comma-separated values"),
         _ => ("Plain text (.txt)", "Unformatted text"),
     };
-    Target { format, label, hint }
+    Target {
+        format,
+        label,
+        hint,
+    }
 }
 
 /// main's kinds, from a file's name.
@@ -37,7 +44,8 @@ fn kind_of(name: &str) -> &'static str {
         "md" | "markdown" => "md",
         "txt" => "txt",
         "pdf" => "pdf",
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" | "heic" | "heif" | "avif" | "svg" => "image",
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" | "heic"
+        | "heif" | "avif" | "svg" => "image",
         _ => "",
     }
 }
@@ -64,7 +72,8 @@ pub fn targets(kind: &str) -> Vec<Target> {
         .map(|f| {
             let mut t = info(f);
             if kind == "pdf" && *f == "docx" {
-                t.hint = "Editable text, pictures and tables; scanned pages are read with offline OCR";
+                t.hint =
+                    "Editable text, pictures and tables; scanned pages are read with offline OCR";
             } else if uses_ocr(kind, f) {
                 t.hint = "Recognize text with offline OCR";
             }
@@ -74,7 +83,10 @@ pub fn targets(kind: &str) -> Vec<Target> {
 }
 
 fn can_markdown(kind: &str) -> bool {
-    matches!(kind, "docx" | "pptx" | "xlsx" | "csv" | "pdf" | "md" | "txt")
+    matches!(
+        kind,
+        "docx" | "pptx" | "xlsx" | "csv" | "pdf" | "md" | "txt"
+    )
 }
 
 pub enum ConvertDialog {
@@ -105,23 +117,57 @@ fn key_of(f: &File) -> usize {
 impl Workspace {
     pub fn open_convert(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.menu.clear();
-        self.collab.convert_focus.get_or_insert_with(|| cx.focus_handle()).clone().focus(w, cx);
-        self.collab.convert = Some(ConvertDialog::Convert { index: 0, save: false, busy: None, error: None, copied: false });
+        self.collab
+            .convert_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone()
+            .focus(w, cx);
+        self.collab.convert = Some(ConvertDialog::Convert {
+            index: 0,
+            save: false,
+            busy: None,
+            error: None,
+            copied: false,
+        });
         cx.notify()
     }
     pub fn open_bundle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.menu.clear();
-        let order: Vec<usize> = self.tabs.iter().filter(|t| kind_of(t.name()) != "").map(key_of).collect();
-        let first = self.tabs.iter().find(|t| kind_of(t.name()) != "").map(|t| format!("{} bundle", t.title())).unwrap_or_else(|| "Bundle".into());
-        let name = cx.new(|cx| InputState::new(w, cx).placeholder("Bundle").default_value(first));
+        let order: Vec<usize> = self
+            .tabs
+            .iter()
+            .filter(|t| kind_of(t.name()) != "")
+            .map(key_of)
+            .collect();
+        let first = self
+            .tabs
+            .iter()
+            .find(|t| kind_of(t.name()) != "")
+            .map(|t| format!("{} bundle", t.title()))
+            .unwrap_or_else(|| "Bundle".into());
+        let name = cx.new(|cx| {
+            InputState::new(w, cx)
+                .placeholder("Bundle")
+                .default_value(first)
+        });
         cx.subscribe_in(&name, w, |app, _, e: &InputEvent, w, cx| {
             if let InputEvent::PressEnter { .. } = e {
                 app.run_bundle(false, w, cx)
             }
         })
         .detach();
-        self.collab.convert_focus.get_or_insert_with(|| cx.focus_handle()).clone().focus(w, cx);
-        self.collab.convert = Some(ConvertDialog::Bundle { chosen: order.iter().copied().collect(), order, name, busy: None, error: None });
+        self.collab
+            .convert_focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone()
+            .focus(w, cx);
+        self.collab.convert = Some(ConvertDialog::Bundle {
+            chosen: order.iter().copied().collect(),
+            order,
+            name,
+            busy: None,
+            error: None,
+        });
         cx.notify()
     }
     fn close_convert(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -132,7 +178,10 @@ impl Workspace {
 
     /// Converts the tab in front to `format`, then opens it in a tab or saves it.
     fn run_convert(&mut self, format: &'static str, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(ConvertDialog::Convert { save, busy, error, .. }) = self.collab.convert.as_mut() else {
+        let Some(ConvertDialog::Convert {
+            save, busy, error, ..
+        }) = self.collab.convert.as_mut()
+        else {
             return;
         };
         if busy.is_some() {
@@ -143,16 +192,23 @@ impl Workspace {
         *busy = Some(format!("Converting to {}…", format.to_uppercase()));
         cx.notify();
         let result = self.converted(format, w, cx);
-        let name = self.tabs.get(self.active).map(|t| format!("{}.{format}", t.title())).unwrap_or_default();
+        let name = self
+            .tabs
+            .get(self.active)
+            .map(|t| format!("{}.{format}", t.title()))
+            .unwrap_or_default();
         match result {
             Err(e) => {
-                if let Some(ConvertDialog::Convert { busy, error, .. }) = self.collab.convert.as_mut() {
+                if let Some(ConvertDialog::Convert { busy, error, .. }) =
+                    self.collab.convert.as_mut()
+                {
                     *busy = None;
                     *error = Some(e.to_string());
                 }
             }
             Ok(bytes) if save => {
-                let prompt = cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), Some(&name));
+                let prompt =
+                    cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), Some(&name));
                 cx.spawn_in(w, async move |this, cx| {
                     let answer = prompt.await;
                     let _ = this.update_in(cx, |app, w, cx| {
@@ -160,7 +216,9 @@ impl Workspace {
                             Ok(Ok(Some(path))) => match document::write_new(&path, &bytes) {
                                 Ok(()) => return app.close_convert(w, cx),
                                 Err(e) => {
-                                    if let Some(ConvertDialog::Convert { error, .. }) = app.collab.convert.as_mut() {
+                                    if let Some(ConvertDialog::Convert { error, .. }) =
+                                        app.collab.convert.as_mut()
+                                    {
                                         *error = Some(e.to_string())
                                     }
                                 }
@@ -168,7 +226,9 @@ impl Workspace {
                             Ok(Err(e)) => app.status = e.to_string(),
                             _ => {}
                         }
-                        if let Some(ConvertDialog::Convert { busy, .. }) = app.collab.convert.as_mut() {
+                        if let Some(ConvertDialog::Convert { busy, .. }) =
+                            app.collab.convert.as_mut()
+                        {
                             *busy = None;
                         }
                         cx.notify()
@@ -183,7 +243,9 @@ impl Workspace {
                     self.show(f, w, cx);
                 }
                 Err(e) => {
-                    if let Some(ConvertDialog::Convert { busy, error, .. }) = self.collab.convert.as_mut() {
+                    if let Some(ConvertDialog::Convert { busy, error, .. }) =
+                        self.collab.convert.as_mut()
+                    {
                         *busy = None;
                         *error = Some(e.to_string());
                     }
@@ -194,8 +256,16 @@ impl Workspace {
     }
 
     /// The tab in front as `format`.
-    fn converted(&mut self, format: &str, w: &mut Window, cx: &mut Context<Self>) -> anyhow::Result<Vec<u8>> {
-        let tab = self.tabs.get_mut(self.active).ok_or_else(|| anyhow::anyhow!("Open a document first to convert it."))?;
+    fn converted(
+        &mut self,
+        format: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<Vec<u8>> {
+        let tab = self
+            .tabs
+            .get_mut(self.active)
+            .ok_or_else(|| anyhow::anyhow!("Open a document first to convert it."))?;
         let name = tab.name().to_owned();
         let kind = kind_of(&name);
         let mut host = Host(w.text_system().clone());
@@ -221,9 +291,12 @@ impl Workspace {
     }
 
     fn copy_markdown(&mut self, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
         let result = tab.markdown(cx);
-        let Some(ConvertDialog::Convert { copied, error, .. }) = self.collab.convert.as_mut() else {
+        let Some(ConvertDialog::Convert { copied, error, .. }) = self.collab.convert.as_mut()
+        else {
             return;
         };
         match result {
@@ -231,7 +304,9 @@ impl Workspace {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 *copied = true;
                 cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(std::time::Duration::from_millis(450)).await;
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(450))
+                        .await;
                     let _ = this.update(cx, |app, cx| {
                         app.collab.convert = None;
                         cx.notify()
@@ -245,20 +320,47 @@ impl Workspace {
     }
 
     fn run_bundle(&mut self, save: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(ConvertDialog::Bundle { order, chosen, name, busy, .. }) = self.collab.convert.as_ref() else {
+        let Some(ConvertDialog::Bundle {
+            order,
+            chosen,
+            name,
+            busy,
+            ..
+        }) = self.collab.convert.as_ref()
+        else {
             return;
         };
         if busy.is_some() {
             return;
         }
-        let picked: Vec<usize> = order.iter().copied().filter(|k| chosen.contains(k)).collect();
+        let picked: Vec<usize> = order
+            .iter()
+            .copied()
+            .filter(|k| chosen.contains(k))
+            .collect();
         if picked.is_empty() {
             return;
         }
-        let file_name = format!("{}.pdf", name.read(cx).value().trim().trim_end_matches(".pdf").trim().to_owned()).replace("/.pdf", "Bundle.pdf");
-        let file_name = if file_name == ".pdf" { "Bundle.pdf".to_owned() } else { file_name };
+        let file_name = format!(
+            "{}.pdf",
+            name.read(cx)
+                .value()
+                .trim()
+                .trim_end_matches(".pdf")
+                .trim()
+                .to_owned()
+        )
+        .replace("/.pdf", "Bundle.pdf");
+        let file_name = if file_name == ".pdf" {
+            "Bundle.pdf".to_owned()
+        } else {
+            file_name
+        };
         let mut host = Host(w.text_system().clone());
-        let indexes: Vec<usize> = picked.iter().filter_map(|k| self.tabs.iter().position(|t| key_of(t) == *k)).collect();
+        let indexes: Vec<usize> = picked
+            .iter()
+            .filter_map(|k| self.tabs.iter().position(|t| key_of(t) == *k))
+            .collect();
         let tabs = &mut self.tabs;
         let result = crate::pdf::combine_pdfs(indexes.into_iter().map(|i| {
             let tab = &mut tabs[i];
@@ -270,7 +372,8 @@ impl Workspace {
                 return crate::pdf::source_pdf(&name, &data, &mut host);
             }
             let name = tab.name().to_owned();
-            tab.export_pdf(&mut host).map_err(|e| anyhow::anyhow!("Cannot bundle {name} · {e}"))
+            tab.export_pdf(&mut host)
+                .map_err(|e| anyhow::anyhow!("Cannot bundle {name} · {e}"))
         }));
         let bytes = match result {
             Ok(b) => b,
@@ -282,14 +385,17 @@ impl Workspace {
             }
         };
         if save {
-            let prompt = cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), Some(&file_name));
+            let prompt =
+                cx.prompt_for_new_path(&std::env::home_dir().unwrap_or_default(), Some(&file_name));
             cx.spawn_in(w, async move |this, cx| {
                 let answer = prompt.await;
                 let _ = this.update_in(cx, |app, w, cx| match answer {
                     Ok(Ok(Some(path))) => match document::write_new(&path, &bytes) {
                         Ok(()) => app.close_convert(w, cx),
                         Err(e) => {
-                            if let Some(ConvertDialog::Bundle { error, .. }) = app.collab.convert.as_mut() {
+                            if let Some(ConvertDialog::Bundle { error, .. }) =
+                                app.collab.convert.as_mut()
+                            {
                                 *error = Some(e.to_string());
                             }
                             cx.notify()
@@ -321,7 +427,9 @@ impl Workspace {
         let Some(ConvertDialog::Convert { index, busy, .. }) = self.collab.convert.as_mut() else {
             return;
         };
-        let Some(tab) = self.tabs.get(self.active) else { return };
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
         let list = targets(kind_of(tab.name()));
         if list.is_empty() || busy.is_some() {
             return;
@@ -334,7 +442,9 @@ impl Workspace {
                 self.run_convert(f, w, cx)
             }
             k if !e.keystroke.modifiers.modified() && k.len() == 1 => match k.parse::<usize>() {
-                Ok(n) if (1..=list.len().min(9)).contains(&n) => self.run_convert(list[n - 1].format, w, cx),
+                Ok(n) if (1..=list.len().min(9)).contains(&n) => {
+                    self.run_convert(list[n - 1].format, w, cx)
+                }
                 _ => return,
             },
             _ => return,
@@ -347,7 +457,20 @@ impl Workspace {
     pub fn convert_layer(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let dialog = self.collab.convert.as_ref()?;
         let muted = tc().fg_muted;
-        let tag = |text: String| div().min_w(px(40.)).justify_center().px(px(5.)).h(px(18.)).flex().items_center().rounded(px(4.)).bg(tc().field).text_size(px(11.)).text_color(muted).child(text);
+        let tag = |text: String| {
+            div()
+                .min_w(px(40.))
+                .justify_center()
+                .px(px(5.))
+                .h(px(18.))
+                .flex()
+                .items_center()
+                .rounded(px(4.))
+                .bg(tc().field)
+                .text_size(px(11.))
+                .text_color(muted)
+                .child(text)
+        };
         let mut body = div()
             .flex()
             .flex_col()
@@ -376,9 +499,25 @@ impl Workspace {
                 .child(label)
         };
         match dialog {
-            ConvertDialog::Convert { index, save, busy, error, copied } => {
+            ConvertDialog::Convert {
+                index,
+                save,
+                busy,
+                error,
+                copied,
+            } => {
                 let Some(tab) = self.tabs.get(self.active) else {
-                    body = body.child(div().font_weight(FontWeight::SEMIBOLD).child("Convert file")).child(div().text_color(muted).child("Open a document first to convert it."));
+                    body = body
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Convert file"),
+                        )
+                        .child(
+                            div()
+                                .text_color(muted)
+                                .child("Open a document first to convert it."),
+                        );
                     return Some(self.convert_shell(body, cx));
                 };
                 let kind = kind_of(tab.name());
@@ -389,8 +528,17 @@ impl Workspace {
                         .items_center()
                         .gap(px(8.))
                         .child(crate::icons::icon(tab.icon()).size(px(18.)))
-                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).truncate().child(format!("Convert “{}”", tab.title())))
-                        .child(switch("bundle-switch", "FileText", "Bundle PDF…").on_click(cx.listener(|a, _, w, cx| a.open_bundle(w, cx)))),
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(format!("Convert “{}”", tab.title())),
+                        )
+                        .child(
+                            switch("bundle-switch", "FileText", "Bundle PDF…")
+                                .on_click(cx.listener(|a, _, w, cx| a.open_bundle(w, cx))),
+                        ),
                 );
                 if can_markdown(kind) {
                     body = body.child(
@@ -405,13 +553,24 @@ impl Workspace {
                             .bg(tc().field)
                             .cursor_pointer()
                             .hover(|s| s.bg(tc().field_hover))
-                            .child(crate::icons::icon(if *copied { "Check" } else { "Copy" }).size(px(14.)))
-                            .child(if *copied { "Copied clean Markdown to clipboard" } else { "Copy as clean Markdown (for LLMs)" })
+                            .child(
+                                crate::icons::icon(if *copied { "Check" } else { "Copy" })
+                                    .size(px(14.)),
+                            )
+                            .child(if *copied {
+                                "Copied clean Markdown to clipboard"
+                            } else {
+                                "Copy as clean Markdown (for LLMs)"
+                            })
                             .on_click(cx.listener(|a, _, _, cx| a.copy_markdown(cx))),
                     );
                 }
                 if list.is_empty() {
-                    body = body.child(div().text_color(muted).child("No conversion targets are available for this file type."));
+                    body = body.child(
+                        div()
+                            .text_color(muted)
+                            .child("No conversion targets are available for this file type."),
+                    );
                 } else {
                     let mut rows = div().flex().flex_col().gap(px(2.));
                     for (i, t) in list.iter().enumerate() {
@@ -430,7 +589,8 @@ impl Workspace {
                                 .when(on, |d| d.bg(tc().selected))
                                 .when(busy.is_some(), |d| d.opacity(0.5))
                                 .on_mouse_move(cx.listener(move |a, _, _, cx| {
-                                    if let Some(ConvertDialog::Convert { index, .. }) = a.collab.convert.as_mut()
+                                    if let Some(ConvertDialog::Convert { index, .. }) =
+                                        a.collab.convert.as_mut()
                                         && *index != i
                                     {
                                         *index = i;
@@ -438,14 +598,32 @@ impl Workspace {
                                     }
                                 }))
                                 .child(tag(format.to_uppercase()))
-                                .child(div().flex().flex_col().flex_1().child(div().font_weight(FontWeight::MEDIUM).child(t.label)).child(div().text_size(px(12.)).text_color(muted).child(t.hint)))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .child(div().font_weight(FontWeight::MEDIUM).child(t.label))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(muted)
+                                                .child(t.hint),
+                                        ),
+                                )
                                 .when(i < 9, |d| d.child(tag((i + 1).to_string())))
-                                .on_click(cx.listener(move |a, _, w, cx| a.run_convert(format, w, cx))),
+                                .on_click(
+                                    cx.listener(move |a, _, w, cx| a.run_convert(format, w, cx)),
+                                ),
                         );
                     }
                     body = body.child(rows);
                 }
-                let mode = |id: &'static str, icon: &'static str, label: &'static str, on: bool, to: bool| {
+                let mode = |id: &'static str,
+                            icon: &'static str,
+                            label: &'static str,
+                            on: bool,
+                            to: bool| {
                     div()
                         .id(id)
                         .flex()
@@ -461,7 +639,9 @@ impl Workspace {
                         .child(crate::icons::icon(icon).size(px(13.)))
                         .child(label)
                         .on_click(cx.listener(move |a, _, _, cx| {
-                            if let Some(ConvertDialog::Convert { save, .. }) = a.collab.convert.as_mut() {
+                            if let Some(ConvertDialog::Convert { save, .. }) =
+                                a.collab.convert.as_mut()
+                            {
                                 *save = to;
                             }
                             cx.notify()
@@ -472,24 +652,60 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .child(div().flex().p(px(2.)).gap(px(2.)).rounded(px(8.)).bg(tc().field).child(mode("open-tab", "FolderOpen", "Open in tab", !*save, false)).child(mode("save-disk", "Download", "Save to disk", *save, true)))
-                        .children(busy.clone().map(|b| div().text_size(px(12.)).text_color(muted).child(b))),
+                        .child(
+                            div()
+                                .flex()
+                                .p(px(2.))
+                                .gap(px(2.))
+                                .rounded(px(8.))
+                                .bg(tc().field)
+                                .child(mode("open-tab", "FolderOpen", "Open in tab", !*save, false))
+                                .child(mode("save-disk", "Download", "Save to disk", *save, true)),
+                        )
+                        .children(
+                            busy.clone()
+                                .map(|b| div().text_size(px(12.)).text_color(muted).child(b)),
+                        ),
                 );
                 if let Some(e) = error {
-                    body = body.child(div().text_size(px(12.)).text_color(tc().danger).child(e.clone()));
+                    body = body.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(tc().danger)
+                            .child(e.clone()),
+                    );
                 }
             }
-            ConvertDialog::Bundle { order, chosen, name, busy, error } => {
+            ConvertDialog::Bundle {
+                order,
+                chosen,
+                name,
+                busy,
+                error,
+            } => {
                 body = body.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(8.))
                         .child(crate::icons::icon("FileText").size(px(18.)))
-                        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Bundle open files into one PDF"))
-                        .when(!self.tabs.is_empty(), |d| d.child(switch("convert-switch", "FileText", "Convert…").on_click(cx.listener(|a, _, w, cx| a.open_convert(w, cx))))),
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Bundle open files into one PDF"),
+                        )
+                        .when(!self.tabs.is_empty(), |d| {
+                            d.child(
+                                switch("convert-switch", "FileText", "Convert…")
+                                    .on_click(cx.listener(|a, _, w, cx| a.open_convert(w, cx))),
+                            )
+                        }),
                 );
-                let open: Vec<(usize, &File)> = order.iter().filter_map(|k| self.tabs.iter().find(|t| key_of(t) == *k).map(|t| (*k, t))).collect();
+                let open: Vec<(usize, &File)> = order
+                    .iter()
+                    .filter_map(|k| self.tabs.iter().find(|t| key_of(t) == *k).map(|t| (*k, t)))
+                    .collect();
                 if open.is_empty() {
                     body = body.child(div().text_color(muted).child("Open one or more Word, PowerPoint, Excel, Markdown, image, or PDF files to bundle them."));
                 } else {
@@ -497,7 +713,10 @@ impl Workspace {
                     let n = open.len();
                     for (i, (k, t)) in open.iter().enumerate() {
                         let (k, on) = (*k, chosen.contains(k));
-                        let arrow = |id: (&'static str, usize), name: &'static str, to: isize, enabled: bool| {
+                        let arrow = |id: (&'static str, usize),
+                                     name: &'static str,
+                                     to: isize,
+                                     enabled: bool| {
                             div()
                                 .id(id)
                                 .size(px(24.))
@@ -510,10 +729,13 @@ impl Workspace {
                                 .child(crate::icons::icon(name).size(px(13.)))
                                 .when(enabled, |d| {
                                     d.on_click(cx.listener(move |a, _, _, cx| {
-                                        if let Some(ConvertDialog::Bundle { order, .. }) = a.collab.convert.as_mut()
+                                        if let Some(ConvertDialog::Bundle { order, .. }) =
+                                            a.collab.convert.as_mut()
                                             && let Some(at) = order.iter().position(|x| *x == k)
                                         {
-                                            let to = (at as isize + to).clamp(0, order.len() as isize - 1) as usize;
+                                            let to = (at as isize + to)
+                                                .clamp(0, order.len() as isize - 1)
+                                                as usize;
                                             let item = order.remove(at);
                                             order.insert(to, item);
                                         }
@@ -543,17 +765,32 @@ impl Workspace {
                                                 .size(px(14.))
                                                 .rounded(px(4.))
                                                 .border_1()
-                                                .border_color(if on { tc().accent } else { tc().fg_faint })
+                                                .border_color(if on {
+                                                    tc().accent
+                                                } else {
+                                                    tc().fg_faint
+                                                })
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .when(on, |d| d.bg(tc().accent).child(crate::icons::icon("Check").size(px(11.)).text_color(tc().accent_fg))),
+                                                .when(on, |d| {
+                                                    d.bg(tc().accent).child(
+                                                        crate::icons::icon("Check")
+                                                            .size(px(11.))
+                                                            .text_color(tc().accent_fg),
+                                                    )
+                                                }),
                                         )
                                         .child(crate::icons::icon(t.icon()).size(px(15.)))
                                         .child(div().truncate().child(t.title()))
-                                        .child(div().text_color(muted).child(format!(".{}", file::extension(t.name()))))
+                                        .child(
+                                            div()
+                                                .text_color(muted)
+                                                .child(format!(".{}", file::extension(t.name()))),
+                                        )
                                         .on_click(cx.listener(move |a, _, _, cx| {
-                                            if let Some(ConvertDialog::Bundle { chosen, .. }) = a.collab.convert.as_mut()
+                                            if let Some(ConvertDialog::Bundle { chosen, .. }) =
+                                                a.collab.convert.as_mut()
                                                 && !chosen.remove(&k)
                                             {
                                                 chosen.insert(k);
@@ -561,8 +798,18 @@ impl Workspace {
                                             cx.notify()
                                         })),
                                 )
-                                .child(arrow(("bundle-up", i), "ArrowUp", -1, i > 0 && busy.is_none()))
-                                .child(arrow(("bundle-down", i), "ArrowDown", 1, i + 1 < n && busy.is_none())),
+                                .child(arrow(
+                                    ("bundle-up", i),
+                                    "ArrowUp",
+                                    -1,
+                                    i > 0 && busy.is_none(),
+                                ))
+                                .child(arrow(
+                                    ("bundle-down", i),
+                                    "ArrowDown",
+                                    1,
+                                    i + 1 < n && busy.is_none(),
+                                )),
                         );
                     }
                     let count = open.iter().filter(|(k, _)| chosen.contains(k)).count();
@@ -574,7 +821,13 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .rounded(px(7.))
-                            .map(|d| if primary { d.bg(tc().accent).text_color(tc().accent_fg) } else { d.bg(tc().field) })
+                            .map(|d| {
+                                if primary {
+                                    d.bg(tc().accent).text_color(tc().accent_fg)
+                                } else {
+                                    d.bg(tc().field)
+                                }
+                            })
                             .when(!enabled, |d| d.opacity(0.5))
                             .when(enabled, |d| d.cursor_pointer())
                             .child(label)
@@ -587,18 +840,56 @@ impl Workspace {
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.))
-                                .child(div().text_size(px(12.)).text_color(muted).child("Output filename"))
-                                .child(div().flex().items_center().gap(px(6.)).child(div().flex_1().child(Input::new(name))).child(div().text_color(muted).child(".pdf"))),
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(muted)
+                                        .child("Output filename"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(div().flex_1().child(Input::new(name)))
+                                        .child(div().text_color(muted).child(".pdf")),
+                                ),
                         )
-                        .children(busy.clone().map(|b| div().text_size(px(12.)).text_color(muted).child(b)))
-                        .children(error.clone().map(|e| div().text_size(px(12.)).text_color(tc().danger).child(e)))
+                        .children(
+                            busy.clone()
+                                .map(|b| div().text_size(px(12.)).text_color(muted).child(b)),
+                        )
+                        .children(
+                            error
+                                .clone()
+                                .map(|e| div().text_size(px(12.)).text_color(tc().danger).child(e)),
+                        )
                         .child(
                             div()
                                 .flex()
                                 .justify_end()
                                 .gap(px(8.))
-                                .child(button("bundle-save", "Save PDF…".into(), false, can).when(can, |d| d.on_click(cx.listener(|a, _, w, cx| a.run_bundle(true, w, cx)))))
-                                .child(button("bundle-open", format!("Merge {count} into PDF"), true, can).when(can, |d| d.on_click(cx.listener(|a, _, w, cx| a.run_bundle(false, w, cx))))),
+                                .child(button("bundle-save", "Save PDF…".into(), false, can).when(
+                                    can,
+                                    |d| {
+                                        d.on_click(
+                                            cx.listener(|a, _, w, cx| a.run_bundle(true, w, cx)),
+                                        )
+                                    },
+                                ))
+                                .child(
+                                    button(
+                                        "bundle-open",
+                                        format!("Merge {count} into PDF"),
+                                        true,
+                                        can,
+                                    )
+                                    .when(can, |d| {
+                                        d.on_click(
+                                            cx.listener(|a, _, w, cx| a.run_bundle(false, w, cx)),
+                                        )
+                                    }),
+                                ),
                         );
                 }
             }
@@ -617,7 +908,10 @@ impl Workspace {
             .bg(tc().scrim)
             .occlude()
             .when_some(self.collab.convert_focus.as_ref(), |d, f| d.track_focus(f))
-            .on_mouse_down(MouseButton::Left, cx.listener(|a, _, w, cx| a.close_convert(w, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|a, _, w, cx| a.close_convert(w, cx)),
+            )
             .on_key_down(cx.listener(|a, e: &KeyDownEvent, w, cx| a.convert_key(e, w, cx)))
             .child(body)
             .into_any_element()
@@ -634,6 +928,9 @@ mod tests {
         assert_eq!(f("docx"), ["md", "pdf", "pptx", "xlsx", "txt"]);
         assert_eq!(f("image"), ["pdf", "txt", "md", "docx"]);
         assert!(uses_ocr("pdf", "docx") && !uses_ocr("pdf", "md"));
-        assert_eq!(targets("pdf")[2].hint, "Editable text, pictures and tables; scanned pages are read with offline OCR");
+        assert_eq!(
+            targets("pdf")[2].hint,
+            "Editable text, pictures and tables; scanned pages are read with offline OCR"
+        );
     }
 }

@@ -233,7 +233,18 @@ impl Workspace {
             cmd("Close tab", "Close", "X", &format!("{modifier}W"));
             cmd("Duplicate tab", "Duplicate tab", "Copy", "");
             cmd("Convert file…", "Convert File…", "FileOutput", "");
-            cmd("Bundle open files to PDF…", "Bundle open files to PDF", "FileText", "");
+            cmd(
+                "Bundle open files to PDF…",
+                "Bundle open files to PDF",
+                "FileText",
+                "",
+            );
+            cmd(
+                "This document looks wrong…",
+                "This document looks wrong…",
+                "TriangleAlert",
+                "",
+            );
             if tab.path().is_some() {
                 cmd("Reveal in folder", "Reveal", "FolderOpen", "");
                 cmd("Reload file", "Reload", "FileText", "");

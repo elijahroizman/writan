@@ -3,6 +3,7 @@ mod analytics;
 mod annotation;
 mod appearance;
 mod check;
+mod convert_dialog;
 mod file;
 mod find;
 mod flatten;
@@ -18,9 +19,9 @@ mod outline;
 mod pages;
 mod picture;
 mod prompt;
-mod convert_dialog;
 mod range_history;
 mod recovery;
+mod render_report;
 mod sharing;
 mod sheet;
 mod sheet_formula;
@@ -680,6 +681,7 @@ impl Workspace {
                 return self.command("Quit", window, cx);
             }
             "Convert File…" => return self.open_convert(window, cx),
+            "This document looks wrong…" => return self.open_render_report(window, cx),
             "Word (.docx)" | "Excel (.xlsx)" | "PowerPoint (.pptx)" | "CSV (.csv)"
             | "Markdown (.md)" | "Plain text (.txt)" => {
                 let ext = cmd.split_once("(.").unwrap().1.trim_end_matches(')');

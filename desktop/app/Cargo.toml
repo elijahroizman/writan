@@ -32,6 +32,8 @@ gpui_platform = { version = "=0.3.0", features = ["x11", "font-kit", "runtime_sh
 gpui-component = "=1.0.0"
 gpui-base = { version = "=1.0.0", default-features = false, features = ["gpui-pre"] }
 office-core = { path = "../../crates/office-core" }
+# The same zip office-core writes documents with; rendering reports are packed with it.
+zip = { version = "4", default-features = false }
 office-engine = { path = "../../crates/office-engine" }
 office-word = { path = "../../crates/office-word" }
 office-sheets = { path = "../../crates/office-sheets" }

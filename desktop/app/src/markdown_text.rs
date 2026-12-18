@@ -322,7 +322,8 @@ fn spans(line: &str) -> Vec<(usize, usize, Span)> {
             b'h' | b'w' | b'H' | b'W'
                 if (i == 0 || !b[i - 1].is_ascii_alphanumeric())
                     && ["http://", "https://", "www."].iter().any(|p| {
-                        line.get(i..i + p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p))
+                        line.get(i..i + p.len())
+                            .is_some_and(|s| s.eq_ignore_ascii_case(p))
                     }) =>
             {
                 let end = line[i..]

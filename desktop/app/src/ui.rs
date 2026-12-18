@@ -957,6 +957,7 @@ impl Workspace {
                     "Export Markdown",
                     "Bundle open files to PDF",
                     "Version history",
+                    "This document looks wrong…",
                     "Reload",
                     "Reveal",
                     "Reopen",
