@@ -6,6 +6,7 @@ use anyhow::{Result, bail};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use office_core::model::{CellRef, ChartKind, Range};
 use office_sheets::rules::{RuleSpec, ValidationSpec};
+use office_sheets::view::history::RestoreError;
 use office_sheets::view::{ChartPatch, FormatPatch, SheetsView};
 use std::ops::{Deref, DerefMut};
 
@@ -50,12 +51,55 @@ pub struct Sheet {
     pub ime: Option<Entity<crate::sheet_ime::SheetIme>>,
     /// The layout check's problems, once asked for.
     pub checks: Option<Vec<Problem>>,
+    /// Where the pointer is while a fill drag waits for the next frame to scroll
+    /// again, as main's requestAnimationFrame loop.
+    pub frame: Option<gpui::Point<Pixels>>,
+}
+
+/// The offset from UTC when the app started. On Linux `time` reads the local offset only
+/// while the process has one thread, so `main` reads it first thing.
+static START_OFFSET: std::sync::OnceLock<time::UtcOffset> = std::sync::OnceLock::new();
+
+/// Reads the local offset; `main` calls it before any thread starts.
+pub fn remember_offset() {
+    if let Ok(offset) = time::UtcOffset::current_local_offset() {
+        let _ = START_OFFSET.set(offset);
+    }
+}
+
+/// The time on the local clock: the offset now where the platform gives it, else the one
+/// at start, else UTC.
+pub fn local_now() -> time::OffsetDateTime {
+    time::OffsetDateTime::now_local().unwrap_or_else(|_| {
+        let now = time::OffsetDateTime::now_utc();
+        START_OFFSET.get().map_or(now, |o| now.to_offset(*o))
+    })
+}
+
+/// When a version was saved, as main's part history says it: "Today at 14:05",
+/// "Yesterday at 09:30", "3 Dec at 18:00", and the year when it isn't this one.
+pub fn saved_when(ms: u64, now: time::OffsetDateTime) -> String {
+    let Ok(t) = time::OffsetDateTime::from_unix_timestamp((ms / 1000) as i64) else {
+        return String::new();
+    };
+    let t = t.to_offset(now.offset());
+    let month = || t.month().to_string()[..3].to_owned();
+    let day = if t.date() == now.date() {
+        "Today".to_owned()
+    } else if Some(t.date()) == now.date().previous_day() {
+        "Yesterday".to_owned()
+    } else if t.year() == now.year() {
+        format!("{} {}", t.day(), month())
+    } else {
+        format!("{} {} {}", t.day(), month(), t.year())
+    };
+    format!("{day} at {:02}:{:02}", t.hour(), t.minute())
 }
 
 /// Now as a spreadsheet serial (days since 30 December 1899, the time as a fraction),
 /// on the local clock, as main's serialNow works it out.
 pub fn serial_now() -> f64 {
-    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    let now = local_now();
     let local = now.unix_timestamp_nanos() as f64 / 1e9 + now.offset().whole_seconds() as f64;
     local / 86_400. + 25_569.
 }
@@ -158,6 +202,17 @@ pub struct Blocks {
     pub file: bool,
 }
 
+impl Sheet {
+    /// The first visible sheet as CSV. Main writes it from live values when it is small
+    /// and otherwise converts the saved workbook; both give the same text.
+    pub fn export_text(&self) -> anyhow::Result<Vec<u8>> {
+        Ok(match self.export_csv()? {
+            Some(data) => data,
+            None => office_core::formats::csv::write(self.doc())?,
+        })
+    }
+}
+
 impl Deref for Sheet {
     type Target = SheetsView;
     fn deref(&self) -> &SheetsView {
@@ -190,6 +245,7 @@ impl Sheet {
             fitted: false,
             ime: None,
             checks: None,
+            frame: None,
         }
     }
     /// Whether the cell being typed into holds text that isn't in the cell yet.
@@ -1954,32 +2010,45 @@ impl Workspace {
         let sheet = s.sheets()[sel.sheet].name.clone();
         if let Some(id) = restore {
             let bytes = writan_history::read(&root, key, id).map_err(anyhow::Error::msg)?;
-            match s.restore_range(&bytes, &name, &sheet, range) {
-                Ok(_) => return Ok(()),
-                Err(_) => bail!("That version has no sheet named {sheet}"),
-            }
+            return match s.restore_range(&bytes, &name, &sheet, range) {
+                Ok(_) => Ok(()),
+                // Main's words.
+                Err(RestoreError::NotInVersion) => {
+                    bail!("That version hasn\u{2019}t got this range.")
+                }
+                Err(RestoreError::NotInDocument) => {
+                    bail!("This range isn\u{2019}t in the document any more.")
+                }
+            };
         }
         let versions = writan_history::list(&root, key.clone()).map_err(anyhow::Error::msg)?;
         let mut last = s.range_hash(&sheet, range);
         let mut items = vec![];
+        let now = local_now();
         for v in versions.iter().take(LOOK_BACK) {
             let Ok(bytes) = writan_history::read(&root, key.clone(), v.id.clone()) else {
                 continue;
             };
-            let state = office_sheets::view::history::range_state(&bytes, &name, &sheet, range)?;
-            if state.is_none() || state == last {
+            let Some((state, first)) =
+                office_sheets::view::history::range_version(&bytes, &name, &sheet, range, 3)?
+            else {
+                continue;
+            };
+            if Some(state) == last {
                 continue;
             }
-            last = state;
-            let first = office_sheets::view::history::range_text(&bytes, &name, &sheet, range)?
-                .and_then(|rows| rows.into_iter().flatten().find(|t| !t.is_empty()))
-                .unwrap_or_else(|| "Empty".into());
-            let date = time::OffsetDateTime::from_unix_timestamp((v.time / 1000) as i64)
-                .map(|dt| format!("{} {:02}:{:02} UTC", dt.date(), dt.hour(), dt.minute()))
-                .unwrap_or_default();
-            let preview: String = first.chars().take(24).collect();
+            last = Some(state);
+            let shown = if first.is_empty() {
+                "Empty".to_owned()
+            } else {
+                first.join(", ")
+            };
+            let mut preview: String = shown.chars().take(24).collect();
+            if preview.len() < shown.len() {
+                preview.push('\u{2026}');
+            }
             items.push(Entry::item(
-                format!("{date} \u{b7} {preview}"),
+                format!("{} \u{b7} {preview}", saved_when(v.time, now)),
                 SheetCmd::RestoreRange(v.id.clone()),
             ));
         }
@@ -2202,16 +2271,31 @@ impl Workspace {
             }
             .into()
         });
-        let (level, message, answers): (_, String, &[&str]) = match refusal.style.as_str() {
-            "stop" => (PromptLevel::Critical, message, &["OK"]),
+        // "No" and "Cancel" are what Escape answers, as main's cancel values.
+        let (level, message, answers) = match refusal.style.as_str() {
+            "stop" => (
+                PromptLevel::Critical,
+                message,
+                vec![gpui::PromptButton::ok("OK")],
+            ),
             "warning" => (
                 PromptLevel::Warning,
                 format!("{message}\n\nContinue?"),
-                &["Yes", "No"],
+                vec![
+                    gpui::PromptButton::ok("Yes"),
+                    gpui::PromptButton::cancel("No"),
+                ],
             ),
-            _ => (PromptLevel::Info, message, &["OK", "Cancel"]),
+            _ => (
+                PromptLevel::Info,
+                message,
+                vec![
+                    gpui::PromptButton::ok("OK"),
+                    gpui::PromptButton::cancel("Cancel"),
+                ],
+            ),
         };
-        let answer = w.prompt(level, &title, Some(&message), answers, cx);
+        let answer = w.prompt(level, &title, Some(&message), &answers, cx);
         self.busy = true;
         cx.spawn_in(w, async move |this, cx| {
             let yes = answer.await == Ok(0) && !stop;
@@ -2822,6 +2906,7 @@ impl Workspace {
         let g = s.grid(sheet);
         let (x, y) = Pane::new(g, z, *offset).at(sx, sy);
         let (rows, cols) = (g.rows, g.cols);
+        let (full_w, full_h) = (g.x(cols), g.y(rows));
         let cell = (
             index_at(rows, y, |i| g.y(i)).min(rows.saturating_sub(1)),
             index_at(cols, x, |i| g.x(i)).min(cols.saturating_sub(1)),
@@ -2858,18 +2943,36 @@ impl Workspace {
                     if !moved && (sx - start.0).hypot(sy - start.1) < 4. {
                         return;
                     }
-                    // Scroll while the pointer is near an edge.
-                    let edge = 28.;
-                    let speed = |d: f64| (d * 0.45).clamp(6., 48.) / z;
-                    if sy > bh - edge {
-                        offset.1 += speed(sy - (bh - edge))
-                    } else if sy < HEAD_H + edge {
-                        offset.1 = (offset.1 - speed(HEAD_H + edge - sy)).max(0.)
+                    // Scroll while the pointer is near an edge, one step a frame, and
+                    // keep scrolling while it stays there.
+                    let waiting = s.frame.is_some();
+                    let before = *offset;
+                    if waiting {
+                        s.frame = Some(pos);
+                    } else {
+                        let edge = 28.;
+                        let speed = |d: f64| (d * 0.45).clamp(6., 48.) / z;
+                        if sy > bh - edge {
+                            offset.1 += speed(sy - (bh - edge))
+                        } else if sy < HEAD_H + edge {
+                            offset.1 = (offset.1 - speed(HEAD_H + edge - sy)).max(0.)
+                        }
+                        if sx > bw - edge {
+                            offset.0 += speed(sx - (bw - edge))
+                        } else if sx < HEAD_W + edge {
+                            offset.0 = (offset.0 - speed(HEAD_W + edge - sx)).max(0.)
+                        }
+                        let (vw, vh) = ((bw - HEAD_W) / z, (bh - HEAD_H) / z);
+                        offset.0 = offset.0.min((full_w - vw).max(0.));
+                        offset.1 = offset.1.min((full_h - vh).max(0.));
                     }
-                    if sx > bw - edge {
-                        offset.0 += speed(sx - (bw - edge))
-                    } else if sx < HEAD_W + edge {
-                        offset.0 = (offset.0 - speed(HEAD_W + edge - sx)).max(0.)
+                    if !waiting && *offset != before {
+                        s.frame = Some(pos);
+                        cx.on_next_frame(w, |a, w, cx| {
+                            if let Some(at) = a.sheet_mut().and_then(|s| s.frame.take()) {
+                                a.sheet_pointer(at, None, w, cx)
+                            }
+                        });
                     }
                     let g = s.grid(sheet);
                     let target = fill_target(source, cell, (x, y), g);
@@ -3497,6 +3600,48 @@ mod tests {
         CellRef, Drag, HEAD_H, HEAD_W, Handle, Pane, Range, Sheet, SheetCmd, SheetsView, Zoom,
         check, describe, fill_target, jump, n_zoom, named, new_rule, reveal,
     };
+
+    #[test]
+    fn saved_versions_read_as_main_names_them() {
+        use super::saved_when;
+        use time::{Date, Month, PrimitiveDateTime, Time, UtcOffset};
+        let at = |y, m: u8, d, h, min, off| {
+            let day = Date::from_calendar_date(y, Month::try_from(m).unwrap(), d).unwrap();
+            PrimitiveDateTime::new(day, Time::from_hms(h, min, 0).unwrap())
+                .assume_offset(UtcOffset::from_hms(off, 0, 0).unwrap())
+        };
+        let ms = |t: time::OffsetDateTime| (t.unix_timestamp() * 1000) as u64;
+        let now = at(2026, 12, 18, 14, 30, 2);
+        // A version saved at 23:10 UTC on the 17th is past midnight here.
+        assert_eq!(
+            saved_when(ms(at(2026, 12, 17, 23, 10, 0)), now),
+            "Today at 01:10"
+        );
+        assert_eq!(
+            saved_when(ms(at(2026, 12, 17, 9, 5, 2)), now),
+            "Yesterday at 09:05"
+        );
+        assert_eq!(
+            saved_when(ms(at(2026, 3, 2, 18, 0, 2)), now),
+            "2 Mar at 18:00"
+        );
+        assert_eq!(
+            saved_when(ms(at(2025, 12, 31, 8, 0, 2)), now),
+            "31 Dec 2025 at 08:00"
+        );
+    }
+
+    #[test]
+    fn a_sheet_too_large_for_the_live_export_still_exports_its_text() {
+        let mut s = Sheet::new(SheetsView::blank(office_core::Kind::Sheets));
+        s.set_input(0, CellRef::new(0, 0), "a, b");
+        s.set_input(0, CellRef::new(900_000, 1), "7");
+        assert!(s.export_csv().unwrap().is_none());
+        let text = String::from_utf8(s.export_text().unwrap()).unwrap();
+        assert!(text.starts_with("\u{feff}\"a, b\"\r\n\r\n"));
+        assert!(text.ends_with(",7\r\n"));
+        assert_eq!(text.lines().count(), 900_001);
+    }
 
     #[test]
     fn a_fill_drag_translates_formulas_once_and_a_resize_is_one_undo() {

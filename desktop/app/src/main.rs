@@ -12,6 +12,8 @@ mod native;
 mod outline;
 mod pages;
 mod picture;
+#[cfg(target_os = "linux")]
+mod prompt;
 mod recovery;
 mod sharing;
 mod sheet;
@@ -900,6 +902,7 @@ impl Workspace {
     }
 }
 fn main() {
+    sheet::remember_offset();
     let started = std::time::Instant::now();
     if let Some(code) = writan_services::command::run() {
         std::process::exit(code);
@@ -923,6 +926,9 @@ fn main() {
     }
     application.run(move |cx| {
         gpui_component::init(cx);
+        // Linux has no dialogs of its own; gpui's stand-in doesn't wrap long messages.
+        #[cfg(target_os = "linux")]
+        cx.set_prompt_builder(prompt::render);
         sheet::bind_keys(cx);
         paint::add_fonts(cx);
         let job = writan_services::headless::job();

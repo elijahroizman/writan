@@ -420,9 +420,24 @@ impl Workspace {
                     }),
             );
         }
+        // The colors of the people on each sheet, as main's PeerDots.
+        let places = self.tabs[self.active].places();
         for (j, sh) in s.sheets().iter().enumerate() {
             if sh.hidden {
                 continue;
+            }
+            let mut dots = row().gap(px(2.)).flex_none();
+            for place in places
+                .iter()
+                .filter(|p| p.at["sheet"].as_str() == Some(sh.name.as_str()))
+                .take(4)
+            {
+                dots = dots.child(
+                    div()
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(hex_color(&place.color).unwrap_or(rgb(0x3275dc))),
+                );
             }
             if let Some((_, input)) = renaming.as_ref().filter(|(i, _)| *i == j) {
                 list = list.child(
@@ -445,7 +460,9 @@ impl Workspace {
                     .text_color(rgb(if j == active { INK } else { SECONDARY }))
                     .when(j == active, |e| e.bg(rgb(0xeeeeef)))
                     .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
-                    .child(div().truncate().child(sh.name.clone()))
+                    .gap(px(6.))
+                    .child(div().flex_1().truncate().child(sh.name.clone()))
+                    .child(dots)
                     .on_click(cx.listener(move |a, e: &ClickEvent, w, cx| {
                         if e.click_count() >= 2 {
                             a.sheet_cmd(SheetCmd::StartRename(j), w, cx)

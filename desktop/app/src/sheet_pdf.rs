@@ -14,6 +14,8 @@ pub const MARGIN: f64 = 28.;
 const PX_TO_PT: f64 = 0.75;
 /// More pages than anyone prints; a sheet this long is cheaper to refuse than to write.
 const MAX_PAGES: usize = 10_000;
+/// Picture bytes by the name the pages give them.
+pub type Media = std::collections::HashMap<String, Vec<u8>>;
 
 /// The pages for every visible sheet, with the paint styles they use: `styles` and then
 /// those of the charts.
@@ -21,12 +23,14 @@ pub fn pages(
     v: &mut SheetsView,
     styles: &mut Vec<PaintStyle>,
     host: &mut dyn Measurer,
-) -> Result<(Vec<PdfPageInput>, Vec<PaintStyle>)> {
+) -> Result<(Vec<PdfPageInput>, Vec<PaintStyle>, Media)> {
     let content_w = PAGE_W - 2. * MARGIN;
     let content_h = PAGE_H - 2. * MARGIN;
     // Each page's frame, its cells and its pictures and charts, numbered once all are drawn.
     let mut pages: Vec<(PdfPageInput, Vec<Item>, Vec<Item>)> = vec![];
     let mut chart_styles: Vec<PaintStyle> = vec![];
+    // Pictures name parts of the package, so their bytes come from there.
+    let mut media = Media::new();
     let visible: Vec<usize> = (0..v.sheets().len())
         .filter(|&i| !v.sheets()[i].hidden)
         .collect();
@@ -40,6 +44,11 @@ pub fn pages(
         let row_y: Vec<f64> = (0..=rows).map(|r| g.y(r)).collect();
         let mut extras: Vec<Item> = vec![];
         for p in v.pictures(i) {
+            if !media.contains_key(&p.media)
+                && let Some((bytes, _)) = v.media(&p.media)
+            {
+                media.insert(p.media.clone(), bytes.to_vec());
+            }
             used_w = used_w.max(p.x + p.w);
             used_h = used_h.max(p.y + p.h);
             extras.push(Item::Image {
@@ -133,7 +142,7 @@ pub fn pages(
     }
     let mut all = styles.clone();
     all.extend(chart_styles);
-    Ok((out, all))
+    Ok((out, all, media))
 }
 
 /// Pages cut between rows as main's buildRowSlices cuts them: as many whole rows as fit
@@ -233,7 +242,7 @@ mod tests {
         assert!(v.add_chart(0, data, ChartKind::Column).is_some());
         let mut styles = vec![];
         let mut host = office_engine::measure::FixedMeasurer::default();
-        let (pages, all) = pages(&mut v, &mut styles, &mut host).unwrap();
+        let (pages, all, media) = pages(&mut v, &mut styles, &mut host).unwrap();
         // 300 rows of 20px at 75% on 556pt of page: several pages, all landscape letter.
         assert!(pages.len() > 5, "{}", pages.len());
         assert!(
@@ -245,7 +254,7 @@ mod tests {
         use office_pdf::PaintItemInput as P;
         assert!(pages[0].items.iter().any(|i| matches!(i, P::Group { .. })));
         assert!(all.len() > styles.len());
-        let pdf = crate::pdf::render(pages, &all, v.doc()).unwrap();
+        let pdf = crate::pdf::render_with(pages, &all, media).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         // A sheet with pictures keeps them; the fixture has one.
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -253,12 +262,11 @@ mod tests {
         let bytes = std::fs::read(path).unwrap();
         let mut v = SheetsView::open(&bytes, "picture.xlsx").unwrap();
         let mut styles = vec![];
-        let (pages, all) = super::pages(&mut v, &mut styles, &mut host).unwrap();
+        let (pages, all, media) = super::pages(&mut v, &mut styles, &mut host).unwrap();
         assert!(pages[0].items.iter().any(|i| matches!(i, P::Image { .. })));
-        assert!(
-            crate::pdf::render(pages, &all, v.doc())
-                .unwrap()
-                .starts_with(b"%PDF-")
-        );
+        assert_eq!(media.len(), 1);
+        let pdf = crate::pdf::render_with(pages, &all, media).unwrap();
+        let has = |what: &[u8]| pdf.windows(what.len()).any(|w| w == what);
+        assert!(has(b"/Image"), "the picture is drawn");
     }
 }

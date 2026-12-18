@@ -32,8 +32,8 @@ impl crate::File {
             Self::Word(t) => t.pdf(host),
             Self::Other(n) => match &mut n.model {
                 Model::Sheet(v) => {
-                    let (pages, styles) = crate::sheet_pdf::pages(v, &mut n.styles, host)?;
-                    render(pages, &styles, v.doc())
+                    let (pages, styles, media) = crate::sheet_pdf::pages(v, &mut n.styles, host)?;
+                    render_with(pages, &styles, media)
                 }
                 Model::Slides(v) => {
                     let mut pages = Vec::new();
@@ -70,16 +70,25 @@ pub(crate) fn render(
     styles: &[office_engine::style::PaintStyle],
     doc: &office_core::model::Document,
 ) -> Result<Vec<u8>> {
-    let input = office_pdf::PdfDocumentInput {
-        pages,
-        styles: serde_json::from_value(serde_json::to_value(styles)?)?,
-        metadata: Default::default(),
-    };
     let media = doc
         .media
         .iter()
         .map(|m| Ok((m.id.clone(), doc.media_bytes(&m.id)?.to_vec())))
         .collect::<Result<HashMap<_, _>>>()?;
+    render_with(pages, styles, media)
+}
+
+/// Renders pages whose pictures name the keys of `media`.
+pub(crate) fn render_with(
+    pages: Vec<office_pdf::PdfPageInput>,
+    styles: &[office_engine::style::PaintStyle],
+    media: HashMap<String, Vec<u8>>,
+) -> Result<Vec<u8>> {
+    let input = office_pdf::PdfDocumentInput {
+        pages,
+        styles: serde_json::from_value(serde_json::to_value(styles)?)?,
+        metadata: Default::default(),
+    };
     let mut fonts = HashMap::new();
     macro_rules! face {
         ($key:literal,$file:literal) => {

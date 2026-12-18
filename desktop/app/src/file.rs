@@ -410,9 +410,7 @@ impl File {
         let data = match self {
             Self::Word(t) => return t.export(path),
             Self::Other(n) => match &n.model {
-                Model::Sheet(s) => s
-                    .export_csv()?
-                    .ok_or_else(|| anyhow::anyhow!("No selected sheet"))?,
+                Model::Sheet(s) => s.export_text()?,
                 Model::Slides(v) => office_core::convert::plain_text(&v.doc)?.into_bytes(),
                 Model::Source { state, .. } => state.read(cx).value().as_bytes().to_vec(),
                 Model::Picture(p) => p.text()?.into_bytes(),

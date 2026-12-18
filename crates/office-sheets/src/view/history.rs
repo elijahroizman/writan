@@ -91,6 +91,35 @@ pub fn range_text(bytes: &[u8], name: &str, sheet: &str, range: Range) -> office
     Ok(Some(shown(&doc, s, range)))
 }
 
+/// `range_state` and the first few values `range` shows, read from the file once: what a list of
+/// versions needs. `None` if it has no such sheet.
+pub fn range_version(
+    bytes: &[u8],
+    name: &str,
+    sheet: &str,
+    range: Range,
+    values: usize,
+) -> office_core::Result<Option<(u64, Vec<String>)>> {
+    let doc = read(bytes, name)?;
+    let Some((_, s)) = sheet_named(&doc, sheet) else { return Ok(None) };
+    let system = excel(&doc).map(|x| x.date_system).unwrap_or_default();
+    let mut first = vec![];
+    // Only the cells the file has, in reading order, so a whole column costs what it holds.
+    'rows: for row in s.rows.iter().filter(|r| (range.start.row..=range.end.row).contains(&r.index)) {
+        for cell in row.cells.iter().filter(|c| (range.start.col..=range.end.col).contains(&c.col)) {
+            if first.len() == values {
+                break 'rows;
+            }
+            let code = excel(&doc).map(|x| x.styles.format(cell.style.unwrap_or(0)).number_format).unwrap_or_else(|| "General".into());
+            let text = numfmt::format(&cell.value, &code, system).text;
+            if !text.is_empty() {
+                first.push(text);
+            }
+        }
+    }
+    Ok(Some((range_hash(&doc, s, range), first)))
+}
+
 fn shown(doc: &Document, sheet: &Sheet, range: Range) -> Vec<Vec<String>> {
     let system = excel(doc).map(|x| x.date_system).unwrap_or_default();
     (range.start.row..=range.end.row)
@@ -217,6 +246,15 @@ mod tests {
             range_text(&first, "Book.xlsx", &name, range("A1:B1")).unwrap(),
             Some(vec![vec!["Food".to_string(), "120".to_string()]])
         );
+        // One read gives a version's state and its first values.
+        assert_eq!(
+            range_version(&first, "Book.xlsx", &name, range("A1:B3"), 3).unwrap(),
+            Some((
+                range_state(&first, "Book.xlsx", &name, range("A1:B3")).unwrap().unwrap(),
+                vec!["Food".into(), "120".into(), "Rent".into()]
+            ))
+        );
+        assert_eq!(range_version(&first, "Book.xlsx", "Nope", r, 3).unwrap(), None);
 
         assert_eq!(v.restore_range(&first, "Book.xlsx", &name, r), Ok(true));
         assert_eq!(shown(&v, 0, 1), "120");

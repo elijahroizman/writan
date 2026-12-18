@@ -212,7 +212,11 @@ pub fn replace(path: &Path, original: Option<blake3::Hash>, bytes: &[u8]) -> Res
 }
 // A copy or export must never overwrite an existing file.
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    let mut builder = tempfile::Builder::new();
+    // A new file gets the mode other apps give one (0666 less the umask), not a temp file's 0600.
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut file = builder.tempfile_in(path.parent().unwrap_or(Path::new(".")))?;
     file.write_all(bytes)?;
     file.persist_noclobber(path)?;
     Ok(())
@@ -221,6 +225,20 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_gets_the_usual_mode() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir()?;
+        write_new(&dir.path().join("a.csv"), b"1")?;
+        std::fs::write(dir.path().join("b.csv"), b"1")?;
+        let mode = |n: &str| -> Result<u32> {
+            Ok(std::fs::metadata(dir.path().join(n))?.permissions().mode() & 0o777)
+        };
+        assert_eq!(mode("a.csv")?, mode("b.csv")?);
+        Ok(())
+    }
 
     #[test]
     fn word_undo_and_export_live_edit() -> Result<()> {
