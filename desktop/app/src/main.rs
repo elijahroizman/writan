@@ -16,6 +16,7 @@ mod recovery;
 mod sharing;
 mod sheet;
 mod sheet_formula;
+mod sheet_ime;
 mod sheet_pdf;
 mod slides;
 mod slides_builds;

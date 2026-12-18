@@ -587,6 +587,24 @@ fn fit_column_measures_the_widest_text_and_skips_merged_cells() {
 }
 
 #[test]
+fn ctrl_enter_fills_a_range_in_one_step_and_moves_formulas() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    for r in 0..3 {
+        v.set_input(0, CellRef::new(r, 0), &(r + 1).to_string());
+    }
+    let b = Range { start: CellRef::new(0, 1), end: CellRef::new(2, 1) };
+    v.fill_input(0, b, CellRef::new(0, 1), "=A1*10");
+    let col = |v: &SheetsView, c: u32| (0..3).map(|r| v.cell_info(0, CellRef::new(r, c)).display).collect::<Vec<_>>();
+    assert_eq!(col(&v, 1), ["10", "20", "30"]);
+    assert_eq!(v.cell_info(0, CellRef::new(2, 1)).input, "=A3*10");
+    v.fill_input(0, b, CellRef::new(2, 1), "same");
+    assert_eq!(col(&v, 1), ["same", "same", "same"]);
+    // One undo takes the whole fill back.
+    assert!(v.undo());
+    assert_eq!(col(&v, 1), ["10", "20", "30"]);
+}
+
+#[test]
 fn a_cut_stays_pending_until_its_cells_change() {
     let mut v = SheetsView::blank(Kind::Sheets);
     v.set_input(0, CellRef::new(0, 0), "x");
@@ -1817,7 +1835,9 @@ fn a_table_filters_and_sorts_in_its_own_part() {
     assert!(!sheet.contains("<autoFilter"), "{sheet}");
     let part = sheet_xml(&bytes, "xl/tables/table1.xml");
     assert!(
-        part.contains(r#"<autoFilter ref="A1:B4"><filterColumn colId="0"><filters><filter val="pear"/></filters></filterColumn></autoFilter>"#),
+        part.contains(
+            r#"<autoFilter ref="A1:B4"><filterColumn colId="0"><filters><filter val="pear"/></filters></filterColumn></autoFilter>"#
+        ),
         "{part}"
     );
     v.filter(0, table, 0, None);

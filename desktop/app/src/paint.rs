@@ -76,7 +76,63 @@ impl Measurer for Host {
     }
 }
 fn color(hex: &str) -> Rgba {
-    Rgba::try_from(hex).unwrap_or(rgb(0x23252a))
+    Rgba::try_from(hex)
+        .ok()
+        .or_else(|| css_rgba(hex))
+        .unwrap_or(rgb(0x23252a))
+}
+
+/// `rgb(r, g, b)` and `rgba(r, g, b, a)`, as the engines write colors that are see-through.
+fn css_rgba(s: &str) -> Option<Rgba> {
+    let s = s.trim();
+    let inner = s
+        .strip_prefix("rgba(")
+        .or_else(|| s.strip_prefix("rgb("))?
+        .strip_suffix(')')?;
+    let parts = inner
+        .split(',')
+        .map(|p| p.trim().parse::<f32>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    let [r, g, b] = [*parts.first()?, *parts.get(1)?, *parts.get(2)?];
+    Some(Rgba {
+        r: r / 255.,
+        g: g / 255.,
+        b: b / 255.,
+        a: parts.get(3).copied().unwrap_or(1.),
+    })
+}
+
+/// A two-color `linear-gradient(90deg, #a 0%, #b 100%)`, as the sheet engine fills data bars.
+fn gradient(s: &str) -> Option<Background> {
+    let inner = s
+        .trim()
+        .strip_prefix("linear-gradient(")?
+        .strip_suffix(')')?;
+    // Split on the commas between arguments, not those inside rgba().
+    let (mut args, mut depth, mut from) = (vec![], 0, 0);
+    for (i, ch) in inner.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                args.push(inner[from..i].trim());
+                from = i + 1
+            }
+            _ => {}
+        }
+    }
+    args.push(inner[from..].trim());
+    let [angle, a, b] = args[..] else {
+        return None;
+    };
+    let angle = angle.strip_suffix("deg")?.trim().parse::<f32>().ok()?;
+    let stop = |arg: &str| {
+        let (c, at) = arg.rsplit_once(' ')?;
+        let at = at.strip_suffix('%')?.parse::<f32>().ok()? / 100.;
+        let c = Rgba::try_from(c.trim()).ok().or_else(|| css_rgba(c))?;
+        Some(linear_color_stop(c, at))
+    };
+    Some(linear_gradient(angle, stop(a)?, stop(b)?))
 }
 
 pub(crate) struct Painter<'a> {
@@ -196,7 +252,13 @@ impl Painter<'_> {
                     w,
                     h,
                     fill: Some(c),
-                } => self.rect(*x, *y, *w, *h, color(c)),
+                } => match c.starts_with("linear-gradient(").then(|| gradient(c)) {
+                    Some(Some(g)) => self.window.paint_quad(fill(
+                        Bounds::new(self.point(*x, *y), size(self.px(*w), self.px(*h))),
+                        g,
+                    )),
+                    _ => self.rect(*x, *y, *w, *h, color(c)),
+                },
                 Item::Line {
                     x1,
                     y1,
@@ -583,6 +645,22 @@ impl Painter<'_> {
         let _ = line.paint(pos, size, TextAlign::Center, None, self.window, self.cx);
     }
 }
+#[cfg(test)]
+mod color_tests {
+    #[test]
+    fn data_bar_gradients_and_see_through_colors_parse() {
+        let c = super::color("rgba(255, 0, 0, 0.5)");
+        assert_eq!((c.r, c.g, c.b, c.a), (1., 0., 0., 0.5));
+        assert_eq!(super::color("rgb(0, 255, 0)").g, 1.);
+        // As crates/office-sheets fills a data bar.
+        assert!(super::gradient("linear-gradient(90deg, #638ec6 0%, #e7eef6 100%)").is_some());
+        assert!(
+            super::gradient("linear-gradient(90deg, rgba(1, 2, 3, 0.5) 0%, #fff 100%)").is_some()
+        );
+        assert!(super::gradient("linear-gradient(red, blue)").is_none());
+    }
+}
+
 #[cfg(test)]
 mod font_tests {
     #[test]

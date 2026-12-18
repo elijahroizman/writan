@@ -307,6 +307,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         self.refresh_native_find(cx);
+        // Where this copy is, for the others while shared, as main's presence() puts it:
+        // the sheet by name and the selection's ends.
+        if let Some(File::Other(n)) = self.tabs.get(self.active)
+            && n.sharing.is_some()
+            && let Model::Sheet(s) = &n.model
+        {
+            let st = s.selection();
+            let at = serde_json::json!({
+                "sheet": s.sheets()[st.sheet].name,
+                "a": [st.anchor.0, st.anchor.1],
+                "f": [st.focus.0, st.focus.1],
+            });
+            let _ = self.tabs[self.active].send_place(at.to_string());
+        }
         // Overlays read the grid without changing the view.
         if let Some((s, ..)) = self.sheet_tab().and_then(sheet::parts) {
             let i = s.selection().sheet;
@@ -696,6 +710,28 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        // What an input method is composing on the grid, on the cell it will start.
+        if s.edit.is_none()
+            && visible
+            && let Some(marked) = s.ime.as_ref().and_then(|i| i.read(cx).marked.clone())
+        {
+            out.push(
+                div()
+                    .absolute()
+                    .left(px(cx0 as f32))
+                    .top(px(cy0 as f32))
+                    .min_w(px(cw as f32))
+                    .h(px(ch as f32))
+                    .px(px(3.))
+                    .bg(white())
+                    .border_2()
+                    .border_color(rgb(BLUE))
+                    .text_size(px((info.size.max(1.) * 96. / 72. * z) as f32))
+                    .underline()
+                    .child(marked)
+                    .into_any_element(),
+            );
+        }
         if s.edit.is_none()
             && s.chart.is_none()
             && visible
@@ -766,6 +802,51 @@ impl Workspace {
                     )
                 }
             }
+        }
+        // Everyone else's selection on this sheet, in their color with their name.
+        let here = &s.sheets()[st.sheet].name;
+        for place in self.tabs[self.active].places() {
+            let at = &place.at;
+            let end = |k: &str| {
+                let v = &at[k];
+                Some((v[0].as_u64()? as u32, v[1].as_u64()? as u32))
+            };
+            let (Some(a), Some(f)) = (end("a"), end("f")) else {
+                continue;
+            };
+            if at["sheet"].as_str() != Some(here.as_str()) {
+                continue;
+            }
+            let (r0, c0) = (a.0.min(f.0).min(g.rows), a.1.min(f.1).min(g.cols));
+            let (r1, c1) = (a.0.max(f.0).min(g.rows), a.1.max(f.1).min(g.cols));
+            let (x, y) = (pane.sx(g.x(c0)), pane.sy(g.y(r0)));
+            let (w, h) = (pane.sx(g.x(c1 + 1)) - x, pane.sy(g.y(r1 + 1)) - y);
+            let color = hex_color(&place.color).unwrap_or(rgb(0x3275dc));
+            out.push(
+                div()
+                    .absolute()
+                    .left(px(x as f32))
+                    .top(px(y as f32))
+                    .w(px(w.max(0.) as f32))
+                    .h(px(h.max(0.) as f32))
+                    .border_2()
+                    .border_color(color)
+                    .into_any_element(),
+            );
+            out.push(
+                div()
+                    .absolute()
+                    .left(px(x as f32))
+                    .top(px((y - 16.).max(HEAD_H) as f32))
+                    .h(px(16.))
+                    .px(px(4.))
+                    .rounded_t(px(3.))
+                    .bg(color)
+                    .text_color(white())
+                    .text_size(px(11.))
+                    .child(place.name.clone())
+                    .into_any_element(),
+            );
         }
         if let Some(help) = self.sheet_help(s, rect, cx) {
             out.push(help);
@@ -1077,6 +1158,8 @@ impl Workspace {
                 }
             }))
             .on_scroll(cx.listener(|a, e: &ScrollEvent, w, cx| a.sheet_scroll(e, w, cx)))
+            // A trackpad pinch zooms, as Ctrl with the wheel does.
+            .on_pinch(cx.listener(|a, e: &PinchEvent, w, cx| a.sheet_pinch(e.delta as f64, w, cx)))
             .child(
                 canvas(
                     // Where the pointer shows a resize, fill or move cursor.
@@ -1099,6 +1182,20 @@ impl Workspace {
                         }
                         view.update(cx, |a, cx| {
                             a.bounds = b;
+                            // The grid's own text input, for keys typed on it.
+                            let weak = cx.entity().downgrade();
+                            if let Some((s, ..)) = a.sheet_tab().and_then(sheet::parts) {
+                                let ime = s
+                                    .ime
+                                    .get_or_insert_with(|| {
+                                        cx.new(|_| crate::sheet_ime::SheetIme {
+                                            workspace: weak,
+                                            marked: None,
+                                        })
+                                    })
+                                    .clone();
+                                w.handle_input(&a.focus, ElementInputHandler::new(b, ime), cx);
+                            }
                             if let Some(n) = a.tabs.get_mut(a.active).and_then(File::native) {
                                 paint_sheet(n, b, w, cx)
                             }

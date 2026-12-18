@@ -77,8 +77,6 @@ impl PictureImage {
 }
 use anyhow::{Result, bail, ensure};
 use gpui_component::input::{EditorState, InputEvent};
-use office_core::Kind;
-use office_sheets::view::SheetsView;
 use office_slides::view::SlidesView;
 use std::{path::Path, sync::Arc};
 
@@ -267,16 +265,9 @@ impl File {
         let original = data.as_ref().map(|b| blake3::hash(b));
         let mut links = crate::links::Links::default();
         let model = match ext.as_str() {
-            "xlsx" | "xlsm" | "csv" | "tsv" => {
-                Model::Sheet(Box::new(crate::sheet::Sheet::new(match data {
-                    Some(b) => SheetsView::open_with_now_arc(b, name, None)?,
-                    None => SheetsView::blank(if ext == "csv" {
-                        Kind::Csv
-                    } else {
-                        Kind::Sheets
-                    }),
-                })))
-            }
+            "xlsx" | "xlsm" | "csv" | "tsv" => Model::Sheet(Box::new(crate::sheet::Sheet::new(
+                crate::sheet::open(data, name)?,
+            ))),
             "pptx" => Model::Slides(Box::new(match data {
                 Some(b) => {
                     let v = SlidesView::open_arc(b.clone())?;

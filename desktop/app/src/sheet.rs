@@ -46,8 +46,38 @@ pub struct Sheet {
     pub cut: Option<CutMemo>,
     /// Whether a CSV file's columns were widened to fit, once, as main does on open.
     pub fitted: bool,
+    /// The grid's text input, made when the grid is first drawn.
+    pub ime: Option<Entity<crate::sheet_ime::SheetIme>>,
     /// The layout check's problems, once asked for.
     pub checks: Option<Vec<Problem>>,
+}
+
+/// Now as a spreadsheet serial (days since 30 December 1899, the time as a fraction),
+/// on the local clock, as main's serialNow works it out.
+pub fn serial_now() -> f64 {
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    let local = now.unix_timestamp_nanos() as f64 / 1e9 + now.offset().whole_seconds() as f64;
+    local / 86_400. + 25_569.
+}
+
+/// A workbook or CSV file, or a new one for no bytes, with the clock set as main opens
+/// them: formulas saved without their results and TODAY() are worked out at once.
+pub fn open(data: Option<std::sync::Arc<[u8]>>, name: &str) -> Result<SheetsView> {
+    let now = serial_now();
+    Ok(match data {
+        Some(b) => SheetsView::open_with_now_arc(b, name, Some(now))?,
+        None => {
+            let lower = name.to_ascii_lowercase();
+            let csv = lower.ends_with(".csv") || lower.ends_with(".tsv");
+            let mut v = SheetsView::blank(if csv {
+                office_core::Kind::Csv
+            } else {
+                office_core::Kind::Sheets
+            });
+            v.set_now(now);
+            v
+        }
+    })
 }
 
 /// What a cut put on the clipboard: its id, cells, and the text and data written.
@@ -158,6 +188,7 @@ impl Sheet {
             circular,
             cut: None,
             fitted: false,
+            ime: None,
             checks: None,
         }
     }
@@ -1379,7 +1410,8 @@ impl Workspace {
             SheetCmd::SelectAll => {
                 let g = s.grid(i);
                 let (rows, cols) = (g.rows, g.cols);
-                s.select(i, (0, 0), (rows.saturating_sub(1), cols.saturating_sub(1)))
+                // The active cell goes to A1, where typing then goes, as in Excel.
+                s.select(i, (rows.saturating_sub(1), cols.saturating_sub(1)), (0, 0))
             }
             SheetCmd::Format(patch) => format(s, *patch),
             SheetCmd::Bold => format(
@@ -2126,16 +2158,7 @@ impl Workspace {
                 return;
             };
             let range = s.selection().range();
-            for row in range.start.row..=range.end.row {
-                for col in range.start.col..=range.end.col {
-                    let cell = CellRef::new(row, col);
-                    if s.refusal(sheet, cell, &text)
-                        .is_none_or(|r| r.style != "stop")
-                    {
-                        s.set_input(sheet, cell, &text)
-                    }
-                }
-            }
+            s.fill_input(sheet, range, at, &text);
             self.sheet_after_change(w, cx);
             self.redraw(w, cx);
             return;
@@ -2492,8 +2515,8 @@ impl Workspace {
                 let rg = sel.range();
                 s.select(
                     sel.sheet,
-                    (0, rg.start.col),
-                    (rows.saturating_sub(1), rg.end.col),
+                    (rows.saturating_sub(1), rg.start.col),
+                    (0, rg.end.col),
                 );
                 cx.stop_propagation();
                 return self.redraw(w, cx);
@@ -2502,8 +2525,8 @@ impl Workspace {
                 let rg = sel.range();
                 s.select(
                     sel.sheet,
-                    (rg.start.row, 0),
-                    (rg.end.row, cols.saturating_sub(1)),
+                    (rg.start.row, cols.saturating_sub(1)),
+                    (rg.end.row, 0),
                 );
                 cx.stop_propagation();
                 return self.redraw(w, cx);
@@ -2539,7 +2562,11 @@ impl Workspace {
             "d" if primary => SheetCmd::FillDown,
             "5" if primary => SheetCmd::Strike,
             _ => {
-                if !primary
+                // With the grid's text input drawn, the platform hands it the text next,
+                // composed by any dead key or input method. Before that, start here.
+                let ime = self.sheet_ref().is_some_and(|s| s.ime.is_some());
+                if !ime
+                    && !primary
                     && !m.alt
                     && let Some(t) = k
                         .key_char
@@ -2815,8 +2842,8 @@ impl Workspace {
             };
             match drag {
                 Drag::Cells(from) => s.select(sheet, from, cell),
-                Drag::Rows(from) => s.select(sheet, (from, 0), (cell.0, cols.saturating_sub(1))),
-                Drag::Columns(from) => s.select(sheet, (0, from), (rows.saturating_sub(1), cell.1)),
+                Drag::Rows(from) => s.select(sheet, (from, cols.saturating_sub(1)), (cell.0, 0)),
+                Drag::Columns(from) => s.select(sheet, (rows.saturating_sub(1), from), (0, cell.1)),
                 Drag::Point(from) => {
                     let _ = s;
                     self.sheet_point(from, cell, Point3::Replace, w, cx);
@@ -2958,8 +2985,8 @@ impl Workspace {
             s.chart = None;
             s.select(
                 sheet,
-                (0, 0),
                 (rows.saturating_sub(1), cols.saturating_sub(1)),
+                (0, 0),
             );
             return self.redraw(w, cx);
         }
@@ -2984,7 +3011,8 @@ impl Workspace {
             } else {
                 let start = if extend { sel.anchor.1 } else { cell.1 };
                 s.drag = Some(Drag::Columns(start));
-                s.select(sheet, (0, start), (rows.saturating_sub(1), cell.1))
+                // Whole columns, the active cell at the top of the one clicked, as in Excel.
+                s.select(sheet, (rows.saturating_sub(1), start), (0, cell.1))
             }
             return self.redraw(w, cx);
         }
@@ -3007,7 +3035,7 @@ impl Workspace {
             } else {
                 let start = if extend { sel.anchor.0 } else { cell.0 };
                 s.drag = Some(Drag::Rows(start));
-                s.select(sheet, (start, 0), (cell.0, cols.saturating_sub(1)))
+                s.select(sheet, (start, cols.saturating_sub(1)), (cell.0, 0))
             }
             return self.redraw(w, cx);
         }
@@ -3128,17 +3156,17 @@ impl Workspace {
             if !(all_rows && all_cols) {
                 s.select(
                     sheet,
-                    (0, 0),
                     (rows.saturating_sub(1), cols.saturating_sub(1)),
+                    (0, 0),
                 )
             }
         } else if sy < HEAD_H {
             if !(all_rows && in_cols) {
-                s.select(sheet, (0, cell.1), (rows.saturating_sub(1), cell.1))
+                s.select(sheet, (rows.saturating_sub(1), cell.1), (0, cell.1))
             }
         } else if sx < HEAD_W {
             if !(all_cols && in_rows) {
-                s.select(sheet, (cell.0, 0), (cell.0, cols.saturating_sub(1)))
+                s.select(sheet, (cell.0, cols.saturating_sub(1)), (cell.0, 0))
             }
         } else if !(in_rows && in_cols) {
             s.select(sheet, cell, cell)
@@ -3165,6 +3193,16 @@ impl Workspace {
         self.sheet_after_change(w, cx);
         self.redraw(w, cx);
         true
+    }
+
+    /// A pinch: `delta` is how much bigger, 0.1 for 10%. Zoom stays within main's steps.
+    pub fn sheet_pinch(&mut self, delta: f64, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(n) = self.sheet_tab() else {
+            return;
+        };
+        n.zoom = pinch_zoom(n.zoom, delta);
+        n.fit = false;
+        self.redraw(w, cx)
     }
 
     /// The wheel: scroll, or zoom with Ctrl or a pinch.
@@ -3195,6 +3233,11 @@ impl Workspace {
 
 fn state_text(input: &Entity<TextareaState>, cx: &App) -> String {
     input.read(cx).value().to_string()
+}
+
+/// The zoom after a pinch, between main's smallest and largest steps.
+pub fn pinch_zoom(zoom: f64, delta: f64) -> f64 {
+    (zoom * (1. + delta)).clamp(ZOOM_STEPS[0], ZOOM_STEPS[9])
 }
 
 pub fn n_zoom(zoom: &mut f64, z: Zoom, now: f64) {
@@ -3491,6 +3534,45 @@ mod tests {
     }
 
     #[test]
+    fn a_workbook_saved_without_results_shows_them_on_open() {
+        // openpyxl and other tools save formulas without their results.
+        let mut v = SheetsView::blank(office_core::Kind::Sheets);
+        v.set_input(0, CellRef::new(0, 0), "5");
+        v.set_input(0, CellRef::new(1, 0), "=A1*2");
+        v.set_input(0, CellRef::new(2, 0), "=TODAY()");
+        let bytes = v.save().unwrap();
+        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+        let name = "xl/worksheets/sheet1.xml";
+        let xml = String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
+        let bare = regex_lite_strip_values(&xml);
+        assert!(!bare.contains("<v>10</v>"), "{bare}");
+        pkg.replace(name, bare.into_bytes()).unwrap();
+        let bytes = pkg.to_bytes().unwrap();
+        let s = super::open(Some(bytes.into()), "bare.xlsx").unwrap();
+        assert_eq!(s.cell_info(0, CellRef::new(1, 0)).display, "10");
+        let today = s.cell_info(0, CellRef::new(2, 0)).display;
+        assert!(!today.is_empty(), "TODAY() shows a date");
+        assert!((super::serial_now() - 46_000.).abs() < 20_000.);
+    }
+
+    /// The sheet XML without its formulas' cached `<v>` results.
+    fn regex_lite_strip_values(xml: &str) -> String {
+        let mut out = String::new();
+        let mut rest = xml;
+        while let Some(i) = rest.find("</f>") {
+            out.push_str(&rest[..i + 4]);
+            rest = &rest[i + 4..];
+            if rest.starts_with("<v>")
+                && let Some(j) = rest.find("</v>")
+            {
+                rest = &rest[j + 4..];
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    #[test]
     fn the_layout_check_lists_the_fixture_problems() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/stress/samples/L1-layout-check.xlsx");
@@ -3611,6 +3693,10 @@ mod tests {
         assert_eq!(z, 2.);
         n_zoom(&mut z, Zoom::Reset, 2.);
         assert_eq!(z, 1.);
+        // A pinch zooms smoothly, within the same bounds.
+        assert!((super::pinch_zoom(1., 0.1) - 1.1).abs() < 1e-9);
+        assert_eq!(super::pinch_zoom(1.9, 0.5), 2.);
+        assert_eq!(super::pinch_zoom(0.6, -0.5), 0.5);
     }
 
     #[test]

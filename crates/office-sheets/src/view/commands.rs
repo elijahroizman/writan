@@ -391,6 +391,26 @@ impl SheetsView {
         self.change_cells(sheet, &[at], |v, at| v.put_input(sheet, at, &input));
     }
 
+    /// Excel's Ctrl+Enter: `input`, typed at `from`, goes into every cell of `range` as one
+    /// step. A formula's relative references move with each cell, as Excel's do. Cells whose
+    /// validation refuses the value outright keep theirs.
+    pub fn fill_input(&mut self, sheet: usize, range: Range, from: CellRef, input: &str) {
+        let cells = all_cells(range, 20_000);
+        let formula = input.trim_start().strip_prefix('=');
+        let input = input.to_string();
+        self.change_cells(sheet, &cells, |v, at| {
+            let text = match formula {
+                Some(f) => {
+                    let (dr, dc) = (i64::from(at.row) - i64::from(from.row), i64::from(at.col) - i64::from(from.col));
+                    crate::formula::shift(f, dr, dc).map_or_else(|_| input.clone(), |f| format!("={f}"))
+                }
+                None if v.refusal(sheet, at, &input).is_some_and(|r| r.style == "stop") => return,
+                None => input.clone(),
+            };
+            v.put_input(sheet, at, &text)
+        });
+    }
+
     /// Why typing `input` into the cell at `at` would be refused by its data validation.
     /// Formulas aren't checked: their results are only known once they're in.
     pub fn refusal(&self, sheet: usize, at: CellRef, input: &str) -> Option<crate::validation::Refusal> {

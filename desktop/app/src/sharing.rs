@@ -39,6 +39,17 @@ pub struct Live {
     chat: std::collections::VecDeque<String>,
     unread: usize,
     snapshot: Option<crate::recovery::Revision>,
+    /// Where each other copy is, by client: its name, color and editor's own place.
+    places: std::collections::BTreeMap<String, Place>,
+    /// The place last sent, so an unchanged one isn't sent again.
+    sent_place: Option<String>,
+    colors: std::collections::BTreeMap<String, String>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub name: String,
+    pub color: String,
+    pub at: Value,
 }
 struct Start {
     services: Services,
@@ -163,7 +174,28 @@ impl Live {
     fn peer(&mut self, msg: &Value) {
         if let (Some(id), Some(name)) = (msg["client"].as_str(), msg["name"].as_str()) {
             self.peers.insert(id.into(), name.into());
+            if let Some(color) = msg["color"].as_str() {
+                self.colors.insert(id.into(), color.into());
+            }
+            // A welcome's peers carry where they are.
+            if !msg["presence"].is_null() {
+                self.place(id, msg["presence"].clone())
+            }
         }
+    }
+    fn place(&mut self, client: &str, at: Value) {
+        let Some(name) = self.peers.get(client) else {
+            return;
+        };
+        let color = self.colors.get(client).cloned().unwrap_or_default();
+        self.places.insert(
+            client.into(),
+            Place {
+                name: name.clone(),
+                color,
+                at,
+            },
+        );
     }
     fn receive_chat(&mut self, msg: &Value) {
         if let (Some(name), Some(text)) = (msg["name"].as_str(), msg["text"].as_str()) {
@@ -236,7 +268,31 @@ impl File {
             chat: Default::default(),
             unread: 0,
             snapshot,
+            places: Default::default(),
+            sent_place: None,
+            colors: Default::default(),
         });
+    }
+    /// Where the other copies are, as their editors report it.
+    pub fn places(&self) -> Vec<Place> {
+        self.live()
+            .map(|l| l.places.values().cloned().collect())
+            .unwrap_or_default()
+    }
+    /// Tells the others where this copy is, as main's sendPresence does, when it moved.
+    pub fn send_place(&mut self, at: String) -> Result<(), String> {
+        let Some(live) = self.slot().as_mut() else {
+            return Ok(());
+        };
+        let Some(conn) = live.connection.as_ref().and_then(|c| c.id) else {
+            return Ok(());
+        };
+        if live.sent_place.as_deref() == Some(at.as_str()) {
+            return Ok(());
+        }
+        let frame = format!(r#"{{"t":"presence","data":{at}}}"#);
+        live.sent_place = Some(at);
+        collab::collab_send(conn, frame.into_bytes())
     }
     pub fn detach_share(&mut self) {
         if self.slot().take().is_some_and(|l| l.connection.is_some()) {
@@ -266,8 +322,17 @@ impl File {
             }
             Some("leave") => {
                 if let Some(live) = self.slot() {
-                    live.peers
-                        .remove(msg["client"].as_str().unwrap_or_default());
+                    let client = msg["client"].as_str().unwrap_or_default();
+                    live.peers.remove(client);
+                    live.places.remove(client);
+                    live.colors.remove(client);
+                }
+            }
+            Some("presence") => {
+                if let Some(live) = self.slot()
+                    && let Some(client) = msg["client"].as_str()
+                {
+                    live.place(client, msg["data"].clone())
                 }
             }
             Some("say") => {
@@ -666,6 +731,21 @@ mod tests {
             assert_eq!(blocks_text(x.doc.body()), blocks_text(y.doc.body()));
             assert!(blocks_text(x.doc.body()).contains(text));
             assert!(!x.doc.collab_pending() && !y.doc.collab_pending());
+        }
+        // Each copy tells the others where it is, once per move.
+        a.apply_shared(&join)?;
+        let here = r#"{"sheet":"Data","a":[1,2],"f":[3,4]}"#;
+        b.send_place(here.into())?;
+        b.send_place(here.into())?;
+        b.send_place(r#"{"sheet":"Data","a":[5,5],"f":[5,5]}"#.into())?;
+        for want in [[3, 4], [5, 5]] {
+            let (p, _) = message(host.events.recv().await.unwrap())?;
+            assert_eq!(p["t"], "presence", "{p}");
+            a.apply_shared(&p)?;
+            let places = a.places();
+            assert_eq!((places.len(), places[0].name.as_str()), (1, "Guest"));
+            assert_eq!(places[0].color, "#aa3377");
+            assert_eq!(places[0].at["f"], json!(want));
         }
         // Only agents can originate chat. People can view it and get an
         // unread indicator on the file receiving it.
