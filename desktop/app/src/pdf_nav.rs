@@ -847,7 +847,7 @@ impl Workspace {
     }
 
     /// The inspector's Page, Edit and Document sections.
-    pub(super) fn page_sections(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn page_sections(&self, cx: &Context<Self>) -> crate::ui::word_inspector::Parts {
         let Some(File::Other(n)) = self.tabs.get(self.active) else {
             return vec![];
         };
@@ -981,9 +981,9 @@ impl Workspace {
             )
         }));
         vec![
-            pages.into_any_element(),
-            edit.into_any_element(),
-            document.into_any_element(),
+            ("page", pages.into_any_element()),
+            ("edit", edit.into_any_element()),
+            ("document", document.into_any_element()),
         ]
     }
 

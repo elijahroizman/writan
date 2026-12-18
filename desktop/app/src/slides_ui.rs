@@ -5,6 +5,7 @@ use crate::slides::{
     DIRECTIONS, FONTS, SHAPES, SWATCHES, SlideCmd, SlideField, SlideMenu, TABLE_STYLES, TEMPLATES,
     TRANSITIONS, directional,
 };
+use crate::ui::word_inspector::Parts;
 use office_slides::view::Element;
 
 /// What a context menu acts on.
@@ -894,7 +895,7 @@ impl Workspace {
         let Model::Slides(v) = &n.model else {
             return div().id("inspector");
         };
-        let mut panel = col()
+        let panel = col()
             .gap(px(8.))
             .p(px(8.))
             .w(px(272.))
@@ -950,9 +951,9 @@ impl Workspace {
         if let Some(pick) = n.slides.table_pick {
             insert = insert.child(self.table_picker(pick, cx));
         }
-        panel = panel.child(insert);
+        let mut parts: Parts = vec![("insert", insert.into_any_element())];
         if !selected.is_empty() {
-            return self.object_inspector(panel, selected, croppable, cx);
+            return self.object_inspector(panel, parts, selected, croppable, cx);
         }
         let index = v.selection().active;
         let count = v.slides().len();
@@ -1066,7 +1067,7 @@ impl Workspace {
                         )),
                 );
         }
-        panel = panel.child(slide_card);
+        parts.push(("slide", slide_card.into_any_element()));
         let settings = office_slides::transition(slide);
         let kind_of = |i: usize| {
             office_slides::transition(&v.slides()[i])
@@ -1152,10 +1153,11 @@ impl Workspace {
                 count > 1,
                 cx,
             ));
-        panel
-            .child(transition)
-            .child(
-                card("Design").child(
+        parts.push(("transition", transition.into_any_element()));
+        parts.push((
+            "design",
+            card("Design")
+                .child(
                     row()
                         .child(sitem(
                             "Theme",
@@ -1169,36 +1171,42 @@ impl Workspace {
                             SlideCmd::Menu(SlideMenu::Layout),
                             cx,
                         )),
-                ),
-            )
-            .child(
-                button("Linked Excel", cx)
-                    .bg(tc().block)
-                    .h(px(38.))
-                    .px(px(12.))
-                    .gap(px(6.))
-                    .text_color(tc().fg_faint)
-                    .child("Linked Excel")
-                    .child(icon("ChevronRight").size(px(13.))),
-            )
-            .child(
-                card("Present")
-                    .child(sitem_if(
-                        "Play from this slide",
-                        "Play",
-                        SlideCmd::Play { from_start: false },
-                        count > 0,
-                        cx,
-                    ))
-                    .child(sitem_if(
-                        "Play from start",
-                        "Play",
-                        SlideCmd::Play { from_start: true },
-                        count > 0,
-                        cx,
-                    )),
-            )
-            .child(self.slide_check_card(cx))
+                )
+                .into_any_element(),
+        ));
+        parts.push((
+            "linked-excel",
+            button("Linked Excel", cx)
+                .bg(tc().block)
+                .h(px(38.))
+                .px(px(12.))
+                .gap(px(6.))
+                .text_color(tc().fg_faint)
+                .child("Linked Excel")
+                .child(icon("ChevronRight").size(px(13.)))
+                .into_any_element(),
+        ));
+        parts.push((
+            "present",
+            card("Present")
+                .child(sitem_if(
+                    "Play from this slide",
+                    "Play",
+                    SlideCmd::Play { from_start: false },
+                    count > 0,
+                    cx,
+                ))
+                .child(sitem_if(
+                    "Play from start",
+                    "Play",
+                    SlideCmd::Play { from_start: true },
+                    count > 0,
+                    cx,
+                ))
+                .into_any_element(),
+        ));
+        parts.push(("check", self.slide_check_card(cx).into_any_element()));
+        self.lay_out_slides(panel, parts)
     }
 
     /// Main's table size picker: up to 12 rows and 10 columns.
@@ -1366,16 +1374,17 @@ impl Workspace {
 
     fn object_inspector(
         &self,
-        mut panel: Stateful<Div>,
+        panel: Stateful<Div>,
+        mut parts: Parts,
         selected: &[Element],
         croppable: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let Some(File::Other(tab)) = self.tabs.get(self.active) else {
-            return panel;
+            return self.lay_out_slides(panel, parts);
         };
         let Model::Slides(v) = &tab.model else {
-            return panel;
+            return self.lay_out_slides(panel, parts);
         };
         let one = (selected.len() == 1).then(|| &selected[0]);
         // Text in every picked object, groups' too; a value shows only where
@@ -1427,16 +1436,24 @@ impl Workspace {
                     .any(|e| matches!(e.kind, "text" | "shape" | "table")));
         if let Some(math) = one.filter(|e| e.math_tag.is_some()) {
             let _ = math;
-            panel = panel.child(card("Equation").child(sitem(
-                "Edit equation",
-                "Sigma",
-                SlideCmd::Dialog(SlideField::Equation),
-                cx,
-            )));
+            parts.push((
+                "equation",
+                card("Equation")
+                    .child(sitem(
+                        "Edit equation",
+                        "Sigma",
+                        SlideCmd::Dialog(SlideField::Equation),
+                        cx,
+                    ))
+                    .into_any_element(),
+            ));
         }
         if let Some(chart) = one.and_then(|e| Some((e.id.parse::<u32>().ok()?, e.chart.as_ref()?)))
         {
-            panel = panel.child(self.chart_card(chart.0, chart.1, cx));
+            parts.push((
+                "chart",
+                self.chart_card(chart.0, chart.1, cx).into_any_element(),
+            ));
         }
         if let Some(t) = one.and_then(|e| e.table.as_ref()) {
             // The deck's own accent comes first, on main's first look.
@@ -1449,7 +1466,8 @@ impl Workspace {
                         if *id == TABLE_STYLES[0].1 { "Theme" } else { l }
                     },
                 );
-            panel = panel.child(
+            parts.push((
+                "table",
                 card("Table")
                     .child(sfield(
                         "Table look",
@@ -1481,8 +1499,9 @@ impl Workspace {
                             .gap(px(4.))
                             .child(stepper("Rows", t.rows, 50, true, cx))
                             .child(stepper("Columns", t.columns, 20, false, cx)),
-                    ),
-            );
+                    )
+                    .into_any_element(),
+            ));
         }
         if has_text {
             let font = text.and_then(|t| t.font_family.clone()).unwrap_or_else(|| {
@@ -1498,7 +1517,8 @@ impl Workspace {
                 .map_or_else(|| "Size".into(), |s| format!("{} pt", n(s)));
             let on = |b: Option<bool>| b.unwrap_or(false);
             let align = text.map_or("left", |t| t.align);
-            panel = panel.child(
+            parts.push((
+                "text",
                 card("Text")
                     .child(sfield(
                         "Font field",
@@ -1609,15 +1629,17 @@ impl Workspace {
                     )
                     .when(one.is_some(), |c| {
                         c.child(row().child(sitem("Edit text", "Type", SlideCmd::EditText, cx)))
-                    }),
-            );
+                    })
+                    .into_any_element(),
+            ));
         }
         if !math && selected.iter().any(|e| e.shape_style.is_some()) {
             let look = selected.iter().find_map(|e| e.shape_style.as_ref());
             let fill = look
                 .and_then(|l| l.fill_color.clone())
                 .filter(|_| look.is_some_and(|l| l.fill_mode == "solid"));
-            panel = panel.child(
+            parts.push((
+                "fill",
                 card("Fill and line")
                     .child(
                         row()
@@ -1671,11 +1693,13 @@ impl Workspace {
                         sb("No line", SlideCmd::LineColor(None), cx)
                             .px(px(8.))
                             .child("No line"),
-                    ),
-            );
+                    )
+                    .into_any_element(),
+            ));
         }
         if let Some(e) = one {
-            panel = panel.child(
+            parts.push((
+                "object",
                 card("Position and size")
                     .child(
                         row()
@@ -1743,21 +1767,29 @@ impl Workspace {
                                 )
                                 .flex_none(),
                             ),
-                    ),
-            );
+                    )
+                    .into_any_element(),
+            ));
         }
         if let Some(e) = one.filter(|e| e.kind == "image") {
             let _ = e;
-            panel = panel.child(card("Picture").child(row().child(
-                sitem_if("Crop", "Crop", SlideCmd::Crop, croppable, cx).tooltip(move |w, cx| {
-                    gpui_component::tooltip::Tooltip::new(if croppable {
-                        "Crop"
-                    } else {
-                        "A turned or flipped picture can\u{2019}t be cropped here"
-                    })
-                    .build(w, cx)
-                }),
-            )));
+            parts.push((
+                "object",
+                card("Picture")
+                    .child(row().child(
+                        sitem_if("Crop", "Crop", SlideCmd::Crop, croppable, cx).tooltip(
+                            move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(if croppable {
+                                    "Crop"
+                                } else {
+                                    "A turned or flipped picture can\u{2019}t be cropped here"
+                                })
+                                .build(w, cx)
+                            },
+                        ),
+                    ))
+                    .into_any_element(),
+            ));
         }
         let layer = |tip: &'static str, ico: &'static str, how: &'static str| {
             stool_if(
@@ -1868,29 +1900,41 @@ impl Workspace {
             .as_deref()
             .and_then(crate::slides::video_link)
             .is_some_and(|l| l.provider != "other");
-        let panel = panel.child(arrange);
-        if one.is_none() {
-            return panel;
+        parts.push(("object", arrange.into_any_element()));
+        if one.is_some() {
+            parts.push((
+                "link",
+                card("Link")
+                    .when(video, |c| {
+                        c.child(sitem("Play video", "Play", SlideCmd::PlayVideo, cx))
+                    })
+                    .child(sfield(
+                        "Link field",
+                        "Link",
+                        linked.clone().unwrap_or_default(),
+                        SlideCmd::Dialog(SlideField::Link),
+                        cx,
+                    ))
+                    .when(linked.is_some(), |c| {
+                        c.child(
+                            row()
+                                .child(sitem("Open link", "Link", SlideCmd::OpenLink, cx))
+                                .child(sitem("Remove link", "X", SlideCmd::RemoveLink, cx)),
+                        )
+                    })
+                    .into_any_element(),
+            ));
         }
-        panel.child(
-            card("Link")
-                .when(video, |c| {
-                    c.child(sitem("Play video", "Play", SlideCmd::PlayVideo, cx))
-                })
-                .child(sfield(
-                    "Link field",
-                    "Link",
-                    linked.clone().unwrap_or_default(),
-                    SlideCmd::Dialog(SlideField::Link),
-                    cx,
-                ))
-                .when(linked.is_some(), |c| {
-                    c.child(
-                        row()
-                            .child(sitem("Open link", "Link", SlideCmd::OpenLink, cx))
-                            .child(sitem("Remove link", "X", SlideCmd::RemoveLink, cx)),
-                    )
-                }),
+        self.lay_out_slides(panel, parts)
+    }
+
+    /// The slide inspector's blocks in Settings › Sidebars' order.
+    fn lay_out_slides(&self, panel: Stateful<Div>, parts: Parts) -> Stateful<Div> {
+        crate::ui::word_inspector::lay_out(
+            panel,
+            parts,
+            &self.prefs.blocks("pptx"),
+            &crate::ui::word_inspector::SLIDE_BLOCKS,
         )
     }
 

@@ -172,7 +172,8 @@ impl Workspace {
                 {
                     content = content.relative().child(self.find_bar(bar, cx));
                 }
-                return body.child(center.child(content).child(footer));
+                let body = body.child(center.child(content).child(footer));
+                return body.when(md && right, |b| b.child(self.markdown_inspector(panel, cx)));
             }
         }
         footer = footer
@@ -200,5 +201,26 @@ impl Workspace {
             return;
         }
         self.pdf_release(w, cx);
+    }
+
+    /// Main's Markdown inspector: one Export block, which Settings › Sidebars can hide.
+    fn markdown_inspector(&self, panel: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
+        let act = |cmd: &'static str, label: &'static str, ico: &'static str| {
+            button(cmd, cx)
+                .aria_label(label)
+                .px(px(7.))
+                .gap(px(8.))
+                .child(icon(ico).text_color(tc().fg_faint))
+                .child(label)
+        };
+        let export = card("Export")
+            .child(act("Save As", "Save a copy…", "Copy"))
+            .child(act("Print", "Print or save as PDF…", "Printer"));
+        crate::ui::word_inspector::lay_out(
+            panel,
+            vec![("export", export.into_any_element())],
+            &self.prefs.blocks("md"),
+            &crate::ui::word_inspector::MD_BLOCKS,
+        )
     }
 }

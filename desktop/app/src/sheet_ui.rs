@@ -1460,8 +1460,13 @@ impl Workspace {
             });
         let table = s.table_at(sheet, s.focus());
         let table_note = s.note_for(sheet::Note::Table);
-        let mut panel = panel.child(cells).child(alignment).child(chart);
-        panel = panel.child(match table {
+        // Each block by its id, laid out in the order Settings › Sidebars keeps.
+        let mut blocks: Vec<(&'static str, AnyElement)> = vec![
+            ("cells", cells.into_any_element()),
+            ("alignment", alignment.into_any_element()),
+            ("chart", chart.into_any_element()),
+        ];
+        let table_block = match table {
             Some(t) => {
                 let key = format!("{sheet}:{}", t.name);
                 let field =
@@ -1492,9 +1497,16 @@ impl Workspace {
                     ))
                 })
                 .when_some(table_note, |c, t| c.child(note(t))),
-        });
-        panel = panel.child(self.sheet_conditional(w, cx));
-        panel = panel.child(self.sheet_validation(w, cx));
+        };
+        blocks.push(("table", table_block.into_any_element()));
+        blocks.push((
+            "conditional",
+            self.sheet_conditional(w, cx).into_any_element(),
+        ));
+        blocks.push((
+            "validation",
+            self.sheet_validation(w, cx).into_any_element(),
+        ));
         let s = self.sheet_ref().unwrap();
         let g = s.cached_grid(sheet).map_or((0, 0), |g| (g.rows, g.cols));
         let many_rows = r.end.row > r.start.row;
@@ -1517,7 +1529,8 @@ impl Workspace {
             w,
             cx,
         );
-        panel = panel.child(
+        blocks.push((
+            "rows-columns",
             card("Rows and columns")
                 .child(
                     row()
@@ -1585,8 +1598,9 @@ impl Workspace {
                         .child(icon("PanelTop").text_color(tc().fg_faint))
                         .child("Freeze"),
                 )
-                .child(row().gap(px(6.)).child(rows_field).child(cols_field)),
-        );
+                .child(row().gap(px(6.)).child(rows_field).child(cols_field))
+                .into_any_element(),
+        ));
         let s = self.sheet_ref().unwrap();
         let open = s.open;
         let count = s.sheets().iter().filter(|x| !x.hidden).count();
@@ -1613,9 +1627,9 @@ impl Workspace {
                         .when(count <= 1, |e| e.opacity(0.4)),
                 );
             }
-            panel = panel.child(block);
+            blocks.push(("sheet", block.into_any_element()));
         }
-        panel = panel.child(self.sheet_checks(cx));
+        blocks.push(("check", self.sheet_checks(cx).into_any_element()));
         let path = self.tabs[self.active]
             .path()
             .map(|p| home_short(p))
@@ -1624,7 +1638,13 @@ impl Workspace {
         if open.file {
             file = file.child(note(path));
         }
-        panel.child(file)
+        blocks.push(("file", file.into_any_element()));
+        crate::ui::word_inspector::lay_out(
+            panel,
+            blocks,
+            &self.prefs.blocks("xlsx"),
+            &crate::ui::word_inspector::SHEET_BLOCKS,
+        )
     }
 
     fn sheet_checks(&self, cx: &Context<Self>) -> Div {
@@ -2213,6 +2233,8 @@ impl Workspace {
             ChartKind::Column | ChartKind::Bar | ChartKind::Line | ChartKind::Area
         );
         let pie = matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut);
+        // Axis titles and Series are blocks Settings › Sidebars orders and hides.
+        let mut blocks = crate::ui::word_inspector::Parts::new();
         let other = !CHART_KINDS.iter().any(|k| k.0 == chart.kind);
         let bar = chart.kind == ChartKind::Bar;
         let key = |f: &str| format!("{sheet}:{index}:{f}");
@@ -2318,7 +2340,7 @@ impl Workspace {
                     .child(select_box("legend", legend_label, Pick::Legend, cx)),
             ),
         );
-        let mut panel = panel.child(main);
+        let panel = panel.child(main);
         if !pie && !other {
             let (x_title, x_field, y_title, y_field) = if bar {
                 (
@@ -2353,7 +2375,10 @@ impl Workspace {
                 w,
                 cx,
             );
-            panel = panel.child(card("Axis titles").child(x).child(y));
+            blocks.push((
+                "chart-axes",
+                card("Axis titles").child(x).child(y).into_any_element(),
+            ));
         }
         if !pie && !chart.series.is_empty() {
             let mut series = card("Series");
@@ -2380,9 +2405,14 @@ impl Workspace {
                         ),
                 );
             }
-            panel = panel.child(series);
+            blocks.push(("chart-series", series.into_any_element()));
         }
-        panel
+        crate::ui::word_inspector::lay_out(
+            panel,
+            blocks,
+            &self.prefs.blocks("xlsx"),
+            &crate::ui::word_inspector::SHEET_BLOCKS,
+        )
     }
 }
 

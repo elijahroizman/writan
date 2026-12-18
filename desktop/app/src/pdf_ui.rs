@@ -192,11 +192,20 @@ impl Workspace {
             .id("inspector")
             .overflow_y_scroll();
         if pdf {
-            panel = panel
-                .child(self.annotate_section(cx))
-                .child(self.sign_section(cx))
-                .when(p.has_form(), |e| e.child(self.form_section(stats, cx)))
-                .children(self.page_sections(cx));
+            let mut parts = vec![
+                ("annotate", self.annotate_section(cx).into_any_element()),
+                ("sign", self.sign_section(cx).into_any_element()),
+            ];
+            if p.has_form() {
+                parts.push(("form", self.form_section(stats, cx).into_any_element()));
+            }
+            parts.extend(self.page_sections(cx));
+            panel = crate::ui::word_inspector::lay_out(
+                panel,
+                parts,
+                &self.prefs.blocks("pdf"),
+                &crate::ui::word_inspector::PDF_BLOCKS,
+            );
         } else {
             panel = panel.children(self.image_sections(cx));
         }

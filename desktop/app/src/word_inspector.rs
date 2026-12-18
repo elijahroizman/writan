@@ -177,6 +177,31 @@ pub fn blocks_for(kind: &str) -> &'static [(&'static str, &'static str, Option<&
     }
 }
 
+/// An inspector's blocks by id, before they are laid out.
+pub type Parts = Vec<(&'static str, gpui::AnyElement)>;
+
+/// Adds the blocks to the panel in Settings › Sidebars' order, leaving out hidden ones.
+/// A block id can hold several cards, which keep their own order.
+pub fn lay_out(
+    mut panel: gpui::Stateful<gpui::Div>,
+    mut parts: Parts,
+    kind: &Blocks,
+    defs: &'static [(&'static str, &'static str, Option<&'static str>)],
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::ParentElement;
+    for id in kind.shown_for(defs) {
+        let mut i = 0;
+        while i < parts.len() {
+            if parts[i].0 == id {
+                panel = panel.child(parts.remove(i).1);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    panel
+}
+
 /// The order of the inspector's blocks and the hidden ones, as Settings keeps them on main.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Blocks {
@@ -223,6 +248,16 @@ impl Blocks {
             }
         }
         out
+    }
+    /// One kind's blocks to show, in order.
+    pub fn shown_for(
+        &self,
+        defs: &'static [(&'static str, &'static str, Option<&'static str>)],
+    ) -> Vec<&'static str> {
+        self.order_for(defs)
+            .into_iter()
+            .filter(|id| !self.is_hidden(id))
+            .collect()
     }
     pub fn is_hidden(&self, id: &str) -> bool {
         self.hidden.iter().any(|h| h == id)
@@ -2006,7 +2041,7 @@ fn table_picker(hover: (u32, u32), cx: &Context<Workspace>) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Blocks, group, home_path, parse_date, sorted_styles};
+    use super::{Blocks, PDF_BLOCKS, SHEET_BLOCKS, group, home_path, parse_date, sorted_styles};
     use office_word::view::StyleOption;
 
     #[test]
@@ -2028,6 +2063,22 @@ mod tests {
         assert_eq!(b.order()[..2], ["page", "text"]);
         assert_eq!(b.order().len(), 12);
         assert!(!b.shown().contains(&"file"));
+    }
+
+    #[test]
+    fn other_kinds_follow_their_settings() {
+        // The sheet, slide, PDF and Markdown inspectors lay out shown_for's ids.
+        let b: Blocks =
+            serde_json::from_str(r#"{"order":["file","cells"],"hidden":["chart","form"]}"#)
+                .unwrap();
+        let sheet = b.shown_for(&SHEET_BLOCKS);
+        assert_eq!(sheet[..3], ["file", "cells", "alignment"]);
+        assert!(!sheet.contains(&"chart"));
+        assert_eq!(sheet.len(), SHEET_BLOCKS.len() - 1);
+        assert_eq!(
+            b.shown_for(&PDF_BLOCKS),
+            ["annotate", "sign", "page", "edit", "document"]
+        );
     }
 
     #[test]
