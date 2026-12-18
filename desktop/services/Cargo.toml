@@ -63,6 +63,11 @@ libc = "0.2"
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 png = "0.18"
 
+# libheif decodes HEIC on Linux when it is installed. GPUI already links
+# libloading there for Vulkan.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+libloading = "0.8"
+
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62"
 # Registers Writan's file types with Windows' Default Apps settings.

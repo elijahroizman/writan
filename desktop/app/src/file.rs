@@ -348,11 +348,13 @@ impl File {
                     },
                 }
             }
-            "heic" | "heif" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif"
-            | "tiff" | "ico" | "svg" | "emf" | "wmf" => Model::Picture(Box::new(Picture::tab(
-                &ext,
-                data.ok_or_else(|| anyhow::anyhow!("Select a picture or PDF"))?,
-            )?)),
+            "heic" | "heif" | "avif" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+            | "tif" | "tiff" | "ico" | "svg" | "emf" | "wmf" => {
+                Model::Picture(Box::new(Picture::tab(
+                    &ext,
+                    data.ok_or_else(|| anyhow::anyhow!("Select a picture or PDF"))?,
+                )?))
+            }
             _ => bail!("Unsupported file type: {ext}"),
         };
         let pages = match &model {

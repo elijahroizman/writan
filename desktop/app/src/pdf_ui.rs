@@ -1023,7 +1023,12 @@ impl Workspace {
             .flex_none()
             .when_else(
                 zoom.is_none(),
-                |e| e.size_full(),
+                // Fitting never enlarges a picture past its own size, as on main.
+                |e| {
+                    e.size_full()
+                        .max_w(px(width as f32))
+                        .max_h(px(height as f32))
+                },
                 |e| {
                     let z = zoom.unwrap_or(1.);
                     e.w(px(width as f32 * z)).h(px(height as f32 * z))
@@ -1060,7 +1065,14 @@ impl Workspace {
                     .child(
                         canvas(
                             |_, _, _| (),
-                            move |b, _, w, cx| view.update(cx, |a, _| a.paint_picture(b, w)),
+                            move |b, _, w, cx| {
+                                view.update(cx, |a, cx| {
+                                    // The zoom in the status bar follows the drawn size.
+                                    if a.paint_picture(b, w) {
+                                        cx.notify()
+                                    }
+                                })
+                            },
                         )
                         .size_full(),
                     ),
@@ -1085,22 +1097,23 @@ impl Workspace {
     }
 
     // The picture's drawn area, marks in progress and the crop selection.
-    fn paint_picture(&mut self, b: Bounds<Pixels>, w: &mut Window) {
+    fn paint_picture(&mut self, b: Bounds<Pixels>, w: &mut Window) -> bool {
         let Some(File::Other(n)) = self.tabs.get_mut(self.active) else {
-            return;
+            return false;
         };
         let Model::Picture(p) = &mut n.model else {
-            return;
+            return false;
         };
         let (width, height) = (p.dimensions.0 as f32, p.dimensions.1 as f32);
         if width <= 0. || height <= 0. {
-            return;
+            return false;
         }
         let scale = (f32::from(b.size.width) / width).min(f32::from(b.size.height) / height);
         let shown = Bounds::centered_at(
             b.center(),
             gpui::size(px(width * scale), px(height * scale)),
         );
+        let moved = p.view.image_bounds.size != shown.size;
         p.view.image_bounds = shown;
         let at = |q: [f32; 2]| shown.origin + point(px(q[0] * scale), px(q[1] * scale));
         if let Some(Gesture::Mark { tool, points }) = &p.view.gesture
@@ -1188,6 +1201,7 @@ impl Workspace {
             }
             w.paint_quad(outline(sel, white(), BorderStyle::Dashed));
         }
+        moved
     }
 
     fn image_footer(&self, cx: &Context<Self>) -> Div {

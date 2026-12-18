@@ -269,6 +269,8 @@ pub enum PdfCmd {
     ReturnPicture,
     /// Closes a picture from another document without changing it there.
     CancelPicture,
+    /// Opens the find bar. PDF text and pictures can't be replaced.
+    Find,
 }
 impl PdfCmd {
     /// Commands the shared menus, palette and shortcuts send by name.
@@ -280,6 +282,7 @@ impl PdfCmd {
             "Plus" | "Zoom in" if !pdf => Self::ImageZoom(Zoom::In),
             "Minus" | "Zoom out" if !pdf => Self::ImageZoom(Zoom::Out),
             "Fit" if !pdf => Self::ImageZoom(Zoom::Page),
+            "Find" | "Replace" => Self::Find,
             "Copy" if !pdf => Self::CopyPicture,
             "Recognize text" if !pdf => Self::ShowText,
             "Save flattened copy" if pdf => Self::Flatten,
@@ -787,6 +790,10 @@ impl Workspace {
                     (format!("{stem} (OCR).pdf"), read.searchable_pdf(&image)?)
                 };
                 return self.save_copy_as(name, data, w, cx);
+            }
+            PdfCmd::Find => {
+                p.flush(cx)?;
+                self.open_find(false, w, cx);
             }
             PdfCmd::ReturnPicture => return self.return_picture(true, w, cx),
             PdfCmd::CancelPicture => return self.return_picture(false, w, cx),

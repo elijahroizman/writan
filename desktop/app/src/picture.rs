@@ -559,7 +559,7 @@ impl<S: Surface> Picture<S> {
             }
         } else {
             match ext {
-                "heic" | "heif" => {
+                "heic" | "heif" | "avif" => {
                     let photo = writan_services::remote::client::block(
                         writan_services::heic::decode_heic(data.to_vec()),
                     )

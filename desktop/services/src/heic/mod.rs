@@ -10,6 +10,8 @@ use tokio::sync::Semaphore;
 mod macos;
 #[cfg(windows)]
 mod windows;
+#[cfg(not(any(target_os = "macos", windows)))]
+mod linux;
 
 /// The error when the system can't decode HEIC at all. heic.ts stops asking once it gets it.
 pub const UNAVAILABLE: &str = "No system HEIC decoder.";
@@ -114,10 +116,7 @@ fn decode(bytes: &[u8]) -> Result<Picture, String> {
     #[cfg(windows)]
     return windows::decode(bytes);
     #[cfg(not(any(target_os = "macos", windows)))]
-    {
-        let _ = bytes;
-        Err(UNAVAILABLE.into())
-    }
+    return linux::decode(bytes);
 }
 
 pub async fn decode_heic(bytes: Vec<u8>) -> Result<Picture, String> {
@@ -193,7 +192,6 @@ mod tests {
 
     /// A pixel's color, as the system decoded it, is within a few levels of what libheif gives
     /// (HEVC is lossy).
-    #[cfg(any(target_os = "macos", windows))]
     fn near(picture: &Picture, x: u32, y: u32, rgb: [u8; 3]) -> bool {
         let at = ((y * picture.width + x) * 4) as usize;
         let got = &picture.rgba[at..at + 3];
@@ -202,12 +200,11 @@ mod tests {
 
     /// Decodes a fixture with the system's decoder. None when this Windows has no HEIC decoder
     /// (GitHub's runners don't), so the test can say so instead of failing.
-    #[cfg(any(target_os = "macos", windows))]
     fn system(name: &str, bytes: &[u8]) -> Option<Picture> {
         match decode(bytes) {
             Ok(picture) => Some(picture),
-            Err(e) if cfg!(windows) && e == UNAVAILABLE => {
-                eprintln!("{name}: this Windows has no HEIC decoder, so heic.ts uses libheif");
+            Err(e) if !cfg!(target_os = "macos") && e == UNAVAILABLE => {
+                eprintln!("{name}: this system has no HEIC decoder");
                 None
             }
             Err(e) => panic!("{name}: {e}"),
@@ -215,14 +212,10 @@ mod tests {
     }
 
     // fixtures/make.py makes these. The expected colors are libheif's.
-    #[cfg(any(target_os = "macos", windows))]
     const GREEN: [u8; 3] = [0, 255, 0];
-    #[cfg(any(target_os = "macos", windows))]
     const RED: [u8; 3] = [254, 0, 0];
-    #[cfg(any(target_os = "macos", windows))]
     const BLUE: [u8; 3] = [0, 0, 254];
 
-    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn heic_system_decoder_turns_photos_once() {
         // Turned a quarter clockwise: red on top, blue below, green in the top-right corner.
@@ -252,7 +245,16 @@ mod tests {
         assert_eq!(p.rgba[at + 3], 255);
     }
 
-    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn heic_system_decoder_reads_avif_too() {
+        // libheif's AV1 plugin, ImageIO and WIC's AV1 extension read AVIF.
+        let Some(p) = system("avif", include_bytes!("fixtures/red.avif")) else {
+            return;
+        };
+        assert_eq!((p.width, p.height), (16, 16));
+        assert!(near(&p, 8, 8, [254, 0, 0]), "{:?}", &p.rgba[..4]);
+    }
+
     #[test]
     fn heic_system_decoder_refuses_damaged_photos() {
         let photo = include_bytes!("fixtures/turned.heic");
