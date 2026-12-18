@@ -91,24 +91,7 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          node -e '
-            const fs = require("fs")
-            const version = process.env.VERSION
-            if (!/^\d+\.\d+\.\d+-nightly\.\d{12}$/.test(version)) throw new Error(`not a nightly version: ${version}`)
-            for (const f of ["package.json", "desktop/services/desktop.json"]) {
-              const j = JSON.parse(fs.readFileSync(f, "utf8"))
-              j.version = version
-              fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n")
-            }
-            const toml = fs.readFileSync("desktop/app/Cargo.toml", "utf8")
-            const next = toml.replace(/^version = ".*"$/m, `version = "${version}"`)
-            if (next === toml) throw new Error("no version line in desktop/app/Cargo.toml")
-            fs.writeFileSync("desktop/app/Cargo.toml", next)
-          '
-          sed -i.bak -e "s/^version = .*/version = \"$VERSION\"/" desktop/services/Cargo.toml
-          cargo metadata --format-version 1 --manifest-path desktop/app/Cargo.toml > /dev/null
+        run: node scripts/set-version.mjs "$VERSION"
       - name: App Store Connect key
         if: runner.os == 'macOS' && env.PUBLISH == 'true'
         env:

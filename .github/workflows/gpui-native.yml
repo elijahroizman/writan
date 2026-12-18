@@ -3,6 +3,15 @@ name: Native desktop builds
 # hand before a release. Pull requests compare size and speed with their base in ci.yml.
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Build this nightly version instead of desktop.json's, such as 1.2.0-nightly.202612180000, to test an update.
+        type: string
+        default: ''
+      signed:
+        description: Sign the Windows installer and the Mac update bundle with the updater key, and keep them.
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -53,6 +62,12 @@ jobs:
         with:
           key: ${{ matrix.target }}
           workspaces: desktop/app
+      - name: Nightly version
+        if: inputs.version != ''
+        working-directory: .
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node scripts/set-version.mjs "$VERSION"
       - run: node ../../scripts/build-desktop.mjs --target ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
@@ -71,8 +86,11 @@ jobs:
             display=(xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- bash -ec 'openbox & sleep 1; exec "$@"' desktop)
           fi
           "${display[@]}" python bench/workspace.py target/${{ matrix.target }}/release/writan${{ matrix.suffix }} ../../tests/stress/perf/generated
-      - name: Package the binary without release credentials
+      - name: Package the binary
         working-directory: .
+        env:
+          WRITAN_SIGNING_PRIVATE_KEY: ${{ inputs.signed && runner.os != 'Linux' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          WRITAN_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.signed && runner.os != 'Linux' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
         run: |
           if [[ "$RUNNER_OS" == Windows && ! -e '/c/Program Files (x86)/NSIS/makensis.exe' ]]; then
             choco install nsis -y
@@ -87,6 +105,22 @@ jobs:
             codesign --verify --strict "$bundle/macos/Writan.app"
             hdiutil verify "$bundle"/dmg/*.dmg
           fi
+      - name: Check the update bundle against the Tauri app's
+        if: runner.os != 'Linux'
+        working-directory: .
+        run: python scripts/check-update-bundle.py desktop/app/target/${{ matrix.target }}/release/bundle
+      - name: Keep the signed update files
+        if: inputs.signed && runner.os != 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: update-${{ matrix.target }}
+          path: |
+            desktop/app/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+            desktop/app/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe.sig
+            desktop/app/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz
+            desktop/app/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz.sig
+          if-no-files-found: error
+          retention-days: 7
       - name: Install, launch and uninstall on Windows
         if: runner.os == 'Windows'
         working-directory: .
