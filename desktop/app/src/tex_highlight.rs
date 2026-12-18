@@ -373,8 +373,8 @@ mod tests {
                 ("\\documentclass", Tag),
                 ("[", Bracket),
                 ("12pt", Atom),
-                ("]", Bracket),
-                ("{", Bracket),
+                // Neighbors with one color merge into one run.
+                ("]{", Bracket),
                 ("article", Atom),
                 ("}", Bracket),
             ]
