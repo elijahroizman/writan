@@ -105,6 +105,19 @@ jobs:
             codesign --verify --strict "$bundle/macos/Writan.app"
             hdiutil verify "$bundle"/dmg/*.dmg
           fi
+      - name: Keep the installers for the size baseline
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpui-installers-${{ matrix.target }}
+          path: |
+            desktop/app/target/${{ matrix.target }}/release/bundle/deb/*.deb
+            desktop/app/target/${{ matrix.target }}/release/bundle/rpm/*.rpm
+            desktop/app/target/${{ matrix.target }}/release/bundle/*.pkg.tar.zst
+            desktop/app/target/${{ matrix.target }}/release/bundle/nsis/*-setup.exe
+            desktop/app/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            desktop/app/target/${{ matrix.target }}/release/bundle/macos/*.app.tar.gz
+          if-no-files-found: warn
+          retention-days: 14
       - name: Check the update bundle against the Tauri app's
         if: runner.os != 'Linux'
         working-directory: .
