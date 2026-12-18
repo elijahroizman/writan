@@ -1,6 +1,6 @@
 // Probes and verification runs must never write to the installed profile.
-use super::{Context, File, PathBuf, Window, Workspace, document, file};
-use anyhow::{Result, ensure};
+use super::{PathBuf, Workspace, document};
+use anyhow::Result;
 use std::{collections::BTreeMap, io::Write, path::Path};
 use writan_history as history;
 
@@ -272,45 +272,6 @@ impl Workspace {
         if let Err(e) = self.prefs.write() {
             self.status = format!("Couldn’t save settings · {e}")
         }
-    }
-    pub fn history(&mut self, cmd: &str, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
-        let Some(path) = self.tabs.get(self.active).and_then(File::path) else {
-            anyhow::bail!("Save a file first")
-        };
-        let root = history_dir().ok_or_else(|| anyhow::anyhow!("No profile directory"))?;
-        let key = path.to_string_lossy().into_owned();
-        if cmd == "Version history" {
-            self.versions = history::list(&root, key).map_err(anyhow::Error::msg)?;
-            self.menu = cmd.into();
-        } else if let Some(id) = cmd.strip_prefix("Restore ") {
-            ensure!(self.versions.iter().any(|v| v.id == id), "Unknown version");
-            let bytes = history::read(&root, key, id.into()).map_err(anyhow::Error::msg)?;
-            let name = format!("Restored {}", self.tabs[self.active].name());
-            let ext = file::extension(&name);
-            let prompt =
-                cx.prompt_for_new_path(path.parent().unwrap_or(Path::new(".")), Some(&name));
-            self.busy = true;
-            cx.spawn_in(w, async move |this, cx| {
-                let result = prompt.await;
-                let _ = this.update_in(cx, |this, w, cx| {
-                    this.busy = false;
-                    match result {
-                        Ok(Ok(Some(p))) if file::extension(&p.to_string_lossy()) == ext => {
-                            match document::write_new(&p, &bytes) {
-                                Ok(()) => this.open(vec![p], w, cx),
-                                Err(e) => this.status = e.to_string(),
-                            }
-                        }
-                        Ok(Ok(Some(_))) => this.status = "Keep the original extension".into(),
-                        Ok(Err(e)) => this.status = e.to_string(),
-                        _ => {}
-                    }
-                    cx.notify()
-                });
-            })
-            .detach();
-        }
-        Ok(())
     }
 }
 #[test]

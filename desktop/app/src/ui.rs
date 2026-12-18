@@ -40,6 +40,24 @@ pub(crate) mod word_history;
 pub(crate) mod word_inspector;
 // Geometry and colors follow src/styles/app.css and the Word inspector.
 
+/// Dialogs and panels the workspace opens, apart from sharing's.
+#[derive(Default)]
+pub struct Panels {
+    /// Settings › AI agents' checks and buttons.
+    pub ai_page: settings_ai::AiPage,
+    /// The Convert or Bundle PDF dialog, while it's open, and what has the keys then.
+    pub convert: Option<crate::convert_dialog::ConvertDialog>,
+    pub convert_focus: Option<FocusHandle>,
+    /// Version history for kinds other than Word, while it's open.
+    pub versions: Option<crate::version_panel::Panel>,
+    /// One range of cells' history, in place of a workbook's inspector.
+    pub range_history: Option<crate::range_history::RangeHistory>,
+    pub report: Option<crate::render_report::ReportDialog>,
+    pub sets: crate::image_set::Sets,
+    /// Settings › Other computers, and its pairing dialog.
+    pub computers_page: settings_computers::ComputersPage,
+}
+
 /// When a file was opened, as Home says it: "Just now", "5m", "3h", "Tue" or "Dec 4".
 pub(crate) fn relative_time(at_ms: i64, now_ms: i64) -> String {
     let diff = now_ms - at_ms;
@@ -246,9 +264,39 @@ fn logo(size: f32) -> Div {
         ("M71 148 L89 88 H100 V124.7 L93 148 Z", front),
         ("M100 88 H111 L129 148 H107 L100 124.7 Z", back),
     ] {
-        mark=mark.child(svg().absolute().inset_0().size_full().data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="40 42 120 120"><path d="{d}" stroke="black" stroke-linejoin="round" stroke-width="4"/></svg>"#).as_bytes()).text_color(c));
+        let path = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="40 42 120 120"><path d="{d}" stroke="black" stroke-linejoin="round" stroke-width="4"/></svg>"#
+        );
+        mark = mark.child(
+            svg()
+                .absolute()
+                .inset_0()
+                .size_full()
+                .data(path.as_bytes())
+                .text_color(c),
+        );
     }
     mark
+}
+/// Names the window after the tab in front. Render runs every frame and each
+/// set is a system call (SetWindowTextW, an X11 property), so only a change is set.
+fn set_title(w: &mut Window, tab: Option<String>) {
+    thread_local! {
+        static SHOWN: std::cell::RefCell<Option<(WindowId, Option<String>)>> = const {
+            std::cell::RefCell::new(None)
+        };
+    }
+    let id = w.window_handle().window_id();
+    SHOWN.with_borrow_mut(|shown| {
+        if shown.as_ref().is_some_and(|(at, t)| *at == id && *t == tab) {
+            return;
+        }
+        w.set_window_title(&match &tab {
+            Some(t) => format!("{t} — Writan"),
+            None => "Writan".into(),
+        });
+        *shown = Some((id, tab));
+    })
 }
 type Button = Stateful<Div>;
 /// What a menu item does when chosen.
@@ -529,13 +577,7 @@ impl Workspace {
                 "pdf" => "pdf",
                 "image" => "image",
                 "latex" => "latex",
-                _ => {
-                    if p.is_dir() {
-                        "folder"
-                    } else {
-                        ""
-                    }
-                }
+                _ => "folder",
             }
         };
         let groups: Vec<(&str, &str, &str)> = [
@@ -618,6 +660,9 @@ impl Workspace {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| p.display().to_string());
+            // Every file Writan opens has a kind, so a Recent entry without
+            // one is a folder. Asking the disk here would stall Home on every
+            // frame while a network share is unreachable.
             let kind = settings::kind_of(&name);
             let when = self
                 .prefs
@@ -655,17 +700,16 @@ impl Workspace {
                                     cx.notify()
                                 }),
                             )
-                            .child(thumb(kind, shot, p.is_dir()))
+                            .child(thumb(kind, shot, kind.is_none()))
                             .child(
                                 row()
                                     .gap(px(8.))
                                     .px(px(2.))
                                     .min_w_0()
                                     .child(
-                                        icon(if p.is_dir() {
-                                            "FolderOpen"
-                                        } else {
-                                            settings::kind_icon(kind.unwrap_or(""))
+                                        icon(match kind {
+                                            None => "FolderOpen",
+                                            Some(kind) => settings::kind_icon(kind),
                                         })
                                         .size(px(13.))
                                         .text_color(c.fg_faint),
@@ -979,7 +1023,6 @@ impl Workspace {
             ),
             "Computers" => (12., 38., &[]),
             _ if self.slide_menu_open().is_some() => (-1., 118., &[]),
-            "Updates" => (8., 38., &["Download update"]),
             "File" => (
                 8.,
                 38.,
@@ -1058,50 +1101,15 @@ impl Workspace {
             }
         }
         if self.menu == "Excel" {
-            list=list.child("Link a selection from an open workbook. The document will include the workbook path.").children(self.excel_menu().into_iter().map(|(cmd,label)|button(cmd,cx).min_h(px(34.)).child(label)));
-        }
-        if self.menu == "Settings" {
             list = list
-                .left(px(8.))
-                .top(px(38.))
-                .child(button("Keyboard shortcuts", cx).child("Keyboard shortcuts…"))
                 .child(
-                    button(word_inspector::BLOCKS_MENU, cx).child("Document inspector sections…"),
+                    "Link a selection from an open workbook. The document will include the workbook path.",
                 )
-                .child(button("Toggle autosave", cx).child(if self.prefs.autosave {
-                    "✓ Autosave"
-                } else {
-                    "Autosave"
-                }))
-                .when(self.prefs.autosave, |d| {
-                    d.child(
-                        button("Autosave delay", cx)
-                            .child(format!("Autosave after {} s", self.prefs.autosave_delay)),
-                    )
-                })
-                .child(
-                    button("Toggle dark pages", cx).child(if self.prefs.real_pages {
-                        "Dark pages in dark mode"
-                    } else {
-                        "✓ Dark pages in dark mode"
-                    }),
-                )
-                .child(button("Toggle history", cx).child(if self.prefs.history {
-                    "✓ Keep version history"
-                } else {
-                    "Keep version history"
-                }))
-                .child(self.tex_settings(cx))
-                .child(button("Check for updates", cx).child("Check for Updates…"))
-                .child(button("Default application", cx).child("Default app for this file type…"))
-                .child(button("Clear recent", cx).child("Clear recent files"))
                 .children(
-                    ["Icon dark", "Icon light", "Icon blue"]
-                        .map(|label| button(label, cx).child(label)),
-                )
-                .when(cfg!(target_os = "macos"), |d| {
-                    d.child(button("Install CLI", cx).child("Install Command Line Tool…"))
-                });
+                    self.excel_menu()
+                        .into_iter()
+                        .map(|(cmd, label)| button(cmd, cx).min_h(px(34.)).child(label)),
+                );
         }
         if self.menu == "Spelling" {
             list = list
@@ -1119,26 +1127,6 @@ impl Workspace {
             list = list
                 .child(button("Ignore word", cx).child("Ignore word"))
                 .child(button("Learn word", cx).child("Add to dictionary"));
-        }
-        if self.menu == "Version history" {
-            list = list
-                .left(px(8.))
-                .top(px(38.))
-                .w(px(320.))
-                .child("Restore a copy")
-                .when(self.versions.is_empty(), |e| {
-                    e.child("No saved versions yet")
-                });
-            for v in &self.versions {
-                let date = time::OffsetDateTime::from_unix_timestamp((v.time / 1000) as i64)
-                    .map(|dt| format!("{} {:02}:{:02} UTC", dt.date(), dt.hour(), dt.minute()))
-                    .unwrap_or_default();
-                list = list.child(button(format!("Restore {}", v.id), cx).child(format!(
-                    "{date} · {} · {} KB",
-                    v.label.as_deref().unwrap_or(&v.source),
-                    v.size.div_ceil(1024)
-                )));
-            }
         }
         if let Some(t) = self.tabs.get(self.active).and_then(File::word) {
             list = self.word_menu_items(t, list, cx);
@@ -1164,6 +1152,7 @@ impl Workspace {
 }
 impl Render for Workspace {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        set_title(w, self.tabs.get(self.active).map(File::title));
         if let Some(file) = self.tabs.get_mut(self.active)
             && let Err(e) = file.flush_share()
         {
@@ -1210,7 +1199,6 @@ impl Render for Workspace {
                 .children(self.agents_panel(cx).filter(|_| agents))
                 .when(focus, |d| d.child(self.focus_hud(cx)));
         } else if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
-            w.set_window_title(&format!("{} — Writan", t.title()));
             if let Some(bar) = &mut self.find
                 && bar.matches.revision != t.doc.revision()
             {
@@ -1290,7 +1278,6 @@ impl Render for Workspace {
                 )
             }
         } else {
-            w.set_window_title("Writan");
             if self.previews.is_none() {
                 self.previews = Some(crate::previews::index());
             }
@@ -1533,19 +1520,10 @@ mod a11y_tests {
     }
 
     /// Screen readers read a control's label, not the text inside it, so every control
-    /// the chrome gives a role also gets a label within the next few calls.
+    /// that gets a role also gets a label in the same few calls, before the next
+    /// control's role. Every source file is checked, not only the chrome's.
     #[test]
-    fn every_chrome_control_has_a_label() {
-        let files = [
-            ("ui.rs", include_str!("ui.rs")),
-            ("setup.rs", include_str!("setup.rs")),
-            ("settings.rs", include_str!("settings.rs")),
-            ("new_file.rs", include_str!("new_file.rs")),
-            ("updates.rs", include_str!("updates.rs")),
-            ("folders.rs", include_str!("folders.rs")),
-            ("prompt.rs", include_str!("prompt.rs")),
-            ("window_frame.rs", include_str!("window_frame.rs")),
-        ];
+    fn every_control_has_a_label() {
         let roles = [
             "Button",
             "MenuItem",
@@ -1555,21 +1533,41 @@ mod a11y_tests {
             "CheckBox",
             "Switch",
         ];
-        for (name, text) in files {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            files += 1;
+            let text = std::fs::read_to_string(&path).unwrap();
             let lines: Vec<&str> = text.lines().collect();
             for (i, line) in lines.iter().enumerate() {
                 let control = line.contains(".role(Role::")
                     && roles.iter().any(|r| line.contains(&format!("Role::{r}")));
-                if control {
-                    let near = &lines[i.saturating_sub(2)..(i + 4).min(lines.len())];
-                    assert!(
-                        near.iter().any(|l| l.contains("aria_label")),
-                        "{name}:{} has a role but no label",
-                        i + 1
-                    );
+                if !control {
+                    continue;
                 }
+                let before = lines[i.saturating_sub(2)..i]
+                    .iter()
+                    .rev()
+                    .take_while(|l| !l.contains(".role("));
+                let after = lines[i + 1..(i + 4).min(lines.len())]
+                    .iter()
+                    .take_while(|l| !l.contains(".role("));
+                assert!(
+                    std::iter::once(line)
+                        .chain(before)
+                        .chain(after)
+                        .any(|l| l.contains("aria_label")),
+                    "{}:{} has a role but no label",
+                    path.display(),
+                    i + 1
+                );
             }
         }
+        assert!(files > 100, "read {files} source files");
     }
 }
 

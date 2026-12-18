@@ -109,6 +109,7 @@ struct Workspace {
     computers: computers::Browser,
     /// Sharing, agents and their notes (sharing.rs).
     collab: sharing::Collab,
+    panels: ui::Panels,
     focus: FocusHandle,
     tabs: Vec<File>,
     folder: Option<folders::Folder>,
@@ -127,7 +128,6 @@ struct Workspace {
     find: Option<find::FindBar>,
     dialog: Option<(String, Entity<InputState>, Option<Entity<InputState>>)>,
     prefs: storage::Preferences,
-    versions: Vec<writan_history::Version>,
     review: spelling::Review,
     requested: Option<(usize, Pixels)>,
     page_open: bool,
@@ -194,7 +194,6 @@ impl Workspace {
         self.status.clear();
         self.menu.clear();
         self.dialog = None;
-        self.versions.clear();
         self.review = Default::default();
         self.refresh_excel_links(&mut Host(window.text_system().clone()));
         self.dragging = false;
@@ -502,11 +501,6 @@ impl Workspace {
                 return self.open_versions(window, cx);
             }
             "Version history" => return self.open_version_panel(window, cx),
-            _ if cmd.starts_with("Restore ") => {
-                if let Err(e) = self.history(cmd, window, cx) {
-                    self.status = e.to_string()
-                }
-            }
             "Excel" | "Linked Excel" => self.menu = "Excel".into(),
             _ if cmd.starts_with("Excel ") && cmd != "Excel (.xlsx)" => {
                 match self.excel_action(&cmd[6..], &mut Host(window.text_system().clone())) {
@@ -552,27 +546,6 @@ impl Workspace {
             }
             "Switch theme" => return self.toggle_appearance(window, cx),
             _ if cmd == ui::word_inspector::BLOCKS_MENU => self.menu = cmd.into(),
-            "Toggle autosave" => {
-                self.prefs.autosave = !self.prefs.autosave;
-                self.save_preferences();
-                self.menu = "Settings".into()
-            }
-            // Main's choices: 1, 3, 10 or 30 seconds.
-            "Autosave delay" => {
-                self.prefs.autosave_delay = match self.prefs.autosave_delay {
-                    1 => 3,
-                    3 => 10,
-                    10 => 30,
-                    _ => 1,
-                };
-                self.save_preferences();
-                self.menu = "Settings".into()
-            }
-            "Toggle history" => {
-                self.prefs.history = !self.prefs.history;
-                self.save_preferences();
-                self.menu = "Settings".into()
-            }
             "Clear recent" => {
                 self.prefs.recent.clear();
                 self.prefs.recent_opened.clear();
@@ -668,11 +641,6 @@ impl Workspace {
                     });
                 })
                 .detach(),
-            "Icon dark" | "Icon light" | "Icon blue" => {
-                self.prefs.app_icon = cmd[5..].to_owned();
-                self.save_preferences();
-                self.sync_app_icon(window, cx);
-            }
             "Copy as Markdown" => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     match tab.markdown(cx) {
@@ -1311,6 +1279,7 @@ fn main() {
                     let mut app = Workspace {
                         computers:Default::default(),
                         collab:Default::default(),
+                        panels: Default::default(),
                         focus,
                         tabs: vec![],
                         folder: None,
@@ -1329,7 +1298,6 @@ fn main() {
                         find: None,
                         dialog: None,
                         prefs,
-                        versions: vec![],
                         review: Default::default(),
                         requested: None,
                         page_open: true,

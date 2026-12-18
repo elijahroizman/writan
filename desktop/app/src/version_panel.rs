@@ -78,7 +78,7 @@ impl Workspace {
         };
         let focus = cx.focus_handle();
         focus.focus(w, cx);
-        self.collab.versions = Some(Panel {
+        self.panels.versions = Some(Panel {
             list: list(&path),
             key: tab_key(tab),
             path,
@@ -93,24 +93,24 @@ impl Workspace {
         cx.notify()
     }
     fn close_version_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.collab.versions = None;
+        self.panels.versions = None;
         self.focus_editor(w, cx);
         cx.notify()
     }
     /// The tab the panel is for, while it's still open.
     fn panel_tab(&self) -> Option<usize> {
-        let p = self.collab.versions.as_ref()?;
+        let p = self.panels.versions.as_ref()?;
         self.tabs.iter().position(|f| tab_key(f) == p.key)
     }
 
     /// Reads the picked version and makes its PDF, if it isn't the one shown.
     fn show_panel_version(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.panel_tab() else {
-            self.collab.versions = None;
+            self.panels.versions = None;
             return;
         };
         let name = self.tabs[index].name().to_owned();
-        let Some(p) = self.collab.versions.as_mut() else {
+        let Some(p) = self.panels.versions.as_mut() else {
             return;
         };
         let Some(version) = p.list.get(p.selected).cloned() else {
@@ -151,7 +151,7 @@ impl Workspace {
                 drawing: vec![],
             })
         });
-        let p = self.collab.versions.as_mut().unwrap();
+        let p = self.panels.versions.as_mut().unwrap();
         p.shown = Some((
             version.id,
             shown.map_err(|_| "This version couldn’t be read.".to_string()),
@@ -159,7 +159,7 @@ impl Workspace {
     }
 
     fn step_panel(&mut self, to: isize, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(p) = self.collab.versions.as_mut() {
+        if let Some(p) = self.panels.versions.as_mut() {
             let last = p.list.len().saturating_sub(1) as isize;
             p.selected = to.clamp(0, last) as usize;
             p.renaming = None;
@@ -169,7 +169,7 @@ impl Workspace {
         cx.notify()
     }
     fn refresh_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(p) = self.collab.versions.as_mut() {
+        if let Some(p) = self.panels.versions.as_mut() {
             let list = list(&p.path);
             let id = p.list.get(p.selected).map(|x| x.id.clone());
             p.selected = id
@@ -184,7 +184,7 @@ impl Workspace {
 
     /// Draws the pages in view that aren't drawn yet, off the window's thread.
     fn draw_panel_pages(&mut self, wanted: Vec<usize>, cx: &mut Context<Self>) {
-        let Some(p) = self.collab.versions.as_mut() else {
+        let Some(p) = self.panels.versions.as_mut() else {
             return;
         };
         let Some((id, Ok(s))) = p.shown.as_mut() else {
@@ -211,7 +211,7 @@ impl Workspace {
                     })
                     .await;
                 let _ = this.update(cx, |app, cx| {
-                    let Some(p) = app.collab.versions.as_mut() else {
+                    let Some(p) = app.panels.versions.as_mut() else {
                         return;
                     };
                     let Some((now, Ok(s))) = p.shown.as_mut() else {
@@ -238,7 +238,7 @@ impl Workspace {
     /// Restores the picked version in place after asking, as main does. What the document is
     /// now stays in the history.
     fn restore_panel_version(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let (Some(index), Some(p)) = (self.panel_tab(), self.collab.versions.as_ref()) else {
+        let (Some(index), Some(p)) = (self.panel_tab(), self.panels.versions.as_ref()) else {
             return;
         };
         let Some(version) = p.list.get(p.selected).cloned() else {
@@ -273,7 +273,7 @@ impl Workspace {
             if let Err(e) = app.restore_panel_now(&version, &at, w, cx) {
                 app.status = e.to_string()
             }
-            if let Some(p) = app.collab.versions.as_mut() {
+            if let Some(p) = app.panels.versions.as_mut() {
                 p.selected = 0;
             }
             app.refresh_panel(w, cx);
@@ -289,7 +289,7 @@ impl Workspace {
         let index = self
             .panel_tab()
             .ok_or_else(|| anyhow::anyhow!("The document closed."))?;
-        let path = self.collab.versions.as_ref().unwrap().path.clone();
+        let path = self.panels.versions.as_ref().unwrap().path.clone();
         let versions = self.prefs.versions();
         if self.tabs[index].dirty(cx)
             && let Some(warning) = self.tabs[index].save(None, versions.as_deref(), cx)?
@@ -317,14 +317,14 @@ impl Workspace {
         let fresh = File::from_bytes(Some(&path), &name, Some(bytes.into()), w, cx)?;
         let _ = self.tabs[index].clear_snapshot();
         self.tabs[index] = fresh;
-        if let Some(p) = self.collab.versions.as_mut() {
+        if let Some(p) = self.panels.versions.as_mut() {
             p.key = tab_key(&self.tabs[index]);
         }
         self.redraw(w, cx);
         Ok(())
     }
     fn open_panel_copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let (Some(index), Some(p)) = (self.panel_tab(), self.collab.versions.as_ref()) else {
+        let (Some(index), Some(p)) = (self.panel_tab(), self.panels.versions.as_ref()) else {
             return;
         };
         let Some(version) = p.list.get(p.selected).cloned() else {
@@ -344,14 +344,14 @@ impl Workspace {
             .and_then(|bytes| File::from_bytes(None, &name, Some(bytes.into()), w, cx))
         {
             Ok(f) => {
-                self.collab.versions = None;
+                self.panels.versions = None;
                 self.show(f, w, cx)
             }
             Err(e) => self.status = e.to_string(),
         }
     }
     fn delete_panel_version(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.collab.versions.as_ref() else {
+        let Some(p) = self.panels.versions.as_ref() else {
             return;
         };
         let Some(version) = p.list.get(p.selected).cloned() else {
@@ -381,7 +381,7 @@ impl Workspace {
         });
     }
     fn rename_panel_version(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.collab.versions.as_mut() else {
+        let Some(p) = self.panels.versions.as_mut() else {
             return;
         };
         let (Some(version), Some(input)) = (p.list.get(p.selected).cloned(), p.renaming.take())
@@ -404,7 +404,7 @@ impl Workspace {
         self.refresh_panel(w, cx)
     }
     fn begin_panel_rename(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.collab.versions.as_ref() else {
+        let Some(p) = self.panels.versions.as_ref() else {
             return;
         };
         let label = p
@@ -428,13 +428,13 @@ impl Workspace {
         );
         sub.detach();
         input.focus_handle(cx).focus(w, cx);
-        let p = self.collab.versions.as_mut().unwrap();
+        let p = self.panels.versions.as_mut().unwrap();
         p.renaming = Some(input);
         p.menu = false;
         cx.notify()
     }
     fn panel_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.collab.versions.as_ref() else {
+        let Some(p) = self.panels.versions.as_ref() else {
             return;
         };
         if p.renaming
@@ -442,7 +442,7 @@ impl Workspace {
             .is_some_and(|r| r.focus_handle(cx).is_focused(w))
         {
             if e.keystroke.key == "escape" {
-                let p = self.collab.versions.as_mut().unwrap();
+                let p = self.panels.versions.as_mut().unwrap();
                 p.renaming = None;
                 p.focus.clone().focus(w, cx);
                 cx.notify();
@@ -453,7 +453,7 @@ impl Workspace {
         let last = p.list.len() as isize - 1;
         match e.keystroke.key.as_str() {
             "escape" if p.menu => {
-                self.collab.versions.as_mut().unwrap().menu = false;
+                self.panels.versions.as_mut().unwrap().menu = false;
                 cx.notify()
             }
             "escape" => self.close_version_panel(w, cx),
@@ -463,7 +463,7 @@ impl Workspace {
             "home" => self.step_panel(last, w, cx),
             "end" => self.step_panel(0, w, cx),
             "pageup" | "pagedown" => {
-                let p = self.collab.versions.as_mut().unwrap();
+                let p = self.panels.versions.as_mut().unwrap();
                 p.scroll = (p.scroll
                     + if e.keystroke.key == "pageup" {
                         -600.
@@ -481,7 +481,7 @@ impl Workspace {
     /// Paints the shown version's pages fitted to the width, from its scroll, and asks for the
     /// ones in view that aren't drawn yet.
     fn paint_panel(&mut self, b: Bounds<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.collab.versions.as_mut() else {
+        let Some(p) = self.panels.versions.as_mut() else {
             return;
         };
         let Some((_, Ok(s))) = p.shown.as_mut() else {
@@ -534,7 +534,7 @@ impl Workspace {
 
     /// Version history over the window, while it's open.
     pub fn version_panel_layer(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let p = self.collab.versions.as_ref()?;
+        let p = self.panels.versions.as_ref()?;
         let index = self.panel_tab()?;
         let tab = &self.tabs[index];
         let version = p.list.get(p.selected);
@@ -559,7 +559,7 @@ impl Workspace {
                 .id("version-pages")
                 .size_full()
                 .on_scroll(cx.listener(|a, e: &ScrollEvent, _, cx| {
-                    if let Some(p) = a.collab.versions.as_mut() {
+                    if let Some(p) = a.panels.versions.as_mut() {
                         p.scroll = (p.scroll - f32::from(e.delta.pixel_delta(px(32.)).y)).max(0.);
                     }
                     cx.notify()
@@ -663,7 +663,7 @@ impl Workspace {
             head = head
                 .child(
                     square("Version menu", "Menu").on_click(cx.listener(|a, _, _, cx| {
-                        if let Some(p) = a.collab.versions.as_mut() {
+                        if let Some(p) = a.panels.versions.as_mut() {
                             p.menu = !p.menu
                         }
                         cx.notify()

@@ -177,7 +177,7 @@ impl Workspace {
 
     /// The set the tab at `i` is in, with its pictures still open, in tab order.
     fn set_members(&self, i: usize) -> Option<(u64, Vec<usize>)> {
-        let set = self.collab.sets.of(self.key_at(i)?)?;
+        let set = self.panels.sets.of(self.key_at(i)?)?;
         let mut open: Vec<usize> = set
             .members
             .iter()
@@ -207,7 +207,7 @@ impl Workspace {
         let first = self.tabs.len();
         let members: Vec<usize> = pictures.iter().filter_map(picture_key).collect();
         self.tabs.extend(pictures);
-        let sets = &mut self.collab.sets;
+        let sets = &mut self.panels.sets;
         sets.next += 1;
         sets.list.push(Set {
             id: sets.next,
@@ -221,7 +221,7 @@ impl Workspace {
     pub fn set_front(&mut self, i: usize) {
         let Some(key) = self.key_at(i) else { return };
         if let Some(set) = self
-            .collab
+            .panels
             .sets
             .list
             .iter_mut()
@@ -235,7 +235,7 @@ impl Workspace {
     fn tidy_sets(&mut self) {
         let open: std::collections::HashSet<usize> =
             self.tabs.iter().filter_map(picture_key).collect();
-        let sets = &mut self.collab.sets;
+        let sets = &mut self.panels.sets;
         for set in &mut sets.list {
             set.members.retain(|k| open.contains(k));
         }
@@ -254,7 +254,7 @@ impl Workspace {
                 set: None,
             });
         };
-        let set = self.collab.sets.list.iter().find(|s| s.id == id)?;
+        let set = self.panels.sets.list.iter().find(|s| s.id == id)?;
         let front = if members.contains(&self.active) {
             self.active
         } else {
@@ -289,7 +289,7 @@ impl Workspace {
     /// the rest open, as main's closeGroup.
     pub fn close_set(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
         self.tidy_sets();
-        let Some(set) = self.collab.sets.list.iter().find(|s| s.id == id) else {
+        let Some(set) = self.panels.sets.list.iter().find(|s| s.id == id) else {
             return;
         };
         let keys = set.members.clone();
@@ -328,7 +328,7 @@ impl Workspace {
     /// edits made to each, saved where the person picks and opened in a tab.
     fn export_set(&mut self, id: u64, w: &mut Window, cx: &mut Context<Self>) {
         self.tidy_sets();
-        let Some(set) = self.collab.sets.list.iter().find(|s| s.id == id) else {
+        let Some(set) = self.panels.sets.list.iter().find(|s| s.id == id) else {
             return;
         };
         let mut indexes: Vec<usize> = set
@@ -345,14 +345,14 @@ impl Workspace {
             .map(std::path::Path::to_path_buf)
             .or_else(std::env::home_dir)
             .unwrap_or_default();
-        self.collab.sets.exporting = true;
+        self.panels.sets.exporting = true;
         cx.notify();
         let pick = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn_in(w, async move |this, cx| {
             let picked = pick.await;
             let _ = this.update_in(cx, |a, w, cx| {
                 let Ok(Ok(Some(mut path))) = picked else {
-                    a.collab.sets.exporting = false;
+                    a.panels.sets.exporting = false;
                     return cx.notify();
                 };
                 // A name typed with another file type's extension mustn't be written over.
@@ -375,7 +375,7 @@ impl Workspace {
                         if answer == 1 {
                             a.write_set_pdf(id, path, w, cx)
                         } else {
-                            a.collab.sets.exporting = false
+                            a.panels.sets.exporting = false
                         }
                     });
                 }
@@ -386,7 +386,7 @@ impl Workspace {
     }
 
     fn write_set_pdf(&mut self, id: u64, path: PathBuf, w: &mut Window, cx: &mut Context<Self>) {
-        self.collab.sets.exporting = false;
+        self.panels.sets.exporting = false;
         let result = self
             .set_pdf(id)
             .and_then(|pdf| Ok(std::fs::write(&path, pdf)?));
@@ -409,7 +409,7 @@ impl Workspace {
     /// The set's pictures as a PDF, JPEGs and PNGs as they are and others as PNG.
     fn set_pdf(&self, id: u64) -> Result<Vec<u8>> {
         let set = self
-            .collab
+            .panels
             .sets
             .list
             .iter()
@@ -479,7 +479,7 @@ impl Workspace {
             return empty();
         };
         let shown = shown.clone();
-        let thumb = self.collab.sets.thumbs.entry(key).or_insert(Thumb {
+        let thumb = self.panels.sets.thumbs.entry(key).or_insert(Thumb {
             revision,
             image: None,
             busy: false,
@@ -497,7 +497,7 @@ impl Workspace {
                     .spawn(async move { small_copy(&shown.bytes) })
                     .await;
                 let _ = this.update(cx, |a, cx| {
-                    if let Some(t) = a.collab.sets.thumbs.get_mut(&key) {
+                    if let Some(t) = a.panels.sets.thumbs.get_mut(&key) {
                         t.busy = false;
                         if small.is_some() {
                             t.image = small;
@@ -525,11 +525,11 @@ impl Workspace {
         let at = members.iter().position(|m| *m == self.active).unwrap_or(0);
         if let Some(next) = at.checked_add_signed(by).and_then(|j| members.get(j)) {
             self.activate(*next, w, cx);
-            self.collab
+            self.panels
                 .sets
                 .scroll
                 .scroll_to_item(at.wrapping_add_signed(by), ScrollStrategy::Nearest);
-            if let Some(f) = &self.collab.sets.focus {
+            if let Some(f) = &self.panels.sets.focus {
                 f.focus(w, cx)
             }
         }
@@ -537,7 +537,7 @@ impl Workspace {
 
     /// Where a picture dragged to `at` goes: before the one under it, or after it past its middle.
     fn set_target(&self, at: Point<Pixels>, count: usize) -> usize {
-        let handle = self.collab.sets.scroll.0.borrow().base_handle.clone();
+        let handle = self.panels.sets.scroll.0.borrow().base_handle.clone();
         let y = f32::from(at.y - handle.bounds().top() - handle.offset().y) - 10.;
         let i = (y / ROW).floor().clamp(0., count.saturating_sub(1) as f32);
         let past = y - i * ROW > ROW / 2.;
@@ -545,29 +545,29 @@ impl Workspace {
     }
 
     fn set_drag(&mut self, at: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut d) = self.collab.sets.drag else {
+        let Some(mut d) = self.panels.sets.drag else {
             return;
         };
         let count = self.set_members(self.active).map_or(0, |m| m.1.len());
         d.at = at;
         if !d.moved && (at.y - d.start.y).abs() < px(6.) {
-            self.collab.sets.drag = Some(d);
+            self.panels.sets.drag = Some(d);
             return;
         }
         d.moved = true;
         d.to = self.set_target(at, count);
-        if self.collab.sets.drag != Some(d) {
-            self.collab.sets.drag = Some(d);
+        if self.panels.sets.drag != Some(d) {
+            self.panels.sets.drag = Some(d);
             self.redraw(w, cx)
         }
     }
 
     // Near the top or bottom of the list, a dragged picture scrolls it.
     fn set_autoscroll(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut d) = self.collab.sets.drag.filter(|d| d.moved) else {
+        let Some(mut d) = self.panels.sets.drag.filter(|d| d.moved) else {
             return;
         };
-        let handle = self.collab.sets.scroll.0.borrow().base_handle.clone();
+        let handle = self.panels.sets.scroll.0.borrow().base_handle.clone();
         let b = handle.bounds();
         let step = if d.at.y < b.top() + px(40.) {
             px(14.)
@@ -581,13 +581,13 @@ impl Workspace {
         handle.set_offset(point(o.x, (o.y + step).clamp(-max, px(0.))));
         let count = self.set_members(self.active).map_or(0, |m| m.1.len());
         d.to = self.set_target(d.at, count);
-        self.collab.sets.drag = Some(d);
+        self.panels.sets.drag = Some(d);
         self.redraw(w, cx)
     }
 
     // A press without a drag brings the picture to the front; a drag moves it in the set.
     fn set_drop(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = self.collab.sets.drag.take() else {
+        let Some(d) = self.panels.sets.drag.take() else {
             return;
         };
         let Some((_, members)) = self.set_members(self.active) else {
@@ -597,7 +597,7 @@ impl Workspace {
             if let Some(i) = self.index_of(d.key) {
                 self.activate(i, w, cx);
             }
-            if let Some(f) = &self.collab.sets.focus {
+            if let Some(f) = &self.panels.sets.focus {
                 f.focus(w, cx)
             }
             return;
@@ -619,7 +619,7 @@ impl Workspace {
         self.tidy_sets();
         let (id, members) = self.set_members(self.active)?;
         let focus = self
-            .collab
+            .panels
             .sets
             .focus
             .get_or_insert_with(|| cx.focus_handle())
@@ -629,7 +629,7 @@ impl Workspace {
         let current = keys
             .iter()
             .position(|k| Some(*k) == self.key_at(self.active));
-        let drag = self.collab.sets.drag.filter(|d| d.moved);
+        let drag = self.panels.sets.drag.filter(|d| d.moved);
         let view = cx.entity();
         let list = uniform_list("image-set", count, move |range, w, cx| {
             range
@@ -727,7 +727,7 @@ impl Workspace {
                         .on_mouse_down(MouseButton::Left, move |e, _, cx| {
                             let at = e.position;
                             press.update(cx, |a, _| {
-                                a.collab.sets.drag = Some(Drag {
+                                a.panels.sets.drag = Some(Drag {
                                     key,
                                     from: j,
                                     to: j,
@@ -743,13 +743,13 @@ impl Workspace {
                 })
                 .collect::<Vec<_>>()
         })
-        .track_scroll(&self.collab.sets.scroll)
+        .track_scroll(&self.panels.sets.scroll)
         .flex_1()
         .min_h_0()
         .px(px(8.))
         .pt(px(10.));
         // While a picture is dragged, the window's pointer moves it, past the list's edges too.
-        let dragging = self.collab.sets.drag.is_some();
+        let dragging = self.panels.sets.drag.is_some();
         let ws = cx.entity();
         let watcher = canvas(
             |_, _, _| (),
@@ -776,7 +776,7 @@ impl Workspace {
         )
         .absolute()
         .size_0();
-        let exporting = self.collab.sets.exporting;
+        let exporting = self.panels.sets.exporting;
         let panel = col()
             .flex_1()
             .min_h_0()

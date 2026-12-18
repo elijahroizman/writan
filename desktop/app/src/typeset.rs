@@ -768,7 +768,6 @@ impl Workspace {
                     .find(|d| *d > delay)
                     .unwrap_or(PREVIEW_DELAYS[0]);
                 self.save_preferences();
-                self.menu = "Settings".into()
             }
             _ if cmd.starts_with("TeX variant ") => {
                 self.menu = TEX_INSTALL.into();
@@ -1284,7 +1283,7 @@ impl Workspace {
                         app.tex.status = Some(status);
                         app.tex.removal = None;
                         if app.menu == TEX_REMOVE {
-                            app.menu = "Settings".into();
+                            app.menu.clear();
                         }
                     }
                     Err(e) => app.tex.error = Some(e),

@@ -104,12 +104,12 @@ impl Workspace {
         let sheet = s.sheets()[sel.sheet].name.clone();
         let was_dirty = s.is_dirty();
         let generation = self
-            .collab
+            .panels
             .range_history
             .as_ref()
             .map_or(0, |h| h.generation)
             + 1;
-        self.collab.range_history = Some(RangeHistory {
+        self.panels.range_history = Some(RangeHistory {
             key,
             path,
             name,
@@ -127,14 +127,14 @@ impl Workspace {
         cx.notify()
     }
     pub fn close_range_history(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.collab.range_history = None;
+        self.panels.range_history = None;
         self.focus_editor(w, cx);
         cx.notify()
     }
 
     /// Reads each version's state of the range, newest first, showing what is known as it goes.
     fn read_range_versions(&mut self, cx: &mut Context<Self>) {
-        let Some(h) = self.collab.range_history.as_mut() else {
+        let Some(h) = self.panels.range_history.as_mut() else {
             return;
         };
         h.generation += 1;
@@ -153,7 +153,7 @@ impl Workspace {
         let key = path.to_string_lossy().into_owned();
         let versions = writan_history::list(&root, key.clone()).unwrap_or_default();
         let current = move |app: &Workspace| {
-            app.collab
+            app.panels
                 .range_history
                 .as_ref()
                 .is_some_and(|h| h.generation == generation)
@@ -201,7 +201,7 @@ impl Workspace {
                         if !current(app) {
                             return false;
                         }
-                        let h = app.collab.range_history.as_mut().unwrap();
+                        let h = app.panels.range_history.as_mut().unwrap();
                         h.index = h.index.min(changes.len().saturating_sub(1));
                         h.changes = Some(changes);
                         h.read = (!last).then_some((i + 1, versions.len()));
@@ -216,7 +216,7 @@ impl Workspace {
             if versions.is_empty() {
                 let _ = this.update(cx, |app, cx| {
                     if current(app) {
-                        let h = app.collab.range_history.as_mut().unwrap();
+                        let h = app.panels.range_history.as_mut().unwrap();
                         h.changes = Some(vec![]);
                         h.read = None;
                     }
@@ -228,7 +228,7 @@ impl Workspace {
     }
 
     fn restore_range_change(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(h) = self.collab.range_history.as_mut() else {
+        let Some(h) = self.panels.range_history.as_mut() else {
             return;
         };
         let Some((version, Some(_), _)) = h.changes.as_ref().and_then(|c| c.get(h.index)).cloned()
@@ -263,7 +263,7 @@ impl Workspace {
             (Err(e), _) => Err(e),
             (_, None) => Err("The workbook isn’t open any more.".into()),
         };
-        let h = self.collab.range_history.as_mut().unwrap();
+        let h = self.panels.range_history.as_mut().unwrap();
         h.busy = false;
         match result {
             Ok(()) => self.focus_editor(w, cx),
@@ -278,7 +278,7 @@ impl Workspace {
     pub fn range_history_panel(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let key = tab_key(self.tabs.get(self.active)?);
         let dirty = self.sheet_ref().map(|s| s.is_dirty())?;
-        let h = self.collab.range_history.as_mut()?;
+        let h = self.panels.range_history.as_mut()?;
         if h.key != key {
             return None;
         }
@@ -288,7 +288,7 @@ impl Workspace {
         if saved {
             self.read_range_versions(cx);
         }
-        let h = self.collab.range_history.as_ref()?;
+        let h = self.panels.range_history.as_ref()?;
         let shown = Range {
             start: h.range.start,
             end: CellRef::new(
@@ -510,7 +510,7 @@ impl Workspace {
                                 who_short(v)
                             }))
                             .on_click(cx.listener(move |a, _, _, cx| {
-                                if let Some(h) = a.collab.range_history.as_mut() {
+                                if let Some(h) = a.panels.range_history.as_mut() {
                                     h.index = k;
                                     h.message = None;
                                 }

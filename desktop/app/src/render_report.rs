@@ -114,7 +114,7 @@ impl Workspace {
         });
         let focus = cx.focus_handle();
         note.focus_handle(cx).focus(w, cx);
-        self.collab.report = Some(ReportDialog { phase, note, focus });
+        self.panels.report = Some(ReportDialog { phase, note, focus });
         cx.notify()
     }
 
@@ -192,7 +192,7 @@ impl Workspace {
     }
 
     fn send_report(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(d) = self.collab.report.as_mut() else {
+        let Some(d) = self.panels.report.as_mut() else {
             return;
         };
         let note: String = d.note.read(cx).value().trim().chars().take(1000).collect();
@@ -219,7 +219,7 @@ impl Workspace {
             })
             .await;
             let _ = this.update(cx, |app, cx| {
-                let Some(d) = app.collab.report.as_mut() else {
+                let Some(d) = app.panels.report.as_mut() else {
                     return;
                 };
                 let phase = std::mem::replace(&mut d.phase, Phase::Sent);
@@ -236,19 +236,19 @@ impl Workspace {
 
     fn close_report(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if matches!(
-            self.collab.report.as_ref().map(|d| &d.phase),
+            self.panels.report.as_ref().map(|d| &d.phase),
             Some(Phase::Sending(_))
         ) {
             return;
         }
-        self.collab.report = None;
+        self.panels.report = None;
         self.focus_editor(w, cx);
         cx.notify()
     }
 
     /// The dialog over the window, while it's open.
     pub fn report_layer(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let d = self.collab.report.as_ref()?;
+        let d = self.panels.report.as_ref()?;
         let muted = tc().fg_muted;
         let p = match &d.phase {
             Phase::Ready(p) | Phase::Sending(p) | Phase::Error(_, Some(p)) => Some(p),

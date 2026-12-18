@@ -70,7 +70,6 @@ impl Workspace {
             }
         }
         let tab = &self.tabs[self.active];
-        w.set_window_title(&format!("{} — Writan", tab.title()));
         let File::Other(n) = tab else { unreachable!() };
         let Model::Source {
             state,

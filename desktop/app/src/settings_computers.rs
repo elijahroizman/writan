@@ -46,7 +46,7 @@ impl Workspace {
                 client::run(async { Ok::<_, String>(remote::remote_status().await) }).await;
             let _ = this.update(cx, |app, cx| {
                 if let Ok(s) = status {
-                    app.collab.computers_page.status = Some(s);
+                    app.panels.computers_page.status = Some(s);
                 }
                 cx.notify()
             });
@@ -66,7 +66,7 @@ impl Workspace {
             let r = client::run(job).await;
             let _ = this.update_in(cx, |app, w, cx| {
                 match r {
-                    Ok(s) => app.collab.computers_page.status = Some(s),
+                    Ok(s) => app.panels.computers_page.status = Some(s),
                     Err(e) => {
                         let ask = crate::prompt::Ask::error(what).message(e).cancel("OK");
                         app.ask(ask, w, cx, |_, _, _, _| {});
@@ -79,7 +79,7 @@ impl Workspace {
     }
     fn edit_computer_name(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let now = self
-            .collab
+            .panels
             .computers_page
             .status
             .as_ref()
@@ -91,15 +91,15 @@ impl Workspace {
             _ => {}
         });
         input.focus_handle(cx).focus(w, cx);
-        self.collab.computers_page.name = Some((input, sub));
+        self.panels.computers_page.name = Some((input, sub));
     }
     fn save_computer_name(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some((input, _)) = self.collab.computers_page.name.take() else {
+        let Some((input, _)) = self.panels.computers_page.name.take() else {
             return;
         };
         let next = input.read(cx).value().trim().to_owned();
         let was = self
-            .collab
+            .panels
             .computers_page
             .status
             .as_ref()
@@ -116,7 +116,7 @@ impl Workspace {
     }
     fn add_shared_folder(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let folders = self
-            .collab
+            .panels
             .computers_page
             .status
             .as_ref()
@@ -149,7 +149,7 @@ impl Workspace {
     }
 
     pub fn settings_computers(&self, cx: &Context<Self>) -> Div {
-        let page = &self.collab.computers_page;
+        let page = &self.panels.computers_page;
         let fresh = page
             .seen
             .get()
@@ -327,13 +327,13 @@ impl Workspace {
         });
         typed.focus_handle(cx).focus(w, cx);
         let generation = self
-            .collab
+            .panels
             .computers_page
             .adding
             .as_ref()
             .map_or(0, |p| p.generation)
             + 1;
-        self.collab.computers_page.adding = Some(Pairing {
+        self.panels.computers_page.adding = Some(Pairing {
             code: None,
             asks: vec![],
             typed,
@@ -346,7 +346,7 @@ impl Workspace {
         });
         let (send, mut events) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
         let current = move |app: &Workspace| {
-            app.collab
+            app.panels
                 .computers_page
                 .adding
                 .as_ref()
@@ -358,7 +358,7 @@ impl Workspace {
                 if !current(app) {
                     return;
                 }
-                let p = app.collab.computers_page.adding.as_mut().unwrap();
+                let p = app.panels.computers_page.adding.as_mut().unwrap();
                 match shown {
                     Ok(s) => p.code = Some(s.code),
                     Err(e) => p.error = Some(e),
@@ -370,7 +370,7 @@ impl Workspace {
                     if !current(app) {
                         return false;
                     }
-                    let p = app.collab.computers_page.adding.as_mut().unwrap();
+                    let p = app.panels.computers_page.adding.as_mut().unwrap();
                     match e["type"].as_str() {
                         Some("request") => {
                             if let Some(r) = e["request"].as_str() {
@@ -417,7 +417,7 @@ impl Workspace {
                     if !current(app) {
                         return false;
                     }
-                    app.collab.computers_page.adding.as_mut().unwrap().offers = offers;
+                    app.panels.computers_page.adding.as_mut().unwrap().offers = offers;
                     cx.notify();
                     true
                 });
@@ -432,7 +432,7 @@ impl Workspace {
         .detach();
     }
     pub fn close_pairing(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.collab.computers_page.adding.take().is_some() {
+        if self.panels.computers_page.adding.take().is_some() {
             pair::remote_pair_stop();
         }
         self.load_computers(cx);
@@ -440,7 +440,7 @@ impl Workspace {
         cx.notify()
     }
     fn pair_with_code(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.collab.computers_page.adding.as_ref() else {
+        let Some(p) = self.panels.computers_page.adding.as_ref() else {
             return;
         };
         let digits: String = p
@@ -461,7 +461,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(p) = self.collab.computers_page.adding.as_mut() else {
+        let Some(p) = self.panels.computers_page.adding.as_mut() else {
             return;
         };
         if p.busy {
@@ -474,7 +474,7 @@ impl Workspace {
             let r = client::run(pair::remote_pair_join(code, invite)).await;
             let _ = this.update(cx, |app, cx| {
                 if let Some(p) = app
-                    .collab
+                    .panels
                     .computers_page
                     .adding
                     .as_mut()
@@ -494,7 +494,7 @@ impl Workspace {
 
     /// The Add a computer dialog, over the window.
     pub fn pairing_layer(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let p = self.collab.computers_page.adding.as_ref()?;
+        let p = self.panels.computers_page.adding.as_ref()?;
         let mut body = div()
             .flex()
             .flex_col()
@@ -556,7 +556,7 @@ impl Workspace {
                             cx,
                             on(move |app, _, cx| {
                                 pair::remote_pair_answer(deny.clone(), false);
-                                if let Some(p) = app.collab.computers_page.adding.as_mut() {
+                                if let Some(p) = app.panels.computers_page.adding.as_mut() {
                                     p.asks.retain(|(x, _)| *x != deny);
                                 }
                                 cx.notify()
@@ -570,7 +570,7 @@ impl Workspace {
                             cx,
                             on(move |app, _, cx| {
                                 pair::remote_pair_answer(allow.clone(), true);
-                                if let Some(p) = app.collab.computers_page.adding.as_mut() {
+                                if let Some(p) = app.panels.computers_page.adding.as_mut() {
                                     p.asks.retain(|(x, _)| *x != allow);
                                 }
                                 cx.notify()

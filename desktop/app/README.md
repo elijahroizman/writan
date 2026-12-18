@@ -168,9 +168,9 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   address of its tab and checks the picture's bytes before it writes, so a
   closed or replaced document is never written to. Its autosave chip says
   "Save to <document>", or "In <document>" once saved.
-- In dark mode, Word pages are drawn dark (`src/word_dark.rs`, a port of
-  main's `pageColorMap.ts`). Only `paint.rs` maps the colors, so print, PDF
-  export, saving and sharing keep the real ones. The OS appearance decides
+- In dark mode, Word and PDF pages are drawn dark (`src/word_dark.rs`, a port
+  of main's `pageColorMap.ts`). Only the painters map the colors, so print,
+  PDF export, saving and sharing keep the real ones. The OS appearance decides
   dark mode, and the "Dark pages in dark mode" setting is `real_pages` in the
   preferences.
 - Sheets use the view model in `crates/office-sheets`. Ctrl+Arrow stops at
@@ -180,7 +180,8 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   `src/sheet_ui.rs` the grid, its overlays and the inspector,
   `src/sheet_formula.rs` formula suggestions and pointing, `src/sheet_ime.rs`
   typing through input methods and `src/sheet_pdf.rs` the PDF pages.
-- `src/prompt.rs` draws dialogs on Linux, which has none of its own.
+- `src/prompt.rs` draws questions and alerts in the window on every OS, as
+  main's dialogs do, in place of the system's message boxes.
 - Slides use the view model in `crates/office-slides`. `src/slides.rs` holds
   the typed `SlideCmd` commands and dialogs, `src/slides_canvas.rs` the
   canvas, handles, gestures and zoom, `src/slides_keys.rs` keys and input
@@ -244,6 +245,19 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   dialogs, sharing and pairing, OCR, updates, themes and TeX.
   `desktop/history` stores file versions, and `desktop/spelling` wraps the
   platform spell checkers.
+- Spelling: Word (`src/word_spelling.rs`), slides and their fields
+  (`src/slides_spelling.rs`) and Markdown (`src/markdown.rs`) underline
+  misspelled words once typing pauses. All of them split text into words with
+  `word_spelling::words_in` and ask the checker through `src/spelling.rs`,
+  which also holds View › Check spelling. Linux checks on a background
+  thread, Windows on its checker's own thread and macOS on the UI thread.
+- Themes come from the themes folder and, on Omarchy, its current palette
+  (`src/appearance.rs`). Writan reads them again when its window comes to the
+  front and the folder changed, and polls Omarchy's palette every 2 seconds.
+- `src/folders.rs` is the folder sidebar. Its rows are built again only when
+  the listing, the open folders or the filter's results change, and only the
+  rows on screen are drawn. The filter walks the folder on a background
+  thread.
 - `src/recovery.rs` writes recovery copies of unsaved tabs two seconds after
   an edit and removes them when a tab closes clean. A Word tab writes its file
   whole once, then appends the engine's journal of changes beside it, and
@@ -251,8 +265,8 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
 - `src/autosave.rs` saves a dirty tab that has a file a few seconds after the
   last edit (Settings, 1 to 30 s) and at least every 30 s, as main's
   autosave does. Closing a tab or quitting saves what it covers first. The
-  title bar shows where the tab saves, or why it doesn't. Main's per-kind
-  autosave switches are missing.
+  title bar shows where the tab saves, or why it doesn't. Settings ›
+  Autosave can leave a kind of file to Save, as on main.
 
 ## Patched GPUI
 
@@ -281,8 +295,8 @@ on `main` with real files before a release.
   uncovers in strips and dissolve in squares.
 - PDF: field and text-box text is Latin only (Helvetica). Multi-select list
   fields are not editable. Saving a signed PDF invalidates its signature.
-  Extraction does not redact. Pages have no dark colors because the app has
-  no dark theme yet. Text recognition on Linux needs the `tesseract` command.
+  Extraction does not redact. Text recognition on Linux needs the `tesseract`
+  command.
   PDF to Word keeps drawings out rather than turning them into pictures.
 - Pictures: Copy picture reaches other apps on Windows and macOS. GPUI's X11
   clipboard writes text only. HEIC on Linux needs libheif's HEVC plugin.

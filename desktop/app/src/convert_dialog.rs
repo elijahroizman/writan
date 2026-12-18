@@ -117,12 +117,12 @@ fn key_of(f: &File) -> usize {
 impl Workspace {
     pub fn open_convert(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.menu.clear();
-        self.collab
+        self.panels
             .convert_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone()
             .focus(w, cx);
-        self.collab.convert = Some(ConvertDialog::Convert {
+        self.panels.convert = Some(ConvertDialog::Convert {
             index: 0,
             save: false,
             busy: None,
@@ -156,12 +156,12 @@ impl Workspace {
             }
         })
         .detach();
-        self.collab
+        self.panels
             .convert_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone()
             .focus(w, cx);
-        self.collab.convert = Some(ConvertDialog::Bundle {
+        self.panels.convert = Some(ConvertDialog::Bundle {
             chosen: order.iter().copied().collect(),
             order,
             name,
@@ -171,7 +171,7 @@ impl Workspace {
         cx.notify()
     }
     fn close_convert(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.collab.convert = None;
+        self.panels.convert = None;
         self.focus_editor(w, cx);
         cx.notify()
     }
@@ -180,7 +180,7 @@ impl Workspace {
     fn run_convert(&mut self, format: &'static str, w: &mut Window, cx: &mut Context<Self>) {
         let Some(ConvertDialog::Convert {
             save, busy, error, ..
-        }) = self.collab.convert.as_mut()
+        }) = self.panels.convert.as_mut()
         else {
             return;
         };
@@ -200,7 +200,7 @@ impl Workspace {
         match result {
             Err(e) => {
                 if let Some(ConvertDialog::Convert { busy, error, .. }) =
-                    self.collab.convert.as_mut()
+                    self.panels.convert.as_mut()
                 {
                     *busy = None;
                     *error = Some(e.to_string());
@@ -217,7 +217,7 @@ impl Workspace {
                                 Ok(()) => return app.close_convert(w, cx),
                                 Err(e) => {
                                     if let Some(ConvertDialog::Convert { error, .. }) =
-                                        app.collab.convert.as_mut()
+                                        app.panels.convert.as_mut()
                                     {
                                         *error = Some(e.to_string())
                                     }
@@ -227,7 +227,7 @@ impl Workspace {
                             _ => {}
                         }
                         if let Some(ConvertDialog::Convert { busy, .. }) =
-                            app.collab.convert.as_mut()
+                            app.panels.convert.as_mut()
                         {
                             *busy = None;
                         }
@@ -239,12 +239,12 @@ impl Workspace {
             Ok(bytes) => match File::from_bytes(None, &name, Some(bytes.into()), w, cx) {
                 Ok(mut f) => {
                     f.require_save_as();
-                    self.collab.convert = None;
+                    self.panels.convert = None;
                     self.show(f, w, cx);
                 }
                 Err(e) => {
                     if let Some(ConvertDialog::Convert { busy, error, .. }) =
-                        self.collab.convert.as_mut()
+                        self.panels.convert.as_mut()
                     {
                         *busy = None;
                         *error = Some(e.to_string());
@@ -295,7 +295,7 @@ impl Workspace {
             return;
         };
         let result = tab.markdown(cx);
-        let Some(ConvertDialog::Convert { copied, error, .. }) = self.collab.convert.as_mut()
+        let Some(ConvertDialog::Convert { copied, error, .. }) = self.panels.convert.as_mut()
         else {
             return;
         };
@@ -308,7 +308,7 @@ impl Workspace {
                         .timer(std::time::Duration::from_millis(450))
                         .await;
                     let _ = this.update(cx, |app, cx| {
-                        app.collab.convert = None;
+                        app.panels.convert = None;
                         cx.notify()
                     });
                 })
@@ -326,7 +326,7 @@ impl Workspace {
             name,
             busy,
             ..
-        }) = self.collab.convert.as_ref()
+        }) = self.panels.convert.as_ref()
         else {
             return;
         };
@@ -378,7 +378,7 @@ impl Workspace {
         let bytes = match result {
             Ok(b) => b,
             Err(e) => {
-                if let Some(ConvertDialog::Bundle { error, .. }) = self.collab.convert.as_mut() {
+                if let Some(ConvertDialog::Bundle { error, .. }) = self.panels.convert.as_mut() {
                     *error = Some(e.to_string());
                 }
                 return cx.notify();
@@ -395,7 +395,7 @@ impl Workspace {
                         Ok(()) => app.close_convert(w, cx),
                         Err(e) => {
                             if let Some(ConvertDialog::Bundle { error, .. }) =
-                                app.collab.convert.as_mut()
+                                app.panels.convert.as_mut()
                             {
                                 *error = Some(e.to_string());
                             }
@@ -410,7 +410,7 @@ impl Workspace {
         match File::from_bytes(None, &file_name, Some(bytes.into()), w, cx) {
             Ok(mut f) => {
                 f.require_save_as();
-                self.collab.convert = None;
+                self.panels.convert = None;
                 self.show(f, w, cx);
             }
             Err(e) => self.status = e.to_string(),
@@ -424,7 +424,7 @@ impl Workspace {
             cx.stop_propagation();
             return self.close_convert(w, cx);
         }
-        let Some(ConvertDialog::Convert { index, busy, .. }) = self.collab.convert.as_mut() else {
+        let Some(ConvertDialog::Convert { index, busy, .. }) = self.panels.convert.as_mut() else {
             return;
         };
         let Some(tab) = self.tabs.get(self.active) else {
@@ -455,7 +455,7 @@ impl Workspace {
 
     /// The dialog over the window, while it's open.
     pub fn convert_layer(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let dialog = self.collab.convert.as_ref()?;
+        let dialog = self.panels.convert.as_ref()?;
         let muted = tc().fg_muted;
         let tag = |text: String| {
             div()
@@ -596,7 +596,7 @@ impl Workspace {
                                 .when(busy.is_some(), |d| d.opacity(0.5))
                                 .on_mouse_move(cx.listener(move |a, _, _, cx| {
                                     if let Some(ConvertDialog::Convert { index, .. }) =
-                                        a.collab.convert.as_mut()
+                                        a.panels.convert.as_mut()
                                         && *index != i
                                     {
                                         *index = i;
@@ -648,7 +648,7 @@ impl Workspace {
                         .child(label)
                         .on_click(cx.listener(move |a, _, _, cx| {
                             if let Some(ConvertDialog::Convert { save, .. }) =
-                                a.collab.convert.as_mut()
+                                a.panels.convert.as_mut()
                             {
                                 *save = to;
                             }
@@ -740,7 +740,7 @@ impl Workspace {
                                 .when(enabled, |d| {
                                     d.on_click(cx.listener(move |a, _, _, cx| {
                                         if let Some(ConvertDialog::Bundle { order, .. }) =
-                                            a.collab.convert.as_mut()
+                                            a.panels.convert.as_mut()
                                             && let Some(at) = order.iter().position(|x| *x == k)
                                         {
                                             let to = (at as isize + to)
@@ -807,7 +807,7 @@ impl Workspace {
                                         )
                                         .on_click(cx.listener(move |a, _, _, cx| {
                                             if let Some(ConvertDialog::Bundle { chosen, .. }) =
-                                                a.collab.convert.as_mut()
+                                                a.panels.convert.as_mut()
                                                 && !chosen.remove(&k)
                                             {
                                                 chosen.insert(k);
@@ -926,7 +926,7 @@ impl Workspace {
             .pt(px(80.))
             .bg(tc().scrim)
             .occlude()
-            .when_some(self.collab.convert_focus.as_ref(), |d, f| d.track_focus(f))
+            .when_some(self.panels.convert_focus.as_ref(), |d, f| d.track_focus(f))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|a, _, w, cx| a.close_convert(w, cx)),

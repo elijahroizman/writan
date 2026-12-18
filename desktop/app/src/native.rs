@@ -156,26 +156,6 @@ impl Workspace {
         cx.notify()
     }
 
-    pub fn native_apply(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.slide_apply(w, cx) {
-            return;
-        }
-        let Some((name, a, b)) = &self.dialog else {
-            return;
-        };
-        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
-            return;
-        };
-        let text = a.read(cx).value();
-        let by = b.as_ref().map(|v| v.read(cx).value()).unwrap_or_default();
-        if let Err(err) = n.apply(name, &text, &by) {
-            self.status = err.to_string()
-        } else {
-            self.dialog = None;
-            self.focus_editor(w, cx)
-        }
-        cx.notify()
-    }
     pub fn native_key(&mut self, k: &Keystroke, w: &mut Window, cx: &mut Context<Self>) {
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return;
@@ -201,44 +181,12 @@ impl Workspace {
             self.slide_key(k, w, cx);
             return;
         }
-        if matches!(n.model, Model::Picture(_)) {
-            if self.picture_key(k, w, cx) {
-                cx.stop_propagation();
-            }
-            return;
+        if self.picture_key(k, w, cx) {
+            cx.stop_propagation();
         }
-        let key = k.key.as_str();
-        let primary = k.modifiers.platform || k.modifiers.control;
-        let cmd = if primary {
-            match key {
-                "c" => "Copy",
-                "x" => "Cut",
-                "v" => "Paste",
-                "z" if k.modifiers.shift => "Redo",
-                "z" => "Undo",
-                "y" => "Redo",
-                "b" => "Bold",
-                "i" => "Italic",
-                "u" => "Underline",
-                "d" => "Duplicate",
-                "a" => "Select All",
-                _ => return,
-            }
-        } else {
-            match key {
-                "left" | "pageup" | "up" => "Previous",
-                "right" | "pagedown" | "down" => "Next",
-                _ => return,
-            }
-        };
-        self.action(cmd, w, cx);
-        cx.stop_propagation();
     }
 }
 impl Native {
-    fn apply(&mut self, _name: &str, _text: &str, _by: &str) -> Result<()> {
-        bail!("Unavailable command")
-    }
     fn command(&mut self, cmd: &str, _cx: &mut App) -> Result<()> {
         match cmd {
             "Plus" | "Minus" if matches!(self.model, Model::Slides(_)) => {

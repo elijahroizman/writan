@@ -268,19 +268,6 @@ pub struct Collab {
     /// This app's agents' copies, by client: they show by their own name here.
     pub own_agents: HashSet<String>,
     pub agents: agents::Agents,
-    /// Settings › AI agents' checks and buttons.
-    pub ai_page: crate::ui::settings_ai::AiPage,
-    /// The Convert or Bundle PDF dialog, while it's open, and what has the keys then.
-    pub convert: Option<crate::convert_dialog::ConvertDialog>,
-    pub convert_focus: Option<FocusHandle>,
-    /// Version history for kinds other than Word, while it's open.
-    pub versions: Option<crate::version_panel::Panel>,
-    /// One range of cells' history, in place of a workbook's inspector.
-    pub range_history: Option<crate::range_history::RangeHistory>,
-    pub report: Option<crate::render_report::ReportDialog>,
-    pub sets: crate::image_set::Sets,
-    /// Settings › Other computers, and its pairing dialog.
-    pub computers_page: crate::ui::settings_computers::ComputersPage,
     /// Each live shared tab, by client, for the usage events (main's followCollab).
     sessions: HashMap<String, Session>,
 }

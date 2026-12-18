@@ -76,7 +76,7 @@ impl Workspace {
             ))
             .ok();
             let _ = this.update(cx, |app, cx| {
-                let page = &mut app.collab.ai_page;
+                let page = &mut app.panels.ai_page;
                 page.installed = installed;
                 page.tailnet = Some(tailnet);
                 page.cli = cli;
@@ -93,8 +93,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let url = self.collab.agents.local.clone().unwrap_or_default();
-        self.collab.ai_page.busy.insert(id, what);
-        self.collab.ai_page.errors.remove(id);
+        self.panels.ai_page.busy.insert(id, what);
+        self.panels.ai_page.errors.remove(id);
         cx.spawn_in(w, async move |this, cx| {
             let result = if what == "connect" {
                 client::run(writan_services::agents::agents_install_mcp(id.into(), url)).await
@@ -102,9 +102,9 @@ impl Workspace {
                 client::run(writan_services::agents::agents_remove(id.into())).await
             };
             let _ = this.update_in(cx, |app, _, cx| {
-                app.collab.ai_page.busy.remove(id);
+                app.panels.ai_page.busy.remove(id);
                 if let Err(e) = result {
-                    app.collab.ai_page.errors.insert(id, e);
+                    app.panels.ai_page.errors.insert(id, e);
                 }
                 app.refresh_ai_page(cx);
                 cx.notify()
@@ -130,21 +130,21 @@ impl Workspace {
     }
     fn copy_ai(&mut self, what: &'static str, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.collab.ai_page.copied = Some(what);
+        self.panels.ai_page.copied = Some(what);
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(1500))
                 .await;
             let _ = this.update(cx, |app, cx| {
-                app.collab.ai_page.copied = None;
+                app.panels.ai_page.copied = None;
                 cx.notify()
             });
         })
         .detach();
     }
     fn set_tailnet(&mut self, turn_on: bool, w: &mut Window, cx: &mut Context<Self>) {
-        self.collab.ai_page.tailnet_busy = true;
-        self.collab.ai_page.tailnet_error = None;
+        self.panels.ai_page.tailnet_busy = true;
+        self.panels.ai_page.tailnet_error = None;
         let services = writan_services::Services::new(|event, data| {
             if event == "tailnet-auth-url"
                 && let Some(url) = data.as_str()
@@ -163,7 +163,7 @@ impl Workspace {
         cx.spawn_in(w, async move |this, cx| {
             let r = client::run(collab::agents_tailnet_set(services, turn_on)).await;
             let _ = this.update(cx, |app, cx| {
-                let page = &mut app.collab.ai_page;
+                let page = &mut app.panels.ai_page;
                 page.tailnet_busy = false;
                 match r {
                     Ok(t) => page.tailnet = Some(t),
@@ -175,14 +175,14 @@ impl Workspace {
         .detach();
     }
     fn install_command(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.collab.ai_page.cli_busy = true;
+        self.panels.ai_page.cli_busy = true;
         cx.spawn_in(w, async move |this, cx| {
             let r = client::run(writan_services::cli::cli_install(
                 writan_services::Services::new(|_, _| {}),
             ))
             .await;
             let _ = this.update_in(cx, |app, w, cx| {
-                app.collab.ai_page.cli_busy = false;
+                app.panels.ai_page.cli_busy = false;
                 if let Err(e) = r {
                     let ask = crate::prompt::Ask::error("Couldn’t install the command")
                         .message(e)
@@ -201,7 +201,7 @@ impl Workspace {
         a: &'static crate::sharing::agents::Agent,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let page = &self.collab.ai_page;
+        let page = &self.panels.ai_page;
         let (connected, present) = page.installed.get(a.id).copied().unwrap_or((false, true));
         let busy = page.busy.get(a.id).copied();
         let hint = page
@@ -272,7 +272,7 @@ impl Workspace {
     }
 
     pub fn settings_ai(&self, cx: &Context<Self>) -> Div {
-        let page = &self.collab.ai_page;
+        let page = &self.panels.ai_page;
         // Opened again: check everything again.
         let fresh = page
             .seen
@@ -502,7 +502,7 @@ impl Workspace {
     /// The first-run setup's AI agents step: each agent with its Connect button, as main's
     /// Setup.tsx AgentsStep. Agents are on from the first start, as on main.
     pub fn setup_agents(&self, cx: &Context<Self>) -> Div {
-        let page = &self.collab.ai_page;
+        let page = &self.panels.ai_page;
         let fresh = page
             .seen
             .get()

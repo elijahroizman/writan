@@ -39,10 +39,8 @@ impl Workspace {
                 self.menu = cmd.into();
                 return;
             }
-            "About" => {
-                self.status = "Writan · 1.1.0".into();
-                return;
-            }
+            // Settings › About shows the version and the build.
+            "About" => return self.open_settings(Some(ui::settings::Page::About), w, cx),
             "PanelLeft" | "PanelRight" | "Outline" | "Inspector" => {
                 let i = usize::from(matches!(cmd, "PanelRight" | "Inspector"));
                 let width = w.viewport_size().width;
@@ -74,25 +72,9 @@ impl Workspace {
             _ => {}
         }
         if let Some((menu, name)) = cmd.split_once(':')
-            && matches!(
-                menu,
-                "File"
-                    | "New menu"
-                    | "View"
-                    | "Help"
-                    | "Share"
-                    | "Hosting"
-                    | "Guest"
-                    | "Connecting"
-            )
+            && matches!(menu, "File" | "New menu" | "View" | "Help")
         {
             return self.action(name, w, cx);
-        }
-        if let Some(i) = cmd
-            .strip_prefix("Recent ")
-            .and_then(|s| s.parse::<usize>().ok())
-        {
-            return self.open(vec![self.prefs.recent[i].clone()], w, cx);
         }
         if matches!(self.tabs.get(self.active), Some(File::Other(_))) {
             self.native_command(cmd, w, cx);
@@ -228,8 +210,9 @@ impl Workspace {
         if self.apply_computer_dialog(w, cx) {
             return;
         }
+        // Slides are the other kind with fields in this dialog.
         if matches!(self.tabs.get(self.active), Some(File::Other(_))) {
-            self.native_apply(w, cx);
+            self.slide_apply(w, cx);
             return;
         }
         let Some((name, first, second)) = &self.dialog else {
