@@ -105,9 +105,9 @@ pub struct Picture<S> {
     pub hit: Option<usize>,
     has_form: bool,
     warning: Option<&'static str>,
-    /// Pictures: the decoded original and the picture with every edit made.
+    /// A photo the system decoded (HEIC, AVIF) keeps its pixels, since its
+    /// file is slow to decode again.
     source: Option<Arc<image::RgbaImage>>,
-    work: Option<Arc<image::RgbaImage>>,
     /// Editor state that belongs with this tab: tools, gestures, drafts.
     pub view: crate::pdf_view::View,
 }
@@ -588,9 +588,7 @@ impl<S: Surface> Picture<S> {
                         _ => {
                             let rgba = decode(&data)?.into_rgba8();
                             let dims = rgba.dimensions();
-                            let rgba = Arc::new(rgba);
-                            source = Some(rgba.clone());
-                            (S::rgba((*rgba).clone())?, dims)
+                            (S::rgba(rgba)?, dims)
                         }
                     }
                 }
@@ -629,7 +627,6 @@ impl<S: Surface> Picture<S> {
             hit: None,
             warning,
             source,
-            work: None,
             view: Default::default(),
         })
     }
@@ -714,27 +711,28 @@ impl<S: Surface> Picture<S> {
         )
         .map_err(anyhow::Error::msg)
     }
-    fn source(&mut self) -> Result<Arc<image::RgbaImage>> {
-        if let Some(s) = &self.source {
-            return Ok(s.clone());
+    // The original pixels. Only a photo the system decoded (HEIC, AVIF)
+    // keeps them; others decode their file again when an edit needs them,
+    // which holds one copy of the pixels instead of three.
+    fn decoded(&self) -> Result<image::RgbaImage> {
+        if let Some(source) = &self.source {
+            return Ok((**source).clone());
         }
-        let s = Arc::new(match self.kind.as_str() {
+        match self.kind.as_str() {
             "svg" | "emf" | "wmf" => bail!("This picture is a drawing. Edit a PNG copy."),
-            _ => decode(&self.data)?.into_rgba8(),
-        });
-        self.source = Some(s.clone());
-        Ok(s)
+            _ if self.pdf() => bail!("Select a picture"),
+            _ => Ok(decode(&self.data)?.into_rgba8()),
+        }
     }
     /// The picture with every edit made, as pixels.
     pub fn raster(&self) -> Result<image::DynamicImage> {
-        if let Some(work) = &self.work {
-            return Ok(image::DynamicImage::ImageRgba8((**work).clone()));
+        let mut image = self.decoded()?;
+        for change in &self.changes {
+            if let Change::Picture(e) = change {
+                image = e.apply(image)?;
+            }
         }
-        if let Some(source) = &self.source {
-            return Ok(image::DynamicImage::ImageRgba8((**source).clone()));
-        }
-        ensure!(!self.pdf(), "Select a picture");
-        decode(&self.data)
+        Ok(image::DynamicImage::ImageRgba8(image))
     }
     /// The file's bytes with every edit made.
     pub fn bytes(&self, ext: &str) -> Result<Vec<u8>> {
@@ -1038,39 +1036,36 @@ impl<S: Surface> Picture<S> {
         self.generation = next_generation();
         Ok(())
     }
-    // Pictures: apply the newest edit to the current pixels when it is the
-    // only new one; otherwise start again from the decoded original.
+    // Pictures: replay the edits over the original pixels and show the result.
     fn rebuild(&mut self) -> Result<()> {
-        let source = self.source()?;
-        let edits = self
-            .changes
-            .iter()
-            .map(|c| match c {
-                Change::Picture(e) => Ok(e.clone()),
-                _ => bail!("This edit is only available for PDFs"),
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if edits.is_empty() {
-            self.work = None;
-            (self.image, self.dimensions) = match S::encoded(&self.kind, &self.data) {
-                Some(shown) => (shown, source.dimensions()),
-                None => (S::rgba((*source).clone())?, source.dimensions()),
-            };
+        ensure!(
+            self.changes.iter().all(|c| matches!(c, Change::Picture(_))),
+            "This edit is only available for PDFs"
+        );
+        if self.changes.is_empty()
+            && let Some(shown) = S::encoded(&self.kind, &self.data)
+        {
+            self.image = shown;
+            self.dimensions = self.decoded_size()?;
             return Ok(());
         }
-        let mut work = (*source).clone();
-        for edit in &edits {
-            work = edit.apply(work)?;
-        }
-        self.dimensions = work.dimensions();
-        self.image = S::rgba(work.clone())?;
-        self.work = Some(Arc::new(work));
+        let image = self.raster()?.into_rgba8();
+        self.dimensions = image.dimensions();
+        self.image = S::rgba(image)?;
         Ok(())
+    }
+    fn decoded_size(&self) -> Result<(u32, u32)> {
+        if let Some(source) = &self.source {
+            return Ok(source.dimensions());
+        }
+        Ok(image::ImageReader::new(Cursor::new(&self.data[..]))
+            .with_guessed_format()?
+            .into_dimensions()?)
     }
     /// The picture with its crops and turns but none of its marks, so a
     /// highlighter over a word doesn't hide it from text recognition.
     pub fn plain_picture(&mut self) -> Result<image::RgbaImage> {
-        let mut work = (*self.source()?).clone();
+        let mut work = self.decoded()?;
         for change in &self.changes {
             if let Change::Picture(e) = change
                 && e.moves()
