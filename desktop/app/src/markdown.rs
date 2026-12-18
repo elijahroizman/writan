@@ -577,9 +577,12 @@ fn style() -> TextViewStyle {
 /// Spelling for Markdown and plain text, through the platform's checker as
 /// slide notes have it. Markdown leaves code, addresses and HTML alone, as
 /// main's markdownProse does. A very long file isn't checked, as each change
-/// checks the whole text.
+/// checks the whole text. The source editor draws misspellings only as
+/// diagnostics, so `underline` hands them over after each change; the
+/// editor's context menu asks the same checker for corrections.
+#[derive(Clone)]
 pub struct Spelling {
-    field: crate::slides_spelling::FieldSpelling,
+    field: Rc<crate::slides_spelling::FieldSpelling>,
     markdown: bool,
 }
 const SPELL_LIMIT: usize = 512 << 10;
@@ -590,6 +593,35 @@ impl Spelling {
             field: Default::default(),
             markdown,
         }
+    }
+    /// Underlines the misspelled words, except one being typed at the cursor.
+    pub fn underline(&self, editor: &Entity<EditorState>, cx: &mut App) {
+        use gpui_base::input::{Diagnostic, DiagnosticSeverity, RopeExt};
+        use gpui_component::input::SpellChecker;
+        let (text, cursor, typing) = {
+            let e = editor.read(cx);
+            (e.text().clone(), e.cursor(), e.selected_range().is_empty())
+        };
+        let words = self.misspelled_words(&text.to_string(), cx);
+        editor.update(cx, |e, cx| {
+            let Some(set) = e.diagnostics_mut() else {
+                return;
+            };
+            set.reset(&text);
+            set.extend(
+                words
+                    .into_iter()
+                    .filter(|r| !(typing && r.end == cursor))
+                    .map(|r| {
+                        Diagnostic::new(
+                            text.offset_to_position(r.start)..text.offset_to_position(r.end),
+                            "Misspelled",
+                        )
+                        .with_severity(DiagnosticSeverity::Error)
+                    }),
+            );
+            cx.notify();
+        });
     }
 }
 
@@ -610,6 +642,23 @@ impl gpui_component::input::SpellChecker for Spelling {
     fn learn(&self, word: &str, cx: &mut App) {
         self.field.learn(word, cx)
     }
+}
+
+/// The source editor for prose: its right-click menu offers spelling and
+/// editing, as a browser's does on main, without the code editor's
+/// definition and code action items.
+pub fn prose_editor(state: &Entity<EditorState>) -> gpui_component::input::Editor {
+    let editor = state.clone();
+    gpui_component::input::Editor::new(state).context_menu(move |menu, _, cx| {
+        use gpui_base::input::{Copy, Cut, Paste, SelectAll};
+        let misspelling = editor.read(cx).context_menu_misspelling(cx);
+        gpui_component::input::spelling_context_menu(menu, misspelling.as_ref())
+            .menu("Cut", Box::new(Cut))
+            .menu("Copy", Box::new(Copy))
+            .menu("Paste", Box::new(Paste))
+            .separator()
+            .menu("Select All", Box::new(SelectAll))
+    })
 }
 
 /// Plain base64, for a picture written back into the text.

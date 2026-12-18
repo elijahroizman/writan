@@ -192,7 +192,12 @@ impl Workspace {
                                     let _ = app.update(cx, |_, cx| cx.notify());
                                 });
                             }))
-                            .child(gpui_component::input::Editor::new(state).size_full()),
+                            .child(if typeset.is_none() {
+                                crate::markdown::prose_editor(state)
+                            } else {
+                                gpui_component::input::Editor::new(state)
+                            }
+                            .size_full()),
                     );
                 }
                 if *mode != SourceMode::Edit

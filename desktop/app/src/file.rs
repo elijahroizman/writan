@@ -314,6 +314,8 @@ impl File {
                 let preview = md.then(|| crate::markdown::Preview::new(&value, cx));
                 let stale = preview.as_ref().map(crate::markdown::Preview::stale);
                 let end = value.len();
+                let spelling = (ext != "tex").then(|| crate::markdown::Spelling::new(md));
+                let checker = spelling.clone();
                 let state = cx.new(|cx| {
                     let state = EditorState::new(w, cx)
                         .searchable(true)
@@ -325,13 +327,13 @@ impl File {
                         "txt" => state
                             .language("text")
                             .placeholder("Start typing…")
-                            .spell_checker(crate::markdown::Spelling::new(false)),
+                            .spell_checker(checker.expect("text spelling")),
                         _ => {
                             crate::source_highlight::markdown_language(cx);
                             let mut state = state
                                 .language("markdown")
                                 .placeholder("Start writing…")
-                                .spell_checker(crate::markdown::Spelling::new(true));
+                                .spell_checker(checker.expect("Markdown spelling"));
                             state.set_highlighter_factory(crate::source_highlight::factory(), cx);
                             state
                         }
@@ -341,10 +343,16 @@ impl File {
                 if md && data.is_none() {
                     state.update(cx, |s, cx| s.set_selected_range(end..end, cx));
                 }
-                let changes = cx.subscribe(&state, move |_, _, event: &InputEvent, cx| {
+                if let Some(spelling) = &spelling {
+                    spelling.underline(&state, cx);
+                }
+                let changes = cx.subscribe(&state, move |_, editor, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         if let Some(stale) = &stale {
                             stale.mark();
+                        }
+                        if let Some(spelling) = &spelling {
+                            spelling.underline(&editor, cx);
                         }
                         cx.notify()
                     }
