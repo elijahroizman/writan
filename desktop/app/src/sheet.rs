@@ -2133,13 +2133,18 @@ impl Workspace {
             let message = format!(
                 "A formula refers to its own cell, directly or through other formulas ({name}), so it can\u{2019}t be worked out. It shows 0 until you change or remove it."
             );
-            drop(w.prompt(
+            // Windows closes a native dialog whose answer nobody waits for, so wait.
+            let answer = w.prompt(
                 PromptLevel::Warning,
                 "Circular reference",
                 Some(&message),
-                &["OK"],
+                &[gpui::PromptButton::ok("OK")],
                 cx,
-            ));
+            );
+            cx.background_spawn(async move {
+                answer.await.ok();
+            })
+            .detach();
         }
     }
 
