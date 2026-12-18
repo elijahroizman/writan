@@ -117,10 +117,14 @@ impl Workspace {
         let variant = self.prefs.app_icon.clone();
         let svg = theme::app_icon_svg(&def, mode, &variant, cfg!(target_os = "macos"));
         let key = Some((variant.clone(), svg.clone()));
+        let first = self.themes.app_icon.is_none();
         if self.themes.app_icon == key {
             return;
         }
         self.themes.app_icon = key;
+        if !needs_icon(first, &variant, svg.is_some()) {
+            return;
+        }
         cx.spawn_in(window, async move |_, cx| {
             let png = match svg {
                 Some(svg) => cx
@@ -372,6 +376,13 @@ mod tests {
     }
 }
 
+/// Whether the icon has to be set. At startup the bundled dark tile is already the
+/// executable's and the launcher's, and setting it costs Windows a trip through the
+/// shell's shortcut code.
+fn needs_icon(first: bool, variant: &str, tinted: bool) -> bool {
+    !(first && variant == "dark" && !tinted)
+}
+
 /// The icon as a 512 px PNG.
 fn draw_icon(svg: &str) -> Option<Vec<u8>> {
     let tree = resvg::usvg::Tree::from_str(svg, &Default::default(), &Default::default()).ok()?;
@@ -401,8 +412,17 @@ fn window_owner(window: &Window) -> Option<isize> {
 
 #[cfg(test)]
 mod icon_tests {
-    use super::draw_icon;
+    use super::{draw_icon, needs_icon};
     use crate::theme::{Appearance, app_icon_svg, presets};
+
+    #[test]
+    fn startup_leaves_the_bundled_icon_alone() {
+        assert!(!needs_icon(true, "dark", false));
+        assert!(needs_icon(true, "dark", true));
+        assert!(needs_icon(true, "blue", false));
+        // Going back to the dark tile later replaces the one set before.
+        assert!(needs_icon(false, "dark", false));
+    }
 
     #[test]
     fn a_tinted_theme_draws_its_own_icon_and_writan_keeps_the_bundled_one() {
