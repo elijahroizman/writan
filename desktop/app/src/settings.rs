@@ -729,7 +729,9 @@ impl Workspace {
         let pages = self.matching_pages(cx);
         let mut last: Option<&str> = None;
         for p in &pages {
-            if p.3 != last && p.3.is_some() {
+            if p.3 != last
+                && let Some(group) = p.3
+            {
                 nav = nav.child(
                     div()
                         .pt(px(14.))
@@ -737,7 +739,7 @@ impl Workspace {
                         .px(px(8.))
                         .text_size(px(12.))
                         .text_color(c.fg_faint)
-                        .child(p.3.unwrap()),
+                        .child(group),
                 );
             }
             last = p.3;
@@ -2443,7 +2445,7 @@ impl Workspace {
                         on(move |this, _, cx| {
                             let kind = this.settings.as_ref().map_or("docx", |s| s.sidebar_kind);
                             let mut b = this.prefs.blocks(kind);
-                            if b.hidden.iter().any(|h| *h == toggle) {
+                            if b.hidden.contains(&toggle) {
                                 b.hidden.retain(|h| *h != toggle)
                             } else {
                                 b.hidden.push(toggle.clone())

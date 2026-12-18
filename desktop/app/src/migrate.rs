@@ -392,7 +392,7 @@ mod tests {
             (p.autosave_delay, p.recent_days, p.preview_delay),
             (10, 7, 5)
         );
-        assert_eq!(p.autosave_kinds["pdf"], false);
+        assert!(!p.autosave_kinds["pdf"]);
         assert_eq!(p.app_icon, "blue");
         assert_eq!(p.inspector.order, ["page", "text"]);
         assert_eq!(p.sidebars["pdf"].hidden, ["sign"]);

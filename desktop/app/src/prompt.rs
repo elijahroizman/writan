@@ -13,6 +13,9 @@ use gpui::{
 use std::{collections::VecDeque, rc::Rc};
 use tokio::sync::oneshot;
 
+/// What a dialog's buttons and keys call with the chosen answer.
+type OnAnswer = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Info,
@@ -246,8 +249,7 @@ pub fn layer(window: &Window, cx: &App) -> Option<AnyElement> {
     let id = request.id;
     let ask = request.ask.clone();
     let buttons = request.buttons.clone();
-    let on_answer: Rc<dyn Fn(usize, &mut Window, &mut App)> =
-        Rc::new(move |value, window, cx| answer(id, value, window, cx));
+    let on_answer: OnAnswer = Rc::new(move |value, window, cx| answer(id, value, window, cx));
     Some(draw(
         id as usize,
         &ask,
@@ -300,7 +302,7 @@ fn draw(
     id: usize,
     ask: &Ask,
     buttons: &[FocusHandle],
-    on_answer: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+    on_answer: OnAnswer,
     height: gpui::Pixels,
 ) -> AnyElement {
     let c = theme::c();
@@ -513,7 +515,7 @@ impl gpui::Focusable for Prompt {
 impl Render for Prompt {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let entity = cx.entity().downgrade();
-        let on_answer: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(move |value, _, cx| {
+        let on_answer: OnAnswer = Rc::new(move |value, _, cx| {
             let _ = entity.update(cx, |_, cx| cx.emit(PromptResponse(value)));
         });
         draw(

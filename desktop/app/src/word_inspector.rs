@@ -220,16 +220,6 @@ impl Blocks {
         }
         out
     }
-    /// One kind's blocks to show, in order.
-    pub fn shown_for(
-        &self,
-        defs: &'static [(&'static str, &'static str, Option<&'static str>)],
-    ) -> Vec<&'static str> {
-        self.order_for(defs)
-            .into_iter()
-            .filter(|id| !self.is_hidden(id))
-            .collect()
-    }
     pub fn is_hidden(&self, id: &str) -> bool {
         self.hidden.iter().any(|h| h == id)
     }

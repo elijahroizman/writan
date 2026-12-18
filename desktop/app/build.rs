@@ -157,7 +157,7 @@ fn licenses() -> String {
         let mut files = files_in(&dir);
         if files.is_empty() {
             // A crate in a workspace keeps its license at the repository's root.
-            files = dir.parent().map(|p| files_in(p)).unwrap_or_default();
+            files = dir.parent().map(&files_in).unwrap_or_default();
         }
         let ids: Vec<usize> = files.into_iter().map(&mut text_index).collect();
         packages.push((name, version, license, ids));
