@@ -11,7 +11,7 @@
 // document again without this, so they keep the real colors.
 use gpui::{AnyWindowHandle, Rgba, Window, WindowAppearance};
 use office_engine::display::Item;
-use std::{cell::RefCell, collections::HashMap};
+use std::cell::RefCell;
 
 type Rgb = [f64; 3];
 
@@ -62,15 +62,22 @@ fn whole(c: Rgb) -> Rgb {
     c.map(|v| v.clamp(0., 255.).round())
 }
 
-fn luminance(c: Rgb) -> f64 {
-    let [r, g, b] = c.map(|v| {
-        let s = v / 255.;
+/// Each channel's share of light, by its whole value. Every color measured
+/// here is in whole channels, so 256 values cover them, and painting doesn't
+/// raise a number to a power for every color of every frame.
+static LINEAR: std::sync::LazyLock<[f64; 256]> = std::sync::LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let s = i as f64 / 255.;
         if s <= 0.03928 {
             s / 12.92
         } else {
             ((s + 0.055) / 1.055).powf(2.4)
         }
-    });
+    })
+});
+
+fn luminance(c: Rgb) -> f64 {
+    let [r, g, b] = c.map(|v| LINEAR[v.clamp(0., 255.).round() as usize]);
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
@@ -170,40 +177,16 @@ fn map_rgb(c: Rgb, role: Role) -> Rgb {
     }
 }
 
-thread_local! {
-    /// Mapped colors by role and color, as main keeps them.
-    static MAPPED: RefCell<HashMap<(Role, u32), u32>> = RefCell::new(HashMap::new());
-}
-/// Main's limit. A document uses a few dozen colors.
-const MAX_MAPPED: usize = 4096;
-
 /// A color as the dark page shows it. A see-through color keeps its alpha.
+/// Main keeps mapped colors in a cache. Here a cache of 4,096 colors saved
+/// no measurable paint time, even on a page where every word has its own
+/// color, so each color is mapped as it's drawn.
 pub fn map(c: Rgba, role: Role) -> Rgba {
     if c.a <= 0. {
         return c;
     }
     let rgb = whole([c.r, c.g, c.b].map(|v| f64::from(v) * 255.));
-    let key = (rgb[0] as u32) << 16 | (rgb[1] as u32) << 8 | rgb[2] as u32;
-    let out = MAPPED.with_borrow_mut(|mapped| {
-        if let Some(&out) = mapped.get(&(role, key)) {
-            return out;
-        }
-        if mapped.len() >= MAX_MAPPED {
-            mapped.clear()
-        }
-        let [r, g, b] = map_rgb(rgb, role).map(|v| v as u32);
-        let out = r << 16 | g << 8 | b;
-        mapped.insert((role, key), out);
-        out
-    });
-    rgba(
-        [
-            (out >> 16) as f64,
-            (out >> 8 & 255) as f64,
-            (out & 255) as f64,
-        ],
-        c.a,
-    )
+    rgba(map_rgb(rgb, role), c.a)
 }
 
 /// Whether `item` is a chart, which keeps its real colors.

@@ -114,6 +114,17 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
 - Word uses `WordView` from `crates/office-word` (`src/document.rs`,
   `src/input.rs`). `src/paint.rs` paints the engine's display list, and text
   is measured through GPUI's text system.
+- A Word picture opens in the Images editor in a tab with no file
+  (`src/word_picture.rs`). Saving that tab puts the picture back into the
+  document through `WordView::replace_media`, as one change that undo takes
+  back. The tab finds its document by the address of its `Tab` and checks the
+  picture's bytes before it writes, so a closed or replaced document is never
+  written to.
+- In dark mode, Word pages are drawn dark (`src/word_dark.rs`, a port of
+  main's `pageColorMap.ts`). Only `paint.rs` maps the colors, so print, PDF
+  export, saving and sharing keep the real ones. The OS appearance decides
+  dark mode, and the "Dark pages in dark mode" setting is `real_pages` in the
+  preferences.
 - Sheets use the view model in `crates/office-sheets` (`src/sheet.rs`,
   `src/sheet_ui.rs`).
 - Slides use the view model in `crates/office-slides`. `src/slides.rs` holds

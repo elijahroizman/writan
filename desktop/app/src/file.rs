@@ -372,10 +372,10 @@ impl File {
     ) -> Result<Option<String>> {
         // Save As writes a picture out of a document to a file of its own,
         // apart from the tab, which still goes back into the document.
-        if let (Some(path), Self::Other(n)) = (destination, &mut *self)
-            && n.owner.is_some()
+        if let (Some(path), Self::Other(n)) = (destination, &*self)
+            && let Some(saved) = n.save_picture_copy(path, versions)
         {
-            return storage::save(path, None, &n.bytes(cx)?, versions);
+            return saved;
         }
         let warning = self.write_file(destination, versions, cx)?;
         if destination.is_some() {
@@ -462,6 +462,22 @@ impl Native {
 }
 
 impl Native {
+    /// Save As for a picture out of a Word document: a copy in a file of its
+    /// own. `None` for any other tab.
+    pub fn save_picture_copy(
+        &self,
+        path: &Path,
+        versions: Option<&Path>,
+    ) -> Option<Result<Option<String>>> {
+        let Model::Picture(p) = &self.model else {
+            return None;
+        };
+        self.owner.as_ref()?;
+        Some(
+            p.bytes(&extension(&self.name))
+                .and_then(|bytes| storage::save(path, None, &bytes, versions)),
+        )
+    }
     pub fn mark_saved(&mut self, cx: &App) {
         match &mut self.model {
             Model::Sheet(s) => s.mark_saved(),

@@ -547,6 +547,51 @@ mod tests {
         assert!(!stranger.put_back(&mut another, png.into()));
     }
 
+    /// Save As writes the picture to a file of its own and leaves the tab a
+    /// picture of the document, with its changes still to put back.
+    #[test]
+    fn save_as_writes_a_copy_and_keeps_the_tab_tied_to_its_document() {
+        let png = encode(40, 20, ImageFormat::Png);
+        let mut picture =
+            crate::picture::Picture::<crate::file::PictureImage>::open("png", png.into()).unwrap();
+        picture.command("Rotate right").unwrap();
+        let file = File::Other(Box::new(crate::Native {
+            notes: Default::default(),
+            links: Default::default(),
+            draft: Default::default(),
+            sharing: None,
+            remote: None,
+            model: crate::Model::Picture(Box::new(picture)),
+            name: "Picture in Report.png".into(),
+            path: None,
+            original: None,
+            zoom: 1.,
+            fit: true,
+            pages: None,
+            styles: vec![],
+            origin: Default::default(),
+            offset: (0., 0.),
+            slides: Default::default(),
+            owner: Some(Box::new(Owner {
+                doc: 1,
+                versions: vec![],
+            })),
+        }));
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("copy.png");
+        let File::Other(n) = &file else {
+            unreachable!()
+        };
+        assert_eq!(n.save_picture_copy(&copy, None).unwrap().unwrap(), None);
+        assert_eq!(aspect(&std::fs::read(&copy).unwrap()), Some(2.));
+        assert!(n.owner.is_some() && n.path.is_none());
+        assert_eq!(n.name, "Picture in Report.png");
+        let crate::Model::Picture(p) = &n.model else {
+            unreachable!()
+        };
+        assert!(p.dirty());
+    }
+
     #[test]
     fn other_formats_open_as_png_and_opaque_photos_as_jpeg() {
         let jpeg = encode(8, 8, ImageFormat::Jpeg);
