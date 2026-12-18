@@ -538,16 +538,34 @@ fn note_edits(
         state.update(cx, |s, cx| s.replace("Workspace tset ", w, cx));
         after_paint(w, cx, move |app, w, cx| {
             assert!(app.tabs[index].dirty(cx), "{name} dirty after typing");
-            let misspelled = state
-                .read(cx)
-                .diagnostics()
-                .is_some_and(|d| d.iter().any(|e| e.range.len() == 4));
-            if cfg!(target_os = "linux") {
-                assert!(misspelled, "{name} spelling underlines tset");
-            }
-            reopen(root, index, name, app, w, cx)
+            // Spelling checks once typing pauses.
+            spelled(root, index, name, state, 0, app, w, cx)
         })
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spelled(
+    root: PathBuf,
+    index: usize,
+    name: &'static str,
+    state: Entity<gpui_component::input::EditorState>,
+    frame: usize,
+    app: &mut Workspace,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let misspelled = state
+        .read(cx)
+        .diagnostics()
+        .is_some_and(|d| d.iter().any(|e| e.range.len() == 4));
+    if misspelled || !cfg!(target_os = "linux") {
+        return reopen(root, index, name, app, w, cx);
+    }
+    assert!(frame < 600, "{name} spelling underlines tset");
+    cx.on_next_frame(w, move |app, w, cx| {
+        spelled(root, index, name, state, frame + 1, app, w, cx)
+    });
 }
 
 fn reopen(

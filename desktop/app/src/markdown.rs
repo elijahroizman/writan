@@ -575,6 +575,8 @@ fn style() -> TextViewStyle {
 pub struct Spelling {
     field: Rc<crate::slides_spelling::FieldSpelling>,
     markdown: bool,
+    /// The next check, which waits for typing to pause.
+    pending: Rc<RefCell<Option<Task<()>>>>,
 }
 const SPELL_LIMIT: usize = 256 << 10;
 
@@ -583,10 +585,33 @@ impl Spelling {
         Self {
             field: Default::default(),
             markdown,
+            pending: Default::default(),
         }
     }
+    /// Checks once typing has paused for `wait`, so neither opening a file
+    /// nor a keystroke waits for the checker. Linux loads its dictionary on
+    /// another thread meanwhile.
+    pub fn schedule(&self, editor: &Entity<EditorState>, wait: std::time::Duration, cx: &mut App) {
+        #[cfg(target_os = "linux")]
+        cx.background_executor()
+            .spawn(async {
+                let _ = crate::spelling::linux_speller();
+            })
+            .detach();
+        let editor = editor.downgrade();
+        let this = self.clone();
+        let task = cx.spawn(async move |cx| {
+            cx.background_executor().timer(wait).await;
+            cx.update(|cx| {
+                if let Some(editor) = editor.upgrade() {
+                    this.underline(&editor, cx)
+                }
+            });
+        });
+        *self.pending.borrow_mut() = Some(task);
+    }
     /// Underlines the misspelled words, except one being typed at the cursor.
-    pub fn underline(&self, editor: &Entity<EditorState>, cx: &mut App) {
+    fn underline(&self, editor: &Entity<EditorState>, cx: &mut App) {
         use gpui_base::input::{Diagnostic, DiagnosticSeverity, RopeExt};
         use gpui_component::input::SpellChecker;
         let (text, cursor, typing) = {
@@ -840,23 +865,25 @@ mod tests {
 
     #[test]
     fn addresses_resolve_beside_the_document() {
-        let dir = Path::new("/notes/sub");
+        let notes = std::env::temp_dir().join("notes");
+        let dir = notes.join("sub");
         assert_eq!(
-            local_path("pic%20one.png", Some(dir)),
-            Some(PathBuf::from("/notes/sub/pic one.png"))
+            local_path("pic%20one.png", Some(&dir)),
+            Some(dir.join("pic one.png"))
         );
         assert_eq!(
-            local_path("../a.md#part", Some(dir)),
-            Some(PathBuf::from("/notes/a.md"))
+            local_path("../a.md#part", Some(&dir)),
+            Some(notes.join("a.md"))
         );
+        let absolute = dir.join("b.png");
         assert_eq!(
-            local_path("/abs/b.png", None),
-            Some(PathBuf::from("/abs/b.png"))
+            local_path(&absolute.to_string_lossy(), None),
+            Some(absolute)
         );
-        assert_eq!(local_path("https://x.org/a.png", Some(dir)), None);
+        assert_eq!(local_path("https://x.org/a.png", Some(&dir)), None);
         assert_eq!(local_path("rel.png", None), None);
-        assert!(document_link("other.docx", Some(dir)).is_some());
-        assert!(document_link("notes.zip", Some(dir)).is_none());
+        assert!(document_link("other.docx", Some(&dir)).is_some());
+        assert!(document_link("notes.zip", Some(&dir)).is_none());
     }
 
     #[test]

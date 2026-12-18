@@ -360,7 +360,7 @@ impl File {
                     state.update(cx, |s, cx| s.set_selected_range(end..end, cx));
                 }
                 if let Some(spelling) = &spelling {
-                    spelling.underline(&state, cx);
+                    spelling.schedule(&state, std::time::Duration::from_millis(500), cx);
                 }
                 let known = std::rc::Rc::new(std::cell::Cell::new(Some(false)));
                 let edited = known.clone();
@@ -371,7 +371,7 @@ impl File {
                             stale.mark();
                         }
                         if let Some(spelling) = &spelling {
-                            spelling.underline(&editor, cx);
+                            spelling.schedule(&editor, std::time::Duration::from_millis(300), cx);
                         }
                         cx.notify()
                     }
