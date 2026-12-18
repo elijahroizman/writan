@@ -114,8 +114,12 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
 - Word uses `WordView` from `crates/office-word` (`src/document.rs`,
   `src/input.rs`). `src/paint.rs` paints the engine's display list, and text
   is measured through GPUI's text system.
-- Sheets use the view model in `crates/office-sheets` (`src/sheet.rs`,
-  `src/sheet_ui.rs`).
+- Sheets use the view model in `crates/office-sheets`. `src/sheet.rs` holds
+  the typed `SheetCmd` commands, keys, the pointer and scroll bars,
+  `src/sheet_ui.rs` the grid, its overlays and the inspector,
+  `src/sheet_formula.rs` formula suggestions and pointing, `src/sheet_ime.rs`
+  typing through input methods and `src/sheet_pdf.rs` the PDF pages.
+- `src/prompt.rs` draws dialogs on Linux, which has none of its own.
 - Slides use the view model in `crates/office-slides`. `src/slides.rs` holds
   the typed `SlideCmd` commands and dialogs, `src/slides_canvas.rs` the
   canvas, handles and gestures, `src/slides_keys.rs` keys and input methods,
@@ -152,8 +156,9 @@ on `main` with real files before a release.
 
 - Word: authorship, advanced object layout, complex scripts, IME and
   accessibility need wider coverage.
-- Sheets: the inspector, validation, conditional formatting, charts, selection
-  gestures and keyboard behavior differ from the Tauri app.
+- Sheets: range history opens as a menu of versions rather than a side panel
+  with a preview and timeline. Ctrl+Arrow stops at the end of a block of
+  cells, as Excel does, where the Tauri app goes to the end of the used range.
 - Slides: video opens in the browser. Pictures cannot be cropped. Charts
   edit only their title. Slide text has no spelling underlines. Turned text
   and pictures draw upright. The slideshow plays transitions as slides, fades
