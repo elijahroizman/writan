@@ -66,6 +66,24 @@ pub struct Downloaded {
     _dir: tempfile::TempDir,
     pub path: PathBuf,
     pub version: String,
+    /// The feed's signature and the updater key, to check the file again before it runs.
+    signature: String,
+    pubkey: String,
+}
+
+impl Downloaded {
+    /// Reads the saved file back and checks its signature again. Between the download and
+    /// Quit, anything running as this user could have replaced the file in the temp folder.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn still_signed(&self) -> Result<(), String> {
+        let bytes =
+            std::fs::read(&self.path).map_err(|e| format!("Couldn't read the update: {e}"))?;
+        if signed(&bytes, &self.signature, &self.pubkey) {
+            Ok(())
+        } else {
+            Err("The update changed after it was downloaded. It wasn't installed.".into())
+        }
+    }
 }
 
 /// Downloads this computer's file from `feed` and checks its signature.
@@ -108,6 +126,8 @@ pub async fn download(feed: serde_json::Value) -> Result<Downloaded, String> {
             _dir: dir,
             path,
             version,
+            signature,
+            pubkey,
         })
     })
     .await
@@ -131,6 +151,7 @@ pub fn installer_args(restart: bool) -> Vec<&'static str> {
 pub fn install(update: Downloaded, restart: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
+        update.still_signed()?;
         // The installer outlives this app, so its folder must too.
         let Downloaded { _dir, path, .. } = update;
         let _ = _dir.keep();
@@ -158,13 +179,15 @@ pub fn install(update: Downloaded, restart: bool) -> Result<(), String> {
 }
 
 /// Unpacks a `.app.tar.gz` with the system's tar and puts its app in place of `bundle`, keeping
-/// the old one until the new one is there.
+/// the old one until the new one is there. It unpacks beside the bundle, so both renames stay on
+/// one volume: a rename from the temp folder fails when Writan runs from another disk.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn replace_bundle(archive: &Path, bundle: &Path) -> Result<(), String> {
+    let parent = bundle.parent().ok_or("Writan's folder is missing.")?;
     let work = tempfile::Builder::new()
-        .prefix("writan-unpack-")
-        .tempdir_in(archive.parent().unwrap_or(Path::new(".")))
-        .map_err(|e| e.to_string())?;
+        .prefix(".writan-new-")
+        .tempdir_in(parent)
+        .map_err(|e| format!("Couldn't replace Writan: {e}"))?;
     let status = std::process::Command::new("/usr/bin/tar")
         .arg("-xzf")
         .arg(archive)
@@ -181,7 +204,6 @@ fn replace_bundle(archive: &Path, bundle: &Path) -> Result<(), String> {
         .map(|e| e.path())
         .find(|p| p.extension().is_some_and(|e| e == "app"))
         .ok_or("The update has no app in it.")?;
-    let parent = bundle.parent().ok_or("Writan's folder is missing.")?;
     let backup = tempfile::Builder::new()
         .prefix(".writan-old-")
         .tempdir_in(parent)
@@ -233,6 +255,21 @@ mod tests {
         assert!(!signed(b"x", "", &pubkey));
     }
 
+    #[test]
+    fn a_changed_file_is_not_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("setup.exe");
+        std::fs::write(&path, b"swapped").unwrap();
+        let update = Downloaded {
+            _dir: dir,
+            path,
+            version: "1.2.0".into(),
+            signature: "bm90IGEgc2lnbmF0dXJl".into(),
+            pubkey: crate::signature::updater_pubkey(&crate::Services::new(|_, _| {})).unwrap(),
+        };
+        assert!(update.still_signed().is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_new_bundle_takes_the_old_ones_place() -> Result<(), String> {
@@ -259,6 +296,8 @@ mod tests {
         replace_bundle(&archive, &bundle)?;
         assert!(bundle.join("Contents/new").exists());
         assert!(!bundle.join("Contents/old").exists());
+        // Nothing unpacked is left beside the bundle.
+        assert_eq!(std::fs::read_dir(&apps).unwrap().count(), 1);
         Ok(())
     }
 }
