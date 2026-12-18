@@ -28,6 +28,11 @@ impl Preview {
             scroll: ScrollHandle::new(),
         }
     }
+    /// Scrolls the preview to a fraction of its height, for the probe.
+    pub fn scroll_to(&self, fraction: f32) {
+        let max = self.scroll.max_offset().y;
+        self.scroll.set_offset(point(px(0.), -max * fraction));
+    }
     pub fn jump(&self, offset: usize, cx: &mut App) {
         let state = self.view.read(cx);
         if let Some(bounds) = state.bounds_for_source_offset(offset, CaretAffinity::Downstream) {

@@ -10,7 +10,9 @@ workflow in probe.rs instead and checks the saved workbook and CSV. A deck
 fixture (.pptx) runs the deck workflow: open, retype the first title, switch
 through ten slides, save a PPTX copy and export a PDF. A PDF fixture runs the
 workflow in probe_pdf.rs: open, jump to the middle page, page through the
-whole file, draw an ink stroke, save and export the text.
+whole file, draw an ink stroke, save and export the text. A Markdown fixture
+(.md) runs the note workflow: open to read, type a marker in split view until
+the preview shows it, scroll both panes halfway, save, and convert to DOCX.
 bench/pdf_fixtures.py writes a 300-page PDF and a scanned PDF for it. The
 driver alternates which build starts first.
 
@@ -72,7 +74,7 @@ def measure(root, fixture, binary, pages=7, words=866):
     root.mkdir()
     profile = root / "profile"
     profile.mkdir()
-    kind = {".xlsx": "sheet", ".pptx": "deck", ".pdf": "pdf"}.get(fixture.suffix, "word")
+    kind = {".xlsx": "sheet", ".pptx": "deck", ".pdf": "pdf", ".md": "note"}.get(fixture.suffix, "word")
     sheet = kind == "sheet"
     deck = kind == "deck"
     stem = root / kind
@@ -115,6 +117,13 @@ def measure(root, fixture, binary, pages=7, words=866):
                 if not pdf.startswith(b"%PDF") or b"Unsaved draft" not in xml:
                     return {"error": "Missing edit in the saved deck or no PDF"}
                 return dict(result, peakMiB=round(peak / 1048576, 2), pdfBytes=len(pdf))
+            if kind == "note":
+                saved = stem.with_suffix(".saved.md").read_bytes()
+                with ZipFile(stem.with_suffix(".docx")) as doc:
+                    xml = doc.read("word/document.xml")
+                if b"writanmdperf" not in saved or b"writanmdperf" not in xml:
+                    return {"error": "Missing the typed marker in the saved note or its DOCX"}
+                return dict(result, peakMiB=round(peak / 1048576, 2), docxBytes=stem.with_suffix(".docx").stat().st_size)
             if kind == "pdf":
                 text = stem.with_suffix(".txt").read_text(encoding="utf-8")
                 saved = stem.with_suffix(".saved.pdf").read_bytes()

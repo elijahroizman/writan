@@ -94,6 +94,15 @@ export a PDF.
 python3 desktop/app/bench/desktop.py out tests/stress/perf/generated/normal-deck.pptx old/writan new/writan --check
 ```
 
+A Markdown fixture runs the note workflow: open it to read, switch to split
+view, type a marker with each key drawn until the preview shows it, scroll
+both panes halfway, save, and convert to DOCX. CI runs it after the Word
+workflow.
+
+```sh
+python3 desktop/app/bench/desktop.py out tests/stress/perf/generated/normal-notes.md old/writan new/writan --check
+```
+
 `bench/keyboard.py` measures key-to-screen latency on Windows. It types
 letters and Backspace into fresh processes of two or more builds and times
 each key from injection to the DXGI desktop timestamp of the first changed

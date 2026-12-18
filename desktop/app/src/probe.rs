@@ -14,6 +14,9 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
     if base.with_added_extension("pdf").exists() {
         return crate::probe_pdf::start(base, window, cx);
     }
+    if base.with_added_extension("md").exists() {
+        return markdown(base, window, cx);
+    }
     let file = move |ext: &str| base.with_added_extension(ext);
     cx.on_next_frame(window, move |app, w, cx| {
         let t = Instant::now();
@@ -166,6 +169,104 @@ fn deck(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
             });
         });
     });
+}
+// The Markdown workflow, as tests/stress/perf/bench.mjs runs it on main: open
+// to read, switch to split view and type a marker with each key drawn until
+// the preview shows it, scroll both panes halfway, save, and convert to DOCX.
+fn markdown(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
+    let file = move |ext: &str| base.with_added_extension(ext);
+    cx.on_next_frame(window, move |app, w, cx| {
+        let t = Instant::now();
+        app.open(vec![file("md")], w, cx);
+        let load = ms(t);
+        timed_frames(w, cx, t, move |app, w, cx, open_frame| {
+            let open = ms(t);
+            app.action("Edit with preview", w, cx);
+            let n = app.tabs[0].native().unwrap();
+            let Model::Source { state, .. } = &n.model else {
+                unreachable!()
+            };
+            // Type into prose in the middle of the note.
+            let at = state.read(cx).value().find("This section tracks").unwrap_or(0);
+            state.update(cx, |e, cx| e.set_selected_range(at..at, cx));
+            after_paint(w, cx, move |app, w, cx| {
+                type_markdown(app, 0, Instant::now(), w, cx, move |app, w, cx, typing| {
+                    let t = Instant::now();
+                    let n = app.tabs[0].native().unwrap();
+                    let Model::Source { state, preview, .. } = &n.model else {
+                        unreachable!()
+                    };
+                    preview.as_ref().unwrap().scroll_to(0.5);
+                    let rows = state.read(cx).value().lines().count();
+                    let line = state.read(cx).line_height().unwrap_or(px(20.));
+                    state.update(cx, |e, cx| {
+                        e.set_scroll_offset(point(px(0.), -line * (rows as f32 / 2.)), cx)
+                    });
+                    app.redraw(w, cx);
+                    timed_frames(w, cx, t, move |app, _, cx, scroll_frame| {
+                        let scroll = ms(t);
+                        let t = Instant::now();
+                        let bytes = app.tabs[0].bytes(cx).unwrap();
+                        document::write_new(&file("saved.md"), &bytes).unwrap();
+                        let save = ms(t);
+                        assert!(String::from_utf8_lossy(&bytes).contains(MARKER));
+                        let t = Instant::now();
+                        let docx = office_convert_wasm::convert_inner(&bytes, "notes.md", "docx").unwrap();
+                        document::write_new(&file("docx"), &docx).unwrap();
+                        let export = ms(t);
+                        let result = json!({ "open": open, "load": load, "edit": typing, "scroll": scroll,
+                            "save": save, "export": export, "rows": rows,
+                            "firstCallback": { "open": open_frame, "scroll": scroll_frame } });
+                        document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
+                        cx.notify();
+                    });
+                })
+            });
+        });
+    });
+}
+const MARKER: &str = "writanmdperf";
+fn type_markdown(
+    app: &mut Workspace,
+    i: usize,
+    start: Instant,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+    done: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>, f64) + 'static,
+) {
+    let n = app.tabs[0].native().unwrap();
+    let Model::Source { state, .. } = &n.model else {
+        unreachable!()
+    };
+    let key = &MARKER[i..i + 1];
+    state.update(cx, |e, cx| e.replace(key, w, cx));
+    timed_frames(w, cx, start, move |app, w, cx, _| {
+        if i + 1 < MARKER.len() {
+            type_markdown(app, i + 1, start, w, cx, done)
+        } else {
+            preview_shows(app, start, w, cx, done)
+        }
+    })
+}
+// The preview parses in the background: wait for the frame that shows the marker.
+fn preview_shows(
+    app: &mut Workspace,
+    start: Instant,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+    done: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>, f64) + 'static,
+) {
+    let n = app.tabs[0].native().unwrap();
+    let Model::Source {
+        preview: Some(p), ..
+    } = &n.model
+    else {
+        unreachable!()
+    };
+    if p.view.read(cx).rendered_text().as_str().contains(MARKER) {
+        return timed_frames(w, cx, start, move |app, w, cx, _| done(app, w, cx, ms(start)));
+    }
+    cx.on_next_frame(w, move |app, w, cx| preview_shows(app, start, w, cx, done))
 }
 fn switch_slides(
     app: &mut Workspace,
