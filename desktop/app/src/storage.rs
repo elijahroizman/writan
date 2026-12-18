@@ -28,6 +28,9 @@ pub struct Preferences {
     /// Documents show their real page colors in dark mode.
     #[serde(default)]
     pub real_pages: bool,
+    /// Seconds a LaTeX document waits after typing stops before it compiles, as main's previewDelay.
+    #[serde(default = "three")]
+    pub preview_delay: u64,
 }
 fn three() -> u64 {
     3
@@ -48,6 +51,7 @@ impl Default for Preferences {
             autosave: true,
             autosave_delay: 3,
             real_pages: false,
+            preview_delay: 3,
         }
     }
 }

@@ -56,12 +56,13 @@ static ACTIVE_BUILDS: LazyLock<Mutex<HashMap<String, TabBuildState>>> =
 
 static LAST_PRUNE_SECS: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TexStatus {
-    installed: bool,
-    distribution: Option<String>,
-    engines: Vec<String>,
+    pub installed: bool,
+    /// "TeX Live 2026" or "MiKTeX 25.12".
+    pub distribution: Option<String>,
+    pub engines: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]

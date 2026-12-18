@@ -522,6 +522,8 @@ pub fn writable(ext: &str) -> bool {
 }
 
 impl<S: Surface> Picture<S> {
+    // Tests open pictures that draw their own current page.
+    #[allow(dead_code)]
     pub fn open(ext: &str, data: Arc<[u8]>) -> Result<Self> {
         Self::open_with(ext, data, false, "")
     }

@@ -14,6 +14,8 @@ mod sheet_ui;
 mod shortcuts;
 #[path = "slides_ui.rs"]
 pub(crate) mod slides_ui;
+#[path = "tex_ui.rs"]
+mod tex_ui;
 #[path = "word_composer.rs"]
 pub(crate) mod word_composer;
 #[path = "word_equation.rs"]
@@ -347,6 +349,7 @@ impl Workspace {
                             ("Workbook", "FileSpreadsheet"),
                             ("Markdown", "FileCode"),
                             ("Plain text", "NotepadText"),
+                            ("LaTeX", "Sigma"),
                         ]
                         .into_iter()
                         .map(|(label, icon)| item(label, icon, cx).flex_none()),
@@ -402,6 +405,23 @@ impl Workspace {
                 .bg(rgba(0x00000020))
                 .child(self.blocks_panel(body, cx));
         }
+        if self.menu == tex_ui::INSTALL_MENU || self.menu == tex_ui::REMOVE_MENU {
+            let dialog = if self.menu == tex_ui::INSTALL_MENU {
+                self.tex_install_dialog(body, cx)
+            } else {
+                self.tex_remove_dialog(body, cx)
+            };
+            return layer
+                .flex()
+                .justify_center()
+                .items_start()
+                .pt(px(80.))
+                .bg(rgba(0x00000020))
+                .child(dialog);
+        }
+        if self.menu == "TeX engine" {
+            return layer.child(self.tex_engine_menu(body, cx));
+        }
         if self.menu == "Keyboard shortcuts" {
             return layer
                 .flex()
@@ -455,6 +475,7 @@ impl Workspace {
                     "Workbook",
                     "Markdown",
                     "Plain text",
+                    "LaTeX",
                     "Open",
                 ],
             ),
@@ -595,6 +616,7 @@ impl Workspace {
                 } else {
                     "Keep version history"
                 }))
+                .child(self.tex_settings(cx))
                 .child(button("Check for updates", cx).child("Check for Updates…"))
                 .child(button("Default application", cx).child("Default app for this file type…"))
                 .child(button("Clear recent", cx).child("Clear recent files"))

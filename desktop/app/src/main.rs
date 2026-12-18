@@ -33,6 +33,12 @@ mod source;
 mod spelling;
 mod storage;
 mod terminal;
+mod tex_commands;
+mod tex_complete;
+mod tex_highlight;
+mod tex_log;
+mod tex_outline;
+mod tex_prose;
 mod tools;
 mod typeset;
 use file::{File, Model, Native};
@@ -113,6 +119,10 @@ struct Workspace {
     autosave_at: Option<std::time::Instant>,
     /// Word's focus mode, for this session only, as on main.
     focus_mode: bool,
+    /// The system's TeX, for LaTeX tabs.
+    tex: typeset::TexHost,
+    /// The LaTeX document and \input file a PDF click last opened, which Show in PDF prefers.
+    last_input: Option<(String, PathBuf)>,
 }
 
 impl Workspace {
@@ -379,6 +389,11 @@ impl Workspace {
                 return self.play(cmd == "Play from start", window, cx);
             }
             "Check spelling" | "Ignore word" | "Learn word" => self.spell(cmd, window, cx),
+            // A LaTeX tab zooms its PDF, and exports the PDF TeX made.
+            "Actual size" | "Fit" if self.tex_active() => _ = self.tex_named(cmd, window, cx),
+            "Export PDF" if self.tex_active() => return self.tex_command("TeX save", window, cx),
+            "LaTeX" => return self.create("Untitled LaTeX.tex", window, cx),
+            _ if cmd.starts_with("TeX ") => return self.tex_command(cmd, window, cx),
             _ if cmd.starts_with("Correct ") => self.spell(cmd, window, cx),
             // Word draws each version, as main does.
             "Version history" if matches!(self.tabs.get(self.active), Some(File::Word(_))) => {
@@ -432,6 +447,7 @@ impl Workspace {
             "Settings" => {
                 self.record_key = None;
                 self.menu = cmd.into();
+                self.tex_look(cx);
             }
             _ if cmd == ui::word_inspector::BLOCKS_MENU => self.menu = cmd.into(),
             "Toggle autosave" => {
@@ -567,8 +583,6 @@ impl Workspace {
                 cx.open_url("https://github.com/elijahroizman/writan/releases/latest")
             }
             "Check for updates" => return self.check_updates(window, cx),
-            _ if cmd.starts_with("TeX ") => return self.tex_command(cmd, window, cx),
-            "Compile PDF" => return self.compile_tex(window, cx),
             "Convert File…" => self.menu = "Convert File…".into(),
             "Word (.docx)" | "Excel (.xlsx)" | "PowerPoint (.pptx)" | "CSV (.csv)"
             | "Markdown (.md)" | "Plain text (.txt)" => {
@@ -1139,6 +1153,8 @@ fn main() {
                         checkpoint_pending: false,
                         autosave_at: None,
                         focus_mode: false,
+                        tex: Default::default(),
+                        last_input: None,
                     };
                     if let Some(out) = std::env::var_os("WRITAN_PERF_STARTUP_FILE") {
                         cx.on_next_frame(w,move |_,w,cx|{

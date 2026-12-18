@@ -266,6 +266,9 @@ impl Workspace {
             Some(File::Other(n)) => match n.model {
                 Model::Source {
                     preview: Some(_), ..
+                }
+                | Model::Source {
+                    typeset: Some(_), ..
                 } => Source,
                 Model::Slides(_) => Slides,
                 _ => Global,

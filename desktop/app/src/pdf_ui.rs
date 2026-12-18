@@ -204,7 +204,7 @@ impl Workspace {
         let Some(File::Other(n)) = self.tabs.get_mut(self.active) else {
             return div().into_any_element();
         };
-        let Model::Picture(p) = &mut n.model else {
+        let Some(p) = crate::typeset::viewed(&mut n.model) else {
             return div().into_any_element();
         };
         let Some(size) = p.page_size(index) else {
@@ -349,7 +349,7 @@ impl Workspace {
         let Some(File::Other(n)) = self.tabs.get_mut(self.active) else {
             return;
         };
-        let Model::Picture(p) = &mut n.model else {
+        let Some(p) = crate::typeset::viewed(&mut n.model) else {
             return;
         };
         p.view.bounds.retain(|(i, _)| *i != index);

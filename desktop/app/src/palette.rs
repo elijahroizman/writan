@@ -214,6 +214,7 @@ impl Workspace {
         );
         cmd("New Markdown file", "Markdown", "FileText", "");
         cmd("New plain text file", "Plain text", "FileText", "");
+        cmd("New LaTeX document", "LaTeX", "Sigma", "");
         if let Some(tab) = current {
             cmd("Save", "Save", "Save", &format!("{modifier}S"));
             cmd("Save as…", "Save As", "Save", &format!("{modifier}Shift+S"));

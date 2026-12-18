@@ -5,6 +5,9 @@ use file::SourceMode;
 
 impl Workspace {
     pub fn native_command(&mut self, cmd: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tex_active() && self.tex_named(cmd, w, cx) {
+            return;
+        }
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return;
         };
@@ -29,6 +32,7 @@ impl Workspace {
             state,
             mode,
             preview,
+            typeset,
             ..
         } = &mut n.model
         {
@@ -50,6 +54,25 @@ impl Workspace {
                     state.focus_handle(cx).focus(w, cx);
                 }
                 cx.notify();
+                return;
+            }
+            if *mode == SourceMode::Read && typeset.is_some() && matches!(cmd, "Undo" | "Redo") {
+                // The source isn't on screen in PDF view: focus it, then undo once it's drawn.
+                let editor = state.focus_handle(cx);
+                let undo = cmd == "Undo";
+                editor.focus(w, cx);
+                cx.notify();
+                w.on_next_frame(move |w, cx| {
+                    if !editor.is_focused(w) {
+                        return;
+                    }
+                    if undo {
+                        editor.dispatch_action(&input::Undo, w, cx)
+                    } else {
+                        editor.dispatch_action(&input::Redo, w, cx)
+                    }
+                    w.refresh();
+                });
                 return;
             }
             if *mode == SourceMode::Read
