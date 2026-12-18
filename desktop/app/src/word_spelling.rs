@@ -192,6 +192,8 @@ fn finish(paras: &[(Vec<u32>, String)], words: Vec<Vec<(u32, u32)>>, wrong: Vec<
 }
 
 /// Checks a job's paragraphs with a checker that names the misspelled words.
+/// Windows asks its spell checker on its own thread instead.
+#[cfg(any(not(windows), test))]
 pub fn check_with(job: &Job, checker: impl FnOnce(&[String]) -> Vec<String>) -> Found {
     let (words, ask) = tokenize(&job.paras);
     let wrong = if ask.is_empty() {

@@ -65,6 +65,11 @@ Each run starts a fresh process with `WRITAN_GPUI_PROBE` set. `src/probe.rs`
 then opens the fixture, inserts text, scrolls to the middle, saves a DOCX copy
 and exports plain text. The driver records each step and the peak resident
 memory of the process tree, and alternates which build starts first.
+A long single-section document opens its first 32 blocks, then lays out the
+rest. The probe times that rest as `complete` and reads the page count after
+it. It also times a crash-recovery copy written whole (`recoveryWhole`) and one
+change appended to its journal (`recoveryChange`). These three are reported,
+not gated.
 
 ```sh
 python3 tests/stress/perf/generate.py
@@ -113,7 +118,17 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   model, selection and pictures with its tab.
 - Word uses `WordView` from `crates/office-word` (`src/document.rs`,
   `src/input.rs`). `src/paint.rs` paints the engine's display list, and text
-  is measured through GPUI's text system.
+  is measured through GPUI's text system. A single-section document with more
+  than 100 top-level blocks lays out its first 32, then the rest two frames
+  later, as main's progressive open does.
+- Word's own modules start with `word_`. `src/word_commands.rs` holds the
+  typed `WordCommand`s. `src/word_inspector.rs` draws the inspector, whose
+  sections people can reorder and hide. `src/word_equation.rs` is the
+  equation editor with its preview, `src/word_composer.rs` the comment and
+  reply boxes, and `src/word_history.rs` version history, one paragraph's
+  history and the last-change tip. `src/word_print.rs` prints through the
+  xdg print portal on Linux, `PrintDlgW` and GDI on Windows, and PDFKit on
+  macOS. Shared documents send and draw each person's caret (`src/sharing.rs`).
 - Sheets use the view model in `crates/office-sheets` (`src/sheet.rs`,
   `src/sheet_ui.rs`).
 - Slides use the view model in `crates/office-slides`. `src/slides.rs` holds
@@ -129,8 +144,15 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   dialogs, sharing and pairing, OCR, updates, themes and plugins.
   `desktop/history` stores file versions, and `desktop/spelling` wraps the
   platform spell checkers.
-- `src/recovery.rs` writes recovery copies of unsaved tabs every two seconds
-  and removes them when a tab closes clean.
+- `src/recovery.rs` writes recovery copies of unsaved tabs two seconds after
+  an edit and removes them when a tab closes clean. A Word tab writes its file
+  whole once, then appends the engine's journal of changes beside it, and
+  writes it whole again after 64 changes or 512 KiB.
+- `src/autosave.rs` saves a dirty tab that has a file a few seconds after the
+  last edit (Settings, 1 to 30 s) and at least every 30 s, as main's
+  autosave does. Closing a tab or quitting saves what it covers first. The
+  title bar shows where the tab saves, or why it doesn't. Main's per-kind
+  autosave switches are missing.
 
 ## Patched GPUI
 

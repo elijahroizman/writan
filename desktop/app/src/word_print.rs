@@ -4,43 +4,50 @@
 // on the printer, and macOS shows its print panel for the PDF. Without a print
 // portal, the PDF opens in the system's viewer, which prints it.
 use crate::{Context, File, Host, Window, Workspace};
-use anyhow::Result;
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+// The PDF a print dialog or viewer reads. Windows draws the pages itself and
+// writes no file.
+#[cfg(any(not(windows), test))]
+mod spool {
+    use anyhow::Result;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
-const PREFIX: &str = "writan-print-";
-/// A viewer or print job may still read an older copy, so each print gets its
-/// own file and copies older than this are removed.
-const KEEP: Duration = Duration::from_secs(3600);
+    pub const PREFIX: &str = "writan-print-";
+    /// A viewer or print job may still read an older copy, so each print gets its
+    /// own file and copies older than this are removed.
+    pub const KEEP: Duration = Duration::from_secs(3600);
 
-fn sweep(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let old = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age > KEEP);
-        if old && e.file_name().to_string_lossy().starts_with(PREFIX) {
-            let _ = std::fs::remove_file(e.path());
+    fn sweep(dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let old = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > KEEP);
+            if old && e.file_name().to_string_lossy().starts_with(PREFIX) {
+                let _ = std::fs::remove_file(e.path());
+            }
         }
     }
-}
 
-/// Writes the PDF to print under `dir`, keeping the document's name.
-pub fn print_file(dir: &Path, title: &str, pdf: &[u8]) -> Result<PathBuf> {
-    sweep(dir);
-    let file = tempfile::Builder::new()
-        .prefix(&format!("{PREFIX}{title}-"))
-        .suffix(".pdf")
-        .tempfile_in(dir)?;
-    std::fs::write(file.path(), pdf)?;
-    let (_, path) = file.keep()?;
-    Ok(path)
+    /// Writes the PDF to print under `dir`, keeping the document's name.
+    pub fn print_file(dir: &Path, title: &str, pdf: &[u8]) -> Result<PathBuf> {
+        sweep(dir);
+        let file = tempfile::Builder::new()
+            .prefix(&format!("{PREFIX}{title}-"))
+            .suffix(".pdf")
+            .tempfile_in(dir)?;
+        std::fs::write(file.path(), pdf)?;
+        let (_, path) = file.keep()?;
+        Ok(path)
+    }
 }
+#[cfg(any(not(windows), test))]
+use spool::print_file;
 
 impl Workspace {
     pub fn print(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -411,7 +418,10 @@ mod mac {
 
 #[cfg(test)]
 mod tests {
+    use super::spool::{KEEP, PREFIX};
     use super::*;
+    use anyhow::Result;
+    use std::time::Duration;
 
     #[test]
     fn each_print_gets_its_own_file_and_old_ones_go() -> Result<()> {

@@ -102,7 +102,7 @@ fn states_of(bytes: &[u8]) -> HashMap<String, u64> {
 
 /// The paragraph's changes, oldest first: each version where it became
 /// something it wasn't in the version before. `versions` are newest first.
-pub fn fold(versions: &[Version], states: &[Option<u64>], seen: &Seen) -> Vec<Change> {
+pub fn fold(versions: &[Version], states: &[Option<u64>]) -> Vec<Change> {
     let mut out: Vec<Change> = Vec::new();
     for i in (0..versions.len()).rev() {
         let older = states.get(i + 1).copied();
@@ -120,7 +120,7 @@ pub fn fold(versions: &[Version], states: &[Option<u64>], seen: &Seen) -> Vec<Ch
         out.push(Change {
             version: versions[i].clone(),
             state: now,
-            who: seen.who(&versions[i], now),
+            who: Who::of(&versions[i]),
         });
     }
     out
@@ -132,16 +132,6 @@ pub fn fold(versions: &[Version], states: &[Option<u64>], seen: &Seen) -> Vec<Ch
 pub struct Seen(pub HashMap<String, (Who, u64, u64)>);
 
 impl Seen {
-    fn who(&self, version: &Version, state: Option<u64>) -> Who {
-        let who = Who::of(version);
-        if who != Who::You {
-            return who;
-        }
-        match (state, self.0.values().next()) {
-            (Some(_), Some(_)) => who,
-            _ => who,
-        }
-    }
     /// Notes what a change someone else made did, from the paragraph hashes
     /// before and after it.
     pub fn note(&mut self, before: &[(String, u64)], after: &[(String, u64)], who: Who) {
@@ -1229,7 +1219,7 @@ impl Workspace {
                     return;
                 };
                 let states: Vec<Option<u64>> = all.iter().map(|s| s.get(&id).copied()).collect();
-                p.changes = Some(fold(&versions, &states, &t.history.seen));
+                p.changes = Some(fold(&versions, &states));
                 p.index = 0;
                 a.load_paragraph_text(w, cx);
                 cx.notify()
@@ -1568,23 +1558,6 @@ impl Workspace {
     }
 }
 
-impl Workspace {
-    /// Lays out the rest of a progressively opened document once its first
-    /// blocks have had two frames on screen, as main's progressivePainted.
-    pub fn complete_soon(index: usize, w: &mut Window, cx: &mut Context<Self>) {
-        cx.on_next_frame(w, move |_, w, cx| {
-            cx.on_next_frame(w, move |a, _, cx| {
-                if let Some(t) = a.tabs.get_mut(index).and_then(File::word_mut)
-                    && t.progressive == crate::document::Progressive::Prefix
-                {
-                    t.progressive = crate::document::Progressive::Finish;
-                    cx.notify()
-                }
-            })
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1611,7 +1584,7 @@ mod tests {
             version("a", 1, "original"),
         ];
         let states = [Some(2), Some(2), Some(1), None];
-        let changes = fold(&versions, &states, &Seen::default());
+        let changes = fold(&versions, &states);
         let ids: Vec<&str> = changes.iter().map(|c| c.version.id.as_str()).collect();
         assert_eq!(ids, ["b", "c"]);
         assert_eq!(changes[0].state, Some(1));

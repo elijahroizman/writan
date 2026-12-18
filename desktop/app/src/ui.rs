@@ -794,12 +794,11 @@ impl Render for Workspace {
             }
             body = body.child(pane);
         }
+        let view = self.word_view();
+        self.sync_composer(w, cx);
         if let Some(File::Other(_)) = self.tabs.get(self.active) {
             body = body.child(self.native_body([l, r], w, cx));
-        } else if let view = self.word_view()
-            && let () = self.sync_composer(w, cx)
-            && let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut)
-        {
+        } else if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             w.set_window_title(&format!("{} — Writan", t.title()));
             if let Some(bar) = &mut self.find
                 && bar.matches.revision != t.doc.revision()

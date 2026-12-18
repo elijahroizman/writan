@@ -7,6 +7,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
+impl crate::Workspace {
+    /// Lays out the rest of a progressively opened document once its first
+    /// blocks have had two frames on screen, as main's progressivePainted.
+    pub fn complete_soon(index: usize, w: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
+        cx.on_next_frame(w, move |_, w, cx| {
+            cx.on_next_frame(w, move |a, _, cx| {
+                if let Some(t) = a.tabs.get_mut(index).and_then(crate::File::word_mut)
+                    && t.progressive == Progressive::Prefix
+                {
+                    t.progressive = Progressive::Finish;
+                    cx.notify()
+                }
+            })
+        })
+    }
+}
+
 pub struct Tab {
     pub links: crate::links::Links,
     pub draft: crate::recovery::Draft,
