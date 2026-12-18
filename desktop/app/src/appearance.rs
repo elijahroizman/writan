@@ -23,6 +23,8 @@ pub struct Themes {
     pub omarchy_icon: Option<bool>,
     /// The system's appearance, as the window last reported it.
     pub system_dark: bool,
+    /// Omarchy's theme is showing: the app takes Omarchy's monospace font, as main does.
+    pub monospace: bool,
 }
 
 impl Themes {
@@ -89,6 +91,7 @@ impl Workspace {
     /// widgets, and draws the window again when they changed.
     pub fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (def, mode) = self.shown_theme();
+        self.themes.monospace = def.omarchy;
         let colors = theme::colors(&def, mode);
         if theme::set(colors) {
             sync_widgets(&colors, cx);

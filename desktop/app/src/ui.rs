@@ -1348,7 +1348,11 @@ impl Render for Workspace {
             .relative()
             .bg(tc().chrome)
             .text_color(tc().fg)
-            .font_family("Inter")
+            .font_family(if self.themes.monospace {
+                "monospace"
+            } else {
+                "Inter"
+            })
             .text_size(px(13.))
             .line_height(px(18.))
             .track_focus(&self.focus)
