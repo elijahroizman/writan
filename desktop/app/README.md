@@ -121,8 +121,17 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   canvas, handles and gestures, `src/slides_keys.rs` keys and input methods,
   `src/slides_ui.rs` the strip, inspector and menus, and
   `src/presentation.rs` with `src/slides_builds.rs` the slideshow.
-- PDFs render with hayro. Edits are an operation list applied to the original
-  bytes (`src/annotation.rs`, `src/forms.rs`, `src/flatten.rs`).
+- PDFs render with hayro. Edits are an operation list replayed over the
+  original bytes with lopdf (`src/picture.rs`), which keeps encryption and
+  rebuilds a broken cross-reference table. `src/annotation.rs` writes and
+  moves annotations, `src/forms.rs` fills fields, `src/flatten.rs` flattens
+  and `src/signatures.rs` keeps signatures. `src/pdf_view.rs` holds the tools
+  and gestures, and `src/pdf_ui.rs` draws them over each page.
+- Pictures replay their edits over the decoded pixels (`src/image_edit.rs`).
+  `src/picture_ocr.rs` reads their words for Find and Recognize text.
+  `Workspace::edit_picture` opens another document's picture and hands the
+  edited bytes back. Linux decodes HEIC and AVIF with libheif when it is
+  installed.
 - Markdown, plain text and TeX source use the editor from `gpui-component`.
   TeX compiles with a local TeX installation (`src/typeset.rs`).
 - `desktop/services` holds platform integration: the command line, file
@@ -159,10 +168,11 @@ on `main` with real files before a release.
   and pictures draw upright. The slideshow plays transitions as slides, fades
   or wipes, and builds as Fly, Appear or a fade. Slides have no per-slide
   history.
-- PDF: form editing covers single-line Western text, checkboxes, radio buttons
-  and single-choice fields. Protected, signed and XFA forms are excluded.
-  Connected annotations, cross-page selection, OCR and signing tools are
-  missing. Flattening needs appearance streams. Extraction does not redact.
+- PDF: field and text-box text is Latin only (Helvetica). Multi-select list
+  fields are not editable. Saving a signed PDF invalidates its signature.
+  Extraction does not redact.
+- Pictures: Copy picture reaches other apps on Windows and macOS. GPUI's X11
+  clipboard writes text only. HEIC on Linux needs libheif's HEVC plugin.
 - Markdown and source: preview tables, syntax highlighting, math and embedded
   HTML differ. Multi-file TeX projects need testing.
 - Sharing: pairing across networks, conflicts, reconnects and browser guests
