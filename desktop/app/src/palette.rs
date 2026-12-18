@@ -377,6 +377,12 @@ impl Workspace {
         if self.dialog.is_some() || self.presentation.is_some() || self.busy {
             return;
         }
+        // The slide equation editor's Ctrl+Enter and Escape come before shortcuts.
+        if self.slide_equation_key(key, w, cx) {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if self.palette.is_none() {
             if self.shortcut_key(key, w, cx) {
                 cx.stop_propagation();

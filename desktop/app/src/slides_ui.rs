@@ -370,6 +370,7 @@ impl Workspace {
             b.child(self.slide_context(at, popup, croppable, cx))
         })
         .when_some(self.slide_word_menu_view(cx), |b, m| b.child(m))
+        .when_some(self.slide_equation_layer(cx), |b, m| b.child(m))
     }
 
     /// Once checked, the layout check runs again when the deck settles after a change.
@@ -1351,10 +1352,13 @@ impl Workspace {
                 .as_ref()
                 .or_else(|| e.table.as_ref()?.text_style.as_ref())
         });
-        let has_text = text.is_some()
-            || selected
-                .iter()
-                .any(|e| matches!(e.kind, "text" | "shape" | "table"));
+        // An equation has no text or fill to style, as on main.
+        let math = one.is_some_and(|e| e.math_tag.is_some());
+        let has_text = !math
+            && (text.is_some()
+                || selected
+                    .iter()
+                    .any(|e| matches!(e.kind, "text" | "shape" | "table")));
         if let Some(math) = one.filter(|e| e.math_tag.is_some()) {
             let _ = math;
             panel = panel.child(card("Equation").child(sitem(
@@ -1537,7 +1541,7 @@ impl Workspace {
                     }),
             );
         }
-        if selected.iter().any(|e| e.shape_style.is_some()) {
+        if !math && selected.iter().any(|e| e.shape_style.is_some()) {
             let look = selected.iter().find_map(|e| e.shape_style.as_ref());
             let fill = look
                 .and_then(|l| l.fill_color.clone())

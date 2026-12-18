@@ -632,6 +632,70 @@ fn image(
     let _ = window.paint_image(bounds, bounds, Default::default(), raster, 0, false);
 }
 
+/// SVG path data with every point mapped through `m`, as absolute moves, lines and curves.
+pub fn map_path(d: &str, m: &Affine) -> String {
+    use std::fmt::Write;
+    use svgtypes::{SimplePathSegment::*, SimplifyingPathParser};
+    let mut out = String::with_capacity(d.len());
+    for segment in SimplifyingPathParser::from(d) {
+        let _ = match segment {
+            Ok(MoveTo { x, y }) => {
+                let p = m.apply(x, y);
+                write!(out, "M{} {}", p.0, p.1)
+            }
+            Ok(LineTo { x, y }) => {
+                let p = m.apply(x, y);
+                write!(out, "L{} {}", p.0, p.1)
+            }
+            Ok(Quadratic { x1, y1, x, y }) => {
+                let (a, b) = (m.apply(x1, y1), m.apply(x, y));
+                write!(out, "Q{} {} {} {}", a.0, a.1, b.0, b.1)
+            }
+            Ok(CurveTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            }) => {
+                let (a, b, c) = (m.apply(x1, y1), m.apply(x2, y2), m.apply(x, y));
+                write!(out, "C{} {} {} {} {} {}", a.0, a.1, b.0, b.1, c.0, c.1)
+            }
+            Ok(ClosePath) => write!(out, "Z"),
+            Err(_) => break,
+        };
+    }
+    out
+}
+
+/// Fills SVG path data mapped through `m` into window pixels.
+pub fn fill_path(window: &mut Window, m: &Affine, d: &str, color: Rgba) {
+    use svgtypes::{SimplePathSegment::*, SimplifyingPathParser};
+    let at = |x: f64, y: f64| pt(m, x, y);
+    let mut p = PathBuilder::fill();
+    for segment in SimplifyingPathParser::from(d) {
+        match segment {
+            Ok(MoveTo { x, y }) => p.move_to(at(x, y)),
+            Ok(LineTo { x, y }) => p.line_to(at(x, y)),
+            Ok(Quadratic { x1, y1, x, y }) => p.curve_to(at(x, y), at(x1, y1)),
+            Ok(CurveTo {
+                x1,
+                y1,
+                x2,
+                y2,
+                x,
+                y,
+            }) => p.cubic_bezier_to(at(x, y), at(x1, y1), at(x2, y2)),
+            Ok(ClosePath) => p.close(),
+            Err(_) => break,
+        }
+    }
+    if let Ok(p) = p.build() {
+        window.paint_path(p, color);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -490,6 +490,8 @@ pub struct SlideUi {
     pub chart: (u32, usize, usize),
     /// The selected chart's series names, for its Series menu.
     pub chart_names: Vec<String>,
+    /// The equation editor, while it is open.
+    pub equation: Option<Box<crate::slides_equation::Editor>>,
     /// The chart value being edited in place.
     pub editing: Option<(ChartCell, Entity<InputState>, Subscription)>,
     /// The zoom that fits the slide in the view, and the view's size, from the last paint.
@@ -1012,29 +1014,17 @@ pub fn apply(
 }
 
 fn equation(v: &mut SlidesView, text: &str) -> Result<()> {
-    if text.trim().is_empty() {
-        bail!("Enter a LaTeX expression")
-    }
-    if !office_math::has_font() {
-        office_math::set_font(crate::paint::math_font());
-    }
-    let math = office_math::tex::parse(text, true).map_err(anyhow::Error::msg)?;
-    let eq = office_math::omml::write(&math, office_math::OmmlTarget::Slides, 28., 0);
-    let layout = office_math::layout(&math, 28. * 96. / 72.)
-        .ok_or_else(|| anyhow!("Unable to lay out equation"))?;
-    let (w, h) = (layout.width + 12., layout.ascent + layout.descent + 12.);
-    let spec = serde_json::json!({"v":1,"latex":text,"display":true,"fontSizePt":28,"color":"#000000","w":w,"h":h,"fingerprint":eq.fingerprint});
-    let tag = format!("{}{spec}", office_slides::view::LATEX_MATH_PREFIX);
-    // Editing an equation replaces it in place, as main's equation dialog does.
-    if let Some(id) = selected_math(v).map(|(id, _)| id) {
-        ensure!(
-            v.update_math(id, &tag, &eq.xml, &eq.linear, w, h),
-            "Cannot update equation"
-        );
-    } else if v.insert_math(&tag, &eq.xml, &eq.linear, w, h) == 0 {
-        bail!("Cannot insert equation")
-    }
-    Ok(())
+    // The selected equation keeps its style, size and color.
+    let spec = crate::slides_equation::selected(v)
+        .map(|(_, s)| s)
+        .unwrap_or_else(crate::slides_equation::Spec::new_slide);
+    crate::slides_equation::apply(
+        v,
+        &crate::slides_equation::Spec {
+            latex: text.to_owned(),
+            ..spec
+        },
+    )
 }
 
 /// The selected equation's id and LaTeX source.
@@ -1163,6 +1153,7 @@ impl Workspace {
                 }
             }
             Spell(choice) => return self.slide_spell_choice(choice, w, cx),
+            Dialog(SlideField::Equation) => return self.open_slide_equation(w, cx),
             Dialog(field) => {
                 let value = match field {
                     SlideField::Equation => selected_math(v).map(|(_, s)| s).unwrap_or_default(),
