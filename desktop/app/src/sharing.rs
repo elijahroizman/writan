@@ -270,6 +270,10 @@ pub struct Collab {
     pub agents: agents::Agents,
     /// Settings › AI agents' checks and buttons.
     pub ai_page: crate::ui::settings_ai::AiPage,
+    /// Version history for kinds other than Word, while it's open.
+    pub versions: Option<crate::version_panel::Panel>,
+    /// One range of cells' history, in place of a workbook's inspector.
+    pub range_history: Option<crate::range_history::RangeHistory>,
     /// Settings › Other computers, and its pairing dialog.
     pub computers_page: crate::ui::settings_computers::ComputersPage,
 }

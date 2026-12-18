@@ -18,7 +18,9 @@ mod pages;
 mod picture;
 mod prompt;
 mod recovery;
+mod range_history;
 mod sharing;
+mod version_panel;
 mod sheet;
 mod sheet_formula;
 mod sheet_ime;
@@ -454,11 +456,7 @@ impl Workspace {
             "Version history" if matches!(self.tabs.get(self.active), Some(File::Word(_))) => {
                 return self.open_versions(window, cx);
             }
-            "Version history" => {
-                if let Err(e) = self.history(cmd, window, cx) {
-                    self.status = e.to_string()
-                }
-            }
+            "Version history" => return self.open_version_panel(window, cx),
             _ if cmd.starts_with("Restore ") => {
                 if let Err(e) = self.history(cmd, window, cx) {
                     self.status = e.to_string()

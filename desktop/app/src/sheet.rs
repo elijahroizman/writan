@@ -6,7 +6,6 @@ use anyhow::{Result, bail};
 use gpui_component::input::{InputEvent, InputState, TextareaState};
 use office_core::model::{CellRef, ChartKind, Range};
 use office_sheets::rules::{RuleSpec, ValidationSpec};
-use office_sheets::view::history::RestoreError;
 use office_sheets::view::{ChartPatch, FormatPatch, SheetsView};
 use std::ops::{Deref, DerefMut};
 
@@ -723,7 +722,6 @@ pub enum SheetCmd {
     Replace,
     Accept(usize),
     History(gpui::Point<Pixels>),
-    RestoreRange(String),
     CheckLayout,
     ShowProblem(usize),
     FixProblem(usize),
@@ -1248,7 +1246,7 @@ impl Workspace {
             .and_then(File::native)
             .filter(|n| matches!(n.model, Model::Sheet(_)))
     }
-    fn sheet_mut(&mut self) -> Option<&mut Sheet> {
+    pub(crate) fn sheet_mut(&mut self) -> Option<&mut Sheet> {
         match &mut self.sheet_tab()?.model {
             Model::Sheet(s) => Some(s),
             _ => None,
@@ -1363,8 +1361,13 @@ impl Workspace {
                 }
                 return self.sheet_begin(None, true, w, cx);
             }
-            SheetCmd::History(at) => return self.sheet_history(Some(at), None),
-            SheetCmd::RestoreRange(id) => return self.sheet_history(None, Some(id)),
+            SheetCmd::History(_) => {
+                if let Some(s) = self.sheet_mut() {
+                    s.menu = None;
+                }
+                self.open_range_history(w, cx);
+                return Ok(());
+            }
             SheetCmd::Accept(i) => return self.sheet_accept(i, w, cx),
             SheetCmd::Choose(value) => {
                 let Some(s) = self.sheet_mut() else {
@@ -2016,90 +2019,6 @@ impl Workspace {
             SheetCmd::CloseMenu => s.menu = None,
             _ => {}
         }
-        Ok(())
-    }
-
-    /// The saved versions in which the selected cells read differently, newest first,
-    /// as main's part history lists them; or, with `restore`, those cells put back as
-    /// they were in that version, as one change.
-    fn sheet_history(
-        &mut self,
-        at: Option<gpui::Point<Pixels>>,
-        restore: Option<String>,
-    ) -> Result<()> {
-        // Reading each version costs a file read and a parse, so look this far back.
-        const LOOK_BACK: usize = 50;
-        let Some(path) = self.tabs.get(self.active).and_then(File::path).cloned() else {
-            bail!("Save the workbook first")
-        };
-        let root =
-            crate::storage::history_dir().ok_or_else(|| anyhow::anyhow!("No profile directory"))?;
-        let key = path.to_string_lossy().into_owned();
-        let name = self.tabs[self.active].name().to_owned();
-        let Some(s) = self.sheet_mut() else {
-            return Ok(());
-        };
-        let sel = s.selection();
-        let range = sel.range();
-        let sheet = s.sheets()[sel.sheet].name.clone();
-        if let Some(id) = restore {
-            let bytes = writan_history::read(&root, key, id).map_err(anyhow::Error::msg)?;
-            return match s.restore_range(&bytes, &name, &sheet, range) {
-                Ok(_) => Ok(()),
-                // Main's words.
-                Err(RestoreError::NotInVersion) => {
-                    bail!("That version hasn\u{2019}t got this range.")
-                }
-                Err(RestoreError::NotInDocument) => {
-                    bail!("This range isn\u{2019}t in the document any more.")
-                }
-            };
-        }
-        let versions = writan_history::list(&root, key.clone()).map_err(anyhow::Error::msg)?;
-        let mut last = s.range_hash(&sheet, range);
-        let mut items = vec![];
-        let now = local_now();
-        for v in versions.iter().take(LOOK_BACK) {
-            let Ok(bytes) = writan_history::read(&root, key.clone(), v.id.clone()) else {
-                continue;
-            };
-            let Some((state, first)) =
-                office_sheets::view::history::range_version(&bytes, &name, &sheet, range, 3)?
-            else {
-                continue;
-            };
-            if Some(state) == last {
-                continue;
-            }
-            last = Some(state);
-            let shown = if first.is_empty() {
-                "Empty".to_owned()
-            } else {
-                first.join(", ")
-            };
-            let mut preview: String = shown.chars().take(24).collect();
-            if preview.len() < shown.len() {
-                preview.push('\u{2026}');
-            }
-            items.push(Entry::item(
-                format!("{} \u{b7} {preview}", saved_when(v.time, now)),
-                SheetCmd::RestoreRange(v.id.clone()),
-            ));
-        }
-        if items.is_empty() {
-            items.push(Entry::Item {
-                label: format!("No earlier versions of {}", a1_range(range)).into(),
-                cmd: SheetCmd::CloseMenu,
-                danger: false,
-                disabled: true,
-                on: false,
-            });
-        }
-        s.menu = Some(Menu {
-            at: at.unwrap_or_default(),
-            items,
-            hex: None,
-        });
         Ok(())
     }
 

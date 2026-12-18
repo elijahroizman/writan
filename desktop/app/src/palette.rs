@@ -235,6 +235,7 @@ impl Workspace {
             if tab.path().is_some() {
                 cmd("Reveal in folder", "Reveal", "FolderOpen", "");
                 cmd("Reload file", "Reload", "FileText", "");
+                cmd("Version history…", "Version history", "History", "");
             }
             cmd("Toggle outline", "Outline", "PanelLeft", "");
             cmd("Toggle inspector", "Inspector", "PanelRight", "");
