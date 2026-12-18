@@ -1117,6 +1117,8 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Files opened together go in one call, so several pictures open as a set.
+        let mut plain = Vec::new();
         for request in requests {
             let path = Path::new(&request.path);
             if request.as_format.as_deref() == Some("docx")
@@ -1130,8 +1132,11 @@ impl Workspace {
                     self.status = format!("Cannot convert {name} · {e}");
                 }
             } else {
-                self.open(vec![path.to_owned()], w, cx)
+                plain.push(path.to_owned())
             }
+        }
+        if !plain.is_empty() {
+            self.open(plain, w, cx)
         }
         cx.notify();
     }

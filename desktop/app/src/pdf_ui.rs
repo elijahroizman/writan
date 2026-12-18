@@ -147,6 +147,8 @@ impl Workspace {
         if read && let Err(e) = self.read_picture(w, cx) {
             self.status = e.to_string();
         }
+        // Pictures opened together show their set on the left.
+        let set = left.then(|| self.image_set_sidebar(cx)).flatten();
         let tab = &self.tabs[self.active];
         w.set_window_title(&format!("{} — Writan", tab.title()));
         let File::Other(n) = tab else { unreachable!() };
@@ -157,6 +159,8 @@ impl Workspace {
         let mut body = row().size_full();
         if pdf && left {
             body = body.child(self.pdf_navigator(cx));
+        } else if let Some(set) = set {
+            body = body.child(set);
         }
         let mut content = div().flex_1().min_h_0().overflow_hidden().relative();
         if let Some(pages) = &n.pages {

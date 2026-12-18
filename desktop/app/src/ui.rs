@@ -371,12 +371,16 @@ impl Workspace {
             .gap(px(2.))
             .pt(px(8.));
         for (i, t) in self.tabs.iter().enumerate() {
-            let active = i == self.active;
+            // Pictures opened together share one tab, as on main.
+            let Some(entry) = self.strip_entry(i, cx) else {
+                continue;
+            };
+            let (active, set, dirty) = (entry.active, entry.set, entry.dirty);
             tabs = tabs.child(
                 row()
                     .id(("tab", i))
                     .role(Role::Tab)
-                    .aria_label(SharedString::from(t.title()))
+                    .aria_label(SharedString::from(entry.title.clone()))
                     .aria_selected(active)
                     .group("tab")
                     .h(px(34.))
@@ -395,13 +399,13 @@ impl Workspace {
                         }
                     }))
                     .child(icon(t.icon()).text_color(tc().fg_muted))
-                    .child(div().max_w(px(170.)).truncate().child(t.title()))
+                    .child(div().max_w(px(170.)).truncate().child(entry.title.clone()))
                     .child(
                         row()
                             .id(("close", i))
                             .role(Role::Button)
-                            .aria_label(SharedString::from(format!("Close {}", t.title())))
-                            .when(!active && !t.dirty(cx), |e| {
+                            .aria_label(SharedString::from(format!("Close {}", entry.title)))
+                            .when(!active && !dirty, |e| {
                                 e.opacity(0.).group_hover("tab", |s| s.opacity(1.))
                             })
                             .size(px(18.))
@@ -411,13 +415,16 @@ impl Workspace {
                             .hover(|s| s.bg(tc().hover))
                             .on_click(cx.listener(move |a, _, w, cx| {
                                 cx.stop_propagation();
-                                if !a.busy {
+                                if a.busy {
+                                } else if let Some(set) = set {
+                                    a.close_set(set, w, cx)
+                                } else {
                                     a.activate(i, w, cx);
                                     a.action("Close", w, cx)
                                 }
                             }))
                             .when_else(
-                                t.dirty(cx),
+                                dirty,
                                 |e| e.child("•"),
                                 |e| e.child(icon("X").size(px(12.))),
                             ),

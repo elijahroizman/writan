@@ -9,6 +9,7 @@ mod find;
 mod flatten;
 mod folders;
 mod forms;
+mod image_set;
 mod licenses;
 mod links;
 mod markdown;
@@ -175,6 +176,7 @@ impl Workspace {
         self.clear_find();
         self.palette = None;
         self.active = index;
+        self.set_front(index);
         if index < self.tabs.len() {
             self.strip.scroll_to_item(index)
         }
@@ -203,6 +205,7 @@ impl Workspace {
         cx.notify()
     }
     fn open(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let opened = self.tabs.len();
         for path in paths {
             if path.is_dir() {
                 self.folder(path, window, cx);
@@ -236,6 +239,7 @@ impl Workspace {
                 Err(e) => self.status = format!("Cannot open {} · {e}", path.display()),
             }
         }
+        self.group_opened(opened, window, cx);
         self.save_preferences();
         cx.notify()
     }
@@ -738,9 +742,10 @@ impl Workspace {
                     }
                     self.closed.push(path.clone());
                 }
+                // The next picture in its set takes its place, or the tab to the right, as on main.
+                let in_set = self.set_neighbour(self.active);
                 self.tabs.remove(self.active);
-                // The tab to the right takes its place, as on main.
-                let next = self.active.min(self.tabs.len().saturating_sub(1));
+                let next = in_set.unwrap_or(self.active.min(self.tabs.len().saturating_sub(1)));
                 self.activate(next, window, cx);
                 if self.quitting {
                     self.command("Quit", window, cx)

@@ -278,6 +278,7 @@ pub struct Collab {
     /// One range of cells' history, in place of a workbook's inspector.
     pub range_history: Option<crate::range_history::RangeHistory>,
     pub report: Option<crate::render_report::ReportDialog>,
+    pub sets: crate::image_set::Sets,
     /// Settings › Other computers, and its pairing dialog.
     pub computers_page: crate::ui::settings_computers::ComputersPage,
     /// Each live shared tab, by client, for the usage events (main's followCollab).
