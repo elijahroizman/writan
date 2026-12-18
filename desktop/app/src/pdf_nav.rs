@@ -5,6 +5,21 @@
 use super::*;
 use crate::picture::Action;
 
+/// Each row of the page list.
+const THUMB_ROW: f32 = 230.;
+
+/// Where a page dragged to `at` would go: before the page under it, or after
+/// it past its middle, as main's Sidebar.
+fn thumb_target(list: &UniformListScrollHandle, at: Point<Pixels>, count: usize) -> usize {
+    let handle = list.0.borrow().base_handle.clone();
+    let y = f32::from(at.y - handle.bounds().top() - handle.offset().y);
+    let i = (y / THUMB_ROW)
+        .floor()
+        .clamp(0., count.saturating_sub(1) as f32);
+    let past = y - i * THUMB_ROW > THUMB_ROW / 2.;
+    (i as usize + usize::from(past)).min(count)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum PageCmd {
     Go(usize),
@@ -22,6 +37,11 @@ pub enum PageCmd {
     SelectAll,
     ToWord,
     CancelWord,
+    /// Opens the page number box.
+    PageBox,
+    Find,
+    /// Goes to an outline entry: a page and a spot on it, or a web address.
+    Bookmark(usize),
 }
 impl PageCmd {
     pub fn from_name(name: &str) -> Option<Self> {
@@ -36,6 +56,8 @@ impl PageCmd {
             "Fit" | "Fit width" => Self::Zoom(Zoom::Width),
             "Fit page" => Self::Zoom(Zoom::Page),
             "Copy" => Self::Copy,
+            // PDF text can't be replaced, so Replace opens Find.
+            "Find" | "Replace" => Self::Find,
             "Select All" => Self::SelectAll,
             "Insert PDF" => Self::InsertFile(usize::MAX),
             "Extract" => Self::Extract(usize::MAX),
@@ -186,7 +208,13 @@ impl Workspace {
                 p.move_page(from, to)?;
             }
             PageCmd::Zoom(z) => {
-                let current = n.pages.as_ref().map_or(1., |pg| pg.scale());
+                let Some(pages) = &mut n.pages else {
+                    return Ok(());
+                };
+                let current = pages.scale();
+                // Keep the middle of the view still, or bring the page's top
+                // into view for Fit page, as main's setZoom.
+                pages.hold(pages.anchor_middle(z == Zoom::Page));
                 match z {
                     Zoom::In | Zoom::Out => {
                         n.fit = false;
@@ -198,13 +226,12 @@ impl Workspace {
                     }
                     Zoom::Width | Zoom::Page => {
                         n.fit = true;
-                        if let Some(pages) = &mut n.pages {
-                            pages.mode = if z == Zoom::Width {
-                                crate::pages::ZoomMode::Width
-                            } else {
-                                crate::pages::ZoomMode::Page
-                            };
-                        }
+                        pages.fit_page = p.page;
+                        pages.mode = if z == Zoom::Width {
+                            crate::pages::ZoomMode::Width
+                        } else {
+                            crate::pages::ZoomMode::Page
+                        };
                     }
                 }
             }
@@ -230,9 +257,31 @@ impl Workspace {
             PageCmd::Outline(show) => p.act(Action::Outline(show))?,
             PageCmd::ToggleBookmark(i) => {
                 if let Some(pages) = &mut n.pages
-                    && !pages.collapsed.remove(&i)
+                    && !pages.toggled.remove(&i)
                 {
-                    pages.collapsed.insert(i);
+                    pages.toggled.insert(i);
+                }
+            }
+            PageCmd::PageBox => {
+                self.open_page_box(w, cx);
+                return Ok(());
+            }
+            PageCmd::Find => {
+                self.open_find(false, w, cx);
+                return Ok(());
+            }
+            PageCmd::Bookmark(i) => {
+                let Some(entry) = p.outline.as_ref().and_then(|o| o.get(i)) else {
+                    return Ok(());
+                };
+                let (page, y, url) = (entry.page, entry.y, entry.url.clone());
+                match (page, url) {
+                    (Some(page), _) => {
+                        self.go_to_spot(page, y, w, cx);
+                        return Ok(());
+                    }
+                    (None, Some(url)) if crate::pdf_links::safe(&url) => cx.open_url(&url),
+                    _ => {}
                 }
             }
             PageCmd::Copy => {
@@ -334,9 +383,10 @@ impl Workspace {
             .document()
             .ok_or_else(|| anyhow::anyhow!("Open a PDF to convert"))?;
         let source = name.clone();
+        let ocr = p.extra.ocr.snapshot();
         let work = cx
             .background_executor()
-            .spawn(async move { crate::convert::word_from_document(&pdf, &source) });
+            .spawn(async move { crate::convert::word_from_document(&pdf, &source, &ocr) });
         self.status = "Converting to Word…".into();
         let task = cx.spawn_in(w, async move |this, cx| {
             let result = work.await;
@@ -358,7 +408,7 @@ impl Workspace {
                     Ok(image_only)
                 });
                 a.status = match opened {
-                    Ok(true) => "This PDF contains only pictures. Recognize its text first.".into(),
+                    Ok(true) => "This PDF contains only pictures and no text could be read".into(),
                     Ok(false) => String::new(),
                     Err(e) => format!("Couldn't convert this PDF · {e}"),
                 };
@@ -425,75 +475,61 @@ impl Workspace {
     ) -> AnyElement {
         let view = cx.entity();
         let (current, count) = (p.page, p.count);
-        let dragging = pages.and_then(|pg| pg.dragging);
+        // The drop line shows once a drag has started.
+        let drop = pages.and_then(|pg| pg.dragging).filter(|d| d.moved);
         let list = uniform_list("navigator", count, move |range, w, cx| {
             range
                 .map(|j| {
-                    let app = view.clone();
                     let preview = view.update(cx, |a, cx| a.pdf_thumbnail(j, w, cx));
                     let preview = preview
                         .rounded(px(4.))
                         .border_1()
                         .border_color(rgb(if j == current { BLUE } else { 0xe5e5e6 }));
                     let label = div().w(px(22.)).text_center().child((j + 1).to_string());
-                    let drop = dragging.is_some_and(|(from, to)| to == j && from != j);
+                    let before = drop.is_some_and(|d| d.to == j);
+                    let after = drop.is_some_and(|d| d.to == count && j + 1 == count);
                     let line = col()
                         .items_center()
-                        .h(px(230.))
+                        .h(px(THUMB_ROW))
                         .gap(px(4.))
-                        .when(drop, |e| e.border_t_2().border_color(rgb(BLUE)))
+                        .border_color(rgb(BLUE))
+                        .when(before, |e| e.border_t_2())
+                        .when(after, |e| e.border_b_2())
                         .child(preview)
                         .child(label);
                     let menu = view.clone();
-                    let drag = view.clone();
-                    let over = view.clone();
+                    let press = view.clone();
+                    let up = view.clone();
                     line.id(("thumb", j))
                         .w_full()
                         .cursor_pointer()
                         .text_color(rgb(if current == j { INK } else { MUTED }))
-                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            drag.update(cx, |a, _| {
+                        .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                            let at = e.position;
+                            press.update(cx, |a, _| {
                                 if let Some(n) = a.tabs.get_mut(a.active).and_then(File::native)
                                     && let Some(pages) = &mut n.pages
                                 {
-                                    pages.dragging = Some((j, j));
-                                }
-                            })
-                        })
-                        .on_mouse_move(move |e, w, cx| {
-                            if !e.dragging() {
-                                return;
-                            }
-                            over.update(cx, |a, cx| {
-                                if let Some(n) = a.tabs.get_mut(a.active).and_then(File::native)
-                                    && let Some(pages) = &mut n.pages
-                                    && let Some((from, to)) = pages.dragging
-                                    && to != j
-                                {
-                                    pages.dragging = Some((from, j));
-                                    a.redraw(w, cx)
+                                    pages.dragging = Some(crate::pages::ThumbDrag {
+                                        from: j,
+                                        to: j,
+                                        start: at,
+                                        moved: false,
+                                        at,
+                                    });
                                 }
                             })
                         })
                         .on_mouse_up(MouseButton::Left, move |_, w, cx| {
-                            app.update(cx, |a, cx| {
-                                let moved = a
-                                    .tabs
-                                    .get_mut(a.active)
-                                    .and_then(File::native)
-                                    .and_then(|n| n.pages.as_mut())
-                                    .and_then(|pg| pg.dragging.take());
-                                match moved {
-                                    Some((from, to)) if from != to => {
-                                        a.page_cmd(PageCmd::MovePage(from, to), w, cx)
-                                    }
-                                    _ => a.page_cmd(PageCmd::Go(j), w, cx),
-                                }
-                            })
+                            up.update(cx, |a, cx| a.thumb_drop(w, cx))
                         })
                         .on_mouse_down(MouseButton::Right, move |e, w, cx| {
                             let at = e.position;
-                            menu.update(cx, |a, cx| a.page_cmd(PageCmd::Menu(Some((at, j))), w, cx))
+                            // As on main, the page becomes current, then its menu opens.
+                            menu.update(cx, |a, cx| {
+                                a.page_cmd(PageCmd::Go(j), w, cx);
+                                a.page_cmd(PageCmd::Menu(Some((at, j))), w, cx)
+                            })
                         })
                 })
                 .collect::<Vec<_>>()
@@ -502,7 +538,116 @@ impl Workspace {
         .min_h_0()
         .when_some(pages, |list, pages| list.track_scroll(&pages.thumbs))
         .w_full();
-        list.into_any_element()
+        // While a page is dragged, the window's pointer moves it, past the
+        // list's edges too, and the list scrolls near them.
+        let dragging = pages.and_then(|pg| pg.dragging).is_some();
+        let ws = cx.entity();
+        let watcher = canvas(
+            |_, _, _| (),
+            move |_, _, w, _| {
+                if !dragging {
+                    return;
+                }
+                let moving = ws.clone();
+                w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        let at = e.position;
+                        moving.update(cx, |a, cx| a.thumb_drag(at, w, cx));
+                    }
+                });
+                let up = ws.clone();
+                w.on_mouse_event(move |e: &MouseUpEvent, phase, w, cx| {
+                    if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
+                        up.update(cx, |a, cx| a.thumb_drop(w, cx));
+                    }
+                });
+                let step = ws.clone();
+                w.on_next_frame(move |w, cx| {
+                    step.update(cx, |a, cx| a.thumb_autoscroll(w, cx));
+                });
+            },
+        )
+        .absolute()
+        .size_0();
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(list)
+            .child(watcher)
+            .into_any_element()
+    }
+
+    fn thumb_drag(&mut self, at: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
+            return;
+        };
+        let count = match &n.model {
+            Model::Picture(p) => p.count,
+            _ => return,
+        };
+        let Some(pages) = &mut n.pages else { return };
+        let Some(mut d) = pages.dragging else { return };
+        d.at = at;
+        if !d.moved && (at.y - d.start.y).abs() < px(6.) {
+            pages.dragging = Some(d);
+            return;
+        }
+        d.moved = true;
+        d.to = thumb_target(&pages.thumbs, at, count);
+        if pages.dragging != Some(d) {
+            pages.dragging = Some(d);
+            self.redraw(w, cx)
+        }
+    }
+    // Near the top or bottom of the list, a dragged page scrolls it.
+    fn thumb_autoscroll(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
+            return;
+        };
+        let count = match &n.model {
+            Model::Picture(p) => p.count,
+            _ => return,
+        };
+        let Some(pages) = &mut n.pages else { return };
+        let Some(mut d) = pages.dragging.filter(|d| d.moved) else {
+            return;
+        };
+        let handle = pages.thumbs.0.borrow().base_handle.clone();
+        let b = handle.bounds();
+        let step = if d.at.y < b.top() + px(40.) {
+            px(14.)
+        } else if d.at.y > b.bottom() - px(40.) {
+            px(-14.)
+        } else {
+            return;
+        };
+        let o = handle.offset();
+        let max = handle.max_offset().y;
+        handle.set_offset(point(o.x, (o.y + step).clamp(-max, px(0.))));
+        d.to = thumb_target(&pages.thumbs, d.at, count);
+        pages.dragging = Some(d);
+        self.redraw(w, cx)
+    }
+    // A press without a drag goes to the page; a drag moves it, as main's onMove.
+    fn thumb_drop(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
+            return;
+        };
+        let Some(d) = n.pages.as_mut().and_then(|pg| pg.dragging.take()) else {
+            return;
+        };
+        if !d.moved {
+            return self.page_cmd(PageCmd::Go(d.from), w, cx);
+        }
+        let to = if d.to > d.from { d.to - 1 } else { d.to };
+        if to != d.from {
+            self.page_cmd(PageCmd::MovePage(d.from, to), w, cx)
+        } else {
+            self.redraw(w, cx)
+        }
     }
 
     fn pdf_outline(
@@ -520,8 +665,18 @@ impl Workspace {
                 .into_any_element();
         }
         // An entry is hidden when any entry above it at a lower depth is
-        // collapsed.
-        let collapsed = pages.map(|p| p.collapsed.clone()).unwrap_or_default();
+        // closed. As on main, a top entry with fewer than 12 children starts
+        // open and the rest start closed.
+        let toggled = pages.map(|p| p.toggled.clone()).unwrap_or_default();
+        let open = |i: usize| {
+            let depth = entries[i].depth;
+            let children = entries[i + 1..]
+                .iter()
+                .take_while(|e| e.depth > depth)
+                .filter(|e| e.depth == depth + 1)
+                .count();
+            (depth == 0 && children < 12) != toggled.contains(&i)
+        };
         let mut shown = vec![];
         let mut hide_below: Option<usize> = None;
         for (i, entry) in entries.iter().enumerate() {
@@ -535,13 +690,13 @@ impl Workspace {
                 .get(i + 1)
                 .is_some_and(|next| next.depth > entry.depth);
             shown.push((i, parent));
-            if parent && collapsed.contains(&i) {
+            if parent && !open(i) {
                 hide_below = Some(entry.depth);
             }
         }
         let rows = shown.into_iter().map(|(i, parent)| {
             let entry = &entries[i];
-            let open = !collapsed.contains(&i);
+            let open = open(i);
             let toggle = div().w(px(14.)).when(parent, |e| {
                 e.child(
                     nb(
@@ -562,8 +717,8 @@ impl Workspace {
                 .text_color(rgb(SECONDARY))
                 .child(toggle)
                 .child(div().flex_1().truncate().child(entry.title.clone()));
-            match entry.page {
-                Some(target) => nb(format!("Bookmark {i}"), PageCmd::Go(target), cx)
+            match (entry.page, &entry.url) {
+                (Some(target), _) => nb(format!("Bookmark {i}"), PageCmd::Bookmark(i), cx)
                     .min_h(px(28.))
                     .h_auto()
                     .child(
@@ -571,7 +726,18 @@ impl Workspace {
                             .child((target + 1).to_string()),
                     )
                     .into_any_element(),
-                None => line.into_any_element(),
+                (None, Some(url)) => {
+                    let url = SharedString::from(url.clone());
+                    nb(format!("Bookmark {i}"), PageCmd::Bookmark(i), cx)
+                        .min_h(px(28.))
+                        .h_auto()
+                        .tooltip(move |w, cx| {
+                            gpui_component::tooltip::Tooltip::new(url.clone()).build(w, cx)
+                        })
+                        .child(line)
+                        .into_any_element()
+                }
+                _ => line.into_any_element(),
             }
         });
         col()
@@ -626,7 +792,20 @@ impl Workspace {
                 p.page > 0,
                 cx,
             ))
-            .child(format!("{} / {}", p.page + 1, p.count))
+            .child(match n.pages.as_ref().and_then(|pg| pg.page_box.as_ref()) {
+                Some((input, _)) => div()
+                    .w(px(44.))
+                    .child(
+                        gpui_component::Sizable::small(gpui_component::input::Input::new(input))
+                            .appearance(false),
+                    )
+                    .into_any_element(),
+                None => nb("Page number", PageCmd::PageBox, cx)
+                    .px(px(6.))
+                    .child((p.page + 1).to_string())
+                    .into_any_element(),
+            })
+            .child(format!("/ {}", p.count))
             .child(ntool(
                 "Next page",
                 "ChevronDown",
@@ -756,13 +935,16 @@ impl Workspace {
             .when(converting, |c| {
                 c.child(nact("Cancel", "X", PageCmd::CancelWord, true, cx))
             })
-            .child(
-                button("Recognize text", cx)
-                    .px(px(6.))
-                    .gap(px(6.))
-                    .child(icon("Search").size(px(15.)))
-                    .child("Recognize text"),
-            );
+            // Scanned pages are read in the background, as on main.
+            .when_some(p.extra.ocr.progress, |c, (done, total)| {
+                c.child(
+                    row()
+                        .px(px(8.))
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .child(format!("Reading scans {done}/{total}")),
+                )
+            });
         let (size, version) = p.info();
         let [title, author, producer] = p.metadata();
         let paper = p

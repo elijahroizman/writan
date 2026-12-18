@@ -864,7 +864,7 @@ jobs:
             os: windows-latest
             binary: writan.exe
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -906,13 +906,26 @@ jobs:
             display=()
           fi
           "${display[@]}" python desktop/app/bench/desktop.py desktop-perf tests/stress/perf/generated/normal-document.docx base/${{ matrix.binary }} head/${{ matrix.binary }} --runs 11 --check
+      - name: Compare both builds on PDFs
+        # The PDF workflow in probe_pdf.rs on bench/pdf_fixtures.py's 300-page and scanned files.
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          python desktop/app/bench/pdf_fixtures.py pdf-fixtures
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            display=(xvfb-run -a -s "-screen 0 1440x1000x24" dbus-run-session -- bash -ec 'openbox & sleep 1; exec "$@"' desktop)
+          else
+            display=()
+          fi
+          "${display[@]}" python desktop/app/bench/desktop.py desktop-perf-pdf pdf-fixtures/text-300.pdf base/${{ matrix.binary }} head/${{ matrix.binary }} --runs 5 --check
+          "${display[@]}" python desktop/app/bench/desktop.py desktop-perf-scan pdf-fixtures/scanned-40.pdf base/${{ matrix.binary }} head/${{ matrix.binary }} --runs 3 --check
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: desktop-perf-${{ runner.os }}
           path: |
-            desktop-perf/*.json
-            desktop-perf/*/launch.log
+            desktop-perf*/*.json
+            desktop-perf*/*/launch.log
           if-no-files-found: ignore
 
   windows-hooks:

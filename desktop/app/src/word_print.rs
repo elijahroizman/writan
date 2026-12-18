@@ -66,7 +66,15 @@ impl Workspace {
         if let File::Word(t) = &mut *tab {
             t.finish_progressive(&mut Host(w.text_system().clone()));
         }
-        let pdf = match tab.export_pdf(&mut Host(w.text_system().clone())) {
+        // A PDF opened with its password prints without asking for it again.
+        let own = match &*tab {
+            File::Other(n) => match &n.model {
+                crate::Model::Picture(p) if p.pdf() => Some(p.print_bytes()),
+                _ => None,
+            },
+            File::Word(_) => None,
+        };
+        let pdf = match own.unwrap_or_else(|| tab.export_pdf(&mut Host(w.text_system().clone()))) {
             Ok(pdf) => pdf,
             Err(e) => {
                 self.status = format!("Couldn't print: {e}");

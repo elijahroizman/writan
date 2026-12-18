@@ -313,6 +313,43 @@ fn replay(t: &mut crate::document::Tab, snapshot: &Snapshot) -> Result<Journal> 
     })
 }
 
+/// A recovered file that opened later, as a locked PDF does after its
+/// password: it keeps its recovery copy and needs Save As, as `recover` does.
+pub(crate) fn adopt(file: &mut File, path: &Path, cx: &App) -> bool {
+    let (Ok(root), Some(dir)) = (root(), path.parent()) else {
+        return false;
+    };
+    if !path.starts_with(&root) {
+        return false;
+    }
+    let Ok(lock) = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(dir.join(".lock"))
+    else {
+        return false;
+    };
+    if lock.try_lock().is_err() {
+        return false;
+    }
+    match file {
+        File::Word(t) => t.path = None,
+        File::Other(t) => t.path = None,
+    }
+    *file.draft_mut() = Draft {
+        file: Some(Snapshot {
+            path: path.to_owned(),
+            lock,
+        }),
+        recovered: true,
+        revision: Some(file.revision(cx)),
+        // Only Word tabs keep a journal; a locked PDF is written whole.
+        journal: Journal::default(),
+        autosave: Default::default(),
+    };
+    true
+}
+
 impl Workspace {
     pub fn recover(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
         let mut count = 0;

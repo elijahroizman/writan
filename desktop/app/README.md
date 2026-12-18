@@ -217,7 +217,9 @@ on `main` with real files before a release.
   uncovers in strips and dissolve in squares.
 - PDF: field and text-box text is Latin only (Helvetica). Multi-select list
   fields are not editable. Saving a signed PDF invalidates its signature.
-  Extraction does not redact.
+  Extraction does not redact. Pages have no dark colors because the app has
+  no dark theme yet. Text recognition on Linux needs the `tesseract` command.
+  PDF to Word keeps drawings out rather than turning them into pictures.
 - Pictures: Copy picture reaches other apps on Windows and macOS. GPUI's X11
   clipboard writes text only. HEIC on Linux needs libheif's HEVC plugin.
 - Markdown and source: preview tables, syntax highlighting, math and embedded

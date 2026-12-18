@@ -110,6 +110,8 @@ pub struct Picture<S> {
     source: Option<Arc<image::RgbaImage>>,
     /// Editor state that belongs with this tab: tools, gestures, drafts.
     pub view: crate::pdf_view::View,
+    /// Find and text recognition (pdf_find.rs, pdf_ocr.rs).
+    pub(crate) extra: crate::pdf_find::Extra,
 }
 
 #[derive(Clone, PartialEq)]
@@ -628,6 +630,7 @@ impl<S: Surface> Picture<S> {
             warning,
             source,
             view: Default::default(),
+            extra: Default::default(),
         })
     }
     pub fn info(&self) -> (String, String) {
@@ -750,6 +753,19 @@ impl<S: Surface> Picture<S> {
             crate::image_edit::encode(&self.raster()?.into_rgba8(), format)
         }
     }
+    /// The PDF to print: with every edit, and without the password it was
+    /// opened with, so the system viewer prints it without asking again.
+    pub fn print_bytes(&self) -> Result<Vec<u8>> {
+        // A file lopdf can't read prints as it is, and the viewer asks.
+        if self.password.is_empty() {
+            return self.bytes("pdf");
+        }
+        let Ok((mut pdf, _)) = load(&self.data, &self.password) else {
+            return self.bytes("pdf");
+        };
+        edit_pages(&mut pdf, &self.changes)?;
+        save(pdf, None)
+    }
     // Replay edits from the original bytes, even across save. This preserves
     // undo and avoids encoding an already re-encoded JPEG a second time.
     pub fn mark_saved(&mut self) {
@@ -791,9 +807,10 @@ impl<S: Surface> Picture<S> {
         if page >= self.count {
             return None;
         }
+        let ocr = &self.extra.ocr;
         Some(
             self.texts
-                .get_or(page, || crate::convert::page_text(&pdf, page)),
+                .get_or(page, || crate::pdf_ocr::page_text(&pdf, page, ocr)),
         )
     }
     /// Annotations the pointer tool can pick on a page.
@@ -1543,6 +1560,9 @@ mod tests {
         assert!(Picture::<Vec<u8>>::tab("pdf", saved.clone().into()).is_err());
         let again = Picture::<Vec<u8>>::unlock("pdf", saved.into(), "corpus")?;
         assert_eq!(again.count, p.count);
+        // Printing hands the viewer a copy that opens without the password.
+        let printed = Picture::<Vec<u8>>::tab("pdf", p.print_bytes()?.into())?;
+        assert_eq!(printed.count, p.count);
         Ok(())
     }
 }
