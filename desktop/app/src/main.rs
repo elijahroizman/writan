@@ -152,6 +152,11 @@ struct Workspace {
     install_after_quit: bool,
     /// The Settings window, while it's open.
     settings: Option<ui::settings::Settings>,
+    /// The tab a right-click opened a menu for, and where; the tab being dragged.
+    tab_menu: Option<(usize, Point<Pixels>)>,
+    tab_drag: Option<usize>,
+    /// Close other tabs is closing them one by one, asking about changes.
+    closing_others: bool,
     /// The first-run setup's step, while it shows.
     setup: Option<usize>,
     /// Usage events waiting to go.
@@ -592,6 +597,21 @@ impl Workspace {
                     return self.open(vec![path], window, cx);
                 }
             }
+            // The tab in front stays; the rest close in turn, each asking about changes.
+            "Close other tabs" => {
+                // The kept tab goes first once, then the second closes until none is left.
+                if !self.closing_others && self.active < self.tabs.len() {
+                    let keep = self.tabs.remove(self.active);
+                    self.tabs.insert(0, keep);
+                    self.closing_others = true;
+                }
+                if self.tabs.len() > 1 {
+                    self.active = 1;
+                    return self.action("Close", window, cx);
+                }
+                self.closing_others = false;
+                return self.activate(0, window, cx);
+            }
             "Duplicate tab" => {
                 if let Err(e) = self.duplicate_tab(window, cx) {
                     self.status = e.to_string()
@@ -724,7 +744,8 @@ impl Workspace {
                         2 => this.save_and_close(w, cx),
                         _ => {
                             this.quitting = false;
-                            this.install_after_quit = false
+                            this.install_after_quit = false;
+                            this.closing_others = false
                         }
                     });
                 }
@@ -748,6 +769,8 @@ impl Workspace {
                 self.activate(next, window, cx);
                 if self.quitting {
                     self.command("Quit", window, cx)
+                } else if self.closing_others {
+                    self.action("Close other tabs", window, cx)
                 }
                 return;
             }
@@ -1293,6 +1316,9 @@ fn main() {
                         install_after_quit: false,
                         settings: None,
                         setup: None,
+                        tab_menu: None,
+                        tab_drag: None,
+                        closing_others: false,
                         analytics: Default::default(),
                         home_filter: "all",
                         home_menu: None,
