@@ -618,6 +618,13 @@ impl Workspace {
                             .child(format!("Autosave after {} s", self.prefs.autosave_delay)),
                     )
                 })
+                .child(
+                    button("Toggle dark pages", cx).child(if self.prefs.real_pages {
+                        "Dark pages in dark mode"
+                    } else {
+                        "✓ Dark pages in dark mode"
+                    }),
+                )
                 .child(button("Toggle history", cx).child(if self.prefs.history {
                     "✓ Keep version history"
                 } else {

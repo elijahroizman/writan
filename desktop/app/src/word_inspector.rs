@@ -470,6 +470,30 @@ impl Workspace {
             .child(plural(count, "page"))
             .child(div().ml(px(16.)).child(plural(words, "word")))
             .child(spacer())
+            // In dark mode, switches the pages between dark and their real
+            // colors, to check how the document prints, as on main.
+            .when(
+                matches!(
+                    cx.window_appearance(),
+                    WindowAppearance::Dark | WindowAppearance::VibrantDark
+                ),
+                |r| {
+                    let real = self.prefs.real_pages;
+                    r.child(
+                        tool("Page colors", "Contrast", cx)
+                            .when(real, |b| b.bg(rgba(0x0000000d)))
+                            .tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(if real {
+                                    "Dark pages"
+                                } else {
+                                    "Real page colors"
+                                })
+                                .build(w, cx)
+                            }),
+                    )
+                    .child(sep())
+                },
+            )
             .child(
                 wb("Undo", WordCommand::Undo, cx)
                     .justify_center()

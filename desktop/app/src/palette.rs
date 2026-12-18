@@ -263,6 +263,12 @@ impl Workspace {
             cmd("Clear recent files", "Clear recent", "X", "");
         }
         cmd("Settings", "Settings", "Settings", "");
+        cmd(
+            "Dark pages in dark mode",
+            "Page colors",
+            "Contrast",
+            if self.prefs.real_pages { "Off" } else { "On" },
+        );
         cmd("Keyboard shortcuts", "Keyboard shortcuts", "Settings", "");
         cmd("Computers", "Computers", "Link", "");
         cmd("Check for updates", "Check for updates", "Search", "");

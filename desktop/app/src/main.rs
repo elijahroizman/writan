@@ -967,7 +967,7 @@ impl Workspace {
                             if let Some(tab) =
                                 this.tabs.get_mut(this.active).and_then(File::word_mut)
                             {
-                                tab.paint(bounds, w, cx);
+                                tab.paint(bounds, this.prefs.real_pages, w, cx);
                                 this.spelling_tick(w, cx);
                                 this.caret_tick(w, cx)
                             }
