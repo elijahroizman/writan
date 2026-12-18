@@ -118,9 +118,17 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   `src/sheet_ui.rs`).
 - Slides use the view model in `crates/office-slides`. `src/slides.rs` holds
   the typed `SlideCmd` commands and dialogs, `src/slides_canvas.rs` the
-  canvas, handles and gestures, `src/slides_keys.rs` keys and input methods,
-  `src/slides_ui.rs` the strip, inspector and menus, and
-  `src/presentation.rs` with `src/slides_builds.rs` the slideshow.
+  canvas, handles, gestures and zoom, `src/slides_keys.rs` keys and input
+  methods, `src/slides_ui.rs` the strip, inspector and menus, and
+  `src/presentation.rs` with `src/slides_builds.rs` the slideshow. Cropping,
+  spelling, per-slide history, the layout check and the equation editor
+  each have a module of their own (`src/slides_crop.rs`,
+  `src/slides_spelling.rs`, `src/slides_history.rs`, `src/slides_check.rs`,
+  `src/slides_equation.rs`).
+- `src/paint_transform.rs` paints turned and flipped display groups through
+  an affine map: glyphs turn with writan-gpui's `paint_glyph_transformed`,
+  and a turned picture is drawn once on the CPU and kept in a cache of at
+  most 32 MB.
 - PDFs render with hayro. Edits are an operation list applied to the original
   bytes (`src/annotation.rs`, `src/forms.rs`, `src/flatten.rs`).
 - Markdown, plain text and TeX source use the editor from `gpui-component`.
@@ -140,7 +148,8 @@ cosmic-text with the commits in
 That repository starts from the untouched crates.io releases and adds one
 commit per patch, each with its reason. Most patches drop duplicate
 dependencies or unused code from the binary. The others fix list scrolling,
-variable font weights on Linux and first-frame time on software renderers. Update the `rev` here when you add or
+variable font weights on Linux and first-frame time on software renderers, and one paints a glyph with a
+transformation, for turned text on slides. Update the `rev` here when you add or
 rebase a patch. Upstream GPUI publishes from
 [zed-industries/gpui](https://github.com/zed-industries/gpui). Check whether a
 new release fixes a patch before you carry it forward.
@@ -154,11 +163,10 @@ on `main` with real files before a release.
   accessibility need wider coverage.
 - Sheets: the inspector, validation, conditional formatting, charts, selection
   gestures and keyboard behavior differ from the Tauri app.
-- Slides: video opens in the browser. Pictures cannot be cropped. Charts
-  edit only their title. Slide text has no spelling underlines. Turned text
-  and pictures draw upright. The slideshow plays transitions as slides, fades
-  or wipes, and builds as Fly, Appear or a fade. Slides have no per-slide
-  history.
+- Slides: video links play in the browser, since the app has no web view.
+  Pictures can't open in the Images editor yet. Flip and cube transitions
+  squeeze the slide flat rather than turning it in perspective, circle
+  uncovers in strips and dissolve in squares.
 - PDF: form editing covers single-line Western text, checkboxes, radio buttons
   and single-choice fields. Protected, signed and XFA forms are excluded.
   Connected annotations, cross-page selection, OCR and signing tools are
