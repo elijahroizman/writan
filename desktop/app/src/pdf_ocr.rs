@@ -231,17 +231,94 @@ pub fn scanned(pdf: &Pdf, index: usize) -> bool {
     stats.pictures / area >= 0.3 && (stats.letters < 10 || stats.text / area < 0.03)
 }
 
+/// Main's text recognition languages: Tesseract's code, the name and the
+/// language tag macOS and Windows use.
+pub const LANGUAGES: [(&str, &str, &str); 12] = [
+    ("eng", "English", "en"),
+    ("heb", "Hebrew", "he"),
+    ("ara", "Arabic", "ar"),
+    ("fra", "French", "fr"),
+    ("deu", "German", "de"),
+    ("spa", "Spanish", "es"),
+    ("ita", "Italian", "it"),
+    ("por", "Portuguese", "pt"),
+    ("rus", "Russian", "ru"),
+    ("chi_sim", "Chinese Simplified", "zh-Hans"),
+    ("jpn", "Japanese", "ja"),
+    ("kor", "Korean", "ko"),
+];
+
+pub fn language_name(code: &str) -> &'static str {
+    LANGUAGES.iter().find(|l| l.0 == code).map_or("", |l| l.1)
+}
+
+/// The languages this computer reads, by Tesseract's codes: those the
+/// system's recognition reads on macOS and Windows, and Tesseract's installed
+/// ones on Linux.
+pub fn system_languages() -> Vec<String> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let tags = writan_services::system_ocr::ocr_languages();
+        LANGUAGES
+            .iter()
+            .filter(|(_, _, tag)| {
+                let primary = tag.split('-').next().unwrap_or(tag);
+                tags.iter().any(|t| {
+                    t.eq_ignore_ascii_case(tag)
+                        || t.split('-')
+                            .next()
+                            .is_some_and(|p| p.eq_ignore_ascii_case(primary))
+                })
+            })
+            .map(|l| l.0.to_owned())
+            .collect()
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let Ok(out) = std::process::Command::new("tesseract")
+            .arg("--list-langs")
+            .output()
+        else {
+            return vec![];
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        LANGUAGES
+            .iter()
+            .filter(|l| text.lines().any(|line| line.trim() == l.0))
+            .map(|l| l.0.to_owned())
+            .collect()
+    }
+}
+
+static CHOSEN: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// The languages Settings › Scanned PDFs chose, for recognition to read in.
+pub fn set_languages(codes: &[String]) {
+    if let Ok(mut chosen) = CHOSEN.write() {
+        *chosen = codes.to_vec()
+    }
+}
+
+fn chosen() -> Vec<String> {
+    CHOSEN.read().map(|c| c.clone()).unwrap_or_default()
+}
+
 /// What recognition found in a grayscale picture: each word's text, box in
 /// pixels and line.
 pub fn recognize_words(gray: &image::GrayImage) -> Result<Vec<(String, [f32; 4], u32)>> {
     #[cfg(any(windows, target_os = "macos"))]
     {
+        let tags: Vec<String> = chosen()
+            .iter()
+            .filter_map(|c| LANGUAGES.iter().find(|l| l.0 == c))
+            .map(|l| l.2.to_owned())
+            .collect();
         let page = writan_services::system_ocr::ocr_recognize(
             gray.as_raw(),
             gray.width(),
             gray.height(),
             1,
-            &[],
+            &tags,
         )
         .map_err(anyhow::Error::msg)?;
         let value = serde_json::to_value(&page)?;
@@ -270,9 +347,13 @@ pub fn recognize_words(gray: &image::GrayImage) -> Result<Vec<(String, [f32; 4],
     {
         let input = tempfile::Builder::new().suffix(".png").tempfile()?;
         gray.save(input.path())?;
-        let output = std::process::Command::new("tesseract")
-            .arg(input.path())
-            .arg("stdout")
+        let langs = chosen().join("+");
+        let mut tesseract = std::process::Command::new("tesseract");
+        tesseract.arg(input.path()).arg("stdout");
+        if !langs.is_empty() {
+            tesseract.arg("-l").arg(langs);
+        }
+        let output = tesseract
             .arg("tsv")
             // One thread, so reading in the background leaves the rest of the
             // machine to the app.

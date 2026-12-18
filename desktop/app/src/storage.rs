@@ -77,6 +77,9 @@ pub struct Preferences {
     pub folder: Option<PathBuf>,
     #[serde(default)]
     pub folder_visible: bool,
+    /// The languages scanned pages are read in, by Tesseract's codes. Empty: the first offered.
+    #[serde(default)]
+    pub ocr_languages: Vec<String>,
 }
 fn three_days() -> u32 {
     3
@@ -126,6 +129,7 @@ impl Default for Preferences {
             setup_done: false,
             folder: None,
             folder_visible: false,
+            ocr_languages: vec![],
         }
     }
 }
@@ -174,6 +178,27 @@ impl Preferences {
         // Main keeps 30.
         for gone in self.recent.drain(30.min(self.recent.len())..) {
             self.recent_opened.remove(&gone);
+        }
+    }
+    /// One kind's inspector blocks: Word's are `inspector`, as before.
+    pub fn blocks(&self, kind: &str) -> crate::ui::word_inspector::Blocks {
+        match kind {
+            "docx" => self.inspector.clone(),
+            "csv" => self.sidebars.get("xlsx").cloned().unwrap_or_default(),
+            k => self.sidebars.get(k).cloned().unwrap_or_default(),
+        }
+    }
+    pub fn set_blocks(&mut self, kind: &str, blocks: crate::ui::word_inspector::Blocks) {
+        match kind {
+            "docx" => self.inspector = blocks,
+            k => {
+                let k = if k == "csv" { "xlsx" } else { k };
+                if blocks == Default::default() {
+                    self.sidebars.remove(k);
+                } else {
+                    self.sidebars.insert(k.to_owned(), blocks);
+                }
+            }
         }
     }
     pub fn versions(&self) -> Option<PathBuf> {

@@ -180,7 +180,9 @@ pub fn hint(prefs: &Keys, cmd: &str) -> Option<String> {
 const TITLE: &str = "Keyboard shortcuts";
 impl Workspace {
     pub fn shortcut_command(&mut self, cmd: &str, cx: &mut Context<Self>) {
-        self.menu = TITLE.into();
+        if self.settings.is_none() {
+            self.menu = TITLE.into();
+        }
         self.record_key = None;
         if cmd == "Reset all shortcuts" {
             self.prefs.shortcuts.clear();
@@ -220,9 +222,11 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.menu == TITLE {
+        // Settings › Keyboard shortcuts records in place of the old dialog.
+        let in_settings = self.settings.is_some();
+        if self.menu == TITLE || (in_settings && self.record_key.is_some()) {
             if key.key == "escape" {
-                if self.record_key.take().is_none() {
+                if self.record_key.take().is_none() && !in_settings {
                     self.menu.clear();
                     self.focus_editor(w, cx);
                 }
@@ -253,6 +257,10 @@ impl Workspace {
             }
             cx.notify();
             return true;
+        }
+        // Nothing behind Settings runs from a shortcut.
+        if in_settings {
+            return false;
         }
         if self.find.as_ref().is_some_and(|bar| {
             bar.query.focus_handle(cx).is_focused(w)

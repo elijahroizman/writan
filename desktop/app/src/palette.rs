@@ -399,6 +399,7 @@ impl Workspace {
             || self.presentation.is_some()
             || self.busy
             || crate::prompt::open(cx)
+            || self.setup.is_some()
         {
             return;
         }

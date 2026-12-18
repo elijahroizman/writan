@@ -8,6 +8,16 @@ pub mod palette;
 pub(crate) mod pdf_nav;
 #[path = "pdf_ui.rs"]
 pub(crate) mod pdf_ui;
+#[path = "settings.rs"]
+pub(crate) mod settings;
+#[path = "settings_ai.rs"]
+mod settings_ai;
+#[path = "settings_computers.rs"]
+mod settings_computers;
+#[path = "settings_latex.rs"]
+mod settings_latex;
+#[path = "setup.rs"]
+mod setup;
 #[path = "sheet_ui.rs"]
 mod sheet_ui;
 #[path = "shortcuts.rs"]
@@ -957,6 +967,8 @@ impl Render for Workspace {
             .children(self.word_layer(cx))
             .children(self.update_panel(cx))
             .children(crate::window_frame::resize_edges(w))
+            .children(self.setup_layer(cx))
+            .children(self.settings_layer(w, cx))
             .children(crate::prompt::layer(w, cx))
     }
 }

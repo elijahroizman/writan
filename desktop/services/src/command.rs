@@ -146,12 +146,6 @@ fn open(args: &[String]) -> Option<i32> {
         if options && arg.starts_with('-') {
             match arg.as_str() {
                 "--" => options = false,
-                // The Tauri app could start with its own interface instead of a changed one.
-                // This app has no changeable interface.
-                "--default-frontend" => {
-                    fail("--default-frontend: a changed interface isn't supported in this version");
-                    return Some(2);
-                }
                 a if a == "--as" || a.starts_with("--as=") => {
                     let format = match a.strip_prefix("--as=") {
                         Some(format) => format,
@@ -643,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_interface_is_refused() {
+    fn default_frontend_is_gone() {
         let args = ["writan".to_owned(), "--default-frontend".to_owned()];
         assert_eq!(open(&args), Some(2));
         assert!(!usage().contains("--default-frontend"));

@@ -523,7 +523,7 @@ pub fn plain_notes(markdown: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{plain_notes, version_cmp};
     use std::cmp::Ordering::*;
 
     #[test]

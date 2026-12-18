@@ -117,6 +117,62 @@ pub const BLOCKS: [(&str, &str, Option<&str>); 12] = [
     ("file", "File", None),
 ];
 
+/// Main's inspector blocks for presentations, workbooks, PDFs and Markdown.
+pub const SLIDE_BLOCKS: [(&str, &str, Option<&str>); 14] = [
+    ("insert", "Insert", None),
+    ("equation", "Equation", Some("With an equation selected")),
+    ("chart", "Chart", Some("With a chart selected")),
+    ("table", "Table", Some("With a table selected")),
+    ("text", "Text", Some("With text selected")),
+    (
+        "fill",
+        "Fill & line",
+        Some("With a shape or text box selected"),
+    ),
+    ("object", "Object", Some("With an object selected")),
+    ("link", "Link", Some("With one object selected")),
+    ("slide", "Slide", Some("With nothing selected")),
+    ("transition", "Transition", Some("With nothing selected")),
+    ("design", "Design", None),
+    ("linked-excel", "Linked Excel", None),
+    ("present", "Present", None),
+    ("check", "Check", None),
+];
+pub const SHEET_BLOCKS: [(&str, &str, Option<&str>); 12] = [
+    ("cells", "Cells", None),
+    ("alignment", "Alignment", None),
+    ("chart", "Chart", None),
+    ("chart-axes", "Axis titles", Some("With a chart selected")),
+    ("chart-series", "Series", Some("With a chart selected")),
+    ("table", "Table", None),
+    ("conditional", "Conditional formatting", None),
+    ("validation", "Data validation", None),
+    ("rows-columns", "Rows and columns", None),
+    ("sheet", "Sheet", None),
+    ("check", "Check", None),
+    ("file", "File", None),
+];
+pub const PDF_BLOCKS: [(&str, &str, Option<&str>); 6] = [
+    ("annotate", "Annotate", None),
+    ("sign", "Sign", None),
+    ("form", "Form", Some("When a PDF has a form")),
+    ("page", "Page", None),
+    ("edit", "Edit", None),
+    ("document", "Document", None),
+];
+pub const MD_BLOCKS: [(&str, &str, Option<&str>); 1] = [("export", "Export", None)];
+
+/// The blocks of one kind's inspector, by main's kind ids.
+pub fn blocks_for(kind: &str) -> &'static [(&'static str, &'static str, Option<&'static str>)] {
+    match kind {
+        "pptx" => &SLIDE_BLOCKS,
+        "xlsx" | "csv" => &SHEET_BLOCKS,
+        "pdf" => &PDF_BLOCKS,
+        "md" => &MD_BLOCKS,
+        _ => &BLOCKS,
+    }
+}
+
 /// The order of the inspector's blocks and the hidden ones, as Settings keeps them on main.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Blocks {
@@ -143,6 +199,36 @@ impl Blocks {
             }
         }
         out
+    }
+    /// The order of one kind's blocks, as main's validateSidebar.
+    pub fn order_for(
+        &self,
+        defs: &'static [(&'static str, &'static str, Option<&'static str>)],
+    ) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = Vec::new();
+        for id in &self.order {
+            if let Some((known, _, _)) = defs.iter().find(|b| b.0 == id)
+                && !out.contains(known)
+            {
+                out.push(known)
+            }
+        }
+        for (id, _, _) in defs {
+            if !out.contains(id) {
+                out.push(id)
+            }
+        }
+        out
+    }
+    /// One kind's blocks to show, in order.
+    pub fn shown_for(
+        &self,
+        defs: &'static [(&'static str, &'static str, Option<&'static str>)],
+    ) -> Vec<&'static str> {
+        self.order_for(defs)
+            .into_iter()
+            .filter(|id| !self.is_hidden(id))
+            .collect()
     }
     pub fn is_hidden(&self, id: &str) -> bool {
         self.hidden.iter().any(|h| h == id)

@@ -7,6 +7,7 @@ mod find;
 mod flatten;
 mod folders;
 mod forms;
+mod licenses;
 mod links;
 mod markdown;
 mod markdown_math;
@@ -146,6 +147,10 @@ struct Workspace {
     update: updates::Update,
     /// Quit installs the downloaded update and opens the new version.
     install_after_quit: bool,
+    /// The Settings window, while it's open.
+    settings: Option<ui::settings::Settings>,
+    /// The first-run setup's step, while it shows.
+    setup: Option<usize>,
 }
 
 impl Workspace {
@@ -495,9 +500,14 @@ impl Workspace {
             }
             "Settings" => {
                 self.record_key = None;
-                self.menu = cmd.into();
                 self.tex_look(cx);
+                return self.open_settings(None, window, cx);
             }
+            // Main's Change theme… opens the themes; Switch theme flips light and dark.
+            "Change theme" => {
+                return self.open_settings(Some(ui::settings::Page::Appearance), window, cx);
+            }
+            "Switch theme" => return self.toggle_appearance(window, cx),
             _ if cmd == ui::word_inspector::BLOCKS_MENU => self.menu = cmd.into(),
             "Toggle autosave" => {
                 self.prefs.autosave = !self.prefs.autosave;
@@ -782,6 +792,17 @@ impl Workspace {
         if self.presentation.is_some() {
             self.navigate_show(key.key.as_str(), w, cx);
             cx.stop_propagation();
+            return;
+        }
+        if self.setup_key(key, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        // Settings keeps its keys: Esc closes it, and nothing behind it runs.
+        if self.settings.is_some() {
+            if self.settings_key(key, w, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         if key.key == "f5"
@@ -1140,6 +1161,7 @@ fn main() {
         paint::add_fonts(cx);
         let job = writan_services::headless::job();
         let prefs=storage::Preferences::read();
+        pdf_ocr::set_languages(&prefs.ocr_languages);
         if job.is_none() {
             menus::install(cx,&prefs.shortcuts);
             #[cfg(target_os = "macos")]
@@ -1233,6 +1255,8 @@ fn main() {
                         },
                         update: Default::default(),
                         install_after_quit: false,
+                        settings: None,
+                        setup: None,
                     };
                     app.apply_theme(w, cx);
                     cx.observe_window_appearance(w, |this, w, cx| {
@@ -1269,6 +1293,10 @@ fn main() {
                         }).detach();
                         if let Err(e) = app.recover(w, cx) {
                             app.status = e.to_string()
+                        }
+                        // The first start shows the setup, unless the Tauri app's was done.
+                        if !app.prefs.setup_done {
+                            app.setup = Some(0);
                         }
                         // The themes folder and Omarchy's palette, after the first frame.
                         cx.on_next_frame(w, |this: &mut Workspace, w, cx| {

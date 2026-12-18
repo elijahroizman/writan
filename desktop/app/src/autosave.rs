@@ -38,6 +38,8 @@ pub enum Block {
     Twice,
     /// A file on another computer saves over the network with Save.
     Remote,
+    /// Settings › Autosave leaves this kind of file to Save.
+    Kind,
 }
 
 impl Block {
@@ -48,6 +50,7 @@ impl Block {
             Block::Legacy => "Save this PowerPoint file as .pptx first.",
             Block::Twice => "This file is open in another tab too.",
             Block::Remote => "Files on another computer save with Save.",
+            Block::Kind => "Autosave is off for this kind of file in Settings.",
         }
     }
 }
@@ -87,6 +90,10 @@ impl Workspace {
             Some(Block::Remote)
         } else if path.is_none() || t.recovered() {
             Some(Block::Unsaved)
+        } else if crate::ui::settings::kind_of(t.name())
+            .is_some_and(|k| self.prefs.autosave_kinds.get(k) == Some(&false))
+        {
+            Some(Block::Kind)
         } else if crate::file::extension(t.name()) == "ppt" {
             Some(Block::Legacy)
         } else if self

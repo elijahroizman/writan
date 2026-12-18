@@ -637,11 +637,6 @@ fn shift(exact: Rgb, ok: impl Fn(Rgb) -> bool, up: bool, floor: f64) -> Rgb {
     rgb(&hsl(h, s, if up { 1. } else { floor }))
 }
 
-/// `share` of `hex` over white.
-fn mix(hex: &str, share: f64) -> String {
-    hex_of(rgb(hex).map(|v| v * share + 255. * (1. - share)))
-}
-
 fn step(base: Rgb, ratio: f64, up: bool, floor: f64) -> Rgb {
     shift(base, |c| contrast(c, base) >= ratio, up, floor)
 }
