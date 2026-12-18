@@ -3,7 +3,9 @@
 // paper, as on main. The pad makes one by drawing or from a picture.
 use crate::{Context, Window, Workspace};
 use anyhow::{Context as _, Result, ensure};
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// The oldest of a kind goes once there are more than this many.
 const MAX_PER_KIND: usize = 6;
@@ -32,18 +34,55 @@ fn dir() -> Option<PathBuf> {
 }
 /// Saved signatures and initials, newest first.
 pub fn list() -> Vec<Entry> {
-    dir()
-        .and_then(|d| std::fs::read(d.join("index.json")).ok())
+    dir().map(|d| list_in(&d)).unwrap_or_default()
+}
+fn list_in(dir: &Path) -> Vec<Entry> {
+    std::fs::read(dir.join("index.json"))
+        .ok()
         .and_then(|b| serde_json::from_slice::<Vec<Entry>>(&b).ok())
         .unwrap_or_default()
         .into_iter()
         .filter(|e| e.id.chars().all(|c| c.is_ascii_alphanumeric()) && !e.id.is_empty())
         .collect()
 }
-fn write_list(list: &[Entry]) -> Result<()> {
-    let dir = dir().context("No profile directory")?;
-    std::fs::create_dir_all(&dir)?;
-    crate::document::write_new(&dir.join("index.json"), &serde_json::to_vec(list)?)
+// The index is replaced whole, through a temporary file, so a crash leaves
+// the old one or the new one.
+fn write_list(dir: &Path, list: &[Entry]) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut f = tempfile::NamedTempFile::new_in(dir)?;
+    f.write_all(&serde_json::to_vec(list)?)?;
+    f.persist(dir.join("index.json"))?;
+    *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    Ok(())
+}
+
+/// A saved signature and its picture, as the Sign section shows it.
+pub type Shown = Arc<[(Entry, Option<Arc<gpui::Image>>)]>;
+// Read once and again after each change, not on every frame.
+static SHOWN: Mutex<Option<(PathBuf, Shown)>> = Mutex::new(None);
+
+/// Saved signatures and their pictures, newest first.
+pub fn shown() -> Shown {
+    let Some(dir) = dir() else {
+        return Arc::new([]);
+    };
+    let mut cache = SHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, list)) = cache.as_ref()
+        && *at == dir
+    {
+        return list.clone();
+    }
+    let list: Shown = list_in(&dir)
+        .into_iter()
+        .map(|e| {
+            let png = std::fs::read(dir.join(format!("{}.png", e.id))).ok();
+            let image =
+                png.map(|png| Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)));
+            (e, image)
+        })
+        .collect();
+    *cache = Some((dir, list.clone()));
+    list
 }
 pub fn load(id: &str) -> Result<Saved> {
     let entry = list()
@@ -63,19 +102,23 @@ pub fn load(id: &str) -> Result<Saved> {
         png,
     })
 }
-/// The signature's picture, for showing it in the Sign section.
-pub fn picture(id: &str) -> Option<Vec<u8>> {
-    std::fs::read(dir()?.join(format!("{id}.png"))).ok()
-}
 pub fn add(initials: bool, png: Vec<u8>, width: u32, height: u32) -> Result<Saved> {
-    let dir = dir().context("No profile directory")?;
-    std::fs::create_dir_all(&dir)?;
+    add_in(
+        &dir().context("No profile directory")?,
+        initials,
+        png,
+        width,
+        height,
+    )
+}
+fn add_in(dir: &Path, initials: bool, png: Vec<u8>, width: u32, height: u32) -> Result<Saved> {
+    std::fs::create_dir_all(dir)?;
     let id = crate::annotation::unique_name()
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .collect::<String>();
     crate::document::write_new(&dir.join(format!("{id}.png")), &png)?;
-    let mut entries = list();
+    let mut entries = list_in(dir);
     let same = entries.iter().filter(|e| e.initials == initials).count();
     if same >= MAX_PER_KIND
         && let Some(old) = entries.iter().rposition(|e| e.initials == initials)
@@ -92,7 +135,7 @@ pub fn add(initials: bool, png: Vec<u8>, width: u32, height: u32) -> Result<Save
             height,
         },
     );
-    write_list(&entries)?;
+    write_list(dir, &entries)?;
     Ok(Saved {
         id,
         initials,
@@ -102,12 +145,13 @@ pub fn add(initials: bool, png: Vec<u8>, width: u32, height: u32) -> Result<Save
     })
 }
 pub fn forget(id: &str) -> Result<()> {
-    let mut entries = list();
+    forget_in(&dir().context("No profile directory")?, id)
+}
+fn forget_in(dir: &Path, id: &str) -> Result<()> {
+    let mut entries = list_in(dir);
     entries.retain(|e| e.id != id);
-    write_list(&entries)?;
-    if let Some(dir) = dir() {
-        let _ = std::fs::remove_file(dir.join(format!("{id}.png")));
-    }
+    write_list(dir, &entries)?;
+    let _ = std::fs::remove_file(dir.join(format!("{id}.png")));
     Ok(())
 }
 /// Today's date as the system writes it.
@@ -509,6 +553,20 @@ mod tests {
             );
         }
         assert!(typed("  ", 0, 0, false).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_second_signature_is_kept_and_one_can_be_forgotten() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let first = add_in(dir.path(), false, b"one".to_vec(), 10, 4)?;
+        let second = add_in(dir.path(), false, b"two".to_vec(), 10, 4)?;
+        let ids = |d: &Path| list_in(d).into_iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(dir.path()), [second.id.clone(), first.id.clone()]);
+        forget_in(dir.path(), &first.id)?;
+        assert_eq!(ids(dir.path()), vec![second.id.clone()]);
+        assert!(!dir.path().join(format!("{}.png", first.id)).exists());
+        assert!(dir.path().join(format!("{}.png", second.id)).exists());
         Ok(())
     }
 }

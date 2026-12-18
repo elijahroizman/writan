@@ -558,15 +558,14 @@ impl Workspace {
         };
         let signing = p.view.tool == Tool::Sign;
         let chosen = |c: &SignChoice| signing && p.view.sign.as_ref() == Some(c);
-        let saved = crate::signatures::list();
+        let saved = crate::signatures::shown();
         let mut section = card("Sign");
         for initials in [false, true] {
             let mut items = col().gap(px(4.));
-            for s in saved.iter().filter(|s| s.initials == initials) {
+            for (s, picture) in saved.iter().filter(|(s, _)| s.initials == initials) {
                 let choice = SignChoice::Saved(s.id.clone());
                 let on = chosen(&choice);
-                let picture = crate::signatures::picture(&s.id)
-                    .map(|png| std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, png)));
+                let picture = picture.clone();
                 items = items.child(
                     row()
                         .gap(px(4.))
