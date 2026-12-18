@@ -8,10 +8,7 @@
 // 16 px apart and at least 16 px in from the sides. A zoom keeps the spot
 // under the pointer, or the middle of the view, where it was.
 use super::*;
-use crate::{
-    file::PictureImage,
-    picture::{Picture, Surface},
-};
+use crate::{file::PictureImage, picture::Picture};
 use gpui_component::input::{InputEvent, InputState};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -211,6 +208,9 @@ pub struct Pages {
     cache: HashMap<Key, Entry>,
     bytes: usize,
     jobs: HashSet<Key>,
+    // The thumbnails among `jobs`. Each decodes the whole page, so only
+    // THUMB_JOBS run at once.
+    thumb_jobs: HashSet<Key>,
     missing: usize,
     links: HashMap<usize, Arc<[crate::pdf_links::Link]>>,
     /// When the zoom last changed, so drawing waits until it settles.
@@ -250,6 +250,7 @@ impl Pages {
             cache: HashMap::new(),
             bytes: 0,
             jobs: HashSet::new(),
+            thumb_jobs: HashSet::new(),
             missing: 0,
             links: HashMap::new(),
             zoomed: None,
@@ -440,7 +441,24 @@ impl Pages {
         self.cache.clear();
         self.bytes = 0;
         self.jobs.clear();
+        self.thumb_jobs.clear();
         self.links.clear();
+    }
+    /// Whether a page is being drawn in the background.
+    pub fn busy(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+    /// The first page as drawn for the screen, at least `width` pixels wide,
+    /// for Home's preview. Not in dark colors, and not one from before an edit.
+    pub fn first_page(&self, width: u32) -> Option<Arc<RenderImage>> {
+        if crate::paint::dark::pdf_dark().is_some() {
+            return None;
+        }
+        self.cache
+            .iter()
+            .filter(|(k, e)| k.page == 0 && k.width >= width && !e.stale)
+            .min_by_key(|(k, _)| k.width)
+            .map(|(_, e)| e.image.clone())
     }
     // A zoom of 0 fits the view by the zoom mode.
     /// How long the view has stood still.
@@ -463,6 +481,7 @@ impl Pages {
             self.cache.clear();
             self.bytes = 0;
             self.jobs.clear();
+            self.thumb_jobs.clear();
         }
         let edited = self.generation != picture.generation;
         let mut reshaped = false;
@@ -567,6 +586,7 @@ impl Pages {
     // show the old bitmap of an edited page until its new one is drawn.
     fn forget(&mut self, picture: &Picture<PictureImage>) {
         self.jobs.clear();
+        self.thumb_jobs.clear();
         self.links.clear();
         let same = picture.count == self.sizes.len();
         let touched = picture.touched;
@@ -848,17 +868,24 @@ fn page_paper() -> Hsla {
     }
 }
 
-// Draw the page with the same background as Surface::page, converted for GPUI.
+// Draw the page with the same background as Surface::page, converted for GPUI
+// in place: a page bitmap can be 16 MB, and a copy would double it.
 fn draw(pdf: &hayro::hayro_syntax::Pdf, page: usize, width: u32) -> Result<Arc<RenderImage>> {
     let mut pixmap = crate::picture::pixmap(pdf, page, width as f32)?;
     // Dark pages in dark mode, on screen only.
     if let Some(colors) = crate::paint::dark::pdf_dark() {
         crate::paint::dark::turn_pixels(pixmap.data_as_u8_slice_mut(), colors);
     }
-    match PictureImage::page(pixmap)? {
-        PictureImage::Page(image) => Ok(image),
-        PictureImage::Encoded(_) => anyhow::bail!("Unexpected page image"),
+    let (w, h) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
+    // Pages are composited onto opaque paper, so premultiplied is plain RGBA.
+    let mut bytes = pixmap.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied);
+    // GPUI takes BGRA.
+    for pixel in bytes.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2)
     }
+    let image = image::RgbaImage::from_raw(w, h, bytes)
+        .ok_or_else(|| anyhow::anyhow!("Invalid PDF image dimensions"))?;
+    Ok(Arc::new(RenderImage::new([image::Frame::new(image)])))
 }
 
 impl Workspace {
@@ -1135,16 +1162,20 @@ impl Workspace {
             if thumbnail.is_none() {
                 pages.missing += 1;
             }
-            let limit = if thumbnail.is_some() {
-                THUMB_JOBS + PAGE_JOBS
+            // A thumbnail may use a slot of its own beside the pages'.
+            let free = if thumbnail.is_some() {
+                pages.thumb_jobs.len() < THUMB_JOBS && pages.jobs.len() < THUMB_JOBS + PAGE_JOBS
             } else {
-                PAGE_JOBS
+                pages.jobs.len() < PAGE_JOBS
             };
             if !pages.jobs.contains(&key)
-                && pages.jobs.len() < limit
+                && free
                 && let Some(pdf) = p.document()
             {
                 pages.jobs.insert(key);
+                if thumbnail.is_some() {
+                    pages.thumb_jobs.insert(key);
+                }
                 let generation = p.generation;
                 let work = cx
                     .background_executor()
@@ -1176,6 +1207,7 @@ impl Workspace {
                 && pages.generation == generation
             {
                 pages.jobs.remove(&key);
+                pages.thumb_jobs.remove(&key);
                 // A tab that went to sleep meanwhile keeps nothing.
                 if i != self.active && pages.shown.elapsed() >= SLEEP_AFTER {
                     return;

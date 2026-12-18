@@ -14,6 +14,10 @@ use std::{
 
 /// Main waits this long after opening, and after saving, before drawing.
 const FIRST_DELAY: Duration = Duration::from_millis(1500);
+/// While a PDF's pages are being drawn, the preview waits this long again,
+/// up to `WAITS` times, so it doesn't decode a page beside them.
+const WAIT: Duration = Duration::from_millis(500);
+const WAITS: u32 = 20;
 /// Wide enough for a card on a 2× screen.
 const WIDTH: f32 = 360.;
 
@@ -103,6 +107,8 @@ enum Source {
     Pdf(Vec<u8>),
     /// An open PDF's own parsed document, so the file isn't copied and parsed again.
     Document(std::sync::Arc<hayro::hayro_syntax::Pdf>),
+    /// The first page as the tab drew it for the screen, in BGRA.
+    Drawn(std::sync::Arc<gpui::RenderImage>),
     Image(Vec<u8>),
 }
 
@@ -154,10 +160,17 @@ fn source(file: &mut File, host: &mut Host) -> Option<Source> {
                     .ok()
                     .map(Source::Pdf)
             }
-            Model::Picture(p) if p.pdf() => match p.document() {
-                Some(doc) => Some(Source::Document(doc)),
-                None => p.bytes("pdf").ok().map(Source::Pdf),
-            },
+            Model::Picture(p) if p.pdf() => {
+                let drawn = n
+                    .pages
+                    .as_ref()
+                    .and_then(|pages| pages.first_page(WIDTH as u32));
+                match (drawn, p.document()) {
+                    (Some(image), _) => Some(Source::Drawn(image)),
+                    (None, Some(doc)) => Some(Source::Document(doc)),
+                    (None, None) => p.bytes("pdf").ok().map(Source::Pdf),
+                }
+            }
             Model::Picture(_) => n
                 .path
                 .as_ref()
@@ -176,9 +189,26 @@ fn raster(source: Source) -> Option<Vec<u8>> {
             return first_page(&pdf);
         }
         Source::Document(pdf) => return first_page(&pdf),
+        Source::Drawn(page) => return drawn_page(&page),
         Source::Image(bytes) => image::load_from_memory(&bytes).ok()?,
     };
     let thumb = image.thumbnail(WIDTH as u32, WIDTH as u32);
+    let mut out = std::io::Cursor::new(Vec::new());
+    thumb.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
+/// A page drawn for the screen, scaled to `WIDTH` wide, as PNG.
+fn drawn_page(page: &gpui::RenderImage) -> Option<Vec<u8>> {
+    let size = page.size(0);
+    let (w, h) = (size.width.0 as u32, size.height.0 as u32);
+    let bgra = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(w, h, page.as_bytes(0)?)?;
+    let height = (WIDTH * h as f32 / w.max(1) as f32).round().max(1.) as u32;
+    let mut thumb = image::imageops::thumbnail(&bgra, WIDTH as u32, height);
+    // GPUI keeps pixels as BGRA.
+    for pixel in thumb.pixels_mut() {
+        pixel.0.swap(0, 2)
+    }
     let mut out = std::io::Cursor::new(Vec::new());
     thumb.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some(out.into_inner())
@@ -211,14 +241,26 @@ impl Workspace {
         let Some(path) = self.tabs.get(index).and_then(File::path).cloned() else {
             return;
         };
+        self.preview_after(path, FIRST_DELAY, WAITS, window, cx)
+    }
+
+    fn preview_after(
+        &mut self,
+        path: PathBuf,
+        delay: Duration,
+        waits: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(FIRST_DELAY).await;
-            let _ = this.update_in(cx, |this, w, cx| this.draw_preview(&path, w, cx));
+            cx.background_executor().timer(delay).await;
+            let _ = this.update_in(cx, |this, w, cx| this.draw_preview(path, waits, w, cx));
         })
         .detach()
     }
 
-    fn draw_preview(&mut self, path: &Path, w: &mut Window, cx: &mut Context<Self>) {
+    fn draw_preview(&mut self, path: PathBuf, waits: u32, w: &mut Window, cx: &mut Context<Self>) {
+        let path = path.as_path();
         // Only a file on the Recent list, with nothing unsaved, whose picture is out of date.
         if !self.prefs.recent.iter().any(|p| p == path) {
             return;
@@ -241,6 +283,15 @@ impl Workspace {
         };
         if target.exists() {
             return;
+        }
+        // A PDF's preview comes from its first page as drawn on screen, or
+        // is drawn once no page is: two at once would hold two decoded scans.
+        if let File::Other(n) = &self.tabs[i]
+            && let Some(pages) = &n.pages
+            && pages.busy()
+            && waits > 0
+        {
+            return self.preview_after(path.to_path_buf(), WAIT, waits - 1, w, cx);
         }
         let mut host = Host(w.text_system().clone());
         let Some(source) = source(&mut self.tabs[i], &mut host) else {
@@ -284,6 +335,17 @@ mod tests {
         let image = image::load_from_memory(&png).unwrap();
         assert_eq!(image.width(), WIDTH as u32);
         assert!(image.height() > image.width());
+    }
+
+    #[test]
+    fn a_drawn_page_becomes_a_card_sized_picture() {
+        // A red page 720 by 932 pixels, in GPUI's BGRA.
+        let page = image::RgbaImage::from_pixel(720, 932, image::Rgba([0, 0, 255, 255]));
+        let page = gpui::RenderImage::new([image::Frame::new(page)]);
+        let png = drawn_page(&page).unwrap();
+        let image = image::load_from_memory(&png).unwrap().into_rgba8();
+        assert_eq!(image.dimensions(), (WIDTH as u32, 466));
+        assert_eq!(image.get_pixel(10, 10).0, [255, 0, 0, 255]);
     }
 
     #[test]
