@@ -173,7 +173,13 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   edited bytes back. Linux decodes HEIC and AVIF with libheif when it is
   installed.
 - Markdown, plain text and TeX source use the editor from `gpui-component`.
-  TeX compiles with a local TeX installation (`src/typeset.rs`).
+- A LaTeX tab (`src/typeset.rs`) compiles with the system's TeX through
+  `desktop/services` once on open and again after typing pauses, and shows
+  the PDF in the viewer of `src/pages.rs`. `src/tex_log.rs` reads TeX's log
+  for problems, `src/tex_outline.rs` the sections and engine,
+  `src/tex_complete.rs` suggests commands, `src/tex_highlight.rs` colors the
+  source, `src/tex_prose.rs` finds the prose to spell check, and
+  `src/tex_ui.rs` draws the tab, the engine menu and the install offer.
 - `desktop/services` holds platform integration: the command line, file
   dialogs, sharing and pairing, OCR, updates, themes and plugins.
   `desktop/history` stores file versions, and `desktop/spelling` wraps the
@@ -223,7 +229,7 @@ on `main` with real files before a release.
 - Pictures: Copy picture reaches other apps on Windows and macOS. GPUI's X11
   clipboard writes text only. HEIC on Linux needs libheif's HEVC plugin.
 - Markdown and source: preview tables, syntax highlighting, math and embedded
-  HTML differ. Multi-file TeX projects need testing.
+  HTML differ.
 - Sharing: pairing across networks, conflicts, reconnects and browser guests
   need testing.
 - Installers, upgrades, keyboard behavior and accessibility need testing on

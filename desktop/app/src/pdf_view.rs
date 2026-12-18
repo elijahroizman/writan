@@ -295,11 +295,9 @@ impl PdfCmd {
     }
 }
 
+// A LaTeX tab's preview selects text like a PDF tab.
 fn picture(tabs: &mut [File], active: usize) -> Option<&mut Picture<PictureImage>> {
-    match &mut tabs.get_mut(active)?.native()?.model {
-        Model::Picture(p) => Some(p),
-        _ => None,
-    }
+    crate::typeset::viewed(&mut tabs.get_mut(active)?.native()?.model)
 }
 
 /// Where a window position falls on a drawn page, in display points.

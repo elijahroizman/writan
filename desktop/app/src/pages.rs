@@ -654,7 +654,8 @@ impl Pages {
                 let Some(n) = app.tabs.get_mut(app.active).and_then(File::native) else {
                     return;
                 };
-                let (Some(pages), Model::Picture(p)) = (&mut n.pages, &mut n.model) else {
+                let (Some(pages), Some(p)) = (&mut n.pages, crate::typeset::viewed(&mut n.model))
+                else {
                     return;
                 };
                 if p.generation != generation || p.view.gesture.is_some() {
@@ -1075,7 +1076,7 @@ impl Workspace {
         let Some(File::Other(n)) = self.tabs.get_mut(self.active) else {
             return None;
         };
-        let (Some(pages), Model::Picture(p)) = (&mut n.pages, &n.model) else {
+        let (Some(pages), Some(p)) = (&mut n.pages, crate::typeset::viewed(&mut n.model)) else {
             return None;
         };
         if p.generation != pages.generation || index >= p.count {

@@ -56,12 +56,13 @@ static ACTIVE_BUILDS: LazyLock<Mutex<HashMap<String, TabBuildState>>> =
 
 static LAST_PRUNE_SECS: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TexStatus {
-    installed: bool,
-    distribution: Option<String>,
-    engines: Vec<String>,
+    pub installed: bool,
+    /// "TeX Live 2026" or "MiKTeX 25.12".
+    pub distribution: Option<String>,
+    pub engines: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -1058,6 +1059,23 @@ struct CompileCtx<'a> {
     log_path: &'a Path,
 }
 
+/// How a compile runs TeX beyond its files. \write18 may run only TeX's own safe list of
+/// programs, even if the installation allows any (people do that for minted): opening a
+/// downloaded .tex mustn't run commands. MiKTeX installs the packages a document needs by
+/// itself, and it ignores the `max_print_line` variable, so it takes the line length as an
+/// option; otherwise it wraps messages at 79 characters and file:line errors go unread.
+fn engine_args(miktex: bool) -> &'static [&'static str] {
+    if miktex {
+        &[
+            "--restrict-write18",
+            "--enable-installer",
+            "--max-print-line=10000",
+        ]
+    } else {
+        &["-shell-restricted"]
+    }
+}
+
 async fn run_compile_passes(
     ctx: &CompileCtx<'_>,
     fmt_stem: Option<&Path>,
@@ -1077,17 +1095,7 @@ async fn run_compile_passes(
         if let Some(fmt) = fmt_stem {
             cmd.arg(format!("-fmt={}", fmt.display()));
         }
-        // \write18 may run only TeX's own safe list of programs, even if the TeX installation is set
-        // to allow any (people do that for minted): opening a downloaded .tex mustn't run commands.
-        cmd.arg(if ctx.miktex {
-            "--restrict-write18"
-        } else {
-            "-shell-restricted"
-        });
-        if ctx.miktex {
-            // Packages the document needs install by themselves instead of asking.
-            cmd.arg("--enable-installer");
-        }
+        cmd.args(engine_args(ctx.miktex));
         cmd.arg(ctx.tex);
         cmd
     };
@@ -1974,6 +1982,12 @@ pub async fn tex_uninstall(app: crate::Services) -> Result<TexStatus, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn miktex_keeps_each_message_on_one_line() {
+        assert!(engine_args(true).contains(&"--max-print-line=10000"));
+        assert_eq!(engine_args(false), ["-shell-restricted"]);
+    }
 
     #[cfg(unix)]
     #[test]

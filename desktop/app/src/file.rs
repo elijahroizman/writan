@@ -325,7 +325,11 @@ impl File {
                 None => SlidesView::blank(),
             })),
             "md" | "markdown" | "txt" | "tex" => {
-                let (format, value) = SourceFormat::read(data.as_deref().unwrap_or_default())?;
+                let (format, mut value) = SourceFormat::read(data.as_deref().unwrap_or_default())?;
+                // A new LaTeX document starts from main's template.
+                if ext == "tex" && data.is_none() {
+                    value = crate::typeset::BLANK.into();
+                }
                 let saved = blake3::hash(value.as_bytes());
                 let preview = matches!(ext.as_str(), "md" | "markdown")
                     .then(|| crate::markdown::Preview::new(&value, cx));
@@ -347,7 +351,7 @@ impl File {
                     }
                 });
                 let typeset =
-                    (ext == "tex").then(|| Box::new(crate::typeset::Typeset::new(&state, cx)));
+                    (ext == "tex").then(|| Box::new(crate::typeset::Typeset::new(&state, w, cx)));
                 Model::Source {
                     typeset,
                     state,
@@ -357,6 +361,13 @@ impl File {
                     format,
                     mode: if path.is_some() && matches!(ext.as_str(), "md" | "markdown") {
                         SourceMode::Read
+                    } else if ext == "tex" {
+                        // A LaTeX file opens on its PDF, and a new one with its source showing.
+                        if data.is_some() {
+                            SourceMode::Read
+                        } else {
+                            SourceMode::Split
+                        }
                     } else {
                         SourceMode::Edit
                     },
