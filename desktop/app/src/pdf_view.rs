@@ -1936,3 +1936,50 @@ mod tests {
         assert!(failures.is_empty(), "{failures:?}");
     }
 }
+
+#[cfg(test)]
+mod timing {
+    use crate::annotation::Kind;
+    use crate::picture::Picture;
+    // How long one annotation takes on the benchmark PDFs, from the click
+    // to the new document. Run with WRITAN_PDF_TIMING=dir.
+    #[test]
+    #[ignore = "needs WRITAN_PDF_TIMING"]
+    fn annotation_latency() {
+        let Some(dir) = std::env::var_os("WRITAN_PDF_TIMING") else {
+            return;
+        };
+        for name in ["text-300.pdf", "scanned-40.pdf"] {
+            let bytes = std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();
+            let t = std::time::Instant::now();
+            let mut p = Picture::<Vec<u8>>::tab("pdf", bytes.into()).unwrap();
+            let open = t.elapsed();
+            let mut times = vec![];
+            for i in 0..5 {
+                let t = std::time::Instant::now();
+                p.annotate(
+                    i,
+                    Kind::Ink {
+                        strokes: vec![vec![[50., 50.], [150., 90.]]],
+                        color: 0,
+                        width: 2.,
+                    },
+                )
+                .unwrap();
+                times.push(t.elapsed().as_secs_f64() * 1000.);
+            }
+            let t = std::time::Instant::now();
+            let saved = p.bytes("pdf").unwrap();
+            eprintln!(
+                "{name}: open {:.0} ms, annotate {:?} ms, save {:.0} ms, {} -> {} bytes",
+                open.as_secs_f64() * 1000.,
+                times.iter().map(|t| t.round()).collect::<Vec<_>>(),
+                t.elapsed().as_secs_f64() * 1000.,
+                std::fs::metadata(std::path::Path::new(&dir).join(name))
+                    .unwrap()
+                    .len(),
+                saved.len()
+            );
+        }
+    }
+}
