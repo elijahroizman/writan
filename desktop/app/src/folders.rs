@@ -2,6 +2,7 @@
 //! it in full and closing the folder releases the listing.
 use super::*;
 use crate::icons::icon;
+use std::rc::Rc;
 
 fn row() -> Div {
     div().flex().flex_row().items_center().flex_none()
@@ -28,9 +29,28 @@ pub struct Folder {
     /// The filter box, and the files it found.
     pub filter: Option<(Entity<gpui_component::input::InputState>, Subscription)>,
     matches: Vec<PathBuf>,
+    /// The filter's walk through the folder, off the UI thread. A new one drops the last.
+    finding: Option<Task<()>>,
     /// The header's ⋯ menu, or one entry's menu.
     menu: Option<Option<PathBuf>>,
+    /// The tree's rows, built again only when the listing, the folders open
+    /// or the filter's results change, not on each frame.
+    rows: Option<Rc<[Row]>>,
 }
+
+/// One line of the tree.
+struct Row {
+    path: PathBuf,
+    label: SharedString,
+    dir: bool,
+    /// An open folder's entries show below it.
+    open: bool,
+    depth: usize,
+    kind: Option<&'static str>,
+}
+
+/// The tree shows at most this many rows, as main's.
+const MAX_ROWS: usize = 3000;
 
 /// One folder's entries: folders first, then files, by name. Only files
 /// Writan opens, unless `show_all`. Hidden files stay out.
@@ -87,7 +107,9 @@ impl Folder {
             show_all: false,
             filter: None,
             matches: vec![],
+            finding: None,
             menu: None,
+            rows: None,
         })
     }
     fn children(&mut self, dir: &std::path::Path) -> &[(PathBuf, bool)] {
@@ -102,30 +124,88 @@ impl Folder {
         self.entries = list(&self.path, self.show_all).unwrap_or_default();
         self.children.clear();
         self.expanded.retain(|d| d.is_dir());
+        self.rows = None;
     }
-    /// Files under the folder whose names match `q`, at most 200, looking
-    /// through at most 5,000 entries, as the palette's walk does.
-    fn find(&self, q: &str) -> Vec<PathBuf> {
-        let mut out = vec![];
-        let mut stack = vec![(self.path.clone(), 0)];
-        let mut seen = 0;
-        while let Some((dir, depth)) = stack.pop() {
-            for (path, is_dir) in list(&dir, self.show_all).unwrap_or_default() {
-                seen += 1;
-                if seen > 5000 || out.len() >= 200 {
-                    return out;
-                }
-                if is_dir {
-                    if depth < 8 {
-                        stack.push((path, depth + 1))
+    /// Opens or closes a folder in the tree.
+    fn toggle(&mut self, dir: &std::path::Path) {
+        if !self.expanded.remove(dir) {
+            self.expanded.insert(dir.to_owned());
+        }
+        self.rows = None;
+    }
+    /// The filter's results while it has text, otherwise the tree as far as it's open.
+    fn rows(&mut self, filtering: bool) -> Rc<[Row]> {
+        if let Some(rows) = &self.rows {
+            return rows.clone();
+        }
+        let row = |path: PathBuf, dir: bool, open: bool, depth: usize| {
+            let label: SharedString = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+                .into();
+            let kind = crate::ui::settings::kind_of(&label);
+            Row {
+                path,
+                label,
+                dir,
+                open,
+                depth,
+                kind,
+            }
+        };
+        let mut rows = vec![];
+        if filtering {
+            rows.extend(self.matches.iter().map(|p| row(p.clone(), false, false, 0)));
+        } else {
+            let mut stack: Vec<(PathBuf, bool, usize)> = self
+                .entries
+                .iter()
+                .rev()
+                .map(|(p, d)| (p.clone(), *d, 0))
+                .collect();
+            while let Some((path, dir, depth)) = stack.pop() {
+                let open = dir && self.expanded.contains(&path);
+                if open {
+                    for (p, d) in self.children(&path).iter().rev() {
+                        stack.push((p.clone(), *d, depth + 1))
                     }
-                } else if subsequence(q, &path.file_name().unwrap_or_default().to_string_lossy()) {
-                    out.push(path)
+                }
+                rows.push(row(path, dir, open, depth));
+                if rows.len() > MAX_ROWS {
+                    break;
                 }
             }
         }
-        out
+        let rows: Rc<[Row]> = rows.into();
+        self.rows = Some(rows.clone());
+        rows
     }
+}
+
+/// Files under `root` whose names match `q`, at most 200, looking through at
+/// most 5,000 entries, as the palette's walk does.
+fn find(root: &std::path::Path, show_all: bool, q: &str) -> Vec<PathBuf> {
+    let mut out = vec![];
+    let mut stack = vec![(root.to_owned(), 0)];
+    let mut seen = 0;
+    while let Some((dir, depth)) = stack.pop() {
+        for (path, is_dir) in list(&dir, show_all).unwrap_or_default() {
+            seen += 1;
+            if seen > 5000 || out.len() >= 200 {
+                return out;
+            }
+            if is_dir {
+                if depth < 8 {
+                    stack.push((path, depth + 1))
+                }
+            } else if subsequence(q, &path.file_name().unwrap_or_default().to_string_lossy()) {
+                out.push(path)
+            }
+        }
+    }
+    out
 }
 impl Workspace {
     /// Opens `path` in the folder sidebar, as main's folder.open.
@@ -150,7 +230,27 @@ impl Workspace {
                             && let Some(f) = &mut this.folder
                         {
                             let q = input.read(cx).value().trim().to_owned();
-                            f.matches = if q.is_empty() { vec![] } else { f.find(&q) };
+                            f.rows = None;
+                            if q.is_empty() {
+                                f.matches.clear();
+                                f.finding = None;
+                                return cx.notify();
+                            }
+                            let (root, show_all) = (f.path.clone(), f.show_all);
+                            let walk = cx
+                                .background_executor()
+                                .spawn(async move { find(&root, show_all, &q) });
+                            f.finding = Some(cx.spawn(async move |this, cx| {
+                                let found = walk.await;
+                                let _ = this.update(cx, |this, cx| {
+                                    if let Some(f) = &mut this.folder {
+                                        f.matches = found;
+                                        f.rows = None;
+                                        f.finding = None;
+                                        cx.notify()
+                                    }
+                                });
+                            }));
                             cx.notify()
                         }
                     },
@@ -208,105 +308,83 @@ impl Workspace {
             .filter
             .as_ref()
             .is_some_and(|(i, _)| !i.read(cx).value().trim().is_empty());
-        let mut rows: Vec<(PathBuf, bool, usize)> = vec![];
-        if filtering {
-            rows = folder
-                .matches
-                .iter()
-                .map(|p| (p.clone(), false, 0))
-                .collect();
-        } else {
-            let mut stack: Vec<(PathBuf, bool, usize)> = folder
-                .entries
-                .iter()
-                .rev()
-                .map(|(p, d)| (p.clone(), *d, 0))
-                .collect();
-            while let Some((path, dir, depth)) = stack.pop() {
-                if dir && folder.expanded.contains(&path) {
-                    let kids: Vec<(PathBuf, bool)> = folder.children(&path).to_vec();
-                    for (p, d) in kids.into_iter().rev() {
-                        stack.push((p, d, depth + 1))
-                    }
-                }
-                rows.push((path, dir, depth));
-                if rows.len() > 3000 {
-                    break;
-                }
-            }
-        }
+        let rows = folder.rows(filtering);
         let menu = folder.menu.clone();
         let active = self.tabs.get(self.active).and_then(File::path).cloned();
         let folder = self.folder.as_ref()?;
+        let view = cx.entity();
+        let count = rows.len();
+        let list = uniform_list("explorer-rows", count, move |range, _, _| {
+            range
+                .map(|i| {
+                    let r = &rows[i];
+                    let current = active.as_ref() == Some(&r.path);
+                    let (dir, kind) = (r.dir, r.kind);
+                    let (click, right) = (r.path.clone(), r.path.clone());
+                    let (on_click, on_right) = (view.clone(), view.clone());
+                    row()
+                        .id(("folder-entry", i))
+                        .role(Role::TreeItem)
+                        .aria_label(r.label.clone())
+                        .aria_selected(current)
+                        .h(px(26.))
+                        .gap(px(6.))
+                        .pl(px(6. + r.depth as f32 * 14.))
+                        .pr(px(6.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .text_color(if current { c.fg } else { c.fg_muted })
+                        .when(current, |d| d.bg(c.selected))
+                        .hover(|s| s.bg(c.hover).text_color(c.fg))
+                        .child(if dir {
+                            icon(if r.open {
+                                "ChevronDown"
+                            } else {
+                                "ChevronRight"
+                            })
+                            .size(px(13.))
+                            .text_color(c.fg_faint)
+                        } else {
+                            icon(crate::ui::settings::kind_icon(kind.unwrap_or("")))
+                                .size(px(13.))
+                                .text_color(c.fg_faint)
+                        })
+                        .child(div().flex_1().min_w_0().truncate().child(r.label.clone()))
+                        .on_click(move |_, w, cx| {
+                            on_click.update(cx, |this, cx| {
+                                if dir {
+                                    if let Some(f) = &mut this.folder {
+                                        f.toggle(&click)
+                                    }
+                                    this.folder_changed();
+                                    cx.notify()
+                                } else if kind.is_some() {
+                                    this.open(vec![click.clone()], w, cx)
+                                }
+                            })
+                        })
+                        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                            on_right.update(cx, |this, cx| {
+                                if let Some(f) = &mut this.folder {
+                                    f.menu = Some(Some(right.clone()))
+                                }
+                                cx.notify()
+                            })
+                        })
+                })
+                .collect()
+        })
+        .flex_1()
+        .px(px(6.))
+        .pb(px(8.));
         let mut tree = col()
             .id("explorer-tree")
             .role(Role::Tree)
             .aria_label("Folder")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .px(px(6.))
-            .pb(px(8.));
-        for (i, (path, dir, depth)) in rows.into_iter().enumerate() {
-            let label = path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            let open = dir && folder.expanded.contains(&path);
-            let current = active.as_ref() == Some(&path);
-            let (click, right) = (path.clone(), path.clone());
-            let kind = crate::ui::settings::kind_of(&label);
-            tree = tree.child(
-                row()
-                    .id(("folder-entry", i))
-                    .role(Role::TreeItem)
-                    .aria_label(SharedString::from(label.clone()))
-                    .aria_selected(current)
-                    .h(px(26.))
-                    .gap(px(6.))
-                    .pl(px(6. + depth as f32 * 14.))
-                    .pr(px(6.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_color(if current { c.fg } else { c.fg_muted })
-                    .when(current, |d| d.bg(c.selected))
-                    .hover(|s| s.bg(c.hover).text_color(c.fg))
-                    .child(if dir {
-                        icon(if open { "ChevronDown" } else { "ChevronRight" })
-                            .size(px(13.))
-                            .text_color(c.fg_faint)
-                    } else {
-                        icon(crate::ui::settings::kind_icon(kind.unwrap_or("")))
-                            .size(px(13.))
-                            .text_color(c.fg_faint)
-                    })
-                    .child(div().flex_1().min_w_0().truncate().child(label))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if dir {
-                            if let Some(f) = &mut this.folder
-                                && !f.expanded.remove(&click)
-                            {
-                                f.expanded.insert(click.clone());
-                            }
-                            this.folder_changed();
-                            cx.notify()
-                        } else if kind.is_some() {
-                            this.open(vec![click.clone()], w, cx)
-                        }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(f) = &mut this.folder {
-                                f.menu = Some(Some(right.clone()))
-                            }
-                            cx.notify()
-                        }),
-                    ),
-            );
-        }
-        if filtering && folder.matches.is_empty() {
+            .child(list);
+        if filtering && folder.matches.is_empty() && folder.finding.is_none() {
             tree = tree.child(
                 div()
                     .p(px(8.))
@@ -452,7 +530,8 @@ impl Workspace {
                     "Collapse all folders".into(),
                     Box::new(|this, _, _| {
                         if let Some(f) = &mut this.folder {
-                            f.expanded.clear()
+                            f.expanded.clear();
+                            f.rows = None;
                         }
                         this.folder_changed()
                     }),
@@ -566,7 +645,7 @@ impl Workspace {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Folder, subsequence};
+    use super::{Folder, find, subsequence};
     #[test]
     fn folder_order_and_filter() {
         let dir = tempfile::tempdir().unwrap();
@@ -587,7 +666,7 @@ mod tests {
         folder.show_all = true;
         folder.refresh();
         assert!(names(&folder).contains(&"ignored.bin".to_owned()));
-        assert_eq!(folder.find("bdgt"), [root.join("z/inner/Budget.xlsx")]);
+        assert_eq!(find(root, true, "bdgt"), [root.join("z/inner/Budget.xlsx")]);
         assert!(subsequence("bud x", "Budget.xlsx") && !subsequence("xb", "Budget"));
     }
 }
