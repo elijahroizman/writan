@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use std::io::Cursor;
 
 use flate2::{Crc, Decompress, FlushDecompress, Status};
-use jpeg_decoder::{Decoder, PixelFormat};
 use pdf_writer::types::Predictor;
 use pdf_writer::{Filter, Name, Pdf, Ref};
 use png::{ColorType, Transformations};
@@ -154,23 +153,64 @@ fn jpeg_exif_orientation(mut bytes: &[u8]) -> u8 {
 }
 
 fn embed_jpeg(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref, String> {
-    let mut decoder = Decoder::new(Cursor::new(bytes));
-    decoder.read_info().map_err(|e| format!("Invalid JPEG: {e}"))?;
-    let info = decoder.info().ok_or("Missing JPEG dimensions")?;
-    let color_space = match info.pixel_format {
-        PixelFormat::L8 => Name(b"DeviceGray"),
-        PixelFormat::RGB24 => Name(b"DeviceRGB"),
-        PixelFormat::CMYK32 => Name(b"DeviceCMYK"),
-        PixelFormat::L16 => return Err("PDF JPEG requires 8-bit components".into()),
+    let (width, height, components) = jpeg_frame(bytes)?;
+    let color_space = match components {
+        1 => Name(b"DeviceGray"),
+        3 => Name(b"DeviceRGB"),
+        4 => Name(b"DeviceCMYK"),
+        _ => return Err("Invalid JPEG: unsupported component count".into()),
     };
     let id = next.bump();
     let mut image = pdf.image_xobject(id, bytes);
     image.filter(Filter::DctDecode);
-    image.width(info.width.into()).height(info.height.into()).bits_per_component(8).color_space_name(color_space);
-    if matches!(info.pixel_format, PixelFormat::CMYK32) && adobe_jpeg(bytes) {
+    image.width(width.into()).height(height.into()).bits_per_component(8).color_space_name(color_space);
+    if components == 4 && adobe_jpeg(bytes) {
         image.decode([1., 0., 1., 0., 1., 0., 1., 0.]);
     }
     Ok(id)
+}
+
+/// Width, height and component count from a JPEG's start-of-frame header. PDF
+/// viewers decode the file, so only the header is read: baseline, extended or
+/// progressive Huffman coding with 8-bit samples.
+fn jpeg_frame(bytes: &[u8]) -> Result<(u16, u16, u8), String> {
+    let mut rest = bytes.strip_prefix(&[0xff, 0xd8]).ok_or("Invalid JPEG: missing start of image")?;
+    loop {
+        rest = rest.strip_prefix(&[0xff]).ok_or("Invalid JPEG: missing marker")?;
+        while let Some(more) = rest.strip_prefix(&[0xff]) {
+            rest = more;
+        }
+        let (&marker, tail) = rest.split_first().ok_or("Invalid JPEG: missing frame header")?;
+        // Markers without a length: restart markers and TEM.
+        if (0xd0..=0xd7).contains(&marker) || marker == 0x01 {
+            rest = tail;
+            continue;
+        }
+        if marker == 0xd9 || marker == 0xda {
+            return Err("Invalid JPEG: missing frame header".into());
+        }
+        let len = tail.get(..2).map(|l| u16::from_be_bytes([l[0], l[1]]) as usize).ok_or("Invalid JPEG: truncated")?;
+        let segment = tail.get(2..len.max(2)).ok_or("Invalid JPEG: truncated")?;
+        match marker {
+            0xc0..=0xc2 => {
+                let [precision, h1, h0, w1, w0, components, ..] = *segment else {
+                    return Err("Invalid JPEG: truncated frame header".into());
+                };
+                if precision != 8 {
+                    return Err("PDF JPEG requires 8-bit components".into());
+                }
+                let (width, height) = (u16::from_be_bytes([w1, w0]), u16::from_be_bytes([h1, h0]));
+                if width == 0 || height == 0 {
+                    return Err("Missing JPEG dimensions".into());
+                }
+                return Ok((width, height, components));
+            }
+            0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
+                return Err("Invalid JPEG: unsupported coding".into());
+            }
+            _ => rest = &tail[len.max(2)..],
+        }
+    }
 }
 
 fn adobe_jpeg(mut bytes: &[u8]) -> bool {
@@ -610,5 +650,25 @@ mod tests {
         crc.update(&header[12..]);
         header.extend_from_slice(&crc.sum().to_be_bytes());
         assert_eq!(OpaquePng::read(&header).err().as_deref(), Some("PNG is too large for PDF export"));
+    }
+}
+
+#[cfg(test)]
+mod jpeg_tests {
+    use super::jpeg_frame;
+
+    #[test]
+    fn frame_header_after_other_segments() {
+        // SOI, APP0 with 2 bytes of data, then a progressive frame header: 8-bit, 30 high, 40 wide, gray.
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 4, 1, 2, 0xff, 0xc2, 0, 11, 8, 0, 30, 0, 40, 1, 1, 0x11, 0];
+        assert_eq!(jpeg_frame(&jpeg), Ok((40, 30, 1)));
+        let mut twelve = jpeg;
+        twelve[12] = 12;
+        assert!(jpeg_frame(&twelve).is_err());
+        let mut arithmetic = jpeg;
+        arithmetic[9] = 0xc9;
+        assert!(jpeg_frame(&arithmetic).is_err());
+        assert!(jpeg_frame(&jpeg[..10]).is_err());
+        assert!(jpeg_frame(&[0xff, 0xd8, 0xff, 0xda, 0, 2]).is_err());
     }
 }

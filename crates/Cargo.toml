@@ -60,7 +60,6 @@ png = "0.18"
 svgtypes = "0.16"
 unicode-segmentation = "1"
 unicode-script = "0.5"
-jpeg-decoder = { version = "0.3", default-features = false }
 # 0.9 adds 14 KB to the PDF engine.
 csscolorparser = { version = "0.8", default-features = false, features = ["named-colors"] }
 proptest = "1"

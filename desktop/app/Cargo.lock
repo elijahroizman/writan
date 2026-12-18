@@ -5581,7 +5581,6 @@ version = "0.1.0"
 dependencies = [
  "csscolorparser",
  "flate2",
- "jpeg-decoder",
  "lopdf",
  "pdf-writer",
  "png 0.18.1",
