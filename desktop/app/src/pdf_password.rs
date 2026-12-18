@@ -74,8 +74,11 @@ impl Workspace {
             w,
             cx,
         ) {
-            Ok(file) => {
-                if let Some(path) = &locked.path {
+            Ok(mut file) => {
+                // A recovery copy stays one; another file goes in Recent.
+                if let Some(path) = &locked.path
+                    && !crate::recovery::adopt(&mut file, path, cx)
+                {
                     self.prefs.remember(path.clone());
                     self.save_preferences();
                 }

@@ -1335,6 +1335,17 @@ mod tests {
     }
 
     #[test]
+    fn a_blank_page_goes_in_after_the_one_picked_at_its_size() -> Result<()> {
+        let mut p = letter_pdf(2);
+        p.act_on(0, crate::picture::Action::InsertBlank)?;
+        assert_eq!((p.count, p.page), (3, 1));
+        assert_eq!(p.page_size(1), p.page_size(0));
+        assert!(p.page_text(1).unwrap().text.is_empty());
+        assert_eq!(p.page_text(2).unwrap().text, "Page 1");
+        Ok(())
+    }
+
+    #[test]
     fn an_edit_redraws_only_the_page_it_touched() -> Result<()> {
         let mut p = letter_pdf(3);
         let mut pages = Pages::new(p.count);
