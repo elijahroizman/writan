@@ -29,7 +29,7 @@ use crate::Decks;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub use draw::{paint_diagram, Boxed};
 pub use chart::data::{ChartInfo, Series as ChartSeries};
-pub use elements::{Element, SlideInfo};
+pub use elements::{Element, SlideInfo, TextLook};
 
 /// Text being edited in a frame: which frame (and table cell), and the selection in its text.
 #[derive(Clone, Debug, PartialEq)]

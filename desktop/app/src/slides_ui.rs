@@ -531,7 +531,33 @@ impl Workspace {
         .flex_1()
         .min_h_0()
         .w_full();
-        col().h_full().w(px(244.)).p(px(8.)).child(
+        // Dragging a slide near the top or bottom of the strip scrolls it, as main's does.
+        let edge_scroll = strip_scroll.clone();
+        col()
+            .h_full()
+            .w(px(244.))
+            .p(px(8.))
+            .on_mouse_move(cx.listener(move |a, e: &MouseMoveEvent, w, cx| {
+                let dragging = matches!(a.tabs.get(a.active), Some(File::Other(n)) if n.slides.strip_drag.is_some());
+                if !dragging || !e.dragging() {
+                    return;
+                }
+                let handle = &edge_scroll.0.borrow().base_handle;
+                let b = handle.bounds();
+                let step = if e.position.y < b.top() + px(30.) {
+                    px(12.)
+                } else if e.position.y > b.bottom() - px(30.) {
+                    px(-12.)
+                } else {
+                    return;
+                };
+                let max = handle.max_offset().y;
+                let mut at = handle.offset();
+                at.y = (at.y + step).min(px(0.)).max(-max);
+                handle.set_offset(at);
+                a.redraw(w, cx)
+            }))
+            .child(
             card("Slides")
                 .flex_1()
                 .min_h_0()
@@ -1347,11 +1373,46 @@ impl Workspace {
             return panel;
         };
         let one = (selected.len() == 1).then(|| &selected[0]);
-        let text = selected.iter().find_map(|e| {
-            e.text_style
-                .as_ref()
-                .or_else(|| e.table.as_ref()?.text_style.as_ref())
+        // Text in every picked object, groups' too; a value shows only where
+        // they all agree, as main's GroupTextSection.
+        fn looks<'a>(els: &'a [Element], out: &mut Vec<&'a office_slides::view::TextLook>) {
+            for e in els {
+                if let Some(t) = e
+                    .text_style
+                    .as_ref()
+                    .or_else(|| e.table.as_ref()?.text_style.as_ref())
+                {
+                    out.push(t)
+                }
+                looks(&e.children, out)
+            }
+        }
+        let mut all = Vec::new();
+        looks(selected, &mut all);
+        let mixed_font = all.windows(2).any(|p| p[0].font_family != p[1].font_family);
+        let merged = all.first().map(|first| {
+            let mut t = (*first).clone();
+            let same =
+                |f: &dyn Fn(&office_slides::view::TextLook) -> bool| all.iter().all(|x| f(x));
+            if mixed_font {
+                t.font_family = None
+            }
+            if !same(&|x| x.font_size == first.font_size) {
+                t.font_size = None
+            }
+            if !same(&|x| x.color == first.color) {
+                t.color = None
+            }
+            if !same(&|x| x.align == first.align) {
+                t.align = ""
+            }
+            t.bold = same(&|x| x.bold);
+            t.italic = same(&|x| x.italic);
+            t.underline = same(&|x| x.underline);
+            t.strikethrough = same(&|x| x.strikethrough);
+            t
         });
+        let text = merged.as_ref();
         // An equation has no text or fill to style, as on main.
         let math = one.is_some_and(|e| e.math_tag.is_some());
         let has_text = !math
@@ -1419,9 +1480,14 @@ impl Workspace {
             );
         }
         if has_text {
-            let font = text
-                .and_then(|t| t.font_family.clone())
-                .unwrap_or_else(|| "Font".into());
+            let font = text.and_then(|t| t.font_family.clone()).unwrap_or_else(|| {
+                if mixed_font {
+                    "Mixed fonts"
+                } else {
+                    "Theme font"
+                }
+                .into()
+            });
             let size = text
                 .and_then(|t| t.font_size)
                 .map_or_else(|| "Size".into(), |s| format!("{} pt", n(s)));
