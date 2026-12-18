@@ -50,7 +50,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     .sum::<f64>();
                 let delta=(tab.scroll-(height+18.)/2.)*tab.zoom;
                 app.scroll_word(point(px(0.),px(delta as f32)),w,cx);
-                timed_frames(w,cx,t,move |app,_,cx,scroll_frame|{
+                timed_frames(w,cx,t,move |app,w,cx,scroll_frame|{
                     let scroll = ms(t);
                     let tab = app.tabs[0].word_mut().unwrap();
                     assert!(tab.scroll > 0. && tab.page > 0);
@@ -60,6 +60,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     let t = Instant::now();
                     tab.export(&file("txt")).unwrap();
                     let export = ms(t);
+                    let (pdf, pdf_peak) = pdf_export(|| tab.pdf(&mut Host(w.text_system().clone())), &file("pdf"));
                     // Crash recovery: the whole file once, then one change in the journal.
                     let copies = tempfile::tempdir().unwrap();
                     tab.doc.insert_text("x");
@@ -74,6 +75,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     let result = json!({ "open": open, "load":load, "focused":focused, "pages": pages, "complete": complete, "edit": edit,
                         "firstCallback":{"open":open_frame,"edit":edit_frame,"scroll":scroll_frame},
                         "insert": insert, "layout": layout, "scroll": scroll, "save": save, "export": export,
+                        "pdf": pdf, "pdfPeakMiB": pdf_peak,
                         "recoveryWhole": recovery_whole, "recoveryChange": recovery_change });
                     document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
                     cx.notify();
@@ -102,7 +104,7 @@ fn sheet(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                 let rows = g.content.0;
                 n.offset.1 = g.y(g.rows) / 2.;
                 app.redraw(w, cx);
-                timed_frames(w, cx, t, move |app, _, cx, scroll_frame| {
+                timed_frames(w, cx, t, move |app, w, cx, scroll_frame| {
                     let scroll = ms(t);
                     let t = Instant::now();
                     let bytes = app.tabs[0].bytes(cx).unwrap();
@@ -116,8 +118,12 @@ fn sheet(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     let csv = s.export_csv().unwrap().unwrap();
                     document::write_new(&file("csv"), &csv).unwrap();
                     let export = ms(t);
+                    let (pdf, pdf_peak) = pdf_export(
+                        || app.tabs[0].export_pdf(&mut Host(w.text_system().clone())),
+                        &file("pdf"),
+                    );
                     let result = json!({ "open": open, "load": load, "type": typing, "scroll": scroll,
-                        "save": save, "export": export, "rows": rows,
+                        "save": save, "export": export, "pdf": pdf, "pdfPeakMiB": pdf_peak, "rows": rows,
                         "firstCallback": { "open": open_frame, "scroll": scroll_frame } });
                     document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
                     cx.notify();
@@ -154,14 +160,12 @@ fn deck(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     let bytes = app.tabs[0].bytes(cx).unwrap();
                     document::write_new(&file("saved.pptx"), &bytes).unwrap();
                     let save = ms(t);
-                    let t = Instant::now();
-                    let pdf = app.tabs[0]
-                        .export_pdf(&mut Host(w.text_system().clone()))
-                        .unwrap();
-                    document::write_new(&file("pdf"), &pdf).unwrap();
-                    let export = ms(t);
+                    let (export, pdf_peak) = pdf_export(
+                        || app.tabs[0].export_pdf(&mut Host(w.text_system().clone())),
+                        &file("pdf"),
+                    );
                     let result = json!({ "open": open, "load": load, "edit": edit, "switch": switch,
-                        "save": save, "export": export, "slides": slides,
+                        "save": save, "export": export, "pdfPeakMiB": pdf_peak, "slides": slides,
                         "firstCallback": { "open": open_frame, "edit": edit_frame } });
                     document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
                     cx.notify();
@@ -318,6 +322,27 @@ fn type_cells(
             type_cells(app, i + 1, start, w, cx, done)
         }
     })
+}
+/// Exports a PDF to `path`: the milliseconds it took, writing included, and on
+/// Linux the peak resident memory during the export in MiB.
+fn pdf_export(
+    export: impl FnOnce() -> anyhow::Result<Vec<u8>>,
+    path: &std::path::Path,
+) -> (f64, Option<f64>) {
+    // Writing 5 to clear_refs resets the process's VmHWM peak to its current RSS.
+    let reset = std::fs::write("/proc/self/clear_refs", "5").is_ok();
+    let t = Instant::now();
+    document::write_new(path, &export().unwrap()).unwrap();
+    let time = ms(t);
+    let peak = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .filter(|_| reset)
+        .and_then(|s| {
+            let line = s.lines().find(|l| l.starts_with("VmHWM:"))?;
+            let kib: f64 = line.split_whitespace().nth(1)?.parse().ok()?;
+            Some((kib / 1024. * 100.).round() / 100.)
+        });
+    (time, peak)
 }
 fn ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.

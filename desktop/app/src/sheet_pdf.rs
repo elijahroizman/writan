@@ -15,7 +15,7 @@ const PX_TO_PT: f64 = 0.75;
 /// More pages than anyone prints; a sheet this long is cheaper to refuse than to write.
 const MAX_PAGES: usize = 10_000;
 /// Picture bytes by the name the pages give them.
-pub type Media = std::collections::HashMap<String, Vec<u8>>;
+pub type Media = std::collections::HashMap<String, std::sync::Arc<[u8]>>;
 
 /// The pages for every visible sheet, with the paint styles they use: `styles` and then
 /// those of the charts.
@@ -47,7 +47,7 @@ pub fn pages(
             if !media.contains_key(&p.media)
                 && let Some((bytes, _)) = v.media(&p.media)
             {
-                media.insert(p.media.clone(), bytes.to_vec());
+                media.insert(p.media.clone(), bytes);
             }
             used_w = used_w.max(p.x + p.w);
             used_h = used_h.max(p.y + p.h);
@@ -137,7 +137,7 @@ pub fn pages(
     for (mut frame, mut cells, mut extras) in pages {
         restyle(&mut extras, by);
         cells.extend(extras);
-        frame.items = serde_json::from_value(serde_json::to_value(cells)?)?;
+        frame.items = crate::pdf::items(cells);
         out.push(frame);
     }
     let mut all = styles.clone();

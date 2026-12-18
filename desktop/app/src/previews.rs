@@ -120,7 +120,7 @@ fn source(file: &mut File, host: &mut Host) -> Option<Source> {
                 offset_x_pt: 0.,
                 offset_y_pt: 0.,
                 clip_rect_px: None,
-                items: serde_json::from_value(serde_json::to_value(p.items).ok()?).ok()?,
+                items: crate::pdf::items(p.items),
                 svgs: vec![],
             };
             let r = crate::pdf::render(vec![page], &t.styles, &t.doc.doc);
@@ -139,7 +139,7 @@ fn source(file: &mut File, host: &mut Host) -> Option<Source> {
                     offset_x_pt: 0.,
                     offset_y_pt: 0.,
                     clip_rect_px: None,
-                    items: serde_json::from_value(serde_json::to_value(slide.items).ok()?).ok()?,
+                    items: crate::pdf::items(slide.items),
                     svgs: vec![],
                 };
                 crate::pdf::render(vec![page], &n.styles, &v.doc)

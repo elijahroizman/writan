@@ -63,7 +63,7 @@ fn chart_image(s: &mut SheetsView, link: &Value, host: &mut dyn Measurer) -> Res
         offset_x_pt: 0.,
         offset_y_pt: 0.,
         clip_rect_px: None,
-        items: serde_json::from_value(serde_json::to_value([item])?)?,
+        items: crate::pdf::items(vec![item]),
         svgs: vec![],
     };
     let pdf = hayro::hayro_syntax::Pdf::new(crate::pdf::render(vec![page], &styles, s.doc())?)

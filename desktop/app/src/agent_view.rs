@@ -74,7 +74,7 @@ fn marks(list: &[Mark], styles: &mut Vec<PaintStyle>, px: f64) -> Vec<Item> {
 fn draw(
     items: Vec<Item>,
     styles: &[PaintStyle],
-    media: Map<String, Vec<u8>>,
+    media: Map<String, std::sync::Arc<[u8]>>,
     area: (f64, f64, f64, f64),
     scale: f64,
 ) -> ToolResult<(u32, u32, Picture)> {
@@ -87,8 +87,7 @@ fn draw(
         offset_x_pt: -x * 0.75,
         offset_y_pt: -y * 0.75,
         clip_rect_px: Some([x, y, w, h]),
-        items: serde_json::from_value(serde_json::to_value(items).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?,
+        items: crate::pdf::items(items),
         svgs: vec![],
     };
     let pdf = crate::pdf::render_with(vec![page], styles, media)
@@ -127,10 +126,10 @@ fn draw(
     ))
 }
 
-fn media_of(doc: &office_core::model::Document) -> Map<String, Vec<u8>> {
+fn media_of(doc: &office_core::model::Document) -> Map<String, std::sync::Arc<[u8]>> {
     doc.media
         .iter()
-        .filter_map(|m| Some((m.id.clone(), doc.media_bytes(&m.id).ok()?.to_vec())))
+        .filter_map(|m| Some((m.id.clone(), doc.media_bytes(&m.id).ok()?)))
         .collect()
 }
 
@@ -318,7 +317,7 @@ pub fn sheet(c: &mut Copy, args: &Value, host: &mut Host) -> ToolResult<Answer> 
     }
     let mut items: Vec<Item> = vec![];
     let mut styles = c.styles.clone();
-    let mut media: Map<String, Vec<u8>> = Map::new();
+    let mut media: Map<String, std::sync::Arc<[u8]>> = Map::new();
     if let Some(r) = cells {
         items.extend(v.paint(host, s, r.r0, r.r1 + 1, r.c0, r.c1 + 1).items);
         styles.extend(v.new_styles());
@@ -328,7 +327,7 @@ pub fn sheet(c: &mut Copy, args: &Value, host: &mut Host) -> ToolResult<Answer> 
                 continue;
             }
             if let Some((bytes, _)) = v.media(&p.media) {
-                media.insert(p.media.clone(), bytes.to_vec());
+                media.insert(p.media.clone(), bytes);
             }
             items.push(Item::Image {
                 x: p.x,

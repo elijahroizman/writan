@@ -9,7 +9,7 @@ mod writer;
 pub use image_pdf::{images_to_pdf, images_to_pdf_slices};
 pub use model::*;
 pub use ocr_layer::{inject_ocr_text_layer, inject_ocr_text_layer_slices, inspect_pdf};
-pub use writer::{render_document_to_pdf, render_document_to_pdf_slices, render_sheet_pages};
+pub use writer::{render_document_to_pdf, render_document_to_pdf_slices, render_pdf, render_sheet_pages};
 
 #[doc(hidden)]
 pub fn shape_fast_vs_slow(

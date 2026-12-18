@@ -148,9 +148,9 @@ impl Recognized {
                 words,
             }),
         };
-        office_pdf::images_to_pdf(
+        office_pdf::images_to_pdf_slices(
             &[page],
-            &[("image".into(), png)].into(),
+            &[("image", &png[..])].into(),
             &crate::pdf::fonts(),
         )
         .map_err(anyhow::Error::msg)

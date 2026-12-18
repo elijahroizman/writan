@@ -1,7 +1,13 @@
 use crate::Tab;
 use anyhow::Result;
+use office_engine::display::Item;
 use office_engine::measure::Measurer;
+use office_engine::style::PaintStyle;
+use office_pdf::{PaintItemInput, PaintStyleInput};
+use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::Arc;
 impl Tab {
     // Use the Word display list, including edits that have not been saved to disk.
     pub fn pdf(&mut self, host: &mut dyn Measurer) -> Result<Vec<u8>> {
@@ -19,7 +25,7 @@ impl Tab {
                 offset_x_pt: 0.,
                 offset_y_pt: 0.,
                 clip_rect_px: None,
-                items: serde_json::from_value(serde_json::to_value(p.items)?)?,
+                items: items(p.items),
                 svgs: vec![],
             })
         }
@@ -53,7 +59,7 @@ impl crate::File {
                             offset_x_pt: 0.,
                             offset_y_pt: 0.,
                             clip_rect_px: None,
-                            items: serde_json::from_value(serde_json::to_value(slide.items)?)?,
+                            items: items(slide.items),
                             svgs: vec![],
                         });
                     }
@@ -68,67 +74,208 @@ impl crate::File {
 }
 pub(crate) fn render(
     pages: Vec<office_pdf::PdfPageInput>,
-    styles: &[office_engine::style::PaintStyle],
+    styles: &[PaintStyle],
     doc: &office_core::model::Document,
 ) -> Result<Vec<u8>> {
-    let media = doc
-        .media
-        .iter()
-        .map(|m| Ok((m.id.clone(), doc.media_bytes(&m.id)?.to_vec())))
-        .collect::<Result<HashMap<_, _>>>()?;
+    // Only the pictures these pages draw, shared with the document rather than copied.
+    let mut media: HashMap<String, Arc<[u8]>> = HashMap::new();
+    for page in &pages {
+        each_media(&page.items, &mut |id| {
+            if !media.contains_key(id) {
+                media.insert(id.to_string(), doc.media_bytes(id)?);
+            }
+            Ok(())
+        })?;
+    }
     render_with(pages, styles, media)
 }
 
+/// Calls `f` with the media id of every picture in `items`, groups included.
+fn each_media(items: &[PaintItemInput], f: &mut dyn FnMut(&str) -> Result<()>) -> Result<()> {
+    for item in items {
+        match item {
+            PaintItemInput::Image { media, .. } => f(media)?,
+            PaintItemInput::Group { items, .. } => each_media(items, f)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Renders pages whose pictures name the keys of `media`.
-pub(crate) fn render_with(
+pub(crate) fn render_with<K: Borrow<str> + Eq + Hash, V: AsRef<[u8]>>(
     pages: Vec<office_pdf::PdfPageInput>,
-    styles: &[office_engine::style::PaintStyle],
-    media: HashMap<String, Vec<u8>>,
+    styles: &[PaintStyle],
+    media: HashMap<K, V>,
 ) -> Result<Vec<u8>> {
     let input = office_pdf::PdfDocumentInput {
         pages,
-        styles: serde_json::from_value(serde_json::to_value(styles)?)?,
+        styles: styles.iter().map(style).collect(),
         metadata: Default::default(),
     };
-    office_pdf::render_document_to_pdf(&input, &media, &fonts()).map_err(anyhow::Error::msg)
+    office_pdf::render_pdf(&input, &media, &fonts()).map_err(anyhow::Error::msg)
+}
+
+fn style(s: &PaintStyle) -> PaintStyleInput {
+    PaintStyleInput {
+        font: s.font.clone(),
+        color: s.color.clone(),
+        decoration: s.decoration.clone(),
+        background: s.background.clone(),
+        small_caps: s.small_caps,
+        shift: (s.shift != 0.).then_some(s.shift),
+        ascent: None,
+        descent: None,
+    }
+}
+
+/// The display list as `office_pdf` reads it. Zero widths, solid dashes and no
+/// rotation become `None`, as they are left out of the list's JSON.
+pub(crate) fn items(list: Vec<Item>) -> Vec<PaintItemInput> {
+    fn some(v: f64) -> Option<f64> {
+        (v != 0.).then_some(v)
+    }
+    fn dash(d: &str) -> Option<String> {
+        (!d.is_empty() && d != "solid").then(|| d.to_string())
+    }
+    list.into_iter()
+        .map(|item| match item {
+            Item::Text {
+                x,
+                y,
+                w,
+                s,
+                text,
+                ws,
+                link,
+                rtl,
+            } => PaintItemInput::Text {
+                x,
+                y,
+                w,
+                s: s as usize,
+                text,
+                ws: some(ws),
+                link,
+                rtl,
+                invisible: false,
+            },
+            Item::Rect { x, y, w, h, fill } => PaintItemInput::Rect { x, y, w, h, fill },
+            Item::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                color,
+                w,
+                dash: d,
+            } => PaintItemInput::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                color,
+                w,
+                dash: dash(d),
+            },
+            Item::Image {
+                x,
+                y,
+                w,
+                h,
+                media,
+                crop,
+                id,
+            } => PaintItemInput::Image {
+                x,
+                y,
+                w,
+                h,
+                media,
+                crop,
+                id,
+            },
+            Item::Path {
+                x,
+                y,
+                d,
+                fill,
+                stroke,
+                sw,
+                dash: dd,
+                ink: _,
+            } => PaintItemInput::Path {
+                x,
+                y,
+                d,
+                fill,
+                stroke,
+                sw: some(sw),
+                dash: dash(dd),
+                fill_rule: None,
+            },
+            Item::Group {
+                x,
+                y,
+                w,
+                h,
+                rot,
+                fh,
+                fv,
+                clip,
+                id,
+                items: inner,
+            } => PaintItemInput::Group {
+                x,
+                y,
+                w,
+                h,
+                rot: some(rot),
+                fh,
+                fv,
+                clip,
+                id,
+                items: items(inner),
+            },
+        })
+        .collect()
 }
 
 /// The fonts Writan's PDFs embed: the document faces and Noto for other
-/// scripts.
-pub(crate) fn fonts() -> HashMap<String, Vec<u8>> {
-    let mut fonts = HashMap::new();
-    macro_rules! face {
-        ($key:literal,$file:literal) => {
-            fonts.insert(
-                $key.to_string(),
-                include_bytes!(concat!("../../../src/engine/fonts/", $file, ".woff2")).to_vec(),
-            );
+/// scripts. The map borrows the bytes built into the app.
+pub(crate) fn fonts() -> HashMap<&'static str, &'static [u8]> {
+    macro_rules! faces {
+        ($(($key:literal, $file:literal)),* $(,)?) => {
+            HashMap::from([$(
+                ($key, &include_bytes!(concat!("../../../src/engine/fonts/", $file, ".woff2"))[..]),
+            )*])
         };
     }
-    face!("carlito:regular", "Carlito-Regular");
-    face!("carlito:bold", "Carlito-Bold");
-    face!("carlito:italic", "Carlito-Italic");
-    face!("carlito:bold-italic", "Carlito-BoldItalic");
-    face!("caladea:regular", "Caladea-Regular");
-    face!("caladea:bold", "Caladea-Bold");
-    face!("caladea:italic", "Caladea-Italic");
-    face!("caladea:bold-italic", "Caladea-BoldItalic");
-    face!("liberation-sans:regular", "LiberationSans-Regular");
-    face!("liberation-sans:bold", "LiberationSans-Bold");
-    face!("liberation-sans:italic", "LiberationSans-Italic");
-    face!("liberation-sans:bold-italic", "LiberationSans-BoldItalic");
-    face!("liberation-serif:regular", "LiberationSerif-Regular");
-    face!("liberation-serif:bold", "LiberationSerif-Bold");
-    face!("liberation-serif:italic", "LiberationSerif-Italic");
-    face!("liberation-serif:bold-italic", "LiberationSerif-BoldItalic");
-    face!("liberation-mono:regular", "LiberationMono-Regular");
-    face!("liberation-mono:bold", "LiberationMono-Bold");
-    face!("liberation-mono:italic", "LiberationMono-Italic");
-    face!("liberation-mono:bold-italic", "LiberationMono-BoldItalic");
-    face!("noto-sans:regular", "pdf/NotoSans-Regular");
-    face!("noto-arabic:regular", "pdf/NotoSansArabic-Regular");
-    face!("noto-arabic:bold", "pdf/NotoSansArabic-Bold");
-    fonts
+    faces![
+        ("carlito:regular", "Carlito-Regular"),
+        ("carlito:bold", "Carlito-Bold"),
+        ("carlito:italic", "Carlito-Italic"),
+        ("carlito:bold-italic", "Carlito-BoldItalic"),
+        ("caladea:regular", "Caladea-Regular"),
+        ("caladea:bold", "Caladea-Bold"),
+        ("caladea:italic", "Caladea-Italic"),
+        ("caladea:bold-italic", "Caladea-BoldItalic"),
+        ("liberation-sans:regular", "LiberationSans-Regular"),
+        ("liberation-sans:bold", "LiberationSans-Bold"),
+        ("liberation-sans:italic", "LiberationSans-Italic"),
+        ("liberation-sans:bold-italic", "LiberationSans-BoldItalic"),
+        ("liberation-serif:regular", "LiberationSerif-Regular"),
+        ("liberation-serif:bold", "LiberationSerif-Bold"),
+        ("liberation-serif:italic", "LiberationSerif-Italic"),
+        ("liberation-serif:bold-italic", "LiberationSerif-BoldItalic"),
+        ("liberation-mono:regular", "LiberationMono-Regular"),
+        ("liberation-mono:bold", "LiberationMono-Bold"),
+        ("liberation-mono:italic", "LiberationMono-Italic"),
+        ("liberation-mono:bold-italic", "LiberationMono-BoldItalic"),
+        ("noto-sans:regular", "pdf/NotoSans-Regular"),
+        ("noto-arabic:regular", "pdf/NotoSansArabic-Regular"),
+        ("noto-arabic:bold", "pdf/NotoSansArabic-Bold"),
+    ]
 }
 
 #[test]
@@ -207,5 +354,101 @@ fn bundle_keeps_page_order_and_originals_dirty() -> Result<()> {
         assert!(output.extract_text(&[index as u32 + 1])?.contains(expected));
     }
     assert!(tabs.iter().all(|tab| tab.doc.is_dirty()));
+    Ok(())
+}
+
+#[test]
+fn items_match_the_display_list_json() -> Result<()> {
+    let text = |ws: f64, rtl: bool| Item::Text {
+        x: 1.,
+        y: 2.,
+        w: 3.,
+        s: 4,
+        text: "Hi".into(),
+        ws,
+        link: Some("https://example.com".into()),
+        rtl,
+    };
+    let list = vec![
+        text(0., false),
+        text(1.5, true),
+        Item::Rect {
+            x: 0.,
+            y: 0.,
+            w: 5.,
+            h: 6.,
+            fill: None,
+        },
+        Item::Line {
+            x1: 0.,
+            y1: 1.,
+            x2: 2.,
+            y2: 3.,
+            color: "#000".into(),
+            w: 1.,
+            dash: "solid",
+        },
+        Item::Line {
+            x1: 0.,
+            y1: 1.,
+            x2: 2.,
+            y2: 3.,
+            color: "#000".into(),
+            w: 0.,
+            dash: "dash",
+        },
+        Item::Image {
+            x: 0.,
+            y: 0.,
+            w: 1.,
+            h: 1.,
+            media: "word/media/a.png".into(),
+            crop: Some([0.1, 0., 0., 0.2]),
+            id: Some("p0".into()),
+        },
+        Item::Path {
+            x: 0.,
+            y: 0.,
+            d: "M0 0L1 1".into(),
+            fill: Some("red".into()),
+            stroke: None,
+            sw: 0.,
+            dash: "",
+            ink: true,
+        },
+        Item::Group {
+            x: 0.,
+            y: 0.,
+            w: 9.,
+            h: 9.,
+            rot: 45.,
+            fh: true,
+            fv: false,
+            clip: true,
+            id: None,
+            items: vec![
+                text(0., false),
+                Item::Rect {
+                    x: 0.,
+                    y: 0.,
+                    w: 1.,
+                    h: 1.,
+                    fill: Some("#fff".into()),
+                },
+            ],
+        },
+    ];
+    let json: Vec<PaintItemInput> = serde_json::from_value(serde_json::to_value(&list)?)?;
+    assert_eq!(format!("{:?}", items(list)), format!("{json:?}"));
+    let style = PaintStyle {
+        font: "12px Carlito".into(),
+        color: "#111".into(),
+        decoration: Some("underline".into()),
+        background: None,
+        small_caps: true,
+        shift: -2.,
+    };
+    let json: PaintStyleInput = serde_json::from_value(serde_json::to_value(&style)?)?;
+    assert_eq!(format!("{:?}", self::style(&style)), format!("{json:?}"));
     Ok(())
 }

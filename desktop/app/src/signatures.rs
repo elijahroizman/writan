@@ -198,7 +198,7 @@ fn script_font(style: usize) -> std::sync::Arc<Vec<u8>> {
             // No handwriting face: the bundled italic serif.
             crate::pdf::fonts()
                 .remove("caladea:italic")
-                .and_then(|w| wuff::decompress_woff2(&w).ok())
+                .and_then(|w| wuff::decompress_woff2(w).ok())
         })
         .unwrap_or_default();
     let font = Arc::new(found);

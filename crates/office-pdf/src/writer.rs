@@ -28,6 +28,16 @@ pub fn render_document_to_pdf_slices(
     render_document_to_pdf_with(input, media, fonts, |_| Ok(None))
 }
 
+/// Like [`render_document_to_pdf`], for any map of borrowed or shared bytes, so callers
+/// need not copy pictures and fonts into owned buffers.
+pub fn render_pdf<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str> + Ord, VF: AsRef<[u8]>>(
+    input: &PdfDocumentInput,
+    media: &HashMap<KM, VM>,
+    fonts: &HashMap<KF, VF>,
+) -> Result<Vec<u8>, String> {
+    render_document_to_pdf_with(input, media, fonts, |_| Ok(None))
+}
+
 /// Read each packed page from `office-sheets`' `print_page` as it is drawn, without a
 /// worksheet-sized display list. A missing page is an error, not a blank page.
 pub fn render_sheet_pages(

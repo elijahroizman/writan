@@ -5,11 +5,11 @@ Usage: python bench/desktop.py OUTPUT FIXTURE BASE HEAD [--runs N] [--check]
 Run it on an otherwise idle desktop with psutil installed. Each run starts a
 fresh process with a fresh profile and the WRITAN_GPUI_PROBE workflow from
 src/probe.rs: open the fixture, insert text, scroll to the middle, save a DOCX
-copy and export plain text. A workbook fixture (.xlsx) runs the sheet
-workflow in probe.rs instead and checks the saved workbook and CSV. A deck
-fixture (.pptx) runs the deck workflow: open, retype the first title, switch
-through ten slides, save a PPTX copy and export a PDF. A PDF fixture runs the
-workflow in probe_pdf.rs: open, jump to the middle page, page through the
+copy, export plain text and export a PDF. A workbook fixture (.xlsx) runs the
+sheet workflow in probe.rs instead, checks the saved workbook and CSV, and
+exports a PDF. A deck fixture (.pptx) runs the deck workflow: open, retype the
+first title, switch through ten slides, save a PPTX copy and export a PDF. A
+PDF fixture runs the workflow in probe_pdf.rs: open, jump to the middle page, page through the
 whole file, draw an ink stroke, save and export the text. A Markdown fixture
 (.md) runs the note workflow: open to read, type a marker in split view until
 the preview shows it, scroll both panes halfway, save, and convert to DOCX.
@@ -54,6 +54,9 @@ THRESHOLDS = {
     "switch": (0.25, 40.0),
     "save": (0.50, 2.0),
     "export": (0.50, 2.0),
+    # Word and sheet only; the deck's export is its PDF. pdfPeakMiB, in each
+    # run's measurements, is the peak resident memory during the export on Linux.
+    "pdf": (0.25, 20.0),
     "peakMiB": (0.05, 8.0),
     # PDF only. scrollAll pages through the whole file, so a slower page
     # render shows up once per page. rssScrolledMiB is the memory left after
