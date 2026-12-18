@@ -165,6 +165,8 @@ struct Workspace {
     setup: Option<usize>,
     /// What Setup's last step read from the system.
     setup_details: ui::setup::SetupDetails,
+    /// Where the title bar's New menu opens, under its button.
+    new_menu_x: f32,
     /// The New file picker, while it shows.
     new_file: Option<ui::new_file::NewFile>,
     /// Usage events waiting to go.
@@ -1327,6 +1329,7 @@ fn main() {
                         settings: None,
                         setup: None,
                         new_file: None,
+                        new_menu_x: 160.,
                         setup_details: Default::default(),
                         tab_menu: None,
                         tab_drag: None,
