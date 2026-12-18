@@ -15,10 +15,151 @@ use writan_services::cli::OpenRequest;
 
 #[derive(Default)]
 struct Layout {
-    fragments: Vec<Value>,
     plain: Option<Plain>,
+    /// Converting to Word: also keep styles, lines, boxes and pictures.
+    word: bool,
+    styles: Vec<Style>,
     rules: Vec<Value>,
+    boxes: Vec<Value>,
     images: Vec<Rect>,
+}
+
+/// How a run of text is drawn, for Word.
+#[derive(Clone, Default, PartialEq)]
+struct Style {
+    font: Option<String>,
+    bold: bool,
+    italic: bool,
+    /// `RRGGBB`, unless black.
+    color: Option<String>,
+    /// Invisible text: a scan's text layer.
+    ocr: bool,
+}
+
+/// PDF's standard fonts and common PostScript names as the fonts Word
+/// documents use, as main's KNOWN_FONTS.
+const KNOWN_FONTS: &[(&str, &str)] = &[
+    ("helvetica", "Arial"),
+    ("arial", "Arial"),
+    ("arialnarrow", "Arial Narrow"),
+    ("times", "Times New Roman"),
+    ("timesroman", "Times New Roman"),
+    ("timesnewroman", "Times New Roman"),
+    ("courier", "Courier New"),
+    ("couriernew", "Courier New"),
+    ("symbol", "Symbol"),
+    ("zapfdingbats", "Wingdings"),
+    ("carlito", "Calibri"),
+    ("caladea", "Cambria"),
+    ("liberationsans", "Arial"),
+    ("liberationserif", "Times New Roman"),
+    ("liberationmono", "Courier New"),
+    ("arimo", "Arial"),
+    ("tinos", "Times New Roman"),
+    ("cousine", "Courier New"),
+    ("nimbussans", "Arial"),
+    ("nimbussansl", "Arial"),
+    ("nimbussanl", "Arial"),
+    ("nimbusroman", "Times New Roman"),
+    ("nimbusromno9l", "Times New Roman"),
+    ("nimbusmono", "Courier New"),
+    ("nimbusmonol", "Courier New"),
+    ("nimbusmonl", "Courier New"),
+    ("texgyreheros", "Arial"),
+    ("texgyretermes", "Times New Roman"),
+    ("texgyrecursor", "Courier New"),
+    ("texgyrepagella", "Cambria"),
+    ("texgyreadventor", "Arial"),
+    ("urwpalladio", "Cambria"),
+    ("urwpalladiol", "Cambria"),
+    ("urwgothic", "Arial"),
+    ("urwgothicl", "Arial"),
+    ("cmr", "Times New Roman"),
+    ("cmbx", "Times New Roman"),
+    ("cmti", "Times New Roman"),
+    ("cmss", "Arial"),
+    ("cmtt", "Courier New"),
+    ("lmroman", "Times New Roman"),
+    ("lmsans", "Arial"),
+    ("lmmono", "Courier New"),
+];
+fn known(name: &str) -> Option<&'static str> {
+    KNOWN_FONTS
+        .iter()
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| *v)
+}
+/// A family name from a PDF font's name, as main's cleanFontName:
+/// `ABCDEF+TimesNewRomanPS-BoldMT` is Times New Roman.
+fn clean_font_name(raw: &str) -> Option<String> {
+    let mut name = raw.trim();
+    if name.len() > 7
+        && name.as_bytes()[6] == b'+'
+        && name[..6].bytes().all(|b| b.is_ascii_uppercase())
+    {
+        name = &name[7..];
+    }
+    let lower = name.to_ascii_lowercase();
+    if name.is_empty() || lower.starts_with("foxit") || lower.starts_with("chrome") {
+        return None;
+    }
+    let name = name.split([',', '-']).next()?.trim();
+    let compact = name.replace(char::is_whitespace, "").to_ascii_lowercase();
+    let compact = ["psmt", "ps", "mt"]
+        .iter()
+        .find_map(|s| compact.strip_suffix(s))
+        .unwrap_or(&compact)
+        .to_string();
+    if let Some(k) = known(&compact) {
+        return Some(k.into());
+    }
+    let mut name = ["PSMT", "PS", "MT"]
+        .iter()
+        .find_map(|s| name.strip_suffix(s))
+        .unwrap_or(name)
+        .to_string();
+    const STYLES: [&str; 12] = [
+        "Bold",
+        "Italic",
+        "Oblique",
+        "Regular",
+        "Medium",
+        "Light",
+        "Semibold",
+        "SemiBold",
+        "Black",
+        "Heavy",
+        "Book",
+        "Condensed",
+    ];
+    if !name.contains(char::is_whitespace) {
+        let mut styleless = name.clone();
+        while let Some(s) = STYLES.iter().find_map(|s| styleless.strip_suffix(s)) {
+            styleless = s.to_string();
+        }
+        if styleless.len() >= 2 {
+            name = styleless;
+        }
+        if let Some(k) = known(&name.to_ascii_lowercase()) {
+            return Some(k.into());
+        }
+        // TimesNewRoman reads Times New Roman.
+        let mut spaced = String::new();
+        let mut last = ' ';
+        for c in name.chars() {
+            if c.is_uppercase() && last.is_lowercase() {
+                spaced.push(' ');
+            }
+            spaced.push(c);
+            last = c;
+        }
+        name = spaced;
+    }
+    let name = name.trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+fn hex([r, g, b, _]: [u8; 4]) -> String {
+    format!("{r:02X}{g:02X}{b:02X}")
 }
 
 /// One glyph of a page's text, in content order.
@@ -32,6 +173,10 @@ struct Letter {
     v: f64,
     size: f64,
     angle: f64,
+    /// Its style in `Layout::styles`, and where its baseline starts on the
+    /// page as shown.
+    style: usize,
+    origin: (f64, f64),
 }
 
 /// Two glyphs further apart than this many font sizes are on separate lines:
@@ -170,6 +315,189 @@ impl Plain {
             && !(a1 < b1 - bh * 3. && sentence)
             && a_top.is_finite()
     }
+    /// The page's lines for Word, as main's layout: a fragment per line,
+    /// split into spans where the font, size, color or link changes, with a
+    /// space where the PDF has one or leaves a gap.
+    fn fragments(&self, styles: &[Style], links: &[([f64; 4], String)]) -> Vec<Value> {
+        struct Span {
+            text: String,
+            x0: f64,
+            x1: f64,
+            baseline: f64,
+            size: f64,
+            style: usize,
+            link: Option<usize>,
+        }
+        struct Frag {
+            rect: [f64; 4],
+            baseline: f64,
+            size: f64,
+            rtl: bool,
+            ocr: bool,
+            angle: f64,
+            spans: Vec<Span>,
+        }
+        let plain = Style::default();
+        let style = |i: usize| styles.get(i).unwrap_or(&plain);
+        let flush = |f: Frag, out: &mut Vec<Value>| {
+            let spans = f
+                .spans
+                .iter()
+                .filter(|s| !s.text.is_empty())
+                .map(|s| {
+                    let st = style(s.style);
+                    let mut span = json!({"text": s.text.trim_end(), "x": s.x0, "w": s.x1 - s.x0,
+                        "baseline": s.baseline, "size": s.size, "bold": st.bold, "italic": st.italic});
+                    if let Some(font) = &st.font {
+                        span["font"] = font.clone().into();
+                    }
+                    if let Some(c) = &st.color {
+                        span["color"] = c.clone().into();
+                    }
+                    if let Some(l) = s.link {
+                        span["link"] = links[l].1.clone().into();
+                    }
+                    span
+                })
+                .collect::<Vec<_>>();
+            if spans
+                .iter()
+                .any(|s| !s["text"].as_str().unwrap_or("").trim().is_empty())
+            {
+                let [x0, y0, x1, y1] = f.rect;
+                let mut v = json!({"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0,
+                    "baseline": f.baseline, "size": f.size, "rtl": f.rtl, "spans": spans});
+                if f.ocr {
+                    v["ocr"] = true.into();
+                }
+                if f.angle != 0. {
+                    v["angle"] = f.angle.into();
+                }
+                out.push(v);
+            }
+        };
+        let mut out = vec![];
+        // Lines in reading order, split where a gap is wider than 0.8 of the
+        // font size, as main joins characters into fragments.
+        for line in self.lines() {
+            let rtl_line = line.iter().any(|&i| self.letters[i].text.chars().any(rtl));
+            let mut frag: Option<Frag> = None;
+            let mut pending = false;
+            let mut previous: Option<&Letter> = None;
+            for i in self.order(line) {
+                let l = &self.letters[i];
+                if l.text.chars().all(char::is_whitespace) {
+                    pending = true;
+                    continue;
+                }
+                let st = style(l.style);
+                let r = l.rect.map(f64::from);
+                let (cx, cy) = ((r[0] + r[2]) / 2., (r[1] + r[3]) / 2.);
+                let link = links
+                    .iter()
+                    .position(|(b, _)| cx >= b[0] && cx <= b[2] && cy >= b[1] && cy <= b[3]);
+                let angle = {
+                    let a = l.angle.rem_euclid(360.);
+                    [0., 90., 180., 270., 360.]
+                        .into_iter()
+                        .find(|q| (a - q).abs() <= 5.)
+                        .map_or(a.round(), |q| q % 360.)
+                };
+                let gap = previous.map(|p| {
+                    if p.text.chars().any(rtl) || l.text.chars().any(rtl) {
+                        p.u0 - l.u1
+                    } else {
+                        l.u0 - p.u1
+                    }
+                });
+                let cjk_pair =
+                    previous.is_some_and(|p| p.text.chars().all(cjk) && l.text.chars().all(cjk));
+                previous = Some(l);
+                let baseline = l.origin.1;
+                match frag.as_mut() {
+                    Some(f)
+                        if f.ocr == st.ocr
+                            && gap.is_some_and(|g| {
+                                let s = f.size.max(l.size);
+                                g < 0.8 * s && g > -2. * s
+                            }) =>
+                    {
+                        let s = f.size.max(l.size);
+                        let new_span = f.spans.last().is_none_or(|sp| {
+                            sp.style != l.style
+                                || sp.link != link
+                                || (l.size - sp.size).abs() > 0.25
+                                || (angle == 0. && (baseline - sp.baseline).abs() > 0.15 * s)
+                        });
+                        let ends_space = f
+                            .spans
+                            .last()
+                            .is_some_and(|sp| sp.text.ends_with(char::is_whitespace));
+                        if (pending || gap.unwrap_or(0.) > GAP_SPACE * s)
+                            && !ends_space
+                            && !cjk_pair
+                            && let Some(sp) = f.spans.last_mut()
+                        {
+                            sp.text.push(' ');
+                        }
+                        if new_span {
+                            f.spans.push(Span {
+                                text: String::new(),
+                                x0: r[0],
+                                x1: r[2],
+                                baseline,
+                                size: l.size,
+                                style: l.style,
+                                link,
+                            });
+                        }
+                        if let Some(sp) = f.spans.last_mut() {
+                            sp.text.push_str(&l.text);
+                            sp.x0 = sp.x0.min(r[0]);
+                            sp.x1 = sp.x1.max(r[2]);
+                        }
+                        f.rect = [
+                            f.rect[0].min(r[0]),
+                            f.rect[1].min(r[1]),
+                            f.rect[2].max(r[2]),
+                            f.rect[3].max(r[3]),
+                        ];
+                        if l.size > f.size + 0.25 {
+                            f.size = l.size;
+                            f.baseline = baseline;
+                        }
+                    }
+                    _ => {
+                        if let Some(f) = frag.take() {
+                            flush(f, &mut out);
+                        }
+                        frag = Some(Frag {
+                            rect: r,
+                            baseline,
+                            size: l.size,
+                            rtl: rtl_line,
+                            ocr: st.ocr,
+                            angle,
+                            spans: vec![Span {
+                                text: l.text.clone(),
+                                x0: r[0],
+                                x1: r[2],
+                                baseline,
+                                size: l.size,
+                                style: l.style,
+                                link,
+                            }],
+                        });
+                    }
+                }
+                pending = false;
+            }
+            if let Some(f) = frag {
+                flush(f, &mut out);
+            }
+        }
+        out
+    }
     /// The page's text, and each glyph's byte range and box when `boxes`.
     /// Line breaks inside a paragraph go in `joined`, with whether a hyphen
     /// before them broke a word.
@@ -229,9 +557,55 @@ impl Plain {
 }
 impl<'a> pdf::Device<'a> for Layout {
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
-        let mut text = String::new();
-        let mut start = None;
-        let mut end = 0.;
+        let Some(plain) = self.plain.as_mut() else {
+            return;
+        };
+        // One style for the run, from its font and paint.
+        let style = if self.word {
+            let font = run.glyphs().iter().find_map(|g| match &**g {
+                pdf::font::Glyph::Outline(o) => o.font_data(),
+                pdf::font::Glyph::Type3(_) => None,
+            });
+            let base = font
+                .as_ref()
+                .and_then(|f| f.postscript_name.clone())
+                .unwrap_or_default();
+            let lower = base.to_ascii_lowercase();
+            let bold = ["bold", "black", "heavy", "semibold", "demi"]
+                .iter()
+                .any(|w| lower.contains(w))
+                || font
+                    .as_ref()
+                    .and_then(|f| f.weight)
+                    .is_some_and(|w| w >= 600)
+                || matches!(mode, DrawMode::FillAndStroke(..));
+            let italic = ["italic", "oblique", "kursiv"]
+                .iter()
+                .any(|w| lower.contains(w))
+                || font.as_ref().is_some_and(|f| f.is_italic);
+            let color = match &props.paint {
+                pdf::Paint::Color(c) => Some(c.to_rgba().to_rgba8())
+                    .filter(|c| c[..3] != [0, 0, 0])
+                    .map(hex),
+                pdf::Paint::Pattern(_) => None,
+            };
+            let style = Style {
+                font: clean_font_name(&base),
+                bold,
+                italic,
+                color,
+                ocr: matches!(mode, DrawMode::Invisible),
+            };
+            match self.styles.iter().position(|s| *s == style) {
+                Some(i) => i,
+                None => {
+                    self.styles.push(style);
+                    self.styles.len() - 1
+                }
+            }
+        } else {
+            0
+        };
         for glyph in run.glyphs() {
             let [a, b, c, d, x, y] = (props.transform * glyph.transform()).as_coeffs();
             // The interpreter normalizes font outlines to 1000 units per em.
@@ -243,77 +617,109 @@ impl<'a> pdf::Device<'a> for Layout {
                 continue;
             }
             let angle = -b.atan2(a).to_degrees();
-            start.get_or_insert((x, y, size, angle));
-            end = x + size * 0.5;
             let s = match unicode {
                 BfString::Char(ch) => ch.to_string(),
                 BfString::String(s) => s.to_string(),
             };
-            if let Some(plain) = self.plain.as_mut() {
-                if s.is_empty() || s.chars().all(|c| c.is_control()) {
-                    continue;
-                }
-                let advance = (match &**glyph {
-                    pdf::font::Glyph::Outline(g) => g.advance_width(),
-                    pdf::font::Glyph::Type3(g) => g.advance_width(),
-                })
-                .unwrap_or(500.) as f64;
-                let g = crate::pdf_selection::Glyph::new(0..0, [a, b, c, d, x, y], advance);
-                let r = angle.to_radians();
-                let u0 = x * r.cos() - y * r.sin();
-                let width = if (0.01..=2.).contains(&advance) {
-                    advance * 1000.
-                } else if (2.0..=4000.).contains(&advance) {
-                    advance
-                } else {
-                    500.
-                };
-                plain.push(Letter {
-                    text: s,
-                    rect: g.rect,
-                    u0,
-                    u1: u0 + width * a.hypot(b),
-                    v: x * r.sin() + y * r.cos(),
-                    size,
-                    angle,
-                });
-            } else {
-                text.push_str(&s);
+            if s.is_empty() || s.chars().all(|c| c.is_control()) {
+                continue;
             }
-        }
-        if self.plain.is_some() {
-            return;
-        }
-        let Some((x, baseline, size, angle)) = start else {
-            return;
-        };
-        if text.trim().is_empty() {
-            return;
-        }
-        let fragment = json!({
-            "x": x.min(end), "y": baseline - size * 0.8,
-            "w": (end-x).abs().max(1.), "h": size, "size": size, "baseline": baseline,
-            "angle": angle, "ocr": matches!(mode, DrawMode::Invisible),
-            "spans": [{"text": text, "size": size}]
-        });
-        if self.fragments.last() != Some(&fragment) {
-            self.fragments.push(fragment)
+            let advance = (match &**glyph {
+                pdf::font::Glyph::Outline(g) => g.advance_width(),
+                pdf::font::Glyph::Type3(g) => g.advance_width(),
+            })
+            .unwrap_or(500.) as f64;
+            let g = crate::pdf_selection::Glyph::new(0..0, [a, b, c, d, x, y], advance);
+            let r = angle.to_radians();
+            let u0 = x * r.cos() - y * r.sin();
+            let width = if (0.01..=2.).contains(&advance) {
+                advance * 1000.
+            } else if (2.0..=4000.).contains(&advance) {
+                advance
+            } else {
+                500.
+            };
+            plain.push(Letter {
+                text: s,
+                rect: g.rect,
+                u0,
+                u1: u0 + width * a.hypot(b),
+                v: x * r.sin() + y * r.cos(),
+                size,
+                angle,
+                style,
+                origin: (x, y),
+            });
         }
     }
-    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, _: &DrawMode) {
-        if self.plain.is_some() {
+    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
+        if !self.word {
             return;
         }
-        use hayro::kurbo::Shape;
+        use hayro::kurbo::{PathEl, Shape};
         let r = props.transform.transform_rect_bbox(path.bounding_box());
-        if r.width().min(r.height()) <= 2. && r.width().max(r.height()) > 8. {
-            self.rules.push(
-                json!({"x": r.x0, "y": r.y0, "w": r.width().max(0.5), "h": r.height().max(0.5)}),
-            );
+        if !r.is_finite() {
+            return;
         }
+        let color = match &props.paint {
+            pdf::Paint::Color(c) => Some(c.to_rgba().to_rgba8()),
+            pdf::Paint::Pattern(_) => None,
+        };
+        let white = color.is_some_and(|c| c[..3].iter().all(|v| *v >= 250));
+        let seen = color.is_none_or(|c| c[3] >= 8);
+        let named = color.filter(|c| c[..3] != [0, 0, 0] && !white).map(hex);
+        // A thin line: an underline or a table border.
+        if r.width().min(r.height()) <= 2.5 && r.width().max(r.height()) > 4. {
+            if seen && !white {
+                let mut rule = json!({"x": r.x0, "y": r.y0, "w": r.width().max(0.5), "h": r.height().max(0.5)});
+                if let Some(c) = named {
+                    rule["color"] = c.into();
+                }
+                self.rules.push(rule);
+            }
+            return;
+        }
+        // An upright rectangle: table shading, a banner or a box around text.
+        let elements = path.elements();
+        let lines = elements
+            .iter()
+            .filter(|e| matches!(e, PathEl::LineTo(_)))
+            .count();
+        let moves = elements
+            .iter()
+            .filter(|e| matches!(e, PathEl::MoveTo(_)))
+            .count();
+        let curved = elements
+            .iter()
+            .any(|e| matches!(e, PathEl::CurveTo(..) | PathEl::QuadTo(..)));
+        let [a, b, c, d, _, _] = props.transform.as_coeffs();
+        let upright = (b.abs() < 1e-6 && c.abs() < 1e-6) || (a.abs() < 1e-6 && d.abs() < 1e-6);
+        if curved || !upright || moves > 1 || !(3..=4).contains(&lines) || !seen || white {
+            return;
+        }
+        if r.width() <= 2.5 || r.height() <= 2.5 {
+            return;
+        }
+        let scale = a.hypot(b).max(c.hypot(d));
+        let mut shape = json!({"x": r.x0, "y": r.y0, "w": r.width(), "h": r.height()});
+        let paint = named.unwrap_or_else(|| "000000".into());
+        match mode {
+            DrawMode::Fill(_) => shape["fill"] = paint.into(),
+            DrawMode::Stroke(s) => {
+                shape["stroke"] = paint.into();
+                shape["strokeWidth"] = (f64::from(s.line_width) * scale).clamp(0.25, 24.).into();
+            }
+            DrawMode::FillAndStroke(_, s) => {
+                shape["fill"] = paint.clone().into();
+                shape["stroke"] = paint.into();
+                shape["strokeWidth"] = (f64::from(s.line_width) * scale).clamp(0.25, 24.).into();
+            }
+            DrawMode::Invisible => return,
+        }
+        self.boxes.push(shape);
     }
     fn draw_image(&mut self, image: pdf::Image<'a, '_>, props: pdf::ImageDrawProps<'a>) {
-        if self.plain.is_some() {
+        if !self.word {
             return;
         }
         let rect = props.transform.transform_rect_bbox(Rect::new(
@@ -442,7 +848,8 @@ fn visit_pages(
             Default::default(),
         );
         let mut layout = Layout {
-            plain: plain.then(Plain::default),
+            plain: Some(Plain::default()),
+            word: !plain,
             ..Default::default()
         };
         pdf::interpret_page(page, &mut ctx, &mut layout);
@@ -473,17 +880,55 @@ pub fn pdf_text(doc: &hayro::hayro_syntax::Pdf) -> Result<String> {
 fn word_from_pdf(bytes: Vec<u8>, name: &str) -> Result<(Vec<u8>, bool)> {
     let doc = hayro::hayro_syntax::Pdf::new(bytes)
         .map_err(|e| anyhow::anyhow!("Cannot read PDF: {e:?}"))?;
-    word_from_document(&doc, name)
+    word_from_document(&doc, name, &Default::default())
 }
-/// A Word copy of an open PDF, and whether it had only pictures.
-pub fn word_from_document(doc: &hayro::hayro_syntax::Pdf, name: &str) -> Result<(Vec<u8>, bool)> {
+/// A Word copy of an open PDF, and whether it had only pictures. Scanned
+/// pages bring the text read on them, read now if it hasn't been, as main.
+pub fn word_from_document(
+    doc: &hayro::hayro_syntax::Pdf,
+    name: &str,
+    ocr: &crate::pdf_ocr::Snapshot,
+) -> Result<(Vec<u8>, bool)> {
     let mut pages = Vec::new();
     let mut media = Vec::new();
     let mut text = false;
+    let mut recognizes = true;
     visit_pages(doc, false, |index, w, h, layout| {
         let pictures = pictures(doc, index, layout.images, &mut media)?;
-        text |= !layout.fragments.is_empty();
-        pages.push(json!({"width":w,"height":h,"fragments":layout.fragments,"rules":layout.rules,"pictures":pictures}));
+        let links = crate::pdf_links::read(doc, index)
+            .into_iter()
+            .filter_map(|l| match l.target {
+                crate::pdf_links::Target::Web(url) => {
+                    let [x0, y0, x1, y1] = l.rect.map(f64::from);
+                    let (w, h) = (f64::from(w), f64::from(h));
+                    Some(([x0 * w, y0 * h, x1 * w, y1 * h], url))
+                }
+                crate::pdf_links::Target::Page(..) => None,
+            })
+            .collect::<Vec<_>>();
+        let plain = layout.plain.unwrap_or_default();
+        let mut fragments = plain.fragments(&layout.styles, &links);
+        if crate::pdf_ocr::scanned(doc, index) {
+            let known = crate::pdf_ocr::key(doc, index).and_then(|k| ocr.get(&k).cloned());
+            let words = match known {
+                Some(words) => Some(words.to_vec()),
+                None if recognizes => match crate::pdf_ocr::read_page(doc, index) {
+                    Ok(words) => Some(words),
+                    Err(e) => {
+                        // Without recognition on this system, stop trying.
+                        recognizes = e.downcast_ref::<crate::pdf_ocr::Unavailable>().is_none();
+                        None
+                    }
+                },
+                None => None,
+            };
+            fragments.extend(crate::pdf_ocr::fragments(&words.unwrap_or_default()));
+        }
+        text |= !fragments.is_empty();
+        pages.push(
+            json!({"width":w,"height":h,"fragments":fragments,"rules":layout.rules,
+            "boxes":layout.boxes,"pictures":pictures}),
+        );
         Ok(())
     })?;
     ensure!(text || !media.is_empty(), "No readable PDF text or images.");
@@ -515,9 +960,7 @@ impl Workspace {
         file.require_save_as();
         self.show(file, w, cx);
         if image_only {
-            self.status =
-                "This PDF contains only pictures. Use Recognize text to copy text from scans."
-                    .into()
+            self.status = "This PDF contains only pictures and no text could be read".into()
         }
         Ok(())
     }
@@ -594,6 +1037,27 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn font_names_read_as_main_reads_them() {
+        assert_eq!(
+            clean_font_name("ABCDEF+TimesNewRomanPS-BoldMT").as_deref(),
+            Some("Times New Roman")
+        );
+        assert_eq!(
+            clean_font_name("Helvetica-Oblique").as_deref(),
+            Some("Arial")
+        );
+        assert_eq!(
+            clean_font_name("QWERTY+Carlito-Bold").as_deref(),
+            Some("Calibri")
+        );
+        assert_eq!(
+            clean_font_name("SourceSansPro-Semibold").as_deref(),
+            Some("Source Sans Pro")
+        );
+        assert_eq!(clean_font_name("Foxit Sans"), None);
+        assert_eq!(hex([255, 0, 16, 255]), "FF0010");
+    }
+    #[test]
     fn pdf_text_becomes_editable_word_content() -> Result<()> {
         let mut source = crate::Tab::blank();
         source.doc.insert_text("Convert this paragraph");
@@ -625,5 +1089,21 @@ mod dump {
         let pdf = hayro::hayro_syntax::Pdf::new(std::fs::read(path).unwrap()).unwrap();
         let t = super::page_text(&pdf, page);
         println!("=====\n{}\n=====", t.text);
+    }
+}
+#[cfg(test)]
+mod dump_word {
+    #[test]
+    #[ignore]
+    fn dump_word() {
+        let path = std::env::var("DUMP_PDF").unwrap();
+        let pdf = hayro::hayro_syntax::Pdf::new(std::fs::read(&path).unwrap()).unwrap();
+        let (docx, only) = super::word_from_document(&pdf, "x", &Default::default()).unwrap();
+        std::fs::write(format!("{path}.docx"), &docx).unwrap();
+        let word = office_word::view::WordView::open_arc(docx.into()).unwrap();
+        println!(
+            "=====only pictures {only}\n{}\n=====",
+            office_core::model::blocks_text(word.body())
+        );
     }
 }

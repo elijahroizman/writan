@@ -291,6 +291,40 @@ pub fn recognize_words(gray: &image::GrayImage) -> Result<Vec<(String, [f32; 4],
         Ok(parse_tsv(&String::from_utf8_lossy(&output.stdout)))
     }
 }
+/// Recognized words as Word fragments: one per line, read off a picture.
+pub fn fragments(words: &[Word]) -> Vec<serde_json::Value> {
+    let mut out = vec![];
+    let mut k = 0;
+    while k < words.len() {
+        let line = words[k].line;
+        let end = words[k..]
+            .iter()
+            .position(|w| w.line != line)
+            .map_or(words.len(), |n| k + n);
+        let part = &words[k..end];
+        let x0 = part.iter().map(|w| w.rect[0]).fold(f32::MAX, f32::min);
+        let y0 = part.iter().map(|w| w.rect[1]).fold(f32::MAX, f32::min);
+        let x1 = part.iter().map(|w| w.rect[2]).fold(f32::MIN, f32::max);
+        let y1 = part.iter().map(|w| w.rect[3]).fold(f32::MIN, f32::max);
+        let size = (y1 - y0) * 0.8;
+        let text = part
+            .iter()
+            .map(|w| w.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let rtl = text
+            .chars()
+            .any(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF));
+        out.push(
+            serde_json::json!({"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0,
+            "baseline": y1 - (y1 - y0) * 0.2, "size": size, "rtl": rtl, "ocr": true,
+            "spans": [{"text": text, "size": size, "x": x0, "w": x1 - x0}]}),
+        );
+        k = end;
+    }
+    out
+}
+
 #[derive(Debug)]
 pub struct Unavailable;
 impl std::fmt::Display for Unavailable {

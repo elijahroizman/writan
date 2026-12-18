@@ -383,9 +383,10 @@ impl Workspace {
             .document()
             .ok_or_else(|| anyhow::anyhow!("Open a PDF to convert"))?;
         let source = name.clone();
+        let ocr = p.extra.ocr.snapshot();
         let work = cx
             .background_executor()
-            .spawn(async move { crate::convert::word_from_document(&pdf, &source) });
+            .spawn(async move { crate::convert::word_from_document(&pdf, &source, &ocr) });
         self.status = "Converting to Word…".into();
         let task = cx.spawn_in(w, async move |this, cx| {
             let result = work.await;
@@ -407,7 +408,7 @@ impl Workspace {
                     Ok(image_only)
                 });
                 a.status = match opened {
-                    Ok(true) => "This PDF contains only pictures. Recognize its text first.".into(),
+                    Ok(true) => "This PDF contains only pictures and no text could be read".into(),
                     Ok(false) => String::new(),
                     Err(e) => format!("Couldn't convert this PDF · {e}"),
                 };
