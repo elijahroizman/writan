@@ -13,6 +13,7 @@ mod headless;
 mod heic;
 mod history;
 mod icon;
+mod native_export;
 // Helpers below are called from the macOS launch path. Other targets still
 // compile them so the tests run, and nothing else references them.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -398,6 +399,7 @@ pub fn run() {
             update::release_notes,
             update::check_update,
             update::relaunch_in_place,
+            native_export::export_for_native,
             update::linux_package,
             update::package_upgrade,
             open_dialog::pick_paths,

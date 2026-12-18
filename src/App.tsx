@@ -50,6 +50,7 @@ import { engineKeysOf, keysFor, keysFromEvent, movedBuiltIn, shortcutFor, syncMe
 import type { DocTab } from './state/workspace'
 import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
+import { exportForNative } from './lib/nativeExport'
 
 const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
 const Explorer = preloadable(() => import('./components/Explorer').then((m) => ({ default: m.Explorer })))
@@ -595,6 +596,7 @@ export async function runCommand(id: string) {
       quitting = true
       try {
         if (await confirmDiscardAll()) {
+          await exportForNative(false)
           await installUpdate({ restart: false })
           await flushAnalytics({ final: true })
           await platform.quitApp()
@@ -804,6 +806,8 @@ export default function App() {
     const recoveryReady = loadRecovery()
       .then((m) => {
         if (!disposed) stopRecovery = m.startRecovery()
+        // Settings for the native app, in case an update replaces this app before the next quit.
+        void exportForNative(false)
       })
       .catch((err) => {
         console.error('Failed to start crash recovery:', err)
@@ -837,6 +841,7 @@ export default function App() {
     unlisteners.push(
       platform.onCloseRequested(async () => {
         if (!(await confirmDiscardAll())) return false
+        await exportForNative(false)
         await installUpdate({ restart: false })
         await flushAnalytics({ final: true })
         return true

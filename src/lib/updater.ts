@@ -8,6 +8,7 @@
 import type { Update } from '@tauri-apps/plugin-updater'
 import { checksUpdates, updatesInstallable, useUpdate, type LinuxPackage, type ReleaseEntry } from '../state/update'
 import { getUpdateChannel, type UpdateChannel } from '../state/updateChannel'
+import { exportForNative } from './nativeExport'
 import { isLinux, isMac, isTauri } from './platform'
 import { compareVersions, isNightlyVersion, newer, tagFromVersion, versionFromTag } from './versions'
 
@@ -286,6 +287,8 @@ export async function installUpdate({ restart }: { restart: boolean }): Promise<
   // apt and dnf ask for a password, so on Linux they only run when the button is pressed, not on quit.
   if (packageReady && restart) return installPackage()
   if (!downloaded) return
+  // The update may be Writan's native app, which reads these instead of this web view's storage.
+  await exportForNative(true)
   const update = downloaded
   useUpdate.setState({ phase: 'installing', error: null })
   let installed = false
@@ -325,6 +328,7 @@ const cancelled = (message: string) => message.endsWith(' was cancelled.')
 
 async function installPackage(): Promise<void> {
   const version = useUpdate.getState().version
+  await exportForNative(true)
   useUpdate.setState({ phase: 'installing', error: null })
   const { invoke } = await import('@tauri-apps/api/core')
   try {
