@@ -912,3 +912,216 @@ mod tests {
         assert!(super::latin_hex("日本").is_err());
     }
 }
+
+#[cfg(test)]
+pub mod demo {
+    use lopdf::{Dictionary, Document, Object, Stream, dictionary};
+    /// A form with one field of every kind Writan fills.
+    pub fn every_kind() -> anyhow::Result<Vec<u8>> {
+        let mut pdf = Document::with_version("1.7");
+        let pages = pdf.new_object_id();
+        let page = pdf.new_object_id();
+        let rect = |x: i64, y: i64, w: i64, h: i64| {
+            vec![x.into(), y.into(), (x + w).into(), (y + h).into()]
+        };
+        let mut fields = vec![];
+        let mut annots = vec![];
+        fn add(
+            pdf: &mut Document,
+            fields: &mut Vec<Object>,
+            annots: &mut Vec<Object>,
+            dict: Dictionary,
+        ) {
+            let id = pdf.add_object(dict);
+            fields.push(Object::Reference(id));
+            annots.push(Object::Reference(id));
+        }
+        let text = |name: &str, r: Vec<Object>, ff: i64| {
+            dictionary! {"Type"=>"Annot","Subtype"=>"Widget","FT"=>"Tx","T"=>Object::string_literal(name),"Rect"=>r,"F"=>4,"Ff"=>ff,"P"=>page,"DA"=>Object::string_literal("/Helv 0 Tf 0 g")}
+        };
+        add(
+            &mut pdf,
+            &mut fields,
+            &mut annots,
+            text("Name", rect(50, 700, 250, 22), 0),
+        );
+        add(
+            &mut pdf,
+            &mut fields,
+            &mut annots,
+            text("Notes", rect(50, 620, 250, 60), 1 << 12),
+        );
+        let mut comb = text("Code", rect(50, 580, 120, 22), 1 << 24);
+        comb.set("MaxLen", 6);
+        add(&mut pdf, &mut fields, &mut annots, comb);
+        add(
+            &mut pdf,
+            &mut fields,
+            &mut annots,
+            text("Secret", rect(200, 580, 100, 22), 1 << 13),
+        );
+        let state = |pdf: &mut Document, on: &str| {
+            let mut states = Dictionary::new();
+            for (name, ops) in [
+                ("Off", "0.5 G 1 1 12 12 re S"),
+                (on, "0.5 G 1 1 12 12 re S 0 g 3 3 8 8 re f"),
+            ] {
+                let ap = pdf.add_object(Stream::new(dictionary! {"Type"=>"XObject","Subtype"=>"Form","BBox"=>vec![0.into(),0.into(),14.into(),14.into()]}, ops.as_bytes().to_vec()));
+                states.set(name, ap);
+            }
+            states
+        };
+        let ap = state(&mut pdf, "Yes");
+        add(
+            &mut pdf,
+            &mut fields,
+            &mut annots,
+            dictionary! {"Type"=>"Annot","Subtype"=>"Widget","FT"=>"Btn","T"=>Object::string_literal("Agree"),"Rect"=>rect(50, 540, 14, 14),"F"=>4,"P"=>page,"AP"=>dictionary!{"N"=>ap},"AS"=>"Off"},
+        );
+        let group = pdf.new_object_id();
+        let mut kids = vec![];
+        for (i, choice) in ["Red", "Green", "Blue"].iter().enumerate() {
+            let ap = state(&mut pdf, choice);
+            let kid = pdf.add_object(dictionary! {"Type"=>"Annot","Subtype"=>"Widget","Parent"=>group,"Rect"=>rect(50 + i as i64 * 40, 500, 14, 14),"F"=>4,"P"=>page,"AP"=>dictionary!{"N"=>ap},"AS"=>"Off"});
+            kids.push(Object::Reference(kid));
+            annots.push(Object::Reference(kid));
+        }
+        pdf.objects.insert(group, dictionary! {"FT"=>"Btn","Ff"=>(1<<15)|(1<<14),"T"=>Object::string_literal("Color"),"Kids"=>kids}.into());
+        fields.push(Object::Reference(group));
+        let options = vec![
+            Object::string_literal("Sydney"),
+            Object::string_literal("Melbourne"),
+            Object::string_literal("Perth"),
+        ];
+        add(
+            &mut pdf,
+            &mut fields,
+            &mut annots,
+            dictionary! {"Type"=>"Annot","Subtype"=>"Widget","FT"=>"Ch","Ff"=>1<<17,"T"=>Object::string_literal("City"),"Opt"=>options.clone(),"Rect"=>rect(50, 450, 150, 22),"F"=>4,"P"=>page,"DA"=>Object::string_literal("/Helv 10 Tf 0 g")},
+        );
+        add(
+            &mut pdf,
+            &mut fields,
+            &mut annots,
+            dictionary! {"Type"=>"Annot","Subtype"=>"Widget","FT"=>"Ch","T"=>Object::string_literal("Office"),"Opt"=>options,"Rect"=>rect(250, 420, 150, 52),"F"=>4,"P"=>page,"DA"=>Object::string_literal("/Helv 10 Tf 0 g")},
+        );
+        add(
+            &mut pdf,
+            &mut fields,
+            &mut annots,
+            dictionary! {"Type"=>"Annot","Subtype"=>"Widget","FT"=>"Sig","T"=>Object::string_literal("Signature"),"Rect"=>rect(50, 350, 200, 40),"F"=>4,"P"=>page},
+        );
+        let content = pdf.add_object(Stream::new(
+            Dictionary::new(),
+            b"BT /F1 12 Tf 50 740 Td (Every kind of field) Tj ET".to_vec(),
+        ));
+        pdf.objects.insert(page, dictionary! {"Type"=>"Page","Parent"=>pages,"MediaBox"=>vec![0.into(),0.into(),612.into(),792.into()],"Contents"=>content,"Resources"=>dictionary!{"Font"=>dictionary!{"F1"=>dictionary!{"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"}}},"Annots"=>annots}.into());
+        pdf.objects.insert(
+            pages,
+            dictionary! {"Type"=>"Pages","Kids"=>vec![page.into()],"Count"=>1}.into(),
+        );
+        let root = pdf.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages,"AcroForm"=>dictionary!{"Fields"=>fields,"DA"=>Object::string_literal("/Helv 0 Tf 0 g")}});
+        pdf.trailer.set("Root", root);
+        let mut out = vec![];
+        pdf.save_to(&mut out)?;
+        Ok(out)
+    }
+
+    #[test]
+    fn every_kind_of_field_fills() -> anyhow::Result<()> {
+        use super::{Edit, FieldKind, Value};
+        let bytes = every_kind()?;
+        if let Some(dir) = std::env::var_os("WRITAN_PDF_OUT") {
+            std::fs::write(std::path::Path::new(&dir).join("forms-demo.pdf"), &bytes)?;
+        }
+        let mut p = crate::picture::Picture::<Vec<u8>>::open("pdf", bytes.into())?;
+        let fields = p.fields(0);
+        let kinds = fields.iter().map(|f| f.kind.clone()).collect::<Vec<_>>();
+        assert!(kinds.contains(&FieldKind::Radio) && kinds.contains(&FieldKind::List));
+        assert!(kinds.contains(&FieldKind::Signature));
+        let find = |name: &str| fields.iter().find(|f| f.name == name).unwrap().clone();
+        let radios = fields
+            .iter()
+            .filter(|f| f.kind == FieldKind::Radio)
+            .cloned()
+            .collect::<Vec<_>>();
+        p.fill(
+            0,
+            Edit {
+                widget: find("Notes").id,
+                value: Value::Text("Line one\nline two is long enough to wrap".into()),
+            },
+        )?;
+        p.fill(
+            0,
+            Edit {
+                widget: find("Code").id,
+                value: Value::Text("AB12".into()),
+            },
+        )?;
+        p.fill(
+            0,
+            Edit {
+                widget: find("Secret").id,
+                value: Value::Text("hunter2".into()),
+            },
+        )?;
+        p.fill(
+            0,
+            Edit {
+                widget: radios[1].id,
+                value: Value::Checked(true),
+            },
+        )?;
+        p.fill(
+            0,
+            Edit {
+                widget: radios[2].id,
+                value: Value::Checked(true),
+            },
+        )?;
+        p.fill(
+            0,
+            Edit {
+                widget: find("City").id,
+                value: Value::Choice(2),
+            },
+        )?;
+        p.fill(
+            0,
+            Edit {
+                widget: find("Office").id,
+                value: Value::Choice(1),
+            },
+        )?;
+        assert!(
+            p.fill(
+                0,
+                Edit {
+                    widget: find("Name").id,
+                    value: Value::Text("two\nlines".into())
+                }
+            )
+            .is_err()
+        );
+        let after = p.fields(0);
+        let on = after
+            .iter()
+            .filter(|f| f.kind == FieldKind::Radio && f.checked)
+            .count();
+        assert_eq!(on, 1, "one radio button in a group");
+        assert_eq!(
+            after.iter().find(|f| f.name == "City").unwrap().selected,
+            Some(2)
+        );
+        let text = crate::convert::pdf_text(
+            &hayro::hayro_syntax::Pdf::new(crate::flatten::copy(&p.bytes("pdf")?)?).unwrap(),
+        )?;
+        assert!(
+            text.contains("Perth") && text.contains("Melbourne") && text.contains("line two"),
+            "{text}"
+        );
+        assert!(!text.contains("hunter2"), "password fields draw stars");
+        Ok(())
+    }
+}

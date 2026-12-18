@@ -2,7 +2,7 @@
 //! loads it at run time, so the app starts and opens everything else
 //! without it.
 
-use super::{DAMAGED, MAX_PIXELS, Picture, UNAVAILABLE};
+use super::{Picture, DAMAGED, MAX_PIXELS, UNAVAILABLE};
 use libloading::{Library, Symbol};
 use std::ffi::{c_char, c_int, c_void};
 use std::sync::OnceLock;
@@ -36,10 +36,16 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
     unsafe {
         type Alloc = unsafe extern "C" fn() -> *mut c_void;
         type Free = unsafe extern "C" fn(*mut c_void);
-        type Read = unsafe extern "C" fn(*mut c_void, *const c_void, usize, *const c_void) -> HeifError;
+        type Read =
+            unsafe extern "C" fn(*mut c_void, *const c_void, usize, *const c_void) -> HeifError;
         type Primary = unsafe extern "C" fn(*mut c_void, *mut *mut c_void) -> HeifError;
-        type Decode =
-            unsafe extern "C" fn(*const c_void, *mut *mut c_void, c_int, c_int, *const c_void) -> HeifError;
+        type Decode = unsafe extern "C" fn(
+            *const c_void,
+            *mut *mut c_void,
+            c_int,
+            c_int,
+            *const c_void,
+        ) -> HeifError;
         type Size = unsafe extern "C" fn(*const c_void, c_int) -> c_int;
         type Plane = unsafe extern "C" fn(*const c_void, c_int, *mut c_int) -> *const u8;
         type Release = unsafe extern "C" fn(*const c_void);
@@ -47,13 +53,17 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
             let s: Symbol<*const ()> = lib.get(name).map_err(|_| UNAVAILABLE.to_string())?;
             Ok(*s)
         };
-        if let Ok(init) = lib.get::<unsafe extern "C" fn(*const c_void) -> HeifError>(b"heif_init\0") {
+        if let Ok(init) =
+            lib.get::<unsafe extern "C" fn(*const c_void) -> HeifError>(b"heif_init\0")
+        {
             init(std::ptr::null());
         }
         let alloc: Alloc = std::mem::transmute(symbol(b"heif_context_alloc\0")?);
         let free: Free = std::mem::transmute(symbol(b"heif_context_free\0")?);
-        let read: Read = std::mem::transmute(symbol(b"heif_context_read_from_memory_without_copy\0")?);
-        let primary: Primary = std::mem::transmute(symbol(b"heif_context_get_primary_image_handle\0")?);
+        let read: Read =
+            std::mem::transmute(symbol(b"heif_context_read_from_memory_without_copy\0")?);
+        let primary: Primary =
+            std::mem::transmute(symbol(b"heif_context_get_primary_image_handle\0")?);
         let release_handle: Release = std::mem::transmute(symbol(b"heif_image_handle_release\0")?);
         let decode: Decode = std::mem::transmute(symbol(b"heif_decode_image\0")?);
         let width: Size = std::mem::transmute(symbol(b"heif_image_get_width\0")?);
@@ -75,7 +85,13 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
             }
             // libheif turns and mirrors the photo as its file says.
             let mut image = std::ptr::null_mut();
-            let decoded = decode(handle, &mut image, COLORSPACE_RGB, CHROMA_INTERLEAVED_RGBA, std::ptr::null());
+            let decoded = decode(
+                handle,
+                &mut image,
+                COLORSPACE_RGB,
+                CHROMA_INTERLEAVED_RGBA,
+                std::ptr::null(),
+            );
             release_handle(handle);
             // An unsupported feature, a decoder plugin error, or no decoder
             // plugin: libheif is there, but not its HEVC decoder, which
@@ -86,7 +102,10 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
             if decoded.code != 0 || image.is_null() {
                 return Err(DAMAGED.to_string());
             }
-            let (w, h) = (width(image, CHANNEL_INTERLEAVED), height(image, CHANNEL_INTERLEAVED));
+            let (w, h) = (
+                width(image, CHANNEL_INTERLEAVED),
+                height(image, CHANNEL_INTERLEAVED),
+            );
             let mut stride = 0;
             let data = plane(image, CHANNEL_INTERLEAVED, &mut stride);
             let picture = (|| {

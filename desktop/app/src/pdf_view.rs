@@ -1129,9 +1129,16 @@ impl Workspace {
                 }
                 // Form fields and links respond to both tools.
                 let fields = p.fields(page);
+                let annots = p.annotations(page);
                 if let Some(field) = fields.iter().rev().find(|f| {
                     let [l, t, r, b] = f.rect;
-                    at[0] >= l && at[0] <= r && at[1] >= t && at[1] <= b
+                    // A signed signature field lets clicks through to the
+                    // signature, as on main.
+                    let signed = f.kind == FieldKind::Signature
+                        && annots.iter().any(|a| {
+                            matches!(a.grip, Grip::Movable { .. }) && covers(a.rect, f.rect)
+                        });
+                    !signed && at[0] >= l && at[0] <= r && at[1] >= t && at[1] <= b
                 }) {
                     let field = field.clone();
                     return self.press_field(page, field, w, cx);
@@ -1626,6 +1633,15 @@ impl Workspace {
     }
 }
 
+/// Whether picture `a` signs field `b`: mostly inside it, and not a small
+/// mark such as a check.
+pub fn covers(a: [f32; 4], b: [f32; 4]) -> bool {
+    let w = a[2].min(b[2]) - a[0].max(b[0]);
+    let h = a[3].min(b[3]) - a[1].max(b[1]);
+    let area = |r: [f32; 4]| (r[2] - r[0]) * (r[3] - r[1]);
+    w > 0. && h > 0. && w * h > 0.5 * area(a) && area(a) > 0.2 * area(b)
+}
+
 fn unit(p: &Picture<PictureImage>, page: usize) -> f32 {
     let Some((_, b)) = p.view.bounds.iter().find(|(i, _)| *i == page) else {
         return 1.;
@@ -1753,6 +1769,14 @@ mod tests {
     use crate::picture::Picture;
     use anyhow::Result;
     type Doc = Picture<Vec<u8>>;
+
+    #[test]
+    fn a_signature_covers_its_field_but_a_check_does_not() {
+        let field = [0., 0., 200., 40.];
+        assert!(super::covers([10., 5., 190., 35.], field));
+        assert!(!super::covers([10., 5., 24., 19.], field));
+        assert!(!super::covers([300., 5., 400., 35.], field));
+    }
 
     // Every annotation and form edit on every page of the PDFs in
     // WRITAN_PDF_CORPUS, saved and opened again. Writes each result to
@@ -1882,6 +1906,23 @@ mod tests {
                 if let Err(e) = flat {
                     notes.push(format!("flatten: {e}"));
                 }
+                let kinds = (0..p.count.min(6))
+                    .flat_map(|page| p.fields(page).to_vec())
+                    .map(|f| {
+                        format!("{:?}", f.kind)
+                            .split([' ', '{'])
+                            .next()
+                            .unwrap_or("")
+                            .to_string()
+                    })
+                    .fold(
+                        std::collections::BTreeMap::<String, usize>::new(),
+                        |mut m, k| {
+                            *m.entry(k).or_default() += 1;
+                            m
+                        },
+                    );
+                notes.push(format!("{kinds:?}"));
                 Ok(notes.join("; "))
             })();
             match result {

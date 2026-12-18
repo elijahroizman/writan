@@ -6,12 +6,12 @@
 
 use tokio::sync::Semaphore;
 
+#[cfg(not(any(target_os = "macos", windows)))]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
 mod windows;
-#[cfg(not(any(target_os = "macos", windows)))]
-mod linux;
 
 /// The error when the system can't decode HEIC at all. heic.ts stops asking once it gets it.
 pub const UNAVAILABLE: &str = "No system HEIC decoder.";
