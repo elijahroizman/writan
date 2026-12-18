@@ -58,6 +58,11 @@ foreach ($f in @($installedExe, $installedCmd, $uninstaller)) {
     throw "Expected installed file not found: $f"
   }
 }
+# Settings > Apps reads these, as it did for the Tauri installer's.
+$uninstallKey = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Writan'
+if ($uninstallKey.DisplayVersion -ne $version -or $uninstallKey.Publisher -ne 'eliroizman' -or $uninstallKey.EstimatedSize -lt 1000 -or $uninstallKey.InstallLocation -ne "`"$installDir`"") {
+  throw "The uninstall entry is incomplete: $($uninstallKey | Out-String)"
+}
 $installedMachine = Get-PeMachine $installedExe
 if ($installedMachine -ne $expectedMachine) {
   throw ("Expected PE machine 0x{0:X4} for {1}, got 0x{2:X4}" -f $expectedMachine, $installedExe, $installedMachine)

@@ -61,6 +61,15 @@ Section
   WriteRegStr HKCU "${UNINSTALL}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL}" "DisplayIcon" "$INSTDIR\writan.exe"
   WriteRegStr HKCU "${UNINSTALL}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  ; The rest of what the Tauri installer wrote, which Settings › Apps shows.
+  WriteRegStr HKCU "${UNINSTALL}" "Publisher" "eliroizman"
+  WriteRegStr HKCU "${UNINSTALL}" "InstallLocation" '"$INSTDIR"'
+  WriteRegStr HKCU "${UNINSTALL}" "MainBinaryName" "${MAINBINARYNAME}.exe"
+  WriteRegDWORD HKCU "${UNINSTALL}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINSTALL}" "NoRepair" 1
+  ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+  IntFmt $0 "0x%08X" $0
+  WriteRegDWORD HKCU "${UNINSTALL}" "EstimatedSize" "$0"
   ${If} $UpdateMode <> 1
     CreateShortcut "$SMPROGRAMS\Writan.lnk" "$INSTDIR\writan.exe"
     CreateShortcut "$DESKTOP\Writan.lnk" "$INSTDIR\writan.exe"
