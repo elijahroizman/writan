@@ -114,11 +114,13 @@ impl Preview {
     }
     /// Takes the editor's text if it changed. The outline needs it even
     /// while only the source shows.
-    pub fn sync(&self, source: &str, cx: &mut App) {
+    pub fn sync(&self, editor: &Entity<EditorState>, cx: &mut App) {
         let mut inner = self.inner.borrow_mut();
         if !inner.stale {
             return;
         }
+        let source = editor.read(cx).value();
+        let source = source.as_str();
         inner.stale = false;
         inner.revision += 1;
         if wants_math(source) && !office_math::has_font() {
@@ -565,7 +567,7 @@ fn style() -> TextViewStyle {
 
 /// Spelling for Markdown and plain text, through the platform's checker as
 /// slide notes have it. Markdown leaves code, addresses and HTML alone, as
-/// main's markdownProse does. A very long file isn't checked, as each change
+/// main's markdownProse does. A file over 256 KB isn't checked, as each change
 /// checks the whole text. The source editor draws misspellings only as
 /// diagnostics, so `underline` hands them over after each change; the
 /// editor's context menu asks the same checker for corrections.
@@ -574,7 +576,7 @@ pub struct Spelling {
     field: Rc<crate::slides_spelling::FieldSpelling>,
     markdown: bool,
 }
-const SPELL_LIMIT: usize = 512 << 10;
+const SPELL_LIMIT: usize = 256 << 10;
 
 impl Spelling {
     pub fn new(markdown: bool) -> Self {

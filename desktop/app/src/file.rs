@@ -122,7 +122,11 @@ pub enum Model {
         _changes: Subscription,
         preview: Option<Box<crate::markdown::Preview>>,
         typeset: Option<Box<crate::typeset::Typeset>>,
-        saved: blake3::Hash,
+        /// The saved text's hash and length.
+        saved: (blake3::Hash, usize),
+        /// Whether the text differs from `saved`, until the next change.
+        /// Hashing a long file on every frame would slow typing in it.
+        known: std::rc::Rc<std::cell::Cell<Option<bool>>>,
         format: SourceFormat,
         mode: SourceMode,
     },
@@ -238,9 +242,17 @@ impl File {
             Self::Other(n) => match &n.model {
                 Model::Sheet(v) => v.is_dirty() || v.draft_dirty(cx),
                 Model::Slides(v) => v.is_dirty(),
-                Model::Source { state, saved, .. } => {
-                    &blake3::hash(state.read(cx).value().as_bytes()) != saved
-                }
+                Model::Source {
+                    state,
+                    saved,
+                    known,
+                    ..
+                } => known.get().unwrap_or_else(|| {
+                    let dirty = state.read(cx).text().len() != saved.1
+                        || blake3::hash(state.read(cx).value().as_bytes()) != saved.0;
+                    known.set(Some(dirty));
+                    dirty
+                }),
                 Model::Picture(p) => p.dirty(),
             },
         }
@@ -310,7 +322,7 @@ impl File {
                 if md && data.is_none() {
                     value = "# Untitled\n\n".into();
                 }
-                let saved = blake3::hash(value.as_bytes());
+                let saved = (blake3::hash(value.as_bytes()), value.len());
                 let preview = md.then(|| Box::new(crate::markdown::Preview::new(&value, cx)));
                 let stale = preview.as_ref().map(|p| p.stale());
                 let end = value.len();
@@ -320,7 +332,11 @@ impl File {
                     let state = EditorState::new(w, cx)
                         .searchable(true)
                         .line_number(ext == "tex")
-                        .soft_wrap(true);
+                        // gpui-component wraps every line before the first
+                        // frame, about 3.5 s per MB on a 2017 i5, where main's
+                        // CodeMirror wraps only what shows. A larger file opens
+                        // unwrapped in under a second.
+                        .soft_wrap(value.len() <= 256 << 10);
                     let state = match ext.as_str() {
                         "tex" => state,
                         // Prose: no paired brackets, as main's CodeMirror has none.
@@ -346,8 +362,11 @@ impl File {
                 if let Some(spelling) = &spelling {
                     spelling.underline(&state, cx);
                 }
+                let known = std::rc::Rc::new(std::cell::Cell::new(Some(false)));
+                let edited = known.clone();
                 let changes = cx.subscribe(&state, move |_, editor, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
+                        edited.set(None);
                         if let Some(stale) = &stale {
                             stale.mark();
                         }
@@ -365,6 +384,7 @@ impl File {
                     _changes: changes,
                     preview,
                     saved,
+                    known,
                     format,
                     // A document opens to read; a new one with its source showing.
                     mode: match (md, data.is_some()) {
@@ -533,8 +553,15 @@ impl Native {
         match &mut self.model {
             Model::Sheet(s) => s.mark_saved(),
             Model::Slides(v) => v.mark_saved(),
-            Model::Source { saved, state, .. } => {
-                *saved = blake3::hash(state.read(cx).value().as_bytes())
+            Model::Source {
+                saved,
+                state,
+                known,
+                ..
+            } => {
+                let text = state.read(cx).value();
+                *saved = (blake3::hash(text.as_bytes()), text.len());
+                known.set(Some(false));
             }
             Model::Picture(p) => p.mark_saved(),
         }

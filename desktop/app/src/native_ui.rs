@@ -51,11 +51,10 @@ impl Workspace {
             } => {
                 use file::SourceMode;
                 let md = matches!(file::extension(&n.name).as_str(), "md" | "markdown");
-                let value = state.read(cx).value();
                 if let Some(preview) = preview {
                     // The outline needs the text even while only the source shows.
                     if *mode != SourceMode::Edit || left {
-                        preview.sync(&value, cx);
+                        preview.sync(state, cx);
                     }
                     if self.find.is_none() && preview.finding() {
                         preview.clear_find(cx);
