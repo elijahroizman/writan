@@ -1106,6 +1106,7 @@ impl Workspace {
                         on(|this, _, cx| {
                             this.prefs.recent.clear();
                             this.prefs.recent_opened.clear();
+                            crate::previews::prune(&[]);
                             this.save_preferences();
                             cx.notify()
                         }),

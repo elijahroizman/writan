@@ -176,8 +176,13 @@ impl Preferences {
         self.recent_opened.insert(path.clone(), now);
         self.recent.insert(0, path);
         // Main keeps 30.
-        for gone in self.recent.drain(30.min(self.recent.len())..) {
-            self.recent_opened.remove(&gone);
+        let gone: Vec<PathBuf> = self.recent.drain(30.min(self.recent.len())..).collect();
+        for g in &gone {
+            self.recent_opened.remove(g);
+        }
+        // Only a file that left the list takes its preview with it.
+        if !gone.is_empty() {
+            crate::previews::prune(&self.recent);
         }
     }
     /// One kind's inspector blocks: Word's are `inspector`, as before.

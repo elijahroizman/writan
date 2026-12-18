@@ -73,6 +73,7 @@ mod pdf_text;
 mod pdf_view;
 mod picture_ocr;
 mod presentation;
+mod previews;
 mod probe;
 mod probe_pdf;
 mod signatures;
@@ -151,11 +152,16 @@ struct Workspace {
     settings: Option<ui::settings::Settings>,
     /// The first-run setup's step, while it shows.
     setup: Option<usize>,
+    /// Home: the Recent filter, the card whose menu is open, and the previews there are.
+    home_filter: &'static str,
+    home_menu: Option<PathBuf>,
+    previews: Option<std::collections::HashMap<String, PathBuf>>,
 }
 
 impl Workspace {
     fn show(&mut self, tab: File, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.push(tab);
+        self.schedule_preview(self.tabs.len() - 1, window, cx);
         self.activate(self.tabs.len() - 1, window, cx);
     }
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -294,7 +300,10 @@ impl Workspace {
         }
         if cmd == "Save" && tab.path().is_some() {
             self.status = match self.tabs[index].save(None, self.prefs.versions().as_deref(), cx) {
-                Ok(warning) => warning.unwrap_or_default(),
+                Ok(warning) => {
+                    self.schedule_preview(index, window, cx);
+                    warning.unwrap_or_default()
+                }
                 Err(e) => e.to_string(),
             };
             cx.notify();
@@ -532,6 +541,8 @@ impl Workspace {
             }
             "Clear recent" => {
                 self.prefs.recent.clear();
+                self.prefs.recent_opened.clear();
+                previews::prune(&[]);
                 self.save_preferences()
             }
             "Open folder" => return self.choose_folder(window, cx),
@@ -1257,6 +1268,9 @@ fn main() {
                         install_after_quit: false,
                         settings: None,
                         setup: None,
+                        home_filter: "all",
+                        home_menu: None,
+                        previews: None,
                     };
                     app.apply_theme(w, cx);
                     cx.observe_window_appearance(w, |this, w, cx| {
