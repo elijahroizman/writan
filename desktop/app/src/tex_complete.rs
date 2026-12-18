@@ -549,12 +549,22 @@ impl CompletionProvider for Provider {
         } else {
             offset
         };
-        let options = rank(&source[from..offset], options);
+        let typed = &source[from..offset];
+        let options = rank(typed, options);
         let range = lsp_types::Range::new(position(&source, from), position(&source, to));
         let items = options
             .iter()
             .map(|o| CompletionItem {
                 label: o.label.clone(),
+                // The menu marks this many bytes of the label as the match.
+                filter_text: Some(
+                    if o.label.starts_with(typed) {
+                        typed
+                    } else {
+                        ""
+                    }
+                    .to_owned(),
+                ),
                 text_edit: Some(CompletionTextEdit::Edit(TextEdit::new(
                     range,
                     o.insert.clone(),
