@@ -19,7 +19,7 @@ pub(crate) mod settings_computers;
 #[path = "settings_latex.rs"]
 pub(crate) mod settings_latex;
 #[path = "setup.rs"]
-mod setup;
+pub(crate) mod setup;
 #[path = "sheet_ui.rs"]
 mod sheet_ui;
 #[path = "shortcuts.rs"]
@@ -858,6 +858,9 @@ impl Workspace {
                 }),
             ))
     }
+    pub(crate) fn tex_dialog_open(&self) -> bool {
+        self.menu == tex_ui::INSTALL_MENU || self.menu == tex_ui::REMOVE_MENU
+    }
     fn popover(&self, cx: &Context<Self>) -> Div {
         let layer = div().absolute().inset_0().occlude().on_mouse_down(
             MouseButton::Left,
@@ -1362,9 +1365,10 @@ impl Render for Workspace {
                         .child(body)
                 }
             })
-            .when(!self.menu.is_empty() || self.dialog.is_some(), |e| {
-                e.child(self.popover(cx))
-            })
+            .when(
+                (!self.menu.is_empty() || self.dialog.is_some()) && !self.tex_dialog_open(),
+                |e| e.child(self.popover(cx)),
+            )
             .when(!self.status.is_empty(), |e| {
                 e.child(
                     row()
@@ -1390,6 +1394,8 @@ impl Render for Workspace {
             .children(self.setup_layer(cx))
             .children(self.new_file_layer(cx))
             .children(self.settings_layer(w, cx))
+            // TeX's install and remove dialogs open from Settings and Setup too.
+            .when(self.tex_dialog_open(), |e| e.child(self.popover(cx)))
             .children(self.collab_layer(w, cx))
             .children(crate::prompt::layer(w, cx))
     }

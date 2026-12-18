@@ -10,9 +10,9 @@ use serde::Serialize;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DefaultStatus {
-    ext: String,
+    pub ext: String,
     /// None when this system can't tell (Linux).
-    is_default: Option<bool>,
+    pub is_default: Option<bool>,
 }
 
 #[derive(Serialize)]

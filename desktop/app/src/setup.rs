@@ -7,6 +7,52 @@ use crate::theme::Mode;
 
 pub const STEPS: usize = 4;
 
+/// What the last step reads from the system: the command line and the default apps.
+#[derive(Default)]
+pub struct SetupDetails {
+    cli: Option<writan_services::cli::CliStatus>,
+    /// Extensions Writan doesn't open yet; None until read.
+    missing: Option<Vec<String>>,
+    busy: bool,
+    /// Windows opened its Settings to confirm each type.
+    windows_note: bool,
+}
+
+/// The kinds the default-app row covers, as main's: each by its extension, pictures last.
+fn default_exts(latex: bool) -> Vec<String> {
+    crate::ui::settings::KINDS
+        .iter()
+        .filter(|k| k.0 != "latex" || latex)
+        .filter(|k| k.0 != "csv")
+        .map(|k| k.3[0].to_owned())
+        .collect()
+}
+
+/// "For .docx, .pptx, … and image files in your file manager."
+pub(crate) fn defaults_hint(exts: &[String]) -> String {
+    let mut names: Vec<String> = exts
+        .iter()
+        .filter(|e| e.as_str() != "png")
+        .map(|e| format!(".{e}"))
+        .collect();
+    if exts.iter().any(|e| e == "png") {
+        names.push("image".into());
+    }
+    let list = match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    };
+    let place = if cfg!(target_os = "macos") {
+        " in Finder"
+    } else if cfg!(target_os = "linux") {
+        " in your file manager"
+    } else {
+        ""
+    };
+    format!("For {list} files{place}.")
+}
+
 impl Workspace {
     pub fn start_setup(&mut self, _w: &mut Window, cx: &mut Context<Self>) {
         self.setup = Some(0);
@@ -34,8 +80,205 @@ impl Workspace {
             );
         } else {
             self.setup = Some(step);
+            if step == STEPS - 1 {
+                self.read_setup_details(cx)
+            }
         }
         cx.notify()
+    }
+
+    fn read_setup_details(&mut self, cx: &mut Context<Self>) {
+        self.setup_details.cli = Some(writan_services::cli::cli_status(
+            writan_services::Services::new(|_, _| {}),
+        ));
+        let exts = default_exts(self.prefs.latex_on());
+        cx.spawn(async move |this, cx| {
+            let found = writan_services::remote::client::run(async move {
+                Ok(writan_services::defaults::default_apps(
+                    writan_services::Services::new(|_, _| {}),
+                    exts,
+                )
+                .await)
+            })
+            .await
+            .unwrap_or_default();
+            let _ = this.update(cx, |app, cx| {
+                // Linux can't always tell: an unknown type is offered too.
+                app.setup_details.missing = Some(
+                    found
+                        .into_iter()
+                        .filter(|d| d.is_default != Some(true))
+                        .map(|d| d.ext)
+                        .collect(),
+                );
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+
+    fn setup_make_default(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let exts = self.setup_details.missing.clone().unwrap_or_default();
+        self.setup_details.busy = true;
+        cx.spawn_in(w, async move |this, cx| {
+            let done =
+                writan_services::remote::client::run(writan_services::defaults::set_default_apps(
+                    writan_services::Services::new(|_, _| {}),
+                    exts,
+                ))
+                .await;
+            let _ = this.update_in(cx, |app, w, cx| {
+                app.setup_details.busy = false;
+                match done {
+                    Ok(_) => app.setup_details.windows_note = cfg!(windows),
+                    Err(e) => {
+                        let mut ask = crate::prompt::Ask::notice(e, None);
+                        ask.kind = crate::prompt::Kind::Error;
+                        drop(crate::prompt::ask(ask, w, cx));
+                    }
+                }
+                app.read_setup_details(cx)
+            });
+        })
+        .detach()
+    }
+
+    fn setup_install_cli(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.setup_details.busy = true;
+        cx.spawn_in(w, async move |this, cx| {
+            let done = writan_services::remote::client::run(writan_services::cli::cli_install(
+                writan_services::Services::new(|_, _| {}),
+            ))
+            .await;
+            let _ = this.update_in(cx, |app, w, cx| {
+                app.setup_details.busy = false;
+                if let Err(e) = done {
+                    let mut ask =
+                        crate::prompt::Ask::notice("Couldn\u{2019}t install the command", Some(&e));
+                    ask.kind = crate::prompt::Kind::Error;
+                    drop(crate::prompt::ask(ask, w, cx));
+                }
+                app.read_setup_details(cx)
+            });
+        })
+        .detach()
+    }
+
+    /// Main's last-step rows for the default apps, the writan command and LaTeX.
+    fn setup_system_rows(
+        &self,
+        cx: &Context<Self>,
+    ) -> Vec<(&'static str, String, String, AnyElement)> {
+        use crate::ui::settings::{Variant, btn, on, switch};
+        let d = &self.setup_details;
+        let c = tc();
+        let done = |label: &str| {
+            row()
+                .gap(px(6.))
+                .text_color(c.fg_muted)
+                .child(icon("Check").size(px(14.)))
+                .child(label.to_owned())
+                .into_any_element()
+        };
+        let mut rows = vec![];
+        let exts = default_exts(self.prefs.latex_on());
+        let hint = if d.windows_note {
+            "Choose Writan for each file type in the Windows Settings window that opened.".into()
+        } else {
+            defaults_hint(&exts)
+        };
+        let control = match &d.missing {
+            None => div().into_any_element(),
+            Some(m) if m.is_empty() => done("Done"),
+            Some(_) => btn(
+                "setup-defaults",
+                "Make default",
+                Variant::Plain,
+                !d.busy,
+                cx,
+                on(|app, w, cx| app.setup_make_default(w, cx)),
+            )
+            .into_any_element(),
+        };
+        rows.push((
+            "AppWindow",
+            "Make Writan the default app".into(),
+            hint,
+            control,
+        ));
+        if let Some(cli) = d.cli.as_ref().filter(|s| s.supported || s.installed) {
+            let hint = if cli.taken {
+                format!("Something else is already at {}.", cli.path)
+            } else if cli.supported && !cli.installed {
+                "writan . opens the folder you\u{2019}re in. Asks for your password.".into()
+            } else {
+                "writan . opens the folder you\u{2019}re in.".into()
+            };
+            let control = if cli.supported && !cli.taken && (!cli.installed || cli.outdated) {
+                btn(
+                    "setup-cli",
+                    if cli.outdated { "Update" } else { "Install" },
+                    Variant::Plain,
+                    !d.busy,
+                    cx,
+                    on(|app, w, cx| app.setup_install_cli(w, cx)),
+                )
+                .into_any_element()
+            } else if cli.installed {
+                done("Installed")
+            } else {
+                div().into_any_element()
+            };
+            rows.push(("SquareTerminal", "Terminal command".into(), hint, control));
+        }
+        let latex = self.prefs.latex_on();
+        let needs_tex = latex && self.tex.status.as_ref().is_some_and(|s| !s.installed);
+        let hint = if self.tex.installing.is_some() {
+            "Installing TeX\u{2026}".into()
+        } else if needs_tex {
+            "TeX isn\u{2019}t installed yet, so documents can\u{2019}t compile.".into()
+        } else {
+            "Edit .tex files with the PDF beside them.".into()
+        };
+        let mut control = row().gap(px(8.));
+        if needs_tex || self.tex.installing.is_some() {
+            let label = if self.tex.installing.is_some() {
+                "Show progress"
+            } else {
+                "Install TeX\u{2026}"
+            };
+            if self.tex.installing.is_some() || !crate::typeset::install_choices().is_empty() {
+                control = control.child(btn(
+                    "setup-tex",
+                    label,
+                    Variant::Plain,
+                    true,
+                    cx,
+                    on(|app, _, cx| app.tex_offer(cx)),
+                ));
+            }
+        }
+        control = control.child(switch(
+            "setup-latex",
+            latex,
+            "Use LaTeX",
+            true,
+            cx,
+            on(move |app, w, cx| {
+                if latex {
+                    app.turn_off_latex(w, cx)
+                } else {
+                    app.set_latex(true, cx)
+                }
+            }),
+        ));
+        rows.push((
+            "Sigma",
+            "Write LaTeX".into(),
+            hint,
+            control.into_any_element(),
+        ));
+        rows
     }
 
     /// Enter continues, as on main.
@@ -155,6 +398,9 @@ impl Workspace {
                     .child(
                         col()
                             .w(px(460.))
+                            .children(self.setup_system_rows(cx).into_iter().map(
+                                |(ico, title, hint, control)| detail(ico, &title, &hint, control),
+                            ))
                             .child(detail(
                                 "Download",
                                 "Updates",
@@ -274,5 +520,19 @@ impl Workspace {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{default_exts, defaults_hint};
+
+    #[test]
+    fn the_default_app_row_names_each_type_and_pictures_last() {
+        let exts = default_exts(false);
+        assert!(!exts.contains(&"tex".to_owned()) && !exts.contains(&"csv".to_owned()));
+        assert!(default_exts(true).contains(&"tex".to_owned()));
+        let hint = defaults_hint(&exts);
+        assert!(hint.starts_with("For .docx, .pptx, .xlsx, .pdf, .md, .txt and image files"));
     }
 }
