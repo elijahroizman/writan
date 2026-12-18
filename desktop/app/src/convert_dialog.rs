@@ -485,6 +485,8 @@ impl Workspace {
         let switch = |id: &'static str, icon: &'static str, label: &'static str| {
             div()
                 .id(id)
+                .role(Role::Button)
+                .aria_label(label)
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -544,6 +546,8 @@ impl Workspace {
                     body = body.child(
                         div()
                             .id("copy-md")
+                            .role(Role::Button)
+                            .aria_label("Copy as Markdown")
                             .flex()
                             .items_center()
                             .gap(px(8.))
@@ -579,6 +583,8 @@ impl Workspace {
                         rows = rows.child(
                             div()
                                 .id(("convert-target", i))
+                                .role(Role::Button)
+                                .aria_label(t.label)
                                 .flex()
                                 .items_center()
                                 .gap(px(10.))
@@ -626,6 +632,8 @@ impl Workspace {
                             to: bool| {
                     div()
                         .id(id)
+                        .role(Role::Button)
+                        .aria_label(label)
                         .flex()
                         .items_center()
                         .gap(px(6.))
@@ -719,6 +727,8 @@ impl Workspace {
                                      enabled: bool| {
                             div()
                                 .id(id)
+                                .role(Role::Button)
+                                .aria_label(name)
                                 .size(px(24.))
                                 .flex()
                                 .items_center()
@@ -755,6 +765,13 @@ impl Workspace {
                                 .child(
                                     div()
                                         .id(("bundle-check", i))
+                                        .role(Role::CheckBox)
+                                        .aria_label(SharedString::from(t.title()))
+                                        .aria_toggled(if on {
+                                            Toggled::True
+                                        } else {
+                                            Toggled::False
+                                        })
                                         .flex()
                                         .flex_1()
                                         .items_center()
@@ -816,6 +833,8 @@ impl Workspace {
                     let button = |id: &'static str, label: String, primary: bool, enabled: bool| {
                         div()
                             .id(id)
+                            .role(Role::Button)
+                            .aria_label(label.clone())
                             .h(px(30.))
                             .px(px(12.))
                             .flex()

@@ -606,6 +606,8 @@ impl Workspace {
         let square = |id: &'static str, name: &'static str| {
             div()
                 .id(id)
+                .role(Role::Button)
+                .aria_label(id)
                 .size(px(28.))
                 .flex()
                 .items_center()
@@ -618,6 +620,8 @@ impl Workspace {
         let pill = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
+                .role(Role::Button)
+                .aria_label(label)
                 .px(px(12.))
                 .h(px(30.))
                 .flex()
@@ -780,6 +784,8 @@ impl Workspace {
             let entry = |id: &'static str, label: String| {
                 div()
                     .id(id)
+                    .role(Role::Button)
+                    .aria_label(label.clone())
                     .h(px(28.))
                     .px(px(10.))
                     .flex()

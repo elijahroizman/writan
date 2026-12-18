@@ -402,6 +402,8 @@ impl Workspace {
         let chip = |id: SharedString, label: SharedString| {
             div()
                 .id(id)
+                .role(Role::Button)
+                .aria_label(label.clone())
                 .px(px(8.))
                 .py(px(3.))
                 .rounded(px(6.))
@@ -431,6 +433,9 @@ impl Workspace {
             let on = e.display == display;
             div()
                 .id(label)
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .aria_selected(on)
                 .px(px(9.))
                 .py(px(3.))
                 .rounded(px(5.))
@@ -454,6 +459,8 @@ impl Workspace {
             colors = colors.child(
                 div()
                     .id(SharedString::from(format!("Color {sw}")))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(format!("Color {sw}")))
                     .size(px(18.))
                     .rounded_full()
                     .cursor_pointer()
@@ -517,6 +524,9 @@ impl Workspace {
             (false, Target::Slides) => "Insert LaTeX math into Slides",
         };
         let dialog = col()
+            .id("equation-dialog")
+            .role(Role::Dialog)
+            .aria_label(title)
             .w(px(520.))
             .rounded(px(12.))
             .bg(tc().raised)
@@ -536,6 +546,8 @@ impl Workspace {
                     .child(
                         div()
                             .id("Close equation")
+                            .role(Role::Button)
+                            .aria_label("Close")
                             .size(px(26.))
                             .flex()
                             .items_center()
@@ -650,6 +662,8 @@ impl Workspace {
                     .child(
                         div()
                             .id("Cancel equation")
+                            .role(Role::Button)
+                            .aria_label("Cancel")
                             .px(px(12.))
                             .py(px(6.))
                             .rounded(px(7.))
@@ -662,6 +676,12 @@ impl Workspace {
                     .child(
                         div()
                             .id("Commit equation")
+                            .role(Role::Button)
+                            .aria_label(if e.edit {
+                                "Update equation"
+                            } else {
+                                "Insert equation"
+                            })
                             .px(px(14.))
                             .py(px(6.))
                             .rounded(px(7.))

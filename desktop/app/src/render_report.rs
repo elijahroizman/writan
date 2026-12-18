@@ -267,6 +267,7 @@ impl Workspace {
             .shadow_lg()
             .occlude()
             .id("render-report")
+            .role(Role::Dialog).aria_label("This document looks wrong")
             .overflow_y_scroll()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
@@ -317,6 +318,8 @@ impl Workspace {
         let button = |id: &'static str, label: &'static str, primary: bool, on: bool| {
             div()
                 .id(id)
+                .role(Role::Button)
+                .aria_label(label)
                 .h(px(30.))
                 .px(px(12.))
                 .flex()
