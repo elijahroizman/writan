@@ -55,6 +55,16 @@ impl Workspace {
                 self.excel_open = !self.excel_open;
                 return;
             }
+            // Main's "Dark pages in dark mode": from Settings, which stays
+            // open, or from the footer and the palette.
+            "Toggle dark pages" | "Page colors" => {
+                self.prefs.real_pages = !self.prefs.real_pages;
+                self.save_preferences();
+                if cmd == "Toggle dark pages" {
+                    self.menu = "Settings".into()
+                }
+                return;
+            }
             _ => {}
         }
         if let Some((menu, name)) = cmd.split_once(':')

@@ -231,6 +231,13 @@ impl Workspace {
     }
     fn save(&mut self, cmd: &str, window: &mut Window, cx: &mut Context<Self>) {
         let index = self.active;
+        // A picture out of a Word document goes back into it.
+        if cmd == "Save"
+            && let Some(saved) = self.save_picture(index, cx)
+        {
+            self.status = saved.err().map(|e| e.to_string()).unwrap_or_default();
+            return self.redraw(window, cx);
+        }
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
@@ -578,6 +585,9 @@ impl Workspace {
             "Markdown" => return self.create("Untitled.md", window, cx),
             "Plain text" => return self.create("Untitled.txt", window, cx),
             "Close" => {
+                if self.close_pictures(window, cx) {
+                    return;
+                }
                 let Some(tab) = self.tabs.get(self.active) else {
                     return;
                 };
@@ -894,6 +904,10 @@ impl Workspace {
                     if e.click_count == 2 && tab.doc.state().math_tag.is_some() {
                         return this.open_equation(true, w, cx);
                     }
+                    // And a picture in the Images editor, unless it is a linked Excel chart.
+                    if e.click_count == 2 && tab.doc.state().image.is_some() {
+                        return this.edit_picture(w, cx);
+                    }
                     this.redraw(w, cx)
                 }),
             )
@@ -966,7 +980,7 @@ impl Workspace {
                             if let Some(tab) =
                                 this.tabs.get_mut(this.active).and_then(File::word_mut)
                             {
-                                tab.paint(bounds, w, cx);
+                                tab.paint(bounds, this.prefs.real_pages, w, cx);
                                 this.spelling_tick(w, cx);
                                 this.caret_tick(w, cx)
                             }

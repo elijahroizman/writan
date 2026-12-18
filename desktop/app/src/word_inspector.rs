@@ -470,6 +470,30 @@ impl Workspace {
             .child(plural(count, "page"))
             .child(div().ml(px(16.)).child(plural(words, "word")))
             .child(spacer())
+            // In dark mode, switches the pages between dark and their real
+            // colors, to check how the document prints, as on main.
+            .when(
+                matches!(
+                    cx.window_appearance(),
+                    WindowAppearance::Dark | WindowAppearance::VibrantDark
+                ),
+                |r| {
+                    let real = self.prefs.real_pages;
+                    r.child(
+                        tool("Page colors", "Contrast", cx)
+                            .when(real, |b| b.bg(rgba(0x0000000d)))
+                            .tooltip(move |w, cx| {
+                                gpui_component::tooltip::Tooltip::new(if real {
+                                    "Dark pages"
+                                } else {
+                                    "Real page colors"
+                                })
+                                .build(w, cx)
+                            }),
+                    )
+                    .child(sep())
+                },
+            )
             .child(
                 wb("Undo", WordCommand::Undo, cx)
                     .justify_center()
@@ -618,7 +642,7 @@ impl Workspace {
                     .gap(px(6.))
                     .child({
                         // As on main: a rotated picture cannot be cropped here.
-                        let can = img.can_crop && img.rotation_degrees == 0. && !linked;
+                        let can = img.can_crop && img.rotation_degrees == 0.;
                         row()
                             .id("Crop image")
                             .h(px(28.))
@@ -649,7 +673,7 @@ impl Workspace {
                             })
                     })
                     .child({
-                        let can = img.can_resize && !linked;
+                        let can = img.can_resize;
                         row()
                             .id("Original size")
                             .h(px(28.))
@@ -670,7 +694,47 @@ impl Workspace {
                                     e.opacity(0.4)
                                 }
                             })
-                    })
+                    }),
+            )
+            // As on main: edit in the Images editor, and delete.
+            .child(
+                row()
+                    .gap(px(6.))
+                    .child(
+                        row()
+                            .id("Edit image")
+                            .h(px(28.))
+                            .rounded(px(7.))
+                            .flex_1()
+                            .bg(rgb(FIELD))
+                            .justify_center()
+                            .gap(px(4.))
+                            .text_color(rgb(SECONDARY))
+                            .child(icon("Pencil"))
+                            .child("Edit")
+                            .map(|e| {
+                                if linked {
+                                    // A linked Excel chart is drawn again from its workbook,
+                                    // so editing it would be lost.
+                                    e.opacity(0.4).tooltip(|w, cx| {
+                                        gpui_component::tooltip::Tooltip::new(
+                                            "A linked Excel chart is updated from its workbook",
+                                        )
+                                        .build(w, cx)
+                                    })
+                                } else {
+                                    e.cursor_pointer()
+                                        .hover(|s| s.bg(rgba(0x0000000d)).text_color(rgb(INK)))
+                                        .on_click(cx.listener(|a, _, w, cx| a.edit_picture(w, cx)))
+                                        .tooltip(|w, cx| {
+                                            gpui_component::tooltip::Tooltip::new(
+                                                "Edit in the Images editor",
+                                            )
+                                            .build(w, cx)
+                                        })
+                                }
+                            }),
+                    )
                     .child(
                         wb("Delete image", WordCommand::Delete, cx)
                             .flex_1()

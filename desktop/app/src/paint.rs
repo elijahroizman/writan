@@ -7,6 +7,10 @@ use office_engine::{
 };
 use std::rc::Rc;
 
+#[path = "word_dark.rs"]
+pub mod dark;
+use dark::Role;
+
 pub struct Host(pub Rc<WindowTextSystem>);
 
 pub fn face(family: &str, bold: bool, italic: bool) -> Font {
@@ -178,6 +182,17 @@ impl Painter<'_> {
         styles: &[PaintStyle],
         doc: &office_core::model::Document,
     ) {
+        self.items_on(items, styles, doc, false)
+    }
+    /// `items`, with their colors mapped for a dark page when `dark`.
+    pub fn items_on(
+        &mut self,
+        items: &[Item],
+        styles: &[PaintStyle],
+        doc: &office_core::model::Document,
+        dark: bool,
+    ) {
+        let tint = |c: Rgba, role| if dark { dark::map(c, role) } else { c };
         for item in items {
             match item {
                 Item::Text {
@@ -202,9 +217,9 @@ impl Painter<'_> {
                         .and_then(|n| n.parse::<f64>().ok())
                         .unwrap_or(14.);
                     let f = face(family, spec.contains("bold"), spec.contains("italic"));
-                    let ink = color(&style.color);
+                    let ink = tint(color(&style.color), Role::Ink);
                     if let Some(bg) = &style.background {
-                        self.rect(*x, y - size, *w, size * 1.2, color(bg));
+                        self.rect(*x, y - size, *w, size * 1.2, tint(color(bg), Role::Fill));
                     }
                     // The engine supplies extra width for spaces on justified lines.
                     // Shape the full run otherwise, preserving ligatures and kerning.
@@ -257,7 +272,7 @@ impl Painter<'_> {
                         Bounds::new(self.point(*x, *y), size(self.px(*w), self.px(*h))),
                         g,
                     )),
-                    _ => self.rect(*x, *y, *w, *h, color(c)),
+                    _ => self.rect(*x, *y, *w, *h, tint(color(c), Role::Fill)),
                 },
                 Item::Line {
                     x1,
@@ -275,7 +290,7 @@ impl Painter<'_> {
                     } else {
                         (x1.min(*x2), y1 - w / 2., (x2 - x1).abs(), *w)
                     };
-                    self.rect(x, y, lw, lh, color(c))
+                    self.rect(x, y, lw, lh, tint(color(c), Role::Ink))
                 }
                 Item::Line {
                     x1,
@@ -290,12 +305,21 @@ impl Painter<'_> {
                     line.move_to(self.point(*x1, *y1));
                     line.line_to(self.point(*x2, *y2));
                     if let Ok(path) = line.build() {
-                        self.window.paint_path(path, color(c));
+                        self.window.paint_path(path, tint(color(c), Role::Ink));
                     }
                 }
                 Item::Group { rot, fh, fv, .. } if *rot != 0. || *fh || *fv => {
-                    let flat = crate::paint_transform::flatten_group(item);
-                    self.items(&flat, styles, doc)
+                    // Flattening loses which items are a chart's, so a group
+                    // with a chart in it has its other shapes mapped first.
+                    if dark && dark::has_chart(item) {
+                        let mut mapped = item.clone();
+                        dark::recolor(std::slice::from_mut(&mut mapped));
+                        let flat = crate::paint_transform::flatten_group(&mapped);
+                        self.items(&flat, styles, doc)
+                    } else {
+                        let flat = crate::paint_transform::flatten_group(item);
+                        self.items_on(&flat, styles, doc, dark)
+                    }
                 }
                 Item::Group {
                     x,
@@ -312,6 +336,8 @@ impl Painter<'_> {
                     });
                     let scale = self.scale;
                     let cx = &mut *self.cx;
+                    // A chart keeps its real colors.
+                    let dark = dark && !dark::chart(item);
                     self.window.with_content_mask(mask, |window| {
                         Painter {
                             window,
@@ -319,7 +345,7 @@ impl Painter<'_> {
                             origin,
                             scale,
                         }
-                        .items(items, styles, doc)
+                        .items_on(items, styles, doc, dark)
                     });
                 }
                 Item::Path {
@@ -329,6 +355,7 @@ impl Painter<'_> {
                     fill,
                     stroke,
                     sw,
+                    ink,
                     ..
                 } => {
                     use svgtypes::{SimplePathSegment::*, SimplifyingPathParser};
@@ -336,7 +363,11 @@ impl Painter<'_> {
                     let k = self.scale;
                     let at =
                         |a: f64, b: f64| origin + point(px((a * k) as f32), px((b * k) as f32));
-                    for (c, width) in [(fill, None), (stroke, Some(*sw))] {
+                    // An equation's glyphs are text.
+                    let fill_role = if *ink { Role::Ink } else { Role::Fill };
+                    for (c, width, role) in
+                        [(fill, None, fill_role), (stroke, Some(*sw), Role::Ink)]
+                    {
                         let Some(c) = c else { continue };
                         let mut path = if let Some(n) = width {
                             PathBuilder::stroke(self.px(n))
@@ -363,7 +394,7 @@ impl Painter<'_> {
                             }
                         }
                         if let Ok(path) = path.build() {
-                            self.window.paint_path(path, color(c));
+                            self.window.paint_path(path, tint(color(c), role));
                         }
                     }
                 }
@@ -411,7 +442,16 @@ impl Painter<'_> {
 }
 
 impl Tab {
-    pub fn paint(&mut self, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    /// Draws the pages on screen, dark in dark mode unless `real_pages`.
+    pub fn paint(
+        &mut self,
+        b: Bounds<Pixels>,
+        real_pages: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let dark = dark::on(window.appearance(), real_pages);
+        dark::follow_appearance(window);
         let mut host = Host(window.text_system().clone());
         let z = self.zoom;
         let width = f32::from(b.size.width) as f64 / z;
@@ -422,8 +462,23 @@ impl Tab {
             origin: b.origin,
             scale: z,
         };
-        let select = rgba(0x4184ed50);
-        let caret = rgb(0x2462cd);
+        // On a dark page, as main draws them: the selection is the accent at
+        // 38%, the caret the page's ink and focus mode's veil the page at 70%.
+        let (paper, select, caret, veil_color) = if dark {
+            (
+                dark::rgba(dark::PAGE, 1.),
+                rgba(0x4f8cff61),
+                dark::rgba(dark::INK, 1.),
+                dark::rgba(dark::PAGE, 0.7),
+            )
+        } else {
+            (
+                rgb(0xffffff),
+                rgba(0x4184ed50),
+                rgb(0x2462cd),
+                rgba(crate::ui::word_focus::VEIL),
+            )
+        };
         // Workspace lays out the active Word document before painting.
         self.caret_rect = None;
         self.refresh_comment_marks();
@@ -471,13 +526,13 @@ impl Tab {
                 p.origin =
                     b.origin + point(p.px(((width - w) / 2.).max(24. / z) - self.left), p.px(top));
                 p.page_shadow(w, h);
-                p.rect(0., 0., w, h, rgb(0xffffff));
+                p.rect(0., 0., w, h, paper);
                 let page = v.paint(&mut host, i);
                 self.styles.extend(v.new_styles());
-                p.items(&page.items, &self.styles, &v.doc);
+                p.items_on(&page.items, &self.styles, &v.doc, dark);
                 if veil {
                     for (x, y, vw, vh) in crate::ui::word_focus::veils(i, w, h, &overlay) {
-                        p.rect(x, y, vw, vh, rgba(crate::ui::word_focus::VEIL));
+                        p.rect(x, y, vw, vh, veil_color);
                     }
                 }
                 for (page, x, y, w, h, set, id) in &overlay.marks {

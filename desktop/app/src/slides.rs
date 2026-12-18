@@ -1358,6 +1358,7 @@ pub(crate) mod tests {
             origin: Default::default(),
             offset: (0., 0.),
             slides: Default::default(),
+            owner: None,
         }))
     }
 

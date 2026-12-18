@@ -129,6 +129,17 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   history and the last-change tip. `src/word_print.rs` prints through the
   xdg print portal on Linux, `PrintDlgW` and GDI on Windows, and PDFKit on
   macOS. Shared documents send and draw each person's caret (`src/sharing.rs`).
+- A Word picture opens in the Images editor in a tab with no file
+  (`src/word_picture.rs`). Saving that tab puts the picture back into the
+  document through `WordView::replace_media`, as one change that undo takes
+  back. The tab finds its document by the address of its `Tab` and checks the
+  picture's bytes before it writes, so a closed or replaced document is never
+  written to.
+- In dark mode, Word pages are drawn dark (`src/word_dark.rs`, a port of
+  main's `pageColorMap.ts`). Only `paint.rs` maps the colors, so print, PDF
+  export, saving and sharing keep the real ones. The OS appearance decides
+  dark mode, and the "Dark pages in dark mode" setting is `real_pages` in the
+  preferences.
 - Sheets use the view model in `crates/office-sheets`. Ctrl+Arrow stops at
   the end of a block of cells, as in Excel, where the Tauri app goes to the end
   of the used range. This difference is intended. `src/sheet.rs` holds
