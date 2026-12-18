@@ -25,6 +25,8 @@ pub struct Themes {
     pub system_dark: bool,
     /// Omarchy's theme is showing: the app takes Omarchy's monospace font, as main does.
     pub monospace: bool,
+    /// The app icon last set: its variant and drawing, so it changes only when needed.
+    pub app_icon: Option<(String, Option<String>)>,
 }
 
 impl Themes {
@@ -101,6 +103,44 @@ impl Workspace {
             window.refresh();
         }
         self.sync_omarchy_icon(cx);
+        self.sync_app_icon(window, cx);
+    }
+
+    /// The window, Dock and launcher icon: the tile Settings picks, in the theme's colors
+    /// when its accent isn't the brand's blue, as main's startAppIcon. Drawn off the main
+    /// thread; the theme editor's draft waits until it's saved.
+    pub fn sync_app_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.themes.preview.is_some() {
+            return;
+        }
+        let (def, mode) = self.shown_theme();
+        let variant = self.prefs.app_icon.clone();
+        let svg = theme::app_icon_svg(&def, mode, &variant, cfg!(target_os = "macos"));
+        let key = Some((variant.clone(), svg.clone()));
+        if self.themes.app_icon == key {
+            return;
+        }
+        self.themes.app_icon = key;
+        cx.spawn_in(window, async move |_, cx| {
+            let png = match svg {
+                Some(svg) => cx
+                    .background_spawn(async move { draw_icon(&svg) })
+                    .await
+                    .map(|png| {
+                        use base64::Engine;
+                        base64::engine::general_purpose::STANDARD.encode(png)
+                    }),
+                None => None,
+            };
+            let _ = cx.update(|window, _| {
+                let owner = window_owner(window);
+                if let Err(e) = writan_services::icon::set_app_icon(owner, &variant, png.as_deref())
+                {
+                    eprintln!("App icon: {e}")
+                }
+            });
+        })
+        .detach();
     }
 
     /// PDF pages turn dark with the app, unless Settings keeps real pages.
@@ -329,5 +369,53 @@ mod tests {
         assert_eq!(all.iter().filter(|t| t.id == "mine").count(), 1);
         assert_eq!(by_id(&all, "mine").name, "My own");
         assert_eq!(by_id(&all, "gone").id, theme::DEFAULT_THEME_ID);
+    }
+}
+
+/// The icon as a 512 px PNG.
+fn draw_icon(svg: &str) -> Option<Vec<u8>> {
+    let tree = resvg::usvg::Tree::from_str(svg, &Default::default(), &Default::default()).ok()?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(512, 512)?;
+    resvg::render(&tree, Default::default(), &mut pixmap.as_mut());
+    pixmap.encode_png().ok()
+}
+
+/// The window handle Windows sets the icon on.
+fn window_owner(window: &Window) -> Option<isize> {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        HasWindowHandle::window_handle(window)
+            .ok()
+            .and_then(|h| match h.as_raw() {
+                RawWindowHandle::Win32(win) => Some(win.hwnd.get()),
+                _ => None,
+            })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::draw_icon;
+    use crate::theme::{Appearance, app_icon_svg, presets};
+
+    #[test]
+    fn a_tinted_theme_draws_its_own_icon_and_writan_keeps_the_bundled_one() {
+        let themes = presets();
+        assert!(app_icon_svg(&themes[0], Appearance::Dark, "dark", false).is_none());
+        let clay = app_icon_svg(&themes[1], Appearance::Light, "blue", true).unwrap();
+        assert!(clay.contains("feDropShadow") && clay.contains("#FFFFFF"));
+        let png = draw_icon(&clay).unwrap();
+        assert!(png.starts_with(b"\x89PNG"));
+        let image = image::load_from_memory(&png).unwrap().into_rgba8();
+        assert_eq!(image.dimensions(), (512, 512));
+        // The tile is drawn in the middle and the corner stays clear.
+        assert!(image.get_pixel(256, 120)[3] > 200);
+        assert_eq!(image.get_pixel(2, 2)[3], 0);
     }
 }

@@ -30,9 +30,18 @@ pub fn icon() -> Option<Arc<image::RgbaImage>> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let png = include_bytes!("../../services/icons/128x128.png");
-    image::load_from_memory_with_format(png, image::ImageFormat::Png)
-        .ok()
+    // Settings' choice, in the theme's colors: the override Writan writes for the launcher.
+    let chosen = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| dirs::home_dir().map(|h| h.join(".local/share")))
+        .map(|d| d.join("icons/hicolor/128x128/apps/writan.png"))
+        .and_then(|p| std::fs::read(p).ok());
+    let bundled = include_bytes!("../../services/icons/128x128.png");
+    [chosen.as_deref(), Some(&bundled[..])]
+        .into_iter()
+        .flatten()
+        .find_map(|png| image::load_from_memory_with_format(png, image::ImageFormat::Png).ok())
         .map(|i| Arc::new(i.to_rgba8()))
 }
 

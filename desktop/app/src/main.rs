@@ -662,22 +662,9 @@ impl Workspace {
                 })
                 .detach(),
             "Icon dark" | "Icon light" | "Icon blue" => {
-                #[cfg(windows)]
-                let owner = {
-                    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                    HasWindowHandle::window_handle(window).ok().and_then(|h| {
-                        if let RawWindowHandle::Win32(win) = h.as_raw() {
-                            Some(win.hwnd.get())
-                        } else {
-                            None
-                        }
-                    })
-                };
-                #[cfg(not(windows))]
-                let owner = None;
-                if let Err(e) = writan_services::icon::set_app_icon(owner, &cmd[5..], None) {
-                    self.status = e;
-                }
+                self.prefs.app_icon = cmd[5..].to_owned();
+                self.save_preferences();
+                self.sync_app_icon(window, cx);
             }
             "Copy as Markdown" => {
                 if let Some(tab) = self.tabs.get_mut(self.active) {
