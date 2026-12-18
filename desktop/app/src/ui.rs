@@ -1007,6 +1007,11 @@ impl Workspace {
                             .w(px(24.))
                             .child(icon(arrow).size(px(14.)))
                             .on_click(cx.listener(|this, _, w, cx| {
+                                // The Markdown preview can't replace: its source does, as on main.
+                                if matches!(this.tabs.get(this.active), Some(File::Other(n)) if matches!(n.model, Model::Source { .. }))
+                                {
+                                    return this.action("Replace", w, cx);
+                                }
                                 if let Some(bar) = &mut this.find {
                                     bar.expanded = !bar.expanded;
                                     bar.query.focus_handle(cx).focus(w, cx);

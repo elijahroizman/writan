@@ -120,9 +120,13 @@ pub enum Model {
     Source {
         state: Entity<EditorState>,
         _changes: Subscription,
-        preview: Option<crate::markdown::Preview>,
+        preview: Option<Box<crate::markdown::Preview>>,
         typeset: Option<Box<crate::typeset::Typeset>>,
-        saved: blake3::Hash,
+        /// The saved text's hash and length.
+        saved: (blake3::Hash, usize),
+        /// Whether the text differs from `saved`, until the next change.
+        /// Hashing a long file on every frame would slow typing in it.
+        known: std::rc::Rc<std::cell::Cell<Option<bool>>>,
         format: SourceFormat,
         mode: SourceMode,
     },
@@ -238,9 +242,17 @@ impl File {
             Self::Other(n) => match &n.model {
                 Model::Sheet(v) => v.is_dirty() || v.draft_dirty(cx),
                 Model::Slides(v) => v.is_dirty(),
-                Model::Source { state, saved, .. } => {
-                    &blake3::hash(state.read(cx).value().as_bytes()) != saved
-                }
+                Model::Source {
+                    state,
+                    saved,
+                    known,
+                    ..
+                } => known.get().unwrap_or_else(|| {
+                    let dirty = state.read(cx).text().len() != saved.1
+                        || blake3::hash(state.read(cx).value().as_bytes()) != saved.0;
+                    known.set(Some(dirty));
+                    dirty
+                }),
                 Model::Picture(p) => p.dirty(),
             },
         }
@@ -325,27 +337,67 @@ impl File {
                 None => SlidesView::blank(),
             })),
             "md" | "markdown" | "txt" | "tex" => {
+                let md = matches!(ext.as_str(), "md" | "markdown");
                 let (format, mut value) = SourceFormat::read(data.as_deref().unwrap_or_default())?;
-                // A new LaTeX document starts from main's template.
-                if ext == "tex" && data.is_none() {
-                    value = crate::typeset::BLANK.into();
+                // A new note starts with a title, as main's does, and a new LaTeX
+                // document from main's template.
+                if data.is_none() {
+                    if md {
+                        value = "# Untitled\n\n".into();
+                    } else if ext == "tex" {
+                        value = crate::typeset::BLANK.into();
+                    }
                 }
-                let saved = blake3::hash(value.as_bytes());
-                let preview = matches!(ext.as_str(), "md" | "markdown")
-                    .then(|| crate::markdown::Preview::new(&value, cx));
-                let view = preview.as_ref().map(|preview| preview.view.clone());
+                let saved = (blake3::hash(value.as_bytes()), value.len());
+                let preview = md.then(|| Box::new(crate::markdown::Preview::new(&value, cx)));
+                let stale = preview.as_ref().map(|p| p.stale());
+                let end = value.len();
+                let spelling = (ext != "tex").then(|| crate::markdown::Spelling::new(md));
+                let checker = spelling.clone();
                 let state = cx.new(|cx| {
-                    EditorState::new(w, cx)
+                    let state = EditorState::new(w, cx)
                         .searchable(true)
                         .line_number(ext == "tex")
-                        .soft_wrap(true)
-                        .default_value(value)
+                        // gpui-component wraps every line before the first
+                        // frame, about 3.5 s per MB on a 2017 i5, where main's
+                        // CodeMirror wraps only what shows. A larger file opens
+                        // unwrapped in under a second.
+                        .soft_wrap(value.len() <= 256 << 10);
+                    let state = match ext.as_str() {
+                        "tex" => state,
+                        // Prose: no paired brackets, as main's CodeMirror has none.
+                        "txt" => state
+                            .language("text")
+                            .placeholder("Start typing…")
+                            .spell_checker(checker.expect("text spelling")),
+                        _ => {
+                            crate::source_highlight::markdown_language(cx);
+                            let mut state = state
+                                .language("markdown")
+                                .placeholder("Start writing…")
+                                .spell_checker(checker.expect("Markdown spelling"));
+                            state.set_highlighter_factory(crate::source_highlight::factory(), cx);
+                            state
+                        }
+                    };
+                    state.default_value(value)
                 });
+                if md && data.is_none() {
+                    state.update(cx, |s, cx| s.set_selected_range(end..end, cx));
+                }
+                if let Some(spelling) = &spelling {
+                    spelling.schedule(&state, std::time::Duration::from_millis(500), cx);
+                }
+                let known = std::rc::Rc::new(std::cell::Cell::new(Some(false)));
+                let edited = known.clone();
                 let changes = cx.subscribe(&state, move |_, editor, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
-                        if let Some(view) = &view {
-                            let value = editor.read(cx).value();
-                            view.update(cx, |v, cx| v.set_text(&value, cx));
+                        edited.set(None);
+                        if let Some(stale) = &stale {
+                            stale.mark();
+                        }
+                        if let Some(spelling) = &spelling {
+                            spelling.schedule(&editor, std::time::Duration::from_millis(300), cx);
                         }
                         cx.notify()
                     }
@@ -358,18 +410,14 @@ impl File {
                     _changes: changes,
                     preview,
                     saved,
+                    known,
                     format,
-                    mode: if path.is_some() && matches!(ext.as_str(), "md" | "markdown") {
-                        SourceMode::Read
-                    } else if ext == "tex" {
-                        // A LaTeX file opens on its PDF, and a new one with its source showing.
-                        if data.is_some() {
-                            SourceMode::Read
-                        } else {
-                            SourceMode::Split
-                        }
-                    } else {
-                        SourceMode::Edit
+                    // A document opens to read (a LaTeX file on its PDF); a new one
+                    // with its source showing.
+                    mode: match (md || ext == "tex", data.is_some()) {
+                        (true, true) => SourceMode::Read,
+                        (true, false) => SourceMode::Split,
+                        _ => SourceMode::Edit,
                     },
                 }
             }
@@ -511,7 +559,7 @@ impl Native {
             Model::Slides(v) => self.links.write(v.save()?, || {
                 v.linked_tags().into_iter().map(|(_, _, s)| s).collect()
             })?,
-            Model::Source { state, format, .. } => format.encode(&state.read(cx).value()),
+            Model::Source { state, format, .. } => format.encode(&state.read(cx).value())?,
             Model::Picture(p) => {
                 // A drawing, text box or field being typed is part of the save.
                 p.flush(cx)?;
@@ -542,8 +590,15 @@ impl Native {
         match &mut self.model {
             Model::Sheet(s) => s.mark_saved(),
             Model::Slides(v) => v.mark_saved(),
-            Model::Source { saved, state, .. } => {
-                *saved = blake3::hash(state.read(cx).value().as_bytes())
+            Model::Source {
+                saved,
+                state,
+                known,
+                ..
+            } => {
+                let text = state.read(cx).value();
+                *saved = (blake3::hash(text.as_bytes()), text.len());
+                known.set(Some(false));
             }
             Model::Picture(p) => p.mark_saved(),
         }

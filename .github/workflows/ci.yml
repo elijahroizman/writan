@@ -848,7 +848,7 @@ jobs:
           fi
 
   desktop-perf:
-    # Runs the normal Word workflow (open, edit, scroll, save, export) in fresh processes of both
+    # Runs the normal Word and Markdown workflows (open, edit, scroll, save, export) in fresh processes of both
     # release builds, alternating which starts first, and fails when the pull request is clearly
     # slower or heavier (desktop/app/bench/desktop.py explains the limits).
     name: Desktop performance against base (${{ matrix.name }})
@@ -894,7 +894,7 @@ jobs:
           name: desktop-${{ runner.os }}-head
           path: head
       - name: Compare both builds
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           python -m pip install --quiet psutil==7.2.2
@@ -919,6 +919,7 @@ jobs:
           fi
           "${display[@]}" python desktop/app/bench/desktop.py desktop-perf-pdf pdf-fixtures/text-300.pdf base/${{ matrix.binary }} head/${{ matrix.binary }} --runs 5 --check
           "${display[@]}" python desktop/app/bench/desktop.py desktop-perf-scan pdf-fixtures/scanned-40.pdf base/${{ matrix.binary }} head/${{ matrix.binary }} --runs 3 --check
+          "${display[@]}" python desktop/app/bench/desktop.py desktop-perf-notes tests/stress/perf/generated/normal-notes.md base/${{ matrix.binary }} head/${{ matrix.binary }} --runs 11 --check
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -94,6 +94,15 @@ export a PDF.
 python3 desktop/app/bench/desktop.py out tests/stress/perf/generated/normal-deck.pptx old/writan new/writan --check
 ```
 
+A Markdown fixture runs the note workflow: open it to read, switch to split
+view, type a marker with each key drawn until the preview shows it, scroll
+both panes halfway, save, and convert to DOCX. CI runs it after the Word
+workflow.
+
+```sh
+python3 desktop/app/bench/desktop.py out tests/stress/perf/generated/normal-notes.md old/writan new/writan --check
+```
+
 `bench/keyboard.py` measures key-to-screen latency on Windows. It types
 letters and Backspace into fresh processes of two or more builds and times
 each key from injection to the DXGI desktop timestamp of the first changed
@@ -173,6 +182,19 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   edited bytes back. Linux decodes HEIC and AVIF with libheif when it is
   installed.
 - Markdown, plain text and TeX source use the editor from `gpui-component`.
+  `src/source.rs` reads and writes text files as main's `textcodec.ts` does:
+  UTF-8 with or without a byte-order mark, UTF-16 and UTF-32 with one, and
+  Windows-1252 for anything else, with each untouched line keeping its own
+  line ending. Files over 256 KB open without line wrap, because the editor
+  wraps every line before its first frame.
+- The Markdown preview (`src/markdown.rs`) is gpui-base's `TextView`. It
+  parses a copy of the source with main's markdown-it typography, `\(…\)` math
+  and folded `<details>` (`src/markdown_text.rs`), and an offset map leads
+  task boxes, the outline and split-view scrolling back to the source.
+  `src/markdown_math.rs` draws TeX math with office-math and front matter as a
+  Properties table. `src/source_highlight.rs` colors the Markdown source and
+  fenced code in both panes. Spelling reaches the source editor as
+  diagnostics, since its code-editor mode draws no misspellings otherwise.
 - A LaTeX tab (`src/typeset.rs`) compiles with the system's TeX through
   `desktop/services` once on open and again after typing pauses, and shows
   the PDF in the viewer of `src/pages.rs`. `src/tex_log.rs` reads TeX's log
@@ -228,8 +250,10 @@ on `main` with real files before a release.
   PDF to Word keeps drawings out rather than turning them into pictures.
 - Pictures: Copy picture reaches other apps on Windows and macOS. GPUI's X11
   clipboard writes text only. HEIC on Linux needs libheif's HEVC plugin.
-- Markdown and source: preview tables, syntax highlighting, math and embedded
-  HTML differ.
+- Markdown: preview tables always span the preview, where main sizes them to
+  their columns; gpui-base has no setting for that. Copying from the preview
+  gives plain text, because GPUI's clipboard carries no HTML. Source headings
+  are bold but not larger, as the code editor has one font size.
 - Sharing: pairing across networks, conflicts, reconnects and browser guests
   need testing.
 - Installers, upgrades, keyboard behavior and accessibility need testing on

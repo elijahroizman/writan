@@ -14,6 +14,9 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
     if base.with_added_extension("pdf").exists() {
         return crate::probe_pdf::start(base, window, cx);
     }
+    if base.with_added_extension("md").exists() {
+        return markdown(base, window, cx);
+    }
     let file = move |ext: &str| base.with_added_extension(ext);
     cx.on_next_frame(window, move |app, w, cx| {
         let t = Instant::now();
@@ -166,6 +169,106 @@ fn deck(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
             });
         });
     });
+}
+// The Markdown workflow, as tests/stress/perf/bench.mjs runs it on main: open
+// to read, switch to split view and type a marker with each key drawn until
+// the preview shows it, scroll both panes halfway, save, and convert to DOCX.
+fn markdown(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
+    let file = move |ext: &str| base.with_added_extension(ext);
+    cx.on_next_frame(window, move |app, w, cx| {
+        let t = Instant::now();
+        app.open(vec![file("md")], w, cx);
+        let load = ms(t);
+        timed_frames(w, cx, t, move |app, w, cx, open_frame| {
+            let open = ms(t);
+            app.action("Edit with preview", w, cx);
+            let n = app.tabs[0].native().unwrap();
+            let Model::Source { state, .. } = &n.model else {
+                unreachable!()
+            };
+            // Type into prose in the middle of the note.
+            let at = state.read(cx).value().find("This section tracks").unwrap_or(0);
+            state.update(cx, |e, cx| e.set_selected_range(at..at, cx));
+            after_paint(w, cx, move |app, w, cx| {
+                type_markdown(app, 0, Instant::now(), w, cx, move |app, w, cx, typing| {
+                    let t = Instant::now();
+                    let n = app.tabs[0].native().unwrap();
+                    let Model::Source { state, preview, .. } = &n.model else {
+                        unreachable!()
+                    };
+                    preview.as_ref().unwrap().scroll_to(0.5);
+                    let rows = state.read(cx).value().lines().count();
+                    let line = state.read(cx).line_height().unwrap_or(px(20.));
+                    state.update(cx, |e, cx| {
+                        e.set_scroll_offset(point(px(0.), -line * (rows as f32 / 2.)), cx)
+                    });
+                    app.redraw(w, cx);
+                    timed_frames(w, cx, t, move |app, _, cx, scroll_frame| {
+                        let scroll = ms(t);
+                        let t = Instant::now();
+                        let bytes = app.tabs[0].bytes(cx).unwrap();
+                        document::write_new(&file("saved.md"), &bytes).unwrap();
+                        let save = ms(t);
+                        assert!(String::from_utf8_lossy(&bytes).contains(MARKER));
+                        let t = Instant::now();
+                        let docx = office_convert_wasm::convert_inner(&bytes, "notes.md", "docx").unwrap();
+                        document::write_new(&file("docx"), &docx).unwrap();
+                        let export = ms(t);
+                        let result = json!({ "open": open, "load": load, "edit": typing, "scroll": scroll,
+                            "save": save, "export": export, "rows": rows,
+                            "firstCallback": { "open": open_frame, "scroll": scroll_frame } });
+                        document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
+                        cx.notify();
+                    });
+                })
+            });
+        });
+    });
+}
+const MARKER: &str = "writanmdperf";
+fn type_markdown(
+    app: &mut Workspace,
+    i: usize,
+    start: Instant,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+    done: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>, f64) + 'static,
+) {
+    let n = app.tabs[0].native().unwrap();
+    let Model::Source { state, .. } = &n.model else {
+        unreachable!()
+    };
+    let key = &MARKER[i..i + 1];
+    state.update(cx, |e, cx| e.replace(key, w, cx));
+    timed_frames(w, cx, start, move |app, w, cx, _| {
+        if i + 1 < MARKER.len() {
+            type_markdown(app, i + 1, start, w, cx, done)
+        } else {
+            preview_shows(app, start, w, cx, done)
+        }
+    })
+}
+// The preview parses in the background: wait for the frame that shows the marker.
+fn preview_shows(
+    app: &mut Workspace,
+    start: Instant,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+    done: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>, f64) + 'static,
+) {
+    let n = app.tabs[0].native().unwrap();
+    let Model::Source {
+        preview: Some(p), ..
+    } = &n.model
+    else {
+        unreachable!()
+    };
+    if p.view.read(cx).rendered_text().as_str().contains(MARKER) {
+        return timed_frames(w, cx, start, move |app, w, cx, _| {
+            done(app, w, cx, ms(start))
+        });
+    }
+    cx.on_next_frame(w, move |app, w, cx| preview_shows(app, start, w, cx, done))
 }
 fn switch_slides(
     app: &mut Workspace,
@@ -391,61 +494,141 @@ fn check_tab(
                 app.action("Redo", w, cx);
                 assert!(app.tabs[index].dirty(cx), "{name} redo");
             }
-            // Dropping the tab without cleanup releases the lock exactly as a
-            // process exit would. Recovery must never point at the original.
-            let original = std::fs::read(root.join(name)).unwrap();
-            app.tabs[index].checkpoint(cx).unwrap();
-            drop(app.tabs.pop());
-            app.recover(w, cx).unwrap();
-            assert_eq!(app.tabs.len(), index + 1);
-            assert!(app.tabs[index].dirty(cx));
-            assert!(app.tabs[index].path().is_none());
-            let path = root.join(format!("saved-{name}"));
-            app.tabs[index]
-                .save(Some(&path), app.prefs.versions().as_deref(), cx)
-                .unwrap();
-            assert!(!app.tabs[index].dirty(cx));
-            assert_eq!(std::fs::read(root.join(name)).unwrap(), original);
-            app.recover(w, cx).unwrap();
-            assert_eq!(app.tabs.len(), index + 1);
-            let File::Other(saved) = File::open(Some(&path), name, w, cx).unwrap() else {
-                unreachable!()
-            };
-            match saved.model {
-                Model::Sheet(s) => {
-                    assert_eq!(
-                        s.sheets()[0].charts[0].kind,
-                        office_core::model::ChartKind::Line
-                    );
-                    let rendered = office_slides::view::paint_sheet_chart(
-                        &mut Host(w.text_system().clone()),
-                        s.doc(),
-                        s.sheets(),
-                        &s.sheets()[0].charts[0],
-                        480.,
-                        288.,
-                    );
-                    assert!(rendered.is_some());
-                    assert_eq!(
-                        s.cell_info(0, office_core::model::CellRef::new(0, 0))
-                            .display,
-                        "Workspace test"
-                    )
-                }
-                Model::Slides(s) => assert_eq!(s.slides().len(), 13),
-                Model::Source { state, .. } => {
-                    assert!(state.read(cx).value().contains("Workspace test"))
-                }
-                Model::Picture(p) if p.pdf() => assert_eq!(p.dimensions, (792, 612)),
-                Model::Picture(p) => assert_eq!(
-                    image::load_from_memory(&p.bytes("png").unwrap())
-                        .unwrap()
-                        .to_rgb8()
-                        .get_pixel(1, 0)[0],
-                    255
-                ),
+            if index == 2 {
+                return note_edits(root, index, name, app, w, cx);
             }
-            check_tab(root, index + 1, app, w, cx);
+            reopen(root, index, name, app, w, cx);
         })
     })
+}
+
+// A note is clean again once its edit is taken back, and its outline and
+// spelling follow the text.
+fn note_edits(
+    root: PathBuf,
+    index: usize,
+    name: &'static str,
+    app: &mut Workspace,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let state = app.tabs[index].source().unwrap().clone();
+    let typed = "Workspace test ".len();
+    state.update(cx, |s, cx| {
+        let at = s.cursor();
+        s.set_selected_range(at - typed..at, cx);
+        s.replace("", w, cx)
+    });
+    after_paint(w, cx, move |app, w, cx| {
+        assert!(
+            !app.tabs[index].dirty(cx),
+            "{name} clean after removing the edit"
+        );
+        let n = app.tabs[index].native().unwrap();
+        let Model::Source {
+            state,
+            preview: Some(p),
+            ..
+        } = &n.model
+        else {
+            unreachable!()
+        };
+        assert!(p.headings().len() > 3, "{name} outline");
+        let state = state.clone();
+        state.update(cx, |s, cx| s.replace("Workspace tset ", w, cx));
+        after_paint(w, cx, move |app, w, cx| {
+            assert!(app.tabs[index].dirty(cx), "{name} dirty after typing");
+            // Spelling checks once typing pauses.
+            spelled(root, index, name, state, 0, app, w, cx)
+        })
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spelled(
+    root: PathBuf,
+    index: usize,
+    name: &'static str,
+    state: Entity<gpui_component::input::EditorState>,
+    frame: usize,
+    app: &mut Workspace,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let misspelled = state
+        .read(cx)
+        .diagnostics()
+        .is_some_and(|d| d.iter().any(|e| e.range.len() == 4));
+    if misspelled || !cfg!(target_os = "linux") {
+        return reopen(root, index, name, app, w, cx);
+    }
+    assert!(frame < 600, "{name} spelling underlines tset");
+    cx.on_next_frame(w, move |app, w, cx| {
+        spelled(root, index, name, state, frame + 1, app, w, cx)
+    });
+}
+
+fn reopen(
+    root: PathBuf,
+    index: usize,
+    name: &'static str,
+    app: &mut Workspace,
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    // Dropping the tab without cleanup releases the lock exactly as a
+    // process exit would. Recovery must never point at the original.
+    let original = std::fs::read(root.join(name)).unwrap();
+    app.tabs[index].checkpoint(cx).unwrap();
+    drop(app.tabs.pop());
+    app.recover(w, cx).unwrap();
+    assert_eq!(app.tabs.len(), index + 1);
+    assert!(app.tabs[index].dirty(cx));
+    assert!(app.tabs[index].path().is_none());
+    let path = root.join(format!("saved-{name}"));
+    app.tabs[index]
+        .save(Some(&path), app.prefs.versions().as_deref(), cx)
+        .unwrap();
+    assert!(!app.tabs[index].dirty(cx));
+    assert_eq!(std::fs::read(root.join(name)).unwrap(), original);
+    app.recover(w, cx).unwrap();
+    assert_eq!(app.tabs.len(), index + 1);
+    let File::Other(saved) = File::open(Some(&path), name, w, cx).unwrap() else {
+        unreachable!()
+    };
+    match saved.model {
+        Model::Sheet(s) => {
+            assert_eq!(
+                s.sheets()[0].charts[0].kind,
+                office_core::model::ChartKind::Line
+            );
+            let rendered = office_slides::view::paint_sheet_chart(
+                &mut Host(w.text_system().clone()),
+                s.doc(),
+                s.sheets(),
+                &s.sheets()[0].charts[0],
+                480.,
+                288.,
+            );
+            assert!(rendered.is_some());
+            assert_eq!(
+                s.cell_info(0, office_core::model::CellRef::new(0, 0))
+                    .display,
+                "Workspace test"
+            )
+        }
+        Model::Slides(s) => assert_eq!(s.slides().len(), 13),
+        Model::Source { state, .. } => {
+            assert!(state.read(cx).value().contains("Workspace tset"))
+        }
+        Model::Picture(p) if p.pdf() => assert_eq!(p.dimensions, (792, 612)),
+        Model::Picture(p) => assert_eq!(
+            image::load_from_memory(&p.bytes("png").unwrap())
+                .unwrap()
+                .to_rgb8()
+                .get_pixel(1, 0)[0],
+            255
+        ),
+    }
+    check_tab(root, index + 1, app, w, cx);
 }
