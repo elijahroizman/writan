@@ -48,6 +48,14 @@ pub struct Change {
 }
 
 impl Change {
+    /// Who made it, in short, for the list of changes.
+    pub fn who_short(&self) -> &'static str {
+        match self.version.source.as_str() {
+            "original" => "Before Writan",
+            "outside" => "Another app",
+            _ => "You",
+        }
+    }
     /// Who made it, as main's sourceNote says.
     pub fn who(&self) -> &'static str {
         match self.version.source.as_str() {
@@ -588,7 +596,8 @@ impl Workspace {
                     .child(
                         div()
                             .flex()
-                            .gap(px(6.))
+                            .flex_wrap()
+                            .gap_x(px(6.))
                             .text_size(px(13.))
                             .child(when(change.version.time, now_ms()))
                             .child(div().text_color(muted).child(change.who())),
@@ -620,7 +629,7 @@ impl Workspace {
                             .child(div().text_color(muted).child(if c.state.is_none() {
                                 "Removed"
                             } else {
-                                c.who()
+                                c.who_short()
                             }))
                             .on_click(cx.listener(move |a, _, w, cx| {
                                 a.slide_cmd(SlideCmd::HistoryPick(k), w, cx)

@@ -545,3 +545,106 @@ mod tests {
         assert!((lx - 10.).abs() < 1e-9 && (ly - 20.).abs() < 1e-9);
     }
 }
+
+/// Spelling for a text field, such as the speaker notes, as main's
+/// fieldSpelling.ts: gpui-component underlines the words this names and offers
+/// its guesses on right-click. Answers are kept per word, at most
+/// `FIELD_WORDS` of them, so typing asks only about new words.
+#[derive(Default)]
+pub struct FieldSpelling {
+    known: std::cell::RefCell<std::collections::HashMap<String, bool>>,
+}
+
+const FIELD_WORDS: usize = 5_000;
+/// How long a field waits for the platform's checker before underlining nothing.
+const FIELD_WAIT: Duration = Duration::from_millis(250);
+
+fn wait<R>(cx: &App, f: impl std::future::Future<Output = R>) -> Option<R> {
+    cx.foreground_executor()
+        .block_with_timeout(FIELD_WAIT, f)
+        .ok()
+}
+
+impl gpui_component::input::SpellChecker for FieldSpelling {
+    fn misspelled_words(&self, text: &str, cx: &App) -> Vec<std::ops::Range<usize>> {
+        let found = ws::words_in(text);
+        let mut known = self.known.borrow_mut();
+        let mut ask: Vec<String> = found
+            .iter()
+            .map(|&(a, b)| text[a..b].to_owned())
+            .filter(|w| !known.contains_key(w))
+            .collect();
+        ask.sort();
+        ask.dedup();
+        if !ask.is_empty() {
+            #[cfg(not(windows))]
+            let wrong = {
+                let _ = cx;
+                ws::misspelled_now(&ask)
+            };
+            #[cfg(windows)]
+            let wrong = {
+                let words = ask.clone();
+                wait(
+                    cx,
+                    writan_spelling::win::dispatch(move |s| s.misspelled(&words)),
+                )
+                .and_then(Result::ok)
+                .unwrap_or_default()
+            };
+            if known.len() + ask.len() > FIELD_WORDS {
+                known.clear();
+            }
+            for w in ask {
+                let bad = wrong.contains(&w);
+                known.insert(w, bad);
+            }
+        }
+        let ignored = ws::IGNORED.lock().unwrap_or_else(|e| e.into_inner());
+        let learned = ws::LEARNED.lock().unwrap_or_else(|e| e.into_inner());
+        found
+            .into_iter()
+            .filter(|&(a, b)| {
+                let w = &text[a..b];
+                known.get(w) == Some(&true) && !ignored.contains(w) && !learned.contains(w)
+            })
+            .map(|(a, b)| a..b)
+            .collect()
+    }
+
+    fn guesses(&self, word: &str, cx: &App) -> Vec<SharedString> {
+        wait(cx, ws::suggestions(word.to_owned()))
+            .unwrap_or_default()
+            .into_iter()
+            .take(6)
+            .map(SharedString::from)
+            .collect()
+    }
+
+    fn learn(&self, word: &str, cx: &mut App) {
+        ws::LEARNED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(word.to_owned());
+        self.known.borrow_mut().insert(word.to_owned(), false);
+        let word = word.to_owned();
+        #[cfg(not(windows))]
+        {
+            use writan_spelling::Speller;
+            let _ = cx;
+            #[cfg(target_os = "linux")]
+            crate::spelling::linux_speller()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .learn(&word);
+            #[cfg(target_os = "macos")]
+            writan_spelling::mac::Mac.learn(&word);
+        }
+        #[cfg(windows)]
+        cx.background_executor()
+            .spawn(async move {
+                let _ = writan_spelling::win::dispatch(move |s| s.learn(&word)).await;
+            })
+            .detach();
+    }
+}

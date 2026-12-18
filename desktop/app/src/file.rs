@@ -110,7 +110,7 @@ pub enum Model {
 
 pub struct NotesEditor {
     pub slide: usize,
-    pub state: Entity<EditorState>,
+    pub state: Entity<gpui_component::input::TextareaState>,
     pub _changes: Subscription,
 }
 #[derive(Default)]

@@ -34,7 +34,10 @@ fn sbo(id: impl Into<SharedString>, cmd: Option<SlideCmd>, cx: &Context<Workspac
             if matches!(cmd, SlideCmd::Menu(_) | SlideCmd::NewSlideAfter(_))
                 && let Some(n) = a.tabs.get_mut(a.active).and_then(File::native)
             {
-                n.slides.menu_at = Some(e.position() + point(px(0.), px(14.)))
+                // Kept inside the window: menus are 226 px wide.
+                let at = e.position() + point(px(0.), px(14.));
+                let right = w.viewport_size().width - px(242.);
+                n.slides.menu_at = Some(point(at.x.min(right), at.y))
             }
             a.slide_cmd(cmd.clone(), w, cx)
         }))
@@ -176,13 +179,13 @@ impl Workspace {
         {
             return;
         }
-        use gpui_component::input::{EditorState, InputEvent};
+        use gpui_component::input::{InputEvent, TextareaState};
+        // A plain text area, as main's notes are, with spelling.
         let state = cx.new(|cx| {
-            EditorState::new(w, cx)
-                .line_number(false)
-                .soft_wrap(true)
+            TextareaState::new(w, cx)
                 .placeholder("Click to add speaker notes")
                 .default_value(value)
+                .spell_checker(crate::slides_spelling::FieldSpelling::default())
         });
         let changes = cx.subscribe(&state, move |a, editor, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change)
@@ -282,7 +285,7 @@ impl Workspace {
                 e.child(
                     card("Notes").mt(px(10.)).h(px(132.)).flex_none().child(
                         div().flex_1().min_h_0().overflow_hidden().child(
-                            gpui_component::input::Editor::new(&notes.state)
+                            gpui_component::input::Textarea::new(&notes.state)
                                 .appearance(false)
                                 .bordered(false)
                                 .font_family("Inter")

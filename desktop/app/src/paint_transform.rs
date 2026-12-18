@@ -132,17 +132,20 @@ pub fn paint(
     styles: &[PaintStyle],
     doc: &office_core::model::Document,
 ) {
-    if m.plain() {
-        let mut p = crate::paint::Painter {
-            window,
-            cx,
-            origin: point(px(m.e as f32), px(m.f as f32)),
-            scale: m.a,
-        };
-        // Turned groups inside come back here.
-        return p.items(items, styles, doc);
-    }
     for item in items {
+        let turned = matches!(item, Item::Group { rot, fh, fv, .. } if *rot != 0. || *fh || *fv);
+        if m.plain() && !turned {
+            // Upright and evenly scaled: the plain painter draws it, and sends
+            // any turned group inside back here.
+            crate::paint::Painter {
+                window: &mut *window,
+                cx: &mut *cx,
+                origin: point(px(m.e as f32), px(m.f as f32)),
+                scale: m.a,
+            }
+            .items(std::slice::from_ref(item), styles, doc);
+            continue;
+        }
         match item {
             Item::Group {
                 x,
