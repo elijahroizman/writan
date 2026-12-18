@@ -11,7 +11,6 @@ use gpui_component::input::{InputEvent, Textarea};
 use office_core::model::{CellRef, ChartGrouping, ChartKind};
 use office_sheets::view::ChartPatch;
 
-
 fn cmd_button(id: impl Into<SharedString>, cmd: SheetCmd, cx: &Context<Workspace>) -> Button {
     let id: SharedString = id.into();
     row()

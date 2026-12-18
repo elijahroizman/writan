@@ -110,6 +110,23 @@ pub async fn analytics_send(
     .map_err(|e| e.to_string())?
 }
 
+/// The system's region, as two letters, for whether usage data starts on: Windows' location
+/// setting, or the region of the language.
+pub fn system_region() -> Option<String> {
+    #[cfg(windows)]
+    if let Ok(key) = windows_registry::CURRENT_USER.open(r"Control Panel\International\Geo") {
+        if let Ok(name) = key.get_string("Name") {
+            return Some(name);
+        }
+    }
+    let lang = std::env::var("LC_ALL")
+        .or_else(|_| std::env::var("LANG"))
+        .ok()?;
+    let tag = lang.split('.').next()?;
+    let region = tag.split(['_', '-']).nth(1)?;
+    (region.len() == 2).then(|| region.to_owned())
+}
+
 /// Called as the app exits: gives a post that's already going up to two seconds to finish,
 /// so the events sent while quitting aren't cut off. Returns at once when nothing is sending.
 pub fn wait_on_exit() {

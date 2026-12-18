@@ -80,6 +80,13 @@ pub struct Preferences {
     /// The languages scanned pages are read in, by Tesseract's codes. Empty: the first offered.
     #[serde(default)]
     pub ocr_languages: Vec<String>,
+    /// Usage data: this install's random ID, the version that ran last, and the day app_active went.
+    #[serde(default)]
+    pub analytics_id: Option<String>,
+    #[serde(default)]
+    pub analytics_version: Option<String>,
+    #[serde(default)]
+    pub analytics_day: Option<String>,
 }
 fn three_days() -> u32 {
     3
@@ -130,6 +137,9 @@ impl Default for Preferences {
             folder: None,
             folder_visible: false,
             ocr_languages: vec![],
+            analytics_id: None,
+            analytics_version: None,
+            analytics_day: None,
         }
     }
 }

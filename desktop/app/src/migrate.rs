@@ -286,6 +286,12 @@ pub fn preferences(items: &BTreeMap<String, String>) -> Preferences {
     p.analytics = items
         .get("workspace.analytics")
         .and_then(|v| v.parse::<bool>().ok());
+    // The same install ID and last version, so an update counts as one.
+    p.analytics_id = items
+        .get("workspace.analyticsId")
+        .filter(|id| id.len() == 36)
+        .cloned();
+    p.analytics_version = items.get("workspace.analyticsVersion").cloned();
     // Anyone who used the Tauri app has been through its setup.
     p.setup_done = true;
     p

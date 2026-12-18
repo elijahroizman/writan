@@ -20,6 +20,7 @@ impl Workspace {
                     self.action("Close", w, cx);
                 } else if self.clear_clean_snapshots(cx) {
                     // A downloaded update installs on the way out, as on main.
+                    self.flush_analytics(true, cx);
                     let restart = std::mem::take(&mut self.install_after_quit);
                     self.install_update(restart, w, cx);
                     w.remove_window()

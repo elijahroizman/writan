@@ -159,6 +159,7 @@ fn windows_proxy() -> Option<String> {
 }
 
 /// Internet Options' proxy: `host:port` for every protocol, or `http=…;https=…`.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn wininet_proxy(enable: u32, server: &str) -> Option<String> {
     if enable == 0 {
         return None;

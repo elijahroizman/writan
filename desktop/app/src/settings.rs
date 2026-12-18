@@ -1322,19 +1322,7 @@ impl Workspace {
                                     cx,
                                     on(|_, _, cx| cx.open_url(PRIVACY_URL)),
                                 ))
-                                .child(switch(
-                                    "analytics",
-                                    p.analytics.unwrap_or(true),
-                                    "Help make Writan better",
-                                    true,
-                                    cx,
-                                    on(|this, _, cx| {
-                                        this.prefs.analytics =
-                                            Some(!this.prefs.analytics.unwrap_or(true));
-                                        this.save_preferences();
-                                        cx.notify()
-                                    }),
-                                ))
+                                .child(analytics_switch(self.analytics_on(), cx))
                                 .into_any_element(),
                         ),
                     ),
@@ -2786,8 +2774,8 @@ pub fn analytics_switch(on_now: bool, cx: &Context<Workspace>) -> Stateful<Div> 
         true,
         cx,
         on(|this, _, cx| {
-            this.prefs.analytics = Some(!this.prefs.analytics.unwrap_or(true));
-            this.save_preferences();
+            let now = this.analytics_on();
+            this.set_analytics(!now);
             cx.notify()
         }),
     )
