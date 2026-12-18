@@ -1463,7 +1463,7 @@ impl Workspace {
         let mut machines: Vec<String> = self
             .tabs
             .iter()
-            .filter_map(|t| crate::computers::machine_of(t))
+            .filter_map(crate::computers::machine_of)
             .collect();
         machines.sort();
         machines.dedup();
@@ -1667,6 +1667,11 @@ async fn answer(this: WeakEntity<Workspace>, call: Call, cx: &mut AsyncWindowCon
                 .ask
                 .as_deref()
                 .and_then(|a| app.collab.agents.asks.claim(Some(a), who.id(), &key, None));
+            let agent = who.id().unwrap_or("other");
+            app.track(
+                "agent_connected",
+                json!({ "agent": agent, "local": call.local }),
+            );
             app.collab.agents.sessions.insert(
                 key.clone(),
                 Session {
@@ -2030,9 +2035,7 @@ impl Workspace {
             let result = client::run(handshake(copy_id.clone(), name, color, way)).await;
             let mut events = match this.update_in(cx, |app, w, cx| {
                 let own = app.collab.own_agents.clone();
-                let Some(copy) = app.collab.agents.copy_mut(&copy_id) else {
-                    return None;
-                };
+                let copy = app.collab.agents.copy_mut(&copy_id)?;
                 match result.map_err(anyhow::Error::msg).and_then(|welcome| {
                     let Welcome {
                         connection,

@@ -286,8 +286,8 @@ pub fn sheet(c: &mut Copy, args: &Value, host: &mut Host) -> ToolResult<Answer> 
                 None => sheets::Cells {
                     r0: 0,
                     c0: 0,
-                    r1: g.content.0.max(15).min(120) - 1,
-                    c1: g.content.1.max(8).min(40) - 1,
+                    r1: g.content.0.clamp(15, 120) - 1,
+                    c1: g.content.1.clamp(8, 40) - 1,
                 },
             };
             view = (

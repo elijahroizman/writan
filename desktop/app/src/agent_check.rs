@@ -71,7 +71,7 @@ fn check(c: &mut Copy, host: &mut Host, fonts: &[String]) -> Vec<Found> {
                     id,
                     where_,
                     text,
-                    apply: fix.is_some().then(|| Apply::Word(p)),
+                    apply: fix.is_some().then_some(Apply::Word(p)),
                     fix,
                 });
             }
@@ -83,7 +83,7 @@ fn check(c: &mut Copy, host: &mut Host, fonts: &[String]) -> Vec<Found> {
                     where_: p.place.clone(),
                     text: p.text.clone(),
                     fix: p.fix_label.clone(),
-                    apply: p.fix_label.is_some().then(|| Apply::Slides(p)),
+                    apply: p.fix_label.is_some().then_some(Apply::Slides(p)),
                 });
             }
         }

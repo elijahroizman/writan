@@ -542,6 +542,7 @@ impl Workspace {
         }
         out.extend(self.ask_layer(w, cx));
         out.extend(self.pairing_layer(cx));
+        out.extend(self.version_panel_layer(cx));
         out
     }
 
@@ -961,7 +962,7 @@ impl Workspace {
                                 "wants in"
                             })),
                     )
-                    .children(title.map(|t| faint(t))),
+                    .children(title.map(faint)),
             )
             .child(
                 text_button(
@@ -1004,7 +1005,7 @@ impl Workspace {
             let Some(live) = file.shared() else {
                 continue;
             };
-            let title = Some(file.title()).filter(|_| index != self.active || true);
+            let title = Some(file.title());
             for lost in &live.lost {
                 let Some(id) = lost["id"].as_u64() else {
                     continue;

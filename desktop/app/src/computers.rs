@@ -502,6 +502,11 @@ impl Workspace {
         .detach()
     }
 }
+/// The paired computer a tab's file is on, if it came from one.
+pub fn machine_of(f: &File) -> Option<String> {
+    let origin = f.remote()?;
+    remote::split(&origin.path).map(|(id, _)| id.to_owned())
+}
 #[cfg(test)]
 mod tests {
     #[test]
@@ -510,10 +515,4 @@ mod tests {
         assert_eq!(super::leaf("/home/user/test.xlsx"), "test.xlsx");
         assert_eq!(super::leaf("../foo:bar.md"), "foo_bar.md");
     }
-}
-
-/// The paired computer a tab's file is on, if it came from one.
-pub fn machine_of(f: &File) -> Option<String> {
-    let origin = f.remote()?;
-    remote::split(&origin.path).map(|(id, _)| id.to_owned())
 }

@@ -365,7 +365,10 @@ impl Workspace {
             .child(self.sheet_footer(cx));
         body = body.child(center);
         if right {
-            body = body.child(self.sheet_inspector(w, cx));
+            body = body.child(match self.range_history_panel(cx) {
+                Some(history) => history,
+                None => self.sheet_inspector(w, cx),
+            });
         }
         // The text box binds Enter, Escape, arrows and Tab to its own actions,
         // which run before key listeners. Take them on the way down while a cell

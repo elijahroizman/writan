@@ -18,6 +18,7 @@ mod outline;
 mod pages;
 mod picture;
 mod prompt;
+mod range_history;
 mod recovery;
 mod sharing;
 mod sheet;
@@ -48,6 +49,7 @@ mod theme;
 mod tools;
 mod typeset;
 mod updates;
+mod version_panel;
 mod window_frame;
 use file::{File, Model, Native};
 mod commands;
@@ -488,11 +490,7 @@ impl Workspace {
             "Version history" if matches!(self.tabs.get(self.active), Some(File::Word(_))) => {
                 return self.open_versions(window, cx);
             }
-            "Version history" => {
-                if let Err(e) = self.history(cmd, window, cx) {
-                    self.status = e.to_string()
-                }
-            }
+            "Version history" => return self.open_version_panel(window, cx),
             _ if cmd.starts_with("Restore ") => {
                 if let Err(e) = self.history(cmd, window, cx) {
                     self.status = e.to_string()
