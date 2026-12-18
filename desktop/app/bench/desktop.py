@@ -118,7 +118,9 @@ def measure(root, fixture, binary, pages=7, words=866):
             if kind == "pdf":
                 text = stem.with_suffix(".txt").read_text(encoding="utf-8")
                 saved = stem.with_suffix(".saved.pdf").read_bytes()
-                if not saved.startswith(b"%PDF-") or b"/Ink" not in saved or not text.strip():
+                # A scan has no text of its own; recognized text isn't exported.
+                empty = not text.strip() and "scanned" not in fixture.name
+                if not saved.startswith(b"%PDF-") or b"/Ink" not in saved or empty:
                     return {"error": "Missing ink in the saved PDF or empty text"}
                 return dict(result, peakMiB=round(peak / 1048576, 2), words=len(text.split()))
             if sheet:

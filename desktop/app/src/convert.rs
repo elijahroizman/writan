@@ -15,36 +15,216 @@ use writan_services::cli::OpenRequest;
 
 #[derive(Default)]
 struct Layout {
-    selection: Option<crate::pdf_selection::PageText>,
     fragments: Vec<Value>,
     plain: Option<Plain>,
     rules: Vec<Value>,
     images: Vec<Rect>,
 }
 
+/// One glyph of a page's text, in content order.
+struct Letter {
+    text: String,
+    /// Its box on the page as shown, in points.
+    rect: [f32; 4],
+    /// Where it starts and ends along its line, and its baseline across it.
+    u0: f64,
+    u1: f64,
+    v: f64,
+    size: f64,
+    angle: f64,
+}
+
+/// Two glyphs further apart than this many font sizes are on separate lines:
+/// a column gap or a table cell, as main's GAP_SPLIT.
+const GAP_SPLIT: f64 = 1.2;
+/// A gap this many font sizes wide is a space where the PDF has none. Main's
+/// GAP_SPACE is 0.22 of the glyphs' drawn height, about half the font size
+/// for Latin text.
+const GAP_SPACE: f64 = 0.11;
+
+fn rtl(c: char) -> bool {
+    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
+}
+fn cjk(c: char) -> bool {
+    matches!(c as u32, 0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
+}
+
 #[derive(Default)]
 struct Plain {
-    text: String,
-    // Keep the previous run's end and baseline in page coordinates.
-    previous: Option<(f64, f64, f64)>,
+    letters: Vec<Letter>,
 }
 impl Plain {
-    fn append(&mut self, run: &str, x: f64, y: f64, size: f64, angle: f64, end: f64) {
-        let radians = angle.to_radians();
-        let along = |x: f64, y: f64| x * radians.cos() - y * radians.sin();
-        let baseline = x * radians.sin() + y * radians.cos();
-        if let Some((last, old, rotation)) = self.previous {
-            if (old - baseline).abs() > size * 0.55 || (rotation - angle).abs() > 1. {
-                self.text.push('\n');
-            } else if along(x, y) - last > size * 0.2
-                && !self.text.ends_with(char::is_whitespace)
-                && !run.starts_with(char::is_whitespace)
-            {
-                self.text.push(' ');
+    fn push(&mut self, letter: Letter) {
+        // A glyph drawn again over itself, as for fake bold or a shadow,
+        // reads once.
+        let close = |l: &Letter| {
+            l.text == letter.text
+                && (l.u0 - letter.u0).abs() < letter.size * 0.2
+                && (l.v - letter.v).abs() < letter.size * 0.2
+                && (l.angle - letter.angle).abs() < 1.
+        };
+        if self.letters.iter().rev().take(64).any(close) {
+            return;
+        }
+        self.letters.push(letter);
+    }
+    // Splits the glyphs into lines in content order: a new line where the
+    // baseline or direction changes, or across a wide gap.
+    fn lines(&self) -> Vec<Vec<usize>> {
+        let mut lines: Vec<Vec<usize>> = vec![];
+        for (i, l) in self.letters.iter().enumerate() {
+            let joins = lines.last().and_then(|line| line.last()).is_some_and(|&j| {
+                let p = &self.letters[j];
+                let size = p.size.max(l.size);
+                let gap = if l.text.chars().any(rtl) || p.text.chars().any(rtl) {
+                    (l.u0 - p.u1).abs().min((p.u0 - l.u1).abs())
+                } else {
+                    l.u0 - p.u1
+                };
+                // A mark or space drawn back at the other end of its line,
+                // as a right-to-left paragraph puts a sentence's full stop,
+                // stays on the line.
+                let mark = l
+                    .text
+                    .chars()
+                    .all(|c| c.is_whitespace() || c.is_ascii_punctuation());
+                (p.v - l.v).abs() <= size * 0.55
+                    && (p.angle - l.angle).abs() <= 1.
+                    && gap <= size * GAP_SPLIT
+                    && (l.u1 >= p.u0 - size * GAP_SPLIT || mark)
+            });
+            match lines.last_mut() {
+                Some(line) if joins => line.push(i),
+                _ => lines.push(vec![i]),
             }
         }
-        self.previous = Some((end, baseline, angle));
-        self.text.push_str(run);
+        lines
+    }
+    // A line's glyphs in reading order. A line with right-to-left letters
+    // reads from the right, with runs of Latin letters and digits kept left
+    // to right inside it.
+    fn order(&self, mut line: Vec<usize>) -> Vec<usize> {
+        if !line.iter().any(|&i| self.letters[i].text.chars().any(rtl)) {
+            return line;
+        }
+        line.sort_by(|&a, &b| self.letters[b].u0.total_cmp(&self.letters[a].u0));
+        let ltr = |i: usize| {
+            let t = &self.letters[i].text;
+            t.chars().any(|c| c.is_alphanumeric()) && !t.chars().any(rtl)
+        };
+        let mut out = Vec::with_capacity(line.len());
+        let mut k = 0;
+        while k < line.len() {
+            if !ltr(line[k]) {
+                out.push(line[k]);
+                k += 1;
+                continue;
+            }
+            // A run of left-to-right glyphs, with the marks and spaces
+            // between them.
+            let mut end = k + 1;
+            let mut last = k;
+            while end < line.len() {
+                if ltr(line[end]) {
+                    last = end;
+                } else if !self.letters[line[end]]
+                    .text
+                    .chars()
+                    .all(|c| c.is_whitespace() || c.is_ascii_punctuation())
+                {
+                    break;
+                }
+                end += 1;
+            }
+            out.extend(line[k..=last].iter().rev());
+            k = last + 1;
+        }
+        out
+    }
+    // Whether line `b` goes on the paragraph of line `a`, as main's
+    // breaksBefore: the next line down, close below, the same size, under it,
+    // not indented, and not after a short line that ends a sentence.
+    fn same_paragraph(&self, a: &[usize], b: &[usize], a_text: &str) -> bool {
+        let extent = |line: &[usize]| {
+            let l = |i: &usize| &self.letters[*i];
+            let u0 = line.iter().map(|i| l(i).u0).fold(f64::MAX, f64::min);
+            let u1 = line.iter().map(|i| l(i).u1).fold(f64::MIN, f64::max);
+            let h = line.iter().map(|i| l(i).size).fold(0., f64::max);
+            let v = line.iter().map(|i| l(i).v).sum::<f64>() / line.len().max(1) as f64;
+            (u0, u1, v, h, l(&line[0]).angle)
+        };
+        let (a0, a1, av, ah, aa) = extent(a);
+        let (b0, b1, bv, bh, ba) = extent(b);
+        let h = ah.min(bh);
+        let (a_top, a_bottom) = (av - ah * 0.8, av + ah * 0.2);
+        let b_top = bv - bh * 0.8;
+        let sentence = a_text.trim_end().ends_with([
+            '.', '!', '?', ':', ';', '。', '！', '？', '」', '』', '"', '”', ')',
+        ]);
+        (aa - ba).abs() <= 1.
+            && b_top >= a_bottom - h * 0.5
+            && b_top - a_bottom <= h * 0.6
+            && ah.max(bh) <= h * 1.15
+            && a1.min(b1) - a0.max(b0) >= (a1 - a0).min(b1 - b0) * 0.3
+            && b0 <= a0 + bh * 0.8
+            && !(a1 < b1 - bh * 3. && sentence)
+            && a_top.is_finite()
+    }
+    /// The page's text, and each glyph's byte range and box when `boxes`.
+    /// Line breaks inside a paragraph go in `joined`, with whether a hyphen
+    /// before them broke a word.
+    fn finish(
+        &self,
+        mut boxes: Option<&mut Vec<crate::pdf_selection::Glyph>>,
+        mut joined: Option<&mut Vec<(usize, bool)>>,
+    ) -> String {
+        let mut text = String::new();
+        let mut last: Option<(Vec<usize>, usize)> = None;
+        for line in self.lines() {
+            let ordered = self.order(line.clone());
+            if let Some((before, from)) = &last
+                && let Some(joined) = joined.as_deref_mut()
+                && self.same_paragraph(before, &line, &text[*from..])
+            {
+                let lower = self.letters[ordered[0]]
+                    .text
+                    .starts_with(char::is_lowercase);
+                let broken = lower
+                    && text.ends_with('-')
+                    && text[..text.len() - 1].ends_with(char::is_alphabetic);
+                joined.push((text.len(), broken));
+            }
+            let from = text.len() + usize::from(!text.is_empty());
+            last = Some((line, from));
+            let line = ordered;
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            let mut previous: Option<&Letter> = None;
+            for i in line {
+                let l = &self.letters[i];
+                if let Some(p) = previous {
+                    let back = l.text.chars().any(rtl) || p.text.chars().any(rtl);
+                    let gap = if back { p.u0 - l.u1 } else { l.u0 - p.u1 };
+                    let spaced = text.ends_with(char::is_whitespace)
+                        || l.text.starts_with(char::is_whitespace)
+                        || (p.text.chars().all(cjk) && l.text.chars().all(cjk));
+                    if gap > p.size.max(l.size) * GAP_SPACE && !spaced {
+                        text.push(' ');
+                    }
+                }
+                let at = text.len();
+                text.push_str(&l.text);
+                if let Some(glyphs) = boxes.as_deref_mut() {
+                    glyphs.push(crate::pdf_selection::Glyph {
+                        bytes: at..text.len(),
+                        rect: l.rect,
+                    });
+                }
+                previous = Some(l);
+            }
+        }
+        text
     }
 }
 impl<'a> pdf::Device<'a> for Layout {
@@ -52,8 +232,6 @@ impl<'a> pdf::Device<'a> for Layout {
         let mut text = String::new();
         let mut start = None;
         let mut end = 0.;
-        let mut last_y = 0.;
-        let base = self.selection.as_ref().map_or(0, |s| s.glyphs.len());
         for glyph in run.glyphs() {
             let [a, b, c, d, x, y] = (props.transform * glyph.transform()).as_coeffs();
             // The interpreter normalizes font outlines to 1000 units per em.
@@ -61,49 +239,54 @@ impl<'a> pdf::Device<'a> for Layout {
             let Some(unicode) = glyph.as_unicode() else {
                 continue;
             };
-            if ![x, y, size].iter().all(|n| n.is_finite()) {
+            if ![x, y, size, a, b].iter().all(|n| n.is_finite()) {
                 continue;
             }
-            start.get_or_insert((x, y, size, -b.atan2(a).to_degrees()));
+            let angle = -b.atan2(a).to_degrees();
+            start.get_or_insert((x, y, size, angle));
             end = x + size * 0.5;
-            last_y = y;
-            let pos = text.len();
-            match unicode {
-                BfString::Char(ch) => text.push(ch),
-                BfString::String(s) => text.push_str(&s),
+            let s = match unicode {
+                BfString::Char(ch) => ch.to_string(),
+                BfString::String(s) => s.to_string(),
+            };
+            if let Some(plain) = self.plain.as_mut() {
+                if s.is_empty() || s.chars().all(|c| c.is_control()) {
+                    continue;
+                }
+                let advance = (match &**glyph {
+                    pdf::font::Glyph::Outline(g) => g.advance_width(),
+                    pdf::font::Glyph::Type3(g) => g.advance_width(),
+                })
+                .unwrap_or(500.) as f64;
+                let g = crate::pdf_selection::Glyph::new(0..0, [a, b, c, d, x, y], advance);
+                let r = angle.to_radians();
+                let u0 = x * r.cos() - y * r.sin();
+                let width = if (0.01..=2.).contains(&advance) {
+                    advance * 1000.
+                } else if (2.0..=4000.).contains(&advance) {
+                    advance
+                } else {
+                    500.
+                };
+                plain.push(Letter {
+                    text: s,
+                    rect: g.rect,
+                    u0,
+                    u1: u0 + width * a.hypot(b),
+                    v: x * r.sin() + y * r.cos(),
+                    size,
+                    angle,
+                });
+            } else {
+                text.push_str(&s);
             }
-            if let Some(s) = &mut self.selection
-                && pos < text.len()
-                && a.is_finite()
-                && b.is_finite()
-            {
-                s.glyphs.push(crate::pdf_selection::Glyph::new(
-                    pos..text.len(),
-                    [a, b, c, d, x, y],
-                    (match &**glyph {
-                        pdf::font::Glyph::Outline(g) => g.advance_width(),
-                        pdf::font::Glyph::Type3(g) => g.advance_width(),
-                    })
-                    .unwrap_or(500.) as f64,
-                ));
-            }
+        }
+        if self.plain.is_some() {
+            return;
         }
         let Some((x, baseline, size, angle)) = start else {
             return;
         };
-        if let Some(plain) = self.plain.as_mut() {
-            let a = angle.to_radians();
-            let along_end = (end - size * 0.5) * a.cos() - last_y * a.sin() + size * 0.5;
-            plain.append(&text, x, baseline, size, angle, along_end);
-            if let Some(s) = &mut self.selection {
-                let offset = plain.text.len() - text.len();
-                for g in &mut s.glyphs[base..] {
-                    g.bytes.start += offset;
-                    g.bytes.end += offset;
-                }
-            }
-            return;
-        }
         if text.trim().is_empty() {
             return;
         }
@@ -227,13 +410,15 @@ pub fn page_text(doc: &hayro::hayro_syntax::Pdf, index: usize) -> crate::pdf_sel
         Default::default(),
     );
     let mut layout = Layout {
-        selection: Some(Default::default()),
         plain: Some(Default::default()),
         ..Default::default()
     };
     pdf::interpret_page(page, &mut ctx, &mut layout);
-    let mut selection = layout.selection.unwrap();
-    selection.text = layout.plain.unwrap().text;
+    let mut selection = crate::pdf_selection::PageText::default();
+    selection.text = layout
+        .plain
+        .unwrap_or_default()
+        .finish(Some(&mut selection.glyphs), Some(&mut selection.joined));
     selection
 }
 
@@ -275,7 +460,10 @@ pub fn pdf_text(doc: &hayro::hayro_syntax::Pdf) -> Result<String> {
             out.push_str("\n\n")
         }
         if let Some(plain) = layout.plain {
-            out.push_str(&plain.text)
+            // Paragraphs read as Copy gives them.
+            let mut page = crate::pdf_selection::PageText::default();
+            page.text = plain.finish(None, Some(&mut page.joined));
+            out.push_str(&page.copy(0..page.text.len()))
         }
         Ok(())
     })?;
@@ -422,5 +610,20 @@ mod tests {
         word.insert_text("Edited ");
         assert!(office_core::model::blocks_text(word.body()).contains("Edited "));
         Ok(())
+    }
+}
+#[cfg(test)]
+mod dump {
+    #[test]
+    #[ignore]
+    fn dump_text() {
+        let path = std::env::var("DUMP_PDF").unwrap();
+        let page: usize = std::env::var("DUMP_PAGE")
+            .unwrap_or("0".into())
+            .parse()
+            .unwrap();
+        let pdf = hayro::hayro_syntax::Pdf::new(std::fs::read(path).unwrap()).unwrap();
+        let t = super::page_text(&pdf, page);
+        println!("=====\n{}\n=====", t.text);
     }
 }

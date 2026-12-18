@@ -57,6 +57,13 @@ pub struct Finder {
     pub searching: bool,
 }
 
+impl Finder {
+    #[cfg(test)]
+    pub fn texts_kept(&self) -> usize {
+        self.texts.iter().flatten().count()
+    }
+}
+
 /// Lets go of the kept page text and any search in progress.
 pub fn forget<S: Surface>(p: &mut Picture<S>) {
     let f = &mut p.extra.find;

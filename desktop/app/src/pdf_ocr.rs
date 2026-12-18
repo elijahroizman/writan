@@ -20,7 +20,7 @@ use std::time::Duration;
 /// Pages checked for scans in one background batch.
 const CHECK_BATCH: usize = 16;
 /// Recognized text kept for one document.
-const WORD_BYTES: usize = 64 << 20;
+const WORD_BYTES: usize = 16 << 20;
 
 /// A page by its object and the size it is shown at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -63,6 +63,8 @@ pub struct Ocr {
     /// No recognition on this system.
     unavailable: bool,
     running: bool,
+    /// The document generation a finished run found nothing left to do in.
+    idle: Option<u64>,
     job: Option<Task<()>>,
     /// Scans read so far and in all, while reading goes on.
     pub progress: Option<(usize, usize)>,
@@ -373,6 +375,13 @@ enum Work {
     Check(Arc<Pdf>, Vec<(usize, PageKey)>),
     Read(Arc<Pdf>, usize, PageKey),
 }
+enum Next {
+    Work(Work),
+    /// Everything is checked and read in this document generation.
+    Done(u64),
+    /// The tab is in the background.
+    Pause,
+}
 enum Done {
     Checked(Vec<(PageKey, bool)>),
     Read(usize, PageKey, Result<Vec<Word>>),
@@ -390,8 +399,9 @@ impl Workspace {
         if !p.pdf() {
             return;
         }
+        let generation = p.generation;
         let ocr = &mut p.extra.ocr;
-        if ocr.running || ocr.unavailable {
+        if ocr.running || ocr.unavailable || ocr.idle == Some(generation) {
             return;
         }
         ocr.running = true;
@@ -401,8 +411,21 @@ impl Workspace {
             // The pages on screen are drawn first.
             executor.timer(Duration::from_millis(800)).await;
             loop {
-                let Ok(Some(work)) = this.update(cx, |a, _| a.ocr_next(id)) else {
-                    break;
+                let Ok(next) = this.update(cx, |a, _| a.ocr_next(id)) else {
+                    return;
+                };
+                let work = match next {
+                    Next::Work(work) => work,
+                    // Nothing left to read until the pages change.
+                    Next::Done(generation) => {
+                        let _ = this.update(cx, |a, _| {
+                            if let Some(p) = a.picture_by_id(id) {
+                                p.extra.ocr.idle = Some(generation);
+                            }
+                        });
+                        break;
+                    }
+                    Next::Pause => break,
                 };
                 let done = executor
                     .spawn(async move {
@@ -443,17 +466,20 @@ impl Workspace {
     }
     // The next page to check or read, nearest the current page. Reading
     // pauses while the tab is in the background.
-    fn ocr_next(&mut self, id: u64) -> Option<Work> {
+    fn ocr_next(&mut self, id: u64) -> Next {
         let Some(File::Other(n)) = self.tabs.get_mut(self.active) else {
-            return None;
+            return Next::Pause;
         };
         let Model::Picture(p) = &mut n.model else {
-            return None;
+            return Next::Pause;
         };
         if p.extra.id != id {
-            return None;
+            return Next::Pause;
         }
-        let pdf = p.document()?;
+        let Some(pdf) = p.document() else {
+            return Next::Pause;
+        };
+        let generation = p.generation;
         let here = p.page;
         let mut order = (0..p.count).collect::<Vec<_>>();
         order.sort_by_key(|i| i.abs_diff(here));
@@ -469,7 +495,7 @@ impl Workspace {
             .copied()
             .collect::<Vec<_>>();
         if !unchecked.is_empty() {
-            return Some(Work::Check(pdf, unchecked));
+            return Next::Work(Work::Check(pdf, unchecked));
         }
         let scans = keys
             .iter()
@@ -483,12 +509,11 @@ impl Workspace {
             .iter()
             .find(|(_, k)| !ocr.words.contains_key(k) && !ocr.gave_up.contains(k))
             .map(|&&(i, k)| (i, k));
-        let (i, k) = next?;
-        if ocr.bytes > WORD_BYTES {
-            return None;
-        }
+        let Some((i, k)) = next.filter(|_| ocr.bytes <= WORD_BYTES) else {
+            return Next::Done(generation);
+        };
         ocr.progress = Some((done, scans.len()));
-        Some(Work::Read(pdf, i, k))
+        Next::Work(Work::Read(pdf, i, k))
     }
     fn ocr_done(&mut self, id: u64, done: Done, cx: &mut Context<Self>) {
         let Some(p) = self.picture_by_id(id) else {
@@ -548,8 +573,8 @@ mod tests {
         assert_eq!(words.len(), 3);
         assert_eq!((words[1].2, words[2].2), (0, 1));
         let mut text = PageText {
-            glyphs: vec![],
             text: "7".into(),
+            ..Default::default()
         };
         let words = words
             .into_iter()

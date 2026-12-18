@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 // 100% on a 2x display is 3.4 million. Visible pages are always kept, even
 // when they alone exceed the cache limit.
 const MAX_PIXELS: f32 = 4.2e6;
-const CACHE_BYTES: usize = 64 << 20;
+const CACHE_BYTES: usize = 32 << 20;
 const PAGE_JOBS: usize = 3;
 const THUMB_JOBS: usize = 1;
 pub const THUMB_WIDTH: f32 = 155.;
@@ -759,6 +759,20 @@ impl Pages {
                     let at = e.position;
                     pinch.update(cx, |a, cx| a.page_zoom_by(factor, Some(at), w, cx));
                 });
+                // A text selection being dragged follows the pointer past
+                // the pages too, and scrolls near the edges.
+                if ws.read(cx).selecting() {
+                    let drag = ws.clone();
+                    w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                        if phase == DispatchPhase::Bubble
+                            && e.dragging()
+                            && !b.contains(&e.position)
+                        {
+                            let at = e.position;
+                            drag.update(cx, |a, cx| a.pdf_drag(at, e.modifiers.shift, w, cx));
+                        }
+                    });
+                }
                 ws.update(cx, |a, cx| a.pdf_tick(b, w, cx));
             },
         )
@@ -882,6 +896,11 @@ impl Workspace {
                 }
             }
         }));
+    }
+    fn selecting(&self) -> bool {
+        use crate::pdf_view::Gesture;
+        matches!(self.tabs.get(self.active), Some(File::Other(n)) if matches!(&n.model,
+            Model::Picture(p) if matches!(p.view.gesture, Some(Gesture::Select | Gesture::Highlight))))
     }
     // Near or past the top or bottom of the view, a text selection being
     // dragged scrolls the pages and follows the pointer, as on main.
@@ -1225,7 +1244,7 @@ mod tests {
         let p = letter_pdf(1);
         let mut pages = Pages::new(400);
         pages.sync(&p, 1.);
-        // 2000 x 2000 pixels is 16 MB, so the limit holds four.
+        // 2000 x 2000 pixels is 16 MB, so the limit holds two.
         for page in 0..40 {
             pages.frame += 2;
             pages.insert(Key { page, width: 2000 }, (612., 792.), bitmap(2000, 2000));

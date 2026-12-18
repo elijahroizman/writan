@@ -39,6 +39,9 @@ impl Glyph {
 pub struct PageText {
     pub glyphs: Vec<Glyph>,
     pub text: String,
+    /// Line breaks inside a paragraph, by byte offset, and whether a hyphen
+    /// before each broke a word.
+    pub joined: Vec<(usize, bool)>,
 }
 impl PageText {
     // The glyph nearest a point, and whether the point is past its middle.
@@ -98,25 +101,39 @@ impl PageText {
         let line_end = |at: usize| text[at..].find('\n').map_or(text.len(), |j| j + at);
         let (mut start, mut end) = (line_start(g.bytes.start), line_end(g.bytes.end));
         if clicks >= 4 {
-            let lines = text.split('\n').collect::<Vec<_>>();
-            let long = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
-            let ends = |l: &str| l.trim().is_empty() || l.chars().count() * 10 < long * 7;
-            while start > 0 {
-                let before = line_start(start - 1);
-                if ends(&text[before..start - 1]) {
-                    break;
-                }
-                start = before;
+            let joins = |at: usize| self.joined.binary_search_by_key(&at, |j| j.0).is_ok();
+            while start > 0 && joins(start - 1) {
+                start = line_start(start - 1);
             }
-            while end < text.len() && !ends(&text[line_start(end)..end]) {
-                let next = line_end(end + 1);
-                if text[end + 1..next].trim().is_empty() {
-                    break;
-                }
-                end = next;
+            while end < text.len() && joins(end) {
+                end = line_end(end + 1);
             }
         }
         Some(start..end)
+    }
+    /// The text of a byte range as Copy gives it, as main's textOf: the lines
+    /// of a paragraph joined by spaces, a word broken across lines by a
+    /// hyphen put back together, and paragraphs on lines of their own.
+    pub fn copy(&self, range: Range<usize>) -> String {
+        let mut out = String::with_capacity(range.len());
+        let mut at = range.start;
+        let first = self.joined.partition_point(|j| j.0 < range.start);
+        for &(offset, broken) in &self.joined[first..] {
+            if offset >= range.end {
+                break;
+            }
+            let mut part = &self.text[at..offset];
+            if broken && part.ends_with('-') {
+                part = &part[..part.len() - 1];
+            }
+            out.push_str(part.trim_end_matches(' '));
+            if !broken {
+                out.push(' ');
+            }
+            at = offset + 1;
+        }
+        out.push_str(&self.text[at.min(range.end)..range.end]);
+        out
     }
     /// The word or line around a point, for double and triple clicks.
     #[cfg(test)]
@@ -260,6 +277,24 @@ impl Folded {
                     }
                 }
             }
+            // A ligature reads as its letters.
+            let letters = match c {
+                '\u{fb00}' => "ff",
+                '\u{fb01}' => "fi",
+                '\u{fb02}' => "fl",
+                '\u{fb03}' => "ffi",
+                '\u{fb04}' => "ffl",
+                '\u{fb05}' | '\u{fb06}' => "st",
+                _ => "",
+            };
+            if !letters.is_empty() {
+                for l in letters.chars() {
+                    chars.push(l);
+                    spans.push((at, end));
+                }
+                i += 1;
+                continue;
+            }
             match fold(c) {
                 None => {}
                 Some(' ') => {
@@ -284,7 +319,8 @@ impl Folded {
     /// The query folded the same way, without spaces at its ends.
     pub fn query(query: &str) -> Vec<char> {
         let mut out: Vec<char> = vec![];
-        for c in query.trim().chars().filter_map(fold) {
+        let plain = Folded::new(query.trim());
+        for c in plain.chars {
             if !(c == ' ' && out.last() == Some(&' ')) {
                 out.push(c);
             }
@@ -336,6 +372,7 @@ mod tests {
         assert_eq!(find_all("exam-\nple", "example", 10), [0..9]);
         assert_eq!(find_all("ΟΔΟΣ", "οδος", 10).len(), 1);
         assert_eq!(find_all("non-stop", "nonstop", 10).len(), 0);
+        assert_eq!(find_all("di\u{fb03}cult", "difficult", 10), [0..9]);
         assert!(find_all("abc", "  ", 10).is_empty());
         assert_eq!(find_all("aaaa", "aa", 10), [0..2, 2..4]);
         assert_eq!(find_all("aaaa", "aa", 1).len(), 1);
@@ -359,6 +396,7 @@ mod tests {
                 },
             ],
             text: "ﬁa\né".into(),
+            joined: vec![],
         }
     }
     #[test]
@@ -379,6 +417,7 @@ mod tests {
                 })
                 .collect(),
             text: "Hi, you.".into(),
+            joined: vec![],
         };
         assert_eq!(words.around([5., 5.], 2), Some(0..2));
         assert_eq!(words.around([25., 5.], 2), Some(2..3));

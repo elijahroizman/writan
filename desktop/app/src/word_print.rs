@@ -52,8 +52,16 @@ impl Workspace {
                 .to_string_lossy()
                 .into_owned(),
         };
-        let result = tab
-            .export_pdf(&mut Host(w.text_system().clone()))
+        // A PDF opened with its password prints without asking for it again.
+        let pdf = match &*tab {
+            File::Other(n) => match &n.model {
+                crate::Model::Picture(p) if p.pdf() => Some(p.print_bytes()),
+                _ => None,
+            },
+            File::Word(_) => None,
+        };
+        let result = pdf
+            .unwrap_or_else(|| tab.export_pdf(&mut Host(w.text_system().clone())))
             .and_then(|pdf| print_file(&std::env::temp_dir(), &title, &pdf));
         match result {
             Ok(path) => cx.open_with_system(&path),

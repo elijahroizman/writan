@@ -81,7 +81,7 @@ impl<S: Surface> Picture<S> {
                 if !out.is_empty() {
                     out.push_str("\n\n");
                 }
-                out.push_str(&text.text[range]);
+                out.push_str(&text.copy(range));
             }
         }
         (!out.is_empty()).then_some(out)
@@ -193,5 +193,67 @@ impl<S: Surface> Picture<S> {
     pub fn clear_hits(&mut self) {
         self.hits = Arc::new([]);
         self.hit = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::pdf_selection::Spot;
+    use crate::picture::Picture;
+    use std::sync::Arc;
+
+    fn pdf(pages: &[&str]) -> Arc<[u8]> {
+        let mut word = crate::Tab::blank();
+        for (i, text) in pages.iter().enumerate() {
+            if i > 0 {
+                word.doc.page_break();
+            }
+            word.doc.insert_text(text);
+        }
+        word.pdf(&mut office_engine::measure::FixedMeasurer::default())
+            .unwrap()
+            .into()
+    }
+
+    #[test]
+    fn clicks_pick_words_and_lines_and_drags_keep_them_whole() {
+        let mut p = Picture::<Vec<u8>>::tab("pdf", pdf(&["Alpha beta gamma", "Delta"])).unwrap();
+        let glyphs = |p: &mut Picture<Vec<u8>>, page| {
+            let t = p.page_text(page).unwrap();
+            t.glyphs.iter().map(|g| g.rect).collect::<Vec<_>>()
+        };
+        let g = glyphs(&mut p, 0);
+        let centre = |r: [f32; 4]| [(r[0] + r[2]) / 2., (r[1] + r[3]) / 2.];
+        // A double click in "beta" picks the word.
+        p.select_at(0, centre(g[7]), 2, false);
+        assert_eq!(p.copied().as_deref(), Some("beta"));
+        // Dragging into "gamma" grows by whole words.
+        p.select_at(0, centre(g[12]), 1, true);
+        assert_eq!(p.copied().as_deref(), Some("beta gamma"));
+        // Dragging back before the word keeps "beta" whole.
+        p.select_at(0, centre(g[1]), 1, true);
+        assert_eq!(p.copied().as_deref(), Some("Alpha beta"));
+        // A triple click picks the line; a drag to the next page crosses it.
+        p.select_at(0, centre(g[3]), 3, false);
+        assert_eq!(p.copied().as_deref(), Some("Alpha beta gamma"));
+        let d = glyphs(&mut p, 1);
+        p.select_at(1, centre(d[2]), 1, true);
+        assert_eq!(p.copied().as_deref(), Some("Alpha beta gamma\n\nDelta"));
+        // A single click then Shift-click extends by characters.
+        p.select_at(0, [g[0][0] - 1., centre(g[0])[1]], 1, false);
+        p.select_at(0, [g[4][2] + 0.5, centre(g[4])[1]], 1, true);
+        assert_eq!(p.copied().as_deref(), Some("Alpha"));
+        assert_eq!(p.selection.unwrap().anchor, Spot { page: 0, offset: 0 });
+    }
+
+    #[test]
+    fn find_matches_across_pages_and_keeps_text_for_the_next_search() {
+        let mut p =
+            Picture::<Vec<u8>>::tab("pdf", pdf(&["It’s due – soon", "its due - soon"])).unwrap();
+        assert_eq!(p.find("IT'S DUE - SOON"), 1);
+        assert_eq!(p.find("due - soon"), 2);
+        assert!(p.extra.find.texts_kept() == 2);
+        p.show_hit(1).unwrap();
+        assert_eq!((p.page, p.copied().as_deref()), (1, Some("due - soon")));
     }
 }
