@@ -62,15 +62,18 @@ pub fn text_button(
     look: Look,
     disabled: bool,
 ) -> Stateful<Div> {
+    let label: SharedString = label.into();
     let b = row()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label.clone())
         .h(px(28.))
         .px(px(11.))
         .gap(px(6.))
         .rounded(px(7.))
         .justify_center()
         .flex_none()
-        .child(label.into());
+        .child(label);
     let b = match look {
         Look::Primary => b.bg(tc().accent).text_color(tc().accent_fg),
         Look::Plain => b.bg(tc().field).text_color(tc().fg),
@@ -189,6 +192,8 @@ impl Workspace {
                 && live.is_some_and(|l| self.collab.chat_shown.as_deref() == Some(&l.client));
             let mut faces = row()
                 .id("share-faces")
+                .role(Role::Button)
+                .aria_label("People and chat")
                 .h(px(28.))
                 .px(px(6.))
                 .rounded(px(7.))
@@ -228,6 +233,8 @@ impl Workspace {
         bar = bar.child(
             row()
                 .id("share-button")
+                .role(Role::Button)
+                .aria_label("Share")
                 .h(px(28.))
                 .px(px(11.))
                 .rounded(px(7.))
@@ -614,6 +621,8 @@ impl Workspace {
             .shadow_lg()
             .occlude()
             .id("share-panel")
+            .role(Role::Dialog)
+            .aria_label("Share")
             .overflow_y_scroll()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         let error = panel.error.clone();
@@ -775,6 +784,8 @@ impl Workspace {
                 row().px(px(6.)).pt(px(6.)).pb(px(2.)).child(
                     row()
                         .id("share-stop")
+                        .role(Role::Button)
+                        .aria_label(if host { "Stop sharing" } else { "Leave" })
                         .h(px(30.))
                         .px(px(8.))
                         .gap(px(8.))
@@ -854,6 +865,8 @@ impl Workspace {
                     .child(
                         row()
                             .id("share-join")
+                            .role(Role::Button)
+                            .aria_label("Join a shared document")
                             .gap(px(6.))
                             .text_size(px(12.))
                             .text_color(tc().fg_muted)

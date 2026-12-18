@@ -221,6 +221,8 @@ impl Workspace {
                     Some(
                         div()
                             .id(("unshare", i))
+                            .role(Role::Button)
+                            .aria_label("Stop sharing this folder")
                             .size(px(24.))
                             .flex()
                             .items_center()

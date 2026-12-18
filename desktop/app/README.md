@@ -155,18 +155,19 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   later, as main's progressive open does.
 - Word's own modules start with `word_`. `src/word_commands.rs` holds the
   typed `WordCommand`s. `src/word_inspector.rs` draws the inspector, whose
-  sections people can reorder and hide. `src/word_equation.rs` is the
-  equation editor with its preview, `src/word_composer.rs` the comment and
+  sections people can reorder and hide. `src/equation.rs` is the
+  equation editor with its preview, for Word and Slides, `src/word_composer.rs` the comment and
   reply boxes, and `src/word_history.rs` version history, one paragraph's
   history and the last-change tip. `src/word_print.rs` prints through the
   xdg print portal on Linux, `PrintDlgW` and GDI on Windows, and PDFKit on
   macOS. Shared documents send and draw each person's caret (`src/sharing.rs`).
-- A Word picture opens in the Images editor in a tab with no file
+- A Word or slide picture opens in the Images editor in a tab with no file
   (`src/word_picture.rs`). Saving that tab puts the picture back into the
-  document through `WordView::replace_media`, as one change that undo takes
-  back. The tab finds its document by the address of its `Tab` and checks the
-  picture's bytes before it writes, so a closed or replaced document is never
-  written to.
+  document through `replace_media`, as one change that undo takes back; on a
+  deck, every slide that shows it changes. The tab finds its document by the
+  address of its tab and checks the picture's bytes before it writes, so a
+  closed or replaced document is never written to. Its autosave chip says
+  "Save to <document>", or "In <document>" once saved.
 - In dark mode, Word pages are drawn dark (`src/word_dark.rs`, a port of
   main's `pageColorMap.ts`). Only `paint.rs` maps the colors, so print, PDF
   export, saving and sharing keep the real ones. The OS appearance decides
@@ -185,10 +186,9 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   canvas, handles, gestures and zoom, `src/slides_keys.rs` keys and input
   methods, `src/slides_ui.rs` the strip, inspector and menus, and
   `src/presentation.rs` with `src/slides_builds.rs` the slideshow. Cropping,
-  spelling, per-slide history, the layout check and the equation editor
-  each have a module of their own (`src/slides_crop.rs`,
-  `src/slides_spelling.rs`, `src/slides_history.rs`, `src/slides_check.rs`,
-  `src/slides_equation.rs`).
+  spelling, per-slide history and the layout check each have a module of
+  their own (`src/slides_crop.rs`, `src/slides_spelling.rs`,
+  `src/slides_history.rs`, `src/slides_check.rs`).
 - `src/paint_transform.rs` paints turned and flipped display groups through
   an affine map: glyphs turn with writan-gpui's `paint_glyph_transformed`,
   and a turned picture is drawn once on the CPU and kept in a cache of at
@@ -201,9 +201,24 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   and gestures, and `src/pdf_ui.rs` draws them over each page.
 - Pictures replay their edits over the decoded pixels (`src/image_edit.rs`).
   `src/picture_ocr.rs` reads their words for Find and Recognize text.
-  `Workspace::edit_picture` opens another document's picture and hands the
+  `Workspace::edit_picture_bytes` opens a Markdown note's picture and hands the
   edited bytes back. Linux decodes HEIC and AVIF with libheif when it is
-  installed.
+  installed. Pictures opened together are one set (`src/image_set.rs`): one
+  tab, a sidebar of thumbnails in the order Export as PDF puts them, and
+  small copies of pictures over 1 MP, freed when they close.
+- Sharing (`src/sharing.rs`, `src/share_ui.rs`) hosts a Word document,
+  presentation or workbook through the relay in `desktop/services`, with the
+  Share panel, the Join dialog, requests, arrivals and lost changes. AI agents
+  (`src/agents.rs` and its `agent_*.rs` modules) answer the MCP server's tool
+  calls natively, each agent editing its own copy through the same relay.
+  `src/agent_ask.rs` is the Ask box, and `src/settings_ai.rs`,
+  `src/settings_computers.rs` and `src/settings_latex.rs` are those Settings
+  sections.
+- `src/version_panel.rs` is version history for every kind but Word, drawn
+  from each version's PDF export, and `src/range_history.rs` one range of
+  cells' history in the workbook's inspector. `src/convert_dialog.rs` is the
+  Convert and Bundle PDF dialogs, and `src/render_report.rs` the consented
+  rendering report.
 - Markdown, plain text and TeX source use the editor from `gpui-component`.
   `src/source.rs` reads and writes text files as main's `textcodec.ts` does:
   UTF-8 with or without a byte-order mark, UTF-16 and UTF-32 with one, and
@@ -226,7 +241,7 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   source, `src/tex_prose.rs` finds the prose to spell check, and
   `src/tex_ui.rs` draws the tab, the engine menu and the install offer.
 - `desktop/services` holds platform integration: the command line, file
-  dialogs, sharing and pairing, OCR, updates, themes and plugins.
+  dialogs, sharing and pairing, OCR, updates, themes and TeX.
   `desktop/history` stores file versions, and `desktop/spelling` wraps the
   platform spell checkers.
 - `src/recovery.rs` writes recovery copies of unsaved tabs two seconds after
@@ -260,10 +275,8 @@ on `main` with real files before a release.
 
 - Word: authorship, advanced object layout, complex scripts, IME and
   accessibility need wider coverage.
-- Sheets: range history opens as a menu of versions rather than a side panel
-  with a preview and timeline.
 - Slides: video links play in the browser, since the app has no web view.
-  Pictures can't open in the Images editor yet. Flip and cube transitions
+  Flip and cube transitions
   squeeze the slide flat rather than turning it in perspective, circle
   uncovers in strips and dissolve in squares.
 - PDF: field and text-box text is Latin only (Helvetica). Multi-select list
@@ -278,7 +291,11 @@ on `main` with real files before a release.
   gives plain text, because GPUI's clipboard carries no HTML. Source headings
   are bold but not larger, as the code editor has one font size.
 - Sharing: pairing across networks, conflicts, reconnects and browser guests
-  need testing.
+  need testing. Agents' `view_document` draws the document from its PDF
+  export with id labels, not a screenshot of the window, and the Ask box is
+  one line.
+- Rendering reports send a picture of the page drawn from its PDF export,
+  since GPUI can't capture its own window.
 - Installers, upgrades, keyboard behavior and accessibility need testing on
   real hardware for each platform.
 - Excel links embed the workbook path, and refresh needs the source workbook to

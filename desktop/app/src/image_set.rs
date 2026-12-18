@@ -652,6 +652,9 @@ impl Workspace {
                     let after = drag.is_some_and(|d| d.to == count && j + 1 == count);
                     col()
                         .id(("image-set-item", j))
+                        .role(Role::ListItem)
+                        .aria_label(SharedString::from(title.clone()))
+                        .aria_selected(on)
                         .group("image-set-item")
                         .relative()
                         .w_full()
@@ -692,6 +695,8 @@ impl Workspace {
                         .child(
                             div()
                                 .id(("image-set-close", j))
+                                .role(Role::Button)
+                                .aria_label(SharedString::from(format!("Close {title}")))
                                 .absolute()
                                 .top(px(10.))
                                 .right(px(10.))
@@ -816,6 +821,8 @@ impl Workspace {
                 div().p(px(8.)).child(
                     row()
                         .id("export-image-set")
+                        .role(Role::Button)
+                        .aria_label("Export as PDF")
                         .h(px(32.))
                         .w_full()
                         .gap(px(6.))

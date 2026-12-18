@@ -465,6 +465,8 @@ impl Workspace {
                         .child(
                             div()
                                 .id("ask-settings")
+                                .role(gpui::Role::Button)
+                                .aria_label("Open Settings")
                                 .text_color(tc().accent)
                                 .cursor_pointer()
                                 .child("Open Settings")
@@ -489,6 +491,9 @@ impl Workspace {
                         pick = pick.child(
                             div()
                                 .id(SharedString::from(format!("ask-{a}")))
+                                .role(gpui::Role::Button)
+                                .aria_label(agent.name)
+                                .aria_selected(on)
                                 .size(px(28.))
                                 .flex()
                                 .items_center()
@@ -536,6 +541,8 @@ impl Workspace {
                     .child(
                         div()
                             .id("ask-send")
+                            .role(gpui::Role::Button)
+                            .aria_label("Send")
                             .size(px(28.))
                             .flex()
                             .items_center()
@@ -620,6 +627,8 @@ impl Workspace {
                             .child(
                                 div()
                                     .id(SharedString::from(format!("ask-note-{id}")))
+                                    .role(gpui::Role::Button)
+                                    .aria_label("Stop")
                                     .size(px(24.))
                                     .flex()
                                     .items_center()

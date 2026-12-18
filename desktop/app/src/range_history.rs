@@ -328,6 +328,8 @@ impl Workspace {
                     .child(
                         div()
                             .id("Close range history")
+                            .role(Role::Button)
+                            .aria_label("Close range history")
                             .cursor_pointer()
                             .px(px(6.))
                             .rounded(px(6.))
@@ -349,6 +351,8 @@ impl Workspace {
                 card = card.child(
                     div()
                         .id("Check again")
+                        .role(Role::Button)
+                        .aria_label("Check again")
                         .h(px(28.))
                         .px(px(10.))
                         .flex()
@@ -532,6 +536,8 @@ impl Workspace {
                         .child(
                             div()
                                 .id("Restore range")
+                                .role(Role::Button)
+                                .aria_label("Restore range")
                                 .h(px(30.))
                                 .px(px(12.))
                                 .flex()
