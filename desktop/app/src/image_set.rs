@@ -144,7 +144,7 @@ fn images_pdf(images: Vec<(Vec<u8>, &str)>) -> Result<Vec<u8>> {
     let mut pages = Vec::new();
     let mut media = HashMap::new();
     for (n, (bytes, mime)) in images.into_iter().enumerate() {
-        let (width, height) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        let (width, height) = image::ImageReader::new(std::io::Cursor::new(&bytes[..]))
             .with_guessed_format()?
             .into_dimensions()?;
         let key = format!("image{n}");

@@ -346,7 +346,9 @@ pub fn recognize_words(gray: &image::GrayImage) -> Result<Vec<(String, [f32; 4],
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let input = tempfile::Builder::new().suffix(".png").tempfile()?;
-        gray.save(input.path())?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        gray.write_to(&mut png, image::ImageFormat::Png)?;
+        std::fs::write(input.path(), png.into_inner())?;
         let langs = chosen().join("+");
         let mut tesseract = std::process::Command::new("tesseract");
         tesseract.arg(input.path()).arg("stdout");

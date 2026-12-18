@@ -56,7 +56,9 @@ pub(super) fn recognize_text(bytes: &[u8]) -> Result<String> {
     #[cfg(not(any(windows, target_os = "macos")))]
     let text = {
         let input = tempfile::Builder::new().suffix(".png").tempfile()?;
-        pixels.save(input.path())?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        pixels.write_to(&mut png, image::ImageFormat::Png)?;
+        std::fs::write(input.path(), png.into_inner())?;
         let output = std::process::Command::new("tesseract")
             .arg(input.path())
             .arg("stdout")

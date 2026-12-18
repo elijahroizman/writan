@@ -213,9 +213,12 @@ fn read(image: &RgbaImage) -> Result<Vec<Word>> {
 #[cfg(not(any(windows, target_os = "macos")))]
 fn read(image: &RgbaImage) -> Result<Vec<Word>> {
     let input = tempfile::Builder::new().suffix(".png").tempfile()?;
+    // PNG through the same in-memory encoder as the app's other pictures.
+    let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(image.clone())
         .into_luma8()
-        .save(input.path())?;
+        .write_to(&mut png, image::ImageFormat::Png)?;
+    std::fs::write(input.path(), png.into_inner())?;
     let output = std::process::Command::new("tesseract")
         .arg(input.path())
         .arg("stdout")

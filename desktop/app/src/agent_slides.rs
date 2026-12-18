@@ -960,7 +960,7 @@ pub fn run(
             let crop: [f64; 4];
             if let Some(fit) = fit.filter(|f| *f == "fill" || *f == "fit") {
                 let size = v.media(&media).and_then(|b| {
-                    image::ImageReader::new(std::io::Cursor::new(b.to_vec()))
+                    image::ImageReader::new(std::io::Cursor::new(&b[..]))
                         .with_guessed_format()
                         .ok()?
                         .into_dimensions()

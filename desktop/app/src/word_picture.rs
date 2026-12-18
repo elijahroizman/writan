@@ -34,7 +34,7 @@ pub fn prepare(bytes: Vec<u8>, max_width: u32) -> Result<Picture> {
         _ => bail!("Choose a PNG, JPEG, GIF, WebP, BMP or TIFF picture"),
     };
     let (width, height) =
-        image::ImageReader::with_format(Cursor::new(&bytes), format).into_dimensions()?;
+        image::ImageReader::with_format(Cursor::new(&bytes[..]), format).into_dimensions()?;
     // Animated GIFs keep every frame.
     if let Some(mime) = keep
         && (width <= max_width || format == ImageFormat::Gif)
