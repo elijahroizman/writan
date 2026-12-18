@@ -1,7 +1,15 @@
 // Pictures going into a Word document, from a file or the clipboard. As on
 // main, one far wider than twice the text (a phone photo) is scaled down to
 // that: it still shows sharp, and the saved file is a fraction of the size.
+//
+// A document's picture also opens in the Images editor, as main's
+// src/lib/editPicture.ts does. It opens in a tab of its own that has no
+// file. Saving that tab (Ctrl+S, or Save when it closes) puts the edited
+// picture back into the document as one change, which the document's undo
+// takes back whole. The picture is never written anywhere else.
+use crate::{File, Workspace};
 use anyhow::{Result, bail};
+use gpui::{Context, PromptLevel, Window};
 use image::{ImageFormat, imageops::FilterType};
 use std::io::Cursor;
 
@@ -69,11 +77,362 @@ impl crate::document::Tab {
         2 * if text > 0 { text as u32 } else { 624 }
     }
 
+    /// The selected picture, unless it's a linked Excel chart, which is drawn
+    /// again from its workbook, so editing it would be lost.
+    pub fn editable_picture(&self) -> Option<office_word::view::ImageState> {
+        let state = self.doc.state();
+        state
+            .image
+            .filter(|_| state.link_tag.is_none() && self.crop.is_none())
+    }
+
     pub fn insert_picture(&mut self, bytes: Vec<u8>) -> Result<()> {
         let p = prepare(bytes, self.picture_limit())?;
         self.doc
             .insert_image(p.bytes, p.mime, p.width.into(), p.height.into());
         Ok(())
+    }
+}
+
+/// What ties a picture tab to the Word document it came out of.
+pub struct Owner {
+    /// The document's tab, by the address of its `Tab`, which stays put while
+    /// the tab is open. Picture tabs close before their document does.
+    pub doc: usize,
+    /// Every media id the picture has had in the document, newest last, with
+    /// its height over width and a digest of its bytes there. Undo in the
+    /// document can bring back an older one, so saving looks for each in
+    /// turn. The digest makes sure it's still the same picture: a document
+    /// replaced in its tab (a restored version) leaves this address free for
+    /// another one.
+    pub versions: Vec<(String, Option<f64>, blake3::Hash)>,
+}
+
+/// A picture's bytes in the document, by media id. Pictures read into the
+/// model are media; floating ones are drawn straight from their part.
+fn media(t: &crate::document::Tab, id: &str) -> Option<std::sync::Arc<[u8]>> {
+    let model = &t.doc.doc;
+    model
+        .media_bytes(id)
+        .ok()
+        .or_else(|| model.package.as_ref()?.part_arc(id).ok())
+}
+
+impl Owner {
+    /// Puts the edited picture `bytes` in place of this picture in document
+    /// `t`, as one change. Answers false when `t` no longer has it.
+    pub fn put_back(&mut self, t: &mut crate::document::Tab, bytes: std::sync::Arc<[u8]>) -> bool {
+        let content_type = if image::guess_format(&bytes).ok() == Some(ImageFormat::Jpeg) {
+            "image/jpeg"
+        } else {
+            "image/png"
+        };
+        let shape = aspect(&bytes);
+        t.stamp();
+        let now = self.versions.iter().rev().find_map(|(was, old, digest)| {
+            if media(t, was).is_none_or(|b| blake3::hash(&b) != *digest) {
+                return None;
+            }
+            // Cropped or turned: each copy keeps its width and takes the new shape.
+            let reshape = shape.zip(*old).filter(|(new, old)| new != old).map(|s| s.0);
+            t.doc
+                .replace_media(was, bytes.clone(), content_type, reshape)
+        });
+        let Some(now) = now else { return false };
+        self.versions.push((now, shape, blake3::hash(&bytes)));
+        true
+    }
+}
+
+fn key(t: &crate::document::Tab) -> usize {
+    std::ptr::from_ref(t) as usize
+}
+
+/// Height over width, when the bytes say.
+fn aspect(bytes: &[u8]) -> Option<f64> {
+    let (w, h) = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    (w > 0 && h > 0).then(|| f64::from(h) / f64::from(w))
+}
+
+/// Main's photo formats, which open as JPEG when they have no transparency.
+const PHOTOS: [ImageFormat; 3] = [ImageFormat::Jpeg, ImageFormat::WebP, ImageFormat::Avif];
+
+fn encode(img: &image::DynamicImage, photo: bool) -> Result<(Vec<u8>, &'static str)> {
+    let mut out = Vec::new();
+    let opaque = !img.color().has_alpha() || img.to_rgba8().pixels().all(|p| p.0[3] == 255);
+    if photo && opaque {
+        // Main encodes at 0.92.
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92)
+            .encode_image(&img.to_rgb8())?;
+        Ok((out, "jpg"))
+    } else {
+        img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)?;
+        Ok((out, "png"))
+    }
+}
+
+/// The picture as the Images editor opens it, with its extension: PNG and
+/// JPEG as they are, anything else as PNG, or as JPEG when it's an opaque
+/// photo. `drawing` draws an SVG, which a metafile becomes first.
+pub fn editable(
+    bytes: &[u8],
+    content_type: &str,
+    drawing: impl FnOnce(&[u8]) -> Result<image::RgbaImage>,
+) -> Result<(Vec<u8>, &'static str)> {
+    let format = image::guess_format(bytes).ok();
+    match format {
+        Some(ImageFormat::Png) => return Ok((bytes.to_vec(), "png")),
+        Some(ImageFormat::Jpeg) => return Ok((bytes.to_vec(), "jpg")),
+        _ => {}
+    }
+    let svg = match content_type {
+        "image/x-emf" | "image/x-wmf" | "image/emf" | "image/wmf" => Some(
+            office_images_wasm::convert_metafile_bytes(bytes)
+                .map_err(|_| anyhow::anyhow!("Invalid metafile"))?
+                .svg,
+        ),
+        "image/svg+xml" => Some(bytes.to_vec()),
+        _ => None,
+    };
+    if let Some(svg) = svg {
+        return encode(&drawing(&svg)?.into(), false);
+    }
+    if matches!(content_type, "image/heic" | "image/heif") {
+        let photo = writan_services::remote::client::block(writan_services::heic::decode_heic(
+            bytes.to_vec(),
+        ))
+        .map_err(anyhow::Error::msg)?;
+        let rgba = image::RgbaImage::from_raw(photo.width, photo.height, photo.rgba)
+            .ok_or_else(|| anyhow::anyhow!("Invalid HEIC dimensions"))?;
+        return encode(&rgba.into(), true);
+    }
+    let img = crate::picture::decode(bytes)?;
+    encode(&img, format.is_some_and(|f| PHOTOS.contains(&f)))
+}
+
+/// An SVG drawn at twice its size, as GPUI draws one on screen.
+fn draw_svg(svg: &[u8], cx: &gpui::App) -> Result<image::RgbaImage> {
+    let image = cx
+        .svg_renderer()
+        .render_single_frame(svg, 1.)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let size = image.size(0);
+    let mut data = image
+        .as_bytes(0)
+        .ok_or_else(|| anyhow::anyhow!("Empty drawing"))?
+        .to_vec();
+    // GPUI keeps BGRA.
+    for pixel in data.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2)
+    }
+    image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, data)
+        .ok_or_else(|| anyhow::anyhow!("Invalid drawing"))
+}
+
+impl Workspace {
+    /// The picture tab out of the document `doc` showing its picture `media`.
+    fn picture_tab(&self, doc: usize, media: Option<&str>) -> Option<usize> {
+        self.tabs.iter().position(|f| {
+            matches!(f, File::Other(n) if n.owner.as_ref().is_some_and(|o| o.doc == doc
+                && media.is_none_or(|m| o.versions.last().is_some_and(|v| v.0 == m))))
+        })
+    }
+
+    /// Opens the selected picture in the Images editor, or the tab it is
+    /// already open in. A linked Excel chart is drawn again from its
+    /// workbook, so it can't be edited.
+    pub fn edit_picture(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.dragging = false;
+        let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) else {
+            return;
+        };
+        t.gesture = None;
+        let Some(image) = t.editable_picture() else {
+            return;
+        };
+        let doc = key(t);
+        let bytes = media(t, &image.media);
+        let model = &t.doc.doc;
+        let package = model.package.as_ref();
+        let content_type = model
+            .media(&image.media)
+            .map(|m| m.content_type.clone())
+            .or_else(|| package?.content_type(&image.media).map(str::to_owned))
+            .unwrap_or_default();
+        let title = std::path::Path::new(&t.name)
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        // A second Edit shows the tab it's open in.
+        if let Some(i) = self.picture_tab(doc, Some(&image.media)) {
+            return self.activate(i, w, cx);
+        }
+        let Some((Ok((edit, ext)), digest)) = bytes.map(|b| {
+            (
+                editable(&b, &content_type, |svg| draw_svg(svg, cx)),
+                blake3::hash(&b),
+            )
+        }) else {
+            self.status = "Writan can’t edit this picture.".into();
+            return cx.notify();
+        };
+        let shape = aspect(&edit);
+        let name = format!("Picture in {title}.{ext}");
+        match File::from_bytes(None, &name, Some(edit.into()), w, cx) {
+            Ok(mut file) => {
+                if let Some(n) = file.native() {
+                    n.owner = Some(Box::new(Owner {
+                        doc,
+                        versions: vec![(image.media, shape, digest)],
+                    }))
+                }
+                self.show(file, w, cx)
+            }
+            Err(e) => {
+                self.status = e.to_string();
+                cx.notify()
+            }
+        }
+    }
+
+    /// Puts tab `index`'s picture back into its document as one change.
+    /// `None` when it isn't a picture out of a document.
+    pub fn save_picture(&mut self, index: usize, cx: &mut Context<Self>) -> Option<Result<()>> {
+        let (doc, dirty) = match self.tabs.get(index)? {
+            f @ File::Other(n) => (n.owner.as_ref()?.doc, f.dirty(cx)),
+            File::Word(_) => return None,
+        };
+        // Nothing new: putting the same picture back would only add an undo
+        // step to the document.
+        if !dirty {
+            return Some(Ok(()));
+        }
+        Some(self.put_back(index, doc, cx))
+    }
+
+    fn put_back(&mut self, index: usize, doc: usize, cx: &mut Context<Self>) -> Result<()> {
+        let bytes: std::sync::Arc<[u8]> = self.tabs[index].bytes(cx)?.into();
+        let Some(owner) = self
+            .tabs
+            .iter()
+            .position(|f| f.word().is_some_and(|t| key(t) == doc))
+        else {
+            bail!("Its document is closed.")
+        };
+        let [picture, document] = self
+            .tabs
+            .get_disjoint_mut([index, owner])
+            .map_err(|_| anyhow::anyhow!("Its document is closed."))?;
+        let (Some(n), File::Word(t)) = (picture.native(), &mut *document) else {
+            bail!("Its document is closed.")
+        };
+        if !n.owner.as_mut().expect("a picture tab").put_back(t, bytes) {
+            bail!("“{}” no longer has this picture.", document.title())
+        }
+        n.mark_saved(cx);
+        let shared = document.flush_share();
+        if let Err(e) = shared {
+            document.detach_share();
+            self.status = format!("Sharing stopped. Local edits kept · {e}");
+        }
+        let _ = self.tabs[index].clear_snapshot();
+        Ok(())
+    }
+
+    /// Close, for a picture tab with changes, which asks whether to put them
+    /// back, or for a document with picture tabs open, which close first.
+    /// Answers whether it took over closing.
+    pub fn close_pictures(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let picture = |f: &File| matches!(f, File::Other(n) if n.owner.is_some());
+        match self.tabs.get(self.active) {
+            Some(f) if picture(f) && f.dirty(cx) => {
+                self.ask_picture(None, w, cx);
+                true
+            }
+            Some(File::Word(t)) => {
+                let doc = key(t);
+                // Pictures without changes close at once.
+                while let Some(i) = self.tabs.iter().position(|f| {
+                    matches!(f, File::Other(n) if n.owner.as_ref().is_some_and(|o| o.doc == doc))
+                        && !f.dirty(cx)
+                }) {
+                    self.drop_tab(i)
+                }
+                let Some(i) = self.picture_tab(doc, None) else {
+                    return false;
+                };
+                self.activate(i, w, cx);
+                self.ask_picture(Some(doc), w, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn drop_tab(&mut self, i: usize) {
+        let _ = self.tabs[i].clear_snapshot();
+        self.tabs.remove(i);
+        if i < self.active {
+            self.active -= 1
+        }
+    }
+
+    /// Asks whether to put the active picture's changes back, then closes it,
+    /// and then `closing`, the document being closed, if any.
+    fn ask_picture(&mut self, closing: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
+        let File::Other(n) = &self.tabs[self.active] else {
+            return;
+        };
+        let picture = std::ptr::from_ref(&**n) as usize;
+        let prompt = w.prompt(
+            PromptLevel::Warning,
+            "Save changes to this picture?",
+            Some(&n.name),
+            &["Save", "Discard", "Cancel"],
+            cx,
+        );
+        self.busy = true;
+        cx.spawn_in(w, async move |this, cx| {
+            let answer = prompt.await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                this.busy = false;
+                let Some(i) = this.tabs.iter().position(
+                    |f| matches!(f, File::Other(n) if std::ptr::from_ref(&**n) as usize == picture),
+                ) else {
+                    return;
+                };
+                match answer {
+                    Ok(0) => {
+                        if let Some(Err(e)) = this.save_picture(i, cx) {
+                            this.status = e.to_string();
+                            return cx.notify();
+                        }
+                    }
+                    Ok(1) => {}
+                    _ => return cx.notify(),
+                }
+                let doc = match &this.tabs[i] {
+                    File::Other(n) => n.owner.as_ref().map(|o| o.doc),
+                    File::Word(_) => None,
+                };
+                this.drop_tab(i);
+                let owner = doc.and_then(|doc| {
+                    this.tabs
+                        .iter()
+                        .position(|f| f.word().is_some_and(|t| key(t) == doc))
+                });
+                this.activate(owner.unwrap_or(this.active.saturating_sub(1)), w, cx);
+                if closing.is_some() && closing == doc {
+                    this.action("Close", w, cx)
+                }
+            });
+        })
+        .detach();
     }
 }
 
@@ -105,6 +464,138 @@ mod tests {
         let bmp = prepare(encode(30, 30, ImageFormat::Bmp), 100).unwrap();
         assert_eq!(bmp.mime, "image/png");
         assert!(prepare(b"not a picture".to_vec(), 100).is_err());
+    }
+
+    /// A test stand-in for the Images editor's GPUI image.
+    #[derive(Clone)]
+    struct Shown;
+    impl crate::picture::Surface for Shown {
+        fn png(_: Vec<u8>) -> Self {
+            Shown
+        }
+        fn svg(_: Vec<u8>) -> Self {
+            Shown
+        }
+    }
+
+    fn with_picture() -> (crate::document::Tab, Owner, Vec<u8>) {
+        let mut t = crate::document::Tab::blank();
+        t.doc
+            .layout(&mut office_engine::measure::FixedMeasurer::default());
+        let png = encode(40, 20, ImageFormat::Png);
+        t.insert_picture(png.clone()).unwrap();
+        t.doc.select_all();
+        let media = t.editable_picture().expect("the picture").media;
+        let digest = blake3::hash(&super::media(&t, &media).unwrap());
+        let owner = Owner {
+            doc: key(&t),
+            versions: vec![(media, aspect(&png), digest)],
+        };
+        (t, owner, png)
+    }
+
+    fn selected(t: &mut crate::document::Tab) -> office_word::view::ImageState {
+        t.doc.select_all();
+        t.doc.state().image.expect("the picture")
+    }
+
+    #[test]
+    fn a_picture_edited_in_its_tab_goes_back_as_one_change() {
+        let (mut t, mut owner, png) = with_picture();
+        let before = selected(&mut t);
+        let (bytes, ext) = editable(&png, "image/png", |_| unreachable!()).unwrap();
+        assert_eq!((bytes.as_slice(), ext), (png.as_slice(), "png"));
+        // The tab the Images editor shows, turned a quarter.
+        let mut picture = crate::picture::Picture::<Shown>::open("png", bytes.into()).unwrap();
+        picture.command("Rotate right").unwrap();
+        assert!(picture.dirty());
+        let edited = picture.bytes("png").unwrap();
+        assert!(owner.put_back(&mut t, edited.clone().into()));
+        let after = selected(&mut t);
+        assert_ne!(after.media, before.media);
+        assert_eq!(
+            &*t.doc.doc.media_bytes(&after.media).unwrap(),
+            edited.as_slice()
+        );
+        // It keeps its width and takes the turned shape.
+        assert_eq!(after.width_emu, before.width_emu);
+        assert_eq!(after.height_emu, before.width_emu * 2);
+        // Undo in the document takes it back whole.
+        assert!(t.doc.undo());
+        let undone = selected(&mut t);
+        assert_eq!(undone.media, before.media);
+        assert_eq!(
+            (undone.width_emu, undone.height_emu),
+            (before.width_emu, before.height_emu)
+        );
+        assert!(t.doc.redo());
+        assert_eq!(selected(&mut t).media, after.media);
+        // After an undo, saving again finds the older picture.
+        t.doc.undo();
+        picture.command("Flip horizontal").unwrap();
+        assert!(owner.put_back(&mut t, picture.bytes("png").unwrap().into()));
+        assert_eq!(owner.versions.len(), 3);
+        // A document without the picture says so, and so does another
+        // document with a picture under the same name.
+        let mut other = crate::document::Tab::blank();
+        assert!(!owner.put_back(&mut other, png.clone().into()));
+        let (mut another, ..) = with_picture();
+        let mut stranger = Owner {
+            doc: key(&another),
+            versions: vec![(selected(&mut another).media, None, blake3::hash(b"other"))],
+        };
+        assert!(!stranger.put_back(&mut another, png.into()));
+    }
+
+    #[test]
+    fn other_formats_open_as_png_and_opaque_photos_as_jpeg() {
+        let jpeg = encode(8, 8, ImageFormat::Jpeg);
+        assert_eq!(
+            editable(&jpeg, "image/jpeg", |_| unreachable!()).unwrap().1,
+            "jpg"
+        );
+        for format in [ImageFormat::Bmp, ImageFormat::Gif, ImageFormat::Tiff] {
+            let (bytes, ext) =
+                editable(&encode(8, 6, format), "image/x", |_| unreachable!()).unwrap();
+            assert_eq!(ext, "png");
+            assert_eq!(image::guess_format(&bytes).unwrap(), ImageFormat::Png);
+            assert_eq!(aspect(&bytes), Some(0.75));
+        }
+        let mut webp = Vec::new();
+        image::DynamicImage::new_rgb8(8, 8)
+            .write_to(&mut Cursor::new(&mut webp), ImageFormat::WebP)
+            .unwrap();
+        assert_eq!(
+            editable(&webp, "image/webp", |_| unreachable!()).unwrap().1,
+            "jpg"
+        );
+        // A drawing is drawn, then kept as PNG.
+        let (bytes, ext) = editable(b"<svg/>", "image/svg+xml", |svg| {
+            assert_eq!(svg, b"<svg/>");
+            Ok(image::RgbaImage::new(4, 2))
+        })
+        .unwrap();
+        assert_eq!((ext, aspect(&bytes)), ("png", Some(0.5)));
+        assert!(editable(b"not a picture", "image/png", |_| unreachable!()).is_err());
+    }
+
+    #[test]
+    fn a_linked_excel_chart_cannot_be_edited() {
+        let mut t = crate::document::Tab::blank();
+        t.doc
+            .layout(&mut office_engine::measure::FixedMeasurer::default());
+        let tag = format!("{}{{}}", office_word::view::EXCEL_LINK_PREFIX);
+        t.doc.insert_linked_image(
+            &tag,
+            encode(40, 20, ImageFormat::Png),
+            "image/png",
+            40.,
+            20.,
+            "",
+        );
+        t.doc.select_all();
+        assert!(t.doc.state().image.is_some());
+        assert!(t.editable_picture().is_none());
     }
 
     #[test]

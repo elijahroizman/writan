@@ -152,6 +152,8 @@ pub struct Native {
     pub origin: Point<Pixels>,
     pub offset: (f64, f64),
     pub slides: crate::slides::SlideUi,
+    /// The Word document a picture tab came out of, which saving puts it back into.
+    pub owner: Option<Box<crate::word_picture::Owner>>,
 }
 
 impl File {
@@ -353,6 +355,7 @@ impl File {
             sharing: None,
             remote: None,
             links,
+            owner: None,
         })))
     }
     pub fn bytes(&mut self, cx: &App) -> Result<Vec<u8>> {
@@ -367,6 +370,13 @@ impl File {
         versions: Option<&Path>,
         cx: &App,
     ) -> Result<Option<String>> {
+        // Save As writes a picture out of a document to a file of its own,
+        // apart from the tab, which still goes back into the document.
+        if let (Some(path), Self::Other(n)) = (destination, &mut *self)
+            && n.owner.is_some()
+        {
+            return storage::save(path, None, &n.bytes(cx)?, versions);
+        }
         let warning = self.write_file(destination, versions, cx)?;
         if destination.is_some() {
             *self.remote_mut() = None
