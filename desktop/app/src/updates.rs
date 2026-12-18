@@ -467,6 +467,7 @@ impl Workspace {
                             div()
                                 .id("update-action")
                                 .role(Role::Button)
+                                .aria_label(action)
                                 .h(px(28.))
                                 .px(px(11.))
                                 .flex()

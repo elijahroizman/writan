@@ -396,6 +396,7 @@ impl Workspace {
             row()
                 .id(("folder-menu", id))
                 .role(Role::MenuItem)
+                .aria_label(SharedString::from(label.clone()))
                 .h(px(28.))
                 .px(px(10.))
                 .rounded(px(6.))

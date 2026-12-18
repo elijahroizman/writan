@@ -568,7 +568,12 @@ impl Workspace {
             }
             new = new.child(
                 button(cmd, cx)
-                    .aria_label(SharedString::from(format!("New {}", label.to_lowercase())))
+                    // "New document", but "New Markdown" and "New LaTeX".
+                    .aria_label(SharedString::from(if matches!(cmd, "Markdown" | "LaTeX") {
+                        format!("New {label}")
+                    } else {
+                        format!("New {}", label.to_lowercase())
+                    }))
                     .h(px(30.))
                     .px(px(11.))
                     .gap(px(7.))
@@ -1525,6 +1530,46 @@ mod a11y_tests {
         assert_eq!(super::a11y_name("PanelLeft"), "Toggle sidebar");
         assert_eq!(super::a11y_name("Save As"), "Save As");
         assert_eq!(super::a11y_name("Bold"), "Bold");
+    }
+
+    /// Screen readers read a control's label, not the text inside it, so every control
+    /// the chrome gives a role also gets a label within the next few calls.
+    #[test]
+    fn every_chrome_control_has_a_label() {
+        let files = [
+            ("ui.rs", include_str!("ui.rs")),
+            ("setup.rs", include_str!("setup.rs")),
+            ("settings.rs", include_str!("settings.rs")),
+            ("new_file.rs", include_str!("new_file.rs")),
+            ("updates.rs", include_str!("updates.rs")),
+            ("folders.rs", include_str!("folders.rs")),
+            ("prompt.rs", include_str!("prompt.rs")),
+            ("window_frame.rs", include_str!("window_frame.rs")),
+        ];
+        let roles = [
+            "Button",
+            "MenuItem",
+            "Tab,",
+            "Tab)",
+            "ListBoxOption",
+            "CheckBox",
+            "Switch",
+        ];
+        for (name, text) in files {
+            let lines: Vec<&str> = text.lines().collect();
+            for (i, line) in lines.iter().enumerate() {
+                let control = line.contains(".role(Role::")
+                    && roles.iter().any(|r| line.contains(&format!("Role::{r}")));
+                if control {
+                    let near = &lines[i.saturating_sub(2)..(i + 4).min(lines.len())];
+                    assert!(
+                        near.iter().any(|l| l.contains("aria_label")),
+                        "{name}:{} has a role but no label",
+                        i + 1
+                    );
+                }
+            }
+        }
     }
 }
 

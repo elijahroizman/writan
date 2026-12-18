@@ -1737,6 +1737,7 @@ impl Workspace {
             div()
                 .id(SharedString::from(format!("theme-{id}-{label}")))
                 .role(Role::MenuItem)
+                .aria_label(label)
                 .h(px(28.))
                 .px(px(10.))
                 .flex()
