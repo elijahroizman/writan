@@ -980,6 +980,13 @@ impl Workspace {
             }
         }
         if matches!(self.tabs.get(self.active), Some(File::Other(_))) {
+            // Esc leaves focus mode, unless the find bar has it.
+            if key.key == "escape" && self.focus_mode && self.find.is_none() {
+                self.focus_mode = false;
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             self.native_key(key, w, cx);
             return;
         }

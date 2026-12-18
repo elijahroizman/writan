@@ -177,7 +177,10 @@ impl Workspace {
             self.pdf_footer(cx)
         } else {
             self.image_footer(cx)
-        };
+        }
+        .when(self.in_focus_mode(), |f| {
+            f.opacity(0.).hover(|s| s.opacity(1.))
+        });
         let center = col()
             .flex_1()
             .min_w_0()

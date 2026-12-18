@@ -345,7 +345,10 @@ impl Workspace {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(self.sheet_formula_bar(cx))
+            // Focus mode hides the formula bar, as main's does.
+            .when(!self.in_focus_mode(), |c| {
+                c.child(self.sheet_formula_bar(cx))
+            })
             .child(
                 div()
                     .flex_1()
@@ -362,7 +365,9 @@ impl Workspace {
                     .children(self.sheet_overlays(cx))
                     .when_some(self.find.as_ref(), |d, bar| d.child(self.find_bar(bar, cx))),
             )
-            .child(self.sheet_footer(cx));
+            .child(self.sheet_footer(cx).when(self.in_focus_mode(), |f| {
+                f.opacity(0.).hover(|s| s.opacity(1.))
+            }));
         body = body.child(center);
         if right {
             body = body.child(match self.range_history_panel(cx) {

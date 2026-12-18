@@ -126,7 +126,8 @@ impl Workspace {
     }
     /// Focus mode applies to Word tabs only.
     pub fn in_focus_mode(&self) -> bool {
-        self.focus_mode && matches!(self.tabs.get(self.active), Some(File::Word(_)))
+        // Every kind of file, as main's; Home has nothing to focus on.
+        self.focus_mode && self.active < self.tabs.len()
     }
     pub fn word_view(&self) -> View {
         View {
@@ -136,6 +137,7 @@ impl Workspace {
     }
     /// Focus mode's controls along the top, shown while the pointer is there.
     pub fn focus_hud(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let word = matches!(self.tabs.get(self.active), Some(File::Word(_)));
         let hud = |cmd: &'static str, icon_name: &'static str, label: &'static str, on: bool| {
             let tip = match shortcuts::hint(&self.prefs.shortcuts, cmd).filter(|k| !k.is_empty()) {
                 Some(k) if cmd == "Focus mode" => format!("{label} ({k}) or Esc"),
@@ -199,19 +201,22 @@ impl Workspace {
                             .text_color(tc().fg_faint)
                             .child("Focus"),
                     )
-                    .child(hud(
-                        "Typewriter",
-                        "AlignVerticalJustifyCenter",
-                        "Typewriter scrolling",
-                        self.prefs.typewriter,
-                    ))
-                    .child(hud(
-                        "Focus dim",
-                        "Eye",
-                        "Dim other paragraphs",
-                        self.prefs.focus_dim,
-                    ))
-                    .child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(tc().selected))
+                    // Typewriter scrolling and dimming follow a Word document's caret.
+                    .when(word, |r| {
+                        r.child(hud(
+                            "Typewriter",
+                            "AlignVerticalJustifyCenter",
+                            "Typewriter scrolling",
+                            self.prefs.typewriter,
+                        ))
+                        .child(hud(
+                            "Focus dim",
+                            "Eye",
+                            "Dim other paragraphs",
+                            self.prefs.focus_dim,
+                        ))
+                        .child(div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(tc().selected))
+                    })
                     .child(hud("Focus mode", "X", "Leave focus mode", false)),
             )
     }

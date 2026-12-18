@@ -149,14 +149,19 @@ impl Workspace {
         }
         let unopened = |p: &PathBuf| !self.tabs.iter().any(|t| t.path() == Some(p));
         let mut file = |group, path: &PathBuf| {
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            // Each kind's own icon, as main's KindIcon.
+            let kind_icon = crate::ui::settings::kind_of(&name)
+                .map_or("FileText", crate::ui::settings::kind_icon);
             add(
                 group,
-                path.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
+                name,
                 path_detail(path),
-                "FileText",
+                kind_icon,
                 Pick::Open(path.clone()),
             );
         };
@@ -206,6 +211,7 @@ impl Workspace {
         cmd("Open file…", "Open", "FolderOpen", &format!("{modifier}O"));
         cmd("Open folder…", "Open folder", "FolderOpen", "");
         cmd("Join shared file…", "Join shared file…", "Link", "");
+        cmd("New file…", "New", "Plus", "");
         cmd("New document", "Document", "FileText", "Word");
         cmd("New workbook", "Workbook", "FileSpreadsheet", "Excel");
         cmd(
@@ -214,8 +220,8 @@ impl Workspace {
             "Presentation",
             "PowerPoint",
         );
-        cmd("New Markdown file", "Markdown", "FileText", "");
-        cmd("New plain text file", "Plain text", "FileText", "");
+        cmd("New Markdown file", "Markdown", "FileCode", "");
+        cmd("New plain text file", "Plain text", "NotepadText", "");
         if latex {
             cmd("New LaTeX document", "LaTeX", "Sigma", "");
         }

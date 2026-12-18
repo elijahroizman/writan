@@ -221,6 +221,8 @@ impl Workspace {
         self.sync_notes(w, cx);
         self.slide_spelling_tick(w, cx);
         self.recheck_slides(w, cx);
+        // Focus mode hides the speaker notes, as main's does.
+        let focus = self.in_focus_mode();
         let history = if right {
             self.slide_history_panel(w, cx)
         } else {
@@ -287,7 +289,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .child(div().flex_1().min_h_0().child(self.slide_canvas(cx)))
-            .when_some(n.notes.editor.as_ref(), |e, notes| {
+            .when_some(n.notes.editor.as_ref().filter(|_| !focus), |e, notes| {
                 e.child(
                     card("Notes").mt(px(10.)).h(px(132.)).flex_none().child(
                         div().flex_1().min_h_0().overflow_hidden().child(
@@ -363,14 +365,11 @@ impl Workspace {
         if left {
             body = body.child(self.slide_strip(index, count, &picked, strip_drag, cx));
         }
-        body.child(
-            col()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(content)
-                .child(footer),
-        )
+        body.child(col().flex_1().min_w_0().h_full().child(content).child(
+            footer.when(self.in_focus_mode(), |f| {
+                f.opacity(0.).hover(|s| s.opacity(1.))
+            }),
+        ))
         .when(right, |b| b.child(panel))
         .when_some(context, |b, (at, popup)| {
             b.child(self.slide_context(at, popup, croppable, cx))

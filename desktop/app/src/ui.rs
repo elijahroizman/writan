@@ -1193,12 +1193,14 @@ impl Render for Workspace {
         if let Some(File::Other(_)) = self.tabs.get(self.active) {
             let agents = r && self.agents_shown();
             body = body
+                .relative()
                 .child(
                     self.native_body([l, r && !agents], w, cx)
                         .flex_1()
                         .min_w_0(),
                 )
-                .children(self.agents_panel(cx).filter(|_| agents));
+                .children(self.agents_panel(cx).filter(|_| agents))
+                .when(focus, |d| d.child(self.focus_hud(cx)));
         } else if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             w.set_window_title(&format!("{} — Writan", t.title()));
             if let Some(bar) = &mut self.find
