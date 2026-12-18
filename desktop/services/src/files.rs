@@ -552,31 +552,6 @@ fn save_error(e: &std::io::Error) -> String {
     }
 }
 
-pub(crate) fn percent_decode(input: &str) -> Result<String, String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            // Exactly two hex digits follow, or it isn't an encoded path: `from_str_radix` alone
-            // would take `%+1`, and a `%` cut off at the end would go through as itself.
-            let hex = |b: u8| char::from(b).to_digit(16);
-            let (Some(hi), Some(lo)) = (
-                bytes.get(i + 1).copied().and_then(hex),
-                bytes.get(i + 2).copied().and_then(hex),
-            ) else {
-                return Err("Invalid path encoding".into());
-            };
-            out.push((hi * 16 + lo) as u8);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).map_err(|_| "Invalid path encoding".into())
-}
-
 fn display_name(path: &str) -> String {
     Path::new(path)
         .file_name()
@@ -587,15 +562,6 @@ fn display_name(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn decodes_unicode_paths() {
-        assert_eq!(
-            percent_decode("%2FUsers%2Fe%2FR%C3%A9sum%C3%A9.docx").unwrap(),
-            "/Users/e/Résumé.docx"
-        );
-        assert_eq!(percent_decode("plain").unwrap(), "plain");
-    }
 
     #[test]
     fn sorts_names_naturally() {

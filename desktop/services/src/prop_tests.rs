@@ -1108,50 +1108,11 @@ mod update_props {
     }
 }
 
-// ── files: percent decoding and natural order
+// ── files: natural order
 
 mod files_props {
     use super::*;
-    use crate::files::{natural_cmp, percent_decode};
-
-    /// What percent decoding should do: `%` and exactly two hex digits is a byte; anything else
-    /// after a `%` is an error.
-    fn reference(input: &str) -> Option<Vec<u8>> {
-        let b = input.as_bytes();
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < b.len() {
-            if b[i] == b'%' {
-                let hi = b.get(i + 1).filter(|c| c.is_ascii_hexdigit())?;
-                let lo = b.get(i + 2).filter(|c| c.is_ascii_hexdigit())?;
-                let pair = [*hi, *lo];
-                out.push(u8::from_str_radix(std::str::from_utf8(&pair).unwrap(), 16).unwrap());
-                i += 3;
-            } else {
-                out.push(b[i]);
-                i += 1;
-            }
-        }
-        Some(out)
-    }
-
-    fn encode(s: &str, mask: &[bool], upper: bool) -> String {
-        s.bytes()
-            .enumerate()
-            .map(|(i, b)| {
-                let always = b == b'%' || !b.is_ascii();
-                if always || mask.get(i % mask.len().max(1)).copied().unwrap_or(false) {
-                    if upper {
-                        format!("%{b:02X}")
-                    } else {
-                        format!("%{b:02x}")
-                    }
-                } else {
-                    char::from(b).to_string()
-                }
-            })
-            .collect()
-    }
+    use crate::files::natural_cmp;
 
     fn sortable() -> impl Strategy<Value = String> {
         let piece = prop_oneof![
@@ -1184,17 +1145,6 @@ mod files_props {
         #![proptest_config(cases(512))]
 
         #[test]
-        fn decodes_exactly_percent_hex_hex(s in adversarial_string()) {
-            let expected = reference(&s).and_then(|b| String::from_utf8(b).ok());
-            prop_assert_eq!(percent_decode(&s).ok(), expected);
-        }
-
-        #[test]
-        fn encoding_round_trips(s in any::<String>(), mask in proptest::collection::vec(any::<bool>(), 1..8), upper in any::<bool>()) {
-            prop_assert_eq!(percent_decode(&encode(&s, &mask, upper)), Ok(s));
-        }
-
-        #[test]
         fn natural_order_is_a_total_preorder(a in sortable(), b in sortable(), c in sortable()) {
             prop_assert_eq!(natural_cmp(&a, &a), Ordering::Equal);
             prop_assert_eq!(natural_cmp(&a, &b), natural_cmp(&b, &a).reverse());
@@ -1214,44 +1164,6 @@ mod files_props {
                 natural_cmp(&format!("{stem}{x}.md"), &format!("{stem}{y}.md")),
                 x.cmp(&y)
             );
-        }
-    }
-}
-
-// ── plugins: the files a plugin may serve
-
-mod plugins_props {
-    use super::*;
-    use crate::plugins::{safe_relative, valid_id};
-    use std::path::Component;
-
-    proptest! {
-        #![proptest_config(cases(1024))]
-
-        #[test]
-        fn plugin_paths_stay_inside_their_plugin(path in adversarial_string()) {
-            if let Some(rel) = safe_relative(&path) {
-                prop_assert!(rel.is_relative());
-                prop_assert!(rel.components().all(|c| matches!(c, Component::Normal(_))), "{:?}", rel);
-                let first = rel.components().next().unwrap().as_os_str().to_str().unwrap().to_owned();
-                prop_assert!(valid_id(&first), "first segment {:?}", first);
-                let text = rel.to_string_lossy();
-                prop_assert!(!text.split(['/', '\\']).any(|p| p == ".."));
-                prop_assert!(!text.contains(['\\', ':', '\0']), "{:?}", text);
-            }
-        }
-
-        #[test]
-        fn traversal_is_refused(id in "[a-z0-9-]{1,10}", dots in prop_oneof![
-            Just(".."), Just("%2e%2e"), Just("%2E%2E"), Just(".%2e"),
-        ], rest in "[a-z]{1,5}") {
-            for path in [
-                format!("{id}/{dots}/{rest}"),
-                format!("{dots}/{id}/{rest}"),
-                format!("{id}%2f{dots}%2f{rest}"),
-            ] {
-                prop_assert!(safe_relative(&path).is_none(), "{:?}", path);
-            }
         }
     }
 }

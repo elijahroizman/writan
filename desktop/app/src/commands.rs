@@ -219,9 +219,6 @@ impl Workspace {
         if self.apply_computer_dialog(w, cx) {
             return;
         }
-        if self.is_sharing_dialog() {
-            return self.sharing_dialog(w, cx);
-        }
         if matches!(self.tabs.get(self.active), Some(File::Other(_))) {
             self.native_apply(w, cx);
             return;

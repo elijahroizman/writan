@@ -311,7 +311,11 @@ impl File {
         w: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Result<Self> {
-        let ext = extension(name);
+        let mut ext = extension(name);
+        // With LaTeX off, a .tex file is plain text.
+        if ext == "tex" && !crate::ui::settings_latex::latex_enabled() {
+            ext = "txt".into();
+        }
         if ext == "docx" {
             let mut t = Tab::from_bytes(
                 Path::new(name),

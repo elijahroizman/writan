@@ -9592,6 +9592,7 @@ version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64 0.23.1",
  "blake3",
  "brotli",
  "brotli-decompressor 6.4.2",

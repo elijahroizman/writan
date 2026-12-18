@@ -11,11 +11,11 @@ pub(crate) mod pdf_ui;
 #[path = "settings.rs"]
 pub(crate) mod settings;
 #[path = "settings_ai.rs"]
-mod settings_ai;
+pub(crate) mod settings_ai;
 #[path = "settings_computers.rs"]
-mod settings_computers;
+pub(crate) mod settings_computers;
 #[path = "settings_latex.rs"]
-mod settings_latex;
+pub(crate) mod settings_latex;
 #[path = "setup.rs"]
 mod setup;
 #[path = "sheet_ui.rs"]
@@ -453,18 +453,7 @@ impl Workspace {
         }
         bar = bar.child(self.update_button(cx).mx(px(4.)));
         if !home {
-            if matches!(&self.tabs[self.active], File::Word(_))
-                || matches!(&self.tabs[self.active],File::Other(n) if matches!(n.model,Model::Sheet(_)|Model::Slides(_)))
-            {
-                bar = bar.child(
-                    button("Share", cx)
-                        .bg(tc().hover)
-                        .text_color(tc().fg)
-                        .px(px(11.))
-                        .mr(px(10.))
-                        .child(self.tabs[self.active].sharing_label()),
-                );
-            }
+            bar = bar.children(self.share_buttons(cx));
             for (i, n) in ["PanelLeft", "PanelRight"].into_iter().enumerate() {
                 bar = bar.child(
                     tool(n, n, cx).when(self.visible(w.viewport_size().width)[i], |s| {
@@ -958,18 +947,6 @@ impl Workspace {
                 ],
             ),
             "Computers" => (12., 38., &[]),
-            "Share" => (
-                -1.,
-                38.,
-                &[
-                    "Share this file",
-                    "Share on this network",
-                    "Join shared file…",
-                ],
-            ),
-            "Connecting" => (-1., 38., &["Stop sharing"]),
-            "Hosting" => (-1., 38., &["Copy join code", "Stop sharing"]),
-            "Guest" => (-1., 38., &["Leave session"]),
             _ if self.slide_menu_open().is_some() => (-1., 118., &[]),
             "Updates" => (8., 38., &["Download update"]),
             "File" => (
@@ -1138,6 +1115,9 @@ impl Workspace {
             list = self.slide_menu_items(menu, list, cx);
         }
         for &name in items {
+            if name == "LaTeX" && !self.prefs.latex_on() {
+                continue;
+            }
             let cmd = format!("{}:{name}", self.menu);
             list = list.child(
                 button(cmd, cx)
@@ -1147,34 +1127,6 @@ impl Workspace {
                     .child(name),
             )
         }
-        if matches!(self.menu.as_str(), "Hosting" | "Guest")
-            && let Some(tab) = self.tabs.get(self.active)
-        {
-            list = list.w(px(305.));
-            for lost in tab.lost_edits().as_array().into_iter().flatten() {
-                let Some(id) = lost["id"].as_u64() else {
-                    continue;
-                };
-                let what = lost["what"].as_str().unwrap_or("edit");
-                let text = lost["text"]
-                    .as_str()
-                    .or_else(|| lost["sheet"].as_str())
-                    .unwrap_or_default();
-                list = list.child(
-                    div()
-                        .p(px(6.))
-                        .child(format!("Conflicting {what} · {text}")),
-                );
-                if lost["restore"] == true {
-                    list = list
-                        .child(button(format!("Restore change {id}"), cx).child("Restore change"));
-                }
-                list = list.child(button(format!("Dismiss change {id}"), cx).child("Dismiss"));
-            }
-            for line in tab.share_summary() {
-                list = list.child(div().px(px(8.)).py(px(4.)).child(line))
-            }
-        }
         layer.child(list)
     }
 }
@@ -1183,8 +1135,10 @@ impl Render for Workspace {
         if let Some(file) = self.tabs.get_mut(self.active)
             && let Err(e) = file.flush_share()
         {
-            file.detach_share();
-            self.status = format!("Sharing stopped. Local edits kept · {e}");
+            file.finish_share(
+                sharing::Status::Disconnected,
+                Some(format!("Sharing stopped: {e}")),
+            );
         }
         self.schedule_recovery(cx);
         self.schedule_autosave(cx);
@@ -1259,7 +1213,14 @@ impl Render for Workspace {
         let view = self.word_view();
         self.sync_composer(w, cx);
         if let Some(File::Other(_)) = self.tabs.get(self.active) {
-            body = body.child(self.native_body([l, r], w, cx));
+            let agents = r && self.agents_shown();
+            body = body
+                .child(
+                    self.native_body([l, r && !agents], w, cx)
+                        .flex_1()
+                        .min_w_0(),
+                )
+                .children(self.agents_panel(cx).filter(|_| agents));
         } else if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
             w.set_window_title(&format!("{} — Writan", t.title()));
             if let Some(bar) = &mut self.find
@@ -1334,7 +1295,11 @@ impl Render for Workspace {
                     ),
             );
             if r {
-                body = body.child(self.inspector(t, cx))
+                body = body.child(
+                    self.agents_panel(cx)
+                        .map(IntoElement::into_any_element)
+                        .unwrap_or_else(|| self.inspector(t, cx)),
+                )
             }
         } else {
             w.set_window_title("Writan");
@@ -1409,7 +1374,9 @@ impl Render for Workspace {
                             .hover(|s| s.opacity(1.)),
                     )
                 } else {
-                    e.child(header).child(body)
+                    e.child(header)
+                        .children(self.sharing_ended_bar(cx))
+                        .child(body)
                 }
             })
             .when(!self.menu.is_empty() || self.dialog.is_some(), |e| {
@@ -1438,6 +1405,7 @@ impl Render for Workspace {
             .children(crate::window_frame::resize_edges(w))
             .children(self.setup_layer(cx))
             .children(self.settings_layer(w, cx))
+            .children(self.collab_layer(w, cx))
             .children(crate::prompt::layer(w, cx))
     }
 }

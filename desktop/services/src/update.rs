@@ -596,7 +596,7 @@ pub async fn linux_package() -> LinuxPackage {
 pub async fn package_upgrade(app: crate::Services, version: Option<String>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        let pubkey = crate::plugins::updater_pubkey(&app)
+        let pubkey = crate::signature::updater_pubkey(&app)
             .map_err(|_| "This build can't check update signatures.".to_string())?;
         // apt and dnf run as a root shell line. pacman runs the package's own helper, which
         // takes only a version, so polkit can let it run without a password on Omarchy.
@@ -720,7 +720,7 @@ fn download_signed(
     let signature = fetch(&format!("{url}.sig"), 64 * 1024)?;
     let package = fetch(url, MAX_PACKAGE)?;
     let name = url.rsplit('/').next().unwrap_or_default();
-    crate::plugins::check_signature(&package, &signature, pubkey, name)
+    crate::signature::check_signature(&package, &signature, pubkey, name)
         .map_err(|_| "The update's signature doesn't match. It wasn't installed.".to_string())?;
     let dir = tempfile::Builder::new()
         .prefix("writan-update-")

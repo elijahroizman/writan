@@ -87,6 +87,18 @@ pub struct Preferences {
     pub analytics_version: Option<String>,
     #[serde(default)]
     pub analytics_day: Option<String>,
+    /// The name others see in shared documents, as main's collabName.
+    #[serde(default)]
+    pub collab_name: String,
+    /// Settings › AI agents, as main's `workspace.ai`; made or carried over when first read.
+    #[serde(default)]
+    pub ai: Option<crate::sharing::agents::AiSettings>,
+    /// The agent Ask at the caret starts, as main's askAgent.
+    #[serde(default)]
+    pub ask_agent: Option<String>,
+    /// LaTeX is on; None until chosen here or in the Tauri app.
+    #[serde(default)]
+    pub latex: Option<bool>,
 }
 fn three_days() -> u32 {
     3
@@ -140,6 +152,10 @@ impl Default for Preferences {
             analytics_id: None,
             analytics_version: None,
             analytics_day: None,
+            collab_name: String::new(),
+            ai: None,
+            ask_agent: None,
+            latex: None,
         }
     }
 }

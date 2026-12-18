@@ -70,7 +70,7 @@ pub struct Downloaded {
 
 /// Downloads this computer's file from `feed` and checks its signature.
 pub async fn download(feed: serde_json::Value) -> Result<Downloaded, String> {
-    let pubkey = crate::plugins::updater_pubkey(&crate::Services::new(|_, _| {}))?;
+    let pubkey = crate::signature::updater_pubkey(&crate::Services::new(|_, _| {}))?;
     tokio::task::spawn_blocking(move || {
         let version = feed["version"]
             .as_str()
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn rejects_a_file_that_was_not_signed_with_the_key() {
-        let pubkey = crate::plugins::updater_pubkey(&crate::Services::new(|_, _| {})).unwrap();
+        let pubkey = crate::signature::updater_pubkey(&crate::Services::new(|_, _| {})).unwrap();
         assert!(!signed(b"not the update", "bm90IGEgc2lnbmF0dXJl", &pubkey));
         assert!(!signed(b"x", "", &pubkey));
     }
