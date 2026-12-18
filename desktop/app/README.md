@@ -116,6 +116,27 @@ where a busy message queue can delay `WM_PAINT`.
 python desktop/app/bench/keyboard.py keys normal-document.docx old\writan.exe new\writan.exe
 ```
 
+`--cases held,drag,scroll,background,heldbg,flood,idle` runs sustained
+input instead. Each case runs for 10 seconds:
+
+- `held` holds a key at the system repeat rate.
+- `drag` drag-selects and `scroll` turns the wheel, one event a millisecond.
+- `background` types while a thread in the probe sends a change every
+  `--tick-ms` and the workspace renders again for each
+  (`WRITAN_GPUI_PROBE_TICK_MS`).
+- `heldbg` holds a key with those changes.
+- `flood` types while another thread posts `WM_NULL` to the window.
+- `idle` records the CPU time of an idle window.
+
+Each case records the longest stall from an input to the next visible update
+and the time from each key to the next update. The script sets
+`WRITAN_PAINT_LOG`, so the app also logs each `WM_PAINT`, which separates a
+late paint from a late compositor. `--hog N` adds N busy processes.
+
+```sh
+python desktop/app/bench/keyboard.py stalls normal-document.docx old\writan.exe new\writan.exe --cases held,drag,scroll,background,heldbg,flood,idle --tick-ms 1 --rounds 3
+```
+
 `bench/workspace.py` is a smoke test for the workspace. It edits, checkpoints,
 recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
 `WRITAN_GPUI_CHECK`. It checks behavior, not speed.
@@ -123,7 +144,9 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
 ## Architecture
 
 - `src/main.rs` starts GPUI, restores preferences and opens the workspace
-  window. The workspace owns the tabs. `src/file.rs` keeps each open file's
+  window. On Windows, `src/frame_pump.rs` paints the window when a frame is
+  overdue, because GPUI presents only from `WM_PAINT`, which a busy message
+  queue holds back. The workspace owns the tabs. `src/file.rs` keeps each open file's
   model, selection and pictures with its tab.
 - Word uses `WordView` from `crates/office-word` (`src/document.rs`,
   `src/input.rs`). `src/paint.rs` paints the engine's display list, and text

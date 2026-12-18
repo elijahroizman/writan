@@ -49,6 +49,8 @@ mod commands;
 mod computers;
 mod convert;
 mod document;
+#[cfg(windows)]
+mod frame_pump;
 mod icons;
 mod image_edit;
 mod ime;
@@ -683,9 +685,10 @@ impl Workspace {
         #[cfg(not(windows))]
         let _ = window;
 
-        // An ordinary key can request paint immediately. If the window has
-        // an update region we may be inside GPUI's WM_PAINT callback, where
-        // its trailing ValidateRect would clear a new request.
+        // A single key can request paint now instead of at the next vsync,
+        // one frame sooner. Sustained input is frame_pump.rs's job. If the
+        // window has an update region we may be inside GPUI's WM_PAINT
+        // callback, where its trailing ValidateRect would clear a new request.
         #[cfg(windows)]
         if !self.paint_queued.get() && !Self::invalidate(window, false) {
             self.paint_queued.set(true);
@@ -1174,6 +1177,7 @@ fn main() {
                         probe::workspace(dir.into(), w, cx)
                     } else if let Some(file) = std::env::var_os("WRITAN_GPUI_PROBE") {
                         probe::start(PathBuf::from(file), w, cx);
+                        probe::tick(w, cx);
                     } else {
                         app.open_requests(writan_services::cli::opens_from_args(
                             &std::env::args().collect::<Vec<_>>(),
@@ -1209,6 +1213,8 @@ fn main() {
                     })
                     .unwrap_or(true)
                 });
+                #[cfg(windows)]
+                frame_pump::install(w);
                 cx.new(|cx| Root::new(view, w, cx))
             },
         );
