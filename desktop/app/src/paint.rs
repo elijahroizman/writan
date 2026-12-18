@@ -309,16 +309,15 @@ impl Painter<'_> {
                     }
                 }
                 Item::Group { rot, fh, fv, .. } if *rot != 0. || *fh || *fv => {
-                    // Flattening loses which items are a chart's, so a group
-                    // with a chart in it has its other shapes mapped first.
-                    if dark && dark::has_chart(item) {
+                    // Turned groups go to the transform painter, which draws
+                    // without dark mapping, so a dark page maps the group first.
+                    // `recolor` skips charts, as main keeps their colors.
+                    if dark {
                         let mut mapped = item.clone();
                         dark::recolor(std::slice::from_mut(&mut mapped));
-                        let flat = crate::paint_transform::flatten_group(&mapped);
-                        self.items(&flat, styles, doc)
+                        crate::paint_transform::paint_group(self, &mapped, styles, doc)
                     } else {
-                        let flat = crate::paint_transform::flatten_group(item);
-                        self.items_on(&flat, styles, doc, dark)
+                        crate::paint_transform::paint_group(self, item, styles, doc)
                     }
                 }
                 Item::Group {

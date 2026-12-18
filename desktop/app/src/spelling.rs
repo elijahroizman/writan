@@ -23,9 +23,9 @@ impl File {
         let text = match self {
             File::Word(t) => office_core::model::blocks_text(t.doc.body()),
             File::Other(n) => match &n.model {
-                Model::Slides(v) => v
-                    .slide_text()
-                    .into_iter()
+                // Every slide, as main's review covers the whole deck.
+                Model::Slides(v) => (0..v.slides().len())
+                    .flat_map(|i| v.slide_text_of(i))
                     .map(|(_, _, s)| s)
                     .collect::<Vec<_>>()
                     .join("\n"),
@@ -63,18 +63,30 @@ impl File {
                 let Model::Slides(v) = &mut n.model else {
                     return false;
                 };
-                for (id, path, text) in v.slide_text() {
-                    if let Some((start, _)) = tokens(&text).find(|(_, s)| *s == word) {
-                        let anchor = Pos::new(path.clone(), start as u32);
-                        let focus = Pos::new(path, (start + word.len()) as u32);
-                        return if let Some(by) = by {
-                            v.replace_text(id, anchor, focus, by)
-                        } else {
-                            v.select_text(id, Selection { anchor, focus })
-                        };
-                    }
+                // From the slide shown on, then from the first.
+                let len = v.slides().len();
+                let active = v.selection().active;
+                let Some((slide, id, path, start)) =
+                    (0..len).map(|k| (active + k) % len).find_map(|i| {
+                        v.slide_text_of(i).into_iter().find_map(|(id, path, text)| {
+                            tokens(&text)
+                                .find(|(_, s)| *s == word)
+                                .map(|(start, _)| (i, id, path, start))
+                        })
+                    })
+                else {
+                    return false;
+                };
+                if slide != active {
+                    v.set_active(slide)
                 }
-                false
+                let anchor = Pos::new(path.clone(), start as u32);
+                let focus = Pos::new(path, (start + word.len()) as u32);
+                if let Some(by) = by {
+                    v.replace_text(id, anchor, focus, by)
+                } else {
+                    v.select_text(id, Selection { anchor, focus })
+                }
             }
         }
     }

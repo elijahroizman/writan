@@ -3,8 +3,28 @@
 // commands as strings, and `SlideCmd::from_name` maps those names here.
 use super::*;
 use anyhow::{Result, anyhow, bail, ensure};
+use gpui_component::input::InputEvent;
 use office_engine::measure::Measurer;
 use office_slides::view::{SlidesView, TextPatch};
+
+/// A number that changes whenever anything on any slide changes.
+pub fn deck_revision(v: &SlidesView) -> u64 {
+    let [theme, layouts, meta, elements, slides] = v.versions();
+    let newest = v.revisions().iter().copied().max().unwrap_or(0);
+    [
+        theme,
+        layouts,
+        meta,
+        elements,
+        slides,
+        newest,
+        v.slides().len() as u64,
+    ]
+    .iter()
+    .fold(0xcbf2_9ce4_8422_2325u64, |h, n| {
+        (h ^ n).wrapping_mul(0x100_0000_01b3)
+    })
+}
 
 /// Starter slides offered by New slide before a design theme is applied, as on main.
 pub const TEMPLATES: [(&str, &str); 9] = [
@@ -22,7 +42,7 @@ pub const TEMPLATES: [(&str, &str); 9] = [
 pub const SHAPES: [(&str, &str); 10] = [
     ("Rectangle", "rect"),
     ("Rounded rectangle", "roundRect"),
-    ("Ellipse", "ellipse"),
+    ("Oval", "ellipse"),
     ("Triangle", "triangle"),
     ("Diamond", "diamond"),
     ("Star", "star5"),
@@ -81,8 +101,9 @@ pub const FONTS: [&str; 11] = [
     "Times New Roman",
     "Verdana",
 ];
+/// Main's color dots for text and fill.
 pub const SWATCHES: [&str; 9] = [
-    "000000", "FFFFFF", "C0392B", "E67E22", "F1C40F", "27AE60", "2980B9", "8E44AD", "7F8C8D",
+    "FFFFFF", "000000", "6B6B70", "4F8CFF", "FF8A3D", "F2555A", "3ECF8E", "A98BFF", "F5A524",
 ];
 /// Table looks from main's table.ts: label and table style id.
 pub const TABLE_STYLES: [(&str, &str); 7] = [
@@ -106,6 +127,7 @@ pub enum SlideMenu {
     Checks,
     Font,
     TableStyle,
+    ChartSeries,
 }
 impl SlideMenu {
     pub fn name(self) -> &'static str {
@@ -118,6 +140,7 @@ impl SlideMenu {
             Self::Checks => "Slide checks",
             Self::Font => "Slide font",
             Self::TableStyle => "Table style",
+            Self::ChartSeries => "Chart series",
         }
     }
     pub fn from_name(name: &str) -> Option<Self> {
@@ -130,6 +153,7 @@ impl SlideMenu {
             Self::Checks,
             Self::Font,
             Self::TableStyle,
+            Self::ChartSeries,
         ]
         .into_iter()
         .find(|m| m.name() == name)
@@ -205,7 +229,10 @@ pub enum SlideCmd {
     ToggleHidden,
     MoveUp,
     MoveDown,
-    MoveSlide { from: usize, to: usize },
+    MoveSlide {
+        from: usize,
+        to: usize,
+    },
     Transition(&'static str),
     Direction(&'static str),
     ToggleOnClick,
@@ -220,9 +247,13 @@ pub enum SlideCmd {
     Group,
     Ungroup,
     Restack(&'static str),
-    Flip { horizontal: bool },
+    Flip {
+        horizontal: bool,
+    },
     Align(&'static str),
-    Distribute { horizontal: bool },
+    Distribute {
+        horizontal: bool,
+    },
     Fill(Option<String>),
     LineColor(Option<String>),
     Bold,
@@ -247,9 +278,63 @@ pub enum SlideCmd {
     Dialog(SlideField),
     CheckLayout,
     ShowIssue(usize),
-    Find { replace: bool },
+    Find {
+        replace: bool,
+    },
     ToggleNotes,
-    Play { from_start: bool },
+    Play {
+        from_start: bool,
+    },
+    /// The strip's "New slide after": go to the slide, then pick what to add.
+    NewSlideAfter(usize),
+    /// Show or hide the table size picker under Insert.
+    TablePicker,
+    InsertTableOf {
+        rows: usize,
+        cols: usize,
+    },
+    /// Pick pictures to put on the slide.
+    InsertImages,
+    /// One slide's saved versions, in place of the inspector.
+    History(usize),
+    HistoryPick(usize),
+    HistoryRestore,
+    HistoryClose,
+    /// Crop the one selected picture on the slide.
+    Crop,
+    CropDone,
+    CropCancel,
+    CropReset,
+    /// More or fewer table rows or columns.
+    TableStep {
+        rows: bool,
+        by: i64,
+    },
+    RemoveLink,
+    /// Play the selected object's video link.
+    PlayVideo,
+    ChartSeries(usize),
+    ChartPage(usize),
+    /// Edit one chart value in place, in the inspector.
+    EditChart(ChartCell),
+    /// Play the transition preview again.
+    PreviewTransition,
+    /// Apply the fix of a layout problem.
+    CheckFix(usize),
+    /// A choice in the menu on a misspelled word.
+    Spell(crate::word_spelling::MenuChoice),
+}
+
+/// A value of the selected chart the inspector edits in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartCell {
+    Title,
+    Name,
+    Color,
+    Category(usize),
+    Value(usize),
+    Size(usize),
+    PointColor(usize),
 }
 
 impl SlideCmd {
@@ -324,6 +409,9 @@ impl SlideCmd {
             "Toggle notes" | "Speaker notes" => ToggleNotes,
             "Play from start" => Play { from_start: true },
             "Play from this slide" => Play { from_start: false },
+            "Crop" => Crop,
+            "Remove link" => RemoveLink,
+            "Play video" => PlayVideo,
             _ => return None,
         })
     }
@@ -378,6 +466,45 @@ pub struct SlideUi {
     pub marked: Option<std::ops::Range<usize>>,
     /// The slide being dragged in the strip and the drop index.
     pub strip_drag: Option<(usize, usize)>,
+    /// Keys go to the strip after a click there, as main's focused slide list:
+    /// Delete removes the picked slides and the arrows move through them.
+    pub strip_keys: bool,
+    pub strip_scroll: UniformListScrollHandle,
+    /// The active slide the strip last scrolled to.
+    pub strip_seen: Option<usize>,
+    /// Where the open popover menu hangs, in window pixels.
+    pub menu_at: Option<Point<Pixels>>,
+    pub crop: Option<crate::slides_crop::Crop>,
+    pub spelling: crate::slides_spelling::Spelling,
+    pub history: Option<crate::slides_history::SlideHistory>,
+    /// Each saved version's hash of a slide, by version and slide id, at most
+    /// `slides_history::MAX_STATES` of them, while the tab is open.
+    pub history_states: crate::slides_history::States,
+    /// Layout problems once checked, and the deck revision they are for.
+    pub checks: Option<(u64, Vec<crate::slides_check::Problem>)>,
+    /// The deck revision a recheck waits to see settle.
+    pub check_due: Option<u64>,
+    /// The table size the Insert picker points at, while it is open.
+    pub table_pick: Option<(usize, usize)>,
+    /// The chart series and page of points the inspector shows, by chart.
+    pub chart: (u32, usize, usize),
+    /// The selected chart's series names, for its Series menu.
+    pub chart_names: Vec<String>,
+    /// The equation editor, while it is open.
+    pub equation: Option<Box<crate::slides_equation::Editor>>,
+    /// The chart value being edited in place.
+    pub editing: Option<(ChartCell, Entity<InputState>, Subscription)>,
+    /// The zoom that fits the slide in the view, and the view's size, from the last paint.
+    pub fit_zoom: f64,
+    pub view: (f64, f64),
+    /// When the transition preview started, and for which slide.
+    pub preview: Option<(usize, std::time::Instant)>,
+}
+impl Drop for SlideUi {
+    /// Turned pictures drawn for this deck go with it.
+    fn drop(&mut self) {
+        crate::paint_transform::forget_rasters()
+    }
 }
 impl SlideUi {
     /// The slides a slide command acts on, in order.
@@ -641,8 +768,8 @@ pub fn run(
                 && !text.as_deref().is_some_and(|t| t.contains("\"frames\""))
                 && let Some(bytes) = out.image()
             {
-                let (mime, w, h) =
-                    picture(&bytes).ok_or_else(|| anyhow!("Paste a PNG, GIF or JPEG"))?;
+                let (sw, sh) = v.size();
+                let (bytes, mime, w, h) = shrink_picture(bytes, sw * 2., sh * 2.)?;
                 v.insert_image(bytes, mime, w, h, "Pasted picture");
             } else if let Some(text) = text {
                 if editing {
@@ -654,13 +781,57 @@ pub fn run(
                 }
             }
         }
+        TableStep { rows, by } => {
+            let table = v
+                .elements(host, i)
+                .into_iter()
+                .find(|e| e.id.parse::<u32>().ok().is_some_and(|id| ids.contains(&id)))
+                .and_then(|e| e.table)
+                .ok_or_else(|| anyhow!("Select a table"))?;
+            let (now, max, op) = if *rows {
+                (table.rows, 50, "rows")
+            } else {
+                (table.columns, 20, "cols")
+            };
+            let n = (now as i64 + by).clamp(1, max);
+            if n != now as i64 {
+                v.table_op(op, Some(&n.to_string()))
+            }
+        }
+        InsertTableOf { rows, cols } => {
+            v.insert_table((*rows).clamp(1, 50) as u32, (*cols).clamp(1, 20) as u32);
+        }
+        RemoveLink => {
+            let id = *ids
+                .first()
+                .ok_or_else(|| anyhow!("Select an object with a link"))?;
+            v.set_link(id, None)
+        }
         Menu(_)
         | Dialog(_)
         | CheckLayout
         | ShowIssue(_)
         | Find { .. }
         | ToggleNotes
-        | Play { .. } => {
+        | Play { .. }
+        | NewSlideAfter(_)
+        | TablePicker
+        | InsertImages
+        | History(_)
+        | HistoryPick(_)
+        | HistoryRestore
+        | HistoryClose
+        | Crop
+        | CropDone
+        | CropCancel
+        | CropReset
+        | PlayVideo
+        | ChartSeries(_)
+        | ChartPage(_)
+        | EditChart(_)
+        | PreviewTransition
+        | CheckFix(_)
+        | Spell(_) => {
             bail!("Unavailable command")
         }
     }
@@ -745,13 +916,7 @@ pub fn apply(
             }
             v.set_transition(&[i], keep(t));
         }
-        SlideField::Video => {
-            let link = web_link(text)?;
-            let poster = video_poster()?;
-            let id = v.insert_image(poster, "image/png", 1280., 720., &format!("Video: {link}"));
-            ensure!(id != 0, "Cannot insert a video poster");
-            v.set_link(id, Some(&link));
-        }
+        SlideField::Video => insert_video(v, text, None)?,
         SlideField::Link => {
             let link = if text.trim().is_empty() {
                 None
@@ -849,29 +1014,17 @@ pub fn apply(
 }
 
 fn equation(v: &mut SlidesView, text: &str) -> Result<()> {
-    if text.trim().is_empty() {
-        bail!("Enter a LaTeX expression")
-    }
-    if !office_math::has_font() {
-        office_math::set_font(crate::paint::math_font());
-    }
-    let math = office_math::tex::parse(text, true).map_err(anyhow::Error::msg)?;
-    let eq = office_math::omml::write(&math, office_math::OmmlTarget::Slides, 28., 0);
-    let layout = office_math::layout(&math, 28. * 96. / 72.)
-        .ok_or_else(|| anyhow!("Unable to lay out equation"))?;
-    let (w, h) = (layout.width + 12., layout.ascent + layout.descent + 12.);
-    let spec = serde_json::json!({"v":1,"latex":text,"display":true,"fontSizePt":28,"color":"#000000","w":w,"h":h,"fingerprint":eq.fingerprint});
-    let tag = format!("{}{spec}", office_slides::view::LATEX_MATH_PREFIX);
-    // Editing an equation replaces it in place, as main's equation dialog does.
-    if let Some(id) = selected_math(v).map(|(id, _)| id) {
-        ensure!(
-            v.update_math(id, &tag, &eq.xml, &eq.linear, w, h),
-            "Cannot update equation"
-        );
-    } else if v.insert_math(&tag, &eq.xml, &eq.linear, w, h) == 0 {
-        bail!("Cannot insert equation")
-    }
-    Ok(())
+    // The selected equation keeps its style, size and color.
+    let spec = crate::slides_equation::selected(v)
+        .map(|(_, s)| s)
+        .unwrap_or_else(crate::slides_equation::Spec::new_slide);
+    crate::slides_equation::apply(
+        v,
+        &crate::slides_equation::Spec {
+            latex: text.to_owned(),
+            ..spec
+        },
+    )
 }
 
 /// The selected equation's id and LaTeX source.
@@ -892,12 +1045,17 @@ impl Workspace {
         if self.busy {
             return;
         }
-        self.menu.clear();
+        let keep_menu = matches!(cmd, ChartSeries(_) | ChartPage(_));
+        if !keep_menu {
+            self.menu.clear();
+        }
         self.status.clear();
+        let installed = w.text_system().all_font_names();
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return;
         };
         n.slides.context = None;
+        let path = n.path.clone();
         let Model::Slides(v) = &mut n.model else {
             return;
         };
@@ -910,17 +1068,92 @@ impl Workspace {
                 self.focus.focus(w, cx);
             }
             Play { from_start } => return self.play(from_start, w, cx),
-            CheckLayout => {
-                self.slide_checks =
-                    crate::check::inspect_slides(v, &mut host, &w.text_system().all_font_names());
-                self.menu = SlideMenu::Checks.name().into();
+            NewSlideAfter(j) => {
+                if j < v.slides().len() {
+                    v.set_active(j);
+                }
+                n.slides.picked.clear();
+                self.menu = SlideMenu::NewSlide.name().into();
             }
-            ShowIssue(index) => {
-                if let Some(&(slide, id, _)) = self.slide_checks.get(index) {
-                    v.set_active(slide);
-                    v.select_frames(vec![id]);
+            History(j) => return self.open_slide_history(j, path, w, cx),
+            TablePicker => {
+                n.slides.table_pick = match n.slides.table_pick {
+                    Some(_) => None,
+                    None => Some((3, 3)),
                 }
             }
+            InsertImages => return self.insert_slide_images(w, cx),
+            HistoryPick(k) => return self.pick_slide_change(k, w, cx),
+            HistoryRestore => return self.restore_slide_change(w, cx),
+            HistoryClose => {
+                n.slides.history = None;
+                self.focus.focus(w, cx);
+            }
+            Crop => match crate::slides_crop::Crop::start(v, &mut host) {
+                Ok(c) => n.slides.crop = Some(c),
+                Err(e) => self.status = e.to_string(),
+            },
+            CropDone | CropCancel => {
+                if let Some(c) = n.slides.crop.take()
+                    && cmd == CropDone
+                {
+                    c.finish(v);
+                }
+                self.focus.focus(w, cx);
+            }
+            CropReset => {
+                if let Some(c) = &mut n.slides.crop {
+                    c.reset()
+                }
+            }
+            PlayVideo => {
+                // Without a web view, a video link plays in the browser.
+                match selected_link(v) {
+                    Some(url) if allowed_link(&url) => cx.open_url(&url),
+                    _ => self.status = "Select a video".into(),
+                }
+            }
+            ChartSeries(series) => {
+                let id = v.selection().frames.first().copied().unwrap_or(0);
+                n.slides.chart = (id, series, 0);
+                n.slides.editing = None;
+                self.menu.clear();
+            }
+            ChartPage(page) => {
+                n.slides.chart.2 = page;
+                n.slides.editing = None;
+            }
+            EditChart(cell) => return self.edit_chart_cell(cell, w, cx),
+            PreviewTransition => {
+                n.slides.preview = Some((v.selection().active, std::time::Instant::now()));
+            }
+            CheckLayout => {
+                let problems = crate::slides_check::check(v, &mut host, &mut n.styles, &installed);
+                n.slides.checks = Some((deck_revision(v), problems));
+            }
+            ShowIssue(index) => {
+                if let Some(p) = n.slides.checks.as_ref().and_then(|(_, c)| c.get(index)) {
+                    p.select(v);
+                }
+            }
+            CheckFix(index) => {
+                // Checked again first: the deck may have changed since the list was made.
+                let now = crate::slides_check::check(v, &mut host, &mut n.styles, &installed);
+                let same = n
+                    .slides
+                    .checks
+                    .as_ref()
+                    .is_some_and(|(_, old)| crate::slides_check::same(old, &now));
+                if same && let Some(p) = now.get(index) {
+                    p.fix(v, &mut host, &mut n.styles);
+                    let again = crate::slides_check::check(v, &mut host, &mut n.styles, &installed);
+                    n.slides.checks = Some((deck_revision(v), again));
+                } else {
+                    n.slides.checks = Some((deck_revision(v), now));
+                }
+            }
+            Spell(choice) => return self.slide_spell_choice(choice, w, cx),
+            Dialog(SlideField::Equation) => return self.open_slide_equation(w, cx),
             Dialog(field) => {
                 let value = match field {
                     SlideField::Equation => selected_math(v).map(|(_, s)| s).unwrap_or_default(),
@@ -941,12 +1174,71 @@ impl Workspace {
                 if slide_cmd || matches!(cmd, Go(_) | Previous | Next | NewSlide) {
                     n.slides.picked.clear();
                 }
+                if matches!(cmd, InsertTableOf { .. }) {
+                    n.slides.table_pick = None;
+                }
+                if matches!(cmd, Transition(_) | Direction(_)) {
+                    n.slides.preview = Some((v.selection().active, std::time::Instant::now()));
+                }
                 match result {
                     Err(e) => self.status = e.to_string(),
                     Ok(()) => self.focus.focus(w, cx),
                 }
             }
         }
+        self.text_input_changed(w, cx)
+    }
+
+    /// Edits one chart value in place: a field in the inspector that commits
+    /// on Enter or when it loses focus, as main's ChartField does.
+    fn edit_chart_cell(&mut self, cell: ChartCell, w: &mut Window, cx: &mut Context<Self>) {
+        let mut host = Host(w.text_system().clone());
+        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
+            return;
+        };
+        let Model::Slides(v) = &mut n.model else {
+            return;
+        };
+        let (_, series, _) = n.slides.chart;
+        let Some(value) = chart_value(v, &mut host, series, cell) else {
+            return;
+        };
+        let input = cx.new(|cx| InputState::new(w, cx).default_value(value.clone()));
+        let sub = cx.subscribe_in(&input, w, move |a, input, e: &InputEvent, w, cx| {
+            if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                let text = input.read(cx).value().to_string();
+                a.commit_chart_cell(cell, &value, text, w, cx)
+            }
+        });
+        input.focus_handle(cx).focus(w, cx);
+        input.update(cx, |s, cx| s.select_all(w, cx));
+        n.slides.editing = Some((cell, input, sub));
+        cx.notify()
+    }
+
+    fn commit_chart_cell(
+        &mut self,
+        cell: ChartCell,
+        before: &str,
+        text: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
+            return;
+        };
+        if n.slides.editing.as_ref().is_none_or(|e| e.0 != cell) {
+            return;
+        }
+        n.slides.editing = None;
+        let Model::Slides(v) = &mut n.model else {
+            return;
+        };
+        let (id, series, _) = n.slides.chart;
+        if let Err(e) = edit_chart(v, id, series, cell, before, &text) {
+            self.status = e.to_string()
+        }
+        self.focus.focus(w, cx);
         self.text_input_changed(w, cx)
     }
 
@@ -958,6 +1250,34 @@ impl Workspace {
             return false;
         };
         let text = input.read(cx).value();
+        if field == SlideField::Video
+            && let Some(url) = video_link(&text).and_then(|l| l.thumbnail)
+        {
+            // Fetch the video's thumbnail for its poster, as main does, then insert.
+            self.dialog = None;
+            self.busy = true;
+            let index = self.active;
+            let text = text.to_string();
+            cx.spawn_in(w, async move |this, cx| {
+                let thumb = cx
+                    .background_executor()
+                    .spawn(async move { fetch_thumbnail(&url) })
+                    .await;
+                let _ = this.update_in(cx, |a, w, cx| {
+                    a.busy = false;
+                    if let Some(n) = a.tabs.get_mut(index).and_then(File::native)
+                        && let Model::Slides(v) = &mut n.model
+                        && let Err(e) = insert_video(v, &text, thumb.as_deref())
+                    {
+                        a.status = e.to_string()
+                    }
+                    a.focus_editor(w, cx);
+                    a.text_input_changed(w, cx)
+                });
+            })
+            .detach();
+            return true;
+        }
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return false;
         };
@@ -974,6 +1294,273 @@ impl Workspace {
         cx.notify();
         true
     }
+}
+
+/// A video link as main's video.ts reads it: YouTube and Vimeo in any of their
+/// usual shapes, or another web address.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VideoLink {
+    pub url: String,
+    pub provider: &'static str,
+    pub thumbnail: Option<String>,
+}
+
+pub fn video_link(raw: &str) -> Option<VideoLink> {
+    let raw = raw.trim();
+    // Another scheme, such as file://, is no video link.
+    if raw.contains("://") && !raw.starts_with("http://") && !raw.starts_with("https://") {
+        return None;
+    }
+    let text = if raw.starts_with("http") {
+        raw.to_owned()
+    } else {
+        format!("https://{raw}")
+    };
+    let url = url::Url::parse(&text).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    let host = host
+        .strip_prefix("www.")
+        .or_else(|| host.strip_prefix("m."))
+        .unwrap_or(&host)
+        .to_owned();
+    let query = |k: &str| {
+        url.query_pairs()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.into_owned())
+    };
+    let mut segments = url
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty());
+    let id = match host.as_str() {
+        "youtu.be" => segments.next().map(str::to_owned),
+        "youtube.com" | "youtube-nocookie.com" => query("v").or_else(|| {
+            let first = segments.next()?;
+            matches!(first, "embed" | "shorts" | "live")
+                .then(|| segments.next().map(str::to_owned))
+                .flatten()
+        }),
+        _ => None,
+    };
+    if let Some(id) = id.filter(|id| {
+        !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    }) {
+        let start = query("t").map(|t| t.trim_end_matches('s').to_owned());
+        return Some(VideoLink {
+            url: format!(
+                "https://www.youtube.com/watch?v={id}{}",
+                start.map(|t| format!("&t={t}")).unwrap_or_default()
+            ),
+            provider: "youtube",
+            thumbnail: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
+        });
+    }
+    if host == "vimeo.com" || host == "player.vimeo.com" {
+        let digits: Vec<&str> = url
+            .path()
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|d| d.len() >= 5)
+            .collect();
+        if let Some(id) = digits.first() {
+            return Some(VideoLink {
+                url: format!("https://vimeo.com/{id}"),
+                provider: "vimeo",
+                thumbnail: None,
+            });
+        }
+    }
+    matches!(url.scheme(), "http" | "https").then(|| VideoLink {
+        url: url.to_string(),
+        provider: "other",
+        thumbnail: None,
+    })
+}
+
+/// A picture for the slide, as main's shrinkPicture: one far bigger than the
+/// slide could show is scaled to fit `max_w` × `max_h`, kept as JPEG if it was
+/// one and PNG otherwise; smaller ones and GIFs stay byte for byte. WebP, TIFF,
+/// BMP and icons become PNG, which PowerPoint shows. Answers the bytes, type
+/// and size in pixels.
+pub fn shrink_picture(
+    bytes: Vec<u8>,
+    max_w: f64,
+    max_h: f64,
+) -> Result<(Vec<u8>, &'static str, f64, f64)> {
+    use image::ImageFormat as F;
+    let format = image::guess_format(&bytes).map_err(|_| anyhow!("Choose a picture"))?;
+    if format == F::Gif {
+        let (w, h) = office_word::view::image_size(&bytes)
+            .ok_or_else(|| anyhow!("Can\u{2019}t read this picture"))?;
+        return Ok((bytes, "image/gif", w.into(), h.into()));
+    }
+    let im = image::load_from_memory_with_format(&bytes, format)
+        .map_err(|_| anyhow!("Can\u{2019}t read this picture"))?;
+    let (w, h) = (f64::from(im.width()), f64::from(im.height()));
+    let scale = (max_w / w).min(max_h / h).min(1.);
+    let kept = matches!(format, F::Png | F::Jpeg);
+    if scale > 0.75 && kept {
+        let mime = if format == F::Png {
+            "image/png"
+        } else {
+            "image/jpeg"
+        };
+        return Ok((bytes, mime, w, h));
+    }
+    let im = if scale > 0.75 {
+        im
+    } else {
+        im.resize_exact(
+            ((w * scale).round() as u32).max(1),
+            ((h * scale).round() as u32).max(1),
+            image::imageops::FilterType::Triangle,
+        )
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mime = if format == F::Jpeg {
+        let rgb = im.to_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&rgb)?;
+        "image/jpeg"
+    } else {
+        im.write_to(&mut out, F::Png)?;
+        "image/png"
+    };
+    let out = out.into_inner();
+    // A picture made smaller that comes out bigger goes in as it was.
+    if kept && out.len() >= bytes.len() {
+        let mime = if format == F::Png {
+            "image/png"
+        } else {
+            "image/jpeg"
+        };
+        return Ok((bytes, mime, w, h));
+    }
+    Ok((out, mime, f64::from(im.width()), f64::from(im.height())))
+}
+
+impl Workspace {
+    /// Insert > Image: several pictures, each scaled down when far bigger than
+    /// twice the slide, as main does.
+    fn insert_slide_images(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let pick = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        let index = self.active;
+        cx.spawn_in(w, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = pick.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |a, w, cx| {
+                let Some(n) = a.tabs.get_mut(index).and_then(File::native) else {
+                    return;
+                };
+                let Model::Slides(v) = &mut n.model else {
+                    return;
+                };
+                let (sw, sh) = v.size();
+                v.begin_group();
+                for path in &paths {
+                    let name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    match std::fs::read(path)
+                        .map_err(anyhow::Error::from)
+                        .and_then(|b| shrink_picture(b, sw * 2., sh * 2.))
+                    {
+                        Ok((bytes, mime, pw, ph)) => {
+                            v.insert_image(bytes, mime, pw, ph, &name);
+                        }
+                        Err(e) => a.status = format!("{name}: {e}"),
+                    }
+                }
+                v.end_group();
+                a.text_input_changed(w, cx)
+            });
+        })
+        .detach()
+    }
+}
+
+/// The value a chart cell shows, as text.
+pub fn chart_value(
+    v: &mut SlidesView,
+    host: &mut dyn Measurer,
+    series: usize,
+    cell: ChartCell,
+) -> Option<String> {
+    let id = *v.selection().frames.first()?;
+    let chart = v
+        .elements(host, v.selection().active)
+        .into_iter()
+        .find(|e| e.id == id.to_string())?
+        .chart?;
+    let s = chart
+        .series
+        .get(series.min(chart.series.len().saturating_sub(1)));
+    Some(match cell {
+        ChartCell::Title => chart.title,
+        ChartCell::Name => s?.name.clone(),
+        ChartCell::Color => s?.color.clone(),
+        ChartCell::Category(i) => s?.categories.get(i)?.clone(),
+        ChartCell::Value(i) => s?
+            .values
+            .get(i)?
+            .map_or_else(String::new, |n| n.to_string()),
+        ChartCell::Size(i) => s?.sizes.get(i).cloned().unwrap_or_default(),
+        ChartCell::PointColor(i) => s?.colors.get(i)?.clone(),
+    })
+}
+
+/// Writes a chart cell, as main's ChartSection: numbers must be numbers or
+/// empty, and nothing is written when the text didn't change.
+pub fn edit_chart(
+    v: &mut SlidesView,
+    id: u32,
+    series: usize,
+    cell: ChartCell,
+    before: &str,
+    text: &str,
+) -> Result<()> {
+    use office_core::model::ChartField as F;
+    let numeric = matches!(cell, ChartCell::Value(_) | ChartCell::Size(_));
+    let text = if numeric { text.trim() } else { text };
+    if text == before {
+        return Ok(());
+    }
+    ensure!(
+        !numeric || text.is_empty() || text.parse::<f64>().is_ok_and(f64::is_finite),
+        "Enter a number"
+    );
+    let (field, point, value) = match cell {
+        ChartCell::Title => (F::Title, 0, text.to_owned()),
+        ChartCell::Name => (F::Name, 0, text.to_owned()),
+        ChartCell::Color => (F::Color, 0, hex(text)?),
+        ChartCell::Category(i) => (F::Category, i, text.to_owned()),
+        ChartCell::Value(i) => (F::Value, i, text.to_owned()),
+        ChartCell::Size(i) => (F::Size, i, text.to_owned()),
+        ChartCell::PointColor(i) => (F::PointColor, i, hex(text)?),
+    };
+    ensure!(
+        v.edit_chart(
+            id,
+            office_core::model::ChartEdit {
+                field,
+                series,
+                point,
+                value,
+            }
+        ),
+        "Select a chart"
+    );
+    Ok(())
 }
 
 // The native engine's development lookup uses its source directory. Installed
@@ -996,6 +1583,22 @@ pub fn theme_bytes(name: &str) -> Result<Vec<u8>> {
     decoder.read_exact(&mut bytes)?;
     Ok(bytes)
 }
+/// A thumbnail's bytes, or `None` offline or after 5 seconds.
+fn fetch_thumbnail(url: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(5)))
+        .build()
+        .into();
+    let mut body = agent.get(url).call().ok()?.into_body();
+    let mut bytes = Vec::new();
+    body.as_reader()
+        .take(4 << 20)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
+}
+
 pub fn selected_link(v: &SlidesView) -> Option<String> {
     v.frame(*v.selection().frames.first()?)?
         .link
@@ -1020,6 +1623,63 @@ fn web_link(text: &str) -> Result<String> {
     );
     Ok(link)
 }
+/// Puts a video link on the slide as its poster, as main's insertVideo: the
+/// video's own thumbnail when it could be fetched, with a play button.
+pub fn insert_video(v: &mut SlidesView, text: &str, thumbnail: Option<&[u8]>) -> Result<()> {
+    let link = video_link(text)
+        .filter(|l| allowed_link(&l.url))
+        .ok_or_else(|| {
+            anyhow!("That doesn\u{2019}t look like a video link. Paste a YouTube or Vimeo address.")
+        })?;
+    web_link(&link.url)?;
+    let (poster, mime) = match thumbnail.and_then(|t| thumbnail_poster(t).ok()) {
+        Some(p) => (p, "image/jpeg"),
+        None => (video_poster()?, "image/png"),
+    };
+    let id = v.insert_image(poster, mime, 1280., 720., &format!("Video: {}", link.url));
+    ensure!(id != 0, "Cannot insert a video poster");
+    v.set_link(id, Some(&link.url));
+    Ok(())
+}
+
+/// A 16:9 poster from a YouTube thumbnail (4:3 with letterbox bars), with
+/// main's play button: a dark disc with a light ring and a white triangle.
+fn thumbnail_poster(bytes: &[u8]) -> Result<Vec<u8>> {
+    let im = image::load_from_memory(bytes)?.to_rgb8();
+    let (w, h) = im.dimensions();
+    let src_h = (f64::from(w) * 9. / 16.).round() as u32;
+    let top = h.saturating_sub(src_h) / 2;
+    let cropped = image::imageops::crop_imm(&im, 0, top, w, src_h.min(h)).to_image();
+    let mut out =
+        image::imageops::resize(&cropped, 1280, 720, image::imageops::FilterType::Triangle);
+    let (cx, cy, r) = (640., 360., 60.);
+    for (x, y, p) in out.enumerate_pixels_mut() {
+        let (dx, dy) = (f64::from(x) - cx, f64::from(y) - cy);
+        let d = (dx * dx + dy * dy).sqrt();
+        let mix = |p: &mut image::Rgb<u8>, c: [f64; 3], a: f64| {
+            for k in 0..3 {
+                p.0[k] = (f64::from(p.0[k]) * (1. - a) + c[k] * a).round() as u8
+            }
+        };
+        if d < r {
+            mix(p, [20., 20., 20.], 0.55)
+        }
+        if (d - (r - 1.5)).abs() < 1.5 {
+            mix(p, [255., 255., 255.], 0.85)
+        }
+        // The triangle's centroid sits on the disc's centre.
+        let (h, tw) = (42., 42. * 0.9);
+        let x0 = cx - tw / 3.;
+        let inside = dx + cx >= x0 && (dy).abs() <= (h / 2.) * (1. - (dx + cx - x0) / tw);
+        if inside {
+            mix(p, [255., 255., 255.], 1.)
+        }
+    }
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 86).encode_image(&out)?;
+    Ok(bytes.into_inner())
+}
+
 fn video_poster() -> Result<Vec<u8>> {
     use image::ImageEncoder;
     // Offline poster. Do not contact a third-party thumbnail host on paste.

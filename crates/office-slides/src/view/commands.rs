@@ -2427,6 +2427,11 @@ impl SlidesView {
     /// The text of each frame on the current slide that holds text, paragraph by paragraph:
     /// (frame id, paragraph path, text). Spelling checks it.
     pub fn slide_text(&self) -> Vec<(u32, Path, String)> {
+        self.slide_text_of(self.sel.active)
+    }
+
+    /// [`SlidesView::slide_text`] for slide `index`, which needn't be the current one.
+    pub fn slide_text_of(&self, index: usize) -> Vec<(u32, Path, String)> {
         // Frames in groups too, by their own ids. Hidden frames stay listed, as the slides agent
         // reads shapes' text here; `text_ranges` places nothing for them.
         fn collect(frames: &[Frame], out: &mut Vec<(u32, Path, String)>) {
@@ -2449,7 +2454,7 @@ impl SlidesView {
             }
         }
         let mut out = Vec::new();
-        if let Some(slide) = self.slides().get(self.sel.active) {
+        if let Some(slide) = self.slides().get(index) {
             collect(&slide.frames, &mut out);
         }
         out

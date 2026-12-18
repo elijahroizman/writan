@@ -397,8 +397,9 @@ impl Workspace {
         if self.dialog.is_some() || self.presentation.is_some() || self.busy {
             return;
         }
-        // A Word field (the equation editor, a comment) keeps its keys.
-        if self.word_field_key(key, w, cx) {
+        // A Word field (the equation editor, a comment) and the slide equation
+        // editor keep their keys.
+        if self.word_field_key(key, w, cx) || self.slide_equation_key(key, w, cx) {
             cx.stop_propagation();
             w.prevent_default();
             return;

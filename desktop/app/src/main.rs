@@ -23,7 +23,12 @@ mod sheet_pdf;
 mod slides;
 mod slides_builds;
 mod slides_canvas;
+mod slides_check;
+mod slides_crop;
+mod slides_equation;
+mod slides_history;
 mod slides_keys;
+mod slides_spelling;
 mod source;
 mod spelling;
 mod storage;
@@ -69,7 +74,6 @@ use std::path::PathBuf;
 
 struct Workspace {
     computers: computers::Browser,
-    slide_checks: Vec<(usize, u32, String)>,
     approvals: Option<writan_services::Services>,
     focus: FocusHandle,
     tabs: Vec<File>,
@@ -120,7 +124,6 @@ impl Workspace {
         self.menu.clear();
         self.dialog = None;
         self.versions.clear();
-        self.slide_checks.clear();
         self.review = Default::default();
         self.refresh_excel_links(&mut Host(window.text_system().clone()));
         self.dragging = false;
@@ -1099,7 +1102,6 @@ fn main() {
                     focus.focus(w, cx);
                     let mut app = Workspace {
                         computers:Default::default(),
-                        slide_checks:Vec::new(),
                         approvals:None,
                         focus,
                         tabs: vec![],

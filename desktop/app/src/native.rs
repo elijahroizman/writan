@@ -270,6 +270,10 @@ impl Native {
     }
     fn command(&mut self, cmd: &str, cx: &mut App) -> Result<()> {
         match cmd {
+            "Plus" | "Minus" if matches!(self.model, Model::Slides(_)) => {
+                crate::slides_canvas::zoom_step(self, cmd == "Plus");
+                return Ok(());
+            }
             "Plus" | "Minus" => {
                 self.fit = false;
                 self.zoom = (self.zoom + if cmd == "Plus" { 0.1 } else { -0.1 }).clamp(0.1, 4.);

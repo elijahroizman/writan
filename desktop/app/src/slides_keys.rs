@@ -169,6 +169,28 @@ impl Workspace {
         let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
             return false;
         };
+        // While cropping, Enter keeps the crop and Escape drops it.
+        if n.slides.crop.is_some() {
+            cx.stop_propagation();
+            match k.key.as_str() {
+                "enter" => self.slide_cmd(SlideCmd::CropDone, w, cx),
+                "escape" => self.slide_cmd(SlideCmd::CropCancel, w, cx),
+                _ => {}
+            }
+            return true;
+        }
+        if n.slides.spelling.menu.is_some() && k.key == "escape" {
+            n.slides.spelling.menu = None;
+            cx.stop_propagation();
+            self.redraw(w, cx);
+            return true;
+        }
+        if self.strip_key(k, w, cx) {
+            return true;
+        }
+        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
+            return false;
+        };
         let Model::Slides(v) = &mut n.model else {
             return false;
         };
