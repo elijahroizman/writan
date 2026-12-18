@@ -11,8 +11,11 @@ use crate::picture::Action;
 use gpui_component::input::Textarea;
 
 fn pb(id: impl Into<SharedString>, cmd: PdfCmd, cx: &Context<Workspace>) -> Button {
+    let id: SharedString = id.into();
     row()
-        .id(ElementId::Name(id.into()))
+        .id(ElementId::Name(id.clone()))
+        .role(Role::Button)
+        .aria_label(crate::ui::a11y_name(&id))
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()
@@ -32,6 +35,8 @@ fn ptool(
         .flex_1()
         .min_w(px(28.))
         .child(icon(ico))
+        .aria_label(tip)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .when(on, |e| e.bg(tc().accent_soft).text_color(tc().accent_ink))
         .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip).build(w, cx))
 }

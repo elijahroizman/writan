@@ -278,6 +278,13 @@ pub fn preferences(items: &BTreeMap<String, String>) -> Preferences {
     if let Some(f) = json(items, "workspace.folder") {
         p.folder = f["root"].as_str().map(PathBuf::from);
         p.folder_visible = f["visible"].as_bool().unwrap_or(false) && p.folder.is_some();
+        p.folder_show_all = f["showAll"].as_bool().unwrap_or(false);
+        p.folder_expanded = f["expanded"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.as_str().map(PathBuf::from))
+            .collect();
     }
     p.update_channel = match items.get("workspace.updateChannel").map(String::as_str) {
         Some("nightly") => "nightly".into(),
@@ -286,6 +293,12 @@ pub fn preferences(items: &BTreeMap<String, String>) -> Preferences {
     p.analytics = items
         .get("workspace.analytics")
         .and_then(|v| v.parse::<bool>().ok());
+    // The same install ID and last version, so an update counts as one.
+    p.analytics_id = items
+        .get("workspace.analyticsId")
+        .filter(|id| id.len() == 36)
+        .cloned();
+    p.analytics_version = items.get("workspace.analyticsVersion").cloned();
     // Anyone who used the Tauri app has been through its setup.
     p.setup_done = true;
     p
@@ -392,7 +405,7 @@ mod tests {
             (p.autosave_delay, p.recent_days, p.preview_delay),
             (10, 7, 5)
         );
-        assert_eq!(p.autosave_kinds["pdf"], false);
+        assert!(!p.autosave_kinds["pdf"]);
         assert_eq!(p.app_icon, "blue");
         assert_eq!(p.inspector.order, ["page", "text"]);
         assert_eq!(p.sidebars["pdf"].hidden, ["sign"]);

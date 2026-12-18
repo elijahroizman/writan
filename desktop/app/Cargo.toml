@@ -6,6 +6,9 @@ publish = false
 
 [build-dependencies]
 brotli = "8"
+# Already in Cargo.lock. Puts the app icon and version into writan.exe, where
+# Explorer, the taskbar and GPUI's window (icon 1) read them.
+embed-resource = "3"
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dependencies]

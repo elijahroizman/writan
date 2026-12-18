@@ -737,7 +737,9 @@ impl Workspace {
         let pages = self.matching_pages(cx);
         let mut last: Option<&str> = None;
         for p in &pages {
-            if p.3 != last && p.3.is_some() {
+            if p.3 != last
+                && let Some(group) = p.3
+            {
                 nav = nav.child(
                     div()
                         .pt(px(14.))
@@ -745,7 +747,7 @@ impl Workspace {
                         .px(px(8.))
                         .text_size(px(12.))
                         .text_color(c.fg_faint)
-                        .child(p.3.unwrap()),
+                        .child(group),
                 );
             }
             last = p.3;
@@ -1112,6 +1114,7 @@ impl Workspace {
                         on(|this, _, cx| {
                             this.prefs.recent.clear();
                             this.prefs.recent_opened.clear();
+                            crate::previews::prune(&[]);
                             this.save_preferences();
                             cx.notify()
                         }),
@@ -1327,19 +1330,7 @@ impl Workspace {
                                     cx,
                                     on(|_, _, cx| cx.open_url(PRIVACY_URL)),
                                 ))
-                                .child(switch(
-                                    "analytics",
-                                    p.analytics.unwrap_or(true),
-                                    "Help make Writan better",
-                                    true,
-                                    cx,
-                                    on(|this, _, cx| {
-                                        this.prefs.analytics =
-                                            Some(!this.prefs.analytics.unwrap_or(true));
-                                        this.save_preferences();
-                                        cx.notify()
-                                    }),
-                                ))
+                                .child(analytics_switch(self.analytics_on(), cx))
                                 .into_any_element(),
                         ),
                     ),
@@ -1439,6 +1430,7 @@ impl Workspace {
                 Some(switch("dark-pages", !p.real_pages, "Dark pages in dark mode", true, cx, on(|this, w, cx| {
                     this.prefs.real_pages = !this.prefs.real_pages;
                     this.save_preferences();
+                    this.sync_pdf_pages();
                     w.refresh();
                     cx.notify()
                 })).into_any_element()),
@@ -1458,6 +1450,7 @@ impl Workspace {
                         on(|this, w, cx| {
                             this.prefs.pdf_real_pages = !this.prefs.pdf_real_pages;
                             this.save_preferences();
+                            this.sync_pdf_pages();
                             w.refresh();
                             cx.notify()
                         }),
@@ -2451,7 +2444,7 @@ impl Workspace {
                         on(move |this, _, cx| {
                             let kind = this.settings.as_ref().map_or("docx", |s| s.sidebar_kind);
                             let mut b = this.prefs.blocks(kind);
-                            if b.hidden.iter().any(|h| *h == toggle) {
+                            if b.hidden.contains(&toggle) {
                                 b.hidden.retain(|h| *h != toggle)
                             } else {
                                 b.hidden.push(toggle.clone())
@@ -2789,8 +2782,8 @@ pub fn analytics_switch(on_now: bool, cx: &Context<Workspace>) -> Stateful<Div> 
         true,
         cx,
         on(|this, _, cx| {
-            this.prefs.analytics = Some(!this.prefs.analytics.unwrap_or(true));
-            this.save_preferences();
+            let now = this.analytics_on();
+            this.set_analytics(!now);
             cx.notify()
         }),
     )

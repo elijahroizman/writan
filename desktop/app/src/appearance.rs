@@ -23,6 +23,8 @@ pub struct Themes {
     pub omarchy_icon: Option<bool>,
     /// The system's appearance, as the window last reported it.
     pub system_dark: bool,
+    /// Omarchy's theme is showing: the app takes Omarchy's monospace font, as main does.
+    pub monospace: bool,
 }
 
 impl Themes {
@@ -89,13 +91,26 @@ impl Workspace {
     /// widgets, and draws the window again when they changed.
     pub fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (def, mode) = self.shown_theme();
+        self.themes.monospace = def.omarchy;
         let colors = theme::colors(&def, mode);
-        if theme::set(colors) {
+        let changed = theme::set(colors);
+        self.sync_pdf_pages();
+        if changed {
             sync_widgets(&colors, cx);
             set_window_theme(self.prefs.theme_mode, window);
             window.refresh();
         }
         self.sync_omarchy_icon(cx);
+    }
+
+    /// PDF pages turn dark with the app, unless Settings keeps real pages.
+    pub fn sync_pdf_pages(&self) {
+        let c = theme::c();
+        crate::paint::dark::set_pages_dark(c.dark && !self.prefs.real_pages);
+        let dark = c.dark && !self.prefs.real_pages && !self.prefs.pdf_real_pages;
+        crate::paint::dark::set_pdf_dark(
+            dark.then(|| (crate::paint::dark::page(), crate::paint::dark::ink())),
+        );
     }
 
     /// Picks the theme for one appearance, or both when `mode` is None.

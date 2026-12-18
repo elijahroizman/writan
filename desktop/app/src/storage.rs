@@ -77,9 +77,21 @@ pub struct Preferences {
     pub folder: Option<PathBuf>,
     #[serde(default)]
     pub folder_visible: bool,
+    /// The folder sidebar's open folders, and whether it lists every file.
+    #[serde(default)]
+    pub folder_expanded: Vec<PathBuf>,
+    #[serde(default)]
+    pub folder_show_all: bool,
     /// The languages scanned pages are read in, by Tesseract's codes. Empty: the first offered.
     #[serde(default)]
     pub ocr_languages: Vec<String>,
+    /// Usage data: this install's random ID, the version that ran last, and the day app_active went.
+    #[serde(default)]
+    pub analytics_id: Option<String>,
+    #[serde(default)]
+    pub analytics_version: Option<String>,
+    #[serde(default)]
+    pub analytics_day: Option<String>,
     /// The name others see in shared documents, as main's collabName.
     #[serde(default)]
     pub collab_name: String,
@@ -141,7 +153,12 @@ impl Default for Preferences {
             setup_done: false,
             folder: None,
             folder_visible: false,
+            folder_expanded: vec![],
+            folder_show_all: false,
             ocr_languages: vec![],
+            analytics_id: None,
+            analytics_version: None,
+            analytics_day: None,
             collab_name: String::new(),
             ai: None,
             ask_agent: None,
@@ -192,8 +209,13 @@ impl Preferences {
         self.recent_opened.insert(path.clone(), now);
         self.recent.insert(0, path);
         // Main keeps 30.
-        for gone in self.recent.drain(30.min(self.recent.len())..) {
-            self.recent_opened.remove(&gone);
+        let gone: Vec<PathBuf> = self.recent.drain(30.min(self.recent.len())..).collect();
+        for g in &gone {
+            self.recent_opened.remove(g);
+        }
+        // Only a file that left the list takes its preview with it.
+        if !gone.is_empty() {
+            crate::previews::prune(&self.recent);
         }
     }
     /// One kind's inspector blocks: Word's are `inspector`, as before.

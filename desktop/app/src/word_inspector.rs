@@ -11,8 +11,11 @@ use office_word::{
 
 /// A button that runs a typed Word command.
 fn wb(id: impl Into<SharedString>, c: WordCommand, cx: &Context<Workspace>) -> Button {
+    let id: SharedString = id.into();
     row()
-        .id(id.into())
+        .id(id.clone())
+        .role(Role::Button)
+        .aria_label(super::a11y_name(&id))
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()
@@ -27,6 +30,7 @@ fn wtool(icon_name: &'static str, on: bool, c: WordCommand, cx: &Context<Workspa
         .justify_center()
         .flex_1()
         .child(icon(icon_name).text_color(if on { tc().accent_ink } else { tc().fg_muted }))
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .when(on, |e| e.bg(tc().accent_soft).text_color(tc().accent_ink))
 }
 
@@ -219,16 +223,6 @@ impl Blocks {
             }
         }
         out
-    }
-    /// One kind's blocks to show, in order.
-    pub fn shown_for(
-        &self,
-        defs: &'static [(&'static str, &'static str, Option<&'static str>)],
-    ) -> Vec<&'static str> {
-        self.order_for(defs)
-            .into_iter()
-            .filter(|id| !self.is_hidden(id))
-            .collect()
     }
     pub fn is_hidden(&self, id: &str) -> bool {
         self.hidden.iter().any(|h| h == id)

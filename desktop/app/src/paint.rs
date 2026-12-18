@@ -754,7 +754,7 @@ impl Painter<'_> {
             font("Arial"),
             11.,
             text,
-            rgb(0x62646b),
+            crate::theme::c().fg_muted.into(),
         );
         let size = line.ascent + line.descent;
         let pos = self.point(x, y) - point(line.width / 2., size / 2.);

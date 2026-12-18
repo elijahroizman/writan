@@ -11,11 +11,12 @@ use gpui_component::input::{InputEvent, Textarea};
 use office_core::model::{CellRef, ChartGrouping, ChartKind};
 use office_sheets::view::ChartPatch;
 
-const SELECTED: u32 = 0xe9f0ff;
-
 fn cmd_button(id: impl Into<SharedString>, cmd: SheetCmd, cx: &Context<Workspace>) -> Button {
+    let id: SharedString = id.into();
     row()
-        .id(ElementId::Name(id.into()))
+        .id(ElementId::Name(id.clone()))
+        .role(Role::Button)
+        .aria_label(crate::ui::a11y_name(&id))
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()
@@ -29,8 +30,11 @@ fn menu_button(
     open: impl Fn(gpui::Point<Pixels>) -> SheetCmd + 'static,
     cx: &Context<Workspace>,
 ) -> Button {
+    let id: SharedString = id.into();
     row()
-        .id(ElementId::Name(id.into()))
+        .id(ElementId::Name(id.clone()))
+        .role(Role::Button)
+        .aria_label(crate::ui::a11y_name(&id))
         .h(px(28.))
         .rounded(px(7.))
         .cursor_pointer()
@@ -56,6 +60,8 @@ fn icon_tool(
         .justify_center()
         .flex_1()
         .child(icon(ico).text_color(if on { tc().accent_ink } else { tc().fg_muted }))
+        .aria_label(label)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
         .when(on, |e| e.bg(tc().accent_soft))
         .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(label).build(w, cx))
 }
@@ -346,7 +352,12 @@ impl Workspace {
                     .min_h_0()
                     .overflow_hidden()
                     .relative()
-                    .bg(tc().block)
+                    // The cells are a page: white, or the dark page in dark mode.
+                    .bg(if crate::paint::dark::pages_dark() {
+                        crate::paint::dark::rgba(crate::paint::dark::page(), 1.).into()
+                    } else {
+                        white()
+                    })
                     .child(self.sheet_canvas(cx))
                     .children(self.sheet_overlays(cx))
                     .when_some(self.find.as_ref(), |d, bar| d.child(self.find_bar(bar, cx))),
@@ -2602,7 +2613,12 @@ fn paint_sheet(n: &mut Native, b: Bounds<Pixels>, window: &mut Window, cx: &mut 
                 origin,
                 scale: z,
             };
-            p.items(&scene.items, styles, s.doc());
+            p.items_on(
+                &scene.items,
+                styles,
+                s.doc(),
+                crate::paint::dark::pages_dark(),
+            );
             // Pictures, back to front.
             for pic in &pictures {
                 if pic.x + pic.w < vx || pic.x > vx + vw || pic.y + pic.h < vy || pic.y > vy + vh {
@@ -2712,7 +2728,8 @@ fn paint_sheet(n: &mut Native, b: Bounds<Pixels>, window: &mut Window, cx: &mut 
         scale: z,
     };
     // The lines that frozen rows and columns end at.
-    let edge = rgb(0xb8bcc4);
+    // Headers are the app's, as main's grid.css draws them: they follow the theme.
+    let edge: Rgba = tc().fg_faint.into();
     if fr > 0 {
         p.rect(0., top / z, width / z, 1. / z, edge);
     }
@@ -2724,9 +2741,9 @@ fn paint_sheet(n: &mut Native, b: Bounds<Pixels>, window: &mut Window, cx: &mut 
     let drag = s.drag;
     let g = s.grid(sheet);
     let range = sel.range();
-    let bg = rgb(0xffffff);
-    let line = rgb(0xe4e5e8);
-    let chosen = rgb(SELECTED);
+    let bg: Rgba = tc().block.into();
+    let line: Rgba = tc().line.into();
+    let chosen: Rgba = tc().selected.into();
     let (hw, hh) = (HEAD_W / z, HEAD_H / z);
     p.rect(0., 0., width / z, hh, bg);
     for i in (c0..c1).chain(0..fc) {

@@ -119,8 +119,111 @@ fn agent(global: Option<Duration>, body: Option<Duration>) -> ureq::Agent {
         .timeout_send_body(Some(Duration::from_secs(15 * 60)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .timeout_recv_body(body)
+        .proxy(ureq::Proxy::try_from_env().or_else(system_proxy))
         .build()
         .new_agent()
+}
+
+/// The system's HTTPS proxy, as the Tauri app's updater used (its `system-proxy` feature): the
+/// Internet Options proxy on Windows and the network settings' on macOS. A proxy in the
+/// environment (`HTTPS_PROXY` and the like) comes first.
+fn system_proxy() -> Option<ureq::Proxy> {
+    let address = if cfg!(windows) {
+        windows_proxy()
+    } else if cfg!(target_os = "macos") {
+        let out = std::process::Command::new("/usr/sbin/scutil")
+            .arg("--proxy")
+            .output()
+            .ok()?;
+        scutil_proxy(&String::from_utf8_lossy(&out.stdout))
+    } else {
+        None
+    }?;
+    ureq::Proxy::new(&address).ok()
+}
+
+#[cfg(windows)]
+fn windows_proxy() -> Option<String> {
+    let key = windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        .ok()?;
+    wininet_proxy(
+        key.get_u32("ProxyEnable").ok()?,
+        &key.get_string("ProxyServer").ok()?,
+    )
+}
+
+#[cfg(not(windows))]
+fn windows_proxy() -> Option<String> {
+    None
+}
+
+/// Internet Options' proxy: `host:port` for every protocol, or `http=…;https=…`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn wininet_proxy(enable: u32, server: &str) -> Option<String> {
+    if enable == 0 {
+        return None;
+    }
+    let server = server.trim();
+    let pick = if server.contains('=') {
+        server
+            .split(';')
+            .find_map(|part| part.trim().strip_prefix("https="))
+            .or_else(|| {
+                server
+                    .split(';')
+                    .find_map(|part| part.trim().strip_prefix("http="))
+            })?
+    } else {
+        server
+    };
+    (!pick.is_empty()).then(|| {
+        if pick.contains("://") {
+            pick.to_owned()
+        } else {
+            format!("http://{pick}")
+        }
+    })
+}
+
+/// `scutil --proxy`'s HTTPS proxy, when it's on.
+fn scutil_proxy(text: &str) -> Option<String> {
+    let value = |key: &str| {
+        text.lines().find_map(|l| {
+            l.trim()
+                .strip_prefix(key)?
+                .trim()
+                .strip_prefix(':')
+                .map(|v| v.trim().to_owned())
+        })
+    };
+    if value("HTTPSEnable")? != "1" {
+        return None;
+    }
+    let host = value("HTTPSProxy")?;
+    let port = value("HTTPSPort").unwrap_or_else(|| "443".into());
+    Some(format!("http://{host}:{port}"))
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::{scutil_proxy, wininet_proxy};
+
+    #[test]
+    fn reads_the_systems_proxy_settings() {
+        assert_eq!(
+            wininet_proxy(1, "10.0.2.2:8899").as_deref(),
+            Some("http://10.0.2.2:8899")
+        );
+        assert_eq!(
+            wininet_proxy(1, "http=a:80;https=b:8443").as_deref(),
+            Some("http://b:8443")
+        );
+        assert_eq!(wininet_proxy(0, "a:80"), None);
+        let mac = "<dictionary> {\n  HTTPEnable : 0\n  HTTPSEnable : 1\n  HTTPSPort : 3128\n  HTTPSProxy : proxy.corp\n}";
+        assert_eq!(scutil_proxy(mac).as_deref(), Some("http://proxy.corp:3128"));
+        assert_eq!(scutil_proxy("HTTPSEnable : 0"), None);
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]

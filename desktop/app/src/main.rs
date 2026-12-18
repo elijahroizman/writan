@@ -1,4 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod analytics;
 mod annotation;
 mod appearance;
 mod check;
@@ -75,6 +76,7 @@ mod pdf_text;
 mod pdf_view;
 mod picture_ocr;
 mod presentation;
+mod previews;
 mod probe;
 mod probe_pdf;
 mod signatures;
@@ -154,11 +156,18 @@ struct Workspace {
     settings: Option<ui::settings::Settings>,
     /// The first-run setup's step, while it shows.
     setup: Option<usize>,
+    /// Usage events waiting to go.
+    analytics: analytics::Analytics,
+    /// Home: the Recent filter, the card whose menu is open, and the previews there are.
+    home_filter: &'static str,
+    home_menu: Option<PathBuf>,
+    previews: Option<std::collections::HashMap<String, PathBuf>>,
 }
 
 impl Workspace {
     fn show(&mut self, tab: File, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.push(tab);
+        self.schedule_preview(self.tabs.len() - 1, window, cx);
         self.activate(self.tabs.len() - 1, window, cx);
     }
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -195,7 +204,7 @@ impl Workspace {
     fn open(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         for path in paths {
             if path.is_dir() {
-                self.folder(path);
+                self.folder(path, window, cx);
                 continue;
             }
             if let Some(i) = self.tabs.iter().position(|t| t.path() == Some(&path)) {
@@ -209,6 +218,17 @@ impl Workspace {
                 cx,
             ) {
                 Ok(tab) => {
+                    let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+                    let name = tab.name().to_owned();
+                    self.track(
+                        "document_opened",
+                        serde_json::json!({
+                            "kind": analytics::kind(&name),
+                            "extension": analytics::extension(&name),
+                            "size_bucket": analytics::size_bucket(size),
+                            "source": "open",
+                        }),
+                    );
                     self.prefs.remember(path);
                     self.show(tab, window, cx)
                 }
@@ -297,7 +317,15 @@ impl Workspace {
         }
         if cmd == "Save" && tab.path().is_some() {
             self.status = match self.tabs[index].save(None, self.prefs.versions().as_deref(), cx) {
-                Ok(warning) => warning.unwrap_or_default(),
+                Ok(warning) => {
+                    let kind = analytics::kind(self.tabs[index].name());
+                    self.track(
+                        "document_saved",
+                        serde_json::json!({ "kind": kind, "autosave": false }),
+                    );
+                    self.schedule_preview(index, window, cx);
+                    warning.unwrap_or_default()
+                }
                 Err(e) => e.to_string(),
             };
             cx.notify();
@@ -432,6 +460,7 @@ impl Workspace {
         }
         self.menu.clear();
         self.status.clear();
+        self.track_command(cmd);
         // A cell being typed into is put in first, so Save and the rest see it.
         self.sheet_flush(window, cx);
         self.focus_editor(window, cx);
@@ -530,13 +559,17 @@ impl Workspace {
             }
             "Clear recent" => {
                 self.prefs.recent.clear();
+                self.prefs.recent_opened.clear();
+                previews::prune(&[]);
                 self.save_preferences()
             }
             "Open folder" => return self.choose_folder(window, cx),
-            "Close folder" => self.folder = None,
+            "Close folder" => self.close_folder(),
             "Toggle Folder" => {
                 if let Some(folder) = &mut self.folder {
-                    folder.visible = !folder.visible
+                    folder.visible = !folder.visible;
+                    self.prefs.folder_visible = folder.visible;
+                    self.save_preferences();
                 } else {
                     return self.choose_folder(window, cx);
                 }
@@ -1158,6 +1191,9 @@ fn main() {
         sheet::bind_keys(cx);
         paint::add_fonts(cx);
         let job = writan_services::headless::job();
+        let first_launch = storage::profile().is_none_or(|p| {
+            !p.join("workspace.json").exists() && !p.join(migrate::EXPORT).exists()
+        });
         let prefs=storage::Preferences::read();
         pdf_ocr::set_languages(&prefs.ocr_languages);
         if job.is_none() {
@@ -1255,6 +1291,10 @@ fn main() {
                         install_after_quit: false,
                         settings: None,
                         setup: None,
+                        analytics: Default::default(),
+                        home_filter: "all",
+                        home_menu: None,
+                        previews: None,
                     };
                     app.apply_theme(w, cx);
                     cx.observe_window_appearance(w, |this, w, cx| {
@@ -1293,15 +1333,18 @@ fn main() {
                             app.status = e.to_string()
                         }
                         app.follow_ai_settings(w, cx);
+                        app.restore_folder(w, cx);
                         // The first start shows the setup, unless the Tauri app's was done.
                         if !app.prefs.setup_done {
                             app.setup = Some(0);
                         }
                         // The themes folder and Omarchy's palette, after the first frame.
-                        cx.on_next_frame(w, |this: &mut Workspace, w, cx| {
+                        cx.on_next_frame(w, move |this: &mut Workspace, w, cx| {
                             this.read_themes(w, cx);
                             this.watch_themes(w, cx);
                             this.schedule_update_checks(w, cx);
+                            let launch_ms = started.elapsed().as_secs_f64() * 1000.;
+                            this.start_analytics(launch_ms, first_launch, w, cx);
                         });
                     }
                     app

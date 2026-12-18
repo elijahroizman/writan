@@ -173,6 +173,16 @@ impl Workspace {
                 if let Some(warning) = warning {
                     self.status = warning
                 }
+                // Autosaves count once per file in a session, as main counts automatic actions.
+                if let Some(path) = self.tabs[i].path().cloned()
+                    && self.analytics.autosaved.insert(path)
+                {
+                    let kind = crate::analytics::kind(self.tabs[i].name());
+                    self.track(
+                        "document_saved",
+                        serde_json::json!({ "kind": kind, "autosave": true }),
+                    );
+                }
                 Status::Saved
             }
             Err(e) => Status::Failed(e.to_string()),

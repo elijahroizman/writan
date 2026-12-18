@@ -17,9 +17,21 @@ impl Workspace {
         if step >= STEPS {
             self.setup = None;
             self.prefs.setup_done = true;
-            // The usage data choice is made: the default unless switched off.
-            self.prefs.analytics.get_or_insert(true);
-            self.save_preferences();
+            // The usage data choice is made: what the switch showed.
+            let on = self.analytics_on();
+            self.set_analytics(on);
+            let latex = self.prefs.latex_on();
+            self.track(
+                "onboarding_finished",
+                serde_json::json!({
+                    "steps_seen": STEPS,
+                    "steps_total": STEPS,
+                    "agents_connected": 0,
+                    "latex_enabled": latex,
+                    "cli_installed": false,
+                    "upgraded": false,
+                }),
+            );
         } else {
             self.setup = Some(step);
         }
@@ -103,7 +115,7 @@ impl Workspace {
                 .child(self.setup_agents(cx)),
             _ => {
                 let nightly = self.prefs.update_channel == "nightly";
-                let analytics = self.prefs.analytics.unwrap_or(true);
+                let analytics = self.analytics_on();
                 let detail =
                     |icon_name: &'static str, title: &str, hint: &str, control: AnyElement| {
                         row()
