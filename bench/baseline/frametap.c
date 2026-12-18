@@ -92,19 +92,25 @@ static double block_diff(const uint8_t *a, const uint8_t *b) {
 // Share of sampled pixels that differ from the most common color. A window
 // that shows only its background color scores 0.
 static double nonuniform(const uint8_t *data) {
-  enum { SLOTS = 4096 };
+  // Open addressing with at most half the slots used, so a probe always ends.
+  // Colors past that limit (a photo) are counted in total but can't be the mode.
+  enum { SLOTS = 1 << 16 };
   static uint32_t keys[SLOTS];
   static unsigned counts[SLOTS];
   memset(counts, 0, sizeof counts);
-  unsigned total = 0;
+  unsigned total = 0, used = 0;
   for (int y = 0; y < H; y += 4)
     for (int x = 0; x < W; x += 4) {
       uint32_t p = px(data, x, y);
-      unsigned h = (p * 2654435761u) >> 20;
+      unsigned h = (p * 2654435761u) >> 16;
       while (counts[h] && keys[h] != p) h = (h + 1) & (SLOTS - 1);
-      keys[h] = p;
-      counts[h]++;
       total++;
+      if (!counts[h]) {
+        if (used >= SLOTS / 2) continue;
+        used++;
+        keys[h] = p;
+      }
+      counts[h]++;
     }
   unsigned best = 0;
   for (int i = 0; i < SLOTS; i++)
@@ -115,6 +121,9 @@ static double nonuniform(const uint8_t *data) {
 // Wait for damage until deadline. Returns the time the event was read, or 0.
 static int64_t wait_damage(int64_t deadline) {
   for (;;) {
+    // Check the deadline first: an app that redraws without pause would
+    // otherwise keep this loop busy forever.
+    if (now_ns() >= deadline) return 0;
     while (XPending(dpy)) {
       XEvent ev;
       XNextEvent(dpy, &ev);

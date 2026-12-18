@@ -45,10 +45,11 @@ CASES = {
                   click=(395, 161), after_type=["Return"]),
     "deck-normal": dict(file="normal-deck.pptx", steps=["switch", "export"], click=(140, 140)),
     "deck-large": dict(file="large-deck.pptx", steps=["switch"], click=(140, 140)),
-    "pdf-text": dict(file="text-300.pdf", steps=["scroll", "jump"]),
-    "pdf-scan": dict(file="scanned-40.pdf", steps=["scroll", "jump"]),
+    # Ctrl+End does nothing in either PDF view; End goes to the last page in both.
+    "pdf-text": dict(file="text-300.pdf", steps=["scroll", "jump"], click=(640, 450), jump_key="End"),
+    "pdf-scan": dict(file="scanned-40.pdf", steps=["scroll", "jump"], click=(640, 450), jump_key="End"),
     "markdown": dict(file="normal-notes.md", steps=["type", "save", "scroll"],
-                     prep=["ctrl+alt+2"], before_type=["End"]),
+                     prep=["ctrl+alt+2"], before_type=["End"], scroll_at=(450, 450)),
     "photo": dict(file="photo-12mp.jpg", steps=[]),
 }
 
@@ -322,6 +323,9 @@ def export_pdf(tap, dirs):
     ms, size = wait_pdf(dirs, before, w["start"], timeout=1)
     if ms is not None:
         return dict(export=ms, exportMode="file", exportBytes=size)
+    if not any(f[2] > 0.001 for f in w["frames"][1:]):
+        # Enter changed nothing: this app has no "export pdf" command for this kind of file.
+        return dict(export=None, exportMode="no Export PDF command in the palette")
     return dict(export=analyze_watch(w, w["start"])["ready"], exportMode="new tab drawn")
 
 
@@ -469,14 +473,14 @@ def run_once(args, app, binary, case, i, out):
             row["save"] = wait_file_change(doc, before, t0)
             time.sleep(0.5)
         if "scroll" in steps:
-            tap.call("move 640 450")
+            tap.call("move %d %d" % spec.get("scroll_at", (640, 450)))
             time.sleep(0.4)
             r = tap.call("wheel 5 30 33 800")
             row.update(analyze_wheel(r))
             tap.call(PARK)
             time.sleep(0.5)
         if "jump" in steps:
-            w = tap.call(f"keywatch ctrl+End 20000 2500 {root / 'jump.raw'}")
+            w = tap.call(f"keywatch {spec.get('jump_key', 'ctrl+End')} 20000 2500 {root / 'jump.raw'}")
             a = analyze_watch(w, w["start"])
             row["jumpFirstChange"] = next((round((f[0] - w["start"]) / 1e6, 2) for f in w["frames"][1:] if f[2] > 0.001), None)
             row["jump"] = a["ready"]
@@ -500,6 +504,10 @@ def run_once(args, app, binary, case, i, out):
         if "export" in steps:
             time.sleep(0.5)
             row.update(export_pdf(tap, [work, home]))
+            if audit:
+                time.sleep(0.5)
+                tap.call(f"snap {root / 'export.raw'}")
+                save_png(root / "export.raw", root / "export.png")
         row["peakRSSMiB"] = round((sampler.peak() or 0) / 2**20, 1)
         row["peakPSSMiB"] = round((sampler.peak_pss() or 0) / 1024, 1)
         row["processNames"] = sorted(sampler.names)
