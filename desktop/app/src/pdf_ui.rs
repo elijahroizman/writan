@@ -369,7 +369,17 @@ impl Workspace {
             w.paint_quad(fill(px_rect(b, size, r), rgba(0x438bff50)));
         }
         if p.view.show_fields && matches!(p.view.tool, Tool::Select | Tool::Highlight) {
+            let annots = p.annotations(index);
             for field in p.fields(index).iter() {
+                // A signed signature field shows the signature alone.
+                if field.kind == FieldKind::Signature
+                    && annots.iter().any(|a| {
+                        matches!(a.grip, Grip::Movable { .. })
+                            && crate::pdf_view::covers(a.rect, field.rect)
+                    })
+                {
+                    continue;
+                }
                 let color = if field.kind == FieldKind::Signature {
                     0xffd60a44
                 } else {
@@ -835,6 +845,8 @@ impl Workspace {
                                     row()
                                         .id(SharedString::from(format!("Style {label}")))
                                         .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
                                         .h(px(44.))
                                         .px(px(6.))
                                         .justify_center()
@@ -845,7 +857,7 @@ impl Workspace {
                                         .child(match previews.get(i) {
                                             Some(image) => img(image.clone())
                                                 .h(px(34.))
-                                                .max_w(px(140.))
+                                                .max_w_full()
                                                 .object_fit(ObjectFit::Contain)
                                                 .into_any_element(),
                                             None => div().child(*label).into_any_element(),
