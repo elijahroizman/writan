@@ -296,19 +296,24 @@ pub struct Spec {
 }
 
 impl Spec {
-    /// The spec in a `writan:latex:` tag, as main's parseLatexTag reads it.
+    /// The spec in a Word equation's `writan:latex:` tag, as main's parseLatexTag reads it.
     pub fn parse(tag: &str) -> Option<Spec> {
+        Spec::parse_with(tag, false, 12.)
+    }
+
+    /// The spec in a `writan:latex:` tag, with the style and size a tag without them gets.
+    pub fn parse_with(tag: &str, display: bool, size: f64) -> Option<Spec> {
         let raw = tag
             .strip_prefix(office_word::view::LATEX_MATH_PREFIX)?
             .trim();
         let v: serde_json::Value = serde_json::from_str(raw).ok()?;
         Some(Spec {
             latex: v["latex"].as_str()?.to_owned(),
-            display: v["display"].as_bool().unwrap_or(false),
+            display: v["display"].as_bool().unwrap_or(display),
             font_size_pt: v["fontSizePt"]
                 .as_f64()
                 .filter(|n| n.is_finite() && *n > 0.)
-                .unwrap_or(12.),
+                .unwrap_or(size),
             color: Spec::color_of(v["color"].as_str().unwrap_or("#000000")),
         })
     }
@@ -391,8 +396,8 @@ pub fn equation(v: &mut WordView, spec: &Spec, edit: bool) -> Result<()> {
         office_math::OmmlTarget::Word,
     )
     .map_err(anyhow::Error::msg)?;
-    let size = match crate::ui::word_equation::preview(spec) {
-        crate::ui::word_equation::Preview::Drawn { width, height, .. } => {
+    let size = match crate::ui::equation::preview(spec) {
+        crate::ui::equation::Preview::Drawn { width, height, .. } => {
             Some((width.ceil(), height.ceil()))
         }
         _ => None,

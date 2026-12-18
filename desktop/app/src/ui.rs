@@ -1,5 +1,7 @@
 #[path = "autosave.rs"]
 pub(crate) mod autosave;
+#[path = "equation.rs"]
+pub(crate) mod equation;
 #[path = "native_ui.rs"]
 mod native_ui;
 #[path = "palette.rs"]
@@ -28,8 +30,6 @@ pub(crate) mod slides_ui;
 mod tex_ui;
 #[path = "word_composer.rs"]
 pub(crate) mod word_composer;
-#[path = "word_equation.rs"]
-pub(crate) mod word_equation;
 #[path = "word_focus.rs"]
 pub mod word_focus;
 #[path = "word_history.rs"]

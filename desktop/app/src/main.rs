@@ -32,7 +32,6 @@ mod slides_builds;
 mod slides_canvas;
 mod slides_check;
 mod slides_crop;
-mod slides_equation;
 mod slides_history;
 mod slides_keys;
 mod slides_spelling;

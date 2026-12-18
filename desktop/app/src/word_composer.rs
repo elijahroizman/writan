@@ -115,7 +115,7 @@ impl Workspace {
             })
     }
 
-    /// Ctrl+Enter and Escape for the equation editor and the comment boxes.
+    /// Ctrl+Enter and Escape for the equation editor and Word's comment boxes.
     pub fn word_field_key(
         &mut self,
         key: &Keystroke,
@@ -153,7 +153,7 @@ impl Workspace {
         true
     }
 
-    /// What goes over the whole window for Word: the equation editor or Version history.
+    /// What goes over the whole window: the equation editor, or Word's Version history.
     pub fn word_layer(&self, cx: &Context<Self>) -> Option<Div> {
         self.equation_layer(cx).or_else(|| self.versions_layer(cx))
     }

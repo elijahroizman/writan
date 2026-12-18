@@ -429,9 +429,8 @@ impl Workspace {
         {
             return;
         }
-        // A Word field (the equation editor, a comment) and the slide equation
-        // editor keep their keys.
-        if self.word_field_key(key, w, cx) || self.slide_equation_key(key, w, cx) {
+        // The equation editor and a Word comment keep their keys.
+        if self.word_field_key(key, w, cx) {
             cx.stop_propagation();
             w.prevent_default();
             return;

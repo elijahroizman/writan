@@ -68,7 +68,7 @@ pub struct Tab {
     /// Focus mode and typewriter scrolling, copied from the workspace.
     pub focus: crate::ui::word_focus::View,
     /// The open equation editor.
-    pub equation: Option<crate::ui::word_equation::Editor>,
+    pub equation: Option<crate::ui::equation::Editor>,
     /// The comment and reply boxes in the inspector.
     pub composer: crate::ui::word_composer::Composer,
     /// Version history, a paragraph's history and the last-change tip.

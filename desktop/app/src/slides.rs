@@ -491,7 +491,7 @@ pub struct SlideUi {
     /// The selected chart's series names, for its Series menu.
     pub chart_names: Vec<String>,
     /// The equation editor, while it is open.
-    pub equation: Option<Box<crate::slides_equation::Editor>>,
+    pub equation: Option<Box<crate::ui::equation::Editor>>,
     /// The chart value being edited in place.
     pub editing: Option<(ChartCell, Entity<InputState>, Subscription)>,
     /// The zoom that fits the slide in the view, and the view's size, from the last paint.
@@ -1015,12 +1015,12 @@ pub fn apply(
 
 fn equation(v: &mut SlidesView, text: &str) -> Result<()> {
     // The selected equation keeps its style, size and color.
-    let spec = crate::slides_equation::selected(v)
+    let spec = crate::ui::equation::selected_slide(v)
         .map(|(_, s)| s)
-        .unwrap_or_else(crate::slides_equation::Spec::new_slide);
-    crate::slides_equation::apply(
+        .unwrap_or_else(crate::ui::equation::new_slide);
+    crate::ui::equation::apply_slide(
         v,
-        &crate::slides_equation::Spec {
+        &crate::word_commands::Spec {
             latex: text.to_owned(),
             ..spec
         },

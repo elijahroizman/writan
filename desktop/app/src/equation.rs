@@ -1,9 +1,11 @@
-// The equation editor, as main's LatexMathModal: a LaTeX field with
-// snippets, inline or display style, size and color, and a live preview.
-// Ctrl+Enter (Command+Enter on macOS) inserts or updates, Escape closes.
+// The equation editor for Word and Slides, as main's LatexMathModal: a LaTeX
+// field with snippets, inline or display style, size and color, and a live
+// preview. Ctrl+Enter (Command+Enter on macOS) inserts or updates, Escape closes.
 use super::*;
-use crate::word_commands::Spec;
+pub use crate::word_commands::Spec;
+use anyhow::{Result, anyhow, bail, ensure};
 use gpui_component::input::{Textarea, TextareaState};
+use office_slides::view::SlidesView;
 
 /// Main's color swatches.
 const SWATCHES: [&str; 6] = [
@@ -28,8 +30,90 @@ const SNIPPETS: [(&str, &str, &str); 10] = [
     ("α β", "\\alpha + \\beta", "Greek letters"),
 ];
 
+/// The kind of document an equation goes into.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Target {
+    Word,
+    Slides,
+}
+
+impl Target {
+    /// The size a new equation starts at, and what a size that isn't a number reads as.
+    fn size(self) -> f64 {
+        match self {
+            Target::Word => 12.,
+            Target::Slides => 28.,
+        }
+    }
+}
+
+/// Main's starting point for a new equation on a slide.
+pub fn new_slide() -> Spec {
+    Spec {
+        latex: String::new(),
+        display: true,
+        font_size_pt: 28.,
+        color: "#000000".into(),
+    }
+}
+
+/// The selected slide equation's id and spec.
+pub fn selected_slide(v: &SlidesView) -> Option<(u32, Spec)> {
+    let &[id] = v.selection().frames.as_slice() else {
+        return None;
+    };
+    let tag = v.frame(id)?.description.as_deref()?;
+    Some((id, Spec::parse_with(tag, true, 28.)?))
+}
+
+/// Inserts the equation on the slide, or replaces the selected one, as one change.
+pub fn apply_slide(v: &mut SlidesView, spec: &Spec) -> Result<()> {
+    if spec.latex.trim().is_empty() {
+        bail!("Enter a LaTeX expression")
+    }
+    ensure!(
+        (6.0..=144.).contains(&spec.font_size_pt),
+        "Enter a size from 6 to 144"
+    );
+    if !office_math::has_font() {
+        office_math::set_font(crate::paint::math_font());
+    }
+    let math = office_math::tex::parse(&spec.latex, spec.display).map_err(anyhow::Error::msg)?;
+    let color = u32::from_str_radix(spec.color.trim_start_matches('#'), 16).unwrap_or(0);
+    let eq = office_math::omml::write(
+        &math,
+        office_math::OmmlTarget::Slides,
+        spec.font_size_pt,
+        color,
+    );
+    let layout = office_math::layout(&math, spec.font_size_pt * 96. / 72.)
+        .ok_or_else(|| anyhow!("Unable to lay out equation"))?;
+    let (w, h) = (layout.width + 12., layout.ascent + layout.descent + 12.);
+    let json = serde_json::json!({
+        "v": 1,
+        "latex": spec.latex,
+        "display": spec.display,
+        "fontSizePt": spec.font_size_pt,
+        "color": spec.color,
+        "w": w,
+        "h": h,
+        "fingerprint": eq.fingerprint,
+    });
+    let tag = format!("{}{json}", office_slides::view::LATEX_MATH_PREFIX);
+    if let Some((id, _)) = selected_slide(v) {
+        ensure!(
+            v.update_math(id, &tag, &eq.xml, &eq.linear, w, h),
+            "Cannot update equation"
+        );
+    } else if v.insert_math(&tag, &eq.xml, &eq.linear, w, h) == 0 {
+        bail!("Cannot insert equation")
+    }
+    Ok(())
+}
+
 /// An open equation editor.
 pub struct Editor {
+    pub target: Target,
     pub latex: Entity<TextareaState>,
     pub size: Entity<InputState>,
     /// The color as six hex digits, which the swatches also set.
@@ -132,11 +216,44 @@ fn light(hex: &str) -> bool {
 }
 
 impl Editor {
+    /// An editor on `spec`, with the LaTeX field focused and the caret at its end.
+    fn new(target: Target, spec: &Spec, edit: bool, w: &mut Window, cx: &mut App) -> Editor {
+        let end = spec.latex.len();
+        let latex = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .auto_grow(3, 8)
+                .placeholder("e.g. \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}")
+                .default_value(spec.latex.clone())
+        });
+        latex.update(cx, |s, cx| s.set_selected_range(end..end, cx));
+        let size =
+            cx.new(|cx| InputState::new(w, cx).default_value(format!("{}", spec.font_size_pt)));
+        let color = cx.new(|cx| {
+            InputState::new(w, cx).default_value(spec.color.trim_start_matches('#').to_owned())
+        });
+        latex.focus_handle(cx).focus(w, cx);
+        Editor {
+            target,
+            latex,
+            size,
+            color,
+            display: spec.display,
+            edit,
+            error: None,
+        }
+    }
+
     pub fn spec(&self, cx: &App) -> Spec {
         Spec {
             latex: self.latex.read(cx).value().to_string(),
             display: self.display,
-            font_size_pt: self.size.read(cx).value().trim().parse().unwrap_or(12.),
+            font_size_pt: self
+                .size
+                .read(cx)
+                .value()
+                .trim()
+                .parse()
+                .unwrap_or(self.target.size()),
             color: Spec::color_of(&self.color.read(cx).value()),
         }
     }
@@ -162,34 +279,49 @@ impl Workspace {
             font_size_pt: s.size.map_or(12., |n| (n as f64 / 2. * 10.).round() / 10.),
             color: Spec::color_of(s.color.as_deref().unwrap_or("000000")),
         });
-        let end = spec.latex.len();
-        let latex = cx.new(|cx| {
-            TextareaState::new(w, cx)
-                .auto_grow(3, 8)
-                .placeholder("e.g. \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}")
-                .default_value(spec.latex.clone())
-        });
-        latex.update(cx, |s, cx| s.set_selected_range(end..end, cx));
-        let size =
-            cx.new(|cx| InputState::new(w, cx).default_value(format!("{}", spec.font_size_pt)));
-        let color = cx.new(|cx| {
-            InputState::new(w, cx).default_value(spec.color.trim_start_matches('#').to_owned())
-        });
-        latex.focus_handle(cx).focus(w, cx);
-        t.equation = Some(Editor {
-            latex,
-            size,
-            color,
-            display: spec.display,
-            edit,
-            error: None,
-        });
+        let editor = Editor::new(Target::Word, &spec, edit, w, cx);
+        if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
+            t.equation = Some(editor);
+        }
         cx.notify();
     }
 
+    /// Opens the equation editor on the selected slide equation, or for a new one.
+    pub fn open_slide_equation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) else {
+            return;
+        };
+        let Model::Slides(v) = &n.model else { return };
+        let existing = selected_slide(v).map(|(_, s)| s);
+        let edit = existing.is_some();
+        let spec = existing.unwrap_or_else(new_slide);
+        let editor = Editor::new(Target::Slides, &spec, edit, w, cx);
+        if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native) {
+            n.slides.equation = Some(Box::new(editor));
+        }
+        cx.notify()
+    }
+
+    /// The open equation editor of the tab in front.
+    fn equation_editor(&self) -> Option<&Editor> {
+        match self.tabs.get(self.active)? {
+            File::Word(t) => t.equation.as_ref(),
+            File::Other(n) => n.slides.equation.as_deref(),
+        }
+    }
+
+    fn equation_editor_mut(&mut self) -> Option<&mut Editor> {
+        match self.tabs.get_mut(self.active)? {
+            File::Word(t) => t.equation.as_mut(),
+            File::Other(n) => n.slides.equation.as_deref_mut(),
+        }
+    }
+
     pub fn close_equation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
-            t.equation = None;
+        match self.tabs.get_mut(self.active) {
+            Some(File::Word(t)) => t.equation = None,
+            Some(File::Other(n)) => n.slides.equation = None,
+            None => {}
         }
         self.focus.focus(w, cx);
         self.redraw(w, cx);
@@ -197,17 +329,26 @@ impl Workspace {
 
     /// Inserts the equation, or updates the selected one, then closes.
     pub fn commit_equation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) else {
+        let Some(e) = self.equation_editor() else {
             return;
         };
-        let Some(e) = &t.equation else { return };
         let spec = e.spec(cx);
         let edit = e.edit;
-        t.stamp();
-        match crate::word_commands::equation(&mut t.doc, &spec, edit) {
+        let result = match self.tabs.get_mut(self.active) {
+            Some(File::Word(t)) => {
+                t.stamp();
+                crate::word_commands::equation(&mut t.doc, &spec, edit)
+            }
+            Some(File::Other(n)) => match &mut n.model {
+                Model::Slides(v) => apply_slide(v, &spec),
+                _ => return,
+            },
+            None => return,
+        };
+        match result {
             Ok(()) => self.close_equation(w, cx),
             Err(err) => {
-                if let Some(e) = &mut t.equation {
+                if let Some(e) = self.equation_editor_mut() {
                     e.error = Some(err.to_string());
                 }
                 cx.notify()
@@ -223,12 +364,7 @@ impl Workspace {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self
-            .tabs
-            .get(self.active)
-            .and_then(File::word)
-            .is_some_and(|t| t.equation.is_some())
-        {
+        if self.equation_editor().is_none() {
             return false;
         }
         let primary = if cfg!(target_os = "macos") {
@@ -245,12 +381,7 @@ impl Workspace {
     }
 
     fn equation_edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Editor)) {
-        if let Some(e) = self
-            .tabs
-            .get_mut(self.active)
-            .and_then(File::word_mut)
-            .and_then(|t| t.equation.as_mut())
-        {
+        if let Some(e) = self.equation_editor_mut() {
             f(e);
             e.error = None;
         }
@@ -259,12 +390,7 @@ impl Workspace {
 
     /// The equation editor over the window, while it is open.
     pub fn equation_layer(&self, cx: &Context<Self>) -> Option<Div> {
-        let e = self
-            .tabs
-            .get(self.active)
-            .and_then(File::word)?
-            .equation
-            .as_ref()?;
+        let e = self.equation_editor()?;
         let spec = e.spec(cx);
         let drawn = preview(&spec);
         let can = !spec.latex.trim().is_empty() && matches!(drawn, Preview::Drawn { .. });
@@ -292,12 +418,7 @@ impl Workspace {
                 chip(SharedString::from(format!("snippet {label}")), label.into())
                     .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(title).build(w, cx))
                     .on_click(cx.listener(move |a, _, w, cx| {
-                        if let Some(e) = a
-                            .tabs
-                            .get(a.active)
-                            .and_then(File::word)
-                            .and_then(|t| t.equation.as_ref())
-                        {
+                        if let Some(e) = a.equation_editor() {
                             let latex = e.latex.clone();
                             latex.update(cx, |s, cx| s.insert(insert, w, cx));
                             latex.focus_handle(cx).focus(w, cx);
@@ -390,10 +511,10 @@ impl Workspace {
                     )
             }
         };
-        let title = if e.edit {
-            "Edit LaTeX equation".to_string()
-        } else {
-            "Insert LaTeX math into Word".to_string()
+        let title = match (e.edit, e.target) {
+            (true, _) => "Edit LaTeX equation",
+            (false, Target::Word) => "Insert LaTeX math into Word",
+            (false, Target::Slides) => "Insert LaTeX math into Slides",
         };
         let dialog = col()
             .w(px(520.))
@@ -651,6 +772,51 @@ mod tests {
         assert!(light("#FFFFFF"));
         assert!(!light("#000000"));
         assert!(!light("#1E40AF"));
+    }
+
+    #[test]
+    fn a_slide_equation_keeps_its_style_size_and_color_and_updates_in_place() -> Result<()> {
+        let mut v = SlidesView::blank();
+        let spec = Spec {
+            latex: "x^2".into(),
+            display: false,
+            font_size_pt: 40.,
+            color: Spec::color_of("1e40af"),
+        };
+        apply_slide(&mut v, &spec)?;
+        let id = v.slides()[0].frames.last().unwrap().id;
+        v.select_frames(vec![id]);
+        assert_eq!(selected_slide(&v).map(|s| s.1), Some(spec.clone()));
+        let count = v.slides()[0].frames.len();
+        let y = Spec {
+            latex: "y^3".into(),
+            ..spec.clone()
+        };
+        apply_slide(&mut v, &y)?;
+        assert_eq!(v.slides()[0].frames.len(), count);
+        let mut back = SlidesView::open(&v.save()?)?;
+        let id2 = back.slides()[0].frames.last().unwrap().id;
+        back.select_frames(vec![id2]);
+        assert_eq!(selected_slide(&back).map(|s| s.1.latex), Some("y^3".into()));
+        let blank = Spec {
+            latex: " ".into(),
+            ..spec.clone()
+        };
+        assert!(apply_slide(&mut v, &blank).is_err());
+        let huge = Spec {
+            font_size_pt: 400.,
+            ..spec
+        };
+        assert!(apply_slide(&mut v, &huge).is_err());
+        // A tag without a style or size reads as a slide's: display, 28 points.
+        let tag = format!(
+            "{}{{\"latex\":\"x\"}}",
+            office_slides::view::LATEX_MATH_PREFIX
+        );
+        let read = Spec::parse_with(&tag, true, 28.).unwrap();
+        assert!(read.display && read.font_size_pt == 28.);
+        assert_eq!(preview(&new_slide()), Preview::Empty);
+        Ok(())
     }
 
     #[test]

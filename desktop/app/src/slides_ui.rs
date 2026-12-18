@@ -375,7 +375,6 @@ impl Workspace {
             b.child(self.slide_context(at, popup, croppable, cx))
         })
         .when_some(self.slide_word_menu_view(cx), |b, m| b.child(m))
-        .when_some(self.slide_equation_layer(cx), |b, m| b.child(m))
     }
 
     /// Once checked, the layout check runs again when the deck settles after a change.
