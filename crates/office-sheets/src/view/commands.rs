@@ -820,15 +820,18 @@ impl SheetsView {
     }
 
     /// Deletes a sheet; a workbook keeps at least one.
+    /// Deletes a sheet and selects the nearest shown sheet before it, else after it. A
+    /// workbook keeps at least one shown sheet, as Excel requires.
     pub fn delete_sheet(&mut self, sheet: usize) {
-        if self.sheets().len() <= 1 {
+        let shown = |i: &usize| self.sheets().get(*i).is_some_and(|s| !s.hidden);
+        let Some(next) = (0..sheet).rev().find(shown).or_else(|| (sheet + 1..self.sheets().len()).find(shown)) else {
             return;
-        }
+        };
         self.cancel_cut_on_sheet(sheet);
         self.change_book(|v| {
             v.sheets_mut().remove(sheet);
         });
-        self.sel = SheetSel { sheet: sheet.saturating_sub(1), ..Default::default() };
+        self.sel = SheetSel { sheet: if next > sheet { next - 1 } else { next }, ..Default::default() };
     }
 
     pub fn move_sheet(&mut self, from: usize, to: usize) {

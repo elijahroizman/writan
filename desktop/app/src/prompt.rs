@@ -119,8 +119,10 @@ impl Render for Dialog {
                     .gap(px(8.))
                     .children(buttons),
             );
+        // The window behind takes no clicks while the dialog is up.
         div()
             .size_full()
+            .occlude()
             .flex()
             .items_center()
             .justify_center()

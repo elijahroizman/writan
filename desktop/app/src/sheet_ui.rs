@@ -307,6 +307,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         self.refresh_native_find(cx);
+        // A workbook that opens with a circular reference says so once it is on screen.
+        if self.sheet_ref().is_some_and(|s| s.circular.is_none()) {
+            cx.defer_in(w, |a, w, cx| a.sheet_after_change(w, cx));
+        }
         // Where this copy is, for the others while shared, as main's presence() puts it:
         // the sheet by name and the selection's ends.
         if let Some(File::Other(n)) = self.tabs.get(self.active)
@@ -1446,8 +1450,11 @@ impl Workspace {
                     "CSV files hold only cells. Save as an Excel workbook to add charts.",
                 ))
             })
-            .when_some(s.note.clone().filter(|_| !csv), |c, t| c.child(note(t)));
+            .when_some(s.note_for(sheet::Note::Chart).filter(|_| !csv), |c, t| {
+                c.child(note(t))
+            });
         let table = s.table_at(sheet, s.focus());
+        let table_note = s.note_for(sheet::Note::Table);
         let mut panel = panel.child(cells).child(alignment).child(chart);
         panel = panel.child(match table {
             Some(t) => {
@@ -1465,6 +1472,7 @@ impl Workspace {
                             .child(t.range),
                     )
                     .child(field)
+                    .when_some(table_note, |c, t| c.child(note(t)))
             }
             None => card("Table")
                 .child(
@@ -1477,7 +1485,8 @@ impl Workspace {
                     c.child(note(
                         "CSV files hold only cells. Save as an Excel workbook to make a table.",
                     ))
-                }),
+                })
+                .when_some(table_note, |c, t| c.child(note(t))),
         });
         panel = panel.child(self.sheet_conditional(w, cx));
         panel = panel.child(self.sheet_validation(w, cx));
@@ -1575,7 +1584,7 @@ impl Workspace {
         );
         let s = self.sheet_ref().unwrap();
         let open = s.open;
-        let count = s.sheets().len();
+        let count = s.sheets().iter().filter(|x| !x.hidden).count();
         let name = s.sheets()[sheet].name.clone();
         if !csv {
             let mut block = collapsible("Sheet", open.sheet, "sheet", cx);
@@ -1685,7 +1694,7 @@ impl Workspace {
         }
         let rules = sheet::chart_rule_overlap(s);
         let draft = s.rule.clone();
-        let note_text = s.note.clone();
+        let note_text = s.note_for(sheet::Note::Rules);
         if rules.is_empty() && draft.is_none() {
             block = block.child(note("No rules on these cells"));
         }
@@ -1984,7 +1993,7 @@ impl Workspace {
         let st = s.selection();
         let rule = s.info().validation_rule;
         let key = format!("{}|{}|{rule:?}", st.sheet, sheet::a1_range(st.range()));
-        let note_text = s.note.clone();
+        let note_text = s.note_for(sheet::Note::Validation);
         if s.validation.as_ref().is_none_or(|d| d.key != key)
             && let Some(s) = self.sheet_tab().and_then(sheet::parts).map(|p| p.0)
         {

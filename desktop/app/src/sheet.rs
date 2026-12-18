@@ -35,13 +35,16 @@ pub struct Sheet {
     pub drag: Option<Drag>,
     pub menu: Option<Menu>,
     pub rename: Option<(usize, Entity<InputState>, Subscription)>,
-    pub note: Option<String>,
+    /// A message for one block of the inspector: why a chart, table or rule wasn't made.
+    pub note: Option<(Note, String)>,
     pub fields: Vec<FieldState>,
     pub rule: Option<RuleDraft>,
     pub validation: Option<ValidationDraft>,
     pub open: Blocks,
-    /// Circular references already announced.
-    pub circular: Vec<(usize, CellRef)>,
+    /// Circular references already announced, by sheet name so moving a sheet doesn't
+    /// announce them again. `None` until the first check, which the first draw runs, so
+    /// a workbook that opens with one says so, as main does.
+    pub circular: Option<Vec<(String, CellRef)>>,
     /// The last cut, so cutting the same cells again (a held Ctrl+X) keeps its data
     /// instead of cutting the cells it just emptied.
     pub cut: Option<CutMemo>,
@@ -54,6 +57,25 @@ pub struct Sheet {
     /// Where the pointer is while a fill drag waits for the next frame to scroll
     /// again, as main's requestAnimationFrame loop.
     pub frame: Option<gpui::Point<Pixels>>,
+}
+
+/// The inspector block a note belongs under.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Note {
+    Chart,
+    Table,
+    Rules,
+    Validation,
+}
+
+impl Sheet {
+    /// The note for `block`, if the last message was for it.
+    pub fn note_for(&self, block: Note) -> Option<String> {
+        self.note
+            .as_ref()
+            .filter(|(b, _)| *b == block)
+            .map(|(_, t)| t.clone())
+    }
 }
 
 /// The offset from UTC when the app started. On Linux `time` reads the local offset only
@@ -227,7 +249,6 @@ impl DerefMut for Sheet {
 
 impl Sheet {
     pub fn new(view: SheetsView) -> Self {
-        let circular = view.circular().to_vec();
         Sheet {
             view,
             edit: None,
@@ -240,7 +261,7 @@ impl Sheet {
             rule: None,
             validation: None,
             open: Blocks::default(),
-            circular,
+            circular: None,
             cut: None,
             fitted: false,
             ime: None,
@@ -1111,8 +1132,9 @@ pub fn reveal(
 ) {
     let sheet = s.selection().sheet;
     let g = s.grid(sheet);
-    let width = (f32::from(viewport.width) as f64 - HEAD_W) / zoom;
-    let height = (f32::from(viewport.height) as f64 - HEAD_H) / zoom;
+    // The scroll bars lie over the cells' far edges, so a cell revealed there clears them.
+    let width = (f32::from(viewport.width) as f64 - HEAD_W - BAR) / zoom;
+    let height = (f32::from(viewport.height) as f64 - HEAD_H - BAR) / zoom;
     if width <= 0. || height <= 0. {
         return;
     }
@@ -1676,11 +1698,8 @@ impl Workspace {
                     }
                 }
             }
-            SheetCmd::DeleteSheet(j) => {
-                if s.sheets().len() > 1 {
-                    s.delete_sheet(j)
-                }
-            }
+            // The engine keeps the last shown sheet.
+            SheetCmd::DeleteSheet(j) => s.delete_sheet(j),
             SheetCmd::MoveSheet(from, to) => {
                 if from < s.sheets().len() && to < s.sheets().len() && from != to {
                     s.move_sheet(from, to)
@@ -1691,10 +1710,11 @@ impl Workspace {
                     bail!("CSV files hold only cells. Save as an Excel workbook to add charts.")
                 }
                 match s.add_chart(i, r, kind) {
-                    None => s.note = Some(
+                    None => s.note = Some((
+                        Note::Chart,
                         "Select cells with numbers to chart, with their labels if they have any."
                             .into(),
-                    ),
+                    )),
                     Some(index) => {
                         s.note = None;
                         s.chart = Some(index);
@@ -1715,7 +1735,7 @@ impl Workspace {
                 if s.csv() {
                     bail!("CSV files hold only cells. Save as an Excel workbook to make a table.")
                 }
-                s.note = s.create_table(i, r).err();
+                s.note = s.create_table(i, r).err().map(|e| (Note::Table, e));
             }
             SheetCmd::ToggleBlock(name) => match name {
                 "conditional" => s.open.conditional = !s.open.conditional,
@@ -1745,7 +1765,7 @@ impl Workspace {
             }
             SheetCmd::DeleteRule(id) => {
                 s.rule = None;
-                s.note = s.delete_conditional(i, &id).err();
+                s.note = s.delete_conditional(i, &id).err().map(|e| (Note::Rules, e));
             }
             SheetCmd::RuleChoice(value) => {
                 if let Some(d) = &mut s.rule
@@ -1816,10 +1836,15 @@ impl Workspace {
                         .and_then(|id| s.conditional_rules(i).into_iter().find(|x| &x.id == id));
                     if d.original.is_some() && now != d.original {
                         s.rule = None;
-                        s.note =
-                            Some("That rule changed meanwhile. Open it again to edit it.".into());
+                        s.note = Some((
+                            Note::Rules,
+                            "That rule changed meanwhile. Open it again to edit it.".into(),
+                        ));
                     } else {
-                        s.note = s.set_conditional(i, d.id.as_deref(), &d.spec).err();
+                        s.note = s
+                            .set_conditional(i, d.id.as_deref(), &d.spec)
+                            .err()
+                            .map(|e| (Note::Rules, e));
                         if s.note.is_none() {
                             s.rule = None;
                             s.fields.clear();
@@ -1856,7 +1881,10 @@ impl Workspace {
             }
             SheetCmd::ApplyValidation => {
                 if let Some(d) = s.validation.clone() {
-                    s.note = s.set_validation(i, r, &d.spec).err();
+                    s.note = s
+                        .set_validation(i, r, &d.spec)
+                        .err()
+                        .map(|e| (Note::Validation, e));
                     if s.note.is_none() {
                         s.validation = None;
                         s.fields.clear();
@@ -1864,7 +1892,10 @@ impl Workspace {
                 }
             }
             SheetCmd::ClearValidation => {
-                s.note = s.clear_validation(i, r).err();
+                s.note = s
+                    .clear_validation(i, r)
+                    .err()
+                    .map(|e| (Note::Validation, e));
                 s.validation = None;
                 s.fields.clear();
             }
@@ -1919,19 +1950,22 @@ impl Workspace {
             }
             SheetCmd::CellMenu(at) => s.menu = Some(cell_menu(s, at)),
             SheetCmd::SheetMenu(j, at) => {
-                let count = s.sheets().len();
+                // Moves go past hidden sheets, which the list doesn't show.
+                let shown = |k: &usize| !s.sheets()[*k].hidden;
+                let up = (0..j).rev().find(shown);
+                let down = (j + 1..s.sheets().len()).find(shown);
                 let mut items = vec![Entry::item("Rename\u{2026}", SheetCmd::StartRename(j))];
-                if j > 0 {
-                    items.push(Entry::item("Move up", SheetCmd::MoveSheet(j, j - 1)))
+                if let Some(to) = up {
+                    items.push(Entry::item("Move up", SheetCmd::MoveSheet(j, to)))
                 }
-                if j + 1 < count {
-                    items.push(Entry::item("Move down", SheetCmd::MoveSheet(j, j + 1)))
+                if let Some(to) = down {
+                    items.push(Entry::item("Move down", SheetCmd::MoveSheet(j, to)))
                 }
                 items.push(Entry::Sep);
                 items.push(Entry::danger(
                     "Delete sheet",
                     SheetCmd::DeleteSheet(j),
-                    count <= 1,
+                    up.is_none() && down.is_none(),
                 ));
                 s.menu = Some(Menu {
                     at,
@@ -2070,7 +2104,7 @@ impl Workspace {
     }
 
     /// After any change: keep the selected chart valid and warn about a new circular reference.
-    fn sheet_after_change(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn sheet_after_change(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.sheet_mut() else {
             return;
         };
@@ -2081,9 +2115,19 @@ impl Workspace {
         if s.checks.is_some() {
             s.checks = Some(check(s));
         }
-        let now = s.circular().to_vec();
-        let fresh = now.iter().find(|c| !s.circular.contains(c)).copied();
-        s.circular = now;
+        let now: Vec<(String, CellRef)> = s
+            .circular()
+            .iter()
+            .map(|(i, at)| (s.sheets()[*i].name.clone(), *at))
+            .collect();
+        let seen = s.circular.take().unwrap_or_default();
+        let fresh = s
+            .circular()
+            .iter()
+            .zip(&now)
+            .find(|(_, named)| !seen.contains(named))
+            .map(|(c, _)| *c);
+        s.circular = Some(now);
         if let Some((sheet, at)) = fresh {
             let name = circular_name(s, sheet, at);
             let message = format!(
@@ -2830,7 +2874,8 @@ impl Workspace {
                     let to = value.trim();
                     s.note = (!to.is_empty() && to != t.name)
                         .then(|| s.view.rename_table(&t.name, to).err())
-                        .flatten();
+                        .flatten()
+                        .map(|e| (Note::Table, e));
                     s.fields.retain(|f| f.id != Field::TableName);
                 }
                 return self.redraw(w, cx);
@@ -3600,6 +3645,17 @@ mod tests {
         CellRef, Drag, HEAD_H, HEAD_W, Handle, Pane, Range, Sheet, SheetCmd, SheetsView, Zoom,
         check, describe, fill_target, jump, n_zoom, named, new_rule, reveal,
     };
+
+    #[test]
+    fn a_note_shows_only_under_its_own_block() {
+        use super::Note;
+        let mut s = Sheet::new(SheetsView::blank(office_core::Kind::Sheets));
+        let e = s.view.rename_table("Nope", "1bad").unwrap_err();
+        s.note = Some((Note::Table, e.clone()));
+        assert_eq!(s.note_for(Note::Table), Some(e));
+        assert_eq!(s.note_for(Note::Chart), None);
+        assert_eq!(s.note_for(Note::Rules), None);
+    }
 
     #[test]
     fn saved_versions_read_as_main_names_them() {

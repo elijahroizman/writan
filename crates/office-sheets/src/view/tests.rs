@@ -605,6 +605,28 @@ fn ctrl_enter_fills_a_range_in_one_step_and_moves_formulas() {
 }
 
 #[test]
+fn deleting_a_sheet_selects_a_shown_one_and_keeps_one_shown() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.add_sheet();
+    v.add_sheet();
+    // Sheet1, a hidden Sheet2, Sheet3: deleting Sheet3 goes back past the hidden one.
+    v.sheets_mut()[1].hidden = true;
+    v.delete_sheet(2);
+    assert_eq!(v.sheets().len(), 2);
+    assert_eq!(v.selection().sheet, 0);
+    // Sheet1 is the only one shown, so it stays.
+    v.delete_sheet(0);
+    assert_eq!(v.sheets().len(), 2);
+    // With the first sheet hidden, deleting the second selects the one after it.
+    v.add_sheet();
+    v.sheets_mut()[0].hidden = true;
+    v.sheets_mut()[1].hidden = false;
+    v.delete_sheet(1);
+    assert_eq!(v.sheets()[v.selection().sheet].name, "Sheet3");
+    assert!(!v.sheets()[v.selection().sheet].hidden);
+}
+
+#[test]
 fn a_cut_stays_pending_until_its_cells_change() {
     let mut v = SheetsView::blank(Kind::Sheets);
     v.set_input(0, CellRef::new(0, 0), "x");
