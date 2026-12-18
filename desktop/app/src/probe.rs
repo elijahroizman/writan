@@ -264,7 +264,9 @@ fn preview_shows(
         unreachable!()
     };
     if p.view.read(cx).rendered_text().as_str().contains(MARKER) {
-        return timed_frames(w, cx, start, move |app, w, cx, _| done(app, w, cx, ms(start)));
+        return timed_frames(w, cx, start, move |app, w, cx, _| {
+            done(app, w, cx, ms(start))
+        });
     }
     cx.on_next_frame(w, move |app, w, cx| preview_shows(app, start, w, cx, done))
 }

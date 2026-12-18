@@ -39,9 +39,9 @@ pub struct SourceFormat {
     ending: Ending,
     /// A file with more than one kind of ending: its text as the editor first
     /// saw it and each line's ending, so lines the edit missed keep theirs.
-    mixed: Option<(String, Vec<Ending>)>,
+    mixed: Option<Box<(String, Vec<Ending>)>>,
     /// A file whose bytes don't decode cleanly. It saves unchanged or not at all.
-    malformed: Option<Vec<u8>>,
+    malformed: Option<Box<[u8]>>,
 }
 
 // Bytes 0x80 to 0x9F in Windows-1252. The five unassigned bytes map to the C1
@@ -67,9 +67,9 @@ fn utf32_le(b: &[u8]) -> bool {
     if b.len() == 4 || (b.len() >= 8 && b[6] == 0 && b[7] == 0 && (b[4] != 0 || b[5] != 0)) {
         return true;
     }
-    b.len() % 4 == 0
-        && b[4..].chunks_exact(4).all(|c| {
-            let n = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+    b.len().is_multiple_of(4)
+        && b[4..].as_chunks::<4>().0.iter().all(|c| {
+            let n = u32::from_le_bytes(*c);
             char::from_u32(n).is_some()
         })
 }
@@ -83,14 +83,16 @@ pub fn decode(b: &[u8]) -> (String, Encoding, bool) {
     }
     let utf32 = |le: bool| {
         let body = &b[4..];
-        let mut bad = body.len() % 4 != 0;
+        let mut bad = !body.len().is_multiple_of(4);
         let mut text: String = body
-            .chunks_exact(4)
-            .map(|c| {
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| {
                 let n = if le {
-                    u32::from_le_bytes([c[0], c[1], c[2], c[3]])
+                    u32::from_le_bytes(c)
                 } else {
-                    u32::from_be_bytes([c[0], c[1], c[2], c[3]])
+                    u32::from_be_bytes(c)
                 };
                 char::from_u32(n).unwrap_or_else(|| {
                     bad = true;
@@ -98,7 +100,7 @@ pub fn decode(b: &[u8]) -> (String, Encoding, bool) {
                 })
             })
             .collect();
-        if body.len() % 4 != 0 {
+        if !body.len().is_multiple_of(4) {
             text.push('\u{fffd}');
         }
         (text, bad)
@@ -116,14 +118,14 @@ pub fn decode(b: &[u8]) -> (String, Encoding, bool) {
         ([0xfe, 0xff], false, Encoding::Utf16Be),
     ] {
         if let Some(body) = b.strip_prefix(&bom) {
-            let units = body.chunks_exact(2).map(|c| {
+            let units = body.as_chunks::<2>().0.iter().map(|&c| {
                 if le {
-                    u16::from_le_bytes([c[0], c[1]])
+                    u16::from_le_bytes(c)
                 } else {
-                    u16::from_be_bytes([c[0], c[1]])
+                    u16::from_be_bytes(c)
                 }
             });
-            let mut bad = body.len() % 2 != 0;
+            let mut bad = !body.len().is_multiple_of(2);
             let mut text: String = char::decode_utf16(units)
                 .map(|c| {
                     c.unwrap_or_else(|_| {
@@ -132,7 +134,7 @@ pub fn decode(b: &[u8]) -> (String, Encoding, bool) {
                     })
                 })
                 .collect();
-            if body.len() % 2 != 0 {
+            if !body.len().is_multiple_of(2) {
                 text.push('\u{fffd}');
             }
             return (text, encoding, bad);
@@ -225,13 +227,13 @@ impl SourceFormat {
         let mixed = endings
             .iter()
             .any(|&e| e != ending)
-            .then(|| (text.clone(), endings));
+            .then(|| Box::new((text.clone(), endings)));
         Ok((
             Self {
                 encoding,
                 ending,
                 mixed,
-                malformed: bad.then(|| bytes.to_vec()),
+                malformed: bad.then(|| bytes.into()),
             },
             text,
         ))
@@ -246,7 +248,7 @@ impl SourceFormat {
         if let Some(original) = &self.malformed {
             let (same, ..) = decode(original);
             if same == raw {
-                return Ok(original.clone());
+                return Ok(original.to_vec());
             }
             let kind = match self.encoding {
                 Encoding::Utf16Le | Encoding::Utf16Be => "UTF-16",
@@ -260,12 +262,13 @@ impl SourceFormat {
         Ok(encode(&raw, self.encoding))
     }
     fn with_endings(&self, text: &str) -> String {
-        let Some((original, endings)) = &self.mixed else {
+        let Some(mixed) = &self.mixed else {
             return match self.ending {
                 Ending::Lf => text.to_owned(),
                 e => text.replace('\n', e.text()),
             };
         };
+        let (original, endings) = &**mixed;
         let old: Vec<&str> = original.split('\n').collect();
         let new: Vec<&str> = text.split('\n').collect();
         let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();

@@ -150,11 +150,8 @@ impl Workspace {
                     );
                 } else if typeset.is_none() {
                     // Plain text, as main's: undo, redo and where the cursor is.
-                    let input = state.read(cx);
-                    let cursor = input.cursor();
-                    let before = &value[..cursor.min(value.len())];
-                    let line = before.matches('\n').count() + 1;
-                    let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+                    let at = state.read(cx).cursor_position();
+                    let (line, column) = (at.line + 1, at.character + 1);
                     footer = footer
                         .child(tool("Undo", "Undo2", cx))
                         .child(tool("Redo", "Redo2", cx))
@@ -192,12 +189,14 @@ impl Workspace {
                                     let _ = app.update(cx, |_, cx| cx.notify());
                                 });
                             }))
-                            .child(if typeset.is_none() {
-                                crate::markdown::prose_editor(state)
-                            } else {
-                                gpui_component::input::Editor::new(state)
-                            }
-                            .size_full()),
+                            .child(
+                                if typeset.is_none() {
+                                    crate::markdown::prose_editor(state)
+                                } else {
+                                    gpui_component::input::Editor::new(state)
+                                }
+                                .size_full(),
+                            ),
                     );
                 }
                 if *mode != SourceMode::Edit

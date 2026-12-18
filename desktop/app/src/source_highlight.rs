@@ -83,36 +83,241 @@ fn lang(name: &str) -> Option<&'static Lang> {
     const SLASH: &[&str] = &["//"];
     const C_BLOCK: &[(&str, &str)] = &[("/*", "*/")];
     match name.to_ascii_lowercase().as_str() {
-        "c" | "h" => lang!(Code, SLASH, C_BLOCK, "\"'", C_KW, "size_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t FILE bool", "NULL true false"),
-        "cpp" | "c++" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => lang!(Code, SLASH, C_BLOCK, "\"'", concat!("auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while include define ifdef ifndef endif pragma ", "alignas alignof and asm bool catch class constexpr const_cast decltype delete dynamic_cast explicit export false friend mutable namespace new noexcept not nullptr operator or private protected public reinterpret_cast static_assert static_cast template this thread_local throw true try typeid typename using virtual override final"), "string vector map set unique_ptr shared_ptr size_t std", "true false nullptr NULL"),
-        "cs" | "csharp" | "c#" => lang!(Code, SLASH, C_BLOCK, "\"'", "abstract as base break case catch checked class const continue default delegate do else enum event explicit extern finally fixed for foreach goto if implicit in interface internal is lock namespace new operator out override params private protected public readonly ref return sealed sizeof stackalloc static struct switch this throw try typeof unchecked unsafe using virtual void volatile while async await var get set init record yield", "bool byte char decimal double float int long object sbyte short string uint ulong ushort dynamic", "true false null"),
+        "c" | "h" => lang!(
+            Code,
+            SLASH,
+            C_BLOCK,
+            "\"'",
+            C_KW,
+            "size_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t FILE bool",
+            "NULL true false"
+        ),
+        "cpp" | "c++" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => lang!(
+            Code,
+            SLASH,
+            C_BLOCK,
+            "\"'",
+            concat!(
+                "auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while include define ifdef ifndef endif pragma ",
+                "alignas alignof and asm bool catch class constexpr const_cast decltype delete dynamic_cast explicit export false friend mutable namespace new noexcept not nullptr operator or private protected public reinterpret_cast static_assert static_cast template this thread_local throw true try typeid typename using virtual override final"
+            ),
+            "string vector map set unique_ptr shared_ptr size_t std",
+            "true false nullptr NULL"
+        ),
+        "cs" | "csharp" | "c#" => lang!(
+            Code,
+            SLASH,
+            C_BLOCK,
+            "\"'",
+            "abstract as base break case catch checked class const continue default delegate do else enum event explicit extern finally fixed for foreach goto if implicit in interface internal is lock namespace new operator out override params private protected public readonly ref return sealed sizeof stackalloc static struct switch this throw try typeof unchecked unsafe using virtual void volatile while async await var get set init record yield",
+            "bool byte char decimal double float int long object sbyte short string uint ulong ushort dynamic",
+            "true false null"
+        ),
         "css" | "scss" | "less" | "sass" => lang!(Css, &["//"], C_BLOCK, "\"'", "", "", ""),
         "diff" | "patch" => lang!(Diff, &[], &[], "", "", "", ""),
-        "go" | "golang" => lang!(Code, SLASH, C_BLOCK, "\"'`", "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var make len cap append new panic recover print println", "bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr any", "true false nil iota"),
-        "graphql" | "gql" => lang!(Code, &["#"], &[], "\"", "query mutation subscription fragment on type input enum interface union scalar schema extend implements directive", "Int Float String Boolean ID", "true false null"),
-        "ini" | "toml" | "conf" | "cfg" | "properties" => lang!(Keys, &["#", ";"], &[], "\"'", "", "", "true false"),
-        "java" | "jsp" => lang!(Code, SLASH, C_BLOCK, "\"'", "abstract assert break case catch class const continue default do else enum extends final finally for goto if implements import instanceof interface native new package private protected public return static strictfp super switch synchronized this throw throws transient try volatile while var record yield sealed permits", "boolean byte char double float int long short void String Object Integer List Map", "true false null"),
-        "js" | "javascript" | "jsx" | "mjs" | "cjs" | "node" => lang!(Code, SLASH, C_BLOCK, "\"'`", JS_KW, "Array Object String Number Boolean Promise Map Set Date RegExp Error JSON Math Symbol", "true false null undefined NaN Infinity"),
-        "ts" | "typescript" | "tsx" | "mts" | "cts" => lang!(Code, SLASH, C_BLOCK, "\"'`", concat!("as async await break case catch class const continue debugger default delete do else export extends finally for from function if import in instanceof let new of return static super switch this throw try typeof var void while with yield console window document require module ", "abstract declare enum implements interface keyof namespace private protected public readonly type infer is satisfies"), "string number boolean any unknown never void object symbol bigint Array Promise Record Partial Readonly Map Set", "true false null undefined"),
+        "go" | "golang" => lang!(
+            Code,
+            SLASH,
+            C_BLOCK,
+            "\"'`",
+            "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var make len cap append new panic recover print println",
+            "bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr any",
+            "true false nil iota"
+        ),
+        "graphql" | "gql" => lang!(
+            Code,
+            &["#"],
+            &[],
+            "\"",
+            "query mutation subscription fragment on type input enum interface union scalar schema extend implements directive",
+            "Int Float String Boolean ID",
+            "true false null"
+        ),
+        "ini" | "toml" | "conf" | "cfg" | "properties" => {
+            lang!(Keys, &["#", ";"], &[], "\"'", "", "", "true false")
+        }
+        "java" | "jsp" => lang!(
+            Code,
+            SLASH,
+            C_BLOCK,
+            "\"'",
+            "abstract assert break case catch class const continue default do else enum extends final finally for goto if implements import instanceof interface native new package private protected public return static strictfp super switch synchronized this throw throws transient try volatile while var record yield sealed permits",
+            "boolean byte char double float int long short void String Object Integer List Map",
+            "true false null"
+        ),
+        "js" | "javascript" | "jsx" | "mjs" | "cjs" | "node" => lang!(
+            Code,
+            SLASH,
+            C_BLOCK,
+            "\"'`",
+            JS_KW,
+            "Array Object String Number Boolean Promise Map Set Date RegExp Error JSON Math Symbol",
+            "true false null undefined NaN Infinity"
+        ),
+        "ts" | "typescript" | "tsx" | "mts" | "cts" => lang!(
+            Code,
+            SLASH,
+            C_BLOCK,
+            "\"'`",
+            concat!(
+                "as async await break case catch class const continue debugger default delete do else export extends finally for from function if import in instanceof let new of return static super switch this throw try typeof var void while with yield console window document require module ",
+                "abstract declare enum implements interface keyof namespace private protected public readonly type infer is satisfies"
+            ),
+            "string number boolean any unknown never void object symbol bigint Array Promise Record Partial Readonly Map Set",
+            "true false null undefined"
+        ),
         "json" | "jsonc" | "json5" => lang!(Keys, SLASH, C_BLOCK, "\"", "", "", "true false null"),
-        "kotlin" | "kt" | "kts" => lang!(Code, SLASH, C_BLOCK, "\"'", "abstract as break by catch class companion const constructor continue data do else enum external final finally for fun get if import in init inline inner interface internal is lateinit object open operator out override package private protected public reified return sealed set super suspend this throw try typealias val var vararg when where while", "Int Long Short Byte Double Float Boolean Char String Unit Any Nothing List Map Set", "true false null"),
-        "lua" => lang!(Code, &["--"], &[("--[[", "]]")], "\"'", "and break do else elseif end for function goto if in local not or repeat return then until while require print pairs ipairs", "", "true false nil"),
-        "makefile" | "make" | "mk" | "mak" => lang!(Shell, &["#"], &[], "\"'", "ifeq ifneq ifdef ifndef else endif include define endef export override", "", ""),
-        "objectivec" | "objc" | "obj-c" | "m" | "mm" => lang!(Code, SLASH, C_BLOCK, "\"'", concat!("auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while include define ifdef ifndef endif pragma ", "interface implementation end property synthesize protocol import self super nil YES NO id"), "NSString NSArray NSDictionary NSObject NSInteger BOOL", "YES NO nil NULL true false"),
-        "perl" | "pl" | "pm" => lang!(Shell, &["#"], &[], "\"'", "my our local sub if elsif else unless while until for foreach last next redo return use require package print say die", "", ""),
-        "php" | "php-template" => lang!(Code, &["//", "#"], C_BLOCK, "\"'", "abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while yield", "int float string bool array object mixed void", "true false null TRUE FALSE NULL"),
-        "py" | "python" | "gyp" | "ipython" | "python-repl" | "pycon" => lang!(Code, &["#"], &[], "\"'", "and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield print len range self match case", "int float str bool list dict set tuple bytes object", "True False None"),
-        "r" => lang!(Code, &["#"], &[], "\"'", "if else repeat while function for in next break library require return", "", "TRUE FALSE NULL NA Inf NaN"),
-        "rb" | "ruby" | "gemspec" | "podspec" | "thor" | "irb" => lang!(Code, &["#"], &[("=begin", "=end")], "\"'`", "alias and begin break case class def defined do else elsif end ensure for if in module next not or redo rescue retry return self super then undef unless until when while yield require attr_accessor puts", "", "true false nil"),
-        "rs" | "rust" => lang!(Code, SLASH, C_BLOCK, "\"", "as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait type unsafe use where while macro_rules", "i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 bool char str String Vec Option Result Box", "true false None Some Ok Err"),
-        "sql" => lang!(Sql, &["--"], C_BLOCK, "'\"", "select from where and or not insert into values update set delete create table drop alter add primary key foreign references join left right inner outer on group by order having limit offset as distinct union all exists in is null like between case when then else end index view begin commit rollback", "int integer varchar text date timestamp boolean float real numeric char", "true false null"),
-        "swift" => lang!(Code, SLASH, C_BLOCK, "\"", "associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private protocol public rethrows static struct subscript typealias var break case continue default defer do else fallthrough for guard if in repeat return switch where while as catch is throw throws try async await self Self super", "Int Double Float String Bool Character Array Dictionary Set Optional Any", "true false nil"),
-        "vb" | "vbnet" => lang!(Code, &["'"], &[], "\"", "and as boolean byval byref call case catch class const dim do each else elseif end enum exit false for function get handles if imports in inherits integer interface is let loop me module new next not nothing of on or private property protected public raise return select set shared static string structure sub then throw to true try until using when while with", "", "True False Nothing"),
-        "wasm" | "wat" => lang!(Code, &[";;"], &[("(;", ";)")], "\"", "module func param result local global memory table export import type call br br_if loop block end if then else return", "i32 i64 f32 f64", ""),
-        "xml" | "html" | "xhtml" | "htm" | "svg" | "rss" | "atom" | "plist" | "xsl" | "vue" => lang!(Markup, &[], &[("<!--", "-->")], "\"'", "", "", ""),
+        "kotlin" | "kt" | "kts" => lang!(
+            Code,
+            SLASH,
+            C_BLOCK,
+            "\"'",
+            "abstract as break by catch class companion const constructor continue data do else enum external final finally for fun get if import in init inline inner interface internal is lateinit object open operator out override package private protected public reified return sealed set super suspend this throw try typealias val var vararg when where while",
+            "Int Long Short Byte Double Float Boolean Char String Unit Any Nothing List Map Set",
+            "true false null"
+        ),
+        "lua" => lang!(
+            Code,
+            &["--"],
+            &[("--[[", "]]")],
+            "\"'",
+            "and break do else elseif end for function goto if in local not or repeat return then until while require print pairs ipairs",
+            "",
+            "true false nil"
+        ),
+        "makefile" | "make" | "mk" | "mak" => lang!(
+            Shell,
+            &["#"],
+            &[],
+            "\"'",
+            "ifeq ifneq ifdef ifndef else endif include define endef export override",
+            "",
+            ""
+        ),
+        "objectivec" | "objc" | "obj-c" | "m" | "mm" => lang!(
+            Code,
+            SLASH,
+            C_BLOCK,
+            "\"'",
+            concat!(
+                "auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while include define ifdef ifndef endif pragma ",
+                "interface implementation end property synthesize protocol import self super nil YES NO id"
+            ),
+            "NSString NSArray NSDictionary NSObject NSInteger BOOL",
+            "YES NO nil NULL true false"
+        ),
+        "perl" | "pl" | "pm" => lang!(
+            Shell,
+            &["#"],
+            &[],
+            "\"'",
+            "my our local sub if elsif else unless while until for foreach last next redo return use require package print say die",
+            "",
+            ""
+        ),
+        "php" | "php-template" => lang!(
+            Code,
+            &["//", "#"],
+            C_BLOCK,
+            "\"'",
+            "abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile extends final finally fn for foreach function global goto if implements include include_once instanceof insteadof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while yield",
+            "int float string bool array object mixed void",
+            "true false null TRUE FALSE NULL"
+        ),
+        "py" | "python" | "gyp" | "ipython" | "python-repl" | "pycon" => lang!(
+            Code,
+            &["#"],
+            &[],
+            "\"'",
+            "and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield print len range self match case",
+            "int float str bool list dict set tuple bytes object",
+            "True False None"
+        ),
+        "r" => lang!(
+            Code,
+            &["#"],
+            &[],
+            "\"'",
+            "if else repeat while function for in next break library require return",
+            "",
+            "TRUE FALSE NULL NA Inf NaN"
+        ),
+        "rb" | "ruby" | "gemspec" | "podspec" | "thor" | "irb" => lang!(
+            Code,
+            &["#"],
+            &[("=begin", "=end")],
+            "\"'`",
+            "alias and begin break case class def defined do else elsif end ensure for if in module next not or redo rescue retry return self super then undef unless until when while yield require attr_accessor puts",
+            "",
+            "true false nil"
+        ),
+        "rs" | "rust" => lang!(
+            Code,
+            SLASH,
+            C_BLOCK,
+            "\"",
+            "as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait type unsafe use where while macro_rules",
+            "i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 bool char str String Vec Option Result Box",
+            "true false None Some Ok Err"
+        ),
+        "sql" => lang!(
+            Sql,
+            &["--"],
+            C_BLOCK,
+            "'\"",
+            "select from where and or not insert into values update set delete create table drop alter add primary key foreign references join left right inner outer on group by order having limit offset as distinct union all exists in is null like between case when then else end index view begin commit rollback",
+            "int integer varchar text date timestamp boolean float real numeric char",
+            "true false null"
+        ),
+        "swift" => lang!(
+            Code,
+            SLASH,
+            C_BLOCK,
+            "\"",
+            "associatedtype class deinit enum extension fileprivate func import init inout internal let open operator private protocol public rethrows static struct subscript typealias var break case continue default defer do else fallthrough for guard if in repeat return switch where while as catch is throw throws try async await self Self super",
+            "Int Double Float String Bool Character Array Dictionary Set Optional Any",
+            "true false nil"
+        ),
+        "vb" | "vbnet" => lang!(
+            Code,
+            &["'"],
+            &[],
+            "\"",
+            "and as boolean byval byref call case catch class const dim do each else elseif end enum exit false for function get handles if imports in inherits integer interface is let loop me module new next not nothing of on or private property protected public raise return select set shared static string structure sub then throw to true try until using when while with",
+            "",
+            "True False Nothing"
+        ),
+        "wasm" | "wat" => lang!(
+            Code,
+            &[";;"],
+            &[("(;", ";)")],
+            "\"",
+            "module func param result local global memory table export import type call br br_if loop block end if then else return",
+            "i32 i64 f32 f64",
+            ""
+        ),
+        "xml" | "html" | "xhtml" | "htm" | "svg" | "rss" | "atom" | "plist" | "xsl" | "vue" => {
+            lang!(Markup, &[], &[("<!--", "-->")], "\"'", "", "", "")
+        }
         "yaml" | "yml" => lang!(Keys, &["#"], &[], "\"'", "", "", "true false null yes no ~"),
-        "sh" | "bash" | "shell" | "zsh" | "console" | "shellsession" => lang!(Shell, &["#"], &[], "\"'`", "if then else elif fi for while until do done case esac in function return local export source echo cd exit set unset readonly declare sudo", "", "true false"),
-        "dockerfile" | "docker" => lang!(Shell, &["#"], &[], "\"'", "FROM RUN CMD LABEL EXPOSE ENV ADD COPY ENTRYPOINT VOLUME USER WORKDIR ARG ONBUILD STOPSIGNAL HEALTHCHECK SHELL AS", "", ""),
+        "sh" | "bash" | "shell" | "zsh" | "console" | "shellsession" => lang!(
+            Shell,
+            &["#"],
+            &[],
+            "\"'`",
+            "if then else elif fi for while until do done case esac in function return local export source echo cd exit set unset readonly declare sudo",
+            "",
+            "true false"
+        ),
+        "dockerfile" | "docker" => lang!(
+            Shell,
+            &["#"],
+            &[],
+            "\"'",
+            "FROM RUN CMD LABEL EXPOSE ENV ADD COPY ENTRYPOINT VOLUME USER WORKDIR ARG ONBUILD STOPSIGNAL HEALTHCHECK SHELL AS",
+            "",
+            ""
+        ),
         _ => None,
     }
 }
@@ -135,7 +340,10 @@ pub fn code(lang_name: &str, code: &str) -> Vec<(Range<usize>, Token)> {
         Mode::Diff => {
             let mut at = 0;
             for line in code.split_inclusive('\n') {
-                let t = if line.starts_with("@@") || line.starts_with("diff ") || line.starts_with("index ") {
+                let t = if line.starts_with("@@")
+                    || line.starts_with("diff ")
+                    || line.starts_with("index ")
+                {
                     Some(Token::Meta)
                 } else if line.starts_with('+') {
                     Some(Token::String)
@@ -168,12 +376,16 @@ pub fn code(lang_name: &str, code: &str) -> Vec<(Range<usize>, Token)> {
             continue;
         }
         if let Some(&(open, close)) = l.block.iter().find(|(o, _)| rest.starts_with(o)) {
-            let end = rest[open.len()..].find(close).map_or(code.len(), |j| i + open.len() + j + close.len());
+            let end = rest[open.len()..]
+                .find(close)
+                .map_or(code.len(), |j| i + open.len() + j + close.len());
             out.push((start..end, Token::Comment));
             i = end;
             continue;
         }
-        if l.line.iter().any(|m| rest.starts_with(m)) && !(l.mode == Mode::Shell && rest.starts_with("#!") && i > 0) {
+        if l.line.iter().any(|m| rest.starts_with(m))
+            && !(l.mode == Mode::Shell && rest.starts_with("#!") && i > 0)
+        {
             // `#` starts a comment in a shell only at a word's start.
             if !(l.mode == Mode::Shell && i > 0 && !b[i - 1].is_ascii_whitespace()) {
                 let end = rest.find('\n').map_or(code.len(), |j| i + j);
@@ -182,10 +394,14 @@ pub fn code(lang_name: &str, code: &str) -> Vec<(Range<usize>, Token)> {
                 continue;
             }
         }
-        if l.quotes.contains(c) && !(c == '\'' && l.mode == Mode::Code && lang_name.eq_ignore_ascii_case("rust")) {
+        if l.quotes.contains(c)
+            && !(c == '\'' && l.mode == Mode::Code && lang_name.eq_ignore_ascii_case("rust"))
+        {
             let triple: String = std::iter::repeat_n(c, 3).collect();
             let end = if l.mode == Mode::Code && rest.starts_with(&triple) && c != '`' {
-                rest[3..].find(&triple).map_or(code.len(), |j| i + 3 + j + 3)
+                rest[3..]
+                    .find(&triple)
+                    .map_or(code.len(), |j| i + 3 + j + 3)
             } else {
                 let mut j = i + c.len_utf8();
                 loop {
@@ -204,7 +420,8 @@ pub fn code(lang_name: &str, code: &str) -> Vec<(Range<usize>, Token)> {
                 }
             };
             // A JSON or YAML string before a colon is a key.
-            let key = l.mode == Mode::Keys && code[end..].trim_start_matches([' ', '\t']).starts_with(':');
+            let key = l.mode == Mode::Keys
+                && code[end..].trim_start_matches([' ', '\t']).starts_with(':');
             out.push((start..end, if key { Token::Attr } else { Token::String }));
             i = end;
             line_start = false;
@@ -220,7 +437,8 @@ pub fn code(lang_name: &str, code: &str) -> Vec<(Range<usize>, Token)> {
                 continue;
             }
         }
-        if c.is_ascii_digit() && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) {
+        if c.is_ascii_digit() && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+        {
             let n = rest
                 .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '_'))
                 .unwrap_or(rest.len());
@@ -229,25 +447,53 @@ pub fn code(lang_name: &str, code: &str) -> Vec<(Range<usize>, Token)> {
             line_start = false;
             continue;
         }
-        if c.is_alphabetic() || c == '_' || (c == '@' && l.mode == Mode::Css) || (c == '-' && l.mode == Mode::Css) {
+        if c.is_alphabetic()
+            || c == '_'
+            || (c == '@' && l.mode == Mode::Css)
+            || (c == '-' && l.mode == Mode::Css)
+        {
             let n = rest
-                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || (l.mode == Mode::Css && ch == '-') || (l.mode == Mode::Keys && (ch == '-' || ch == '.'))))
+                .find(|ch: char| {
+                    !(ch.is_alphanumeric()
+                        || ch == '_'
+                        || (l.mode == Mode::Css && ch == '-')
+                        || (l.mode == Mode::Keys && (ch == '-' || ch == '.')))
+                })
                 .unwrap_or(rest.len())
                 .max(c.len_utf8());
             let w = &rest[..n];
             let after = rest[n..].trim_start_matches([' ', '\t']);
             let token = match l.mode {
-                Mode::Css if after.starts_with(':') && !line_start || after.starts_with(':') && !after.starts_with("::") && code[..i].rfind('{') > code[..i].rfind('}') => Some(Token::Attr),
+                Mode::Css
+                    if after.starts_with(':') && !line_start
+                        || after.starts_with(':')
+                            && !after.starts_with("::")
+                            && code[..i].rfind('{') > code[..i].rfind('}') =>
+                {
+                    Some(Token::Attr)
+                }
                 Mode::Css if c == '@' => Some(Token::Keyword),
                 Mode::Css if code[..i].rfind('{') <= code[..i].rfind('}') => Some(Token::Keyword),
-                Mode::Keys if line_start && (after.starts_with(':') || after.starts_with('=')) => Some(Token::Attr),
+                Mode::Keys if line_start && (after.starts_with(':') || after.starts_with('=')) => {
+                    Some(Token::Attr)
+                }
                 Mode::Keys if word(l.literals, w, false) => Some(Token::Number),
                 Mode::Keys => None,
                 _ if word(l.keywords, w, l.mode == Mode::Sql) => Some(Token::Keyword),
                 _ if word(l.literals, w, l.mode == Mode::Sql) => Some(Token::Number),
                 _ if word(l.types, w, l.mode == Mode::Sql) => Some(Token::Type),
-                _ if matches!(prev_word, "class" | "struct" | "enum" | "interface" | "trait" | "type") => Some(Token::Type),
-                _ if after.starts_with('(') || matches!(prev_word, "def" | "fn" | "func" | "function" | "fun") => Some(Token::Function),
+                _ if matches!(
+                    prev_word,
+                    "class" | "struct" | "enum" | "interface" | "trait" | "type"
+                ) =>
+                {
+                    Some(Token::Type)
+                }
+                _ if after.starts_with('(')
+                    || matches!(prev_word, "def" | "fn" | "func" | "function" | "fun") =>
+                {
+                    Some(Token::Function)
+                }
                 _ => None,
             };
             if let Some(t) = token {
@@ -298,12 +544,16 @@ fn markup(code: &str) -> Vec<(Range<usize>, Token)> {
         while k < tag.len() {
             let c = tb[k];
             if c == b'"' || c == b'\'' {
-                let close = tag[k + 1..].find(c as char).map_or(tag.len(), |m| k + 1 + m + 1);
+                let close = tag[k + 1..]
+                    .find(c as char)
+                    .map_or(tag.len(), |m| k + 1 + m + 1);
                 out.push((start + k..start + close, Token::String));
                 k = close;
             } else if c.is_ascii_alphabetic() {
                 let n = tag[k..]
-                    .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-' || ch == ':' || ch == '_'))
+                    .find(|ch: char| {
+                        !(ch.is_ascii_alphanumeric() || ch == '-' || ch == ':' || ch == '_')
+                    })
                     .unwrap_or(tag.len() - k);
                 out.push((start + k..start + k + n, Token::Attr));
                 k += n;
@@ -417,19 +667,29 @@ impl MarkdownHighlighter {
         let this = &self.text[self.lines[n].0..*start];
         !this.trim().is_empty()
             && !next.is_empty()
-            && (next.bytes().all(|c| c == b'=') || next.bytes().all(|c| c == b'-') && next.len() >= 2)
+            && (next.bytes().all(|c| c == b'=')
+                || next.bytes().all(|c| c == b'-') && next.len() >= 2)
     }
 }
 
 fn heading(level: usize) -> HighlightStyle {
     HighlightStyle {
-        font_weight: Some(if level <= 2 { FontWeight::BOLD } else { FontWeight(650.) }),
+        font_weight: Some(if level <= 2 {
+            FontWeight::BOLD
+        } else {
+            FontWeight(650.)
+        }),
         ..Default::default()
     }
 }
 
 /// One line of Markdown prose: block markers, then inline marks.
-fn markdown_line(line: &str, s: usize, setext: bool, out: &mut Vec<(Range<usize>, HighlightStyle)>) {
+fn markdown_line(
+    line: &str,
+    s: usize,
+    setext: bool,
+    out: &mut Vec<(Range<usize>, HighlightStyle)>,
+) {
     let t = line.trim_start();
     let mut i = line.len() - t.len();
     let mut base = HighlightStyle::default();
@@ -447,26 +707,41 @@ fn markdown_line(line: &str, s: usize, setext: bool, out: &mut Vec<(Range<usize>
     let rest = &line[i..];
     let hashes = rest.bytes().take_while(|&c| c == b'#').count();
     let trimmed = rest.trim();
-    if (1..=6).contains(&hashes) && (rest.len() == hashes || rest[hashes..].starts_with([' ', '\t'])) {
+    if (1..=6).contains(&hashes)
+        && (rest.len() == hashes || rest[hashes..].starts_with([' ', '\t']))
+    {
         out.push((s + i..s + i + hashes, color(FAINT)));
         base = heading(hashes);
         i += hashes;
     } else if setext {
         base = heading(1);
     } else if trimmed.len() >= 3
-        && ["-", "*", "_", "="].iter().any(|m| trimmed.replace(' ', "").bytes().all(|c| c == m.as_bytes()[0]))
+        && ["-", "*", "_", "="].iter().any(|m| {
+            trimmed
+                .replace(' ', "")
+                .bytes()
+                .all(|c| c == m.as_bytes()[0])
+        })
     {
         out.push((s + i..s + line.len(), color(FAINT)));
         return;
-    } else if let Some(n) = ["- ", "* ", "+ "].iter().find(|m| rest.starts_with(**m)).map(|_| 1).or_else(|| {
-        let d = rest.bytes().take_while(u8::is_ascii_digit).count();
-        (d > 0 && rest[d..].starts_with(['.', ')']) && rest[d + 1..].starts_with(' ')).then_some(d + 1)
-    }) {
+    } else if let Some(n) = ["- ", "* ", "+ "]
+        .iter()
+        .find(|m| rest.starts_with(**m))
+        .map(|_| 1)
+        .or_else(|| {
+            let d = rest.bytes().take_while(u8::is_ascii_digit).count();
+            (d > 0 && rest[d..].starts_with(['.', ')']) && rest[d + 1..].starts_with(' '))
+                .then_some(d + 1)
+        })
+    {
         out.push((s + i..s + i + n, color(FAINT)));
         i += n;
         let after = &line[i..];
         let gap = after.len() - after.trim_start().len();
-        if after.trim_start().starts_with("[ ]") || after.trim_start().to_ascii_lowercase().starts_with("[x]") {
+        if after.trim_start().starts_with("[ ]")
+            || after.trim_start().to_ascii_lowercase().starts_with("[x]")
+        {
             out.push((s + i + gap..s + i + gap + 3, color(FAINT)));
             i += gap + 3;
         }
@@ -475,12 +750,18 @@ fn markdown_line(line: &str, s: usize, setext: bool, out: &mut Vec<(Range<usize>
 }
 
 /// Inline marks: code, links, emphasis, strikethrough, HTML tags.
-fn inline(text: &str, s: usize, base: HighlightStyle, out: &mut Vec<(Range<usize>, HighlightStyle)>) {
+fn inline(
+    text: &str,
+    s: usize,
+    base: HighlightStyle,
+    out: &mut Vec<(Range<usize>, HighlightStyle)>,
+) {
     let b = text.as_bytes();
     let mut i = 0;
-    let push = |out: &mut Vec<(Range<usize>, HighlightStyle)>, r: Range<usize>, st: HighlightStyle| {
-        out.push((s + r.start..s + r.end, base.highlight(st)));
-    };
+    let push =
+        |out: &mut Vec<(Range<usize>, HighlightStyle)>, r: Range<usize>, st: HighlightStyle| {
+            out.push((s + r.start..s + r.end, base.highlight(st)));
+        };
     let mut plain = 0;
     let flush = |out: &mut Vec<_>, from: usize, to: usize| {
         if to > from && base != HighlightStyle::default() {
@@ -518,11 +799,16 @@ fn inline(text: &str, s: usize, base: HighlightStyle, out: &mut Vec<(Range<usize
             }
             b'<' => {
                 if let Some(end) = rest.find('>')
-                    && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!')
+                    && rest[1..]
+                        .starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!')
                 {
                     flush(out, plain, i);
                     let link = rest[1..end].contains("://") || rest[1..end].contains('@');
-                    push(out, i..i + end + 1, color(if link { ACCENT } else { FAINT }));
+                    push(
+                        out,
+                        i..i + end + 1,
+                        color(if link { ACCENT } else { FAINT }),
+                    );
                     styled = Some(i + end + 1);
                 }
             }
@@ -616,7 +902,10 @@ impl InputHighlighter for MarkdownHighlighter {
         range: &Range<usize>,
         _: &dyn HighlightStyleResolver,
     ) -> Vec<(Range<usize>, HighlightStyle)> {
-        let first = self.lines.partition_point(|l| l.0 <= range.start).saturating_sub(1);
+        let first = self
+            .lines
+            .partition_point(|l| l.0 <= range.start)
+            .saturating_sub(1);
         let mut found = Vec::new();
         for n in first..self.lines.len() {
             if self.lines[n].0 >= range.end {
@@ -658,13 +947,28 @@ pub fn factory() -> gpui_base::input::InputHighlighterFactory {
     })
 }
 
+/// Markdown is prose: typing a bracket or quote types just that, as in main.
+pub fn markdown_language(cx: &mut App) {
+    use gpui_component::input::language_config::LanguageConfig;
+    gpui_component::input::set_language_config(
+        "markdown",
+        LanguageConfig::default()
+            .brackets([])
+            .auto_closing_pairs([]),
+        cx,
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;
 
     fn tokens<'a>(lang: &str, src: &'a str) -> Vec<(&'a str, Token)> {
-        code(lang, src).into_iter().map(|(r, t)| (&src[r], t)).collect()
+        code(lang, src)
+            .into_iter()
+            .map(|(r, t)| (&src[r], t))
+            .collect()
     }
 
     #[test]
@@ -698,19 +1002,55 @@ mod tests {
         );
         assert_eq!(
             tokens("json", "{\"a\": [1, true, \"s\"]}"),
-            [("\"a\"", Token::Attr), ("1", Token::Number), ("true", Token::Number), ("\"s\"", Token::String)]
+            [
+                ("\"a\"", Token::Attr),
+                ("1", Token::Number),
+                ("true", Token::Number),
+                ("\"s\"", Token::String)
+            ]
         );
         assert_eq!(
             tokens("html", "<a href=\"x\"><!-- c --></a>"),
-            [("<a", Token::Meta), ("href", Token::Attr), ("\"x\"", Token::String), ("<!-- c -->", Token::Comment), ("</a", Token::Meta)]
+            [
+                ("<a", Token::Meta),
+                ("href", Token::Attr),
+                ("\"x\"", Token::String),
+                ("<!-- c -->", Token::Comment),
+                ("</a", Token::Meta)
+            ]
         );
         assert_eq!(
             tokens("bash", "echo $HOME # x"),
-            [("echo", Token::Keyword), ("$HOME", Token::Variable), ("# x", Token::Comment)]
+            [
+                ("echo", Token::Keyword),
+                ("$HOME", Token::Variable),
+                ("# x", Token::Comment)
+            ]
         );
-        assert_eq!(tokens("sql", "SELECT 1 FROM t"), [("SELECT", Token::Keyword), ("1", Token::Number), ("FROM", Token::Keyword)]);
-        assert_eq!(tokens("rust", "fn x<'a>(s: &'a str)"), [("fn", Token::Keyword), ("x", Token::Function), ("str", Token::Type)]);
-        assert_eq!(tokens("diff", "@@ -1 +1 @@\n-a\n+b\n c"), [("@@ -1 +1 @@", Token::Meta), ("-a", Token::Keyword), ("+b", Token::String)]);
+        assert_eq!(
+            tokens("sql", "SELECT 1 FROM t"),
+            [
+                ("SELECT", Token::Keyword),
+                ("1", Token::Number),
+                ("FROM", Token::Keyword)
+            ]
+        );
+        assert_eq!(
+            tokens("rust", "fn x<'a>(s: &'a str)"),
+            [
+                ("fn", Token::Keyword),
+                ("x", Token::Function),
+                ("str", Token::Type)
+            ]
+        );
+        assert_eq!(
+            tokens("diff", "@@ -1 +1 @@\n-a\n+b\n c"),
+            [
+                ("@@ -1 +1 @@", Token::Meta),
+                ("-a", Token::Keyword),
+                ("+b", Token::String)
+            ]
+        );
     }
 
     #[test]
@@ -743,14 +1083,4 @@ mod tests {
             None
         }
     }
-}
-
-/// Markdown is prose: typing a bracket or quote types just that, as in main.
-pub fn markdown_language(cx: &mut App) {
-    use gpui_component::input::language_config::LanguageConfig;
-    gpui_component::input::set_language_config(
-        "markdown",
-        LanguageConfig::default().brackets([]).auto_closing_pairs([]),
-        cx,
-    );
 }

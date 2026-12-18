@@ -98,16 +98,21 @@ impl Equation {
                 .text_color(rgb(0xdc2626))
                 .text_size(px(size * 0.9))
                 .child(eq.tex.clone())
-                .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(error.clone()).build(w, cx))
+                .tooltip(move |w, cx| {
+                    gpui_component::tooltip::Tooltip::new(error.clone()).build(w, cx)
+                })
                 .into_any_element();
         }
         let k = size / SIZE as f32;
         let eq = eq.clone();
         let (width, height) = (eq.width * k, eq.height * k);
-        canvas(|_, _, _| (), move |b, _, w, _| eq.paint(b.origin, k, ink, w))
-            .w(px(width))
-            .h(px(height))
-            .into_any_element()
+        canvas(
+            |_, _, _| (),
+            move |b, _, w, _| eq.paint(b.origin, k, ink, w),
+        )
+        .w(px(width))
+        .h(px(height))
+        .into_any_element()
     }
 }
 
@@ -270,7 +275,7 @@ fn chip(text: String) -> Div {
         .child(text)
 }
 
-fn value(v: &Yaml, depth: usize) -> AnyElement {
+fn value(v: &Yaml) -> AnyElement {
     match v {
         Yaml::Null => div().text_color(rgb(FAINT)).child("—").into_any_element(),
         Yaml::Text(s) if s.is_empty() => div().text_color(rgb(FAINT)).child("—").into_any_element(),
@@ -279,7 +284,11 @@ fn value(v: &Yaml, depth: usize) -> AnyElement {
             .flex()
             .child(chip(if *b { "Yes" } else { "No" }.into()))
             .into_any_element(),
-        Yaml::List(items) if items.iter().all(|i| !matches!(i, Yaml::Map(_) | Yaml::List(_))) => {
+        Yaml::List(items)
+            if items
+                .iter()
+                .all(|i| !matches!(i, Yaml::Map(_) | Yaml::List(_))) =>
+        {
             div()
                 .flex()
                 .flex_wrap()
@@ -296,7 +305,7 @@ fn value(v: &Yaml, depth: usize) -> AnyElement {
         Yaml::List(items) => div()
             .flex()
             .flex_col()
-            .children(items.iter().map(|i| value(i, depth + 1)))
+            .children(items.iter().map(value))
             .into_any_element(),
         Yaml::Map(map) => div()
             .flex()
@@ -306,8 +315,12 @@ fn value(v: &Yaml, depth: usize) -> AnyElement {
                     .flex()
                     .gap(px(12.))
                     .py(px(3.))
-                    .child(div().text_color(rgb(MUTED)).child(markdown_text::humanize(k)))
-                    .child(div().flex_1().min_w_0().child(value(v, depth + 1)))
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child(markdown_text::humanize(k)),
+                    )
+                    .child(div().flex_1().min_w_0().child(value(v)))
             }))
             .into_any_element(),
     }
@@ -316,8 +329,13 @@ fn value(v: &Yaml, depth: usize) -> AnyElement {
 /// Front matter as main's Properties table. Agent Skills (a name and a
 /// description) lead with a Skill row instead of the title.
 fn properties(map: &[(String, Yaml)]) -> Div {
-    let skill = matches!(map.iter().find(|(k, _)| k == "name"), Some((_, Yaml::Text(_))))
-        && matches!(map.iter().find(|(k, _)| k == "description"), Some((_, Yaml::Text(_))));
+    let skill = matches!(
+        map.iter().find(|(k, _)| k == "name"),
+        Some((_, Yaml::Text(_)))
+    ) && matches!(
+        map.iter().find(|(k, _)| k == "description"),
+        Some((_, Yaml::Text(_)))
+    );
     let rows: Vec<(String, &Yaml)> = if skill {
         let name = &map.iter().find(|(k, _)| k == "name").expect("checked").1;
         std::iter::once(("Skill".to_owned(), name))
@@ -328,7 +346,9 @@ fn properties(map: &[(String, Yaml)]) -> Div {
             )
             .collect()
     } else {
-        map.iter().map(|(k, v)| (markdown_text::humanize(k), v)).collect()
+        map.iter()
+            .map(|(k, v)| (markdown_text::humanize(k), v))
+            .collect()
     };
     div()
         .mb(px(BODY * 2.))
@@ -365,7 +385,14 @@ fn properties(map: &[(String, Yaml)]) -> Div {
                         .text_color(rgb(MUTED))
                         .child(k),
                 )
-                .child(div().flex_1().min_w_0().px(px(16.)).py(px(9.)).child(value(v, 0)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(16.))
+                        .py(px(9.))
+                        .child(value(v)),
+                )
         }))
 }
 

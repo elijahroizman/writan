@@ -120,7 +120,7 @@ pub enum Model {
     Source {
         state: Entity<EditorState>,
         _changes: Subscription,
-        preview: Option<crate::markdown::Preview>,
+        preview: Option<Box<crate::markdown::Preview>>,
         typeset: Option<Box<crate::typeset::Typeset>>,
         saved: blake3::Hash,
         format: SourceFormat,
@@ -311,8 +311,8 @@ impl File {
                     value = "# Untitled\n\n".into();
                 }
                 let saved = blake3::hash(value.as_bytes());
-                let preview = md.then(|| crate::markdown::Preview::new(&value, cx));
-                let stale = preview.as_ref().map(crate::markdown::Preview::stale);
+                let preview = md.then(|| Box::new(crate::markdown::Preview::new(&value, cx)));
+                let stale = preview.as_ref().map(|p| p.stale());
                 let end = value.len();
                 let spelling = (ext != "tex").then(|| crate::markdown::Spelling::new(md));
                 let checker = spelling.clone();

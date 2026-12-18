@@ -189,11 +189,51 @@ fn html_block_start(t: &str) -> bool {
         .collect::<String>()
         .to_ascii_lowercase();
     const BLOCKS: &[&str] = &[
-        "address", "article", "aside", "blockquote", "body", "center", "details", "dialog", "dd",
-        "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3",
-        "h4", "h5", "h6", "header", "hr", "html", "iframe", "li", "main", "nav", "ol", "p",
-        "pre", "script", "section", "style", "summary", "table", "tbody", "td", "tfoot", "th",
-        "thead", "tr", "ul",
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "body",
+        "center",
+        "details",
+        "dialog",
+        "dd",
+        "div",
+        "dl",
+        "dt",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hr",
+        "html",
+        "iframe",
+        "li",
+        "main",
+        "nav",
+        "ol",
+        "p",
+        "pre",
+        "script",
+        "section",
+        "style",
+        "summary",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "tr",
+        "ul",
     ];
     BLOCKS.contains(&name.as_str())
 }
@@ -281,9 +321,9 @@ fn spans(line: &str) -> Vec<(usize, usize, Span)> {
             },
             b'h' | b'w' | b'H' | b'W'
                 if (i == 0 || !b[i - 1].is_ascii_alphanumeric())
-                    && ["http://", "https://", "www."]
-                        .iter()
-                        .any(|p| line[i..].len() >= p.len() && line[i..i + p.len()].eq_ignore_ascii_case(p)) =>
+                    && ["http://", "https://", "www."].iter().any(|p| {
+                        line[i..].len() >= p.len() && line[i..i + p.len()].eq_ignore_ascii_case(p)
+                    }) =>
             {
                 let end = line[i..]
                     .find(|c: char| c.is_whitespace() || c == '<')
@@ -325,7 +365,10 @@ pub fn inline_math(line: &str, start: usize) -> Option<usize> {
 
 /// Where `<details>` blocks are: the tag's start, its summary's end and
 /// text, and the closing tag.
-fn details(text: &str, blocks: &[(usize, &str, Block)]) -> Vec<(usize, usize, String, Range<usize>)> {
+fn details(
+    text: &str,
+    blocks: &[(usize, &str, Block)],
+) -> Vec<(usize, usize, String, Range<usize>)> {
     let mut out = Vec::new();
     for &(start, line, kind) in blocks {
         let t = line.trim_start();
@@ -334,7 +377,9 @@ fn details(text: &str, blocks: &[(usize, &str, Block)]) -> Vec<(usize, usize, St
         }
         let at = start + (line.len() - t.len());
         let lower = text[at..].to_ascii_lowercase();
-        let Some(open_end) = lower.find('>') else { continue };
+        let Some(open_end) = lower.find('>') else {
+            continue;
+        };
         // The matching close, past any nested details.
         let mut depth = 0;
         let mut i = open_end;
@@ -361,10 +406,9 @@ fn details(text: &str, blocks: &[(usize, &str, Block)]) -> Vec<(usize, usize, St
         let (summary_end, summary) = if inner.trim_start().starts_with("<summary") {
             let s0 = open_end + 1 + lead;
             match (lower[s0..].find('>'), lower[s0..].find("</summary>")) {
-                (Some(g), Some(e)) if g < e => (
-                    at + s0 + e + 10,
-                    plain(&text[at + s0 + g + 1..at + s0 + e]),
-                ),
+                (Some(g), Some(e)) if g < e => {
+                    (at + s0 + e + 10, plain(&text[at + s0 + g + 1..at + s0 + e]))
+                }
                 _ => (at + open_end + 1, "Details".to_owned()),
             }
         } else {
@@ -416,7 +460,12 @@ pub fn render_source(text: &str, open: &std::collections::HashSet<usize>) -> (St
             edits.push((start + lead, start + lead + 2, "$$".into()));
         }
         if t.trim_end().ends_with("\\]")
-            && (t.starts_with("\\[") || blocks[..n].iter().rev().take_while(|b| b.2 == Block::Text).any(|b| b.1.trim_start().starts_with("\\[")))
+            && (t.starts_with("\\[")
+                || blocks[..n]
+                    .iter()
+                    .rev()
+                    .take_while(|b| b.2 == Block::Text)
+                    .any(|b| b.1.trim_start().starts_with("\\[")))
         {
             let end = start + line.trim_end().len();
             edits.push((end - 2, end, "$$".into()));
@@ -430,12 +479,12 @@ pub fn render_source(text: &str, open: &std::collections::HashSet<usize>) -> (St
         let b = line.as_bytes();
         let mut skipping = skip.iter().peekable();
         while i < b.len() {
-            if let Some(&&(s, e, _)) = skipping.peek() {
-                if i >= s {
-                    i = i.max(e);
-                    skipping.next();
-                    continue;
-                }
+            if let Some(&&(s, e, _)) = skipping.peek()
+                && i >= s
+            {
+                i = i.max(e);
+                skipping.next();
+                continue;
             }
             let rest = &line[i..];
             let at = start + i;
@@ -472,7 +521,10 @@ pub fn render_source(text: &str, open: &std::collections::HashSet<usize>) -> (St
                     i += 3;
                     continue;
                 }
-                b'-' if rest.starts_with("--") && prev != Some('-') && !rest[2..].starts_with('-') => {
+                b'-' if rest.starts_with("--")
+                    && prev != Some('-')
+                    && !rest[2..].starts_with('-') =>
+                {
                     let next = rest[2..].chars().next();
                     let spaced = prev.is_none_or(char::is_whitespace)
                         && next.is_none_or(char::is_whitespace);
@@ -573,7 +625,11 @@ impl Quotes {
         if close && let Some(i) = self.open.iter().rposition(|o| o.1 == q) {
             let (start, _) = self.open[i];
             self.open.truncate(i);
-            let (l, r) = if single { ("‘", "’") } else { ("“", "”") };
+            let (l, r) = if single {
+                ("‘", "’")
+            } else {
+                ("“", "”")
+            };
             edits.push((start, start + 1, l.into()));
             edits.push((at, at + 1, r.into()));
         } else if open {
@@ -661,11 +717,7 @@ pub fn headings(text: &str) -> Vec<Heading> {
         let text = plain(&render_source(raw, &Default::default()).0);
         let base = slugify(&text);
         let n = seen.entry(base.clone()).or_default();
-        let slug = if *n == 0 {
-            base
-        } else {
-            format!("{base}-{n}")
-        };
+        let slug = if *n == 0 { base } else { format!("{base}-{n}") };
         *n += 1;
         out.push(Heading {
             offset,
@@ -711,7 +763,12 @@ pub fn headings(text: &str) -> Vec<Heading> {
                 && (u.bytes().all(|c| c == b'=') || u.bytes().all(|c| c == b'-'))
             {
                 let at = start + indent(line).min(line.len() - line.trim_start().len());
-                push(start, at, if u.starts_with('=') { 1 } else { 2 }, line.trim());
+                push(
+                    start,
+                    at,
+                    if u.starts_with('=') { 1 } else { 2 },
+                    line.trim(),
+                );
             }
         }
     }
@@ -811,7 +868,11 @@ pub fn yaml(body: &str) -> Option<Vec<(String, Yaml)>> {
     (used == lines.len()).then_some(map)
 }
 
-fn parse_map(lines: &[(usize, &str)], from: usize, level: usize) -> Option<(Vec<(String, Yaml)>, usize)> {
+fn parse_map(
+    lines: &[(usize, &str)],
+    from: usize,
+    level: usize,
+) -> Option<(Vec<(String, Yaml)>, usize)> {
     let mut map = Vec::new();
     let mut i = from;
     while i < lines.len() && lines[i].0 == level {
@@ -897,7 +958,10 @@ mod tests {
         let src = "<details><summary>More *info*</summary>\n\nHidden **x**.\n\n</details>\nAfter";
         assert_eq!(rendered(src), "[▸ More info](#writan-details-0)\nAfter");
         let (open, map) = render_source(src, &[0].into_iter().collect());
-        assert_eq!(open, "[▾ More info](#writan-details-0)\n\n\n\nHidden **x**.\n\n\nAfter");
+        assert_eq!(
+            open,
+            "[▾ More info](#writan-details-0)\n\n\n\nHidden **x**.\n\n\nAfter"
+        );
         let hidden = src.find("Hidden").unwrap();
         assert_eq!(map.to_source(open.find("Hidden").unwrap()), hidden);
         // Nested details close at their own tags.
@@ -920,13 +984,19 @@ mod tests {
         let code = "`a--b \"q\"` [x](http://a--b.org/\"c\") <a title=\"x--y\"> https://w.org/a--b";
         assert_eq!(rendered(code), code);
         assert_eq!(rendered("```\n\"a\" -- b\n```\n"), "```\n\"a\" -- b\n```\n");
-        assert_eq!(rendered("---\ntitle: \"a\" -- b\n---\n"), "---\ntitle: \"a\" -- b\n---\n");
+        assert_eq!(
+            rendered("---\ntitle: \"a\" -- b\n---\n"),
+            "---\ntitle: \"a\" -- b\n---\n"
+        );
         assert_eq!(rendered("a\\\"b"), "a\\\"b");
     }
 
     #[test]
     fn paren_and_bracket_math_become_dollars() {
-        assert_eq!(rendered("Also \\( a^2 \\) and \\(b\\)."), "Also $a^2$ and $b$.");
+        assert_eq!(
+            rendered("Also \\( a^2 \\) and \\(b\\)."),
+            "Also $a^2$ and $b$."
+        );
         assert_eq!(rendered("\\[\nx = 1\n\\]\n"), "$$\nx = 1\n$$\n");
         assert_eq!(rendered("\\[ x \\]"), "$$ x $$");
         assert_eq!(rendered("`\\(x\\)`"), "`\\(x\\)`");
@@ -959,7 +1029,10 @@ mod tests {
     fn headings_include_setext_and_skip_code() {
         let text = "---\ntitle: x\n---\nTitle\n=====\n\n```\n# not\n```\n## Two **bold** `c` ##\nSub\n---\n> # Quoted\n#nospace\n## Two bold c\n";
         let h = headings(text);
-        let got: Vec<_> = h.iter().map(|h| (h.level, h.text.as_str(), h.slug.as_str())).collect();
+        let got: Vec<_> = h
+            .iter()
+            .map(|h| (h.level, h.text.as_str(), h.slug.as_str()))
+            .collect();
         assert_eq!(
             got,
             [
@@ -980,8 +1053,12 @@ mod tests {
         let text = "Teh `cdoe` [lnik](http://x.y/qq) <b>bold</b>\n```\nfoo\n```\nwrod";
         let p = prose(text);
         assert_eq!(p.len(), text.len());
-        assert!(p.contains("Teh") && p.contains("lnik") && p.contains("bold") && p.contains("wrod"));
-        assert!(!p.contains("cdoe") && !p.contains("x.y") && !p.contains("<b>") && !p.contains("foo"));
+        assert!(
+            p.contains("Teh") && p.contains("lnik") && p.contains("bold") && p.contains("wrod")
+        );
+        assert!(
+            !p.contains("cdoe") && !p.contains("x.y") && !p.contains("<b>") && !p.contains("foo")
+        );
     }
 
     #[test]
@@ -989,10 +1066,19 @@ mod tests {
         let body = "name: pdf\ndescription: \"Fill forms\"\ntags: [a, b]\ndraft: true\nlist:\n  - one\n  - two\nnested:\n  key: value # note\n";
         let map = yaml(body).unwrap();
         assert_eq!(map[0], ("name".into(), Yaml::Text("pdf".into())));
-        assert_eq!(map[2].1, Yaml::List(vec![Yaml::Text("a".into()), Yaml::Text("b".into())]));
+        assert_eq!(
+            map[2].1,
+            Yaml::List(vec![Yaml::Text("a".into()), Yaml::Text("b".into())])
+        );
         assert_eq!(map[3].1, Yaml::Bool(true));
-        assert_eq!(map[4].1, Yaml::List(vec![Yaml::Text("one".into()), Yaml::Text("two".into())]));
-        assert_eq!(map[5].1, Yaml::Map(vec![("key".into(), Yaml::Text("value".into()))]));
+        assert_eq!(
+            map[4].1,
+            Yaml::List(vec![Yaml::Text("one".into()), Yaml::Text("two".into())])
+        );
+        assert_eq!(
+            map[5].1,
+            Yaml::Map(vec![("key".into(), Yaml::Text("value".into()))])
+        );
         assert!(yaml("- just\n- a list\n").is_none());
         assert_eq!(front_matter("---\na: 1\n---\nbody"), Some(13));
         assert_eq!(humanize("last_updatedAt"), "Last updated At");

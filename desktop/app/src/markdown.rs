@@ -19,10 +19,13 @@ use std::{
 };
 
 /// The pictures main shows. Anything else, such as /dev/zero, is never read.
-const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg"];
+const IMAGES: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "svg",
+];
 /// Pictures written into the text as data URLs, decoded once. Freed with the tab.
 const DATA_IMAGES: usize = 16;
 const DATA_BYTES: usize = 32 << 20;
+type DataImages = Vec<(u64, Arc<Image>)>;
 
 #[derive(Default)]
 struct Inner {
@@ -53,7 +56,7 @@ pub struct Preview {
     inner: Rc<RefCell<Inner>>,
     /// Shared with the preview's handlers, which may not hold an `Rc`.
     map: Arc<Mutex<OffsetMap>>,
-    images: Arc<Mutex<Vec<(u64, Arc<Image>)>>>,
+    images: Arc<Mutex<DataImages>>,
 }
 
 /// What the editor's change handler keeps: a flag the next render reads.
@@ -164,21 +167,18 @@ impl Preview {
             self.scroll.set_offset(point(px(0.), px(0.)));
             return;
         }
-        let source = editor.read(cx).value();
+        use gpui_base::input::RopeExt;
+        let rope = editor.read(cx).text().clone();
         let state = self.view.read(cx);
         let map = self.map();
-        let mut offset = line_start(&source, top);
         // The first line from the top with text the preview draws.
-        for _ in 0..64 {
-            if offset >= source.len() {
-                break;
-            }
-            let at = map.to_rendered(content_start(&source, offset));
+        for row in top..(top + 64).min(rope.lines_len()) {
+            let line = rope.slice_line(row).to_string();
+            let at = map.to_rendered(rope.line_start_offset(row) + content_start(&line, 0));
             if let Some(bounds) = state.bounds_for_source_offset(at, CaretAffinity::Downstream) {
                 align(&self.scroll, bounds, px(24.));
                 return;
             }
-            offset = source[offset..].find('\n').map_or(source.len(), |i| offset + i + 1);
         }
     }
     /// The heading at the top of the preview, which the outline marks.
@@ -371,15 +371,6 @@ fn align(scroll: &ScrollHandle, bounds: Bounds<Pixels>, margin: Pixels) {
     scroll.set_offset(offset);
 }
 
-fn line_start(text: &str, line: usize) -> usize {
-    if line == 0 {
-        return 0;
-    }
-    text.match_indices('\n')
-        .nth(line - 1)
-        .map_or(text.len(), |(i, _)| i + 1)
-}
-
 /// Past a line's indentation, quote markers and heading or list markers,
 /// where the preview draws its text.
 pub fn content_start(source: &str, offset: usize) -> usize {
@@ -470,11 +461,7 @@ fn document_link(url: &str, dir: Option<&Path>) -> Option<PathBuf> {
 
 /// Where a picture in the preview comes from: the web, a data URL decoded
 /// once, or a picture file beside the document. Other files never load.
-fn image(
-    uri: &SharedUri,
-    dir: Option<&Path>,
-    cache: &Mutex<Vec<(u64, Arc<Image>)>>,
-) -> ImageSource {
+fn image(uri: &SharedUri, dir: Option<&Path>, cache: &Mutex<DataImages>) -> ImageSource {
     let url = uri.as_ref();
     let lower = url.get(..5).unwrap_or("").to_ascii_lowercase();
     if lower == "data:" {
@@ -502,7 +489,9 @@ fn image(
         return ImageSource::Resource(Resource::Uri(uri.clone()));
     }
     match local_path(url, dir) {
-        Some(path) if has_extension(&path, IMAGES) => ImageSource::Resource(Resource::Path(path.into())),
+        Some(path) if has_extension(&path, IMAGES) => {
+            ImageSource::Resource(Resource::Path(path.into()))
+        }
         _ => ImageSource::Resource(Resource::Path(PathBuf::new().into())),
     }
 }
@@ -602,7 +591,11 @@ impl Spelling {
             let e = editor.read(cx);
             (e.text().clone(), e.cursor(), e.selected_range().is_empty())
         };
-        let words = self.misspelled_words(&text.to_string(), cx);
+        let words = if text.len() > SPELL_LIMIT {
+            vec![]
+        } else {
+            self.misspelled_words(&text.to_string(), cx)
+        };
         editor.update(cx, |e, cx| {
             let Some(set) = e.diagnostics_mut() else {
                 return;
@@ -666,7 +659,9 @@ fn base64(bytes: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for c in bytes.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         for i in 0..4 {
             if i <= c.len() {
                 out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
@@ -700,7 +695,12 @@ fn picture_address(source: &str, range: Range<usize>) -> Option<Range<usize>> {
     let (start, len) = if quote == '"' || quote == '\'' {
         (at + 1, s[at + 1..].find(quote)?)
     } else {
-        (at, s[at..].find(|c: char| c.is_whitespace() || c == '>').unwrap_or(s.len() - at))
+        (
+            at,
+            s[at..]
+                .find(|c: char| c.is_whitespace() || c == '>')
+                .unwrap_or(s.len() - at),
+        )
     };
     Some(range.start + start..range.start + start + len)
 }
@@ -788,7 +788,8 @@ impl Workspace {
                     true
                 });
                 if !ok {
-                    app.status = "The picture changed in the note, so the edit wasn't put back".into();
+                    app.status =
+                        "The picture changed in the note, so the edit wasn't put back".into();
                 }
                 for (i, tab) in app.tabs.iter().enumerate() {
                     if let File::Other(n) = tab
@@ -828,16 +829,28 @@ mod tests {
     fn find_is_case_insensitive_over_utf8() {
         let text = "Straße and STRASSE, Ωmega ωMEGA";
         let hits = find_all(text, "ωmega");
-        assert_eq!(hits.iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(), ["Ωmega", "ωMEGA"]);
+        assert_eq!(
+            hits.iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(),
+            ["Ωmega", "ωMEGA"]
+        );
         assert!(find_all(text, "").is_empty());
     }
 
     #[test]
     fn addresses_resolve_beside_the_document() {
         let dir = Path::new("/notes/sub");
-        assert_eq!(local_path("pic%20one.png", Some(dir)), Some(PathBuf::from("/notes/sub/pic one.png")));
-        assert_eq!(local_path("../a.md#part", Some(dir)), Some(PathBuf::from("/notes/a.md")));
-        assert_eq!(local_path("/abs/b.png", None), Some(PathBuf::from("/abs/b.png")));
+        assert_eq!(
+            local_path("pic%20one.png", Some(dir)),
+            Some(PathBuf::from("/notes/sub/pic one.png"))
+        );
+        assert_eq!(
+            local_path("../a.md#part", Some(dir)),
+            Some(PathBuf::from("/notes/a.md"))
+        );
+        assert_eq!(
+            local_path("/abs/b.png", None),
+            Some(PathBuf::from("/abs/b.png"))
+        );
         assert_eq!(local_path("https://x.org/a.png", Some(dir)), None);
         assert_eq!(local_path("rel.png", None), None);
         assert!(document_link("other.docx", Some(dir)).is_some());
@@ -848,7 +861,10 @@ mod tests {
     fn picture_addresses_and_base64() {
         let src = "x ![a](data:image/png;base64,AAAA \"t\") <img src='b.png'>";
         let md = src.find("![").unwrap()..src.find(')').unwrap() + 1;
-        assert_eq!(&src[picture_address(src, md).unwrap()], "data:image/png;base64,AAAA");
+        assert_eq!(
+            &src[picture_address(src, md).unwrap()],
+            "data:image/png;base64,AAAA"
+        );
         let html = src.find("<img").unwrap()..src.len();
         assert_eq!(&src[picture_address(src, html).unwrap()], "b.png");
         assert_eq!(base64(b"Man"), "TWFu");
@@ -859,7 +875,10 @@ mod tests {
     #[test]
     fn heading_content_starts_after_markers() {
         let src = "> ## Title\n- item";
-        assert_eq!(&src[content_start(src, 0)..content_start(src, 0) + 5], "Title");
+        assert_eq!(
+            &src[content_start(src, 0)..content_start(src, 0) + 5],
+            "Title"
+        );
         assert_eq!(&src[content_start(src, 11)..], "item");
     }
 }

@@ -72,7 +72,7 @@ impl Workspace {
             && let crate::Model::Source { state, .. } = &n.model
         {
             let text = state.read(cx).value().to_string();
-            crate::pdf::source_pdf(&tab.name(), text.as_bytes(), &mut host)
+            crate::pdf::source_pdf(tab.name(), text.as_bytes(), &mut host)
         } else {
             tab.export_pdf(&mut host)
         };
