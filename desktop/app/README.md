@@ -183,6 +183,19 @@ recovers, saves and reopens a sheet, a deck, Markdown, a PDF and a PNG through
   installed.
 - Markdown, plain text and TeX source use the editor from `gpui-component`.
   TeX compiles with a local TeX installation (`src/typeset.rs`).
+  `src/source.rs` reads and writes text files as main's `textcodec.ts` does:
+  UTF-8 with or without a byte-order mark, UTF-16 and UTF-32 with one, and
+  Windows-1252 for anything else, with each untouched line keeping its own
+  line ending. Files over 256 KB open without line wrap, because the editor
+  wraps every line before its first frame.
+- The Markdown preview (`src/markdown.rs`) is gpui-base's `TextView`. It
+  parses a copy of the source with main's markdown-it typography, `\(…\)` math
+  and folded `<details>` (`src/markdown_text.rs`), and an offset map leads
+  task boxes, the outline and split-view scrolling back to the source.
+  `src/markdown_math.rs` draws TeX math with office-math and front matter as a
+  Properties table. `src/source_highlight.rs` colors the Markdown source and
+  fenced code in both panes. Spelling reaches the source editor as
+  diagnostics, since its code-editor mode draws no misspellings otherwise.
 - `desktop/services` holds platform integration: the command line, file
   dialogs, sharing and pairing, OCR, updates, themes and plugins.
   `desktop/history` stores file versions, and `desktop/spelling` wraps the
@@ -229,8 +242,11 @@ on `main` with real files before a release.
   Extraction does not redact.
 - Pictures: Copy picture reaches other apps on Windows and macOS. GPUI's X11
   clipboard writes text only. HEIC on Linux needs libheif's HEVC plugin.
-- Markdown and source: preview tables, syntax highlighting, math and embedded
-  HTML differ. Multi-file TeX projects need testing.
+- Markdown: preview tables always span the preview, where main sizes them to
+  their columns; gpui-base has no setting for that. Copying from the preview
+  gives plain text, because GPUI's clipboard carries no HTML. Source headings
+  are bold but not larger, as the code editor has one font size.
+- TeX: multi-file projects need testing.
 - Sharing: pairing across networks, conflicts, reconnects and browser guests
   need testing.
 - Installers, upgrades, keyboard behavior and accessibility need testing on
