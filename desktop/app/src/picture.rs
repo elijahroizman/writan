@@ -202,8 +202,16 @@ impl Action {
 // lopdf decrypts an encrypted file as it loads. Remember how, so a save
 // encrypts the result the same way.
 fn load(data: &[u8], password: &str) -> Result<(lopdf::Document, Option<lopdf::EncryptionState>)> {
-    let mut pdf =
-        lopdf::Document::load_mem_with_options(data, lopdf::LoadOptions::with_password(password))?;
+    let options = || lopdf::LoadOptions::with_password(password);
+    let mut pdf = match lopdf::Document::load_mem_with_options(data, options()) {
+        Ok(pdf) => pdf,
+        // hayro shows files whose cross-reference table is broken. Edit them
+        // through a rebuilt table, as other readers repair them.
+        Err(first) => {
+            let fixed = repair(data).ok_or(first)?;
+            lopdf::Document::load_mem_with_options(&fixed, options())?
+        }
+    };
     let state = pdf.encryption_state.take();
     if state.is_some() {
         if let Ok(id) = pdf
@@ -219,6 +227,97 @@ fn load(data: &[u8], password: &str) -> Result<(lopdf::Document, Option<lopdf::E
     }
     Ok((pdf, state))
 }
+/// The file with a new cross-reference table, found by scanning for its
+/// objects, and a trailer that points at its catalog.
+fn repair(data: &[u8]) -> Option<Vec<u8>> {
+    let mut objects: std::collections::BTreeMap<u32, (u16, usize)> = Default::default();
+    let digits = |at: usize| data[at..].iter().take_while(|b| b.is_ascii_digit()).count();
+    let mut i = 0;
+    while i < data.len() {
+        let line_start = i == 0 || matches!(data[i - 1], b'\n' | b'\r');
+        let n = if line_start { digits(i) } else { 0 };
+        if n > 0 && n < 10 {
+            let mut at = i + n;
+            let spaces = |at: usize| data[at..].iter().take_while(|b| **b == b' ').count();
+            let s1 = spaces(at);
+            at += s1;
+            let g = digits(at);
+            if s1 > 0 && g > 0 && g < 6 {
+                let gen_at = at;
+                at += g;
+                let s2 = spaces(at);
+                at += s2;
+                if s2 > 0 && data[at..].starts_with(b"obj") {
+                    let num = std::str::from_utf8(&data[i..i + n]).ok()?.parse().ok()?;
+                    let generation = std::str::from_utf8(&data[gen_at..gen_at + g])
+                        .ok()?
+                        .parse()
+                        .ok()?;
+                    objects.insert(num, (generation, i));
+                    i = at + 3;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    let find = |hay: &[u8], needle: &[u8]| hay.windows(needle.len()).position(|w| w == needle);
+    let reference = |key: &[u8], from: &[u8]| -> Option<String> {
+        let at = find(from, key)? + key.len();
+        let rest = String::from_utf8_lossy(&from[at..(at + 40).min(from.len())]).into_owned();
+        let words = rest.split_whitespace().take(3).collect::<Vec<_>>();
+        (words.len() == 3 && words[2].starts_with('R'))
+            .then(|| format!("{} {} R", words[0], words[1]))
+    };
+    let trailer = data
+        .windows(7)
+        .rposition(|w| w == b"trailer")
+        .map(|at| &data[at..]);
+    let root = trailer.and_then(|t| reference(b"/Root", t)).or_else(|| {
+        // Otherwise the object that says it is the catalog.
+        objects.iter().rev().find_map(|(num, (generation, at))| {
+            let body = &data[*at..(*at + 4096).min(data.len())];
+            let body = &body[..find(body, b"endobj").unwrap_or(body.len())];
+            let compact = body
+                .iter()
+                .copied()
+                .filter(|b| !b.is_ascii_whitespace())
+                .collect::<Vec<_>>();
+            find(&compact, b"/Type/Catalog").map(|_| format!("{num} {generation} R"))
+        })
+    })?;
+    let size = objects.keys().next_back().copied()? + 1;
+    let mut out = data.to_vec();
+    out.extend_from_slice(b"\n");
+    let start = out.len();
+    let mut xref = format!("xref\n0 {size}\n0000000000 65535 f\r\n");
+    for num in 1..size {
+        match objects.get(&num) {
+            Some((generation, at)) => xref.push_str(&format!("{at:010} {generation:05} n\r\n")),
+            None => xref.push_str("0000000000 65535 f\r\n"),
+        }
+    }
+    let mut extra = String::new();
+    if let Some(t) = trailer {
+        for key in [b"/Info".as_slice(), b"/Encrypt"] {
+            if let Some(r) = reference(key, t) {
+                extra.push_str(&format!(" {} {r}", String::from_utf8_lossy(key)));
+            }
+        }
+        if let Some(at) = find(t, b"/ID")
+            && let Some(end) = find(&t[at..], b"]")
+        {
+            extra.push(' ');
+            extra.push_str(&String::from_utf8_lossy(&t[at..=at + end]));
+        }
+    }
+    xref.push_str(&format!(
+        "trailer\n<< /Size {size} /Root {root}{extra} >>\nstartxref\n{start}\n%%EOF\n"
+    ));
+    out.extend_from_slice(xref.as_bytes());
+    Some(out)
+}
+
 fn save(mut pdf: lopdf::Document, state: Option<lopdf::EncryptionState>) -> Result<Vec<u8>> {
     if let Some(state) = state {
         pdf.encrypt(&state)?;
@@ -363,6 +462,23 @@ fn edit_pages(pdf: &mut lopdf::Document, changes: &[Change]) -> Result<()> {
                 ids.insert(j, page);
             }
             Change::Picture(_) => bail!("This edit is only available for pictures"),
+        }
+    }
+    // Reader usage rights sign the file as it was. Any change breaks them,
+    // and Adobe Reader then warns that extended features are gone.
+    if !changes.is_empty() {
+        let catalog = pdf.trailer.get(b"Root")?.as_reference()?;
+        let perms = pdf.get_dictionary(catalog)?.get(b"Perms").ok().cloned();
+        if let Some(perms) = perms {
+            let mut perms = pdf.dereference(&perms)?.1.as_dict()?.clone();
+            perms.remove(b"UR3");
+            perms.remove(b"UR");
+            let dict = pdf.get_object_mut(catalog)?.as_dict_mut()?;
+            if perms.is_empty() {
+                dict.remove(b"Perms");
+            } else {
+                dict.set("Perms", perms);
+            }
         }
     }
     let pages = pdf.get_object_mut(root)?.as_dict_mut()?;
@@ -726,6 +842,15 @@ impl<S: Surface> Picture<S> {
         }
         Ok(())
     }
+    /// A copy whose annotations and form fields are part of the pages, so
+    /// they can't be changed. It keeps the file's encryption.
+    pub fn flattened(&self) -> Result<Vec<u8>> {
+        ensure!(self.pdf(), "Select a PDF");
+        let (mut pdf, state) = load(&self.data, &self.password)?;
+        edit_pages(&mut pdf, &self.changes)?;
+        crate::flatten::flatten(&mut pdf)?;
+        save(pdf, state)
+    }
     /// A copy of one page with its annotations and form values.
     pub fn extract(&self, page: usize) -> Result<Vec<u8>> {
         ensure!(self.pdf(), "Select a PDF");
@@ -942,6 +1067,30 @@ impl<S: Surface> Picture<S> {
         self.work = Some(Arc::new(work));
         Ok(())
     }
+    /// The picture with its crops and turns but none of its marks, so a
+    /// highlighter over a word doesn't hide it from text recognition.
+    pub fn plain_picture(&mut self) -> Result<image::RgbaImage> {
+        let mut work = (*self.source()?).clone();
+        for change in &self.changes {
+            if let Change::Picture(e) = change
+                && e.moves()
+            {
+                work = e.apply(work)?;
+            }
+        }
+        Ok(work)
+    }
+    /// Changes whenever a crop or turn moves the picture's words.
+    pub fn geometry(&self) -> String {
+        self.changes
+            .iter()
+            .filter_map(|c| match c {
+                Change::Picture(e) if e.moves() => Some(format!("{e:?}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(";")
+    }
 }
 
 fn forms_signed(pdf: &Pdf) -> bool {
@@ -950,15 +1099,17 @@ fn forms_signed(pdf: &Pdf) -> bool {
     let Some(catalog) = xref.get::<Dict>(xref.root_id()) else {
         return false;
     };
-    if catalog.contains_key(b"Perms") {
+    // A certification signature. Usage rights (UR3) only unlock Reader
+    // features, and saving drops them (see `edit_pages`).
+    if catalog
+        .get::<Dict>(b"Perms")
+        .is_some_and(|p| p.contains_key(b"DocMDP"))
+    {
         return true;
     }
     let Some(form) = catalog.get::<Dict>(b"AcroForm") else {
         return false;
     };
-    if form.get::<u32>(b"SigFlags").is_some_and(|f| f & 2 != 0) {
-        return true;
-    }
     let Some(fields) = form.get::<Array>(b"Fields") else {
         return false;
     };
@@ -1346,6 +1497,29 @@ mod tests {
         assert_eq!(boxes.len(), 2);
         assert_eq!(boxes.iter().filter(|b| b.1).count(), 1);
         assert_eq!(p.find("absent"), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn broken_cross_reference_tables_are_rebuilt_for_editing() -> Result<()> {
+        let good = word_pdf(&["Repaired"]).to_vec();
+        // Point startxref past the end, as a truncated download does.
+        let at = good.windows(9).rposition(|w| w == b"startxref").unwrap();
+        let mut broken = good[..at].to_vec();
+        broken.extend_from_slice(b"startxref\n99999999\n%%EOF\n");
+        assert!(lopdf::Document::load_mem(&broken).is_err());
+        let mut p = Picture::<Vec<u8>>::open("pdf", broken.into())?;
+        p.annotate(
+            0,
+            Kind::Mark {
+                rect: [50., 50., 64., 64.],
+                check: true,
+                color: 0,
+            },
+        )?;
+        let saved = lopdf::Document::load_mem(&p.bytes("pdf")?)?;
+        assert_eq!(saved.get_page_annotations(saved.get_pages()[&1])?.len(), 1);
+        assert!(saved.extract_text(&[1])?.contains("Repaired"));
         Ok(())
     }
 

@@ -39,6 +39,8 @@ pub struct Field {
     /// Export value and label of each choice.
     pub options: Vec<(String, String)>,
     pub selected: Option<usize>,
+    /// The most characters a text field holds.
+    pub max_len: Option<usize>,
     pub font_size: f32,
     /// Left, top, right and bottom in display points.
     pub rect: [f32; 4],
@@ -255,6 +257,7 @@ pub fn visible(pdf: &Pdf, index: usize) -> Vec<Field> {
             checked,
             options,
             selected,
+            max_len: inherited!(&widget, b"MaxLen", u32).map(|n| n as usize),
             font_size: font_size(
                 inherited!(&widget, b"DA", PdfString).or_else(|| default_da.clone()),
             ),
@@ -457,6 +460,32 @@ impl Edit {
         }
         Ok(())
     }
+}
+
+/// Draws a filled text or choice field's value again, for flattening.
+pub fn redraw(pdf: &mut Document, widget: ObjectId) -> Result<()> {
+    let kind = lo_inherited(pdf, widget, b"FT")
+        .context("Missing field type")?
+        .as_name()?
+        .to_vec();
+    ensure!(
+        kind == b"Tx" || kind == b"Ch",
+        "Only text and choices are drawn"
+    );
+    let value = lo_inherited(pdf, widget, b"V")
+        .and_then(|v| lopdf::decode_text_string(v).ok())
+        .unwrap_or_default();
+    ensure!(!value.is_empty(), "Nothing to draw");
+    let shown = if kind == b"Ch" {
+        lo_options(pdf, widget)?
+            .into_iter()
+            .find(|(export, _)| *export == value)
+            .map_or(value, |(_, label)| label)
+    } else {
+        value
+    };
+    let flags = lo_flags(pdf, widget);
+    appearance(pdf, widget, &shown, flags)
 }
 
 // Emit hex strings, so typed punctuation never reaches the PDF operators.

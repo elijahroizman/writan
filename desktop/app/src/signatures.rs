@@ -124,7 +124,177 @@ pub fn today() -> String {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
     Draw,
+    Type,
     Picture,
+}
+
+/// main's four handwriting styles, with the system fonts that draw each
+/// on macOS, Windows and Linux.
+pub const SCRIPTS: [(&str, &[&str]); 4] = [
+    (
+        "Flowing",
+        &[
+            "/System/Library/Fonts/Supplemental/SnellRoundhand.ttc",
+            "C:\\Windows\\Fonts\\segoesc.ttf",
+        ],
+    ),
+    (
+        "Neat",
+        &[
+            "/System/Library/Fonts/Supplemental/Bradley Hand Bold.ttf",
+            "C:\\Windows\\Fonts\\segoepr.ttf",
+            "/usr/share/fonts/truetype/comic-neue/ComicNeue-Regular.ttf",
+            "/usr/share/fonts/opentype/comic-neue/ComicNeue-Regular.otf",
+        ],
+    ),
+    (
+        "Formal",
+        &[
+            "/System/Library/Fonts/Supplemental/Apple Chancery.ttf",
+            "C:\\Windows\\Fonts\\LHANDW.TTF",
+            "C:\\Windows\\Fonts\\PALSCRI.TTF",
+        ],
+    ),
+    (
+        "Marker",
+        &[
+            "/System/Library/Fonts/Noteworthy.ttc",
+            "C:\\Windows\\Fonts\\Inkfree.ttf",
+            "/usr/share/fonts/truetype/comic-neue/ComicNeue-Bold.ttf",
+        ],
+    ),
+];
+// URW's chancery face ships with Ghostscript on most Linux systems.
+const LINUX_SCRIPT: [&str; 3] = [
+    "/usr/share/fonts/opentype/urw-base35/Z003-MediumItalic.otf",
+    "/usr/share/fonts/urw-base35/Z003-MediumItalic.otf",
+    "/usr/share/fonts/OTF/Z003-MediumItalic.otf",
+];
+
+fn script_font(style: usize) -> std::sync::Arc<Vec<u8>> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    type Fonts = Vec<Option<Arc<Vec<u8>>>>;
+    static FONTS: OnceLock<Mutex<Fonts>> = OnceLock::new();
+    let fonts = FONTS.get_or_init(|| Mutex::new(vec![None; SCRIPTS.len()]));
+    let mut fonts = fonts.lock().unwrap_or_else(|e| e.into_inner());
+    let style = style.min(SCRIPTS.len() - 1);
+    if let Some(font) = &fonts[style] {
+        return font.clone();
+    }
+    let found = SCRIPTS[style]
+        .1
+        .iter()
+        .chain(LINUX_SCRIPT.iter())
+        .find_map(|path| std::fs::read(path).ok())
+        .filter(|data| ttf_parser::Face::parse(data, 0).is_ok())
+        .or_else(|| {
+            // No handwriting face: the bundled italic serif.
+            crate::pdf::fonts()
+                .remove("caladea:italic")
+                .and_then(|w| wuff::decompress_woff2(&w).ok())
+        })
+        .unwrap_or_default();
+    let font = Arc::new(found);
+    fonts[style] = Some(font.clone());
+    font
+}
+
+/// A typed name in a handwriting face, in ink on see-through paper.
+pub fn typed(text: &str, style: usize, ink: u32, initials: bool) -> Result<image::RgbaImage> {
+    use hayro::vello_cpu::{
+        Pixmap, RenderContext, Resources,
+        color::{AlphaColor, Srgb},
+        kurbo::BezPath,
+    };
+    struct Pen<'a> {
+        path: &'a mut BezPath,
+        x: f64,
+        y: f64,
+        scale: f64,
+    }
+    impl ttf_parser::OutlineBuilder for Pen<'_> {
+        fn move_to(&mut self, x: f32, y: f32) {
+            self.path.move_to((
+                self.x + x as f64 * self.scale,
+                self.y - y as f64 * self.scale,
+            ));
+        }
+        fn line_to(&mut self, x: f32, y: f32) {
+            self.path.line_to((
+                self.x + x as f64 * self.scale,
+                self.y - y as f64 * self.scale,
+            ));
+        }
+        fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+            let p = |x: f32, y: f32| {
+                (
+                    self.x + x as f64 * self.scale,
+                    self.y - y as f64 * self.scale,
+                )
+            };
+            self.path.quad_to(p(x1, y1), p(x, y));
+        }
+        fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+            let p = |x: f32, y: f32| {
+                (
+                    self.x + x as f64 * self.scale,
+                    self.y - y as f64 * self.scale,
+                )
+            };
+            self.path.curve_to(p(x1, y1), p(x2, y2), p(x, y));
+        }
+        fn close(&mut self) {
+            self.path.close_path();
+        }
+    }
+    let text = text.trim();
+    ensure!(!text.is_empty(), "Type your name");
+    let data = script_font(style);
+    let face = ttf_parser::Face::parse(&data, 0).context("No handwriting font")?;
+    let size = if initials { 240. } else { 192. };
+    let scale = size / face.units_per_em() as f64;
+    let advance = |c: char| {
+        face.glyph_index(c)
+            .and_then(|g| face.glyph_hor_advance(g))
+            .unwrap_or(face.units_per_em() / 2) as f64
+            * scale
+    };
+    let width: f64 = text.chars().take(80).map(advance).sum();
+    let (w, h) = ((width + size).ceil(), (size * 1.8).ceil());
+    ensure!(w < 16000., "That name is too long");
+    let mut path = BezPath::new();
+    let mut x = size / 2.;
+    for c in text.chars().take(80) {
+        if let Some(g) = face.glyph_index(c) {
+            let mut pen = Pen {
+                path: &mut path,
+                x,
+                y: h * 0.68,
+                scale,
+            };
+            face.outline_glyph(g, &mut pen);
+        }
+        x += advance(c);
+    }
+    let [r, g, b] = [16, 8, 0].map(|s| ((ink >> s) & 0xff) as f32 / 255.);
+    let mut ctx = RenderContext::new(w as u16, h as u16);
+    ctx.set_paint(AlphaColor::<Srgb>::new([r, g, b, 1.]));
+    ctx.fill_path(&path);
+    ctx.flush();
+    let mut pixmap = Pixmap::new(w as u16, h as u16);
+    ctx.render(&mut pixmap, &mut Resources::new());
+    let mut image = image::RgbaImage::new(w as u32, h as u32);
+    for (dst, src) in image
+        .pixels_mut()
+        .zip(pixmap.data_as_u8_slice().as_chunks::<4>().0)
+    {
+        let a = src[3];
+        if a > 0 {
+            let un = |c: u8| ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
+            *dst = image::Rgba([un(src[0]), un(src[1]), un(src[2]), a]);
+        }
+    }
+    Ok(image)
 }
 
 /// The pad that makes a new signature or initials.
@@ -138,10 +308,25 @@ pub struct Pad {
     /// Make white paper see-through in a picture.
     pub knock_out: bool,
     pub bounds: gpui::Bounds<gpui::Pixels>,
+    /// The name being typed and the handwriting style.
+    pub name: Option<gpui::Entity<crate::InputState>>,
+    pub style: usize,
+    /// Each style's picture of the typed name, for the text it was made from.
+    pub previews: Option<(String, u32, Vec<std::sync::Arc<gpui::Image>>)>,
 }
 impl Pad {
-    pub fn new(initials: bool, _: &mut Window, _: &mut Context<Workspace>) -> Self {
+    pub fn new(initials: bool, w: &mut Window, cx: &mut Context<Workspace>) -> Self {
+        use gpui::AppContext as _;
+        let placeholder = if initials {
+            "Your initials"
+        } else {
+            "Your name"
+        };
+        let name = cx.new(|cx| crate::InputState::new(w, cx).placeholder(placeholder));
         Self {
+            name: Some(name),
+            style: 0,
+            previews: None,
             initials,
             mode: Mode::Draw,
             ink: INKS[0],
@@ -155,8 +340,35 @@ impl Pad {
     pub fn ready(&self) -> bool {
         match self.mode {
             Mode::Draw => self.strokes.iter().any(|s| !s.is_empty()),
+            Mode::Type => self
+                .previews
+                .as_ref()
+                .is_some_and(|p| !p.0.trim().is_empty()),
             Mode::Picture => self.picture.is_some(),
         }
+    }
+    /// Draws the typed name in each style when the name or ink changed.
+    pub fn refresh_previews(&mut self, text: &str) {
+        if self
+            .previews
+            .as_ref()
+            .is_some_and(|p| p.0 == text && p.1 == self.ink)
+        {
+            return;
+        }
+        let images = (0..SCRIPTS.len())
+            .filter_map(|style| {
+                let image = typed(text, style, self.ink, self.initials).ok()?;
+                let (x, y, w, h) = trim(&image)?;
+                let cropped = image::imageops::crop_imm(&image, x, y, w, h).to_image();
+                let png = crate::image_edit::encode(&cropped, image::ImageFormat::Png).ok()?;
+                Some(std::sync::Arc::new(gpui::Image::from_bytes(
+                    gpui::ImageFormat::Png,
+                    png,
+                )))
+            })
+            .collect::<Vec<_>>();
+        self.previews = Some((text.to_string(), self.ink, images));
     }
     /// The signature as a PNG with see-through paper, cropped to the ink.
     pub fn render(&self) -> Result<(Vec<u8>, u32, u32)> {
@@ -174,6 +386,14 @@ impl Pad {
                     canvas = edit.apply(canvas)?;
                 }
                 canvas
+            }
+            Mode::Type => {
+                let text = self
+                    .previews
+                    .as_ref()
+                    .map(|p| p.0.clone())
+                    .unwrap_or_default();
+                typed(&text, self.style, self.ink, self.initials)?
             }
             Mode::Picture => {
                 let mut picture = self.picture.clone().context("Choose a picture")?;
@@ -260,6 +480,9 @@ mod tests {
             picture: None,
             knock_out: true,
             bounds: Default::default(),
+            name: None,
+            style: 0,
+            previews: None,
         };
         let (png, w, h) = pad.render()?;
         assert!(w < 260 && w > 190 && h < 70, "{w} x {h}");
@@ -270,6 +493,15 @@ mod tests {
         knock_out(&mut photo);
         assert_eq!(photo.get_pixel(0, 0).0[3], 0);
         assert_eq!(photo.get_pixel(5, 5).0[3], 255);
+        // A typed name draws ink in every style, even without a script font.
+        for style in 0..SCRIPTS.len() {
+            let name = typed("Ada Lovelace", style, 0x1f3a93, false)?;
+            assert!(
+                name.pixels().any(|p| p.0[3] > 200 && p.0[2] > 100),
+                "style {style}"
+            );
+        }
+        assert!(typed("  ", 0, 0, false).is_err());
         Ok(())
     }
 }

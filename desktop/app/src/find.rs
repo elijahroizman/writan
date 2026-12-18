@@ -93,6 +93,7 @@ fn version(n: &Native) -> Option<[u64; 5]> {
         Model::Sheet(v) => Some([v.revision(), 0, 0, 0, 0]),
         Model::Slides(v) => Some(v.versions()),
         Model::Picture(p) if p.pdf() => Some([p.revision, 1, 0, 0, 0]),
+        Model::Picture(p) => Some([p.revision, 2, p.view.reading.rev, 0, 0]),
         _ => None,
     }
 }
@@ -173,6 +174,21 @@ impl Matches {
                         pages.reveal(page, top);
                     }
                 }
+            }
+            // A picture's words come from reading it, which starts the
+            // first time Find needs them.
+            Model::Picture(p) => {
+                let geometry = p.geometry();
+                p.view.reading.query = q.to_string();
+                p.view.reading.matches = match p.view.reading.current(&geometry) {
+                    Some(read) => read.find(q),
+                    None => {
+                        p.view.reading.wanted = !q.trim().is_empty();
+                        vec![]
+                    }
+                };
+                self.advance(step, p.view.reading.matches.len());
+                p.view.reading.current = self.index;
             }
             _ => return,
         }

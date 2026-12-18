@@ -54,6 +54,11 @@ pub enum ImageEdit {
 }
 
 impl ImageEdit {
+    /// Turns, flips and crops move the picture's words, so its text must be
+    /// read again. Marks leave them where they were.
+    pub fn moves(&self) -> bool {
+        matches!(self, Self::Rotate(_) | Self::Flip(_) | Self::Crop(_))
+    }
     pub fn apply(&self, image: RgbaImage) -> Result<RgbaImage> {
         use image::imageops;
         Ok(match self {

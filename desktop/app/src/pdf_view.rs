@@ -147,6 +147,46 @@ pub struct View {
     pub image_zoom: Option<f32>,
     pub image_bounds: Bounds<Pixels>,
     pub image_scroll: ScrollHandle,
+    /// Text read from the picture, for Find and the Recognized text panel.
+    pub reading: Reading,
+    /// Where an edited picture goes back to, when another document opened it.
+    pub return_to: Option<ReturnTo>,
+}
+
+/// Text recognized in a picture, and what is waiting for it.
+#[derive(Default)]
+pub struct Reading {
+    /// The picture's turns and crops when it was read, and what was read.
+    pub result: Option<(String, std::sync::Arc<crate::picture_ocr::Recognized>)>,
+    pub task: Option<Task<()>>,
+    pub panel: bool,
+    pub status: String,
+    pub query: String,
+    /// Find's matches: one box per line of each, in the picture's pixels.
+    pub matches: Vec<Vec<[f32; 4]>>,
+    pub current: usize,
+    /// Counts readings, so Find knows to look again.
+    pub rev: u64,
+    /// Find asked for the text before it was read.
+    pub wanted: bool,
+}
+impl Reading {
+    /// The text read from the picture as it is now.
+    pub fn current(&self, geometry: &str) -> Option<&crate::picture_ocr::Recognized> {
+        self.result
+            .as_ref()
+            .filter(|(g, _)| g == geometry)
+            .map(|(_, r)| &**r)
+    }
+}
+
+/// Called with the edited picture's bytes and their extension.
+pub type Done =
+    Box<dyn FnOnce(&mut Workspace, Vec<u8>, String, &mut Window, &mut Context<Workspace>)>;
+pub struct ReturnTo {
+    /// The document the picture came from, for the button.
+    pub label: String,
+    pub done: Done,
 }
 impl Default for View {
     fn default() -> Self {
@@ -173,6 +213,8 @@ impl Default for View {
             image_zoom: None,
             image_bounds: Bounds::default(),
             image_scroll: ScrollHandle::new(),
+            reading: Reading::default(),
+            return_to: None,
         }
     }
 }
@@ -197,7 +239,9 @@ pub enum PdfCmd {
     Thickness(f32),
     FontSize(f32),
     Sign(SignChoice),
-    NewSignature { initials: bool },
+    NewSignature {
+        initials: bool,
+    },
     ForgetSignature(String),
     Flatten,
     NextEmpty,
@@ -214,6 +258,17 @@ pub enum PdfCmd {
     CopyPicture,
     SaveCopy(&'static str),
     EditCopy,
+    /// The Recognized text panel and what it offers.
+    ShowText,
+    CloseText,
+    CopyText,
+    CopyMarkdown,
+    SaveDocx,
+    SearchablePdf,
+    /// Sends an edited picture back to the document it came from.
+    ReturnPicture,
+    /// Closes a picture from another document without changing it there.
+    CancelPicture,
 }
 impl PdfCmd {
     /// Commands the shared menus, palette and shortcuts send by name.
@@ -226,6 +281,7 @@ impl PdfCmd {
             "Minus" | "Zoom out" if !pdf => Self::ImageZoom(Zoom::Out),
             "Fit" if !pdf => Self::ImageZoom(Zoom::Page),
             "Copy" if !pdf => Self::CopyPicture,
+            "Recognize text" if !pdf => Self::ShowText,
             "Save flattened copy" if pdf => Self::Flatten,
             "Delete" | "Delete annotation" if pdf => Self::Delete,
             _ => return Self::Act(Action::parse(name)?).into(),
@@ -345,7 +401,11 @@ impl Picture<PictureImage> {
         let Some(editor) = self.view.editing.take() else {
             return Ok(());
         };
-        let value = editor.input.read(cx).value().to_string();
+        let mut value = editor.input.read(cx).value().to_string();
+        // Like a browser's maxlength: what doesn't fit is left out.
+        if let Some(max) = editor.field.max_len {
+            value = value.chars().take(max).collect();
+        }
         if value == editor.field.value {
             return Ok(());
         }
@@ -568,7 +628,7 @@ impl Workspace {
                 p.flush(cx)?;
                 let title = n.name.trim_end_matches(".pdf").to_string();
                 let data = match &n.model {
-                    Model::Picture(p) => crate::flatten::copy(&p.bytes("pdf")?)?,
+                    Model::Picture(p) => p.flattened()?,
                     _ => return Ok(()),
                 };
                 return self.save_copy_as(format!("{title} (flattened).pdf"), data, w, cx);
@@ -623,6 +683,7 @@ impl Workspace {
                 }
             }
             PdfCmd::Escape => {
+                self.focus.focus(w, cx);
                 if p.view.pad.is_some() {
                     p.view.pad = None;
                 } else if p.view.draft.is_some() {
@@ -683,6 +744,52 @@ impl Workspace {
                     .into_owned();
                 return self.save_copy_as(format!("{stem}.{ext}"), data, w, cx);
             }
+            PdfCmd::ShowText => {
+                p.view.reading.panel = true;
+                return self.read_picture(w, cx);
+            }
+            PdfCmd::CloseText => {
+                p.view.reading.panel = false;
+                p.view.reading.task = None;
+            }
+            PdfCmd::CopyText | PdfCmd::CopyMarkdown => {
+                let geometry = p.geometry();
+                let read = p
+                    .view
+                    .reading
+                    .current(&geometry)
+                    .ok_or_else(|| anyhow::anyhow!("Recognize the text first"))?;
+                let text = if cmd == PdfCmd::CopyText {
+                    read.text()
+                } else {
+                    read.markdown()
+                };
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                p.view.reading.status = "Done.".into();
+            }
+            PdfCmd::SaveDocx | PdfCmd::SearchablePdf => {
+                let geometry = p.geometry();
+                let read = p
+                    .view
+                    .reading
+                    .current(&geometry)
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("Recognize the text first"))?;
+                let stem = std::path::Path::new(&n.name)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                let (name, data) = if cmd == PdfCmd::SaveDocx {
+                    (format!("{stem}.docx"), read.docx()?)
+                } else {
+                    let image = p.raster()?.into_rgba8();
+                    (format!("{stem} (OCR).pdf"), read.searchable_pdf(&image)?)
+                };
+                return self.save_copy_as(name, data, w, cx);
+            }
+            PdfCmd::ReturnPicture => return self.return_picture(true, w, cx),
+            PdfCmd::CancelPicture => return self.return_picture(false, w, cx),
             PdfCmd::EditCopy => {
                 let image = p.raster()?.into_rgba8();
                 // A photo's copy is a JPEG, unless it has see-through parts.
@@ -783,6 +890,126 @@ impl Workspace {
             }
         })
     }
+    /// Opens picture bytes from another document, such as a Word picture,
+    /// in an image tab. When the user clicks Done, `done` gets the picture
+    /// with its edits, in the same format when Writan can write it and as a
+    /// PNG otherwise, with the extension it is in. The tab then closes.
+    /// Cancel closes the tab without calling `done`.
+    #[allow(dead_code, reason = "Word's picture editing calls this")]
+    pub fn edit_picture(
+        &mut self,
+        name: &str,
+        bytes: Vec<u8>,
+        from: &str,
+        done: Done,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let mut file = File::from_bytes(None, name, Some(bytes.into()), w, cx)?;
+        match &mut file {
+            File::Other(n) if matches!(&n.model, Model::Picture(p) if !p.pdf()) => {
+                if let Model::Picture(p) = &mut n.model {
+                    p.view.return_to = Some(ReturnTo {
+                        label: from.to_string(),
+                        done,
+                    });
+                }
+            }
+            _ => anyhow::bail!("Choose a picture"),
+        }
+        file.require_save_as();
+        self.show(file, w, cx);
+        Ok(())
+    }
+    fn return_picture(&mut self, send: bool, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        let index = self.active;
+        let Some(n) = self.tabs.get_mut(index).and_then(File::native) else {
+            return Ok(());
+        };
+        let ext = file::extension(&n.name);
+        let Model::Picture(p) = &mut n.model else {
+            return Ok(());
+        };
+        let Some(back) = p.view.return_to.take() else {
+            return Ok(());
+        };
+        let picture = if !send {
+            None
+        } else if !p.can_undo() || crate::picture::writable(&ext) {
+            Some((p.bytes(&ext)?, ext))
+        } else {
+            let image = p.raster()?.into_rgba8();
+            Some((
+                crate::image_edit::encode(&image, image::ImageFormat::Png)?,
+                "png".into(),
+            ))
+        };
+        let _ = self.tabs[index].clear_snapshot();
+        self.tabs.remove(index);
+        self.activate(index.saturating_sub(1).min(self.tabs.len()), w, cx);
+        if let Some((bytes, ext)) = picture {
+            (back.done)(self, bytes, ext, w, cx);
+        }
+        Ok(())
+    }
+    /// Reads the text in the picture in the background, once for its turns
+    /// and crops, as main does for Find and Recognize text.
+    pub fn read_picture(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Result<()> {
+        let p = picture(&mut self.tabs, self.active)
+            .ok_or_else(|| anyhow::anyhow!("Open a picture"))?;
+        let geometry = p.geometry();
+        if p.view.reading.current(&geometry).is_some() {
+            p.view.reading.status = String::new();
+            return Ok(());
+        }
+        if p.view.reading.task.is_some() {
+            return Ok(());
+        }
+        let image = p.plain_picture()?;
+        p.view.reading.status = "Reading the text…".into();
+        let work = cx
+            .background_executor()
+            .spawn(async move { crate::picture_ocr::recognize(&image) });
+        let id = p.generation;
+        let task = cx.spawn_in(w, async move |this, cx| {
+            let result = work.await;
+            let _ = this.update_in(cx, |a, w, cx| {
+                for tab in &mut a.tabs {
+                    let Some(n) = tab.native() else { continue };
+                    let Model::Picture(p) = &mut n.model else {
+                        continue;
+                    };
+                    if p.view.reading.task.is_none() || p.geometry() != geometry {
+                        continue;
+                    }
+                    let _ = id;
+                    p.view.reading.task = None;
+                    p.view.reading.wanted = false;
+                    match &result {
+                        Ok(read) => {
+                            p.view.reading.status = if read.words.is_empty() {
+                                "No text was found in this picture.".into()
+                            } else {
+                                String::new()
+                            };
+                            p.view.reading.result =
+                                Some((geometry.clone(), std::sync::Arc::new(read.clone())));
+                            p.view.reading.rev += 1;
+                            let query = p.view.reading.query.clone();
+                            p.view.reading.matches = read.find(&query);
+                        }
+                        Err(e) => p.view.reading.status = e.to_string(),
+                    }
+                }
+                a.refresh_native_find(cx);
+                a.redraw(w, cx)
+            });
+        });
+        if let Some(p) = picture(&mut self.tabs, self.active) {
+            p.view.reading.task = Some(task);
+        }
+        Ok(())
+    }
     fn copy_picture(&mut self, cx: &mut Context<Self>) -> Result<()> {
         let p = picture(&mut self.tabs, self.active)
             .ok_or_else(|| anyhow::anyhow!("Open a picture"))?;
@@ -837,6 +1064,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         self.menu.clear();
+        // Keys go to the page again, not to a field or pad that has closed.
+        self.focus.focus(w, cx);
         let Some(p) = picture(&mut self.tabs, self.active) else {
             return Ok(());
         };
@@ -1266,6 +1495,11 @@ impl Workspace {
         };
         let primary = k.modifiers.platform || k.modifiers.control;
         let pdf = p.pdf();
+        // A field, text box or the pad being typed in keeps its keys.
+        let typing = p.view.editing.is_some() || p.view.draft.is_some() || p.view.pad.is_some();
+        if typing && k.key != "escape" {
+            return false;
+        }
         let cmd = match k.key.as_str() {
             "escape" => PdfCmd::Escape,
             "delete" | "backspace" if pdf && p.view.selected.is_some() => PdfCmd::Delete,
@@ -1502,4 +1736,155 @@ pub fn pad_saved(p: &mut Picture<PictureImage>, saved: crate::signatures::Saved)
     }
     p.view.tool = Tool::Sign;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    // The gpui glob import brings its own test attribute.
+    use crate::annotation::{self, Grip, Kind};
+    use crate::forms::{Edit, FieldKind, Value};
+    use crate::picture::Picture;
+    use anyhow::Result;
+    type Doc = Picture<Vec<u8>>;
+
+    // Every annotation and form edit on every page of the PDFs in
+    // WRITAN_PDF_CORPUS, saved and opened again. Writes each result to
+    // WRITAN_PDF_OUT so other readers can check it.
+    #[test]
+    #[ignore = "needs WRITAN_PDF_CORPUS"]
+    fn corpus_annotations_and_forms_round_trip() {
+        let Some(dir) = std::env::var_os("WRITAN_PDF_CORPUS") else {
+            return;
+        };
+        let out = std::env::var_os("WRITAN_PDF_OUT").map(std::path::PathBuf::from);
+        let mut failures = vec![];
+        let mut entries = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "pdf"))
+            .collect::<Vec<_>>();
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let bytes = std::fs::read(&path).unwrap();
+            let result = (|| -> Result<String> {
+                let mut p = match Doc::tab("pdf", bytes.clone().into()) {
+                    Ok(p) => p,
+                    Err(e) => return Ok(format!("does not open: {e}")),
+                };
+                let pages = p.count.min(3);
+                let mut notes = vec![];
+                for page in 0..pages {
+                    let (w, h) = p.page_size(page).unwrap();
+                    p.annotate(
+                        page,
+                        Kind::Ink {
+                            strokes: vec![vec![[w * 0.1, h * 0.1], [w * 0.3, h * 0.15]]],
+                            color: 0xE5484D,
+                            width: 3.,
+                        },
+                    )?;
+                    p.annotate(
+                        page,
+                        Kind::Text {
+                            text: "Writan note".into(),
+                            rect: [w * 0.1, h * 0.2, w * 0.1 + 80., h * 0.2 + 18.],
+                            size: 12.,
+                            color: 0x2F6FED,
+                        },
+                    )?;
+                    p.annotate(
+                        page,
+                        Kind::Mark {
+                            rect: [w * 0.5, h * 0.5, w * 0.5 + 14., h * 0.5 + 14.],
+                            check: true,
+                            color: 0,
+                        },
+                    )?;
+                    if let Some(text) = p.page_text(page)
+                        && !text.glyphs.is_empty()
+                    {
+                        let end = text.glyphs[text.glyphs.len().min(20) - 1].bytes.end;
+                        let boxes = text.boxes(0..end);
+                        p.annotate(
+                            page,
+                            Kind::Highlight {
+                                boxes,
+                                color: annotation::HIGHLIGHT_COLORS[1],
+                            },
+                        )?;
+                    }
+                    let found = p.annotations(page);
+                    let mark = found
+                        .iter()
+                        .rev()
+                        .find(|a| matches!(a.grip, Grip::Movable { .. }))
+                        .cloned()
+                        .ok_or_else(|| anyhow::anyhow!("no movable annotation on page {page}"))?;
+                    let to = annotation::moved(mark.rect, (w, h), 20., 20.);
+                    p.transform(page, mark.target, mark.rect, to)?;
+                    // Fill one field of each kind on the page.
+                    let mut kinds = std::collections::HashSet::new();
+                    for field in p.fields(page).iter() {
+                        let kind = std::mem::discriminant(&field.kind);
+                        if !kinds.insert(kind) {
+                            continue;
+                        }
+                        let value = match field.kind {
+                            FieldKind::Text { .. } | FieldKind::Combo { editable: true } => {
+                                let max = field.max_len.unwrap_or(64);
+                                Value::Text("Ada 42".chars().take(max).collect())
+                            }
+                            FieldKind::Check | FieldKind::Radio => Value::Checked(true),
+                            FieldKind::Combo { .. } | FieldKind::List
+                                if !field.options.is_empty() =>
+                            {
+                                Value::Choice(field.options.len() - 1)
+                            }
+                            _ => continue,
+                        };
+                        if let Err(e) = p.fill(
+                            page,
+                            Edit {
+                                widget: field.id,
+                                value,
+                            },
+                        ) {
+                            notes.push(format!("field {}: {e}", field.label));
+                        }
+                    }
+                }
+                let saved = p.bytes("pdf")?;
+                let mut again = Doc::tab("pdf", saved.clone().into())
+                    .or_else(|_| Doc::unlock("pdf", saved.clone().into(), ""))?;
+                for page in 0..pages {
+                    anyhow::ensure!(
+                        again.annotations(page).len() >= 3,
+                        "page {page} lost annotations"
+                    );
+                }
+                let flat = crate::flatten::copy(&saved);
+                if let Some(out) = &out {
+                    std::fs::create_dir_all(out)?;
+                    std::fs::write(out.join(&name), &saved)?;
+                    if let Ok(flat) = &flat {
+                        std::fs::write(out.join(format!("flat-{name}")), flat)?;
+                    }
+                }
+                if let Err(e) = flat {
+                    notes.push(format!("flatten: {e}"));
+                }
+                Ok(notes.join("; "))
+            })();
+            match result {
+                Ok(note) => eprintln!("ok   {name} {note}"),
+                Err(e) => {
+                    eprintln!("FAIL {name}: {e:#}");
+                    failures.push(name);
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
 }

@@ -113,6 +113,7 @@ impl Workspace {
     ) -> Div {
         self.refresh_native_find(cx);
         let mut stats = (0, 0);
+        let mut read = false;
         if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
             && let Model::Picture(p) = &mut n.model
         {
@@ -121,9 +122,25 @@ impl Workspace {
             }
             // Pages record where they are as they paint.
             p.view.bounds.clear();
+            if self.find.is_none() {
+                p.view.reading.matches.clear();
+            }
+            if let Some(pad) = &mut p.view.pad
+                && pad.mode == crate::signatures::Mode::Type
+                && let Some(name) = pad.name.clone()
+            {
+                let text = name.read(cx).value().to_string();
+                pad.refresh_previews(&text);
+            }
+            read = p.view.reading.wanted && p.view.reading.task.is_none();
+            p.view.reading.wanted = false;
             if let Some(pages) = &mut n.pages {
                 pages.sync(p, if n.fit { 0. } else { n.zoom });
             }
+        }
+        // Find asked for a picture's words before they were read.
+        if read && let Err(e) = self.read_picture(w, cx) {
+            self.status = e.to_string();
         }
         let tab = &self.tabs[self.active];
         w.set_window_title(&format!("{} — Writan", tab.title()));
@@ -489,10 +506,6 @@ impl Workspace {
             }
             _ => {}
         }
-        if p.view.selected.is_some() {
-            section =
-                section.child(pact("Delete annotation", "Trash2", PdfCmd::Delete, cx).flex_none());
-        }
         if let Some(note) = p.warning() {
             section = section.child(
                 div()
@@ -625,24 +638,34 @@ impl Workspace {
             "signature"
         };
         let mode = pad.mode;
-        let tabs =
-            row()
-                .gap(px(4.))
-                .children(
-                    [(Mode::Draw, "Draw"), (Mode::Picture, "Picture")].map(|(m, label)| {
-                        row()
-                            .id(label)
-                            .px(px(10.))
-                            .h(px(28.))
-                            .rounded(px(7.))
-                            .cursor_pointer()
-                            .when(m == mode, |e| e.bg(rgb(0xe1e6f3)).text_color(rgb(BLUE)))
-                            .child(label)
-                            .on_click(cx.listener(move |a, _, w, cx| {
-                                a.pad_update(w, cx, |pad| pad.mode = m)
-                            }))
-                    }),
-                );
+        let tabs = row().gap(px(4.)).children(
+            [
+                (Mode::Draw, "Draw"),
+                (Mode::Type, "Type"),
+                (Mode::Picture, "Picture"),
+            ]
+            .map(|(m, label)| {
+                row()
+                    .id(label)
+                    .px(px(10.))
+                    .h(px(28.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .when(m == mode, |e| e.bg(rgb(0xe1e6f3)).text_color(rgb(BLUE)))
+                    .child(label)
+                    .on_click(cx.listener(move |a, _, w, cx| {
+                        a.pad_update(w, cx, |pad| pad.mode = m);
+                        // Typing starts in the name box.
+                        if let Some(File::Other(n)) = a.tabs.get(a.active)
+                            && let Model::Picture(p) = &n.model
+                            && let Some(name) = p.view.pad.as_ref().and_then(|pad| pad.name.clone())
+                            && m == Mode::Type
+                        {
+                            name.focus_handle(cx).focus(w, cx);
+                        }
+                    }))
+            }),
+        );
         let area = div()
             .w(px(PAD_W * 0.75))
             .h(px(PAD_H * 0.75))
@@ -723,6 +746,27 @@ impl Workspace {
                 )
                 .size_full(),
             )
+            .when(mode == Mode::Type, |e| {
+                let preview = pad
+                    .previews
+                    .as_ref()
+                    .and_then(|p| p.2.get(pad.style).cloned());
+                e.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .p(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .children(preview.map(|image| {
+                            img(image)
+                                .max_w_full()
+                                .max_h_full()
+                                .object_fit(ObjectFit::Contain)
+                        })),
+                )
+            })
             .when(mode == Mode::Picture, |e| {
                 let preview = pad.picture.as_ref().and_then(|pic| {
                     let mut pic = pic.clone();
@@ -772,6 +816,48 @@ impl Workspace {
                         cx.listener(|a, _, w, cx| a.pad_update(w, cx, |pad| pad.strokes.clear())),
                     ),
             ),
+            Mode::Type => {
+                let previews = pad
+                    .previews
+                    .as_ref()
+                    .map(|p| p.2.clone())
+                    .unwrap_or_default();
+                col()
+                    .gap(px(8.))
+                    .when_some(pad.name.as_ref(), |c, name| c.child(Input::new(name)))
+                    .child(
+                        row().gap(px(6.)).children(
+                            crate::signatures::SCRIPTS
+                                .iter()
+                                .enumerate()
+                                .map(|(i, (label, _))| {
+                                    let on = i == pad.style;
+                                    row()
+                                        .id(SharedString::from(format!("Style {label}")))
+                                        .flex_1()
+                                        .h(px(44.))
+                                        .px(px(6.))
+                                        .justify_center()
+                                        .rounded(px(8.))
+                                        .border_1()
+                                        .border_color(rgb(if on { BLUE } else { 0xe5e5e6 }))
+                                        .cursor_pointer()
+                                        .child(match previews.get(i) {
+                                            Some(image) => img(image.clone())
+                                                .h(px(34.))
+                                                .max_w(px(140.))
+                                                .object_fit(ObjectFit::Contain)
+                                                .into_any_element(),
+                                            None => div().child(*label).into_any_element(),
+                                        })
+                                        .on_click(cx.listener(move |a, _, w, cx| {
+                                            a.pad_update(w, cx, |pad| pad.style = i)
+                                        }))
+                                }),
+                        ),
+                    )
+                    .child(inks)
+            }
             Mode::Picture => row()
                 .gap(px(10.))
                 .child(
@@ -854,6 +940,7 @@ impl Workspace {
             .inset_0()
             .flex()
             .justify_center()
+            .items_start()
             .pt(px(40.))
             .bg(rgba(0x00000020))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -915,6 +1002,7 @@ impl Workspace {
         if let Err(e) = result {
             self.status = e.to_string();
         }
+        self.focus_editor(w, cx);
         self.redraw(w, cx)
     }
 
@@ -1062,6 +1150,24 @@ impl Workspace {
                 }
             }
         }
+        // Find's matches over the picture: the current one orange, others yellow.
+        let pad = 1.5 / scale.max(1e-3);
+        for (i, boxes) in p.view.reading.matches.iter().enumerate() {
+            let color = if i == p.view.reading.current {
+                rgba(0xff8c008c)
+            } else {
+                rgba(0xffd60a66)
+            };
+            for b in boxes {
+                w.paint_quad(fill(
+                    Bounds::from_corners(
+                        at([b[0] - pad, b[1] - pad]),
+                        at([b[2] + pad, b[3] + pad]),
+                    ),
+                    color,
+                ));
+            }
+        }
         if let Some([l, t, r, bot]) = p.view.crop {
             let dim = rgba(0x00000073);
             let full = shown;
@@ -1142,7 +1248,10 @@ impl Workspace {
         let Model::Picture(p) = &n.model else {
             return vec![];
         };
-        let editable = crate::picture::writable(p.format()) && !matches!(p.format(), "gif" | "ico");
+        // Lossy WebP would come back as a much bigger lossless file, so it
+        // gets a copy to edit, as on main.
+        let editable =
+            crate::picture::writable(p.format()) && !matches!(p.format(), "gif" | "ico" | "webp");
         let tool = p.view.image_tool;
         let mut sections = vec![];
         if editable {
@@ -1227,6 +1336,7 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        let reading = &p.view.reading;
         sections.push(
             card("Share")
                 .child(
@@ -1260,13 +1370,7 @@ impl Workspace {
                     )
                     .flex_none(),
                 )
-                .child(
-                    button("Recognize text", cx)
-                        .px(px(6.))
-                        .gap(px(6.))
-                        .child(icon("Search").size(px(15.)))
-                        .child("Recognize text"),
-                )
+                .child(pact("Recognize text", "Search", PdfCmd::ShowText, cx).flex_none())
                 .child(
                     button("Print", cx)
                         .px(px(6.))
@@ -1276,6 +1380,84 @@ impl Workspace {
                 )
                 .into_any_element(),
         );
+        if reading.panel {
+            let geometry = p.geometry();
+            let text = reading.current(&geometry).map(|r| r.text());
+            let busy = reading.task.is_some();
+            let mut panel = card("Recognized text");
+            if !reading.status.is_empty() {
+                panel = panel.child(
+                    div()
+                        .px(px(8.))
+                        .text_color(rgb(MUTED))
+                        .child(reading.status.clone()),
+                );
+            }
+            if let Some(text) = text.filter(|t| !t.is_empty()) {
+                panel = panel
+                    .child(
+                        div()
+                            .id("recognized-text")
+                            .max_h(px(220.))
+                            .overflow_y_scroll()
+                            .mx(px(6.))
+                            .p(px(8.))
+                            .rounded(px(8.))
+                            .bg(rgb(FIELD))
+                            .text_size(px(12.5))
+                            .text_color(rgb(INK))
+                            .child(text),
+                    )
+                    .when(!busy, |c| {
+                        c.child(pact("Copy text", "Copy", PdfCmd::CopyText, cx).flex_none())
+                            .child(
+                                pact("Copy Markdown", "Copy", PdfCmd::CopyMarkdown, cx).flex_none(),
+                            )
+                            .child(
+                                pact("Save as DOCX…", "FileText", PdfCmd::SaveDocx, cx).flex_none(),
+                            )
+                            .child(
+                                pact(
+                                    "Save as searchable PDF…",
+                                    "Download",
+                                    PdfCmd::SearchablePdf,
+                                    cx,
+                                )
+                                .flex_none(),
+                            )
+                    });
+            }
+            panel = panel.child(
+                pact(
+                    if busy { "Cancel" } else { "Close" },
+                    "X",
+                    PdfCmd::CloseText,
+                    cx,
+                )
+                .flex_none(),
+            );
+            sections.push(panel.into_any_element());
+        }
+        if let Some(back) = &p.view.return_to {
+            sections.insert(
+                0,
+                card(format!("Picture from {}", back.label))
+                    .child(
+                        row()
+                            .gap(px(4.))
+                            .child(
+                                pb("Done", PdfCmd::ReturnPicture, cx)
+                                    .flex_1()
+                                    .justify_center()
+                                    .bg(rgb(BLUE))
+                                    .text_color(white())
+                                    .child("Done"),
+                            )
+                            .child(pact("Cancel", "X", PdfCmd::CancelPicture, cx)),
+                    )
+                    .into_any_element(),
+            );
+        }
         sections
     }
 }

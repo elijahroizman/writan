@@ -43,6 +43,7 @@ mod pdf_links;
 mod pdf_selection;
 mod pdf_text;
 mod pdf_view;
+mod picture_ocr;
 mod presentation;
 mod probe;
 mod probe_pdf;
@@ -290,7 +291,7 @@ impl Workspace {
                                 .ok_or_else(|| anyhow::anyhow!("Select a PDF"))
                                 .and_then(|p| {
                                     if flatten {
-                                        crate::flatten::copy(&p.bytes("pdf")?)
+                                        p.flattened()
                                     } else {
                                         p.extract(p.page)
                                     }

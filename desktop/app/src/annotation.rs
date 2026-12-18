@@ -420,13 +420,21 @@ impl New {
     }
 }
 
+// A page's annotations. References to objects a damaged file lost are
+// left out, so readers that stop at the first one see the rest.
 fn annots(pdf: &Document, page: ObjectId) -> Result<Vec<Object>> {
     let page = pdf.get_dictionary(page)?;
-    Ok(if page.has(b"Annots") {
+    let mut list = if page.has(b"Annots") {
         page.get_deref(b"Annots", pdf)?.as_array()?.clone()
     } else {
         vec![]
-    })
+    };
+    list.retain(|o| {
+        o.as_reference().is_err()
+            || o.as_reference()
+                .is_ok_and(|id| pdf.objects.contains_key(&id))
+    });
+    Ok(list)
 }
 
 /// Which annotation on a page: its object when it has one, otherwise its
