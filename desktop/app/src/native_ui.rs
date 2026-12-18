@@ -56,10 +56,8 @@ impl Workspace {
                     list = Some(("Page", p.page, p.count))
                 }
                 let (width, height) = p.dimensions;
-                if let Some(pages) = &n.pages
-                    && !n.fit
-                {
-                    content = content.child(pages.render(width, cx));
+                if let Some(pages) = &n.pages {
+                    content = content.child(pages.render(cx));
                 } else {
                     let image = div()
                         .relative()
@@ -506,39 +504,7 @@ impl Workspace {
                         .map(|j| {
                             let cmd = format!("{kind} {j}");
                             let app = view.clone();
-                            let preview = {
-                                let id = match view.read(cx).tabs.get(view.read(cx).active) {
-                                    Some(File::Other(n)) => match &n.model {
-                                        Model::Picture(p) => p.generation,
-                                        _ => 0,
-                                    },
-                                    _ => 0,
-                                };
-                                let tile = w.use_keyed_state(
-                                    SharedString::from(format!("pdf-{id}-{j}")),
-                                    cx,
-                                    |_, cx| {
-                                        let a = view.read(cx);
-                                        if let Some(File::Other(n)) = a.tabs.get(a.active)
-                                            && let Model::Picture(p) = &n.model
-                                        {
-                                            p.thumbnail(j)
-                                        } else {
-                                            None
-                                        }
-                                    },
-                                );
-                                div().w(px(155.)).h(px(196.)).bg(white()).when_some(
-                                    tile.read(cx).clone(),
-                                    |e, image| {
-                                        e.child(
-                                            img(image.for_display(w, cx))
-                                                .size_full()
-                                                .object_fit(ObjectFit::Contain),
-                                        )
-                                    },
-                                )
-                            };
+                            let preview = view.update(cx, |a, cx| a.pdf_thumbnail(j, w, cx));
                             let preview = preview
                                 .rounded(px(4.))
                                 .border_1()

@@ -92,6 +92,7 @@ fn version(n: &Native) -> Option<[u64; 5]> {
     match &n.model {
         Model::Sheet(v) => Some([v.revision(), 0, 0, 0, 0]),
         Model::Slides(v) => Some(v.versions()),
+        Model::Picture(p) if p.pdf() => Some([p.revision, 1, 0, 0, 0]),
         _ => None,
     }
 }
@@ -145,6 +146,16 @@ impl Matches {
                     let cell = (pos.row, pos.col);
                     v.select(i, cell, cell);
                     n.reveal_cell(viewport);
+                }
+            }
+            // PDF text can't be replaced. The current match becomes the selection.
+            Model::Picture(p) if p.pdf() => {
+                let hits = p.find(q);
+                self.advance(step, hits.len());
+                if !matches!(step, Step::Refresh)
+                    && let Some((page, range)) = hits.get(self.index).cloned()
+                {
+                    let _ = p.show(page, range);
                 }
             }
             _ => return,

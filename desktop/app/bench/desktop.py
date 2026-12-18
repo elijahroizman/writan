@@ -8,8 +8,11 @@ src/probe.rs: open the fixture, insert text, scroll to the middle, save a DOCX
 copy and export plain text. A workbook fixture (.xlsx) runs the sheet
 workflow in probe.rs instead and checks the saved workbook and CSV. A deck
 fixture (.pptx) runs the deck workflow: open, retype the first title, switch
-through ten slides, save a PPTX copy and export a PDF. The driver alternates
-which build starts first.
+through ten slides, save a PPTX copy and export a PDF. A PDF fixture runs the
+workflow in probe_pdf.rs: open, jump to the middle page, page through the
+whole file, draw an ink stroke, save and export the text.
+bench/pdf_fixtures.py writes a 300-page PDF and a scanned PDF for it. The
+driver alternates which build starts first.
 
 With --check it exits with status 1 when HEAD is clearly slower or heavier
 than BASE. THRESHOLDS below explains each limit.
@@ -50,8 +53,13 @@ THRESHOLDS = {
     "save": (0.50, 2.0),
     "export": (0.50, 2.0),
     "peakMiB": (0.05, 8.0),
+    # PDF only. scrollAll pages through the whole file, so a slower page
+    # render shows up once per page. rssScrolledMiB is the memory left after
+    # that scroll, which grows when off-screen pages keep their bitmaps.
+    "scrollAll": (0.25, 100.0),
+    "rssScrolledMiB": (0.05, 8.0),
 }
-UNITS = {"peakMiB": "MiB"}
+UNITS = {"peakMiB": "MiB", "rssScrolledMiB": "MiB"}
 
 
 def family_rss(pid):
@@ -64,9 +72,10 @@ def measure(root, fixture, binary, pages=7, words=866):
     root.mkdir()
     profile = root / "profile"
     profile.mkdir()
-    sheet = fixture.suffix == ".xlsx"
-    deck = fixture.suffix == ".pptx"
-    stem = root / ("sheet" if sheet else "deck" if deck else "word")
+    kind = {".xlsx": "sheet", ".pptx": "deck", ".pdf": "pdf"}.get(fixture.suffix, "word")
+    sheet = kind == "sheet"
+    deck = kind == "deck"
+    stem = root / kind
     shutil.copyfile(fixture, stem.with_suffix(fixture.suffix))
     # The app keeps its probe profile next to the fixture. A fresh HOME also
     # gives every run an empty Mesa shader cache on Linux.
@@ -106,6 +115,12 @@ def measure(root, fixture, binary, pages=7, words=866):
                 if not pdf.startswith(b"%PDF") or b"Unsaved draft" not in xml:
                     return {"error": "Missing edit in the saved deck or no PDF"}
                 return dict(result, peakMiB=round(peak / 1048576, 2), pdfBytes=len(pdf))
+            if kind == "pdf":
+                text = stem.with_suffix(".txt").read_text(encoding="utf-8")
+                saved = stem.with_suffix(".saved.pdf").read_bytes()
+                if not saved.startswith(b"%PDF-") or b"/Ink" not in saved or not text.strip():
+                    return {"error": "Missing ink in the saved PDF or empty text"}
+                return dict(result, peakMiB=round(peak / 1048576, 2), words=len(text.split()))
             if sheet:
                 csv = stem.with_suffix(".csv").read_text(encoding="utf-8-sig")
                 with ZipFile(stem.with_suffix(".saved.xlsx")) as book:
@@ -132,7 +147,7 @@ def compare(rows):
     lines = ["| Metric | Base | Head | Change | Limit | Result |", "| --- | ---: | ---: | ---: | ---: | --- |"]
     regressions = []
     for metric, (relative, absolute) in THRESHOLDS.items():
-        if metric not in rows[0]:
+        if any(metric not in r for r in rows):
             continue
         base = statistics.median(r[metric] for r in rows if r["kind"] == "base")
         head = statistics.median(r[metric] for r in rows if r["kind"] == "head")

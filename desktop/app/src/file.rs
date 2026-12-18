@@ -326,7 +326,7 @@ impl File {
                 }
             }
             "heic" | "heif" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif"
-            | "tiff" | "ico" | "svg" | "emf" | "wmf" => Model::Picture(Box::new(Picture::open(
+            | "tiff" | "ico" | "svg" | "emf" | "wmf" => Model::Picture(Box::new(Picture::tab(
                 &ext,
                 data.ok_or_else(|| anyhow::anyhow!("Select a picture or PDF"))?,
             )?)),

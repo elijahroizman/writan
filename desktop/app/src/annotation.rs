@@ -4,7 +4,7 @@ use anyhow::{Result, ensure};
 use lopdf::{Document, Object, ObjectId, Stream, dictionary};
 use std::fmt::Write;
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Tool {
     #[default]
     Select,

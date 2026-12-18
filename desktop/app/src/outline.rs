@@ -65,28 +65,66 @@ fn named<'a>(catalog: &Dict<'a>) -> HashMap<Vec<u8>, Array<'a>> {
     }
     entries
 }
+// Resolves local destinations: an array, a named destination or a name in
+// the catalog's Dests dictionary. Remote destinations stay unresolved.
+pub struct Targets<'a> {
+    catalog: Dict<'a>,
+    pages: HashMap<hayro::hayro_syntax::object::ObjectIdentifier, usize>,
+    names: Option<HashMap<Vec<u8>, Array<'a>>>,
+    dests: Option<Dict<'a>>,
+}
+impl<'a> Targets<'a> {
+    pub fn new(pdf: &'a Pdf) -> Option<Self> {
+        let xref = pdf.xref();
+        let catalog = xref.get::<Dict>(xref.root_id())?;
+        let pages = pdf
+            .pages()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| Some((p.raw().obj_id()?, i)))
+            .collect();
+        let dests = catalog.get::<Dict>(b"Dests");
+        Some(Self {
+            catalog,
+            pages,
+            names: None,
+            dests,
+        })
+    }
+    pub fn page(&mut self, source: &Dict<'a>, key: &[u8]) -> Option<usize> {
+        let dest = source
+            .get::<Array>(key)
+            .or_else(|| {
+                let name = source.get::<PdfString>(key)?;
+                self.names
+                    .get_or_insert_with(|| named(&self.catalog))
+                    .get(name.as_bytes())
+                    .cloned()
+            })
+            .or_else(|| {
+                let key = source.get::<Name>(key)?;
+                let dict = self.dests.as_ref()?;
+                dict.get::<Array>(key.as_str())
+                    .or_else(|| dict.get::<Dict>(key.as_str())?.get::<Array>(b"D"))
+            })?;
+        let id = dest.flex_iter().next::<Dict>()?.obj_id()?;
+        self.pages.get(&id).copied()
+    }
+}
 pub fn read(pdf: &Pdf) -> Vec<Bookmark> {
     let mut items = vec![];
-    let xref = pdf.xref();
-    let Some(catalog) = xref.get::<Dict>(xref.root_id()) else {
+    let Some(mut targets) = Targets::new(pdf) else {
         return items;
     };
-    let Some(first) = catalog
+    let Some(first) = targets
+        .catalog
         .get::<Dict>(b"Outlines")
         .and_then(|d| d.get::<Dict>(b"First"))
     else {
         return items;
     };
-    let pages: HashMap<_, _> = pdf
-        .pages()
-        .iter()
-        .enumerate()
-        .filter_map(|(i, p)| Some((p.raw().obj_id()?, i)))
-        .collect();
     let mut stack = vec![(first, 0)];
     let mut seen = HashSet::new();
-    let mut names = None;
-    let dests = catalog.get::<Dict>(b"Dests");
     while let Some((item, depth)) = stack.pop() {
         if items.len() >= LIMIT {
             break;
@@ -113,33 +151,11 @@ pub fn read(pdf: &Pdf) -> Vec<Bookmark> {
         let action = item
             .get::<Dict>(b"A")
             .filter(|a| a.get::<Name>(b"S").is_some_and(|s| s.as_str() == "GoTo"));
-        let (source, key) = if item.contains_key(b"Dest") {
-            (&item, "Dest")
+        let page = if item.contains_key(b"Dest") {
+            targets.page(&item, b"Dest")
         } else {
-            (action.as_ref().unwrap_or(&item), "D")
+            action.and_then(|a| targets.page(&a, b"D"))
         };
-        let page = (|| {
-            if key == "D" && action.is_none() {
-                return None;
-            }
-            let dest = source
-                .get::<Array>(key)
-                .or_else(|| {
-                    let name = source.get::<PdfString>(key)?;
-                    names
-                        .get_or_insert_with(|| named(&catalog))
-                        .get(name.as_bytes())
-                        .cloned()
-                })
-                .or_else(|| {
-                    let key = source.get::<Name>(key)?;
-                    let dict = dests.as_ref()?;
-                    dict.get::<Array>(key.as_str())
-                        .or_else(|| dict.get::<Dict>(key.as_str())?.get::<Array>(b"D"))
-                })?;
-            let id = dest.flex_iter().next::<Dict>()?.obj_id()?;
-            pages.get(&id).copied()
-        })();
         items.push(Bookmark { title, depth, page });
     }
     items

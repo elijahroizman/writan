@@ -17,7 +17,11 @@ pub struct Picture<S> {
     pub page: usize,
     pub count: usize,
     pub dimensions: (u32, u32),
-    document: Option<Pdf>,
+    document: Option<Arc<Pdf>>,
+    // A PDF tab draws its pages in pages.rs. Skip drawing the current page here.
+    lazy: bool,
+    // The only page the last edit changed, when no page moved.
+    pub touched: Option<usize>,
     changes: Vec<Change>,
     undone: Vec<Change>,
     saved: Vec<Change>,
@@ -28,6 +32,10 @@ pub struct Picture<S> {
     pub tool: Tool,
     pub pending: Option<Mark>,
     pub selection: Option<crate::pdf_selection::Selection>,
+    // Select All covers every page. Copy then takes the whole text.
+    whole: bool,
+    // Each page's text for Find, until the next edit.
+    search: Option<Vec<String>>,
     pub fields: Vec<crate::forms::Field>,
     pub stroke: Vec<[f32; 2]>,
 }
@@ -35,6 +43,7 @@ pub struct Picture<S> {
 enum Change {
     Rotate(usize, i64),
     Duplicate(usize),
+    Blank(usize),
     Insert(usize, Arc<[u8]>),
     Move(usize, usize),
     Remove(usize),
@@ -53,7 +62,7 @@ impl Change {
                     i
                 }
             }
-            Self::Duplicate(i) | Self::Insert(i, _) => i + usize::from(forward),
+            Self::Duplicate(i) | Self::Blank(i) | Self::Insert(i, _) => i + usize::from(forward),
             Self::Place(i, _)
             | Self::Fill(i, _)
             | Self::Ink(i, _)
@@ -61,6 +70,57 @@ impl Change {
             | Self::Remove(i) => i,
             Self::Flip(_) => 0,
         }
+    }
+    // The only page this change draws differently, when no page moves. A form
+    // field can have widgets on several pages.
+    fn touches(&self) -> Option<usize> {
+        match *self {
+            Self::Place(i, _) | Self::Ink(i, _) | Self::Rotate(i, _) => Some(i),
+            _ => None,
+        }
+    }
+}
+
+// What a button, menu or shortcut asks a picture or PDF to do.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action {
+    Outline(bool),
+    Tool(Tool),
+    Previous,
+    Next,
+    Undo,
+    Redo,
+    Rotate(i64),
+    Duplicate,
+    InsertBlank,
+    MoveUp,
+    MoveDown,
+    Flip(bool),
+    DeletePage,
+}
+impl Action {
+    pub fn parse(name: &str) -> Option<Self> {
+        if let Some(tool) = Tool::from_name(name) {
+            return Some(Self::Tool(tool));
+        }
+        Some(match name {
+            "PDF outlines" => Self::Outline(true),
+            "PDF thumbnails" => Self::Outline(false),
+            "Previous" => Self::Previous,
+            "Next" => Self::Next,
+            "Undo" => Self::Undo,
+            "Redo" => Self::Redo,
+            "Rotate right" => Self::Rotate(90),
+            "Rotate left" => Self::Rotate(-90),
+            "Duplicate" => Self::Duplicate,
+            "Insert blank page" => Self::InsertBlank,
+            "Move up" => Self::MoveUp,
+            "Move down" => Self::MoveDown,
+            "Flip horizontal" => Self::Flip(true),
+            "Flip vertical" => Self::Flip(false),
+            "Delete page" => Self::DeletePage,
+            _ => return None,
+        })
     }
 }
 
@@ -168,6 +228,23 @@ fn edit_pages(pdf: &mut lopdf::Document, changes: &[Change]) -> Result<()> {
                 pdf.objects.insert(copy, Object::Dictionary(page));
                 ids.insert(i + 1, copy);
             }
+            Change::Blank(_) => {
+                // Same size and turn as the page before it. Inherited values
+                // are already on the leaf.
+                let page = pdf.get_object(id)?.as_dict()?;
+                let mut blank = lopdf::Dictionary::new();
+                blank.set("Type", "Page");
+                blank.set("Parent", root);
+                blank.set("Resources", lopdf::Dictionary::new());
+                for key in ["MediaBox", "CropBox", "Rotate", "UserUnit"] {
+                    if let Ok(value) = page.get(key.as_bytes()) {
+                        blank.set(key, value.clone());
+                    }
+                }
+                let content = pdf.add_object(lopdf::Stream::new(lopdf::Dictionary::new(), vec![]));
+                blank.set("Contents", content);
+                ids.insert(i + 1, pdf.add_object(blank));
+            }
             Change::Move(_, j) => {
                 ensure!(j < ids.len(), "Missing destination");
                 ids.swap(i, j)
@@ -191,15 +268,28 @@ fn next_generation() -> u64 {
 }
 impl<S: Surface> Picture<S> {
     pub fn open(ext: &str, data: Arc<[u8]>) -> Result<Self> {
+        Self::open_with(ext, data, false)
+    }
+    // A tab shows every page in a scrolling list and draws them itself.
+    pub fn tab(ext: &str, data: Arc<[u8]>) -> Result<Self> {
+        Self::open_with(ext, data, true)
+    }
+    fn open_with(ext: &str, data: Arc<[u8]>, lazy: bool) -> Result<Self> {
         let document = if ext == "pdf" {
-            Some(Pdf::new(data.to_vec()).map_err(|e| anyhow::anyhow!("PDF: {e:?}"))?)
+            Some(Arc::new(
+                Pdf::new(data.to_vec()).map_err(|e| anyhow::anyhow!("PDF: {e:?}"))?,
+            ))
         } else {
             None
         };
         let count = document.as_ref().map_or(1, |p| p.pages().len());
         ensure!(count > 0, "Empty PDF");
         let (image, dimensions) = if let Some(pdf) = &document {
-            render(pdf, 0)?
+            if lazy {
+                (placeholder()?, size(pdf, 0)?)
+            } else {
+                render(pdf, 0)?
+            }
         } else {
             match ext {
                 "heic" | "heif" => {
@@ -231,6 +321,8 @@ impl<S: Surface> Picture<S> {
                 .unwrap_or_default(),
             count,
             document,
+            lazy,
+            touched: None,
             changes: vec![],
             undone: vec![],
             saved: vec![],
@@ -241,6 +333,8 @@ impl<S: Surface> Picture<S> {
             tool: Tool::Select,
             pending: None,
             selection: None,
+            whole: false,
+            search: None,
             stroke: vec![],
         })
     }
@@ -339,39 +433,89 @@ impl<S: Surface> Picture<S> {
     pub fn mark_saved(&mut self) {
         self.saved.clone_from(&self.changes)
     }
-    pub fn display_page(&self, i: usize) -> Result<Bitmap<S>>
+    pub fn document(&self) -> Option<Arc<Pdf>> {
+        self.document.clone()
+    }
+    // The page's size in points as shown, after rotation and cropping.
+    pub fn page_size(&self, i: usize) -> Option<(f32, f32)> {
+        let (w, h) = self.document.as_ref()?.pages().get(i)?.render_dimensions();
+        (w.is_finite() && h.is_finite() && w > 0. && h > 0.).then_some((w, h))
+    }
+    // The current page as a picture for text recognition. A tab doesn't keep
+    // one, so draw it at twice its size in points.
+    pub fn page_picture(&self) -> Result<S>
     where
         S: Clone,
     {
-        if i == self.page {
-            return Ok((self.image.clone(), self.dimensions));
+        match &self.document {
+            Some(pdf) if self.lazy => Ok(scaled(pdf, self.page, 4096.)?.0),
+            _ => Ok(self.image.clone()),
         }
-        ensure!(i < self.count, "Invalid PDF page");
-        render(
-            self.document
-                .as_ref()
-                .ok_or_else(|| anyhow::anyhow!("Expected a PDF"))?,
-            i,
-        )
-    }
-    pub fn thumbnail(&self, i: usize) -> Option<S> {
-        let pdf = self.document.as_ref()?;
-        if i >= self.count {
-            return None;
-        }
-        scaled(pdf, i, 320.).ok().map(|(image, _)| image)
     }
     pub fn text_layer(&mut self) -> Option<&mut crate::pdf_selection::Selection> {
+        self.whole = false;
         let pdf = self.document.as_ref()?;
         Some(
             self.selection
                 .get_or_insert_with(|| crate::convert::selection(pdf, self.page)),
         )
     }
+    pub fn select_all(&mut self) {
+        self.act(Action::Tool(Tool::Select)).ok();
+        if let Some(layer) = self.text_layer() {
+            layer.all();
+            self.whole = true;
+        }
+    }
+    // The text Copy puts on the clipboard.
+    pub fn copied(&self) -> Option<String> {
+        if self.whole {
+            return self.text().ok();
+        }
+        let s = self.selection.as_ref()?.selected();
+        (!s.is_empty()).then(|| s.to_string())
+    }
+    // Every match of a query, as a page and a byte range in its text.
+    pub fn find(&mut self, query: &str) -> Vec<(usize, std::ops::Range<usize>)> {
+        let Some(pdf) = &self.document else {
+            return vec![];
+        };
+        let texts = self.search.get_or_insert_with(|| {
+            (0..pdf.pages().len())
+                .map(|i| crate::convert::selection(pdf, i).text)
+                .collect()
+        });
+        let mut hits = vec![];
+        for (page, text) in texts.iter().enumerate() {
+            let left = 10_000 - hits.len();
+            hits.extend(
+                crate::pdf_selection::find_all(text, query, left)
+                    .into_iter()
+                    .map(|r| (page, r)),
+            );
+        }
+        hits
+    }
+    // Go to a match and select it, so Copy and Highlight use it.
+    pub fn show(&mut self, page: usize, range: std::ops::Range<usize>) -> Result<()> {
+        self.act(Action::Tool(Tool::Select))?;
+        if page != self.page {
+            self.go(page)?;
+        }
+        if let Some(layer) = self.text_layer() {
+            layer.select(range)
+        }
+        Ok(())
+    }
     pub fn go(&mut self, i: usize) -> Result<()> {
+        self.whole = false;
         if let Some(pdf) = &self.document {
             let page = i.min(self.count - 1);
-            (self.image, self.dimensions) = render(pdf, page)?;
+            if self.lazy {
+                self.dimensions = size(pdf, page)?;
+            } else {
+                (self.image, self.dimensions) = render(pdf, page)?;
+            }
             self.selection = None;
             self.fields = crate::forms::visible(pdf, page);
             self.page = page;
@@ -439,6 +583,7 @@ impl<S: Surface> Picture<S> {
         Ok(())
     }
     fn commit(&mut self, change: Change) -> Result<()> {
+        self.touched = change.touches();
         self.changes.push(change);
         if let Err(e) = self.refresh() {
             self.changes.pop();
@@ -447,66 +592,67 @@ impl<S: Surface> Picture<S> {
         self.undone.clear();
         Ok(())
     }
+    // Menus and buttons name commands. Unknown names are errors.
     pub fn command(&mut self, cmd: &str) -> Result<()> {
-        if let Some(doc) = &self.document {
-            match cmd {
-                "PDF outlines" => {
-                    self.outline = Some(crate::outline::read(doc));
-                    return Ok(());
+        let action = Action::parse(cmd)
+            .ok_or_else(|| anyhow::anyhow!("Action unavailable for this file"))?;
+        self.act(action)
+    }
+    pub fn act(&mut self, action: Action) -> Result<()> {
+        match action {
+            Action::Outline(show) => {
+                if let Some(doc) = &self.document {
+                    self.outline = show.then(|| crate::outline::read(doc));
                 }
-                "PDF thumbnails" => {
-                    self.outline = None;
-                    return Ok(());
-                }
-                _ => {}
+                return Ok(());
             }
+            Action::Tool(tool) if self.pdf() => {
+                self.stroke.clear();
+                self.selection = None;
+                self.pending = None;
+                self.tool = tool;
+                return Ok(());
+            }
+            _ => {}
         }
         self.stroke.clear();
-        if self.pdf()
-            && let Some(tool) = Tool::from_name(cmd)
-        {
-            self.selection = None;
-            self.pending = None;
-            self.tool = tool;
-            return Ok(());
-        }
         let old = (self.changes.clone(), self.undone.clone(), self.page);
-        match cmd {
-            "Previous" => return self.go(self.page.saturating_sub(1)),
-            "Next" => return self.go(self.page + 1),
-            "Undo" => {
-                if let Some(a) = self.changes.pop() {
-                    self.page = a.page(false);
-                    self.undone.push(a)
-                } else {
+        match action {
+            Action::Previous => return self.go(self.page.saturating_sub(1)),
+            Action::Next => return self.go(self.page + 1),
+            Action::Undo => {
+                let Some(a) = self.changes.pop() else {
                     return Ok(());
-                }
+                };
+                self.page = a.page(false);
+                self.touched = a.touches();
+                self.undone.push(a)
             }
-            "Redo" => {
-                if let Some(a) = self.undone.pop() {
-                    self.page = a.page(true);
-                    self.changes.push(a)
-                } else {
+            Action::Redo => {
+                let Some(a) = self.undone.pop() else {
                     return Ok(());
-                }
+                };
+                self.page = a.page(true);
+                self.touched = a.touches();
+                self.changes.push(a)
             }
             _ => {
-                let change = match cmd {
-                    "Rotate right" => Change::Rotate(self.page, 90),
-                    "Rotate left" => Change::Rotate(self.page, -90),
-                    "Duplicate" if self.pdf() => Change::Duplicate(self.page),
-                    "Move up" if self.pdf() && self.page > 0 => {
-                        Change::Move(self.page, self.page - 1)
+                let pdf = self.pdf();
+                let page = self.page;
+                let change = match action {
+                    Action::Rotate(angle) => Change::Rotate(page, angle),
+                    Action::Duplicate if pdf => Change::Duplicate(page),
+                    Action::InsertBlank if pdf => Change::Blank(page),
+                    Action::MoveUp if pdf && page > 0 => Change::Move(page, page - 1),
+                    Action::MoveDown if pdf && page + 1 < self.count => {
+                        Change::Move(page, page + 1)
                     }
-                    "Move down" if self.pdf() && self.page + 1 < self.count => {
-                        Change::Move(self.page, self.page + 1)
-                    }
-                    "Flip vertical" if !self.pdf() => Change::Flip(false),
-                    "Flip horizontal" if !self.pdf() => Change::Flip(true),
-                    "Delete page" if self.pdf() && self.count > 1 => Change::Remove(self.page),
+                    Action::Flip(horizontal) if !pdf => Change::Flip(horizontal),
+                    Action::DeletePage if pdf && self.count > 1 => Change::Remove(page),
                     _ => bail!("Action unavailable for this file"),
                 };
                 self.page = change.page(true);
+                self.touched = change.touches();
                 self.changes.push(change);
                 self.undone.clear()
             }
@@ -523,15 +669,21 @@ impl<S: Surface> Picture<S> {
             let count = doc.pages().len();
             ensure!(count > 0, "No pages left");
             let page = self.page.min(count - 1);
-            (self.image, self.dimensions) = render(&doc, page)?;
+            if self.lazy {
+                self.dimensions = size(&doc, page)?;
+            } else {
+                (self.image, self.dimensions) = render(&doc, page)?;
+            }
             self.selection = None;
+            self.whole = false;
+            self.search = None;
             self.fields = crate::forms::visible(&doc, page);
             if self.outline.is_some() {
                 self.outline = Some(crate::outline::read(&doc));
             }
             self.count = count;
             self.page = page;
-            self.document = Some(doc);
+            self.document = Some(Arc::new(doc));
         } else {
             (self.image, self.dimensions) = bitmap(&self.raster()?)?;
         }
@@ -556,27 +708,54 @@ fn bitmap<S: Surface>(im: &image::DynamicImage) -> Result<Bitmap<S>> {
 fn render<S: Surface>(pdf: &Pdf, i: usize) -> Result<Bitmap<S>> {
     scaled(pdf, i, 3072.)
 }
+fn placeholder<S: Surface>() -> Result<S> {
+    S::page(hayro::vello_cpu::Pixmap::new(1, 1))
+}
+fn size(pdf: &Pdf, i: usize) -> Result<(u32, u32)> {
+    let (w, h) = pdf
+        .pages()
+        .get(i)
+        .ok_or_else(|| anyhow::anyhow!("Invalid PDF page"))?
+        .render_dimensions();
+    ensure!(
+        w.is_finite() && h.is_finite() && w > 0. && h > 0.,
+        "Invalid PDF page"
+    );
+    Ok((w as u32, h as u32))
+}
 fn scaled<S: Surface>(pdf: &Pdf, i: usize, max: f32) -> Result<Bitmap<S>> {
-    let p = &pdf.pages()[i];
+    let (w, h) = pdf.pages()[i].render_dimensions();
+    let pixmap = pixmap(pdf, i, (max / w.max(h)).min(1.75) * w)?;
+    Ok((S::page(pixmap)?, size(pdf, i)?))
+}
+// Draw a page on white at a width in pixels.
+pub fn pixmap(pdf: &Pdf, i: usize, width: f32) -> Result<hayro::vello_cpu::Pixmap> {
+    let p = pdf
+        .pages()
+        .get(i)
+        .ok_or_else(|| anyhow::anyhow!("Invalid PDF page"))?;
     let (w, h) = p.render_dimensions();
     ensure!(
         w.is_finite() && h.is_finite() && w > 0. && h > 0.,
         "Invalid PDF page"
     );
-    let scale = (max / w.max(h)).min(1.75);
+    let scale = width / w;
+    ensure!(
+        scale > 0. && w * scale <= 16384. && h * scale <= 16384.,
+        "This page is too large to show"
+    );
     let settings = hayro::PixmapSettings {
         x_scale: scale,
         y_scale: scale,
         bg_color: hayro::vello_cpu::color::palette::css::WHITE,
     };
-    let pixmap = hayro::render(
+    Ok(hayro::render(
         p,
         &hayro::RenderCache::new(),
         &Default::default(),
         &Default::default(),
         &settings,
-    );
-    Ok((S::page(pixmap)?, (w as u32, h as u32)))
+    ))
 }
 
 #[cfg(test)]
