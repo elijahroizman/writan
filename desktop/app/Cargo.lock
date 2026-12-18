@@ -9621,6 +9621,7 @@ dependencies = [
  "office-slides",
  "office-word",
  "raw-window-handle",
+ "resvg 0.51.0",
  "serde",
  "serde_json",
  "svgtypes",

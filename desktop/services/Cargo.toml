@@ -31,7 +31,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 # Co-editing over the internet (collab/p2p.rs): QUIC, hole punching, and n0's relays when that fails.
 iroh = "1.7"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "process", "sync", "time"] }
 # Session ids, invite tokens and host keys for shared documents (collab/).
 getrandom = "0.4"
 # Reads the HTTP requests of the MCP server for agents (collab/mcp.rs). tungstenite uses it too.
