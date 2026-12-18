@@ -470,8 +470,13 @@ pub fn render_source(text: &str, open: &std::collections::HashSet<usize>) -> (St
             let end = start + line.trim_end().len();
             edits.push((end - 2, end, "$$".into()));
         }
-        // A reference definition is an address, not prose.
-        if t.starts_with('[') && t.contains("]:") {
+        // A reference definition is an address, not prose. Rules, setext
+        // underlines and table delimiter rows are syntax.
+        let syntax = t.trim_end();
+        if t.starts_with('[') && t.contains("]:")
+            || syntax.chars().all(|c| "-=*_ \t".contains(c))
+            || syntax.contains('|') && syntax.chars().all(|c| "|:- \t".contains(c))
+        {
             continue;
         }
         let skip = spans(line);
@@ -989,6 +994,14 @@ mod tests {
             "---\ntitle: \"a\" -- b\n---\n"
         );
         assert_eq!(rendered("a\\\"b"), "a\\\"b");
+        for syntax in [
+            "Title\n---\n",
+            "a\n\n***\n",
+            "| a | b |\n|---|--|\n| c | d |\n",
+            "x\n\n- - -\n",
+        ] {
+            assert_eq!(rendered(syntax), syntax);
+        }
     }
 
     #[test]
