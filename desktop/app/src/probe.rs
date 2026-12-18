@@ -449,3 +449,30 @@ fn check_tab(
         })
     })
 }
+
+/// Background load for bench/keyboard.py. With WRITAN_GPUI_PROBE_TICK_MS set,
+/// a thread sends a change on that interval and the workspace renders again
+/// for each one, as a live session's edits arriving from the network would.
+pub fn tick(window: &mut Window, cx: &Context<Workspace>) {
+    let Some(interval) = std::env::var("WRITAN_GPUI_PROBE_TICK_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map(std::time::Duration::from_millis)
+    else {
+        return;
+    };
+    let (send, mut changes) = tokio::sync::mpsc::unbounded_channel::<()>();
+    std::thread::spawn(move || {
+        while send.send(()).is_ok() {
+            std::thread::sleep(interval);
+        }
+    });
+    cx.spawn_in(window, async move |this, cx| {
+        while changes.recv().await.is_some() {
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
