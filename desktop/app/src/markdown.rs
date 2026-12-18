@@ -610,7 +610,7 @@ impl Spelling {
                     .map(|r| {
                         Diagnostic::new(
                             text.offset_to_position(r.start)..text.offset_to_position(r.end),
-                            "Misspelled",
+                            "Not in the dictionary. Right-click for suggestions.",
                         )
                         .with_severity(DiagnosticSeverity::Error)
                     }),
