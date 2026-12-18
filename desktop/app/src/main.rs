@@ -1254,11 +1254,14 @@ fn main() {
         if job.is_none() {
             menus::install(cx,&prefs.shortcuts);
             #[cfg(target_os = "macos")]
-            writan_services::services::install(&writan_services::Services::new(move |event,payload| {
-                if event=="open-requested" && let Ok(files) = serde_json::from_value(payload) {
-                    let _ = sender.try_send(files);
-                }
-            }));
+            {
+                let sender = sender.clone();
+                writan_services::services::install(&writan_services::Services::new(move |event,payload| {
+                    if event=="open-requested" && let Ok(files) = serde_json::from_value(payload) {
+                        let _ = sender.try_send(files);
+                    }
+                }));
+            }
             if single {
                 writan_services::command::app_started();
                 let sender = sender.clone();
