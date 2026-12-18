@@ -1161,54 +1161,8 @@ impl Render for Workspace {
             .rounded(px(14.))
             .bg(tc().panel)
             .overflow_hidden();
-        if let Some(folder) = self.folder.as_ref().filter(|f| f.visible && !focus) {
-            let mut pane = col()
-                .w(px(212.))
-                .h_full()
-                .p(px(8.))
-                .id("folder")
-                .overflow_y_scroll()
-                .child(
-                    row()
-                        .child(
-                            div().flex_1().truncate().child(
-                                folder
-                                    .path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned(),
-                            ),
-                        )
-                        .child(tool("Close folder", "X", cx)),
-                );
-            for (i, (path, dir)) in folder.entries.iter().enumerate() {
-                let label = if Some(path.as_path()) == folder.path.parent() {
-                    "..".to_owned()
-                } else {
-                    path.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned()
-                };
-                let path = path.clone();
-                pane = pane.child(
-                    row()
-                        .id(("folder-entry", i))
-                        .h(px(28.))
-                        .gap(px(6.))
-                        .px(px(6.))
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(tc().block))
-                        .child(icon(if *dir { "FolderOpen" } else { "FileText" }))
-                        .child(div().truncate().child(label))
-                        .on_click(
-                            cx.listener(move |app, _, w, cx| app.open(vec![path.clone()], w, cx)),
-                        ),
-                );
-            }
-            body = body.child(pane);
+        if self.folder.as_ref().is_some_and(|f| f.visible) && !focus {
+            body = body.children(self.explorer(cx));
         }
         let view = self.word_view();
         self.sync_composer(w, cx);

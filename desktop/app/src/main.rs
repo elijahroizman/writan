@@ -202,7 +202,7 @@ impl Workspace {
     fn open(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         for path in paths {
             if path.is_dir() {
-                self.folder(path);
+                self.folder(path, window, cx);
                 continue;
             }
             if let Some(i) = self.tabs.iter().position(|t| t.path() == Some(&path)) {
@@ -566,10 +566,12 @@ impl Workspace {
                 self.save_preferences()
             }
             "Open folder" => return self.choose_folder(window, cx),
-            "Close folder" => self.folder = None,
+            "Close folder" => self.close_folder(),
             "Toggle Folder" => {
                 if let Some(folder) = &mut self.folder {
-                    folder.visible = !folder.visible
+                    folder.visible = !folder.visible;
+                    self.prefs.folder_visible = folder.visible;
+                    self.save_preferences();
                 } else {
                     return self.choose_folder(window, cx);
                 }
@@ -1333,6 +1335,7 @@ fn main() {
                             app.status = e.to_string()
                         }
                         app.follow_ai_settings(w, cx);
+                        app.restore_folder(w, cx);
                         // The first start shows the setup, unless the Tauri app's was done.
                         if !app.prefs.setup_done {
                             app.setup = Some(0);

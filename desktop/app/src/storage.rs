@@ -77,6 +77,11 @@ pub struct Preferences {
     pub folder: Option<PathBuf>,
     #[serde(default)]
     pub folder_visible: bool,
+    /// The folder sidebar's open folders, and whether it lists every file.
+    #[serde(default)]
+    pub folder_expanded: Vec<PathBuf>,
+    #[serde(default)]
+    pub folder_show_all: bool,
     /// The languages scanned pages are read in, by Tesseract's codes. Empty: the first offered.
     #[serde(default)]
     pub ocr_languages: Vec<String>,
@@ -148,6 +153,8 @@ impl Default for Preferences {
             setup_done: false,
             folder: None,
             folder_visible: false,
+            folder_expanded: vec![],
+            folder_show_all: false,
             ocr_languages: vec![],
             analytics_id: None,
             analytics_version: None,

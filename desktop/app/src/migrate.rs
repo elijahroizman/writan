@@ -278,6 +278,13 @@ pub fn preferences(items: &BTreeMap<String, String>) -> Preferences {
     if let Some(f) = json(items, "workspace.folder") {
         p.folder = f["root"].as_str().map(PathBuf::from);
         p.folder_visible = f["visible"].as_bool().unwrap_or(false) && p.folder.is_some();
+        p.folder_show_all = f["showAll"].as_bool().unwrap_or(false);
+        p.folder_expanded = f["expanded"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.as_str().map(PathBuf::from))
+            .collect();
     }
     p.update_channel = match items.get("workspace.updateChannel").map(String::as_str) {
         Some("nightly") => "nightly".into(),
