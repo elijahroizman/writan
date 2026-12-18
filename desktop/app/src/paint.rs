@@ -430,7 +430,22 @@ impl Tab {
         let active_comment = self.active_comment.clone();
         let blink_on = self.caret_visible();
         let frame = self.image_frame(&mut host, width * z);
+        // Everyone else's carets and selections while the document is shared, as on main.
+        let places: Vec<(u32, String, serde_json::Value)> = self
+            .sharing
+            .as_ref()
+            .map(|l| {
+                l.places()
+                    .into_iter()
+                    .map(|p| (p.color, p.name.to_owned(), p.at.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let v = &mut self.doc;
+        let remote: Vec<_> = places
+            .into_iter()
+            .map(|(color, name, at)| (color, name, v.remote_overlay(&mut host, &at)))
+            .collect();
         let overlay = v.overlay(&mut host);
         // A selected picture shows its frame, not its line's selection band.
         let rects: &[_] = if overlay.image.is_some() {
@@ -444,7 +459,9 @@ impl Tab {
             0.,
             (sizes.iter().map(|s| s.0).fold(0., f64::max) + 48. / z - width).max(0.),
         );
-        self.scroll = self.scroll.clamp(0., (total - height).max(0.));
+        let (low, high) = crate::ui::word_focus::scroll_range(total, height, self.focus.typewriter);
+        self.scroll = self.scroll.clamp(low, high);
+        let veil = self.focus.veil;
         let mut top = 24. / z - self.scroll;
         for (i, (w, h)) in sizes.into_iter().enumerate() {
             if top > height {
@@ -458,6 +475,11 @@ impl Tab {
                 let page = v.paint(&mut host, i);
                 self.styles.extend(v.new_styles());
                 p.items(&page.items, &self.styles, &v.doc);
+                if veil {
+                    for (x, y, vw, vh) in crate::ui::word_focus::veils(i, w, h, &overlay) {
+                        p.rect(x, y, vw, vh, rgba(crate::ui::word_focus::VEIL));
+                    }
+                }
                 for (page, x, y, w, h, set, id) in &overlay.marks {
                     if *page != i {
                         continue;
@@ -483,6 +505,19 @@ impl Tab {
                         p.rect(x, y, w, h, select);
                     }
                 }
+                for (color, name, o) in &remote {
+                    for &(page, x, y, w, h) in &o.rects {
+                        if page == i {
+                            p.rect(x, y, w, h, rgba(color << 8 | 0x38));
+                        }
+                    }
+                    if let Some((page, x, y, h)) = o.caret
+                        && page == i
+                    {
+                        p.rect(x - 1. / z, y, 2. / z, h, rgb(*color));
+                        p.peer_label(x, y, name, *color);
+                    }
+                }
                 if let Some((page, x, y, h)) = overlay.caret
                     && page == i
                 {
@@ -495,7 +530,13 @@ impl Tab {
             }
             top += h + 16. / z;
         }
-        if let Some((_, x, y, w, h)) = frame {
+        if let Some(crop) = &self.crop
+            && let Some((ox, oy)) = self.page_origin(crop.page, width * z)
+        {
+            p.origin = b.origin + point(px(ox as f32), px(oy as f32));
+            p.scale = z;
+            crate::word_crop::paint(&mut p, crop, &self.styles, &self.doc.doc);
+        } else if let Some((_, x, y, w, h)) = frame {
             p.origin = b.origin;
             p.scale = 1.;
             p.outline(x, y, w, h);
@@ -631,6 +672,28 @@ impl Painter<'_> {
             self.rect(x + w, y + j, d, len, c);
             j += 2. * dash
         }
+    }
+    /// A shared document's peer name over their caret, in their color.
+    pub fn peer_label(&mut self, x: f64, y: f64, name: &str, color: u32) {
+        let line = shape(
+            self.window.text_system(),
+            font("Inter"),
+            11.,
+            name,
+            rgb(0xffffff),
+        );
+        let (w, h) = (line.width + px(8.), line.ascent + line.descent + px(2.));
+        let at = self.point(x, y) - point(px(1.), h);
+        self.window
+            .paint_quad(fill(Bounds::new(at, size(w, h)), rgb(color)).corner_radii(px(3.)));
+        let _ = line.paint(
+            at + point(px(4.), px(1.)),
+            line.ascent + line.descent,
+            TextAlign::Left,
+            None,
+            self.window,
+            self.cx,
+        );
     }
     pub fn label(&mut self, x: f64, y: f64, text: &str) {
         let line = shape(

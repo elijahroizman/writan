@@ -440,7 +440,7 @@ impl Workspace {
                     div()
                         .size(px(7.))
                         .rounded_full()
-                        .bg(hex_color(&place.color).unwrap_or(rgb(0x3275dc))),
+                        .bg(rgb(place.color)),
                 );
             }
             if let Some((_, input)) = renaming.as_ref().filter(|(i, _)| *i == j) {
@@ -842,7 +842,7 @@ impl Workspace {
             let (r1, c1) = (a.0.max(f.0).min(g.rows), a.1.max(f.1).min(g.cols));
             let (x, y) = (pane.sx(g.x(c0)), pane.sy(g.y(r0)));
             let (w, h) = (pane.sx(g.x(c1 + 1)) - x, pane.sy(g.y(r1 + 1)) - y);
-            let color = hex_color(&place.color).unwrap_or(rgb(0x3275dc));
+            let color = rgb(place.color);
             out.push(
                 div()
                     .absolute()

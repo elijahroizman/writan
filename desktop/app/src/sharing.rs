@@ -39,18 +39,22 @@ pub struct Live {
     chat: std::collections::VecDeque<String>,
     unread: usize,
     snapshot: Option<crate::recovery::Revision>,
-    /// Where each other copy is, by client: its name, color and editor's own place.
-    places: std::collections::BTreeMap<String, Place>,
-    /// The place last sent, so an unchanged one isn't sent again.
-    sent_place: Option<String>,
+    /// Each peer's color, and where their caret is (their engine's presence).
     colors: std::collections::BTreeMap<String, String>,
+    places: std::collections::BTreeMap<String, Value>,
+    /// The presence last sent, and when, so moving the caret sends at most every 50 ms.
+    presence: Option<(String, std::time::Instant)>,
 }
-#[derive(Clone, Debug, PartialEq)]
-pub struct Place {
-    pub name: String,
-    pub color: String,
-    pub at: Value,
+
+/// Someone else's place in a shared document: their name, color and presence.
+pub struct Place<'a> {
+    pub name: &'a str,
+    pub color: u32,
+    pub at: &'a Value,
 }
+
+/// Moving the caret sends where it is at most this often, as on main.
+const PRESENCE_EVERY: std::time::Duration = std::time::Duration::from_millis(50);
 struct Start {
     services: Services,
     file: String,
@@ -177,25 +181,26 @@ impl Live {
             if let Some(color) = msg["color"].as_str() {
                 self.colors.insert(id.into(), color.into());
             }
-            // A welcome's peers carry where they are.
             if !msg["presence"].is_null() {
-                self.place(id, msg["presence"].clone())
+                self.places.insert(id.into(), msg["presence"].clone());
             }
         }
     }
-    fn place(&mut self, client: &str, at: Value) {
-        let Some(name) = self.peers.get(client) else {
-            return;
-        };
-        let color = self.colors.get(client).cloned().unwrap_or_default();
-        self.places.insert(
-            client.into(),
-            Place {
-                name: name.clone(),
-                color,
+    /// Everyone else's places.
+    pub fn places(&self) -> Vec<Place<'_>> {
+        self.places
+            .iter()
+            .filter(|(id, _)| **id != self.client)
+            .map(|(id, at)| Place {
+                name: self.peers.get(id).map(String::as_str).unwrap_or("Someone"),
+                color: self
+                    .colors
+                    .get(id)
+                    .and_then(|c| u32::from_str_radix(c.trim_start_matches('#'), 16).ok())
+                    .unwrap_or(0x3275dc),
                 at,
-            },
-        );
+            })
+            .collect()
     }
     fn receive_chat(&mut self, msg: &Value) {
         if let (Some(name), Some(text)) = (msg["name"].as_str(), msg["text"].as_str()) {
@@ -268,18 +273,17 @@ impl File {
             chat: Default::default(),
             unread: 0,
             snapshot,
-            places: Default::default(),
-            sent_place: None,
             colors: Default::default(),
+            places: Default::default(),
+            presence: None,
         });
     }
     /// Where the other copies are, as their editors report it.
-    pub fn places(&self) -> Vec<Place> {
-        self.live()
-            .map(|l| l.places.values().cloned().collect())
-            .unwrap_or_default()
+    pub fn places(&self) -> Vec<Place<'_>> {
+        self.live().map(Live::places).unwrap_or_default()
     }
     /// Tells the others where this copy is, as main's sendPresence does, when it moved.
+    /// Word sends its caret from `flush_share`; other editors call this.
     pub fn send_place(&mut self, at: String) -> Result<(), String> {
         let Some(live) = self.slot().as_mut() else {
             return Ok(());
@@ -287,11 +291,11 @@ impl File {
         let Some(conn) = live.connection.as_ref().and_then(|c| c.id) else {
             return Ok(());
         };
-        if live.sent_place.as_deref() == Some(at.as_str()) {
+        if live.presence.as_ref().is_some_and(|(was, _)| *was == at) {
             return Ok(());
         }
         let frame = format!(r#"{{"t":"presence","data":{at}}}"#);
-        live.sent_place = Some(at);
+        live.presence = Some((at, std::time::Instant::now()));
         collab::collab_send(conn, frame.into_bytes())
     }
     pub fn detach_share(&mut self) {
@@ -303,16 +307,54 @@ impl File {
         let Some(conn) = self.live().and_then(|s| s.connection.as_ref()?.id) else {
             return Ok(());
         };
+        let mut sent = false;
         while let Some(mut op) = editor!(self, v, v.collab_take()) {
             op["t"] = json!("op");
             collab::collab_send(conn, op.to_string().into_bytes())?;
+            sent = true;
+        }
+        // Then where the caret is, if it changed, so the others can draw it.
+        if let File::Word(t) = self
+            && let Some(live) = t.sharing.as_mut()
+        {
+            let at = t.doc.collab_presence().to_string();
+            let due = live
+                .presence
+                .as_ref()
+                .is_none_or(|(was, when)| *was != at && (sent || when.elapsed() >= PRESENCE_EVERY));
+            if due {
+                collab::collab_send(
+                    conn,
+                    format!(r#"{{"t":"presence","data":{at}}}"#).into_bytes(),
+                )?;
+                live.presence = Some((at, std::time::Instant::now()));
+            }
         }
         Ok(())
     }
     fn apply_shared(&mut self, msg: &Value) -> Result<(), String> {
         match msg["t"].as_str() {
             Some("op") => {
-                editor!(self, v, v.collab_receive(msg));
+                // Who changed which paragraph, for its last-change tip, as main's followSharedEdits.
+                let from = msg["client"].as_str().unwrap_or_default().to_owned();
+                if let File::Word(t) = self
+                    && let Some(live) = t.sharing.as_ref()
+                    && !from.is_empty()
+                    && from != live.client
+                {
+                    let who = crate::ui::word_history::Who::Peer(
+                        live.peers
+                            .get(&from)
+                            .cloned()
+                            .unwrap_or_else(|| "Someone".into()),
+                    );
+                    let before = t.doc.paragraph_states();
+                    t.doc.collab_receive(msg);
+                    let after = t.doc.paragraph_states();
+                    t.history.seen.note(&before, &after, who);
+                } else {
+                    editor!(self, v, v.collab_receive(msg));
+                }
                 self.flush_share()?;
             }
             Some("join") => {
@@ -320,19 +362,19 @@ impl File {
                     live.peer(msg)
                 }
             }
-            Some("leave") => {
-                if let Some(live) = self.slot() {
-                    let client = msg["client"].as_str().unwrap_or_default();
-                    live.peers.remove(client);
-                    live.places.remove(client);
-                    live.colors.remove(client);
-                }
-            }
             Some("presence") => {
                 if let Some(live) = self.slot()
-                    && let Some(client) = msg["client"].as_str()
+                    && let Some(id) = msg["client"].as_str()
                 {
-                    live.place(client, msg["data"].clone())
+                    live.places.insert(id.into(), msg["data"].clone());
+                }
+            }
+            Some("leave") => {
+                if let Some(live) = self.slot() {
+                    let id = msg["client"].as_str().unwrap_or_default();
+                    live.peers.remove(id);
+                    live.places.remove(id);
+                    live.colors.remove(id);
                 }
             }
             Some("say") => {
@@ -714,6 +756,7 @@ mod tests {
         b.slot().as_mut().unwrap().connection = Some(guest_link);
         let (join, _) = message(host.events.recv().await.unwrap())?;
         assert_eq!(join["t"], "join");
+        a.apply_shared(&join)?;
         for (sender, text) in [(true, " after"), (false, "guest ")] {
             let f = if sender { &mut a } else { &mut b };
             if let File::Word(t) = f {
@@ -721,9 +764,15 @@ mod tests {
             }
             f.flush_share()?;
             for (file, rx) in [(&mut a, &mut host.events), (&mut b, &mut events)] {
-                let (op, _) = message(rx.recv().await.unwrap())?;
-                assert_eq!(op["t"], "op", "{op}");
-                file.apply_shared(&op)?;
+                // Each caret's place follows the op; apply both.
+                loop {
+                    let (msg, _) = message(rx.recv().await.unwrap())?;
+                    file.apply_shared(&msg)?;
+                    if msg["t"] == "op" {
+                        break;
+                    }
+                    assert_eq!(msg["t"], "presence", "{msg}");
+                }
             }
             let (File::Word(x), File::Word(y)) = (&a, &b) else {
                 unreachable!()
@@ -753,7 +802,21 @@ mod tests {
         assert_eq!(b.share_summary().last().unwrap(), "Editor · Ready");
         assert!(b.sharing_label().contains("1 new"));
         b.detach_share();
-        assert_eq!(message(host.events.recv().await.unwrap())?.0["t"], "leave");
+        loop {
+            let (msg, _) = message(host.events.recv().await.unwrap())?;
+            if msg["t"] == "leave" {
+                break;
+            }
+            assert_eq!(msg["t"], "presence", "{msg}");
+            a.apply_shared(&msg)?;
+            // The host draws the guest's caret where the guest left it.
+            let File::Word(t) = &a else { unreachable!() };
+            let places = t.sharing.as_ref().unwrap().places();
+            assert_eq!(
+                places.iter().map(|p| (p.name, p.color)).collect::<Vec<_>>(),
+                [("Guest", 0xaa3377)]
+            );
+        }
         a.detach_share();
         Ok(())
     }

@@ -51,6 +51,10 @@ pub fn now() -> String {
 impl Tab {
     /// Call before an edit: it carries the author and, while tracking, the time.
     pub fn stamp(&mut self) {
+        // An edit lays out the whole of a document still opening progressively.
+        if self.progressive == crate::document::Progressive::Prefix {
+            self.progressive = crate::document::Progressive::Finish;
+        }
         self.doc.set_author(&author());
         if self.doc.tracking() {
             self.doc.set_now(&now())

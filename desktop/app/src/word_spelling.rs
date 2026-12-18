@@ -62,8 +62,11 @@ pub struct WordMenu {
     pub x: f64,
     pub y: f64,
     revision: u64,
-    mark: Mark,
+    /// The misspelled word, when the menu is for one.
+    mark: Option<Mark>,
     pub suggestions: Vec<String>,
+    /// The paragraph's Word id, for its History, when the file has versions.
+    pub history: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +74,8 @@ pub enum MenuChoice {
     Replace(String),
     Ignore,
     Learn,
+    /// The history of the paragraph with this Word id.
+    History(String),
 }
 
 /// Words to leave alone until Writan quits.
@@ -187,6 +192,8 @@ fn finish(paras: &[(Vec<u32>, String)], words: Vec<Vec<(u32, u32)>>, wrong: Vec<
 }
 
 /// Checks a job's paragraphs with a checker that names the misspelled words.
+/// Windows asks its spell checker on its own thread instead.
+#[cfg(any(not(windows), test))]
 pub fn check_with(job: &Job, checker: impl FnOnce(&[String]) -> Vec<String>) -> Found {
     let (words, ask) = tokenize(&job.paras);
     let wrong = if ask.is_empty() {
@@ -359,25 +366,37 @@ impl Tab {
     }
 
     /// Opens the menu for a misspelled word, selecting it as other apps do.
-    pub fn open_word_menu(&mut self, mark: Mark, x: f64, y: f64, suggestions: Vec<String>) {
-        let (anchor, focus) = mark.range();
-        self.doc.set_selection(Selection { anchor, focus });
+    pub fn open_word_menu(
+        &mut self,
+        mark: Option<Mark>,
+        x: f64,
+        y: f64,
+        suggestions: Vec<String>,
+        history: Option<String>,
+    ) {
+        if let Some(mark) = &mark {
+            let (anchor, focus) = mark.range();
+            self.doc.set_selection(Selection { anchor, focus });
+        }
         self.menu = Some(WordMenu {
             x,
             y,
             revision: self.doc.revision(),
             mark,
             suggestions: suggestions.into_iter().take(6).collect(),
+            history,
         });
     }
 
     /// Carries out a menu choice. Answers the word to learn, if any.
     pub fn choose(&mut self, choice: MenuChoice) -> Option<String> {
         let menu = self.menu.take()?;
+        let mark = menu.mark?;
         match choice {
+            MenuChoice::History(_) => None,
             MenuChoice::Replace(word) => {
                 if self.doc.revision() == menu.revision {
-                    let (anchor, focus) = menu.mark.range();
+                    let (anchor, focus) = mark.range();
                     self.doc.set_selection(Selection { anchor, focus });
                     self.doc.insert_text(&word);
                 }
@@ -387,7 +406,7 @@ impl Tab {
                 IGNORED
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .insert(menu.mark.word);
+                    .insert(mark.word);
                 self.spelling.full = true;
                 None
             }
@@ -395,9 +414,9 @@ impl Tab {
                 LEARNED
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .insert(menu.mark.word.clone());
+                    .insert(mark.word.clone());
                 self.spelling.full = true;
-                Some(menu.mark.word)
+                Some(mark.word)
             }
         }
     }
@@ -562,12 +581,21 @@ impl Workspace {
     pub fn word_context(&mut self, x: f64, y: f64, w: &mut Window, cx: &mut Context<Self>) {
         let width = f32::from(self.bounds.size.width).into();
         let index = self.active;
+        let keeps_versions = self.prefs.history;
         let Some(tab) = self.tabs.get_mut(index).and_then(File::word_mut) else {
             return;
         };
         tab.menu = None;
-        let Some(mark) = tab.spelling_at(&mut crate::Host(w.text_system().clone()), x, y, width)
-        else {
+        tab.history.tip = None;
+        let mut host = crate::Host(w.text_system().clone());
+        // The paragraph's History, as main offers it while the file keeps versions.
+        let history = (keeps_versions && tab.path.is_some())
+            .then(|| tab.paragraph_at(&mut host, x, y, width))
+            .flatten();
+        let Some(mark) = tab.spelling_at(&mut host, x, y, width) else {
+            if history.is_some() {
+                tab.open_word_menu(None, x, y, vec![], history);
+            }
             return cx.notify();
         };
         let revision = tab.doc.revision();
@@ -581,7 +609,7 @@ impl Workspace {
                 if let Some(tab) = a.tabs.get_mut(index).and_then(File::word_mut)
                     && tab.doc.revision() == revision
                 {
-                    tab.open_word_menu(mark, x, y, list);
+                    tab.open_word_menu(Some(mark), x, y, list, history);
                     a.redraw(w, cx)
                 }
             });
@@ -593,6 +621,10 @@ impl Workspace {
         let Some(tab) = self.tabs.get_mut(self.active).and_then(File::word_mut) else {
             return;
         };
+        if let MenuChoice::History(id) = choice {
+            tab.menu = None;
+            return self.open_paragraph_history(id, w, cx);
+        }
         tab.stamp();
         if let Some(word) = tab.choose(choice) {
             learn(word, cx)
@@ -637,22 +669,33 @@ impl Workspace {
             .border_color(rgba(0x0000001a))
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if menu.suggestions.is_empty() {
-            list = list.child(row("No Guesses Found".into(), None, usize::MAX));
+        if menu.mark.is_some() {
+            if menu.suggestions.is_empty() {
+                list = list.child(row("No Guesses Found".into(), None, usize::MAX));
+            }
+            for (i, s) in menu.suggestions.iter().enumerate() {
+                list = list.child(row(
+                    s.clone().into(),
+                    Some(MenuChoice::Replace(s.clone())),
+                    i,
+                ));
+            }
+            list = list
+                .child(div().h(px(1.)).my(px(4.)).bg(rgba(0x00000014)))
+                .child(row("Ignore Spelling".into(), Some(MenuChoice::Ignore), 100))
+                .child(row("Learn Spelling".into(), Some(MenuChoice::Learn), 101));
         }
-        for (i, s) in menu.suggestions.iter().enumerate() {
+        if let Some(id) = &menu.history {
+            if menu.mark.is_some() {
+                list = list.child(div().h(px(1.)).my(px(4.)).bg(rgba(0x00000014)));
+            }
             list = list.child(row(
-                s.clone().into(),
-                Some(MenuChoice::Replace(s.clone())),
-                i,
+                "History".into(),
+                Some(MenuChoice::History(id.clone())),
+                102,
             ));
         }
-        Some(
-            list.child(div().h(px(1.)).my(px(4.)).bg(rgba(0x00000014)))
-                .child(row("Ignore Spelling".into(), Some(MenuChoice::Ignore), 100))
-                .child(row("Learn Spelling".into(), Some(MenuChoice::Learn), 101))
-                .into_any_element(),
-        )
+        Some(list.into_any_element())
     }
 }
 
@@ -768,7 +811,7 @@ mod tests {
         let found = check_with(&job, checker);
         t.apply_spelling(job, found);
         let mark = t.spelling.marks.values().next().unwrap().clone();
-        t.open_word_menu(mark, 0., 0., vec![]);
+        t.open_word_menu(Some(mark), 0., 0., vec![], None);
         assert_eq!(t.choose(MenuChoice::Learn), Some("zzlearned".into()));
         let job = t.spelling_job().expect("full recheck");
         let found = check_with(&job, checker);
@@ -793,7 +836,7 @@ mod tests {
         let found = check_with(&job, checker);
         t.apply_spelling(job, found);
         let mark = t.spelling.marks.values().next().unwrap().clone();
-        t.open_word_menu(mark.clone(), 10., 10., vec!["hello".into()]);
+        t.open_word_menu(Some(mark.clone()), 10., 10., vec!["hello".into()], None);
         assert_eq!(t.choose(MenuChoice::Replace("hello".into())), None);
         assert_eq!(
             office_core::model::blocks_text(t.doc.body()),
@@ -805,7 +848,7 @@ mod tests {
         let found = check_with(&job, checker);
         t.apply_spelling(job, found);
         let mark = t.spelling.marks.values().next().unwrap().clone();
-        t.open_word_menu(mark, 0., 0., vec![]);
+        t.open_word_menu(Some(mark), 0., 0., vec![], None);
         t.choose(MenuChoice::Ignore);
         let job = t.spelling_job().expect("full recheck");
         let found = check_with(&job, checker);

@@ -20,6 +20,7 @@ const KEYS: &[Binding] = &[
     ("Close folder", "Close folder", "", Global),
     ("Save", "Save", "Ctrl+S", Global),
     ("Save As", "Save as…", "Ctrl+Shift+S", Global),
+    ("Reload", "Reload from disk", "Ctrl+R", Global),
     ("Recognize text", "Recognize text", "Ctrl+Alt+O", Global),
     ("Copy as Markdown", "Copy as Markdown", "", Global),
     ("Export Markdown", "Export Markdown", "", Global),
@@ -59,10 +60,25 @@ const KEYS: &[Binding] = &[
     ("Italic", "Italic", "Ctrl+I", Text),
     ("Underline", "Underline", "Ctrl+U", Text),
     ("Link", "Insert link", "Ctrl+Shift+K", Word),
+    // Main: Option+Command+A on macOS, Alt+Ctrl+M elsewhere.
+    (
+        "Comment",
+        "Add comment",
+        if cfg!(target_os = "macos") {
+            "Ctrl+Alt+A"
+        } else {
+            "Ctrl+Alt+M"
+        },
+        Word,
+    ),
     ("Header", "Edit header", "", Word),
     ("Footer", "Edit footer", "", Word),
     ("Equation", "Insert equation", "Alt+=", Word),
     ("Track", "Track changes", "", Word),
+    ("Show markup", "Show tracked changes markup", "", Word),
+    ("Focus mode", "Focus mode", "Ctrl+.", Word),
+    ("Typewriter", "Typewriter scrolling", "Ctrl+Alt+T", Word),
+    ("Focus dim", "Dim other paragraphs in focus mode", "", Word),
     ("New slide", "New slide", "Ctrl+M", Slides),
     ("Duplicate", "Duplicate selection", "Ctrl+D", Slides),
     ("Group", "Group", "Ctrl+G", Slides),

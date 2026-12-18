@@ -47,9 +47,16 @@ impl Tab {
         composing: bool,
         selected: Option<Range<usize>>,
     ) {
+        if self.crop.is_some() {
+            return;
+        }
         self.stamp();
         let marked = self.marked.take();
-        if let Some(r) = range.or(marked) {
+        // A composition, from its first reading to what is committed, is one undo step.
+        if composing && marked.is_none() {
+            self.doc.begin_group()
+        }
+        if let Some(r) = range.or(marked.clone()) {
             self.select_units(r)
         }
         if value.is_empty() {
@@ -59,6 +66,9 @@ impl Tab {
         } else {
             self.doc.insert_text(value)
         }
+        if !composing && marked.is_some() {
+            self.doc.end_group()
+        }
         if composing && let Some(s) = self.paragraph() {
             let end = units(&s, self.doc.selection().focus.offset as usize);
             let start = end.saturating_sub(value.encode_utf16().count());
@@ -66,6 +76,14 @@ impl Tab {
             if let Some(r) = selected {
                 self.select_units(start + r.start..start + r.end)
             }
+        }
+    }
+}
+impl Tab {
+    /// Leaves a composition where it stands, closing its undo step.
+    pub fn end_composition(&mut self) {
+        if self.marked.take().is_some() {
+            self.doc.end_group()
         }
     }
 }
@@ -151,7 +169,7 @@ impl EntityInputHandler for Workspace {
             return cx.notify();
         }
         if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
-            t.marked = None;
+            t.end_composition();
             w.notify_text_input_changed(&self.focus);
             cx.notify()
         }
@@ -227,4 +245,29 @@ fn replace_marked_text_after_surrogate_pair() {
     assert_eq!(t.paragraph().unwrap(), "😀 に");
     t.insert(Some(0..2), "A", false, None);
     assert_eq!(t.paragraph().unwrap(), "A に")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::document::Tab;
+    use office_core::model::blocks_text;
+
+    #[test]
+    fn a_composition_is_one_undo_step() {
+        let mut t = Tab::blank();
+        t.doc.insert_text("a ");
+        // Placing the caret ends the typing step, as a click would.
+        let caret = t.doc.selection().clone();
+        t.doc.set_selection(caret);
+        for (s, composing) in [("n", true), ("ni", true), ("你", true), ("你好", false)] {
+            t.insert(None, s, composing, None);
+        }
+        assert_eq!(blocks_text(t.doc.body()), "a 你好");
+        assert!(t.marked.is_none());
+        assert!(t.doc.undo());
+        // No half-typed reading is left to undo through.
+        assert_eq!(blocks_text(t.doc.body()), "a ");
+        assert!(t.doc.redo());
+        assert_eq!(blocks_text(t.doc.body()), "a 你好");
+    }
 }

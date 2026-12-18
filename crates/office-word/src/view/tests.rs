@@ -2131,3 +2131,24 @@ fn an_empty_font_or_zero_size_takes_the_direct_one_away() {
     assert_eq!(look.fonts, vec![(None, 8)]);
     assert_eq!(look.sizes, vec![(None, 8)]);
 }
+
+#[test]
+fn a_caret_in_a_link_selects_and_removes_the_whole_link() {
+    let mut v = WordView::blank();
+    v.insert_text("see example here");
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 4), focus: Pos::new(Path::top(0), 11) });
+    v.set_link("https://example.com");
+    // A caret outside a link selects nothing.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 2)));
+    assert!(!v.select_link());
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 7)));
+    assert!(v.select_link());
+    let (a, b) = v.selection().ordered();
+    assert_eq!((a.offset, b.offset), (4, 11));
+    v.set_link("https://other.example");
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 7)));
+    assert_eq!(v.link().as_deref(), Some("https://other.example"));
+    v.remove_link();
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 7)));
+    assert_eq!(v.link(), None);
+}

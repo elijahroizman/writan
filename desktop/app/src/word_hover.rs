@@ -17,10 +17,22 @@ pub enum Target {
 }
 
 pub struct Hover {
-    pub x: f64,
-    pub y: f64,
+    /// The box the tip sits under, or over near the bottom: left, top, bottom
+    /// in editor pixels. A link's box is the pointer, a comment's its line.
+    pub at: (f64, f64, f64),
     pub target: Target,
     pub shown: bool,
+    /// Ctrl (Command on macOS) is held, so a link would open on click.
+    pub ctrl: bool,
+}
+
+/// The modifier that opens links on click.
+pub fn link_modifier(m: &Modifiers) -> bool {
+    if crate::word_keys::MAC {
+        m.platform
+    } else {
+        m.control
+    }
 }
 
 /// A text box's height around its baseline, from its CSS font size.
@@ -89,46 +101,94 @@ impl Tab {
             .map(|i| urls[i].clone())
     }
 
-    /// What is under a point in window pixels.
+    /// What is under a point in editor pixels, and the box to show its tip at.
     pub fn hover_target(
         &mut self,
         host: &mut dyn office_engine::measure::Measurer,
         x: f64,
         y: f64,
         width: f64,
-    ) -> Option<Target> {
+    ) -> Option<(Target, (f64, f64, f64))> {
         let (page, px, py) = self.page_point(x, y, width)?;
         if let Some(url) = self.link_at(host, page, px, py) {
-            return Some(Target::Link(url));
+            return Some((Target::Link(url), (x, y, y)));
         }
-        self.comment_at(host, page, px, py).map(Target::Comment)
+        // Most documents have no comments; skip the highlight boxes then.
+        if !self
+            .comment_marks
+            .as_ref()
+            .is_some_and(|k| k.2.is_some_and(|c| c.0 > 0))
+        {
+            return None;
+        }
+        let (id, [mx, my, _, mh]) = self.comment_mark_at(host, page, px, py)?;
+        let (ox, oy) = self.page_origin(page, width)?;
+        let z = self.zoom;
+        Some((
+            Target::Comment(id),
+            (ox + mx * z, oy + my * z, oy + (my + mh) * z),
+        ))
+    }
+
+    /// The link under the pointer, for Ctrl+Click.
+    pub fn link_under(
+        &mut self,
+        host: &mut dyn office_engine::measure::Measurer,
+        x: f64,
+        y: f64,
+        width: f64,
+    ) -> Option<String> {
+        let (page, px, py) = self.page_point(x, y, width)?;
+        self.link_at(host, page, px, py)
+    }
+}
+
+/// Where a tip goes in an editor of this size: under the box, or over it
+/// when there is no room below, and inside the editor's sides, as on main.
+pub fn place(at: (f64, f64, f64), width: f64, height: f64) -> (f64, Result<f64, f64>) {
+    let (left, top, bottom) = at;
+    let x = left.min(width - 300.).max(8.);
+    if bottom + 180. < height {
+        (x, Ok(bottom + 6.))
+    } else {
+        (x, Err(height - top + 6.))
     }
 }
 
 impl Workspace {
     /// The pointer moved over the pages with no button down.
-    pub fn word_hover(&mut self, x: f64, y: f64, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn word_hover(
+        &mut self,
+        x: f64,
+        y: f64,
+        ctrl: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let width = f32::from(self.bounds.size.width).into();
         let index = self.active;
         let Some(tab) = self.tabs.get_mut(index).and_then(File::word_mut) else {
             return;
         };
-        let target = tab.hover_target(&mut Host(w.text_system().clone()), x, y, width);
-        if tab.hover.as_ref().map(|h| &h.target) == target.as_ref() {
-            return;
+        let found = tab.hover_target(&mut Host(w.text_system().clone()), x, y, width);
+        if tab.hover.as_ref().map(|h| &h.target) == found.as_ref().map(|f| &f.0) {
+            return self.word_modifiers(ctrl, cx);
         }
         let was_shown = tab.hover.as_ref().is_some_and(|h| h.shown);
-        tab.hover = target.map(|target| Hover {
-            x,
-            y,
+        let was_link = matches!(tab.hover.as_ref().map(|h| &h.target), Some(Target::Link(_)));
+        // Moving straight from one tip to the next shows it at once, as on main.
+        tab.hover = found.map(|(target, at)| Hover {
+            at,
             target,
-            shown: false,
+            shown: was_shown,
+            ctrl,
         });
         tab.hover_generation += 1;
-        if was_shown {
+        let is_link = matches!(tab.hover.as_ref().map(|h| &h.target), Some(Target::Link(_)));
+        if was_shown || was_link != is_link {
             cx.notify();
         }
-        if tab.hover.is_none() {
+        if tab.hover.as_ref().is_none_or(|h| h.shown) {
             return;
         }
         let generation = tab.hover_generation;
@@ -147,13 +207,62 @@ impl Workspace {
         .detach()
     }
 
+    /// The pointer left the pages.
+    pub fn word_unhover(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(self.active).and_then(File::word_mut)
+            && tab.hover.take().is_some()
+        {
+            tab.hover_generation += 1;
+            cx.notify()
+        }
+    }
+
+    /// Ctrl or Command went down or up: the pointer over a link follows it.
+    pub fn word_modifiers(&mut self, ctrl: bool, cx: &mut Context<Self>) {
+        if let Some(h) = self
+            .tabs
+            .get_mut(self.active)
+            .and_then(File::word_mut)
+            .and_then(|t| t.hover.as_mut())
+            && h.ctrl != ctrl
+        {
+            h.ctrl = ctrl;
+            if matches!(h.target, Target::Link(_)) {
+                cx.notify()
+            }
+        }
+    }
+
+    /// Over a link with Ctrl (Command on macOS) held, the pointer is a hand.
+    pub fn word_link_cursor(&self) -> bool {
+        self.tabs
+            .get(self.active)
+            .and_then(File::word)
+            .and_then(|t| t.hover.as_ref())
+            .is_some_and(|h| h.ctrl && matches!(h.target, Target::Link(_)))
+    }
+
     /// The tooltip for what the pointer rests on.
     pub fn word_tooltip(&self, tab: &Tab) -> Option<AnyElement> {
         let h = tab.hover.as_ref().filter(|h| h.shown)?;
+        let size = self.bounds.size;
+        let at = match h.target {
+            // A link's tip clears the pointer, like a system tooltip.
+            Target::Link(_) => (h.at.0, h.at.1, h.at.2 + 14.),
+            Target::Comment(_) => h.at,
+        };
+        let (x, y) = place(
+            at,
+            f32::from(size.width).into(),
+            f32::from(size.height).into(),
+        );
         let mut tip = div()
             .absolute()
-            .left(px(h.x as f32))
-            .top(px(h.y as f32 + 18.))
+            .left(px(x as f32))
+            .map(|d| match y {
+                Ok(top) => d.top(px(top as f32)),
+                Err(bottom) => d.bottom(px(bottom as f32)),
+            })
             .max_w(px(300.))
             .p(px(8.))
             .flex()
@@ -182,12 +291,8 @@ impl Workspace {
                     .find(|t| &t.root.id == id)?;
                 let replies = thread.replies.len();
                 tip = tip
-                    .child(
-                        div()
-                            .text_color(rgb(0x18181a))
-                            .child(thread.root.author.clone()),
-                    )
-                    .child(div().child(thread.root.text()))
+                    .child(crate::ui::word_inspector::note_head(&thread.root))
+                    .child(div().text_color(rgb(0x18181a)).child(thread.root.text()))
                     .when(replies > 0, |d| {
                         d.child(div().text_color(rgb(0x8b8b93)).child(if replies == 1 {
                             "1 reply".to_string()
@@ -226,13 +331,69 @@ mod tests {
         let (ox, oy) = t.page_origin(0, 1200.).unwrap();
         let start = t.doc.overlay(&mut host).rects[0];
         let (x, y) = (ox + start.1 + 5., oy + start.2 + start.4 / 2.);
+        let target = |t: &mut Tab, host: &mut FixedMeasurer, x, y| {
+            t.hover_target(host, x, y, 1200.).map(|f| f.0)
+        };
         assert_eq!(
-            t.hover_target(&mut host, x, y, 1200.),
+            target(&mut t, &mut host, x, y),
             Some(Target::Link("https://example.com".into()))
         );
+        assert_eq!(
+            t.link_under(&mut host, x, y, 1200.).as_deref(),
+            Some("https://example.com")
+        );
         // Plain text beside it is nothing to show.
-        assert_eq!(t.hover_target(&mut host, ox + 97., y, 1200.), None);
+        assert_eq!(target(&mut t, &mut host, ox + 97., y), None);
+        assert_eq!(t.link_under(&mut host, ox + 97., y, 1200.), None);
         // Far below the text, too.
-        assert_eq!(t.hover_target(&mut host, x, y + 300., 1200.), None);
+        assert_eq!(target(&mut t, &mut host, x, y + 300.), None);
+    }
+
+    #[test]
+    fn a_comment_peek_sits_under_its_line() -> anyhow::Result<()> {
+        let mut host = FixedMeasurer::default();
+        let mut t = Tab::blank();
+        t.doc.insert_text("before commented after");
+        t.doc.set_selection(Selection {
+            anchor: Pos::new(Path::top(0), 7),
+            focus: Pos::new(Path::top(0), 16),
+        });
+        let id = crate::word_comments::add(&mut t.doc, "Ada", "2026-12-17T00:00:00Z", "look")?;
+        t.doc
+            .set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+        t.doc.layout(&mut host);
+        t.refresh_comment_marks();
+        let &(page, mx, my, mw, mh, _, _) = t
+            .doc
+            .overlay(&mut host)
+            .marks
+            .iter()
+            .find(|m| m.5 == crate::word_comments::SET)
+            .expect("highlight");
+        let (ox, oy) = t.page_origin(page, 1200.).unwrap();
+        let (x, y) = (ox + mx + mw / 2., oy + my + mh / 2.);
+        let (target, at) = t.hover_target(&mut host, x, y, 1200.).expect("comment");
+        assert_eq!(target, Target::Comment(id));
+        assert!((at.0 - (ox + mx)).abs() < 0.01 && (at.2 - (oy + my + mh)).abs() < 0.01);
+        // Nothing outside the highlight.
+        assert_eq!(t.hover_target(&mut host, ox + mx - 30., y, 1200.), None);
+        Ok(())
+    }
+
+    #[test]
+    fn tips_stay_inside_the_editor() {
+        // Room below: under the line.
+        assert_eq!(
+            super::place((100., 200., 220.), 1000., 800.),
+            (100., Ok(226.))
+        );
+        // Near the bottom: over the line.
+        assert_eq!(
+            super::place((100., 700., 720.), 1000., 800.),
+            (100., Err(106.))
+        );
+        // Near the right edge: pulled in, and never off the left.
+        assert_eq!(super::place((900., 10., 20.), 1000., 800.).0, 700.);
+        assert_eq!(super::place((-50., 10., 20.), 200., 800.).0, 8.);
     }
 }

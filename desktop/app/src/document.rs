@@ -7,6 +7,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
+impl crate::Workspace {
+    /// Lays out the rest of a progressively opened document once its first
+    /// blocks have had two frames on screen, as main's progressivePainted.
+    pub fn complete_soon(index: usize, w: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
+        cx.on_next_frame(w, move |_, w, cx| {
+            cx.on_next_frame(w, move |a, _, cx| {
+                if let Some(t) = a.tabs.get_mut(index).and_then(crate::File::word_mut)
+                    && t.progressive == Progressive::Prefix
+                {
+                    t.progressive = Progressive::Finish;
+                    cx.notify()
+                }
+            })
+        })
+    }
+}
+
 pub struct Tab {
     pub links: crate::links::Links,
     pub draft: crate::recovery::Draft,
@@ -26,6 +43,8 @@ pub struct Tab {
     pub marked: Option<std::ops::Range<usize>>,
     pub caret_rect: Option<gpui::Bounds<gpui::Pixels>>,
     pub gesture: Option<crate::word_pointer::Gesture>,
+    /// The selected picture being cropped on the page.
+    pub crop: Option<crate::word_crop::Crop>,
     summary: std::cell::RefCell<Summary>,
     pub spelling: crate::word_spelling::Spelling,
     pub menu: Option<crate::word_spelling::WordMenu>,
@@ -43,7 +62,40 @@ pub struct Tab {
     pub hover: Option<crate::word_hover::Hover>,
     pub hover_generation: u64,
     pub link_boxes: Option<crate::word_hover::LinkBoxes>,
+    /// The link popover's address, and where it sits.
+    pub link_preview: Option<String>,
+    pub link_anchor: Option<(f64, f64, f64)>,
+    /// Focus mode and typewriter scrolling, copied from the workspace.
+    pub focus: crate::ui::word_focus::View,
+    /// The open equation editor.
+    pub equation: Option<crate::ui::word_equation::Editor>,
+    /// The comment and reply boxes in the inspector.
+    pub composer: crate::ui::word_composer::Composer,
+    /// Version history, a paragraph's history and the last-change tip.
+    pub history: crate::ui::word_history::History,
+    /// Main's progressive open of a large document.
+    pub progressive: Progressive,
 }
+
+/// Main's progressive open: a large single-section document lays out its
+/// first blocks, paints them, and lays out the rest two frames later, or at
+/// once when it is edited first.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Progressive {
+    #[default]
+    Off,
+    /// Opened; the first layout lays out only the first blocks.
+    Waiting,
+    /// The first blocks are laid out and painted.
+    Prefix,
+    /// The next layout lays out the whole document.
+    Finish,
+}
+
+/// Main's thresholds (WordEngine.open): more top-level blocks than this opens progressively,
+/// with this many laid out first.
+const PROGRESSIVE_ABOVE: usize = 100;
+const PROGRESSIVE_FIRST: u32 = 32;
 
 /// Whole-document reads the footer and inspector show on every frame. On the
 /// 300-page fixture the word count takes about 1 ms and the tracked change
@@ -76,6 +128,7 @@ impl Tab {
             marked: None,
             caret_rect: None,
             gesture: None,
+            crop: None,
             summary: Default::default(),
             spelling: Default::default(),
             menu: None,
@@ -88,6 +141,13 @@ impl Tab {
             hover: None,
             hover_generation: 0,
             link_boxes: None,
+            link_preview: None,
+            link_anchor: None,
+            focus: Default::default(),
+            equation: None,
+            composer: Default::default(),
+            history: Default::default(),
+            progressive: Progressive::Off,
         }
     }
     pub fn open(path: &Path) -> Result<Self> {
@@ -106,6 +166,12 @@ impl Tab {
         } else {
             crate::links::Links::read(bytes.clone())?
         };
+        let progressive = if doc.section_count() == 1 && doc.body_block_count() > PROGRESSIVE_ABOVE
+        {
+            Progressive::Waiting
+        } else {
+            Progressive::Off
+        };
         Ok(Self {
             name: path
                 .file_name()
@@ -116,8 +182,31 @@ impl Tab {
             original: Some(blake3::hash(&bytes)),
             doc,
             links,
+            progressive,
             ..Self::blank()
         })
+    }
+    /// Lays the document out for a frame. Answers true when only its first
+    /// blocks were laid out, so the caller completes it after they paint.
+    pub fn lay_out(&mut self, host: &mut dyn office_engine::measure::Measurer) -> bool {
+        match self.progressive {
+            Progressive::Waiting => {
+                self.doc.layout_prefix(host, PROGRESSIVE_FIRST);
+                self.progressive = Progressive::Prefix;
+                return true;
+            }
+            Progressive::Prefix => {}
+            Progressive::Finish => self.finish_progressive(host),
+            Progressive::Off => self.doc.layout(host),
+        }
+        false
+    }
+    /// Lays out the whole of a document that opened progressively.
+    pub fn finish_progressive(&mut self, host: &mut dyn office_engine::measure::Measurer) {
+        if self.progressive != Progressive::Off {
+            self.progressive = Progressive::Off;
+            self.doc.layout_full(host);
+        }
     }
     /// The word count and tracked changes, read again only after an edit.
     pub fn summary(&self) -> std::cell::Ref<'_, Summary> {
@@ -291,6 +380,37 @@ fn save_reopen_and_external_change() -> Result<()> {
     assert!(tab.save(None).is_err());
     assert!(tab.doc.is_dirty());
     assert_eq!(std::fs::read(path)?, b"newer");
+    Ok(())
+}
+
+#[test]
+fn a_long_document_opens_its_first_blocks_then_the_rest() -> Result<()> {
+    let mut v = WordView::blank();
+    for i in 0..400 {
+        if i > 0 {
+            v.enter();
+        }
+        v.insert_text(&format!("Paragraph {i} with a few words to fill the line."));
+    }
+    let bytes = v.save()?;
+    let mut host = office_engine::measure::FixedMeasurer::default();
+    let mut full = Tab::from_bytes(Path::new("long.docx"), bytes.clone().into())?;
+    full.finish_progressive(&mut host);
+    let pages = full.doc.page_count();
+    let mut t = Tab::from_bytes(Path::new("long.docx"), bytes.into())?;
+    assert_eq!(t.progressive, Progressive::Waiting);
+    assert!(t.lay_out(&mut host));
+    assert!(t.doc.page_count() < pages);
+    // An edit before the rest is laid out lays it out at the next frame.
+    t.stamp();
+    t.doc.insert_text("x");
+    assert!(!t.lay_out(&mut host));
+    assert_eq!(t.progressive, Progressive::Off);
+    assert_eq!(t.doc.page_count(), pages);
+    // A short document lays out at once.
+    let mut short = Tab::blank();
+    short.doc.insert_text("short");
+    assert!(!short.lay_out(&mut host));
     Ok(())
 }
 

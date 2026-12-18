@@ -11,6 +11,29 @@ pub struct Preferences {
     pub history: bool,
     #[serde(default)]
     pub shortcuts: std::collections::BTreeMap<String, String>,
+    /// Word's typewriter scrolling, remembered as on main.
+    #[serde(default)]
+    pub typewriter: bool,
+    /// Focus mode dims all but the caret's paragraph. On by default, as on main.
+    #[serde(default = "on")]
+    pub focus_dim: bool,
+    /// The document inspector's block order and hidden blocks, as main's Settings.
+    #[serde(default)]
+    pub inspector: crate::ui::word_inspector::Blocks,
+    /// Autosave after edits, as main's Settings: on, and the delay in seconds.
+    #[serde(default = "on")]
+    pub autosave: bool,
+    #[serde(default = "three")]
+    pub autosave_delay: u64,
+    /// Documents show their real page colors in dark mode.
+    #[serde(default)]
+    pub real_pages: bool,
+}
+fn three() -> u64 {
+    3
+}
+fn on() -> bool {
+    true
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -19,6 +42,12 @@ impl Default for Preferences {
             panels: [true, true],
             history: true,
             shortcuts: Default::default(),
+            typewriter: false,
+            focus_dim: true,
+            inspector: Default::default(),
+            autosave: true,
+            autosave_delay: 3,
+            real_pages: false,
         }
     }
 }

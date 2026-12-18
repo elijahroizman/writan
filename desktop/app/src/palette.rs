@@ -230,6 +230,20 @@ impl Workspace {
                 cmd("Replace", "Replace", "Search", &format!("{modifier}H"));
                 cmd("Check spelling", "Check spelling", "Search", "");
                 cmd("Check layout", "Check layout", "Search", "");
+                // Main's Word commands.
+                cmd("Link", "Link", "Link", &format!("{modifier}Shift+K"));
+                let add_comment =
+                    super::shortcuts::hint(&self.prefs.shortcuts, "Comment").unwrap_or_default();
+                cmd("Add comment", "Comment", "MessageSquarePlus", &add_comment);
+                cmd("Header", "Header", "PanelTop", "");
+                cmd("Footer", "Footer", "PanelBottom", "");
+                cmd("Track changes", "Track", "FileText", "");
+                cmd("Show markup", "Show markup", "FileText", "");
+                cmd("Print…", "Print", "FileOutput", &format!("{modifier}P"));
+                // As main, only a file on disk has versions.
+                if tab.path().is_some() {
+                    cmd("Version history", "Version history", "History", "");
+                }
                 cmd("Export PDF", "Export PDF", "FileText", "");
                 cmd("Export text", "Export text", "FileText", "");
                 cmd("Copy as Markdown", "Copy as Markdown", "Copy", "");
@@ -375,6 +389,15 @@ impl Workspace {
         let key = &e.keystroke;
         let primary = key.modifiers.platform || key.modifiers.control;
         if self.dialog.is_some() || self.presentation.is_some() || self.busy {
+            return;
+        }
+        // A Word field (the equation editor, a comment) keeps its keys.
+        if self.word_field_key(key, w, cx) {
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        if self.word_field_open(w, cx) {
             return;
         }
         if self.palette.is_none() {
