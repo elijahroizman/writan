@@ -421,6 +421,14 @@ impl Picture<PictureImage> {
             },
         )
     }
+    /// Whether a form field or text box is being typed in. Autosave and
+    /// recovery copies wait, or save `bytes` without it, since `flush` would
+    /// close it. Ink strokes can still be committed with `flush_ink`.
+    // Autosave and recovery (package C's autosave.rs and recovery.rs) call this.
+    #[allow(dead_code)]
+    pub fn typing(&self) -> bool {
+        self.view.editing.is_some() || self.view.draft.is_some()
+    }
     /// Everything in progress, before a save or a tool change.
     pub fn flush(&mut self, cx: &App) -> Result<()> {
         self.flush_ink()?;
@@ -1756,10 +1764,11 @@ fn highlight_selection(p: &mut Picture<PictureImage>) -> Result<()> {
     let pages = p.selected_boxes();
     p.selection = None;
     let color = p.view.highlight;
-    for (page, boxes) in pages {
-        p.annotate(page, Kind::Highlight { boxes, color })?;
-    }
-    Ok(())
+    let marks = pages
+        .into_iter()
+        .map(|(page, boxes)| (page, Kind::Highlight { boxes, color }))
+        .collect();
+    p.annotate_all(marks)
 }
 
 /// Saves a signature from the pad, then signs the field that was waiting

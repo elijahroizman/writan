@@ -26,6 +26,11 @@ pub trait Surface: Sized {
     fn encoded(ext: &str, data: &[u8]) -> Option<Self> {
         (ext == "png").then(|| Self::png(data.to_vec()))
     }
+    /// The pixels shown, when this surface keeps them decoded, so the next
+    /// edit to a picture starts from them instead of decoding the file.
+    fn pixels(&self) -> Option<image::RgbaImage> {
+        None
+    }
     fn png(data: Vec<u8>) -> Self;
     fn svg(data: Vec<u8>) -> Self;
 }
@@ -74,6 +79,14 @@ impl<T> PageCache<T> {
     }
 }
 
+/// The opened file's bytes, shared with hayro so an unedited PDF is held once.
+struct Shared(Arc<[u8]>);
+impl AsRef<[u8]> for Shared {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 pub struct Picture<S> {
     data: Arc<[u8]>,
     password: String,
@@ -89,6 +102,9 @@ pub struct Picture<S> {
     changes: Vec<Change>,
     undone: Vec<Change>,
     saved: Vec<Change>,
+    // How many of `changes` the picture shown has, so one more edit is drawn
+    // over it instead of over the file decoded again.
+    shown: usize,
     kind: String,
     pub revision: u64,
     pub generation: u64,
@@ -320,12 +336,21 @@ fn repair(data: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn save(mut pdf: lopdf::Document, state: Option<lopdf::EncryptionState>) -> Result<Vec<u8>> {
+// `size` is about how long the result will be. Writing into a buffer of that
+// size keeps a large file from being copied each time a growing buffer doubles.
+fn save(
+    mut pdf: lopdf::Document,
+    state: Option<lopdf::EncryptionState>,
+    size: usize,
+) -> Result<Vec<u8>> {
     if let Some(state) = state {
         pdf.encrypt(&state)?;
     }
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(size + size / 16 + (64 << 10));
     pdf.save_to(&mut out)?;
+    if out.capacity() - out.len() > 1 << 20 {
+        out.shrink_to_fit();
+    }
     Ok(out)
 }
 
@@ -540,7 +565,8 @@ impl<S: Surface> Picture<S> {
     }
     fn open_with(ext: &str, data: Arc<[u8]>, lazy: bool, password: &str) -> Result<Self> {
         let document = if ext == "pdf" {
-            let pdf = Pdf::new_with_password(data.to_vec(), password).map_err(|e| match e {
+            let shared = Arc::new(Shared(data.clone()));
+            let pdf = Pdf::new_with_password(shared, password).map_err(|e| match e {
                 hayro::hayro_syntax::LoadPdfError::Decryption(
                     hayro::hayro_syntax::DecryptionError::PasswordProtected,
                 ) => anyhow::Error::new(OpenError::Password),
@@ -618,6 +644,7 @@ impl<S: Surface> Picture<S> {
             changes: vec![],
             undone: vec![],
             saved: vec![],
+            shown: 0,
             kind: ext.into(),
             revision: 0,
             generation: next_generation(),
@@ -717,8 +744,8 @@ impl<S: Surface> Picture<S> {
         .map_err(anyhow::Error::msg)
     }
     // The original pixels. Only a photo the system decoded (HEIC, AVIF)
-    // keeps them; others decode their file again when an edit needs them,
-    // which holds one copy of the pixels instead of three.
+    // keeps them; others decode their file again when undo needs them,
+    // which holds one copy of the pixels instead of two.
     fn decoded(&self) -> Result<image::RgbaImage> {
         if let Some(source) = &self.source {
             return Ok((**source).clone());
@@ -729,8 +756,17 @@ impl<S: Surface> Picture<S> {
             _ => Ok(decode(&self.data)?.into_rgba8()),
         }
     }
-    /// The picture with every edit made, as pixels.
+    /// The picture with every edit made, as pixels: the ones shown, or the
+    /// file decoded again with the edits replayed over it.
     pub fn raster(&self) -> Result<image::DynamicImage> {
+        if self.shown == self.changes.len()
+            && let Some(pixels) = self.image.pixels()
+        {
+            return Ok(image::DynamicImage::ImageRgba8(pixels));
+        }
+        self.replayed()
+    }
+    fn replayed(&self) -> Result<image::DynamicImage> {
         let mut image = self.decoded()?;
         for change in &self.changes {
             if let Change::Picture(e) = change {
@@ -739,21 +775,30 @@ impl<S: Surface> Picture<S> {
         }
         Ok(image::DynamicImage::ImageRgba8(image))
     }
-    /// The file's bytes with every edit made.
+    /// The file's bytes with every committed edit made. A field or text box
+    /// being typed in isn't in them until `flush` commits it (see `typing`).
     pub fn bytes(&self, ext: &str) -> Result<Vec<u8>> {
+        // The document shown is the edited file itself, parsed.
+        if let Some(pdf) = &self.document {
+            return Ok(pdf.data().as_ref().to_vec());
+        }
         if self.changes.is_empty() {
             return Ok(self.data.to_vec());
         }
-        if self.pdf() {
-            let (mut pdf, state) = load(&self.data, &self.password)?;
-            edit_pages(&mut pdf, &self.changes)?;
-            save(pdf, state)
-        } else {
-            let format = image::ImageFormat::from_extension(ext)
-                .filter(|_| writable(ext))
-                .ok_or_else(|| anyhow::anyhow!("Save a PNG or JPEG copy to keep these edits"))?;
-            crate::image_edit::encode(&self.raster()?.into_rgba8(), format)
+        let format = image::ImageFormat::from_extension(ext)
+            .filter(|_| writable(ext))
+            .ok_or_else(|| anyhow::anyhow!("Save a PNG or JPEG copy to keep these edits"))?;
+        crate::image_edit::encode(&self.raster()?.into_rgba8(), format)
+    }
+    // Replays every edit over the original file. Each edit is quick to replay;
+    // loading and writing the file is what takes the time.
+    fn edited(&self) -> Result<Vec<u8>> {
+        if self.changes.is_empty() {
+            return Ok(self.data.to_vec());
         }
+        let (mut pdf, state) = load(&self.data, &self.password)?;
+        edit_pages(&mut pdf, &self.changes)?;
+        save(pdf, state, self.data.len())
     }
     /// The PDF to print: with every edit, and without the password it was
     /// opened with, so the system viewer prints it without asking again.
@@ -766,7 +811,7 @@ impl<S: Surface> Picture<S> {
             return self.bytes("pdf");
         };
         edit_pages(&mut pdf, &self.changes)?;
-        save(pdf, None)
+        save(pdf, None, self.data.len())
     }
     // Replay edits from the original bytes, even across save. This preserves
     // undo and avoids encoding an already re-encoded JPEG a second time.
@@ -866,7 +911,7 @@ impl<S: Surface> Picture<S> {
         let (mut pdf, state) = load(&self.data, &self.password)?;
         edit_pages(&mut pdf, &self.changes)?;
         crate::flatten::flatten(&mut pdf)?;
-        save(pdf, state)
+        save(pdf, state, self.data.len())
     }
     /// A copy of one page with its annotations and form values.
     pub fn extract(&self, page: usize) -> Result<Vec<u8>> {
@@ -878,7 +923,7 @@ impl<S: Surface> Picture<S> {
             .collect::<Vec<_>>();
         pdf.delete_pages(&others);
         pdf.prune_objects();
-        save(pdf, state)
+        save(pdf, state, self.data.len())
     }
     pub fn annotate(&mut self, page: usize, kind: Kind) -> Result<()> {
         let new = New {
@@ -888,6 +933,34 @@ impl<S: Surface> Picture<S> {
             date: annotation::pdf_date(),
         };
         self.commit(Change::Annotate(page, Arc::new(new)))
+    }
+    /// Several marks made at once, as a highlight across pages, with one
+    /// reload of the document. Each is its own step to undo.
+    pub fn annotate_all(&mut self, marks: Vec<(usize, Kind)>) -> Result<()> {
+        let mut changes = Vec::with_capacity(marks.len());
+        for (page, kind) in marks {
+            let new = New {
+                kind,
+                matrix: self.matrix(page)?,
+                name: annotation::unique_name(),
+                date: annotation::pdf_date(),
+            };
+            changes.push(Change::Annotate(page, Arc::new(new)));
+        }
+        let Some(first) = changes.first() else {
+            return Ok(());
+        };
+        let touched = first.touches();
+        let touched = touched.filter(|t| changes.iter().all(|c| c.touches() == Some(*t)));
+        let before = self.changes.len();
+        self.changes.extend(changes);
+        self.touched = touched;
+        if let Err(e) = self.refresh() {
+            self.changes.truncate(before);
+            return Err(e);
+        }
+        self.undone.clear();
+        Ok(())
     }
     pub fn transform(
         &mut self,
@@ -1022,7 +1095,7 @@ impl<S: Surface> Picture<S> {
     }
     fn refresh(&mut self) -> Result<()> {
         if self.pdf() {
-            let bytes = self.bytes("pdf")?;
+            let bytes = self.edited()?;
             let doc = Pdf::new_with_password(bytes, &self.password)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             let count = doc.pages().len();
@@ -1051,6 +1124,7 @@ impl<S: Surface> Picture<S> {
         } else {
             self.rebuild()?;
         }
+        self.shown = self.changes.len();
         self.revision = self.revision.wrapping_add(1);
         self.generation = next_generation();
         Ok(())
@@ -1068,7 +1142,20 @@ impl<S: Surface> Picture<S> {
             self.dimensions = self.decoded_size()?;
             return Ok(());
         }
-        let image = self.raster()?.into_rgba8();
+        // One edit more than the picture shown: draw it over those pixels.
+        // Decoding a 12-megapixel JPEG takes about 200 ms, a stroke 2 ms.
+        let next = match self.changes.last() {
+            Some(Change::Picture(e)) if self.shown + 1 == self.changes.len() => self
+                .image
+                .pixels()
+                .map(|shown| e.apply(shown))
+                .transpose()?,
+            _ => None,
+        };
+        let image = match next {
+            Some(image) => image,
+            None => self.replayed()?.into_rgba8(),
+        };
         self.dimensions = image.dimensions();
         self.image = S::rgba(image)?;
         Ok(())
@@ -1233,6 +1320,9 @@ mod tests {
         }
         fn svg(data: Vec<u8>) -> Self {
             data
+        }
+        fn pixels(&self) -> Option<image::RgbaImage> {
+            decode(self).ok().map(|i| i.into_rgba8())
         }
     }
     fn png(im: image::RgbImage) -> Vec<u8> {

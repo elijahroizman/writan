@@ -41,6 +41,17 @@ impl Surface for PictureImage {
             image,
         )]))))
     }
+    fn pixels(&self) -> Option<image::RgbaImage> {
+        let Self::Page(page) = self else {
+            return None;
+        };
+        let size = page.size(0);
+        let mut bytes = page.as_bytes(0)?.to_vec();
+        for pixel in bytes.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2)
+        }
+        image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, bytes)
+    }
     fn page(pixmap: hayro::vello_cpu::Pixmap) -> Result<Self> {
         let (width, height) = (pixmap.width() as u32, pixmap.height() as u32);
         // PDF pages are composited onto opaque white. GPUI takes BGRA.
