@@ -6,7 +6,7 @@
 
 use crate::tex_commands::{COMMANDS, ENVIRONMENTS};
 use gpui::{App, Context, Task, Window};
-use gpui_base::input::{CompletionProvider, EditorState, InputEdit, Rope};
+use gpui_base::input::{CompletionProvider, EditorState, InputEdit, Rope, RopeExt};
 use lsp_types::{
     CompletionContext, CompletionItem, CompletionResponse, CompletionTextEdit, Position, TextEdit,
 };
@@ -283,11 +283,30 @@ fn argument_of<'a>(before: &'a str, names: &[&str], optional: bool) -> Option<&'
         .then_some(typed)
 }
 
-/// What to offer for the text before the cursor on its line: where the
-/// replaced text starts, in bytes back from the cursor, and the options.
-pub fn complete(text: &str, offset: usize) -> Option<(usize, Vec<Pick>)> {
-    let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
-    let before = &text[line_start..offset];
+const LABELS: [&str; 8] = [
+    "ref", "eqref", "pageref", "autoref", "nameref", "cref", "Cref", "vref",
+];
+const CITES: [&str; 7] = [
+    "cite",
+    "citep",
+    "citet",
+    "parencite",
+    "textcite",
+    "autocite",
+    "nocite",
+];
+
+/// What the text before the cursor on its line asks for, and how many bytes
+/// back from the cursor the replaced text starts.
+#[derive(Debug, PartialEq)]
+enum Ask {
+    Environment { back: usize, closing: bool },
+    Label(usize),
+    Cite(usize),
+    Command(usize),
+}
+
+fn ask(before: &str) -> Option<Ask> {
     if in_comment(before) {
         return None;
     }
@@ -299,45 +318,25 @@ pub fn complete(text: &str, offset: usize) -> Option<(usize, Vec<Pick>)> {
     let head = &before[..before.len() - env_typed];
     for (lead, closing) in [("\\begin{", false), ("\\end{", true)] {
         if head.ends_with(lead) {
-            let line = &text[line_start..];
-            let indent = &line[..line.len() - line.trim_start().len()];
-            let indent = &indent[..indent.find('\n').unwrap_or(indent.len())];
-            return Some((
-                env_typed,
-                LATEX_ENVIRONMENTS
-                    .iter()
-                    .map(|e| environment_option(e, closing, indent))
-                    .collect(),
-            ));
+            return Some(Ask::Environment {
+                back: env_typed,
+                closing,
+            });
         }
     }
-    const LABELS: [&str; 8] = [
-        "ref", "eqref", "pageref", "autoref", "nameref", "cref", "Cref", "vref",
-    ];
     if let Some(typed) = argument_of(before, &LABELS, false)
         && !typed.contains(['}'])
         && !typed.contains(char::is_whitespace)
     {
-        let labels = arguments(text, "\\label", false);
-        return (!labels.is_empty()).then_some((typed.len(), labels));
+        return Some(Ask::Label(typed.len()));
     }
-    const CITES: [&str; 7] = [
-        "cite",
-        "citep",
-        "citet",
-        "parencite",
-        "textcite",
-        "autocite",
-        "nocite",
-    ];
     if let Some(typed) = argument_of(before, &CITES, true)
         && !typed.contains('}')
     {
         let last = typed.rsplit(',').next().unwrap_or(typed);
         let key = last.trim_start();
         if !key.contains(char::is_whitespace) {
-            let cites = arguments(text, "\\bibitem", true);
-            return (!cites.is_empty()).then_some((key.len(), cites));
+            return Some(Ask::Cite(key.len()));
         }
     }
     let star = usize::from(before.ends_with('*'));
@@ -356,12 +355,41 @@ pub fn complete(text: &str, offset: usize) -> Option<(usize, Vec<Pick>)> {
         .rev()
         .take_while(|b| **b == b'\\')
         .count();
-    if slashes % 2 == 0 {
-        return None;
+    (slashes % 2 == 1).then_some(Ask::Command(before.len() - start + 1))
+}
+
+/// What to offer for the text before the cursor on its line: where the
+/// replaced text starts, in bytes back from the cursor, and the options.
+pub fn complete(text: &str, offset: usize) -> Option<(usize, Vec<Pick>)> {
+    let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let before = &text[line_start..offset];
+    match ask(before)? {
+        Ask::Environment { back, closing } => {
+            let line = &text[line_start..];
+            let indent = &line[..line.len() - line.trim_start().len()];
+            let indent = &indent[..indent.find('\n').unwrap_or(indent.len())];
+            Some((
+                back,
+                LATEX_ENVIRONMENTS
+                    .iter()
+                    .map(|e| environment_option(e, closing, indent))
+                    .collect(),
+            ))
+        }
+        Ask::Label(back) => {
+            let labels = arguments(text, "\\label", false);
+            (!labels.is_empty()).then_some((back, labels))
+        }
+        Ask::Cite(back) => {
+            let cites = arguments(text, "\\bibitem", true);
+            (!cites.is_empty()).then_some((back, cites))
+        }
+        Ask::Command(back) => {
+            let mut options = COMMAND_OPTIONS.clone();
+            options.extend(own_commands(text));
+            Some((back, options))
+        }
     }
-    let mut options = COMMAND_OPTIONS.clone();
-    options.extend(own_commands(text));
-    Some((before.len() - start + 1, options))
 }
 
 /// The options that match what's typed, best first, as CodeMirror ranks them:
@@ -413,10 +441,19 @@ pub struct Snippet {
 pub struct Completion {
     /// What the last list offered, to know a pick when it lands.
     offered: RefCell<Vec<Pick>>,
+    /// The text after the last edit. The editor asks whether to suggest
+    /// before it reports the edit, so this is the text the typing went into.
+    text: RefCell<Rope>,
     pub snippet: RefCell<Snippet>,
 }
 
 impl Completion {
+    pub fn new(text: Rope) -> Self {
+        Self {
+            text: RefCell::new(text),
+            ..Default::default()
+        }
+    }
     /// After an edit: a pick puts the cursor in its first field; typing moves the fields along.
     pub fn edited(
         &self,
@@ -441,6 +478,7 @@ impl Completion {
         let Some((edit, text)) = edits.last() else {
             return;
         };
+        *self.text.borrow_mut() = text.clone();
         if edit.new_end_byte <= edit.start_byte + 1 {
             return;
         }
@@ -528,10 +566,16 @@ impl CompletionProvider for Provider {
         Task::ready(Ok(CompletionResponse::Array(items)))
     }
 
-    fn is_completion_trigger(&self, _offset: usize, new_text: &str, _cx: &mut App) -> bool {
-        let mut chars = new_text.chars();
-        matches!((chars.next(), chars.next()), (Some(c), None)
-            if c.is_ascii_alphanumeric() || matches!(c, '\\' | '@' | '*' | '{' | ',' | ':' | '-' | '_'))
+    /// Typing asks for suggestions only where main's would show some, so
+    /// plain prose doesn't redraw the editor for an empty list each keystroke.
+    fn is_completion_trigger(&self, offset: usize, new_text: &str, _cx: &mut App) -> bool {
+        let text = self.0.text.borrow();
+        if offset > text.len() {
+            return true;
+        }
+        let start = text.line_start_offset(text.offset_to_point(offset).row);
+        let before = format!("{}{new_text}", text.slice(start..offset));
+        ask(&before).is_some()
     }
 }
 
@@ -604,5 +648,10 @@ mod tests {
         assert!(complete("50\\% \\fr", 8).is_some());
         assert!(complete("a\\\\fr", 5).is_none());
         assert!(complete("no labels \\ref{", 15).is_none());
+        // Typing asks only where a list would show.
+        assert_eq!(ask("plain prose"), None);
+        assert_eq!(ask("\\se"), Some(Ask::Command(3)));
+        assert_eq!(ask("\\cite[p]{a,b"), Some(Ask::Cite(1)));
+        assert!(ask("\\begin{it").is_some() && ask("% \\se").is_none());
     }
 }

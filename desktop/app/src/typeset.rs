@@ -204,7 +204,7 @@ impl Drop for Typeset {
 impl Typeset {
     pub fn new(state: &Entity<EditorState>, w: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let key = format!("{}-{}", std::process::id(), state.entity_id().as_u64());
-        let completion = Rc::new(Completion::default());
+        let completion = Rc::new(Completion::new(state.read(cx).text().clone()));
         let spelling = Rc::new(crate::tex_prose::TexSpelling::default());
         state.update(cx, |e, cx| {
             e.set_highlighter_factory(
