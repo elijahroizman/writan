@@ -1268,3 +1268,113 @@ mod tests {
         assert!(same(&again, &again.clone()));
     }
 }
+
+#[cfg(test)]
+mod samples {
+    use super::*;
+    use office_engine::measure::FixedMeasurer;
+
+    // Real and hostile decks from tests/: every check fix, a crop, a chart
+    // edit, a transition, a table and a slide restored from an older copy,
+    // and the deck still saves and reopens. WRITAN_ROUNDTRIP_OUT keeps the
+    // saved decks, to open them in LibreOffice.
+    #[::core::prelude::v1::test]
+    fn the_new_slide_features_round_trip_on_the_sample_decks() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/stress");
+        let keep = std::env::var_os("WRITAN_ROUNDTRIP_OUT").map(std::path::PathBuf::from);
+        let mut paths: Vec<_> = std::fs::read_dir(root.join("samples"))
+            .unwrap()
+            .filter_map(|e| Some(e.ok()?.path()))
+            .collect();
+        if let Ok(dir) = std::fs::read_dir(root.join("perf/generated")) {
+            paths.extend(dir.filter_map(|e| Some(e.ok()?.path())));
+        }
+        let mut done = 0;
+        for path in paths {
+            if path.extension().is_none_or(|e| e != "pptx") {
+                continue;
+            }
+            let Ok(original) = std::fs::read(&path) else {
+                continue;
+            };
+            let Ok(mut v) = SlidesView::open(&original) else {
+                continue;
+            };
+            let host = &mut FixedMeasurer::default();
+            let mut styles = Vec::new();
+            let count = v.slides().len();
+            // Large decks: their first slides are enough.
+            let found = check(&mut v, host, &mut styles, &[]);
+            for p in found.iter().take(20) {
+                p.fix(&mut v, host, &mut styles);
+            }
+            for i in 0..count.min(6) {
+                v.set_active(i);
+                let els = v.elements(host, i);
+                for e in flat(&els) {
+                    let Ok(id) = e.id.parse::<u32>() else {
+                        continue;
+                    };
+                    if e.kind == "image"
+                        && e.rotation == 0.
+                        && !e.flip_horizontal
+                        && !e.flip_vertical
+                    {
+                        v.select_frames(vec![id]);
+                        if let Ok(mut c) = crate::slides_crop::Crop::start(&mut v, host) {
+                            let f = c.frame;
+                            c.press((f.x + f.w, f.y + f.h / 2.), 1.);
+                            c.drag((f.x + f.w * 0.8, f.y), 1.);
+                            c.finish(&mut v);
+                        }
+                    }
+                    if e.chart.is_some() {
+                        v.select_frames(vec![id]);
+                        let _ = crate::slides::edit_chart(
+                            &mut v,
+                            id,
+                            0,
+                            crate::slides::ChartCell::Title,
+                            "",
+                            "Edited",
+                        );
+                        let _ = crate::slides::edit_chart(
+                            &mut v,
+                            id,
+                            0,
+                            crate::slides::ChartCell::Value(0),
+                            "",
+                            "42",
+                        );
+                    }
+                }
+                let kind = ["push", "circle", "dissolve", "flip", "cube"][i % 5];
+                crate::slides::tests::exec(&mut v, crate::slides::SlideCmd::Transition(kind))
+                    .unwrap();
+            }
+            v.set_active(0);
+            v.select_frames(vec![]);
+            crate::slides::tests::exec(
+                &mut v,
+                crate::slides::SlideCmd::InsertTableOf { rows: 4, cols: 3 },
+            )
+            .unwrap();
+            // Slide 1 back as it was in the file.
+            if let Some(part) = v.slide_id(0) {
+                let _ = v.restore_slide(&original, &part);
+            }
+            let bytes = v
+                .save()
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let back =
+                SlidesView::open(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert_eq!(back.slides().len(), count, "{}", path.display());
+            if let Some(dir) = &keep {
+                std::fs::create_dir_all(dir).unwrap();
+                std::fs::write(dir.join(path.file_name().unwrap()), &bytes).unwrap();
+            }
+            done += 1;
+        }
+        assert!(done >= 4, "{done}");
+    }
+}

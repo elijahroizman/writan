@@ -274,9 +274,12 @@ impl Native {
             scale: self.zoom,
         };
         let (w, h) = v.size();
+        let fit = ((width - 72.) / w).min((height - 80.) / h).clamp(0.05, 4.);
         if self.fit {
-            self.zoom = ((width - 72.) / w).min((height - 80.) / h).clamp(0.1, 4.)
+            self.zoom = fit
         }
+        self.slides.fit_zoom = fit;
+        self.slides.view = (width, height);
         let z = self.zoom;
         p.scale = z;
         let dx = ((width / z - w) / 2.).max(0.);
@@ -397,6 +400,41 @@ impl Native {
         painter.rect(0., 0., scene.width, scene.height, rgb(0xffffff));
         painter.items(&scene.items, &self.styles, &deck.doc);
     }
+}
+
+/// Main's zoom steps, relative to fitting the slide in the window.
+pub const ZOOM_STEPS: [f64; 15] = [
+    0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1., 1.1, 1.25, 1.5, 1.75, 2., 2.5, 3., 4.,
+];
+
+/// The zoom relative to fitting the slide, as main's readout shows it.
+pub fn relative_zoom(n: &Native) -> f64 {
+    if n.fit {
+        1.
+    } else {
+        n.zoom / n.slides.fit_zoom.max(0.01)
+    }
+}
+
+/// Zooms a step in or out, keeping the middle of the view where it is.
+pub fn zoom_step(n: &mut Native, zoom_in: bool) {
+    let now = relative_zoom(n);
+    let next = if zoom_in {
+        ZOOM_STEPS.iter().copied().find(|z| *z > now + 0.001)
+    } else {
+        ZOOM_STEPS.iter().rev().copied().find(|z| *z < now - 0.001)
+    };
+    let Some(next) = next else { return };
+    let fit = n.slides.fit_zoom.max(0.01);
+    let (vw, vh) = n.slides.view;
+    let old = n.zoom;
+    let new = fit * next;
+    // The slide point in the middle of the view stays there.
+    let middle = |offset: f64, view: f64| offset + view / old / 2.;
+    let (mx, my) = (middle(n.offset.0, vw), middle(n.offset.1, vh));
+    n.zoom = new;
+    n.fit = (next - 1.).abs() < 1e-9;
+    n.offset = ((mx - vw / new / 2.).max(0.), (my - vh / new / 2.).max(0.));
 }
 
 pub fn to_slide(t: &TextOverlay, x: f64, y: f64) -> (f64, f64) {
@@ -587,10 +625,12 @@ impl Workspace {
                 if let Some(t) = a.tabs.get_mut(a.active).and_then(File::native) {
                     let delta = e.delta.pixel_delta(px(32.));
                     if e.modifiers.control || e.modifiers.platform {
-                        // Pinch or Ctrl-scroll zooms, as main's usePinchZoom does.
+                        // Pinch or Ctrl-scroll zooms, as main's usePinchZoom does,
+                        // from a quarter to four times the fitted size.
                         let step = (-f32::from(delta.y) as f64 / 400.).clamp(-0.25, 0.25);
+                        let fit = t.slides.fit_zoom.max(0.01);
                         t.fit = false;
-                        t.zoom = (t.zoom * (1. + step)).clamp(0.25, 4.);
+                        t.zoom = (t.zoom * (1. + step)).clamp(fit * 0.25, fit * 4.);
                     } else {
                         t.offset.0 -= f32::from(delta.x) as f64 / t.zoom;
                         t.offset.1 -= f32::from(delta.y) as f64 / t.zoom;
@@ -786,6 +826,27 @@ mod tests {
         drag(&mut v, host, &mut g, (c.0 + 200., c.1), true);
         release(&mut v, host, g);
         assert_eq!(v.selected_boxes(host)[0].1.rot.round(), 90.);
+    }
+
+    #[::core::prelude::v1::test]
+    fn zoom_steps_follow_main_and_fit_is_one_hundred_percent() {
+        let mut file = crate::slides::tests::native(SlidesView::blank());
+        let n = file.native().unwrap();
+        n.slides.fit_zoom = 0.5;
+        n.slides.view = (1000., 600.);
+        n.fit = true;
+        zoom_step(n, true);
+        assert!((relative_zoom(n) - 1.1).abs() < 1e-9 && !n.fit);
+        zoom_step(n, false);
+        assert!(n.fit && relative_zoom(n) == 1.);
+        for _ in 0..20 {
+            zoom_step(n, false)
+        }
+        assert!((relative_zoom(n) - 0.25).abs() < 1e-9);
+        for _ in 0..20 {
+            zoom_step(n, true)
+        }
+        assert!((relative_zoom(n) - 4.).abs() < 1e-9);
     }
 
     #[::core::prelude::v1::test]

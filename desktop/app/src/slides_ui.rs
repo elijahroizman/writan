@@ -225,7 +225,7 @@ impl Workspace {
         w.set_window_title(&format!("{} — Writan", tab.title()));
         let File::Other(n) = tab else { unreachable!() };
         let notes_open = n.notes.open(w);
-        let (fit, zoom) = (n.fit, n.zoom);
+        let zoom = crate::slides_canvas::relative_zoom(n);
         let context = n.slides.context;
         let picked = n.slides.picked.clone();
         let strip_drag = n.slides.strip_drag;
@@ -326,13 +326,13 @@ impl Workspace {
             .child(spacer())
             .child(stool_if("Undo", "Undo2", SlideCmd::Undo, false, can_undo, cx).flex_none())
             .child(stool_if("Redo", "Redo2", SlideCmd::Redo, false, can_redo, cx).flex_none())
-            .child(tool("Minus", "Minus", cx))
-            .child(button("Fit", cx).child(if fit {
-                "Fit".to_owned()
-            } else {
-                format!("{:.0}%", zoom * 100.)
-            }))
-            .child(tool("Plus", "Plus", cx))
+            .child(tool("Minus", "Minus", cx).when(zoom <= 0.251, |b| b.opacity(0.35)))
+            .child(
+                button("Fit", cx)
+                    .px(px(6.))
+                    .child(format!("{:.0}%", zoom * 100.)),
+            )
+            .child(tool("Plus", "Plus", cx).when(zoom >= 3.999, |b| b.opacity(0.35)))
             .child(
                 stool(
                     "Speaker notes",
@@ -2045,11 +2045,13 @@ impl Workspace {
         }
         match menu {
             SlideMenu::NewSlide => {
-                // Starters are offered until a design theme brings its own layouts.
-                let themed = v
-                    .layout_infos()
-                    .iter()
-                    .any(|l| l.path.contains("writan-design"));
+                // As main: starters until a design theme brings its own
+                // layouts, then the deck's layouts when it has several.
+                let layouts = v.layout_infos();
+                let design = |p: &str| p.starts_with("ppt/writan-design/");
+                let default = |p: &str| p.starts_with("ppt/writan-design/default/");
+                let themed = layouts.len() > 1
+                    && layouts.iter().any(|l| design(&l.path) && !default(&l.path));
                 if !themed {
                     for (id, label) in TEMPLATES {
                         list = list.child(entry(
@@ -2059,12 +2061,17 @@ impl Workspace {
                         ));
                     }
                 }
-                for info in v.layout_infos() {
-                    list = list.child(entry(
-                        format!("New {}", info.path),
-                        info.name.clone(),
-                        SlideCmd::NewFromLayout(info.path.clone()),
-                    ));
+                if layouts.len() > 1 {
+                    for (i, info) in layouts.iter().filter(|l| !default(&l.path)).enumerate() {
+                        if i == 0 && !themed {
+                            list = list.child(div().h(px(1.)).my(px(3.)).bg(rgba(0x00000014)));
+                        }
+                        list = list.child(entry(
+                            format!("New {}", info.path),
+                            info.name.clone(),
+                            SlideCmd::NewFromLayout(info.path.clone()),
+                        ));
+                    }
                 }
             }
             SlideMenu::Shape => {

@@ -492,6 +492,9 @@ pub struct SlideUi {
     pub chart_names: Vec<String>,
     /// The chart value being edited in place.
     pub editing: Option<(ChartCell, Entity<InputState>, Subscription)>,
+    /// The zoom that fits the slide in the view, and the view's size, from the last paint.
+    pub fit_zoom: f64,
+    pub view: (f64, f64),
     /// When the transition preview started, and for which slide.
     pub preview: Option<(usize, std::time::Instant)>,
 }
