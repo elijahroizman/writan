@@ -17,6 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// How long the pages stand still before reading goes on.
+const STILL: Duration = Duration::from_millis(1500);
 /// Pages checked for scans in one background batch.
 const CHECK_BATCH: usize = 16;
 /// Recognized text kept for one document.
@@ -445,6 +447,14 @@ impl Workspace {
             // The pages on screen are drawn first.
             executor.timer(Duration::from_millis(800)).await;
             loop {
+                // Reading waits while the pages scroll, so drawing them comes first.
+                let Ok(still) = this.update(cx, |a, _| a.pdf_still()) else {
+                    return;
+                };
+                if still < STILL {
+                    executor.timer(STILL - still).await;
+                    continue;
+                }
                 let Ok(next) = this.update(cx, |a, _| a.ocr_next(id)) else {
                     return;
                 };
@@ -486,6 +496,12 @@ impl Workspace {
                 cx.notify();
             });
         }));
+    }
+    fn pdf_still(&self) -> Duration {
+        match self.tabs.get(self.active) {
+            Some(File::Other(n)) => n.pages.as_ref().map_or(STILL, |p| p.still()),
+            _ => STILL,
+        }
     }
     fn picture_by_id(
         &mut self,

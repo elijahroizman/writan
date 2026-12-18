@@ -22,6 +22,60 @@ struct Layout {
     rules: Vec<Value>,
     boxes: Vec<Value>,
     images: Vec<Rect>,
+    /// Shapes that are neither lines nor boxes: parts of charts and diagrams.
+    drawings: Vec<Rect>,
+}
+
+/// Groups drawn shapes that touch into drawings, and keeps those with
+/// little text inside, as main takes a chart or diagram as a picture.
+fn figures(shapes: &[Rect], page: Rect, fragments: &[Value]) -> Vec<Rect> {
+    let mut groups: Vec<Rect> = vec![];
+    for s in shapes.iter().take(4000) {
+        let mut r = s.inflate(6., 6.);
+        // Merge every group this one touches, until none is left.
+        loop {
+            let before = groups.len();
+            groups.retain(|g| {
+                if g.intersect(r).area() > 0. || (g.overlaps(r)) {
+                    r = r.union(*g);
+                    false
+                } else {
+                    true
+                }
+            });
+            if groups.len() == before {
+                break;
+            }
+        }
+        groups.push(r);
+    }
+    let text_in = |g: &Rect| {
+        fragments
+            .iter()
+            .filter(|f| {
+                let n = |k: &str| f[k].as_f64().unwrap_or(0.);
+                let (cx, cy) = (n("x") + n("w") / 2., n("y") + n("h") / 2.);
+                g.contains(hayro::kurbo::Point::new(cx, cy))
+            })
+            .map(|f| {
+                f["spans"].as_array().map_or(0, |s| {
+                    s.iter()
+                        .map(|s| s["text"].as_str().unwrap_or("").trim().len())
+                        .sum()
+                })
+            })
+            .sum::<usize>()
+    };
+    groups
+        .into_iter()
+        .map(|g| g.inflate(-6., -6.).intersect(page))
+        .filter(|g| {
+            g.width() >= 24.
+                && g.height() >= 24.
+                && g.area() < page.area() * 0.75
+                && text_in(g) < (g.area() / 400.).max(40.) as usize
+        })
+        .collect()
 }
 
 /// How a run of text is drawn, for Word.
@@ -162,9 +216,44 @@ fn hex([r, g, b, _]: [u8; 4]) -> String {
     format!("{r:02X}{g:02X}{b:02X}")
 }
 
+/// A glyph's text, kept inline when short, so reading a page allocates once
+/// per page rather than once per glyph.
+#[derive(Clone, PartialEq)]
+enum Text {
+    Inline([u8; 14], u8),
+    Heap(Box<str>),
+}
+impl Text {
+    fn new(s: &str) -> Self {
+        if s.len() <= 14 {
+            let mut buf = [0; 14];
+            buf[..s.len()].copy_from_slice(s.as_bytes());
+            Self::Inline(buf, s.len() as u8)
+        } else {
+            Self::Heap(s.into())
+        }
+    }
+}
+impl std::ops::Deref for Text {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self {
+            // Built from a &str, so the bytes are UTF-8.
+            Self::Inline(buf, len) => std::str::from_utf8(&buf[..*len as usize]).unwrap_or(""),
+            Self::Heap(s) => s,
+        }
+    }
+}
+
 /// One glyph of a page's text, in content order.
 struct Letter {
-    text: String,
+    text: Text,
+    /// Whether its text has right-to-left letters, is all CJK, is all space,
+    /// or is all space and punctuation, worked out once.
+    rtl: bool,
+    cjk: bool,
+    space: bool,
+    mark: bool,
     /// Its box on the page as shown, in points.
     rect: [f32; 4],
     /// Where it starts and ends along its line, and its baseline across it.
@@ -197,18 +286,33 @@ fn cjk(c: char) -> bool {
 #[derive(Default)]
 struct Plain {
     letters: Vec<Letter>,
+    /// Where the last run's glyphs start and end, where this run's start,
+    /// and how many glyphs this run has drawn so far.
+    last_run: (usize, usize),
+    run_start: usize,
+    in_run: usize,
 }
 impl Plain {
+    fn begin_run(&mut self) {
+        if self.letters.len() > self.run_start {
+            self.last_run = (self.run_start, self.letters.len());
+        }
+        self.run_start = self.letters.len();
+        self.in_run = 0;
+    }
     fn push(&mut self, letter: Letter) {
-        // A glyph drawn again over itself, as for fake bold or a shadow,
-        // reads once.
-        let close = |l: &Letter| {
-            l.text == letter.text
-                && (l.u0 - letter.u0).abs() < letter.size * 0.2
-                && (l.v - letter.v).abs() < letter.size * 0.2
-                && (l.angle - letter.angle).abs() < 1.
-        };
-        if self.letters.iter().rev().take(64).any(close) {
+        // A run drawn again over the last one, as for fake bold or a shadow,
+        // reads once: each glyph is checked against the one drawn at the
+        // same place in the last run.
+        let k = self.in_run;
+        self.in_run += 1;
+        let (start, end) = self.last_run;
+        if let Some(l) = self.letters[start..end].get(k)
+            && (l.u0 - letter.u0).abs() < letter.size * 0.2
+            && (l.v - letter.v).abs() < letter.size * 0.2
+            && (l.angle - letter.angle).abs() < 1.
+            && l.text == letter.text
+        {
             return;
         }
         self.letters.push(letter);
@@ -221,7 +325,7 @@ impl Plain {
             let joins = lines.last().and_then(|line| line.last()).is_some_and(|&j| {
                 let p = &self.letters[j];
                 let size = p.size.max(l.size);
-                let gap = if l.text.chars().any(rtl) || p.text.chars().any(rtl) {
+                let gap = if l.rtl || p.rtl {
                     (l.u0 - p.u1).abs().min((p.u0 - l.u1).abs())
                 } else {
                     l.u0 - p.u1
@@ -229,10 +333,7 @@ impl Plain {
                 // A mark or space drawn back at the other end of its line,
                 // as a right-to-left paragraph puts a sentence's full stop,
                 // stays on the line.
-                let mark = l
-                    .text
-                    .chars()
-                    .all(|c| c.is_whitespace() || c.is_ascii_punctuation());
+                let mark = l.mark;
                 (p.v - l.v).abs() <= size * 0.55
                     && (p.angle - l.angle).abs() <= 1.
                     && gap <= size * GAP_SPLIT
@@ -249,7 +350,7 @@ impl Plain {
     // reads from the right, with runs of Latin letters and digits kept left
     // to right inside it.
     fn order(&self, mut line: Vec<usize>) -> Vec<usize> {
-        if !line.iter().any(|&i| self.letters[i].text.chars().any(rtl)) {
+        if !line.iter().any(|&i| self.letters[i].rtl) {
             return line;
         }
         line.sort_by(|&a, &b| self.letters[b].u0.total_cmp(&self.letters[a].u0));
@@ -380,13 +481,13 @@ impl Plain {
         // Lines in reading order, split where a gap is wider than 0.8 of the
         // font size, as main joins characters into fragments.
         for line in self.lines() {
-            let rtl_line = line.iter().any(|&i| self.letters[i].text.chars().any(rtl));
+            let rtl_line = line.iter().any(|&i| self.letters[i].rtl);
             let mut frag: Option<Frag> = None;
             let mut pending = false;
             let mut previous: Option<&Letter> = None;
             for i in self.order(line) {
                 let l = &self.letters[i];
-                if l.text.chars().all(char::is_whitespace) {
+                if l.space {
                     pending = true;
                     continue;
                 }
@@ -404,14 +505,13 @@ impl Plain {
                         .map_or(a.round(), |q| q % 360.)
                 };
                 let gap = previous.map(|p| {
-                    if p.text.chars().any(rtl) || l.text.chars().any(rtl) {
+                    if p.rtl || l.rtl {
                         p.u0 - l.u1
                     } else {
                         l.u0 - p.u1
                     }
                 });
-                let cjk_pair =
-                    previous.is_some_and(|p| p.text.chars().all(cjk) && l.text.chars().all(cjk));
+                let cjk_pair = previous.is_some_and(|p| p.cjk && l.cjk);
                 previous = Some(l);
                 let baseline = l.origin.1;
                 match frag.as_mut() {
@@ -479,7 +579,7 @@ impl Plain {
                             ocr: st.ocr,
                             angle,
                             spans: vec![Span {
-                                text: l.text.clone(),
+                                text: l.text.to_string(),
                                 x0: r[0],
                                 x1: r[2],
                                 baseline,
@@ -532,11 +632,11 @@ impl Plain {
             for i in line {
                 let l = &self.letters[i];
                 if let Some(p) = previous {
-                    let back = l.text.chars().any(rtl) || p.text.chars().any(rtl);
+                    let back = l.rtl || p.rtl;
                     let gap = if back { p.u0 - l.u1 } else { l.u0 - p.u1 };
                     let spaced = text.ends_with(char::is_whitespace)
                         || l.text.starts_with(char::is_whitespace)
-                        || (p.text.chars().all(cjk) && l.text.chars().all(cjk));
+                        || (p.cjk && l.cjk);
                     if gap > p.size.max(l.size) * GAP_SPACE && !spaced {
                         text.push(' ');
                     }
@@ -560,6 +660,7 @@ impl<'a> pdf::Device<'a> for Layout {
         let Some(plain) = self.plain.as_mut() else {
             return;
         };
+        plain.begin_run();
         // One style for the run, from its font and paint.
         let style = if self.word {
             let font = run.glyphs().iter().find_map(|g| match &**g {
@@ -606,6 +707,8 @@ impl<'a> pdf::Device<'a> for Layout {
         } else {
             0
         };
+        // A run's glyphs share a direction, so its angle is worked out once.
+        let mut turn = (f64::NAN, f64::NAN, 0., 1., 0.);
         for glyph in run.glyphs() {
             let [a, b, c, d, x, y] = (props.transform * glyph.transform()).as_coeffs();
             // The interpreter normalizes font outlines to 1000 units per em.
@@ -616,10 +719,15 @@ impl<'a> pdf::Device<'a> for Layout {
             if ![x, y, size, a, b].iter().all(|n| n.is_finite()) {
                 continue;
             }
-            let angle = -b.atan2(a).to_degrees();
-            let s = match unicode {
-                BfString::Char(ch) => ch.to_string(),
-                BfString::String(s) => s.to_string(),
+            if (turn.0, turn.1) != (a, b) {
+                let angle = -b.atan2(a);
+                turn = (a, b, angle.to_degrees(), angle.cos(), angle.sin());
+            }
+            let (angle, cos, sin) = (turn.2, turn.3, turn.4);
+            let mut one = [0; 4];
+            let s: &str = match &unicode {
+                BfString::Char(ch) => ch.encode_utf8(&mut one),
+                BfString::String(s) => s,
             };
             if s.is_empty() || s.chars().all(|c| c.is_control()) {
                 continue;
@@ -630,8 +738,7 @@ impl<'a> pdf::Device<'a> for Layout {
             })
             .unwrap_or(500.) as f64;
             let g = crate::pdf_selection::Glyph::new(0..0, [a, b, c, d, x, y], advance);
-            let r = angle.to_radians();
-            let u0 = x * r.cos() - y * r.sin();
+            let u0 = x * cos - y * sin;
             let width = if (0.01..=2.).contains(&advance) {
                 advance * 1000.
             } else if (2.0..=4000.).contains(&advance) {
@@ -640,11 +747,17 @@ impl<'a> pdf::Device<'a> for Layout {
                 500.
             };
             plain.push(Letter {
-                text: s,
+                text: Text::new(s),
+                rtl: s.chars().any(rtl),
+                cjk: s.chars().all(cjk),
+                space: s.chars().all(char::is_whitespace),
+                mark: s
+                    .chars()
+                    .all(|c| c.is_whitespace() || c.is_ascii_punctuation()),
                 rect: g.rect,
                 u0,
                 u1: u0 + width * a.hypot(b),
-                v: x * r.sin() + y * r.cos(),
+                v: x * sin + y * cos,
                 size,
                 angle,
                 style,
@@ -694,7 +807,13 @@ impl<'a> pdf::Device<'a> for Layout {
             .any(|e| matches!(e, PathEl::CurveTo(..) | PathEl::QuadTo(..)));
         let [a, b, c, d, _, _] = props.transform.as_coeffs();
         let upright = (b.abs() < 1e-6 && c.abs() < 1e-6) || (a.abs() < 1e-6 && d.abs() < 1e-6);
-        if curved || !upright || moves > 1 || !(3..=4).contains(&lines) || !seen || white {
+        if curved || !upright || moves > 1 || !(3..=4).contains(&lines) {
+            if seen && !matches!(mode, DrawMode::Invisible) && r.area() > 4. {
+                self.drawings.push(r);
+            }
+            return;
+        }
+        if !seen || white {
             return;
         }
         if r.width() <= 2.5 || r.height() <= 2.5 {
@@ -751,7 +870,7 @@ impl<'a> pdf::Device<'a> for Layout {
 fn pictures(
     doc: &hayro::hayro_syntax::Pdf,
     index: usize,
-    rects: Vec<Rect>,
+    rects: Vec<(Rect, bool)>,
     media: &mut Vec<u8>,
 ) -> Result<Vec<Value>> {
     if rects.is_empty() {
@@ -776,7 +895,7 @@ fn pictures(
     let mut pictures = Vec::new();
     let bounds = Rect::new(0., 0., width.into(), height.into());
     let mut seen = std::collections::HashSet::new();
-    for rect in rects {
+    for (rect, figure) in rects {
         let r = rect.intersect(bounds);
         let at = |n: f64, max: u32| ((n * f64::from(scale)).round() as u32).min(max);
         let (x, y, right, bottom) = (at(r.x0, w), at(r.y0, h), at(r.x1, w), at(r.y1, h));
@@ -798,7 +917,7 @@ fn pictures(
             image::ExtendedColorType::Rgba8,
         )?;
         pictures.push(json!({"x":r.x0,"y":r.y0,"w":r.width(),"h":r.height(),
-            "contentType":"image/png","offset":offset,"length":media.len()-offset}));
+            "contentType":"image/png","offset":offset,"length":media.len()-offset,"figure":figure}));
     }
     Ok(pictures)
 }
@@ -828,6 +947,7 @@ pub fn page_text(doc: &hayro::hayro_syntax::Pdf, index: usize) -> crate::pdf_sel
     selection
 }
 
+thread_local! { pub static PROF: std::cell::Cell<f64> = const { std::cell::Cell::new(0.) }; }
 fn visit_pages(
     doc: &hayro::hayro_syntax::Pdf,
     plain: bool,
@@ -852,7 +972,9 @@ fn visit_pages(
             word: !plain,
             ..Default::default()
         };
+        let t0 = std::time::Instant::now();
         pdf::interpret_page(page, &mut ctx, &mut layout);
+        PROF.with(|p| p.set(p.get() + t0.elapsed().as_secs_f64()));
         visit(index, w, h, layout)?;
     }
     Ok(())
@@ -894,7 +1016,6 @@ pub fn word_from_document(
     let mut text = false;
     let mut recognizes = true;
     visit_pages(doc, false, |index, w, h, layout| {
-        let pictures = pictures(doc, index, layout.images, &mut media)?;
         let links = crate::pdf_links::read(doc, index)
             .into_iter()
             .filter_map(|l| match l.target {
@@ -908,6 +1029,21 @@ pub fn word_from_document(
             .collect::<Vec<_>>();
         let plain = layout.plain.unwrap_or_default();
         let mut fragments = plain.fragments(&layout.styles, &links);
+        // Charts and diagrams go in as pictures, labels and all.
+        let page = Rect::new(0., 0., w.into(), h.into());
+        let drawn = figures(&layout.drawings, page, &fragments);
+        fragments.retain(|f| {
+            let n = |k: &str| f[k].as_f64().unwrap_or(0.);
+            let centre = hayro::kurbo::Point::new(n("x") + n("w") / 2., n("y") + n("h") / 2.);
+            !drawn.iter().any(|d| d.contains(centre))
+        });
+        let rects = layout
+            .images
+            .into_iter()
+            .map(|r| (r, false))
+            .chain(drawn.into_iter().map(|r| (r, true)))
+            .collect();
+        let pictures = pictures(doc, index, rects, &mut media)?;
         if crate::pdf_ocr::scanned(doc, index) {
             let known = crate::pdf_ocr::key(doc, index).and_then(|k| ocr.get(&k).cloned());
             let words = match known {
@@ -1105,5 +1241,73 @@ mod dump_word {
             "=====only pictures {only}\n{}\n=====",
             office_core::model::blocks_text(word.body())
         );
+    }
+}
+#[cfg(test)]
+mod sweep {
+    #[test]
+    #[ignore]
+    fn sweep_corpus() {
+        let dir = std::env::var("SWEEP").unwrap();
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = e.path();
+            if path.extension().is_none_or(|x| x != "pdf") {
+                continue;
+            }
+            let data: std::sync::Arc<[u8]> = std::fs::read(&path).unwrap().into();
+            let t = std::time::Instant::now();
+            let p = crate::picture::Picture::<crate::file::PictureImage>::tab("pdf", data);
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            let mut p = match p {
+                Ok(p) => p,
+                Err(e) => {
+                    println!("{name}: open error: {e}");
+                    continue;
+                }
+            };
+            let open = t.elapsed().as_millis();
+            let text = p.page_text(0).map_or(0, |t| t.text.len());
+            let t = std::time::Instant::now();
+            let rotate = p.command("Rotate right").map_err(|e| e.to_string());
+            let edit = t.elapsed().as_millis();
+            let after = p.page_size(0).is_some() && p.page_text(0).is_some();
+            println!(
+                "{name}: pages {} open {open} ms text {text} rotate {rotate:?} in {edit} ms, viewable after {after}",
+                p.count
+            );
+        }
+    }
+}
+#[cfg(test)]
+mod why {
+    #[test]
+    #[ignore]
+    fn why_open() {
+        let data = std::fs::read(std::env::var("DUMP_PDF").unwrap()).unwrap();
+        println!(
+            "hayro: {:?}",
+            hayro::hayro_syntax::Pdf::new(data.clone()).err()
+        );
+        println!("lopdf: {:?}", lopdf::Document::load_mem(&data).err());
+    }
+}
+#[cfg(test)]
+mod time_text {
+    #[test]
+    #[ignore]
+    fn time_pdf_text() {
+        let pdf = hayro::hayro_syntax::Pdf::new(
+            std::fs::read(std::env::var("DUMP_PDF").unwrap()).unwrap(),
+        )
+        .unwrap();
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            let n = super::pdf_text(&pdf).unwrap().len();
+            println!(
+                "pdf_text {n} bytes in {:?}, interpreting {:.0} ms",
+                t.elapsed(),
+                super::PROF.with(|p| p.replace(0.)) * 1000.
+            );
+        }
     }
 }

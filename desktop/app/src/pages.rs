@@ -63,10 +63,13 @@ impl Entry {
 // The probe waits until no visible page is still being drawn.
 pub fn drawing(app: &Workspace) -> bool {
     match app.tabs.get(app.active) {
-        Some(File::Other(n)) => n
-            .pages
-            .as_ref()
-            .is_some_and(|p| p.missing > 0 || !p.jobs.is_empty()),
+        // Until the view is measured and the pages laid out, they count as
+        // being drawn.
+        Some(File::Other(n)) => n.pages.as_ref().is_some_and(|p| {
+            p.missing > 0
+                || !p.jobs.is_empty()
+                || matches!(&n.model, Model::Picture(pic) if pic.generation != p.generation)
+        }),
         _ => false,
     }
 }
@@ -213,6 +216,10 @@ pub struct Pages {
     /// When this tab was last on screen, and the timer that puts it to sleep.
     shown: Instant,
     sleeper: Option<Task<()>>,
+    /// When the view last scrolled or zoomed, so background reading waits
+    /// for the pages to stand still.
+    moved: Instant,
+    top: ListOffset,
 }
 
 impl Pages {
@@ -245,6 +252,8 @@ impl Pages {
             zoomed: None,
             shown: Instant::now(),
             sleeper: None,
+            moved: Instant::now(),
+            top: ListOffset::default(),
         }
     }
     /// The zoom the pages are shown at.
@@ -431,10 +440,19 @@ impl Pages {
         self.links.clear();
     }
     // A zoom of 0 fits the view by the zoom mode.
+    /// How long the view has stood still.
+    pub fn still(&self) -> Duration {
+        self.moved.elapsed()
+    }
     pub fn sync(&mut self, picture: &Picture<PictureImage>, zoom: f64) {
         self.frame += 1;
         self.missing = 0;
         self.shown = Instant::now();
+        let top = self.list.logical_scroll_top();
+        if top != self.top || self.zoom != zoom {
+            self.top = top;
+            self.moved = Instant::now();
+        }
         let edited = self.generation != picture.generation;
         let mut reshaped = false;
         if edited {
@@ -448,6 +466,11 @@ impl Pages {
         }
         let view = self.view().size;
         let (vw, vh) = (f32::from(view.width), f32::from(view.height));
+        // Until the view has been measured, a fit zoom isn't known. Drawing
+        // the pages at another zoom first would draw them twice on open.
+        if self.zoom < 0. && zoom <= 0. && !(vw > 0. && vh > 0.) {
+            return;
+        }
         let scale = if zoom > 0. {
             zoom
         } else if vw > 0. && vh > 0. {
@@ -834,6 +857,14 @@ impl Workspace {
     // scroll while a text selection is dragged past the view, and start
     // searches and text recognition.
     fn pdf_tick(&mut self, view: Bounds<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
+        // The first frame measures the view; lay the pages out in the next.
+        if let Some(File::Other(n)) = self.tabs.get(self.active)
+            && let (Some(pages), Model::Picture(p)) = (&n.pages, &n.model)
+            && pages.generation != p.generation
+            && view.size.width > px(0.)
+        {
+            cx.notify();
+        }
         self.sleep_tabs(cx);
         self.selection_autoscroll(view, cx.entity().downgrade(), w);
         self.pdf_background(cx);

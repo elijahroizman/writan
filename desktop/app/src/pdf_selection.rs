@@ -358,6 +358,7 @@ pub fn find_all(text: &str, query: &str, limit: usize) -> Vec<Range<usize>> {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::{Glyph, PageText, Selection, Spot, find_all};
     #[test]

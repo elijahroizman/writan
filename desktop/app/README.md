@@ -161,8 +161,11 @@ on `main` with real files before a release.
   history.
 - PDF: form editing covers single-line Western text, checkboxes, radio buttons
   and single-choice fields. Protected, signed and XFA forms are excluded.
-  Connected annotations, cross-page selection, OCR and signing tools are
-  missing. Flattening needs appearance streams. Extraction does not redact.
+  Connected annotations and signing tools are missing. Flattening needs
+  appearance streams. Extraction does not redact. Pages have no dark colors
+  because the app has no dark theme yet. Text recognition on Linux needs the
+  `tesseract` command. PDF to Word keeps drawings out rather than turning
+  them into pictures.
 - Markdown and source: preview tables, syntax highlighting, math and embedded
   HTML differ. Multi-file TeX projects need testing.
 - Sharing: pairing across networks, conflicts, reconnects and browser guests
