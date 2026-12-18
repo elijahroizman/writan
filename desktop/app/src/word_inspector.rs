@@ -102,7 +102,11 @@ pub const BLOCKS: [(&str, &str, Option<&str>); 12] = [
     ("text", "Text", None),
     ("paragraph", "Paragraph", None),
     ("insert", "Insert", None),
-    ("header-footer", "Header & footer", Some("In a header or footer")),
+    (
+        "header-footer",
+        "Header & footer",
+        Some("In a header or footer"),
+    ),
     ("equation", "Equation", Some("With an equation selected")),
     ("image", "Image", Some("With an image selected")),
     ("table", "Table", Some("In a table")),
@@ -193,7 +197,11 @@ impl Workspace {
         let order = blocks.order();
         let n = order.len();
         for (i, id) in order.into_iter().enumerate() {
-            let (_, label, when) = BLOCKS.iter().find(|b| b.0 == id).copied().unwrap_or((id, id, None));
+            let (_, label, when) = BLOCKS
+                .iter()
+                .find(|b| b.0 == id)
+                .copied()
+                .unwrap_or((id, id, None));
             let hidden = blocks.is_hidden(id);
             let arrow = |name: &'static str, by: isize, on: bool| {
                 div()
@@ -228,7 +236,11 @@ impl Workspace {
                     .child(
                         col()
                             .flex_1()
-                            .child(div().when(hidden, |d| d.text_color(rgb(MUTED))).child(label))
+                            .child(
+                                div()
+                                    .when(hidden, |d| d.text_color(rgb(MUTED)))
+                                    .child(label),
+                            )
                             .when_some(when, |c, w| {
                                 c.child(div().text_size(px(11.)).text_color(rgb(MUTED)).child(w))
                             }),
@@ -247,8 +259,12 @@ impl Workspace {
                             .hover(|s| s.bg(rgba(0x0000000d)))
                             .child(icon(if hidden { "EyeOff" } else { "Eye" }).size(px(14.)))
                             .tooltip(move |w, cx| {
-                                gpui_component::tooltip::Tooltip::new(if hidden { "Show" } else { "Hide" })
-                                    .build(w, cx)
+                                gpui_component::tooltip::Tooltip::new(if hidden {
+                                    "Show"
+                                } else {
+                                    "Hide"
+                                })
+                                .build(w, cx)
                             })
                             .on_click(cx.listener(move |a, _, _, cx| {
                                 a.prefs.inspector.toggle(id);
@@ -264,7 +280,11 @@ impl Workspace {
             .gap(px(8.))
             .child(
                 row()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Document inspector"))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Document inspector"),
+                    )
                     .child(spacer())
                     .child(
                         div()
@@ -286,10 +306,9 @@ impl Workspace {
                     ),
             )
             .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(MUTED))
-                    .child("Choose which sections the inspector shows for documents, and their order."),
+                div().text_size(px(12.)).text_color(rgb(MUTED)).child(
+                    "Choose which sections the inspector shows for documents, and their order.",
+                ),
             )
             .child(div().id("block-list").overflow_y_scroll().child(list))
     }
@@ -1093,8 +1112,9 @@ impl Workspace {
                 "linked-excel" => Some(self.linked_excel_card(&s, cx)),
                 "page" => Some(self.page_card(t, cx)),
                 "check" => Some(self.check_card(t, cx)),
-                "file" => Some(
-                    section("File", "Path", self.file_open, cx).when(self.file_open, |e| {
+                "file" => Some(section("File", "Path", self.file_open, cx).when(
+                    self.file_open,
+                    |e| {
                         e.child(
                             div().px(px(6.)).text_color(rgb(MUTED)).child(
                                 t.path
@@ -1103,8 +1123,8 @@ impl Workspace {
                                     .unwrap_or_else(|| "Not saved yet".into()),
                             ),
                         )
-                    }),
-                ),
+                    },
+                )),
                 _ => None,
             };
             stack = stack.children(block);
@@ -1153,21 +1173,30 @@ impl Workspace {
                 .tooltip(move |w, cx| gpui_component::tooltip::Tooltip::new(tip).build(w, cx))
         };
         let refresh = |i: usize| {
-            cx.listener(move |a: &mut Self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>| {
-                a.excel_command(&format!("refresh {i}"), w, cx)
-            })
+            cx.listener(
+                move |a: &mut Self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>| {
+                    a.excel_command(&format!("refresh {i}"), w, cx)
+                },
+            )
         };
         let unlink = |i: usize| {
-            cx.listener(move |a: &mut Self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>| {
-                a.excel_command(&format!("unlink {i}"), w, cx)
-            })
+            cx.listener(
+                move |a: &mut Self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>| {
+                    a.excel_command(&format!("unlink {i}"), w, cx)
+                },
+            )
         };
         let source = |i: usize| {
-            cx.listener(move |a: &mut Self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>| {
-                a.open_excel_source(i, w, cx)
-            })
+            cx.listener(
+                move |a: &mut Self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>| {
+                    a.open_excel_source(i, w, cx)
+                },
+            )
         };
-        if let Some(l) = links.iter().find(|l| s.link_tag.as_deref() == Some(l.tag.as_str())) {
+        if let Some(l) = links
+            .iter()
+            .find(|l| s.link_tag.as_deref() == Some(l.tag.as_str()))
+        {
             let i = l.index;
             card = card.child(
                 col()
@@ -1228,7 +1257,10 @@ impl Workspace {
                     .child(
                         row()
                             .gap(px(4.))
-                            .child(small("Excel update one".into(), "RotateCw", "Update").on_click(refresh(i)))
+                            .child(
+                                small("Excel update one".into(), "RotateCw", "Update")
+                                    .on_click(refresh(i)),
+                            )
                             .when(l.source, |r| {
                                 r.child(
                                     small("Excel source one".into(), "ExternalLink", "Source")
@@ -1287,7 +1319,11 @@ impl Workspace {
                         col()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().child(format!("{} · {}", l.workbook, l.label)))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .child(format!("{} · {}", l.workbook, l.label)),
+                            )
                             .child(
                                 div()
                                     .text_size(px(10.))
@@ -1861,8 +1897,14 @@ mod tests {
     #[test]
     fn the_file_path_shortens_the_home_folder() {
         let home = std::env::home_dir().unwrap();
-        assert_eq!(home_path(&home.join("a.docx")), format!("~{}a.docx", std::path::MAIN_SEPARATOR));
-        assert_eq!(home_path(std::path::Path::new("/elsewhere/a.docx")), "/elsewhere/a.docx");
+        assert_eq!(
+            home_path(&home.join("a.docx")),
+            format!("~{}a.docx", std::path::MAIN_SEPARATOR)
+        );
+        assert_eq!(
+            home_path(std::path::Path::new("/elsewhere/a.docx")),
+            "/elsewhere/a.docx"
+        );
     }
 
     #[test]

@@ -146,7 +146,9 @@ impl Workspace {
 /// chooses the printer and settings, and the portal prints the PDF.
 #[cfg(target_os = "linux")]
 mod portal {
-    use ashpd::desktop::print::{PageSetup, PreparePrintOptions, PrintOptions, PrintProxy, Settings};
+    use ashpd::desktop::print::{
+        PageSetup, PreparePrintOptions, PrintOptions, PrintProxy, Settings,
+    };
     use std::path::PathBuf;
 
     pub enum Failure {
@@ -156,7 +158,10 @@ mod portal {
     }
 
     fn cancelled(e: &ashpd::Error) -> bool {
-        matches!(e, ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled))
+        matches!(
+            e,
+            ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)
+        )
     }
 
     pub async fn print(title: String, path: PathBuf) -> Result<(), Failure> {
@@ -220,8 +225,8 @@ mod windows {
     };
 
     pub fn print(owner: isize, title: &str, pdf: &[u8]) -> Result<()> {
-        let doc = hayro::hayro_syntax::Pdf::new(pdf.to_vec())
-            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let doc =
+            hayro::hayro_syntax::Pdf::new(pdf.to_vec()).map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let pages = doc.pages();
         let count = pages.len().clamp(1, u16::MAX as usize) as u16;
         // SAFETY: PRINTDLGW is plain data; zero is its documented initial state.
@@ -261,7 +266,13 @@ mod windows {
         result
     }
 
-    fn draw(dc: HDC, title: &str, doc: &hayro::hayro_syntax::Pdf, from: usize, to: usize) -> Result<()> {
+    fn draw(
+        dc: HDC,
+        title: &str,
+        doc: &hayro::hayro_syntax::Pdf,
+        from: usize,
+        to: usize,
+    ) -> Result<()> {
         let name: Vec<u16> = title.encode_utf16().chain([0]).collect();
         // SAFETY: plain data, zeroed then filled.
         let mut info: DOCINFOW = unsafe { std::mem::zeroed() };
@@ -303,7 +314,9 @@ mod windows {
             let (sw, sh) = page.render_dimensions();
             let mut dw = (sw as f64 / 72. * dpi_x as f64) as i32;
             let mut dh = (sh as f64 / 72. * dpi_y as f64) as i32;
-            let fit = (width as f64 / dw as f64).min(height as f64 / dh as f64).min(1.);
+            let fit = (width as f64 / dw as f64)
+                .min(height as f64 / dh as f64)
+                .min(1.);
             dw = (dw as f64 * fit) as i32;
             dh = (dh as f64 * fit) as i32;
             // SAFETY: plain data, zeroed then filled; a negative height is top-down.
@@ -368,7 +381,8 @@ mod mac {
         // SAFETY: Foundation, AppKit and PDFKit classes with their documented
         // signatures, on the main thread; nil results are checked.
         unsafe {
-            let string: *mut AnyObject = msg_send![class("NSString")?, stringWithUTF8String: c.as_ptr()];
+            let string: *mut AnyObject =
+                msg_send![class("NSString")?, stringWithUTF8String: c.as_ptr()];
             let url: *mut AnyObject = msg_send![class("NSURL")?, fileURLWithPath: string];
             let alloc: *mut AnyObject = msg_send![class("PDFDocument")?, alloc];
             let doc: *mut AnyObject = msg_send![alloc, initWithURL: url];

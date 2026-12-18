@@ -389,9 +389,7 @@ impl Tab {
     /// Carries out a menu choice. Answers the word to learn, if any.
     pub fn choose(&mut self, choice: MenuChoice) -> Option<String> {
         let menu = self.menu.take()?;
-        let Some(mark) = menu.mark else {
-            return None;
-        };
+        let mark = menu.mark?;
         match choice {
             MenuChoice::History(_) => None,
             MenuChoice::Replace(word) => {
@@ -689,7 +687,11 @@ impl Workspace {
             if menu.mark.is_some() {
                 list = list.child(div().h(px(1.)).my(px(4.)).bg(rgba(0x00000014)));
             }
-            list = list.child(row("History".into(), Some(MenuChoice::History(id.clone())), 102));
+            list = list.child(row(
+                "History".into(),
+                Some(MenuChoice::History(id.clone())),
+                102,
+            ));
         }
         Some(list.into_any_element())
     }

@@ -595,7 +595,13 @@ impl Painter<'_> {
     }
     /// A shared document's peer name over their caret, in their color.
     pub fn peer_label(&mut self, x: f64, y: f64, name: &str, color: u32) {
-        let line = shape(self.window.text_system(), font("Inter"), 11., name, rgb(0xffffff));
+        let line = shape(
+            self.window.text_system(),
+            font("Inter"),
+            11.,
+            name,
+            rgb(0xffffff),
+        );
         let (w, h) = (line.width + px(8.), line.ascent + line.descent + px(2.));
         let at = self.point(x, y) - point(px(1.), h);
         self.window

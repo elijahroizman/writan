@@ -9591,6 +9591,7 @@ name = "writan"
 version = "1.1.0"
 dependencies = [
  "anyhow",
+ "ashpd",
  "async-channel",
  "blake3",
  "brotli",
@@ -9602,6 +9603,7 @@ dependencies = [
  "gpui_platform",
  "hayro",
  "image",
+ "jiff 0.2.46",
  "log",
  "lopdf",
  "objc2 0.6.5",

@@ -498,7 +498,15 @@ mod tests {
         assert_eq!(read, spec("a^2"));
         // Main's tag: version, size in pixels and the text fingerprint.
         assert!(tag.contains("\"v\":1") && tag.contains("\"f\":") && tag.contains("\"w\":"));
-        equation(&mut v, &Spec { display: true, ..spec("b^3") }, true).unwrap();
+        equation(
+            &mut v,
+            &Spec {
+                display: true,
+                ..spec("b^3")
+            },
+            true,
+        )
+        .unwrap();
         let text = format!("{:?}", v.body());
         assert!(text.contains("b^3") && !text.contains("a^2"), "{text}");
         // The color reaches the equation itself, not only the tag.
@@ -512,7 +520,10 @@ mod tests {
         assert_eq!(Spec::color_of("#1e40af"), "#1E40AF");
         assert_eq!(Spec::color_of("red"), "#000000");
         let s = Spec::parse(r#"writan:latex:{"latex":"x","fontSizePt":400}"#).unwrap();
-        assert_eq!((s.display, s.size(), s.color.as_str()), (false, 144., "#000000"));
+        assert_eq!(
+            (s.display, s.size(), s.color.as_str()),
+            (false, 144., "#000000")
+        );
         assert_eq!(Spec::parse("writan:latex:{}"), None);
     }
 

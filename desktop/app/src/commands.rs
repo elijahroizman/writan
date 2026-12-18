@@ -102,9 +102,8 @@ impl Workspace {
             "Link" => self.open_link(w, cx),
             "Equation" => self.open_equation(false, w, cx),
             "Comment" => self.begin_comment(w, cx),
-            "Size" | "Custom color" | "T" | "B" | "L" | "R"
-            | "Font:Custom font" | "Table:Custom table" | "Image width" | "Image height"
-            | "Your name" => {
+            "Size" | "Custom color" | "T" | "B" | "L" | "R" | "Font:Custom font"
+            | "Table:Custom table" | "Image width" | "Image height" | "Your name" => {
                 let s = v.state();
                 let margins = v.page_setup_state().margins_twips;
                 let value = match cmd {

@@ -87,6 +87,7 @@ impl Hashes {
             self.count -= gone.len();
         }
     }
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.count
     }
@@ -549,7 +550,12 @@ impl Workspace {
     }
 
     /// Keys while Version history is open. Answers whether it took the key.
-    pub fn versions_key(&mut self, key: &Keystroke, w: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn versions_key(
+        &mut self,
+        key: &Keystroke,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(v) = self.versions() else {
             return false;
         };
@@ -653,10 +659,10 @@ impl Workspace {
             .ok_or_else(|| anyhow::anyhow!("Save a file first"))?;
         let versions = self.prefs.versions();
         let index = self.active;
-        if self.tabs[index].dirty(cx) {
-            if let Some(warning) = self.tabs[index].save(None, versions.as_deref(), cx)? {
-                self.status = warning
-            }
+        if self.tabs[index].dirty(cx)
+            && let Some(warning) = self.tabs[index].save(None, versions.as_deref(), cx)?
+        {
+            self.status = warning
         }
         let bytes = read(&path, &version.id).map_err(anyhow::Error::msg)?;
         let Some(t) = self.tabs[index].word_mut() else {
@@ -679,7 +685,9 @@ impl Workspace {
         let history = std::mem::take(&mut t.history);
         let mut fresh = crate::document::Tab::from_bytes(&path, bytes.into())?;
         fresh.history = history;
-        fresh.history.versions.as_mut().map(|v| v.shown = None);
+        if let Some(v) = fresh.history.versions.as_mut() {
+            v.shown = None
+        }
         let _ = self.tabs[index].clear_snapshot();
         self.tabs[index] = File::Word(Box::new(fresh));
         self.redraw(w, cx);
@@ -693,15 +701,23 @@ impl Workspace {
         let Some(version) = v.list.get(v.selected).cloned() else {
             return;
         };
-        let title = self.tabs[self.active].word().map(|t| t.title()).unwrap_or_default();
+        let title = self.tabs[self.active]
+            .word()
+            .map(|t| t.title())
+            .unwrap_or_default();
         let result = read(&path, &version.id)
             .map_err(anyhow::Error::msg)
             .and_then(|bytes| {
                 let stamp = version.label.clone().unwrap_or_else(|| {
-                    format!("{} {}", day_name(version.time), time_of(version.time).replace(':', "."))
+                    format!(
+                        "{} {}",
+                        day_name(version.time),
+                        time_of(version.time).replace(':', ".")
+                    )
                 });
                 let name = format!("{title} ({stamp}).docx");
-                let mut tab = crate::document::Tab::from_bytes(std::path::Path::new(&name), bytes.into())?;
+                let mut tab =
+                    crate::document::Tab::from_bytes(std::path::Path::new(&name), bytes.into())?;
                 tab.path = None;
                 Ok(tab)
             });
@@ -847,18 +863,20 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .text_color(rgb(MUTED))
-                .child("No versions yet. Each time you save, Writan keeps a copy here."),
+                .child("No versions yet. Each time you save, Writan keeps a copy here.")
+                .into_any_element(),
             (Some((_, Err(_))), _) => div()
                 .size_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_color(rgb(MUTED))
-                .child("This version couldn’t be read."),
+                .child("This version couldn’t be read.")
+                .into_any_element(),
             _ => div()
                 .id("version-pages")
                 .size_full()
-                .on_scroll_wheel(cx.listener(|a, e: &ScrollWheelEvent, _, cx| {
+                .on_scroll(cx.listener(|a, e: &ScrollEvent, _, cx| {
                     if let Some(v) = a.versions_mut() {
                         v.scroll -= f32::from(e.delta.pixel_delta(px(32.)).y) as f64;
                         v.scroll = v.scroll.max(0.);
@@ -873,7 +891,8 @@ impl Workspace {
                         },
                     )
                     .size_full(),
-                ),
+                )
+                .into_any_element(),
         };
         let title: SharedString = match (version, &v.renaming) {
             (Some(x), _) => x
@@ -1006,7 +1025,12 @@ impl Workspace {
                 timeline = timeline.child(
                     col()
                         .gap(px(2.))
-                        .child(div().text_size(px(10.)).text_color(rgb(MUTED)).child(day.clone()))
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(rgb(MUTED))
+                                .child(day.clone()),
+                        )
                         .child(group),
                 );
                 group = row().gap(px(3.));
@@ -1026,7 +1050,10 @@ impl Workspace {
                             "{} at {}{}",
                             day_name(x.time),
                             time_of(x.time),
-                            x.label.as_ref().map(|l| format!(" · {l}")).unwrap_or_default()
+                            x.label
+                                .as_ref()
+                                .map(|l| format!(" · {l}"))
+                                .unwrap_or_default()
                         );
                         move |w, cx| gpui_component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
                     })
@@ -1151,6 +1178,10 @@ impl Workspace {
     pub fn open_paragraph_history(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.word_path() else { return };
         let index = self.active;
+        if !self.visible(w.viewport_size().width)[1] {
+            self.prefs.panels[1] = true;
+            self.save_preferences();
+        }
         let Some(t) = self.tabs.get_mut(index).and_then(File::word_mut) else {
             return;
         };
@@ -1161,14 +1192,12 @@ impl Workspace {
             message: None,
             text: None,
         });
-        if !self.visible(w.viewport_size().width)[1] {
-            self.prefs.panels[1] = true;
-            self.save_preferences();
-        }
         let versions = list(&path);
         // Versions already read come from the cache; the rest are read away from the window.
-        let known: Vec<Option<std::sync::Arc<HashMap<String, u64>>>> =
-            versions.iter().map(|v| t.history.hashes.get(&v.id)).collect();
+        let known: Vec<Option<std::sync::Arc<HashMap<String, u64>>>> = versions
+            .iter()
+            .map(|v| t.history.hashes.get(&v.id))
+            .collect();
         let task = cx.background_executor().spawn({
             let versions = versions.clone();
             async move {
@@ -1177,7 +1206,11 @@ impl Workspace {
                     .zip(known)
                     .map(|(v, k)| {
                         k.unwrap_or_else(|| {
-                            std::sync::Arc::new(read(&path, &v.id).map(|b| states_of(&b)).unwrap_or_default())
+                            std::sync::Arc::new(
+                                read(&path, &v.id)
+                                    .map(|b| states_of(&b))
+                                    .unwrap_or_default(),
+                            )
                         })
                     })
                     .collect::<Vec<_>>()
@@ -1229,7 +1262,10 @@ impl Workspace {
         let Some(change) = changes.iter().rev().nth(p.index) else {
             return;
         };
-        if p.text.as_ref().is_some_and(|(id, _)| id == &change.version.id) {
+        if p.text
+            .as_ref()
+            .is_some_and(|(id, _)| id == &change.version.id)
+        {
             return;
         }
         let text = read(&path, &change.version.id)
@@ -1259,7 +1295,9 @@ impl Workspace {
         let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) else {
             return;
         };
-        let Some(p) = t.history.paragraph.as_ref() else { return };
+        let Some(p) = t.history.paragraph.as_ref() else {
+            return;
+        };
         let Some(change) = p.changes.as_ref().and_then(|c| c.iter().rev().nth(p.index)) else {
             return;
         };
@@ -1295,14 +1333,21 @@ impl Workspace {
     pub(super) fn paragraph_history(&self, t: &Tab, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let p = t.history.paragraph.as_ref()?;
         let mut body = card("Paragraph history").relative().child(
-            div()
-                .absolute()
-                .top(px(6.))
-                .right(px(6.))
-                .child(tool("Close paragraph history", "X", cx)),
+            div().absolute().top(px(6.)).right(px(6.)).child(tool(
+                "Close paragraph history",
+                "X",
+                cx,
+            )),
         );
         match &p.changes {
-            None => body = body.child(div().px(px(6.)).text_color(rgb(MUTED)).child("Reading versions…")),
+            None => {
+                body = body.child(
+                    div()
+                        .px(px(6.))
+                        .text_color(rgb(MUTED))
+                        .child("Reading versions…"),
+                )
+            }
             Some(changes) if changes.is_empty() => {
                 body = body.child(
                     div()
@@ -1326,10 +1371,9 @@ impl Workspace {
                                 Piece::Same(s) => div().child(s),
                                 // What comes back on restore, and what goes.
                                 Piece::Was(s) => div().bg(rgba(0x3ecf8e40)).child(s),
-                                Piece::Now(s) => div()
-                                    .text_color(rgb(0xc4314b))
-                                    .line_through()
-                                    .child(s),
+                                Piece::Now(s) => {
+                                    div().text_color(rgb(0xc4314b)).line_through().child(s)
+                                }
                             })
                         }
                         div().flex().flex_wrap().children(runs)
@@ -1484,7 +1528,9 @@ impl Workspace {
                 let mut states = |v: &Version| {
                     hashes.get(&v.id).unwrap_or_else(|| {
                         let s = std::sync::Arc::new(
-                            read(&path, &v.id).map(|b| states_of(&b)).unwrap_or_default(),
+                            read(&path, &v.id)
+                                .map(|b| states_of(&b))
+                                .unwrap_or_default(),
                         );
                         hashes.put(v.id.clone(), s.clone());
                         s
@@ -1589,7 +1635,11 @@ mod tests {
         assert!(describe(&c).ends_with("not saved yet"));
         // Someone else changed it this session.
         let mut seen = Seen::default();
-        seen.note(&[("p".into(), 7)], &[("p".into(), 9)], Who::Peer("Ann".into()));
+        seen.note(
+            &[("p".into(), 7)],
+            &[("p".into(), 9)],
+            Who::Peer("Ann".into()),
+        );
         let c = last_change("p", 9, &seen, &versions, &mut states).unwrap();
         assert_eq!(c.who, Who::Peer("Ann".into()));
     }

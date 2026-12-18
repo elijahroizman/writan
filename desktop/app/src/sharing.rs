@@ -303,7 +303,10 @@ impl File {
                 .as_ref()
                 .is_none_or(|(was, when)| *was != at && (sent || when.elapsed() >= PRESENCE_EVERY));
             if due {
-                collab::collab_send(conn, format!(r#"{{"t":"presence","data":{at}}}"#).into_bytes())?;
+                collab::collab_send(
+                    conn,
+                    format!(r#"{{"t":"presence","data":{at}}}"#).into_bytes(),
+                )?;
                 live.presence = Some((at, std::time::Instant::now()));
             }
         }
@@ -320,7 +323,10 @@ impl File {
                     && from != live.client
                 {
                     let who = crate::ui::word_history::Who::Peer(
-                        live.peers.get(&from).cloned().unwrap_or_else(|| "Someone".into()),
+                        live.peers
+                            .get(&from)
+                            .cloned()
+                            .unwrap_or_else(|| "Someone".into()),
                     );
                     let before = t.doc.paragraph_states();
                     t.doc.collab_receive(msg);
@@ -730,6 +736,7 @@ mod tests {
         b.slot().as_mut().unwrap().connection = Some(guest_link);
         let (join, _) = message(host.events.recv().await.unwrap())?;
         assert_eq!(join["t"], "join");
+        a.apply_shared(&join)?;
         for (sender, text) in [(true, " after"), (false, "guest ")] {
             let f = if sender { &mut a } else { &mut b };
             if let File::Word(t) = f {
@@ -737,9 +744,15 @@ mod tests {
             }
             f.flush_share()?;
             for (file, rx) in [(&mut a, &mut host.events), (&mut b, &mut events)] {
-                let (op, _) = message(rx.recv().await.unwrap())?;
-                assert_eq!(op["t"], "op", "{op}");
-                file.apply_shared(&op)?;
+                // Each caret's place follows the op; apply both.
+                loop {
+                    let (msg, _) = message(rx.recv().await.unwrap())?;
+                    file.apply_shared(&msg)?;
+                    if msg["t"] == "op" {
+                        break;
+                    }
+                    assert_eq!(msg["t"], "presence", "{msg}");
+                }
             }
             let (File::Word(x), File::Word(y)) = (&a, &b) else {
                 unreachable!()
@@ -754,7 +767,21 @@ mod tests {
         assert_eq!(b.share_summary().last().unwrap(), "Editor · Ready");
         assert!(b.sharing_label().contains("1 new"));
         b.detach_share();
-        assert_eq!(message(host.events.recv().await.unwrap())?.0["t"], "leave");
+        loop {
+            let (msg, _) = message(host.events.recv().await.unwrap())?;
+            if msg["t"] == "leave" {
+                break;
+            }
+            assert_eq!(msg["t"], "presence", "{msg}");
+            a.apply_shared(&msg)?;
+            // The host draws the guest's caret where the guest left it.
+            let File::Word(t) = &a else { unreachable!() };
+            let places = t.sharing.as_ref().unwrap().places();
+            assert_eq!(
+                places.iter().map(|p| (p.name, p.color)).collect::<Vec<_>>(),
+                [("Guest", 0xaa3377)]
+            );
+        }
         a.detach_share();
         Ok(())
     }

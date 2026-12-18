@@ -83,7 +83,11 @@ pub fn quote(text: &str) -> String {
     out
 }
 
-fn text_box(w: &mut Window, cx: &mut Context<Workspace>, placeholder: &'static str) -> Entity<TextareaState> {
+fn text_box(
+    w: &mut Window,
+    cx: &mut Context<Workspace>,
+    placeholder: &'static str,
+) -> Entity<TextareaState> {
     cx.new(|cx| {
         TextareaState::new(w, cx)
             .auto_grow(2, 8)
@@ -101,15 +105,23 @@ impl Workspace {
     /// Whether a Word field owns the keyboard: the equation editor, or a
     /// comment box with the focus.
     pub fn word_field_open(&self, w: &Window, cx: &App) -> bool {
-        self.tabs.get(self.active).and_then(File::word).is_some_and(|t| {
-            t.equation.is_some()
-                || t.history.versions.is_some()
-                || t.composer.focused(w, cx).is_some()
-        })
+        self.tabs
+            .get(self.active)
+            .and_then(File::word)
+            .is_some_and(|t| {
+                t.equation.is_some()
+                    || t.history.versions.is_some()
+                    || t.composer.focused(w, cx).is_some()
+            })
     }
 
     /// Ctrl+Enter and Escape for the equation editor and the comment boxes.
-    pub fn word_field_key(&mut self, key: &Keystroke, w: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn word_field_key(
+        &mut self,
+        key: &Keystroke,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.equation_key(key, w, cx) || self.versions_key(key, w, cx) {
             return true;
         }
@@ -181,8 +193,12 @@ impl Workspace {
             return;
         };
         let (text, name) = match (b, &t.composer.draft, &t.composer.reply) {
-            (Which::Draft, Some(d), _) => (d.text.read(cx).value().to_string(), name_from(&d.name, cx)),
-            (Which::Reply, _, Some(r)) => (r.text.read(cx).value().to_string(), name_from(&r.name, cx)),
+            (Which::Draft, Some(d), _) => {
+                (d.text.read(cx).value().to_string(), name_from(&d.name, cx))
+            }
+            (Which::Reply, _, Some(r)) => {
+                (r.text.read(cx).value().to_string(), name_from(&r.name, cx))
+            }
             _ => return,
         };
         // As on main, both the words and a name are needed.
@@ -206,7 +222,7 @@ impl Workspace {
             }
             Which::Reply => {
                 let r = t.composer.reply.take().expect("reply");
-                crate::word_comments::reply(&mut t.doc, &r.thread, &name, &now, &text)
+                crate::word_comments::reply(&mut t.doc, &r.thread, &name, &now, &text).map(|_| ())
             }
         };
         match result {
@@ -264,7 +280,11 @@ impl Workspace {
     ) -> Div {
         let ready = !text.read(cx).value().trim().is_empty()
             && name.is_none_or(|n| !n.read(cx).value().trim().is_empty());
-        let label = if b == Which::Draft { "Comment" } else { "Reply" };
+        let label = if b == Which::Draft {
+            "Comment"
+        } else {
+            "Reply"
+        };
         let field = |d: Div| {
             d.rounded(px(7.))
                 .border_1()

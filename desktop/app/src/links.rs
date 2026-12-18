@@ -338,9 +338,12 @@ impl Workspace {
                         l["sheet"].as_str().unwrap_or("?"),
                         l["range"].as_str().unwrap_or("A1")
                     ),
-                    _ => l["chartTitle"].as_str().map(str::to_owned).unwrap_or_else(|| {
-                        format!("Chart {}", l["chartIndex"].as_u64().unwrap_or(0) + 1)
-                    }),
+                    _ => l["chartTitle"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            format!("Chart {}", l["chartIndex"].as_u64().unwrap_or(0) + 1)
+                        }),
                 };
                 LinkRow {
                     index: i,

@@ -20,6 +20,10 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
             let open = ms(t);
             let focused = w.is_window_active();
             let tab = app.tabs[0].word_mut().unwrap();
+            // A long document opens its first pages, then lays out the rest.
+            let t = Instant::now();
+            tab.finish_progressive(&mut Host(w.text_system().clone()));
+            let complete = ms(t);
             let pages = tab.doc.page_count();
             assert!(!tab.styles.is_empty());
             let t = Instant::now();
@@ -50,7 +54,7 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     let t = Instant::now();
                     tab.export(&file("txt")).unwrap();
                     let export = ms(t);
-                    let result = json!({ "open": open, "load":load, "focused":focused, "pages": pages, "edit": edit,
+                    let result = json!({ "open": open, "load":load, "focused":focused, "pages": pages, "complete": complete, "edit": edit,
                         "firstCallback":{"open":open_frame,"edit":edit_frame,"scroll":scroll_frame},
                         "insert": insert, "layout": layout, "scroll": scroll, "save": save, "export": export });
                     document::write_new(&file("json"), result.to_string().as_bytes()).unwrap();
