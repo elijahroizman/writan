@@ -146,7 +146,7 @@ fn export_unsaved_document() -> Result<()> {
 
 // Make the original page trees children of a new root. Copying only leaf
 // pages loses inherited media boxes, rotation and font resources.
-fn combine_pdfs(files: impl IntoIterator<Item = Result<Vec<u8>>>) -> Result<Vec<u8>> {
+pub fn combine_pdfs(files: impl IntoIterator<Item = Result<Vec<u8>>>) -> Result<Vec<u8>> {
     use lopdf::{Document, Object, dictionary};
     let mut output = Document::with_version("1.7");
     let root = output.new_object_id();
@@ -183,28 +183,6 @@ fn combine_pdfs(files: impl IntoIterator<Item = Result<Vec<u8>>>) -> Result<Vec<
     let mut bytes = Vec::new();
     output.save_to(&mut bytes)?;
     Ok(bytes)
-}
-
-impl crate::Workspace {
-    pub fn bundle_pdf(&mut self, w: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> Result<()> {
-        use anyhow::Context as _;
-        let mut host = crate::paint::Host(w.text_system().clone());
-        let data = combine_pdfs(self.tabs.iter_mut().map(|tab| {
-            if let crate::File::Other(n) = tab
-                && matches!(n.model, crate::Model::Source { .. })
-            {
-                let name = n.name.clone();
-                let data = tab.bytes(cx)?;
-                return source_pdf(&name, &data, &mut host);
-            }
-            tab.export_pdf(&mut host)
-                .with_context(|| format!("Cannot bundle {}", tab.name()))
-        }))?;
-        let mut file = crate::File::from_bytes(None, "Bundle.pdf", Some(data.into()), w, cx)?;
-        file.require_save_as();
-        self.show(file, w, cx);
-        Ok(())
-    }
 }
 
 pub fn source_pdf(name: &str, bytes: &[u8], host: &mut dyn Measurer) -> Result<Vec<u8>> {

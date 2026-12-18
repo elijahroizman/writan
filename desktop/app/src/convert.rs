@@ -996,7 +996,7 @@ pub fn pdf_text(doc: &hayro::hayro_syntax::Pdf) -> Result<String> {
     Ok(out)
 }
 
-fn word_from_pdf(bytes: Vec<u8>, name: &str) -> Result<(Vec<u8>, bool)> {
+pub fn word_from_pdf(bytes: Vec<u8>, name: &str) -> Result<(Vec<u8>, bool)> {
     let doc = hayro::hayro_syntax::Pdf::new(bytes)
         .map_err(|e| anyhow::anyhow!("Cannot read PDF: {e:?}"))?;
     word_from_document(&doc, name, &Default::default())

@@ -934,18 +934,6 @@ impl Workspace {
                     "Open",
                 ],
             ),
-            "Convert File…" => (
-                8.,
-                38.,
-                &[
-                    "Word (.docx)",
-                    "Excel (.xlsx)",
-                    "PowerPoint (.pptx)",
-                    "CSV (.csv)",
-                    "Markdown (.md)",
-                    "Plain text (.txt)",
-                ],
-            ),
             "Computers" => (12., 38., &[]),
             _ if self.slide_menu_open().is_some() => (-1., 118., &[]),
             "Updates" => (8., 38., &["Download update"]),

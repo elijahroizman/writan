@@ -270,6 +270,9 @@ pub struct Collab {
     pub agents: agents::Agents,
     /// Settings › AI agents' checks and buttons.
     pub ai_page: crate::ui::settings_ai::AiPage,
+    /// The Convert or Bundle PDF dialog, while it's open, and what has the keys then.
+    pub convert: Option<crate::convert_dialog::ConvertDialog>,
+    pub convert_focus: Option<FocusHandle>,
     /// Version history for kinds other than Word, while it's open.
     pub versions: Option<crate::version_panel::Panel>,
     /// One range of cells' history, in place of a workbook's inspector.

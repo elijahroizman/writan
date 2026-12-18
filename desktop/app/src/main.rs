@@ -18,6 +18,7 @@ mod outline;
 mod pages;
 mod picture;
 mod prompt;
+mod convert_dialog;
 mod range_history;
 mod recovery;
 mod sharing;
@@ -663,11 +664,7 @@ impl Workspace {
                     }
                 }
             }
-            "Bundle open files to PDF" => {
-                if let Err(e) = self.bundle_pdf(window, cx) {
-                    self.status = format!("{e:#}")
-                }
-            }
+            "Bundle open files to PDF" => return self.open_bundle(window, cx),
             "Default application" => return self.set_default(window, cx),
             "Check for updates" => {
                 self.update.open = true;
@@ -682,7 +679,7 @@ impl Workspace {
                 self.install_after_quit = true;
                 return self.command("Quit", window, cx);
             }
-            "Convert File…" => self.menu = "Convert File…".into(),
+            "Convert File…" => return self.open_convert(window, cx),
             "Word (.docx)" | "Excel (.xlsx)" | "PowerPoint (.pptx)" | "CSV (.csv)"
             | "Markdown (.md)" | "Plain text (.txt)" => {
                 let ext = cmd.split_once("(.").unwrap().1.trim_end_matches(')');

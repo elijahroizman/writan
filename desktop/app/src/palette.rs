@@ -232,6 +232,8 @@ impl Workspace {
             cmd("Save as…", "Save As", "Save", &format!("{modifier}Shift+S"));
             cmd("Close tab", "Close", "X", &format!("{modifier}W"));
             cmd("Duplicate tab", "Duplicate tab", "Copy", "");
+            cmd("Convert file…", "Convert File…", "FileOutput", "");
+            cmd("Bundle open files to PDF…", "Bundle open files to PDF", "FileText", "");
             if tab.path().is_some() {
                 cmd("Reveal in folder", "Reveal", "FolderOpen", "");
                 cmd("Reload file", "Reload", "FileText", "");

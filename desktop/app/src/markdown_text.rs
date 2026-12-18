@@ -322,7 +322,7 @@ fn spans(line: &str) -> Vec<(usize, usize, Span)> {
             b'h' | b'w' | b'H' | b'W'
                 if (i == 0 || !b[i - 1].is_ascii_alphanumeric())
                     && ["http://", "https://", "www."].iter().any(|p| {
-                        line[i..].len() >= p.len() && line[i..i + p.len()].eq_ignore_ascii_case(p)
+                        line.get(i..i + p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p))
                     }) =>
             {
                 let end = line[i..]
@@ -956,6 +956,13 @@ mod tests {
 
     fn rendered(s: &str) -> String {
         render_source(s, &Default::default()).0
+    }
+
+    #[test]
+    fn a_link_check_never_cuts_a_character() {
+        // "w" then the start of a three-byte quote: "www." would end inside it.
+        assert!(spans("who”").is_empty());
+        assert_eq!(spans("see www.x.org").len(), 1);
     }
 
     #[test]
