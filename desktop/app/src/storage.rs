@@ -80,6 +80,18 @@ pub struct Preferences {
     /// The languages scanned pages are read in, by Tesseract's codes. Empty: the first offered.
     #[serde(default)]
     pub ocr_languages: Vec<String>,
+    /// The name others see in shared documents, as main's collabName.
+    #[serde(default)]
+    pub collab_name: String,
+    /// Settings › AI agents, as main's `workspace.ai`; made or carried over when first read.
+    #[serde(default)]
+    pub ai: Option<crate::sharing::agents::AiSettings>,
+    /// The agent Ask at the caret starts, as main's askAgent.
+    #[serde(default)]
+    pub ask_agent: Option<String>,
+    /// LaTeX is on; None until chosen here or in the Tauri app.
+    #[serde(default)]
+    pub latex: Option<bool>,
 }
 fn three_days() -> u32 {
     3
@@ -130,6 +142,10 @@ impl Default for Preferences {
             folder: None,
             folder_visible: false,
             ocr_languages: vec![],
+            collab_name: String::new(),
+            ai: None,
+            ask_agent: None,
+            latex: None,
         }
     }
 }

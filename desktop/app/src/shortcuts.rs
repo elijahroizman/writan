@@ -36,6 +36,7 @@ const KEYS: &[Binding] = &[
     ("Duplicate tab", "Duplicate tab", "Ctrl+Shift+D", Global),
     ("Version history", "Version history", "", Global),
     ("Share", "Share", "", Global),
+    ("Ask an Agent…", "Ask an agent", "Ctrl+J", Global),
     ("Settings", "Settings", "Ctrl+,", Global),
     ("Command palette", "Command palette", "Ctrl+K", Global),
     ("Find", "Find", "Ctrl+F", Global),

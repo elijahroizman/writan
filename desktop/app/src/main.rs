@@ -101,7 +101,8 @@ use theme::c as tc;
 
 struct Workspace {
     computers: computers::Browser,
-    approvals: Option<writan_services::Services>,
+    /// Sharing, agents and their notes (sharing.rs).
+    collab: sharing::Collab,
     focus: FocusHandle,
     tabs: Vec<File>,
     folder: Option<folders::Folder>,
@@ -477,8 +478,6 @@ impl Workspace {
             "Share"
             | "Share…"
             | "Join shared file…"
-            | "Share this file"
-            | "Share on this network"
             | "Stop sharing"
             | "Copy join code"
             | "Leave session" => {
@@ -492,6 +491,7 @@ impl Workspace {
                 }
             }
             "Command palette" => return self.open_palette(window, cx),
+            "Ask an Agent…" => return self.toggle_ask(window, cx),
             "Computers" => self.show_computers(window, cx),
             _ if cmd.starts_with("Computer action ") => self.computer_action(cmd, window, cx),
             "Keyboard shortcuts" | "Reset all shortcuts" => self.shortcut_command(cmd, cx),
@@ -1215,7 +1215,7 @@ fn main() {
                     focus.focus(w, cx);
                     let mut app = Workspace {
                         computers:Default::default(),
-                        approvals:None,
+                        collab:Default::default(),
                         focus,
                         tabs: vec![],
                         folder: None,
@@ -1294,6 +1294,7 @@ fn main() {
                         if let Err(e) = app.recover(w, cx) {
                             app.status = e.to_string()
                         }
+                        app.follow_ai_settings(w, cx);
                         // The first start shows the setup, unless the Tauri app's was done.
                         if !app.prefs.setup_done {
                             app.setup = Some(0);

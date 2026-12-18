@@ -187,6 +187,8 @@ impl Workspace {
                 }
             }
         }
+        let latex = self.prefs.latex_on();
+        let ask = self.can_ask();
         let mut cmd = |label: &str, command, icon, detail: &str| {
             add(
                 "Commands",
@@ -214,7 +216,17 @@ impl Workspace {
         );
         cmd("New Markdown file", "Markdown", "FileText", "");
         cmd("New plain text file", "Plain text", "FileText", "");
-        cmd("New LaTeX document", "LaTeX", "Sigma", "");
+        if latex {
+            cmd("New LaTeX document", "LaTeX", "Sigma", "");
+        }
+        if ask {
+            cmd(
+                "Ask an agent…",
+                "Ask an Agent…",
+                "Users",
+                &format!("{modifier}J"),
+            );
+        }
         if let Some(tab) = current {
             cmd("Save", "Save", "Save", &format!("{modifier}S"));
             cmd("Save as…", "Save As", "Save", &format!("{modifier}Shift+S"));

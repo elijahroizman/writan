@@ -315,6 +315,61 @@ impl Native {
             crop.paint(&mut p);
             return;
         }
+        // Everyone else's picked frames, text selection and caret while shared, in their color
+        // with their name (main's PeerBox and PeerCaret).
+        let places: Vec<(u32, String, serde_json::Value)> = self
+            .sharing
+            .as_ref()
+            .filter(|l| l.on())
+            .map(|l| {
+                l.places()
+                    .into_iter()
+                    .map(|p| (p.color, p.name.to_owned(), p.at.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (color, name, at) in places {
+            let o = v.remote_overlay(&mut host, &at);
+            for fb in &o.boxes {
+                let b = Boxed {
+                    x: fb.x,
+                    y: fb.y,
+                    w: fb.w,
+                    h: fb.h,
+                    rot: fb.rot,
+                    ..Default::default()
+                };
+                let corners = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.), (-1., -1.)]
+                    .map(|(hx, hy)| on_box(&b, hx, hy));
+                polyline(&mut p, &corners, rgb(color), 2.);
+            }
+            if let Some(t) = &o.text {
+                for &(x, y, w, h) in &t.rects {
+                    overlay_quad(&mut p, t, (x, y, w, h), rgba(color << 8 | 0x38))
+                }
+                if let Some((x, y, h)) = t.caret {
+                    overlay_quad(&mut p, t, (x, y, 2. / z, h), rgb(color));
+                    let (a, b) = to_slide(t, x, y);
+                    p.peer_label(a, b, &name, color);
+                    continue;
+                }
+            }
+            if let Some(fb) = o.boxes.first() {
+                let (a, b) = on_box(
+                    &Boxed {
+                        x: fb.x,
+                        y: fb.y,
+                        w: fb.w,
+                        h: fb.h,
+                        rot: fb.rot,
+                        ..Default::default()
+                    },
+                    -1.,
+                    -1.,
+                );
+                p.peer_label(a, b, &name, color);
+            }
+        }
         let boxes = v.selected_boxes(&mut host);
         let blue = rgb(0x316ada);
         for (_, b) in &boxes {
