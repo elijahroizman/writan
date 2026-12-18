@@ -8,7 +8,8 @@ use hayro::hayro_syntax::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
-    Page(usize),
+    /// A page, and a spot on it in points from its top.
+    Page(usize, Option<f32>),
     Web(String),
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -63,13 +64,13 @@ pub fn read(pdf: &Pdf, index: usize) -> Vec<Link> {
                 .map(Target::Web),
             Some("GoTo") => targets
                 .as_mut()
-                .and_then(|t| t.page(action.as_ref()?, b"D"))
-                .map(Target::Page),
+                .and_then(|t| t.place(action.as_ref()?, b"D"))
+                .map(|(p, y)| Target::Page(p, y)),
             Some(_) => None,
             None => targets
                 .as_mut()
-                .and_then(|t| t.page(&annot, b"Dest"))
-                .map(Target::Page),
+                .and_then(|t| t.place(&annot, b"Dest"))
+                .map(|(p, y)| Target::Page(p, y)),
         };
         let Some(target) = target else { continue };
         let [a, b, c, d, e, f] = matrix;
@@ -127,7 +128,7 @@ mod tests {
         d.save_to(&mut data)?;
         let links = read(&Pdf::new(data).unwrap(), 0);
         assert_eq!(links.len(), 2);
-        assert_eq!(links[0].target, Target::Page(1));
+        assert_eq!(links[0].target, Target::Page(1, None));
         assert_eq!(links[1].target, Target::Web("https://example.com/a".into()));
         let Link {
             rect: [l, t, r, b], ..

@@ -10,6 +10,10 @@ pub struct Bookmark {
     pub title: String,
     pub depth: usize,
     pub page: Option<usize>,
+    /// Where on the page, in points from its top.
+    pub y: Option<f32>,
+    /// A web or mail address, opened like a link.
+    pub url: Option<String>,
 }
 
 const LIMIT: usize = 5000;
@@ -68,6 +72,7 @@ fn named<'a>(catalog: &Dict<'a>) -> HashMap<Vec<u8>, Array<'a>> {
 // Resolves local destinations: an array, a named destination or a name in
 // the catalog's Dests dictionary. Remote destinations stay unresolved.
 pub struct Targets<'a> {
+    pdf: &'a Pdf,
     catalog: Dict<'a>,
     pages: HashMap<hayro::hayro_syntax::object::ObjectIdentifier, usize>,
     names: Option<HashMap<Vec<u8>, Array<'a>>>,
@@ -85,13 +90,16 @@ impl<'a> Targets<'a> {
             .collect();
         let dests = catalog.get::<Dict>(b"Dests");
         Some(Self {
+            pdf,
             catalog,
             pages,
             names: None,
             dests,
         })
     }
-    pub fn page(&mut self, source: &Dict<'a>, key: &[u8]) -> Option<usize> {
+    /// The page a destination goes to, and how far down it in points from the
+    /// top of the page as shown, for /XYZ, /FitH, /FitBH and /FitR.
+    pub fn place(&mut self, source: &Dict<'a>, key: &[u8]) -> Option<(usize, Option<f32>)> {
         let dest = source
             .get::<Array>(key)
             .or_else(|| {
@@ -108,7 +116,30 @@ impl<'a> Targets<'a> {
                     .or_else(|| dict.get::<Dict>(key.as_str())?.get::<Array>(b"D"))
             })?;
         let id = dest.flex_iter().next::<Dict>()?.obj_id()?;
-        self.pages.get(&id).copied()
+        let page = self.pages.get(&id).copied()?;
+        use hayro::hayro_syntax::object::Object;
+        let rest = dest.iter::<Object>().skip(1).take(6).collect::<Vec<_>>();
+        let number = |i: usize| match rest.get(i) {
+            Some(Object::Number(n)) => Some(n.as_f32()),
+            _ => None,
+        };
+        let (x, y) = match rest.first() {
+            Some(Object::Name(n)) => match n.as_str() {
+                "XYZ" => (number(1).unwrap_or(0.), number(2)),
+                "FitH" | "FitBH" => (0., number(1)),
+                "FitR" => (number(1).unwrap_or(0.), number(4)),
+                _ => (0., None),
+            },
+            _ => (0., None),
+        };
+        let y = y.and_then(|y| {
+            let p = self.pdf.pages().get(page)?;
+            let [_, b, _, d, _, f] = p.initial_transform(true).as_coeffs();
+            let shown = (b * f64::from(x) + d * f64::from(y) + f) as f32;
+            let (_, h) = p.render_dimensions();
+            (shown.is_finite() && (0.0..=h).contains(&shown)).then_some(shown)
+        });
+        Some((page, y))
     }
 }
 pub fn read(pdf: &Pdf) -> Vec<Bookmark> {
@@ -148,15 +179,31 @@ pub fn read(pdf: &Pdf) -> Vec<Bookmark> {
             })
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Untitled".into());
-        let action = item
-            .get::<Dict>(b"A")
-            .filter(|a| a.get::<Name>(b"S").is_some_and(|s| s.as_str() == "GoTo"));
-        let page = if item.contains_key(b"Dest") {
-            targets.page(&item, b"Dest")
+        let action = item.get::<Dict>(b"A");
+        let kind = action
+            .as_ref()
+            .and_then(|a| a.get::<Name>(b"S"))
+            .map(|s| s.as_str().to_string());
+        let place = if item.contains_key(b"Dest") {
+            targets.place(&item, b"Dest")
+        } else if kind.as_deref() == Some("GoTo") {
+            action.as_ref().and_then(|a| targets.place(a, b"D"))
         } else {
-            action.and_then(|a| targets.page(&a, b"D"))
+            None
         };
-        items.push(Bookmark { title, depth, page });
+        // Main opens only web and mail addresses from the outline.
+        let url = (kind.as_deref() == Some("URI"))
+            .then(|| action.as_ref()?.get::<PdfString>(b"URI"))
+            .flatten()
+            .and_then(|u| String::from_utf8(u.as_bytes().to_vec()).ok())
+            .filter(|u| crate::pdf_links::safe(u));
+        items.push(Bookmark {
+            title,
+            depth,
+            page: place.map(|p| p.0),
+            y: place.and_then(|p| p.1),
+            url,
+        });
     }
     items
 }
@@ -181,7 +228,21 @@ mod tests {
         let target = Object::Array(vec![page.into(), Object::Name(b"Fit".to_vec())]);
         d.objects.insert(first,dictionary!{"Title"=>Object::string_literal("Direct"),"Dest"=>target.clone(),"First"=>second,"Next"=>third}.into());
         d.objects.insert(second,dictionary!{"Title"=>Object::string_literal("Named"),"A"=>dictionary!{"S"=>"GoTo","D"=>name.clone()},"Next"=>first}.into());
-        d.objects.insert(third,dictionary!{"Title"=>Object::string_literal("Remote"),"A"=>dictionary!{"S"=>"GoToR","D"=>target.clone()}}.into());
+        let fourth = d.new_object_id();
+        let fifth = d.new_object_id();
+        d.objects.insert(third,dictionary!{"Title"=>Object::string_literal("Remote"),"A"=>dictionary!{"S"=>"GoToR","D"=>target.clone()},"Next"=>fourth}.into());
+        let spot = Object::Array(vec![
+            page.into(),
+            Object::Name(b"XYZ".to_vec()),
+            Object::Null,
+            692.into(),
+            Object::Null,
+        ]);
+        d.objects.insert(
+            fourth,
+            dictionary! {"Title"=>Object::string_literal("Spot"),"Dest"=>spot,"Next"=>fifth}.into(),
+        );
+        d.objects.insert(fifth,dictionary!{"Title"=>Object::string_literal("Site"),"A"=>dictionary!{"S"=>"URI","URI"=>Object::string_literal("https://example.com")}}.into());
         let root=d.add_object(dictionary!{"Type"=>"Catalog","Pages"=>pages,"Outlines"=>dictionary!{"First"=>first},"Names"=>dictionary!{"Dests"=>dictionary!{"Names"=>vec![name,target]}}});
         d.trailer.set("Root", root);
         let mut data = Vec::new();
@@ -195,9 +256,15 @@ mod tests {
             [
                 ("Direct", 0, Some(0)),
                 ("Named", 1, Some(0)),
-                ("Remote", 0, None)
+                ("Remote", 0, None),
+                ("Spot", 0, Some(0)),
+                ("Site", 0, None),
             ]
         );
+        // 692 points up a 792-point page is 100 points from its top.
+        assert_eq!(entries[3].y, Some(100.));
+        assert_eq!(entries[4].url.as_deref(), Some("https://example.com"));
+        assert!(entries[2].url.is_none() && entries[0].y.is_none());
         Ok(())
     }
 }

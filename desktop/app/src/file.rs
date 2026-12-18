@@ -278,6 +278,27 @@ impl File {
         w: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Result<Self> {
+        Self::from_bytes_with(path, name, data, None, w, cx)
+    }
+    /// Opens a locked PDF with its password (pdf_password.rs).
+    pub fn unlock(
+        path: Option<&Path>,
+        name: &str,
+        data: Arc<[u8]>,
+        password: &str,
+        w: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Result<Self> {
+        Self::from_bytes_with(path, name, Some(data), Some(password), w, cx)
+    }
+    fn from_bytes_with(
+        path: Option<&Path>,
+        name: &str,
+        data: Option<Arc<[u8]>>,
+        password: Option<&str>,
+        w: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Result<Self> {
         let ext = extension(name);
         if ext == "docx" {
             let mut t = Tab::from_bytes(
@@ -349,10 +370,22 @@ impl File {
                 }
             }
             "heic" | "heif" | "pdf" | "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif"
-            | "tiff" | "ico" | "svg" | "emf" | "wmf" => Model::Picture(Box::new(Picture::tab(
-                &ext,
-                data.ok_or_else(|| anyhow::anyhow!("Select a picture or PDF"))?,
-            )?)),
+            | "tiff" | "ico" | "svg" | "emf" | "wmf" => {
+                let data = data.ok_or_else(|| anyhow::anyhow!("Select a picture or PDF"))?;
+                let opened = match password {
+                    Some(password) => Picture::unlock(&ext, data.clone(), password),
+                    None => Picture::tab(&ext, data.clone()),
+                };
+                // A locked PDF asks for its password, then opens.
+                if password.is_none()
+                    && let Err(e) = &opened
+                    && e.downcast_ref::<crate::picture::OpenError>()
+                        == Some(&crate::picture::OpenError::Password)
+                {
+                    crate::pdf_password::ask(path, name, data, w, cx);
+                }
+                Model::Picture(Box::new(opened?))
+            }
             _ => bail!("Unsupported file type: {ext}"),
         };
         let pages = match &model {

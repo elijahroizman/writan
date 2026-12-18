@@ -110,6 +110,8 @@ pub struct Picture<S> {
     work: Option<Arc<image::RgbaImage>>,
     /// Editor state that belongs with this tab: tools, gestures, drafts.
     pub view: crate::pdf_view::View,
+    /// Find and text recognition (pdf_find.rs, pdf_ocr.rs).
+    pub(crate) extra: crate::pdf_find::Extra,
 }
 
 #[derive(Clone, PartialEq)]
@@ -515,6 +517,7 @@ impl<S: Surface> Picture<S> {
             source,
             work: None,
             view: Default::default(),
+            extra: Default::default(),
         })
     }
     pub fn info(&self) -> (String, String) {
@@ -677,9 +680,10 @@ impl<S: Surface> Picture<S> {
         if page >= self.count {
             return None;
         }
+        let ocr = &self.extra.ocr;
         Some(
             self.texts
-                .get_or(page, || crate::convert::page_text(&pdf, page)),
+                .get_or(page, || crate::pdf_ocr::page_text(&pdf, page, ocr)),
         )
     }
     /// Annotations the pointer tool can pick on a page.

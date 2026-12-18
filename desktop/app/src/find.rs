@@ -116,6 +116,7 @@ impl Matches {
         }
     }
     fn native(&mut self, n: &mut Native, q: &str, by: &str, step: Step, viewport: Size<Pixels>) {
+        let mut pdf_step = None;
         match &mut n.model {
             Model::Slides(v) => {
                 let mut hits = v.find(q);
@@ -148,33 +149,33 @@ impl Matches {
                     n.reveal_cell(viewport);
                 }
             }
-            // PDF text can't be replaced. The current match becomes the selection.
-            Model::Picture(p) if p.pdf() => {
-                let count = if matches!(step, Step::Search | Step::Refresh) {
-                    p.find(q)
-                } else {
-                    p.hits.len()
-                };
-                // A new search starts at the first match from the current page.
-                let first = p.first_hit();
-                self.advance(step, count);
-                if matches!(step, Step::Search) {
-                    self.index = first.min(count.saturating_sub(1));
+            // PDF text can't be replaced. The search runs in the background
+            // (pdf_find.rs); the current match becomes the selection.
+            Model::Picture(p) if p.pdf() => match step {
+                Step::Search | Step::Refresh => {
+                    crate::pdf_find::request(p, q);
+                    self.count = 0;
+                    self.index = 0;
                 }
-                if !matches!(step, Step::Refresh) && count > 0 {
-                    let _ = p.show_hit(self.index);
-                    if let Some(pages) = &mut n.pages {
-                        let page = p.page;
-                        let top = p
-                            .hit_boxes(page)
-                            .iter()
-                            .find(|b| b.1)
-                            .map_or(0., |b| b.0[1]);
-                        pages.reveal(page, top);
+                Step::Next | Step::Previous => {
+                    let count = p.hits.len();
+                    if count > 0 {
+                        // Before any match is current, the step starts at the current page.
+                        self.index = match (p.hit, step) {
+                            (Some(i), _) => i,
+                            (None, Step::Next) => (p.first_hit() + count - 1) % count,
+                            (None, _) => p.first_hit(),
+                        };
+                        self.advance(step, count);
+                        pdf_step = Some(self.index);
                     }
                 }
-            }
+                Step::Replace | Step::All => {}
+            },
             _ => return,
+        }
+        if let Some(index) = pdf_step {
+            crate::pdf_find::step(n, index);
         }
         self.native_version = version(n);
     }
@@ -270,7 +271,7 @@ impl Workspace {
         if let Some(n) = self.tabs.get_mut(self.active).and_then(File::native)
             && let Model::Picture(p) = &mut n.model
         {
-            p.clear_hits();
+            crate::pdf_find::request(p, "");
         }
     }
 

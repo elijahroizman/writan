@@ -6,56 +6,67 @@ use std::sync::Arc;
 
 impl<S: Surface> Picture<S> {
     // Text selection
+    /// A click or drag at a point on a page, as main's TextSelection: one
+    /// click picks a place, two a word, three a line and four a paragraph.
+    /// Shift moves the far end. A drag grows by what the click picked and
+    /// keeps that whole.
     pub fn select_at(&mut self, page: usize, at: [f32; 2], clicks: usize, extend: bool) {
+        let current = self.selection.filter(|_| extend).map(|s| s.unit);
         let Some(text) = self.page_text(page) else {
             return;
         };
-        if clicks >= 2 {
-            if let Some(range) = text.around(at, clicks) {
-                self.selection = Some(Selection {
-                    anchor: Spot {
-                        page,
-                        offset: range.start,
-                    },
-                    focus: Spot {
-                        page,
-                        offset: range.end,
-                    },
-                });
-            }
+        let Some(glyph) = text.glyph_at(at) else {
             return;
-        }
+        };
         let Some(offset) = text.offset(at) else {
             return;
         };
-        let spot = Spot { page, offset };
-        match (&mut self.selection, extend) {
-            (Some(s), true) => s.focus = spot,
+        let spot = |offset| Spot { page, offset };
+        // What the click picks, and for a drag the same unit around the pointer.
+        let unit = current.unwrap_or(clicks.clamp(1, 4));
+        let (a, b) = match text.around_glyph(glyph, unit) {
+            Some(r) if unit > 1 => (spot(r.start), spot(r.end)),
+            _ => (spot(offset), spot(offset)),
+        };
+        match &mut self.selection {
+            Some(s) if extend => {
+                if s.unit > 1 {
+                    // Growing backwards keeps the far end of what was first picked.
+                    let (p0, p1) = s.picked;
+                    if a < p0 {
+                        (s.anchor, s.focus) = (p1, a);
+                    } else {
+                        (s.anchor, s.focus) = (p0, b.max(p1));
+                    }
+                } else {
+                    s.focus = a;
+                }
+            }
             _ => {
-                self.selection = Some(Selection {
-                    anchor: spot,
-                    focus: spot,
-                })
+                let mut s = Selection::new(a, b);
+                s.unit = unit;
+                self.selection = Some(s);
             }
         }
     }
     pub fn select_all(&mut self) {
         let last = self.count - 1;
         let len = self.page_text(last).map_or(0, |t| t.text.len());
-        self.selection = Some(Selection {
-            anchor: Spot { page: 0, offset: 0 },
-            focus: Spot {
+        self.selection = Some(Selection::new(
+            Spot { page: 0, offset: 0 },
+            Spot {
                 page: last,
                 offset: len,
             },
-        });
+        ));
     }
     /// The selected text, pages apart by a blank line.
     pub fn copied(&mut self) -> Option<String> {
         let s = self.selection.filter(|s| !s.is_empty())?;
         let (a, b) = s.ordered();
-        // Select All on a long document copies the plain text in one pass.
-        if a.page == 0 && a.offset == 0 && b.page + 1 == self.count {
+        // Select All on a long document copies the plain text in one pass,
+        // unless recognized text joins some pages.
+        if a.page == 0 && a.offset == 0 && b.page + 1 == self.count && self.extra.ocr.is_empty() {
             let last = self.page_text(b.page).map_or(0, |t| t.text.len());
             if b.offset >= last {
                 return self.text().ok();
@@ -105,21 +116,22 @@ impl<S: Surface> Picture<S> {
         out
     }
     // Find
-    /// Every match of a query, as a page and a byte range in its text.
+    /// Every match of a query, as a page and a byte range in its text. The
+    /// app searches in the background (pdf_find.rs); this reads every page
+    /// now.
+    #[cfg(test)]
     pub fn find(&mut self, query: &str) -> usize {
-        let Some(pdf) = &self.document else {
+        let Some(pdf) = self.document.clone() else {
             return 0;
         };
-        let texts = self.search.get_or_insert_with(|| {
-            (0..pdf.pages().len())
-                .map(|i| crate::convert::page_text(pdf, i).text)
-                .collect()
-        });
+        let needle = crate::pdf_selection::Folded::query(query);
         let mut hits = vec![];
-        for (page, text) in texts.iter().enumerate() {
-            let left = 10_000 - hits.len();
+        for page in 0..self.count {
+            let text = crate::pdf_find::page_search_text(self, &pdf, page);
+            let left = crate::pdf_find::LIMIT - hits.len();
             hits.extend(
-                crate::pdf_selection::find_all(text, query, left)
+                crate::pdf_selection::Folded::new(&text)
+                    .find(&needle, left)
                     .into_iter()
                     .map(|r| (page, r)),
             );
@@ -139,16 +151,16 @@ impl<S: Surface> Picture<S> {
             self.go(page)?;
         }
         self.page_text(page);
-        self.selection = Some(Selection {
-            anchor: Spot {
+        self.selection = Some(Selection::new(
+            Spot {
                 page,
                 offset: range.start,
             },
-            focus: Spot {
+            Spot {
                 page,
                 offset: range.end,
             },
-        });
+        ));
         Ok(())
     }
     /// The first match at or after the current page.
