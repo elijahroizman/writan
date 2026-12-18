@@ -459,6 +459,10 @@ impl Workspace {
             .child(tabs)
             .child(
                 tool("New menu", "Plus", cx)
+                    // The menu opens under the button, wherever the tabs leave it.
+                    .on_click(cx.listener(|a, e: &ClickEvent, _, _| {
+                        a.new_menu_x = (f32::from(e.position().x) - 14.).max(8.)
+                    }))
                     .ml(px(10.))
                     .text_color(tc().fg_faint),
             )
@@ -956,7 +960,7 @@ impl Workspace {
         }
         let (x, y, items): (f32, f32, &[&str]) = match self.menu.as_str() {
             "New menu" => (
-                160.,
+                self.new_menu_x,
                 38.,
                 &[
                     "Document",

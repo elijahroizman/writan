@@ -12,6 +12,7 @@ pub mod defaults;
 pub mod files;
 pub mod headless;
 pub mod heic;
+pub mod instance;
 pub mod launch_services;
 pub mod ocr;
 pub mod omarchy;

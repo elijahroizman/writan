@@ -165,6 +165,8 @@ struct Workspace {
     setup: Option<usize>,
     /// What Setup's last step read from the system.
     setup_details: ui::setup::SetupDetails,
+    /// Where the title bar's New menu opens, under its button.
+    new_menu_x: f32,
     /// The New file picker, while it shows.
     new_file: Option<ui::new_file::NewFile>,
     /// Usage events waiting to go.
@@ -1202,8 +1204,26 @@ fn main() {
     if let Some(code) = writan_services::command::run() {
         std::process::exit(code);
     }
+    // One app per user, as main's: a second launch hands its files to the running one.
+    let measuring = [
+        "WRITAN_PERF_STARTUP_FILE",
+        "WRITAN_GPUI_PROBE",
+        "WRITAN_GPUI_CHECK",
+    ]
+    .iter()
+    .any(|v| std::env::var_os(v).is_some());
+    let single = writan_services::headless::job().is_none() && !measuring;
+    if single
+        && writan_services::instance::hand_off(
+            &std::env::args().collect::<Vec<_>>(),
+            &std::env::current_dir()
+                .unwrap_or_default()
+                .to_string_lossy(),
+        )
+    {
+        std::process::exit(0);
+    }
     let application = gpui_platform::application();
-    #[cfg(target_os = "macos")]
     let (sender, opened) = async_channel::unbounded::<Vec<writan_services::cli::OpenRequest>>();
     #[cfg(target_os = "macos")]
     {
@@ -1239,12 +1259,15 @@ fn main() {
                     let _ = sender.try_send(files);
                 }
             }));
-            if std::env::var_os("WRITAN_PERF_STARTUP_FILE").is_none() && std::env::var_os("WRITAN_GPUI_PROBE").is_none()
-                && std::env::var_os("WRITAN_GPUI_CHECK").is_none()
-            {
+            if single {
                 writan_services::command::app_started();
+                let sender = sender.clone();
+                writan_services::instance::listen(move |files| {
+                    let _ = sender.try_send(files);
+                });
                 cx.on_app_quit(|_| async {
                     writan_services::collab::end_on_exit();
+                    writan_services::instance::stop();
                     writan_services::command::app_quit();
                 })
                 .detach();
@@ -1327,6 +1350,7 @@ fn main() {
                         settings: None,
                         setup: None,
                         new_file: None,
+                        new_menu_x: 160.,
                         setup_details: Default::default(),
                         tab_menu: None,
                         tab_drag: None,
@@ -1360,7 +1384,7 @@ fn main() {
                             &std::env::args().collect::<Vec<_>>(),
                             &std::env::current_dir().unwrap_or_default().to_string_lossy(),
                         ),w,cx);
-                        #[cfg(target_os = "macos")]
+                        // Files from Finder, a later launch or a file manager's menu.
                         cx.spawn_in(w, async move |this,cx| {
                             while let Ok(files) = opened.recv().await {
                                 if this.update_in(cx,|this,w,cx| {
