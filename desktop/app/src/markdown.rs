@@ -35,6 +35,8 @@ struct Inner {
     /// The editor's first visible line the preview last followed.
     synced: Option<usize>,
     find: Find,
+    /// `<details>` blocks opened, by where they start in the source.
+    open: std::collections::HashSet<usize>,
 }
 
 #[derive(Default)]
@@ -80,7 +82,7 @@ impl Preview {
         if wants_math(source) && !office_math::has_font() {
             office_math::set_font(crate::paint::math_font());
         }
-        let (text, map) = markdown_text::render_source(source);
+        let (text, map) = markdown_text::render_source(source, &Default::default());
         let inner = Inner {
             headings: markdown_text::headings(source),
             ..Default::default()
@@ -119,7 +121,7 @@ impl Preview {
         if wants_math(source) && !office_math::has_font() {
             office_math::set_font(crate::paint::math_font());
         }
-        let (text, map) = markdown_text::render_source(source);
+        let (text, map) = markdown_text::render_source(source, &inner.open);
         *self.map() = map;
         inner.headings = markdown_text::headings(source);
         self.view.update(cx, |v, cx| v.set_text(&text, cx));
@@ -666,6 +668,18 @@ impl Workspace {
         else {
             return;
         };
+        if let Some(at) = slug
+            .strip_prefix("writan-details-")
+            .and_then(|n| n.parse::<usize>().ok())
+        {
+            let mut inner = p.inner.borrow_mut();
+            if !inner.open.remove(&at) {
+                inner.open.insert(at);
+            }
+            inner.stale = true;
+            cx.notify();
+            return;
+        }
         let body = p.headings().iter().find(|h| h.slug == slug).map(|h| h.body);
         if let Some(body) = body {
             p.jump(body, cx);

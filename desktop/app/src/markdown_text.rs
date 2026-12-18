@@ -323,11 +323,75 @@ pub fn inline_math(line: &str, start: usize) -> Option<usize> {
     Some(end + 1)
 }
 
+/// Where `<details>` blocks are: the tag's start, its summary's end and
+/// text, and the closing tag.
+fn details(text: &str, blocks: &[(usize, &str, Block)]) -> Vec<(usize, usize, String, Range<usize>)> {
+    let mut out = Vec::new();
+    for &(start, line, kind) in blocks {
+        let t = line.trim_start();
+        if kind != Block::Verbatim || !t.to_ascii_lowercase().starts_with("<details") {
+            continue;
+        }
+        let at = start + (line.len() - t.len());
+        let lower = text[at..].to_ascii_lowercase();
+        let Some(open_end) = lower.find('>') else { continue };
+        // The matching close, past any nested details.
+        let mut depth = 0;
+        let mut i = open_end;
+        let close = loop {
+            let next_open = lower[i..].find("<details");
+            let Some(next_close) = lower[i..].find("</details>") else {
+                break None;
+            };
+            match next_open {
+                Some(o) if o < next_close => {
+                    depth += 1;
+                    i += o + 8;
+                }
+                _ if depth > 0 => {
+                    depth -= 1;
+                    i += next_close + 10;
+                }
+                _ => break Some(at + i + next_close..at + i + next_close + 10),
+            }
+        };
+        let Some(close) = close else { continue };
+        let inner = &lower[open_end + 1..close.start - at];
+        let lead = inner.len() - inner.trim_start().len();
+        let (summary_end, summary) = if inner.trim_start().starts_with("<summary") {
+            let s0 = open_end + 1 + lead;
+            match (lower[s0..].find('>'), lower[s0..].find("</summary>")) {
+                (Some(g), Some(e)) if g < e => (
+                    at + s0 + e + 10,
+                    plain(&text[at + s0 + g + 1..at + s0 + e]),
+                ),
+                _ => (at + open_end + 1, "Details".to_owned()),
+            }
+        } else {
+            (at + open_end + 1, "Details".to_owned())
+        };
+        out.push((at, summary_end, summary, close));
+    }
+    out
+}
+
 /// The text the preview parses, and how its offsets map to the source.
-pub fn render_source(text: &str) -> (String, OffsetMap) {
-    let mut edits: Vec<(usize, usize, &'static str)> = Vec::new();
+/// `open` holds the `<details>` blocks shown open, by where they start.
+pub fn render_source(text: &str, open: &std::collections::HashSet<usize>) -> (String, OffsetMap) {
+    let mut edits: Vec<(usize, usize, std::borrow::Cow<'static, str>)> = Vec::new();
     let mut quotes = Quotes::default();
     let blocks = classify(text);
+    // `<details>` folds as a browser shows it: its summary with a triangle,
+    // which a click opens. The summary becomes a link the preview catches.
+    for (at, summary_end, summary, close) in details(text, &blocks) {
+        let id = format!("#writan-details-{at}");
+        if open.contains(&at) {
+            edits.push((at, summary_end, format!("[▾ {summary}]({id})\n\n").into()));
+            edits.push((close.start, close.end, "".into()));
+        } else {
+            edits.push((at, close.end, format!("[▸ {summary}]({id})").into()));
+        }
+    }
     let mut bracket = false;
     for (n, &(start, line, kind)) in blocks.iter().enumerate() {
         if kind != Block::Text {
@@ -336,11 +400,11 @@ pub fn render_source(text: &str) -> (String, OffsetMap) {
             let t = line.trim();
             let lead = line.len() - line.trim_start().len();
             if kind == Block::Verbatim && lead <= 3 && t == "\\[" && !bracket {
-                edits.push((start + lead, start + lead + 2, "$$"));
+                edits.push((start + lead, start + lead + 2, "$$".into()));
                 bracket = true;
             } else if bracket && t.ends_with("\\]") {
                 let end = start + line.trim_end().len();
-                edits.push((end - 2, end, "$$"));
+                edits.push((end - 2, end, "$$".into()));
                 bracket = false;
             }
             continue;
@@ -349,13 +413,13 @@ pub fn render_source(text: &str) -> (String, OffsetMap) {
         let lead = line.len() - t.len();
         // `\[ … \]` on lines of their own is display math, as `$$` is.
         if lead <= 3 && t.starts_with("\\[") {
-            edits.push((start + lead, start + lead + 2, "$$"));
+            edits.push((start + lead, start + lead + 2, "$$".into()));
         }
         if t.trim_end().ends_with("\\]")
             && (t.starts_with("\\[") || blocks[..n].iter().rev().take_while(|b| b.2 == Block::Text).any(|b| b.1.trim_start().starts_with("\\[")))
         {
             let end = start + line.trim_end().len();
-            edits.push((end - 2, end, "$$"));
+            edits.push((end - 2, end, "$$".into()));
         }
         // A reference definition is an address, not prose.
         if t.starts_with('[') && t.contains("]:") {
@@ -385,9 +449,9 @@ pub fn render_source(text: &str) -> (String, OffsetMap) {
                         let lead = inner.len() - inner.trim_start().len();
                         let tail = inner.len() - inner.trim_end().len();
                         if !inner.trim().is_empty() {
-                            edits.push((at, at + 2 + lead, "$"));
+                            edits.push((at, at + 2 + lead, "$".into()));
                             let close = at + 2 + j;
-                            edits.push((close - tail, close + 2, "$"));
+                            edits.push((close - tail, close + 2, "$".into()));
                         }
                         i += 2 + j + 2;
                         continue;
@@ -396,7 +460,7 @@ pub fn render_source(text: &str) -> (String, OffsetMap) {
                     continue;
                 }
                 b'.' if rest.starts_with("...") => {
-                    edits.push((at, at + 3, "…"));
+                    edits.push((at, at + 3, "…".into()));
                     i += 3;
                     continue;
                 }
@@ -404,7 +468,7 @@ pub fn render_source(text: &str) -> (String, OffsetMap) {
                     && prev != Some('-')
                     && !rest[3..].starts_with('-') =>
                 {
-                    edits.push((at, at + 3, "—"));
+                    edits.push((at, at + 3, "—".into()));
                     i += 3;
                     continue;
                 }
@@ -415,13 +479,13 @@ pub fn render_source(text: &str) -> (String, OffsetMap) {
                     let joined = prev.is_some_and(|c| !c.is_whitespace())
                         && next.is_none_or(|c| !c.is_whitespace());
                     if spaced || joined {
-                        edits.push((at, at + 2, "–"));
+                        edits.push((at, at + 2, "–".into()));
                     }
                     i += 2;
                     continue;
                 }
                 b'+' if rest.starts_with("+-") => {
-                    edits.push((at, at + 2, "±"));
+                    edits.push((at, at + 2, "±".into()));
                     i += 2;
                     continue;
                 }
@@ -434,7 +498,7 @@ pub fn render_source(text: &str) -> (String, OffsetMap) {
                         _ => None,
                     };
                     if let Some((s, n)) = sym {
-                        edits.push((at, at + n, s));
+                        edits.push((at, at + n, s.into()));
                         i += n;
                         continue;
                     }
@@ -463,7 +527,7 @@ pub fn render_source(text: &str) -> (String, OffsetMap) {
         }
         out.push_str(&text[at..s]);
         let r0 = out.len();
-        out.push_str(with);
+        out.push_str(&with);
         map.edits.push((s, e, r0, out.len()));
         at = e;
     }
@@ -488,7 +552,7 @@ impl Quotes {
         q: u8,
         last: Option<char>,
         next: Option<char>,
-        edits: &mut Vec<(usize, usize, &'static str)>,
+        edits: &mut Vec<(usize, usize, std::borrow::Cow<'static, str>)>,
     ) {
         let last_ws = last.is_none_or(char::is_whitespace);
         let next_ws = next.is_none_or(char::is_whitespace);
@@ -510,12 +574,12 @@ impl Quotes {
             let (start, _) = self.open[i];
             self.open.truncate(i);
             let (l, r) = if single { ("‘", "’") } else { ("“", "”") };
-            edits.push((start, start + 1, l));
-            edits.push((at, at + 1, r));
+            edits.push((start, start + 1, l.into()));
+            edits.push((at, at + 1, r.into()));
         } else if open {
             self.open.push((at, q));
         } else if single {
-            edits.push((at, at + 1, "’"));
+            edits.push((at, at + 1, "’".into()));
         }
     }
 }
@@ -594,7 +658,7 @@ pub fn headings(text: &str) -> Vec<Heading> {
     let mut out: Vec<Heading> = Vec::new();
     let mut seen = std::collections::HashMap::<String, usize>::new();
     let mut push = |offset: usize, body: usize, level: usize, raw: &str| {
-        let text = plain(&render_source(raw).0);
+        let text = plain(&render_source(raw, &Default::default()).0);
         let base = slugify(&text);
         let n = seen.entry(base.clone()).or_default();
         let slug = if *n == 0 {
@@ -825,7 +889,20 @@ mod tests {
     use super::*;
 
     fn rendered(s: &str) -> String {
-        render_source(s).0
+        render_source(s, &Default::default()).0
+    }
+
+    #[test]
+    fn details_fold_until_opened() {
+        let src = "<details><summary>More *info*</summary>\n\nHidden **x**.\n\n</details>\nAfter";
+        assert_eq!(rendered(src), "[▸ More info](#writan-details-0)\nAfter");
+        let (open, map) = render_source(src, &[0].into_iter().collect());
+        assert_eq!(open, "[▾ More info](#writan-details-0)\n\n\n\nHidden **x**.\n\n\nAfter");
+        let hidden = src.find("Hidden").unwrap();
+        assert_eq!(map.to_source(open.find("Hidden").unwrap()), hidden);
+        // Nested details close at their own tags.
+        let nested = "<details>\n<details><summary>In</summary>x</details>\n</details>";
+        assert_eq!(rendered(nested), "[▸ Details](#writan-details-0)");
     }
 
     #[test]
@@ -858,7 +935,7 @@ mod tests {
     #[test]
     fn offsets_map_both_ways() {
         let src = "\"a\" -- ok\n- [ ] task";
-        let (out, map) = render_source(src);
+        let (out, map) = render_source(src, &Default::default());
         assert_eq!(out, "“a” – ok\n- [ ] task");
         let task = src.find("[ ]").unwrap();
         let r = out.find("[ ]").unwrap();

@@ -275,7 +275,10 @@ fn value(v: &Yaml, depth: usize) -> AnyElement {
         Yaml::Null => div().text_color(rgb(FAINT)).child("—").into_any_element(),
         Yaml::Text(s) if s.is_empty() => div().text_color(rgb(FAINT)).child("—").into_any_element(),
         Yaml::Text(s) => div().child(s.clone()).into_any_element(),
-        Yaml::Bool(b) => chip(if *b { "Yes" } else { "No" }.into()).into_any_element(),
+        Yaml::Bool(b) => div()
+            .flex()
+            .child(chip(if *b { "Yes" } else { "No" }.into()))
+            .into_any_element(),
         Yaml::List(items) if items.iter().all(|i| !matches!(i, Yaml::Map(_) | Yaml::List(_))) => {
             div()
                 .flex()
