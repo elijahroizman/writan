@@ -212,21 +212,24 @@ fn label_of(page: Page) -> &'static str {
 
 // ── Controls, as main's ui.tsx
 
-type Handler = Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static>;
+pub(crate) type Handler =
+    Box<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static>;
 
-fn on(f: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) -> Handler {
+pub(crate) fn on(
+    f: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) -> Handler {
     Box::new(f)
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Variant {
+pub(crate) enum Variant {
     Plain,
     Primary,
     Quiet,
     Danger,
 }
 
-fn btn(
+pub(crate) fn btn(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     variant: Variant,
@@ -269,7 +272,7 @@ fn btn(
         .child(label)
 }
 
-fn switch(
+pub(crate) fn switch(
     id: impl Into<ElementId>,
     checked: bool,
     label: &str,
@@ -308,7 +311,7 @@ fn switch(
 }
 
 /// Main's Segmented: one choice of a few, side by side.
-fn segmented(
+pub(crate) fn segmented(
     id: &'static str,
     options: &[(&str, Option<&'static str>)],
     selected: usize,
@@ -356,7 +359,7 @@ fn segmented(
     row
 }
 
-fn checkbox(
+pub(crate) fn checkbox(
     id: impl Into<ElementId>,
     checked: bool,
     label: &str,
@@ -398,7 +401,12 @@ fn checkbox(
 }
 
 /// A section: a quiet title, its actions, an optional hint and a card of rows.
-fn section(title: &str, hint: Option<String>, actions: Option<Div>, rows: Vec<AnyElement>) -> Div {
+pub(crate) fn section(
+    title: &str,
+    hint: Option<String>,
+    actions: Option<Div>,
+    rows: Vec<AnyElement>,
+) -> Div {
     let c = tc();
     let mut card = div().flex().flex_col().rounded(px(10.)).overflow_hidden();
     card = if c.dark {
@@ -447,7 +455,7 @@ fn section(title: &str, hint: Option<String>, actions: Option<Div>, rows: Vec<An
 }
 
 /// A row: label and one short line on the left, the control on the right.
-fn row_of(
+pub(crate) fn row_of(
     label: impl Into<SharedString>,
     hint: Option<String>,
     control: Option<AnyElement>,
@@ -488,7 +496,7 @@ fn row_of(
         .into_any_element()
 }
 
-fn size_text(bytes: u64) -> String {
+pub(crate) fn size_text(bytes: u64) -> String {
     let mb = bytes as f64 / 1_048_576.;
     if mb >= 1024. {
         format!("{:.1} GB", mb / 1024.)

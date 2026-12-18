@@ -1,5 +1,5 @@
 // Zips a built plugin (plugins/<id>/dist) as release/<id>-<version>.zip and signs it with the
-// updater key, which the app checks before installing (desktop/services/src/plugins.rs).
+// updater key, which the Tauri app checked before installing it.
 // Usage: WRITAN_SIGNING_PRIVATE_KEY=… WRITAN_SIGNING_PRIVATE_KEY_PASSWORD=… node scripts/pack-plugin.mjs latex
 
 import { execFileSync } from 'node:child_process'

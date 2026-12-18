@@ -15,12 +15,12 @@ pub mod heic;
 pub mod launch_services;
 pub mod ocr;
 pub mod omarchy;
-pub mod plugins;
 #[cfg(test)]
 mod prop_tests;
 pub mod remote;
 pub mod render_report;
 pub mod self_update;
+pub mod signature;
 pub mod system_ocr;
 pub mod tex;
 pub mod themes;
