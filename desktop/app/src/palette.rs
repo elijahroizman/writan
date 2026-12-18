@@ -239,6 +239,11 @@ impl Workspace {
                 cmd("Footer", "Footer", "PanelBottom", "");
                 cmd("Track changes", "Track", "FileText", "");
                 cmd("Show markup", "Show markup", "FileText", "");
+                cmd("Print…", "Print", "FileOutput", &format!("{modifier}P"));
+                // As main, only a file on disk has versions.
+                if tab.path().is_some() {
+                    cmd("Version history", "Version history", "History", "");
+                }
                 cmd("Export PDF", "Export PDF", "FileText", "");
                 cmd("Export text", "Export text", "FileText", "");
                 cmd("Copy as Markdown", "Copy as Markdown", "Copy", "");
