@@ -9597,6 +9597,7 @@ dependencies = [
  "brotli-decompressor 6.4.2",
  "data-url",
  "dirs",
+ "embed-resource",
  "futures-lite",
  "gpui",
  "gpui-base",

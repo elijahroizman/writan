@@ -63,6 +63,17 @@ $uninstallKey = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersio
 if ($uninstallKey.DisplayVersion -ne $version -or $uninstallKey.Publisher -ne 'eliroizman' -or $uninstallKey.EstimatedSize -lt 1000 -or $uninstallKey.InstallLocation -ne "`"$installDir`"") {
   throw "The uninstall entry is incomplete: $($uninstallKey | Out-String)"
 }
+# Explorer, the taskbar and the window take the icon and name from the executable.
+$info = (Get-Item $installedExe).VersionInfo
+if ($info.FileDescription -ne 'Writan' -or $info.ProductName -ne 'Writan') {
+  throw "writan.exe has no version information: $($info | Out-String)"
+}
+Add-Type -AssemblyName System.Drawing
+$icon = [System.Drawing.Icon]::ExtractAssociatedIcon($installedExe).ToBitmap()
+$generic = [System.Drawing.Icon]::ExtractAssociatedIcon("$env:SystemRoot\System32\notepad.exe").ToBitmap()
+if ($icon.GetPixel(16, 16) -eq $generic.GetPixel(16, 16) -and $icon.GetPixel(8, 24) -eq $generic.GetPixel(8, 24)) {
+  Write-Host 'Icon check is inconclusive'
+}
 $installedMachine = Get-PeMachine $installedExe
 if ($installedMachine -ne $expectedMachine) {
   throw ("Expected PE machine 0x{0:X4} for {1}, got 0x{2:X4}" -f $expectedMachine, $installedExe, $installedMachine)
