@@ -947,7 +947,6 @@ pub fn page_text(doc: &hayro::hayro_syntax::Pdf, index: usize) -> crate::pdf_sel
     selection
 }
 
-thread_local! { pub static PROF: std::cell::Cell<f64> = const { std::cell::Cell::new(0.) }; }
 fn visit_pages(
     doc: &hayro::hayro_syntax::Pdf,
     plain: bool,
@@ -972,9 +971,7 @@ fn visit_pages(
             word: !plain,
             ..Default::default()
         };
-        let t0 = std::time::Instant::now();
         pdf::interpret_page(page, &mut ctx, &mut layout);
-        PROF.with(|p| p.set(p.get() + t0.elapsed().as_secs_f64()));
         visit(index, w, h, layout)?;
     }
     Ok(())
@@ -1172,6 +1169,68 @@ mod tests {
         assert!(!word.doc.media.is_empty());
         Ok(())
     }
+    // A one-page PDF with Helvetica as F1 and Helvetica-Bold as F2.
+    fn page(content: &str) -> hayro::hayro_syntax::Pdf {
+        use lopdf::{Document, Object, Stream, dictionary};
+        let mut d = Document::with_version("1.7");
+        let pages = d.new_object_id();
+        let f1 =
+            d.add_object(dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica"});
+        let f2 = d.add_object(
+            dictionary! {"Type"=>"Font","Subtype"=>"Type1","BaseFont"=>"Helvetica-Bold"},
+        );
+        let contents = d.add_object(Stream::new(dictionary! {}, content.as_bytes().to_vec()));
+        let page = d.add_object(dictionary! {"Type"=>"Page","Parent"=>pages,
+        "MediaBox"=>vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Resources"=>dictionary!{"Font"=>dictionary!{"F1"=>f1,"F2"=>f2}},"Contents"=>contents});
+        d.objects.insert(
+            pages,
+            dictionary! {"Type"=>"Pages","Kids"=>vec![page.into()],"Count"=>1}.into(),
+        );
+        let root = d.add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages});
+        d.trailer.set("Root", Object::Reference(root));
+        let mut data = vec![];
+        d.save_to(&mut data).unwrap();
+        hayro::hayro_syntax::Pdf::new(data).unwrap()
+    }
+
+    #[test]
+    fn page_text_spaces_words_drops_doubled_bold_and_joins_paragraphs() {
+        // Words set apart by a TJ gap, not a space; a heading drawn twice for
+        // bold; a paragraph that wraps onto a second line.
+        let pdf = page(
+            "BT /F2 14 Tf 72 720 Td (Heading) Tj ET BT /F2 14 Tf 72.3 720 Td (Heading) Tj ET \
+             BT /F1 12 Tf 72 690 Td [(Hello) -400 (world,)] TJ ET \
+             BT /F1 12 Tf 72 676 Td (it wraps here.) Tj ET",
+        );
+        let text = page_text(&pdf, 0);
+        assert_eq!(text.text, "Heading\nHello world,\nit wraps here.");
+        assert_eq!(
+            text.copy(0..text.text.len()),
+            "Heading\nHello world, it wraps here."
+        );
+        assert_eq!(
+            pdf_text(&pdf).unwrap(),
+            "Heading\nHello world, it wraps here."
+        );
+        // Each drawn glyph keeps a box; the spaces put in for gaps have none.
+        assert_eq!(text.glyphs.len(), "HeadingHelloworld,it wraps here.".len());
+    }
+
+    #[test]
+    fn word_fragments_carry_bold_and_lines() {
+        let pdf =
+            page("BT /F2 14 Tf 72 720 Td (Title) Tj ET BT /F1 12 Tf 72 690 Td (Body text) Tj ET");
+        let (docx, only) = word_from_document(&pdf, "x", &Default::default()).unwrap();
+        assert!(!only);
+        let word = office_word::view::WordView::open_arc(docx.into()).unwrap();
+        let text = office_core::model::blocks_text(word.body());
+        assert!(
+            text.contains("Title") && text.contains("Body text"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn font_names_read_as_main_reads_them() {
         assert_eq!(
@@ -1210,104 +1269,5 @@ mod tests {
         word.insert_text("Edited ");
         assert!(office_core::model::blocks_text(word.body()).contains("Edited "));
         Ok(())
-    }
-}
-#[cfg(test)]
-mod dump {
-    #[test]
-    #[ignore]
-    fn dump_text() {
-        let path = std::env::var("DUMP_PDF").unwrap();
-        let page: usize = std::env::var("DUMP_PAGE")
-            .unwrap_or("0".into())
-            .parse()
-            .unwrap();
-        let pdf = hayro::hayro_syntax::Pdf::new(std::fs::read(path).unwrap()).unwrap();
-        let t = super::page_text(&pdf, page);
-        println!("=====\n{}\n=====", t.text);
-    }
-}
-#[cfg(test)]
-mod dump_word {
-    #[test]
-    #[ignore]
-    fn dump_word() {
-        let path = std::env::var("DUMP_PDF").unwrap();
-        let pdf = hayro::hayro_syntax::Pdf::new(std::fs::read(&path).unwrap()).unwrap();
-        let (docx, only) = super::word_from_document(&pdf, "x", &Default::default()).unwrap();
-        std::fs::write(format!("{path}.docx"), &docx).unwrap();
-        let word = office_word::view::WordView::open_arc(docx.into()).unwrap();
-        println!(
-            "=====only pictures {only}\n{}\n=====",
-            office_core::model::blocks_text(word.body())
-        );
-    }
-}
-#[cfg(test)]
-mod sweep {
-    #[test]
-    #[ignore]
-    fn sweep_corpus() {
-        let dir = std::env::var("SWEEP").unwrap();
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let path = e.path();
-            if path.extension().is_none_or(|x| x != "pdf") {
-                continue;
-            }
-            let data: std::sync::Arc<[u8]> = std::fs::read(&path).unwrap().into();
-            let t = std::time::Instant::now();
-            let p = crate::picture::Picture::<crate::file::PictureImage>::tab("pdf", data);
-            let name = path.file_name().unwrap().to_string_lossy().to_string();
-            let mut p = match p {
-                Ok(p) => p,
-                Err(e) => {
-                    println!("{name}: open error: {e}");
-                    continue;
-                }
-            };
-            let open = t.elapsed().as_millis();
-            let text = p.page_text(0).map_or(0, |t| t.text.len());
-            let t = std::time::Instant::now();
-            let rotate = p.command("Rotate right").map_err(|e| e.to_string());
-            let edit = t.elapsed().as_millis();
-            let after = p.page_size(0).is_some() && p.page_text(0).is_some();
-            println!(
-                "{name}: pages {} open {open} ms text {text} rotate {rotate:?} in {edit} ms, viewable after {after}",
-                p.count
-            );
-        }
-    }
-}
-#[cfg(test)]
-mod why {
-    #[test]
-    #[ignore]
-    fn why_open() {
-        let data = std::fs::read(std::env::var("DUMP_PDF").unwrap()).unwrap();
-        println!(
-            "hayro: {:?}",
-            hayro::hayro_syntax::Pdf::new(data.clone()).err()
-        );
-        println!("lopdf: {:?}", lopdf::Document::load_mem(&data).err());
-    }
-}
-#[cfg(test)]
-mod time_text {
-    #[test]
-    #[ignore]
-    fn time_pdf_text() {
-        let pdf = hayro::hayro_syntax::Pdf::new(
-            std::fs::read(std::env::var("DUMP_PDF").unwrap()).unwrap(),
-        )
-        .unwrap();
-        for _ in 0..3 {
-            let t = std::time::Instant::now();
-            let n = super::pdf_text(&pdf).unwrap().len();
-            println!(
-                "pdf_text {n} bytes in {:?}, interpreting {:.0} ms",
-                t.elapsed(),
-                super::PROF.with(|p| p.replace(0.)) * 1000.
-            );
-        }
     }
 }
