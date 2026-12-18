@@ -53,7 +53,7 @@ mod typeset;
 mod updates;
 mod version_panel;
 mod window_frame;
-use file::{File, Model, Native};
+use file::{File, Model, Native, TabId};
 mod commands;
 mod computers;
 mod convert;
@@ -177,7 +177,62 @@ struct Workspace {
     previews: Option<std::collections::HashMap<String, PathBuf>>,
 }
 
+/// Sets the window's title when it changed. Render calls this at every
+/// frame, and each set is two round trips to the X server on Linux and a
+/// window message on Windows.
+fn set_title(w: &mut Window, title: String) {
+    thread_local!(static TITLE: std::cell::RefCell<String> = Default::default());
+    TITLE.with_borrow_mut(|last| {
+        if *last != title {
+            w.set_window_title(&title);
+            *last = title;
+        }
+    })
+}
+
 impl Workspace {
+    /// Where tab `id` is now, if it is still open.
+    fn tab_index(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id() == id)
+    }
+    fn tab_mut(&mut self, id: TabId) -> Option<&mut File> {
+        self.tabs.iter_mut().find(|t| t.id() == id)
+    }
+    /// Closes the tab at `index` without asking: every way a tab closes ends
+    /// here. Its recovery copy goes, Reopen remembers its file, and the
+    /// document's own state goes with it. Answers the error that kept it open.
+    fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        let tab = self
+            .tabs
+            .get_mut(index)
+            .ok_or_else(|| anyhow::anyhow!("That tab is closed"))?;
+        tab.clear_snapshot()?;
+        if let Some(path) = tab.path().cloned() {
+            if self.closed.len() >= 24 {
+                self.closed.remove(0);
+            }
+            self.closed.push(path);
+        }
+        let tab = self.tabs.remove(index);
+        if index < self.active || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        if self.tab_menu.is_some_and(|(i, _)| i >= index) || self.tab_drag.is_some() {
+            self.tab_menu = None;
+            self.tab_drag = None;
+        }
+        Self::release(tab, cx);
+        Ok(())
+    }
+    /// Frees what a closed document kept. Dropping the tab frees its model,
+    /// pictures, sharing connection and subscriptions. A cache that keeps a
+    /// document's state outside its tab frees it here, by `tab.id()`, with
+    /// `cx` for GPU tiles (`cx.drop_image`).
+    fn release(tab: File, cx: &mut Context<Self>) {
+        drop(tab);
+        cx.notify()
+    }
+
     fn show(&mut self, tab: File, window: &mut Window, cx: &mut Context<Self>) {
         self.tabs.push(tab);
         self.schedule_preview(self.tabs.len() - 1, window, cx);
@@ -328,24 +383,12 @@ impl Workspace {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
+        let id = tab.id();
         if cmd == "Save" && tab.remote().is_some() {
             return self.save_remote(window, cx);
         }
         if cmd == "Save" && tab.path().is_some() {
-            self.status = match self.tabs[index].save(None, self.prefs.versions().as_deref(), cx) {
-                Ok(warning) => {
-                    let kind = analytics::kind(self.tabs[index].name());
-                    self.track(
-                        "document_saved",
-                        serde_json::json!({ "kind": kind, "autosave": false }),
-                    );
-                    self.schedule_preview(index, window, cx);
-                    warning.unwrap_or_default()
-                }
-                Err(e) => e.to_string(),
-            };
-            cx.notify();
-            return;
+            return self.save_in_background(index, window, cx);
         }
         let pdf = cmd == "Export PDF";
         let extract = cmd == "Extract";
@@ -381,6 +424,12 @@ impl Workspace {
             let answer = prompt.await;
             let _ = this.update_in(cx, |this, w, cx| {
                 this.busy = false;
+                // Tabs can close or move while the dialog is open.
+                let Some(index) = this.tab_index(id) else {
+                    this.close_after_save = false;
+                    this.quitting = false;
+                    return cx.notify();
+                };
                 let tab = &mut this.tabs[index];
                 this.status = match answer {
                     Ok(Ok(Some(path))) => {
@@ -401,7 +450,7 @@ impl Workspace {
                                         p.extract(p.page)
                                     }
                                 })
-                                .and_then(|data| document::write_new(&path, &data))
+                                .and_then(|data| document::write_chosen(&path, &data))
                         } else if pdf {
                             let mut host = Host(w.text_system().clone());
                             if matches!(tab,File::Other(n) if matches!(n.model,Model::Source{..})) {
@@ -411,10 +460,10 @@ impl Workspace {
                             } else {
                                 tab.export_pdf(&mut host)
                             }
-                            .and_then(|data| document::write_new(&path, &data))
+                            .and_then(|data| document::write_chosen(&path, &data))
                         } else if markdown {
                             tab.markdown(cx)
-                                .and_then(|text| document::write_new(&path, text.as_bytes()))
+                                .and_then(|text| document::write_chosen(&path, text.as_bytes()))
                         } else if export {
                             tab.export(&path, cx)
                         } else if path.extension() != name.extension() {
@@ -452,6 +501,67 @@ impl Workspace {
         .detach()
     }
 
+    /// Saves tab `index` in place. The file is serialized here and written on
+    /// another thread, so a slow disk never stops the window.
+    fn save_in_background(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let versions = self.prefs.versions();
+        let write = match self.tabs[index].prepare_save(true, versions.as_deref(), cx) {
+            Ok(write) => write,
+            Err(e) => {
+                self.status = e.to_string();
+                return cx.notify();
+            }
+        };
+        let id = write.id;
+        self.tabs[index].autosave_mut().saving = true;
+        cx.spawn_in(w, async move |this, cx| {
+            let (revision, result) = cx
+                .background_executor()
+                .spawn(async move { write.run() })
+                .await;
+            let _ = this.update_in(cx, |this, w, cx| {
+                let Some(index) = this.tab_index(id) else {
+                    return;
+                };
+                this.tabs[index].autosave_mut().saving = false;
+                this.status = match result {
+                    Ok(warning) => {
+                        let warning = this.tabs[index].finish_save(&revision, warning, cx);
+                        let kind = analytics::kind(this.tabs[index].name());
+                        this.track(
+                            "document_saved",
+                            serde_json::json!({ "kind": kind, "autosave": false }),
+                        );
+                        this.schedule_preview(index, w, cx);
+                        warning.unwrap_or_default()
+                    }
+                    Err(e) => e.to_string(),
+                };
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+
+    /// Saves tab `index` in place before it closes, waiting for the write.
+    fn save_now(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs[index].remote().is_some() {
+            return self.save_remote(w, cx);
+        }
+        self.status = match self.tabs[index].save(None, self.prefs.versions().as_deref(), cx) {
+            Ok(warning) => {
+                let kind = analytics::kind(self.tabs[index].name());
+                self.track(
+                    "document_saved",
+                    serde_json::json!({ "kind": kind, "autosave": false }),
+                );
+                warning.unwrap_or_default()
+            }
+            Err(e) => e.to_string(),
+        };
+    }
+
     /// Save, then close the active tab, from the close question.
     fn save_and_close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active) else {
@@ -462,7 +572,12 @@ impl Workspace {
             self.close_after_save = true;
             return self.save("Save As", w, cx);
         }
-        self.save("Save", w, cx);
+        // A picture out of a document goes back into it.
+        if let Some(saved) = self.save_picture(self.active, cx) {
+            self.status = saved.err().map(|e| e.to_string()).unwrap_or_default();
+        } else {
+            self.save_now(self.active, w, cx);
+        }
         if self.tabs[self.active].dirty(cx) {
             self.quitting = false;
         } else {
@@ -745,21 +860,15 @@ impl Workspace {
                 return self.action("Discard", window, cx);
             }
             "Discard" => {
-                if let Err(e) = self.tabs[self.active].clear_snapshot() {
+                // The next picture in its set takes its place, or the tab to the right, as on main.
+                let closing = self.active;
+                let in_set = self.set_neighbour(closing);
+                if let Err(e) = self.close_tab(closing, cx) {
                     self.status = e.to_string();
                     cx.notify();
                     return;
                 }
-                if let Some(path) = self.tabs[self.active].path() {
-                    if self.closed.len() >= 24 {
-                        self.closed.remove(0);
-                    }
-                    self.closed.push(path.clone());
-                }
-                // The next picture in its set takes its place, or the tab to the right, as on main.
-                let in_set = self.set_neighbour(self.active);
-                self.tabs.remove(self.active);
-                let next = in_set.unwrap_or(self.active.min(self.tabs.len().saturating_sub(1)));
+                let next = in_set.unwrap_or(closing.min(self.tabs.len().saturating_sub(1)));
                 self.activate(next, window, cx);
                 if self.quitting {
                     self.command("Quit", window, cx)
@@ -1196,6 +1305,16 @@ impl Workspace {
     }
 }
 fn main() {
+    // glibc gives each thread an arena and raises its mmap threshold after
+    // the first large free, so the page bitmaps that background jobs make and
+    // free (15 to 20 MB each) stay in the arenas and are never returned. A
+    // fixed threshold maps blocks of 256 KB and more on their own, and frees
+    // them back to the system.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: called first in main, before any other thread starts or allocates.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 10);
+    }
     sheet::remember_offset();
     let started = std::time::Instant::now();
     // Before an update can move this bundle aside (services' update.rs).
@@ -1363,6 +1482,9 @@ fn main() {
                         home_menu: None,
                         previews: None,
                     };
+                    if storage::settings_damaged() {
+                        app.status = "Some settings couldn’t be read and were reset · The old file is workspace.json.bad".into();
+                    }
                     app.apply_theme(w, cx);
                     cx.observe_window_appearance(w, |this, w, cx| {
                         this.themes.system_dark = appearance::system_dark(w.appearance());

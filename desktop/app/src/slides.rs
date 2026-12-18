@@ -2007,6 +2007,7 @@ pub(crate) mod tests {
 
     pub fn native(v: SlidesView) -> crate::File {
         crate::File::Other(Box::new(crate::Native {
+            id: crate::file::TabId::next(),
             notes: Default::default(),
             links: Default::default(),
             draft: Default::default(),
@@ -2015,7 +2016,7 @@ pub(crate) mod tests {
             model: Model::Slides(Box::new(v)),
             name: "deck.pptx".into(),
             path: None,
-            original: None,
+            disk: Default::default(),
             zoom: 1.,
             fit: true,
             pages: None,

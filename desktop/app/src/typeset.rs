@@ -539,7 +539,7 @@ impl Workspace {
         };
         let name = format!("{}.pdf", job(&n.name));
         self.tabs.iter().any(|f| {
-            matches!(f, File::Other(o) if o.path.is_none() && o.name == name && o.original == Some(hash)
+            matches!(f, File::Other(o) if o.path.is_none() && o.name == name && o.disk.hash() == Some(hash)
                 && matches!(&o.model, Model::Picture(p) if !p.dirty()))
         })
     }
@@ -686,7 +686,7 @@ impl Workspace {
         let pdf_name = format!("{name}.pdf");
         for f in &mut self.tabs {
             let File::Other(n) = f else { continue };
-            if n.path.is_some() || n.name != pdf_name || n.original != old {
+            if n.path.is_some() || n.name != pdf_name || n.disk.hash() != old {
                 continue;
             }
             let Model::Picture(p) = &mut n.model else {
@@ -701,7 +701,7 @@ impl Workspace {
             next.generation = p.generation + 1;
             let _ = next.go(p.page.min(next.count.saturating_sub(1)));
             **p = next;
-            n.original = Some(blake3::hash(&data));
+            n.disk.set_hash(Some(blake3::hash(&data)));
             return;
         }
     }
@@ -923,7 +923,7 @@ impl Workspace {
                 app.busy = false;
                 match answer {
                     Ok(Ok(Some(path))) => {
-                        if let Err(e) = crate::document::write_new(&path, &data) {
+                        if let Err(e) = crate::document::write_chosen(&path, &data) {
                             app.status = e.to_string()
                         }
                     }

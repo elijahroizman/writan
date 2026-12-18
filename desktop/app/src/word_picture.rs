@@ -7,7 +7,7 @@
 // file. Saving that tab (Ctrl+S, or Save when it closes) puts the edited
 // picture back into the document as one change, which the document's undo
 // takes back whole. The picture is never written anywhere else.
-use crate::file::Model;
+use crate::file::{Model, TabId};
 use crate::{File, Workspace};
 use anyhow::{Result, bail};
 use gpui::{Context, Window};
@@ -98,15 +98,13 @@ impl crate::document::Tab {
 
 /// What ties a picture tab to the Word or Slides document it came out of.
 pub struct Owner {
-    /// The document's tab, by `doc_key`, which stays put while the tab is
-    /// open. Picture tabs close before their document does.
-    pub doc: usize,
+    /// The document's tab. Picture tabs close before their document does.
+    pub doc: TabId,
     /// Every media id the picture has had in the document, newest last, with
     /// its height over width and a digest of its bytes there. Undo in the
     /// document can bring back an older one, so saving looks for each in
-    /// turn. The digest makes sure it's still the same picture: a document
-    /// replaced in its tab (a restored version) leaves this address free for
-    /// another one.
+    /// turn. The digest makes sure it's still the same picture: a restored
+    /// version can replace the document in its tab.
     pub versions: Vec<(String, Option<f64>, blake3::Hash)>,
 }
 
@@ -193,17 +191,11 @@ impl Owner {
     }
 }
 
-fn key(t: &crate::document::Tab) -> usize {
-    std::ptr::from_ref(t) as usize
-}
-
-/// A Word or Slides tab's address, which stays put while the tab is open.
-fn doc_key(f: &File) -> Option<usize> {
+/// A Word or Slides tab, whose pictures open in picture tabs of their own.
+fn doc_key(f: &File) -> Option<TabId> {
     match f {
-        File::Word(t) => Some(key(t)),
-        File::Other(n) if matches!(n.model, Model::Slides(_)) => {
-            Some(std::ptr::from_ref(&**n) as usize)
-        }
+        File::Word(_) => Some(f.id()),
+        File::Other(n) if matches!(n.model, Model::Slides(_)) => Some(f.id()),
         File::Other(_) => None,
     }
 }
@@ -331,7 +323,7 @@ fn draw_svg(svg: &[u8], cx: &gpui::App) -> Result<image::RgbaImage> {
 
 impl Workspace {
     /// The picture tab out of the document `doc` showing its picture `media`.
-    fn picture_tab(&self, doc: usize, media: Option<&str>) -> Option<usize> {
+    fn picture_tab(&self, doc: TabId, media: Option<&str>) -> Option<usize> {
         self.tabs.iter().position(|f| {
             matches!(f, File::Other(n) if n.owner.as_ref().is_some_and(|o| o.doc == doc
                 && media.is_none_or(|m| o.versions.last().is_some_and(|v| v.0 == m))))
@@ -350,7 +342,7 @@ impl Workspace {
         let Some(image) = t.editable_picture() else {
             return;
         };
-        let doc = key(t);
+        let doc = t.id;
         let bytes = media(t, &image.media);
         let model = &t.doc.doc;
         let package = model.package.as_ref();
@@ -404,7 +396,7 @@ impl Workspace {
     #[allow(clippy::too_many_arguments)]
     fn open_picture_tab(
         &mut self,
-        doc: usize,
+        doc: TabId,
         media: String,
         bytes: Option<std::sync::Arc<[u8]>>,
         content_type: &str,
@@ -465,7 +457,7 @@ impl Workspace {
         Some(self.put_back(index, doc, cx))
     }
 
-    fn put_back(&mut self, index: usize, doc: usize, cx: &mut Context<Self>) -> Result<()> {
+    fn put_back(&mut self, index: usize, doc: TabId, cx: &mut Context<Self>) -> Result<()> {
         let bytes: std::sync::Arc<[u8]> = self.tabs[index].bytes(cx)?.into();
         let Some(owner) = self.tabs.iter().position(|f| doc_key(f) == Some(doc)) else {
             bail!("Its document is closed.")
@@ -510,13 +502,16 @@ impl Workspace {
                 true
             }
             Some(f) if doc_key(f).is_some() => {
-                let doc = doc_key(f).unwrap_or_default();
+                let Some(doc) = doc_key(f) else { return false };
                 // Pictures without changes close at once.
                 while let Some(i) = self.tabs.iter().position(|f| {
                     matches!(f, File::Other(n) if n.owner.as_ref().is_some_and(|o| o.doc == doc))
                         && !f.dirty(cx)
                 }) {
-                    self.drop_tab(i)
+                    if let Err(e) = self.close_tab(i, cx) {
+                        self.status = e.to_string();
+                        return true;
+                    }
                 }
                 let Some(i) = self.picture_tab(doc, None) else {
                     return false;
@@ -529,30 +524,20 @@ impl Workspace {
         }
     }
 
-    fn drop_tab(&mut self, i: usize) {
-        let _ = self.tabs[i].clear_snapshot();
-        self.tabs.remove(i);
-        if i < self.active {
-            self.active -= 1
-        }
-    }
-
     /// Asks whether to put the active picture's changes back, then closes it,
     /// and then `closing`, the document being closed, if any.
-    fn ask_picture(&mut self, closing: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
+    fn ask_picture(&mut self, closing: Option<TabId>, w: &mut Window, cx: &mut Context<Self>) {
         let File::Other(n) = &self.tabs[self.active] else {
             return;
         };
-        let picture = std::ptr::from_ref(&**n) as usize;
+        let picture = n.id;
         let prompt = crate::prompt::ask(crate::prompt::Ask::save_changes(&n.name), w, cx);
         self.busy = true;
         cx.spawn_in(w, async move |this, cx| {
             let answer = prompt.await;
             let _ = this.update_in(cx, |this, w, cx| {
                 this.busy = false;
-                let Some(i) = this.tabs.iter().position(
-                    |f| matches!(f, File::Other(n) if std::ptr::from_ref(&**n) as usize == picture),
-                ) else {
+                let Some(i) = this.tab_index(picture) else {
                     return;
                 };
                 // Save, Don't Save or Cancel, as main asks before a picture closes.
@@ -573,7 +558,10 @@ impl Workspace {
                     File::Other(n) => n.owner.as_ref().map(|o| o.doc),
                     File::Word(_) => None,
                 };
-                this.drop_tab(i);
+                if let Err(e) = this.close_tab(i, cx) {
+                    this.status = e.to_string();
+                    return cx.notify();
+                }
                 let owner =
                     doc.and_then(|doc| this.tabs.iter().position(|f| doc_key(f) == Some(doc)));
                 this.activate(owner.unwrap_or(this.active.saturating_sub(1)), w, cx);
@@ -638,7 +626,7 @@ mod tests {
         let media = t.editable_picture().expect("the picture").media;
         let digest = blake3::hash(&super::media(&t, &media).unwrap());
         let owner = Owner {
-            doc: key(&t),
+            doc: t.id,
             versions: vec![(media, aspect(&png), digest)],
         };
         (t, owner, png)
@@ -691,7 +679,7 @@ mod tests {
         assert!(!owner.put_back(&mut other, png.clone().into()));
         let (mut another, ..) = with_picture();
         let mut stranger = Owner {
-            doc: key(&another),
+            doc: another.id,
             versions: vec![(selected(&mut another).media, None, blake3::hash(b"other"))],
         };
         assert!(!stranger.put_back(&mut another, png.into()));
@@ -707,7 +695,7 @@ mod tests {
         let media = slide_picture(&mut v, &mut host).expect("the picture");
         assert!(slide_picture_editable(&mut v, &mut host));
         let mut owner = Owner {
-            doc: 0,
+            doc: TabId::next(),
             versions: vec![(media.clone(), aspect(&png), blake3::hash(&png))],
         };
         // Turned a quarter in the Images editor.
@@ -733,6 +721,7 @@ mod tests {
             crate::picture::Picture::<crate::file::PictureImage>::open("png", png.into()).unwrap();
         picture.command("Rotate right").unwrap();
         let file = File::Other(Box::new(crate::Native {
+            id: TabId::next(),
             notes: Default::default(),
             links: Default::default(),
             draft: Default::default(),
@@ -741,7 +730,7 @@ mod tests {
             model: crate::Model::Picture(Box::new(picture)),
             name: "Picture in Report.png".into(),
             path: None,
-            original: None,
+            disk: Default::default(),
             zoom: 1.,
             fit: true,
             pages: None,
@@ -750,7 +739,7 @@ mod tests {
             offset: (0., 0.),
             slides: Default::default(),
             owner: Some(Box::new(Owner {
-                doc: 1,
+                doc: TabId::next(),
                 versions: vec![],
             })),
         }));

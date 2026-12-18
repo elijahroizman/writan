@@ -857,7 +857,7 @@ impl Workspace {
             let _ = this.update(cx, |a, cx| {
                 a.busy = false;
                 if let Ok(Ok(Some(path))) = answer {
-                    a.status = match document::write_new(&path, &data) {
+                    a.status = match document::write_chosen(&path, &data) {
                         Ok(()) => format!("Saved {}", path.display()),
                         Err(e) => e.to_string(),
                     };
@@ -965,8 +965,7 @@ impl Workspace {
                 "png".into(),
             ))
         };
-        let _ = self.tabs[index].clear_snapshot();
-        self.tabs.remove(index);
+        self.close_tab(index, cx)?;
         self.activate(index.saturating_sub(1).min(self.tabs.len()), w, cx);
         if let Some((bytes, ext)) = picture {
             (back.done)(self, bytes, ext, w, cx);

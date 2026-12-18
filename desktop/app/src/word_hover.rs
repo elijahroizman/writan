@@ -193,10 +193,11 @@ impl Workspace {
             return;
         }
         let generation = tab.hover_generation;
+        let id = tab.id;
         cx.spawn_in(w, async move |this, cx| {
             cx.background_executor().timer(REST).await;
             let _ = this.update(cx, |a, cx| {
-                if let Some(t) = a.tabs.get_mut(index).and_then(File::word_mut)
+                if let Some(t) = a.tab_mut(id).and_then(File::word_mut)
                     && t.hover_generation == generation
                     && let Some(h) = &mut t.hover
                 {

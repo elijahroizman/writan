@@ -3,7 +3,7 @@
 // does on main. Edits check only the top-level blocks the engine reports as
 // changed. The word being typed waits until the caret leaves it.
 use crate::theme::c as tc;
-use crate::{Context, File, Window, Workspace, document::Tab};
+use crate::{Context, File, TabId, Window, Workspace, document::Tab};
 use gpui::{prelude::*, *};
 use office_engine::pos::{Path, Pos, Selection};
 use office_word::view::SpellDelta;
@@ -511,16 +511,18 @@ impl Workspace {
         let first = sp.due.is_none();
         sp.due = Some(Instant::now() + DELAY);
         if first {
-            self.wait_for_spelling(index, w, cx)
+            let id = tab.id;
+            self.wait_for_spelling(id, w, cx)
         }
     }
 
-    fn wait_for_spelling(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+    /// Tabs move and close while a check waits or runs, so it follows the tab's id.
+    fn wait_for_spelling(&mut self, id: TabId, w: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(w, async move |this, cx| {
             loop {
                 let wait = this
                     .update(cx, |a, _| {
-                        let tab = a.tabs.get_mut(index).and_then(File::word_mut)?;
+                        let tab = a.tab_mut(id).and_then(File::word_mut)?;
                         let due = tab.spelling.due?;
                         Some(due.saturating_duration_since(Instant::now()))
                     })
@@ -532,13 +534,13 @@ impl Workspace {
                     Some(d) => cx.background_executor().timer(d).await,
                 }
             }
-            let _ = this.update_in(cx, |a, w, cx| a.check_spelling_now(index, w, cx));
+            let _ = this.update_in(cx, |a, w, cx| a.check_spelling_now(id, w, cx));
         })
         .detach()
     }
 
-    fn check_spelling_now(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(index).and_then(File::word_mut) else {
+    fn check_spelling_now(&mut self, id: TabId, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab_mut(id).and_then(File::word_mut) else {
             return;
         };
         tab.spelling.due = None;
@@ -570,7 +572,7 @@ impl Workspace {
                 finish(&job.paras, words, wrong)
             };
             let _ = this.update_in(cx, |a, w, cx| {
-                let Some(tab) = a.tabs.get_mut(index).and_then(File::word_mut) else {
+                let Some(tab) = a.tab_mut(id).and_then(File::word_mut) else {
                     return;
                 };
                 tab.spelling.running = false;
@@ -604,6 +606,7 @@ impl Workspace {
             return cx.notify();
         };
         let revision = tab.doc.revision();
+        let id = tab.id;
         cx.spawn_in(w, async move |this, cx| {
             let word = mark.word.clone();
             #[cfg(target_os = "linux")]
@@ -611,7 +614,7 @@ impl Workspace {
             #[cfg(not(target_os = "linux"))]
             let list = suggestions(word).await;
             let _ = this.update_in(cx, |a, w, cx| {
-                if let Some(tab) = a.tabs.get_mut(index).and_then(File::word_mut)
+                if let Some(tab) = a.tab_mut(id).and_then(File::word_mut)
                     && tab.doc.revision() == revision
                 {
                     tab.open_word_menu(Some(mark), x, y, list, history);

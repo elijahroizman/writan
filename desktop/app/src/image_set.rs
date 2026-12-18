@@ -77,9 +77,7 @@ pub struct Entry {
 /// A picture tab's address, which stays put while it is open. PDFs aren't pictures here.
 pub fn picture_key(f: &File) -> Option<usize> {
     match f {
-        File::Other(n) if matches!(&n.model, Model::Picture(p) if !p.pdf()) => {
-            Some(std::ptr::from_ref(&**n) as usize)
-        }
+        File::Other(n) if matches!(&n.model, Model::Picture(p) if !p.pdf()) => Some(n.id.number()),
         _ => None,
     }
 }

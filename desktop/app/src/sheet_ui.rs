@@ -336,7 +336,7 @@ impl Workspace {
             s.grid(i);
         }
         let tab = &self.tabs[self.active];
-        w.set_window_title(&format!("{} \u{2014} Writan", tab.title()));
+        crate::set_title(w, format!("{} \u{2014} Writan", tab.title()));
         let mut body = row().size_full();
         if left {
             body = body.child(self.sheet_sidebar(w, cx));

@@ -24,7 +24,7 @@ impl Workspace {
         }
         self.refresh_native_find(cx);
         let tab = &self.tabs[self.active];
-        w.set_window_title(&format!("{} — Writan", tab.title()));
+        crate::set_title(w, format!("{} — Writan", tab.title()));
         let File::Other(n) = tab else { unreachable!() };
         let mut body = row().size_full();
         let center = col().flex_1().min_w_0().h_full();

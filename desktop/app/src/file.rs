@@ -43,8 +43,10 @@ impl Surface for PictureImage {
     }
     fn page(pixmap: hayro::vello_cpu::Pixmap) -> Result<Self> {
         let (width, height) = (pixmap.width() as u32, pixmap.height() as u32);
-        // PDF pages are composited onto opaque white. GPUI takes BGRA.
-        let mut bytes = pixmap.data_as_u8_slice().to_vec();
+        // PDF pages are composited onto opaque white, so premultiplied is
+        // straight alpha. The buffer moves out without a copy. GPUI takes BGRA.
+        let mut bytes =
+            pixmap.take_rgba8(hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied);
         for pixel in bytes.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2)
         }
@@ -108,6 +110,22 @@ pub enum File {
     Other(Box<Native>),
 }
 
+/// A tab's identity for as long as it is open. Code that waits (a dialog, a
+/// spell check, an agent) keeps this, not an index, and looks the tab up
+/// again afterwards: tabs move and close in the meantime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TabId(u64);
+impl TabId {
+    pub fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+    /// The id as a number, never reused while the app runs.
+    pub fn number(self) -> usize {
+        self.0 as usize
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum SourceMode {
     Edit,
@@ -127,6 +145,8 @@ pub enum Model {
         /// Whether the text differs from `saved`, until the next change.
         /// Hashing a long file on every frame would slow typing in it.
         known: std::rc::Rc<std::cell::Cell<Option<bool>>>,
+        /// Counts changes to the text: recovery and autosave tell edits apart by it.
+        edits: std::rc::Rc<std::cell::Cell<u64>>,
         format: SourceFormat,
         mode: SourceMode,
     },
@@ -161,6 +181,7 @@ impl NotesPane {
     }
 }
 pub struct Native {
+    pub id: TabId,
     pub notes: NotesPane,
     pub links: crate::links::Links,
     pub draft: crate::recovery::Draft,
@@ -169,7 +190,8 @@ pub struct Native {
     pub model: Model,
     pub name: String,
     pub path: Option<PathBuf>,
-    pub original: Option<blake3::Hash>,
+    /// What is on disk at `path`, as this tab last read or wrote it.
+    pub disk: storage::Disk,
     pub zoom: f64,
     pub fit: bool,
     pub pages: Option<Box<crate::pages::Pages>>,
@@ -182,6 +204,18 @@ pub struct Native {
 }
 
 impl File {
+    pub fn id(&self) -> TabId {
+        match self {
+            Self::Word(t) => t.id,
+            Self::Other(n) => n.id,
+        }
+    }
+    pub fn disk(&self) -> &storage::Disk {
+        match self {
+            Self::Word(t) => &t.disk,
+            Self::Other(n) => &n.disk,
+        }
+    }
     pub fn word(&self) -> Option<&Tab> {
         if let Self::Word(t) = self {
             Some(t)
@@ -282,8 +316,12 @@ impl File {
                 None => Tab::blank(),
             })));
         }
+        // The size and time first: a change after them shows at the next save.
+        let stamp = path.and_then(storage::stamp);
         let data = path.map(std::fs::read).transpose()?.map(Arc::<[u8]>::from);
-        Self::from_bytes(path, name, data, w, cx)
+        let file = Self::from_bytes(path, name, data, w, cx)?;
+        file.disk().set_stamp(stamp);
+        Ok(file)
     }
     pub fn from_bytes(
         path: Option<&Path>,
@@ -326,7 +364,7 @@ impl File {
             t.path = path.map(Path::to_owned);
             return Ok(Self::Word(Box::new(t)));
         }
-        let original = data.as_ref().map(|b| blake3::hash(b));
+        let disk = storage::Disk::new(data.as_ref().map(|b| blake3::hash(b)));
         let mut links = crate::links::Links::default();
         let model = match ext.as_str() {
             "xlsx" | "xlsm" | "csv" | "tsv" => Model::Sheet(Box::new(crate::sheet::Sheet::new(
@@ -396,9 +434,12 @@ impl File {
                 }
                 let known = std::rc::Rc::new(std::cell::Cell::new(Some(false)));
                 let edited = known.clone();
+                let edits = std::rc::Rc::new(std::cell::Cell::new(0));
+                let counted = edits.clone();
                 let changes = cx.subscribe(&state, move |_, editor, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
                         edited.set(None);
+                        counted.set(counted.get() + 1);
                         if let Some(stale) = &stale {
                             stale.mark();
                         }
@@ -417,6 +458,7 @@ impl File {
                     preview,
                     saved,
                     known,
+                    edits,
                     format,
                     // A document opens to read (a LaTeX file on its PDF); a new one
                     // with its source showing.
@@ -451,11 +493,12 @@ impl File {
             _ => None,
         };
         Ok(Self::Other(Box::new(Native {
+            id: TabId::next(),
             notes: Default::default(),
             model,
             name: name.into(),
             path: path.map(Path::to_owned),
-            original,
+            disk,
             zoom: 1.,
             fit: true,
             pages,
@@ -470,10 +513,21 @@ impl File {
             owner: None,
         })))
     }
+    /// The file's bytes, with any text box, form field or drawing being
+    /// typed finished first, as Save and Export want.
     pub fn bytes(&mut self, cx: &App) -> Result<Vec<u8>> {
         match self {
             Self::Word(t) => t.bytes(),
-            Self::Other(n) => n.bytes(cx),
+            Self::Other(n) => n.bytes(true, cx),
+        }
+    }
+    /// The file's bytes as committed, leaving what is being typed alone.
+    /// Recovery copies take these: finishing a form field would close it
+    /// under the user's keys.
+    pub fn committed_bytes(&mut self, cx: &App) -> Result<Vec<u8>> {
+        match self {
+            Self::Word(t) => t.bytes(),
+            Self::Other(n) => n.bytes(false, cx),
         }
     }
     pub fn save(
@@ -482,56 +536,95 @@ impl File {
         versions: Option<&Path>,
         cx: &App,
     ) -> Result<Option<String>> {
+        let Some(path) = destination else {
+            let write = self.prepare_save(true, versions, cx)?;
+            let (revision, warning) = write.run();
+            return Ok(self.finish_save(&revision, warning?, cx));
+        };
         // Save As writes a picture out of a document to a file of its own,
         // apart from the tab, which still goes back into the document.
-        if let (Some(path), Self::Other(n)) = (destination, &*self)
+        if let Self::Other(n) = &*self
             && let Some(saved) = n.save_picture_copy(path, versions)
         {
             return saved;
         }
-        let warning = self.write_file(destination, versions, cx)?;
-        if destination.is_some() {
-            *self.remote_mut() = None
-        }
+        let warning = self.write_copy(path, versions, cx)?;
+        *self.remote_mut() = None;
         Ok(match self.clear_snapshot() {
             Ok(()) => warning,
             Err(e) => Some(format!("Saved, but couldn’t remove recovery copy · {e}")),
         })
     }
-    fn write_file(
+    /// Saving in place, on the UI thread: the file's bytes and where they go.
+    /// `storage::PendingSave::run` writes them, on any thread, and `finish_save`
+    /// marks the tab saved. `flush` finishes what is being typed first;
+    /// autosave leaves it, so a form field stays open under the user's keys.
+    pub fn prepare_save(
         &mut self,
-        destination: Option<&Path>,
+        flush: bool,
+        versions: Option<&Path>,
+        cx: &App,
+    ) -> Result<storage::PendingSave> {
+        let path = self
+            .path()
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Choose a file first"))?;
+        let bytes = match self {
+            Self::Word(t) => t.bytes()?,
+            Self::Other(n) => n.bytes(flush, cx)?,
+        };
+        Ok(storage::PendingSave {
+            id: self.id(),
+            path,
+            disk: self.disk().clone(),
+            bytes,
+            versions: versions.map(Path::to_owned),
+            revision: self.revision(cx),
+        })
+    }
+    /// After a save's write succeeded: the tab is saved, unless it changed
+    /// while the write ran. Answers the warning to show, if any.
+    pub fn finish_save(
+        &mut self,
+        revision: &crate::recovery::Revision,
+        warning: Option<String>,
+        cx: &App,
+    ) -> Option<String> {
+        if self.revision(cx) != *revision {
+            return warning;
+        }
+        match self {
+            Self::Word(t) => t.doc.mark_saved(),
+            Self::Other(n) => n.mark_saved(cx),
+        }
+        match self.clear_snapshot() {
+            Ok(()) => warning,
+            Err(e) => Some(format!("Saved, but couldn’t remove recovery copy · {e}")),
+        }
+    }
+    /// Save As: the tab's file is `path` from now on.
+    fn write_copy(
+        &mut self,
+        path: &Path,
         versions: Option<&Path>,
         cx: &App,
     ) -> Result<Option<String>> {
         match self {
-            Self::Word(t) => match destination {
-                Some(p) => t.save_copy(p, versions),
-                None => t.save(versions),
-            },
+            Self::Word(t) => t.save_copy(path, versions),
             Self::Other(n) => {
-                let bytes = n.bytes(cx)?;
-                let warning;
-                if let Some(path) = destination {
-                    ensure!(
-                        extension(&n.name) == extension(&path.to_string_lossy()),
-                        "Keep the original extension"
-                    );
-                    warning = storage::save(path, None, &bytes, versions)?;
-                    n.name = path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    n.path = Some(path.into());
-                } else {
-                    let path = n
-                        .path
-                        .as_deref()
-                        .ok_or_else(|| anyhow::anyhow!("Choose a file first"))?;
-                    warning = storage::save(path, n.original, &bytes, versions)?;
-                }
-                n.original = Some(blake3::hash(&bytes));
+                ensure!(
+                    extension(&n.name) == extension(&path.to_string_lossy()),
+                    "Keep the original extension"
+                );
+                let bytes = n.bytes(true, cx)?;
+                let warning =
+                    storage::save(path, &n.disk, &bytes, versions, storage::Target::Chosen)?;
+                n.name = path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                n.path = Some(path.into());
                 n.mark_saved(cx);
                 Ok(warning)
             }
@@ -547,7 +640,7 @@ impl File {
                 Model::Picture(p) => p.text()?.into_bytes(),
             },
         };
-        document::write_new(path, &data)
+        document::write_chosen(path, &data)
     }
 }
 pub fn extension(name: &str) -> String {
@@ -559,7 +652,7 @@ pub fn extension(name: &str) -> String {
 }
 
 impl Native {
-    fn bytes(&mut self, cx: &App) -> Result<Vec<u8>> {
+    fn bytes(&mut self, flush: bool, cx: &App) -> Result<Vec<u8>> {
         Ok(match &mut self.model {
             Model::Sheet(s) => s.save()?,
             Model::Slides(v) => self.links.write(v.save()?, || {
@@ -567,8 +660,10 @@ impl Native {
             })?,
             Model::Source { state, format, .. } => format.encode(&state.read(cx).value())?,
             Model::Picture(p) => {
-                // A drawing, text box or field being typed is part of the save.
-                p.flush(cx)?;
+                // A drawing, text box or field being typed is part of a save.
+                if flush {
+                    p.flush(cx)?;
+                }
                 p.bytes(&extension(&self.name))?
             }
         })
@@ -587,10 +682,11 @@ impl Native {
             return None;
         };
         self.owner.as_ref()?;
-        Some(
-            p.bytes(&extension(&self.name))
-                .and_then(|bytes| storage::save(path, None, &bytes, versions)),
-        )
+        Some(p.bytes(&extension(&self.name)).and_then(|bytes| {
+            // Not the tab's file: the tab still goes back into its document.
+            let disk = storage::Disk::default();
+            storage::save(path, &disk, &bytes, versions, storage::Target::Chosen)
+        }))
     }
     pub fn mark_saved(&mut self, cx: &App) {
         match &mut self.model {

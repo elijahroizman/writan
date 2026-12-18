@@ -1210,7 +1210,7 @@ impl Render for Workspace {
                 .children(self.agents_panel(cx).filter(|_| agents))
                 .when(focus, |d| d.child(self.focus_hud(cx)));
         } else if let Some(t) = self.tabs.get_mut(self.active).and_then(File::word_mut) {
-            w.set_window_title(&format!("{} — Writan", t.title()));
+            crate::set_title(w, format!("{} — Writan", t.title()));
             if let Some(bar) = &mut self.find
                 && bar.matches.revision != t.doc.revision()
             {
@@ -1222,7 +1222,7 @@ impl Render for Workspace {
                 );
             }
             if t.lay_out(&mut Host(w.text_system().clone())) {
-                Self::complete_soon(self.active, w, cx);
+                Self::complete_soon(t.id, w, cx);
             }
             if office_math::font_wanted() && !office_math::has_font() {
                 office_math::set_font(crate::paint::math_font());
@@ -1290,7 +1290,7 @@ impl Render for Workspace {
                 )
             }
         } else {
-            w.set_window_title("Writan");
+            crate::set_title(w, "Writan".into());
             if self.previews.is_none() {
                 self.previews = Some(crate::previews::index());
             }

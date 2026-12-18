@@ -64,11 +64,18 @@ pub fn start(base: PathBuf, window: &mut Window, cx: &Context<Workspace>) {
                     let copies = tempfile::tempdir().unwrap();
                     tab.doc.insert_text("x");
                     let t = Instant::now();
-                    crate::recovery::checkpoint_word(tab, copies.path()).unwrap();
+                    // The app writes off the UI thread; this times both halves.
+                    let steps = crate::recovery::checkpoint_word(tab, copies.path()).unwrap();
+                    if let Some(s) = steps {
+                        s.run().unwrap()
+                    }
                     let recovery_whole = ms(t);
                     tab.doc.insert_text("y");
                     let t = Instant::now();
-                    crate::recovery::checkpoint_word(tab, copies.path()).unwrap();
+                    let steps = crate::recovery::checkpoint_word(tab, copies.path()).unwrap();
+                    if let Some(s) = steps {
+                        s.run().unwrap()
+                    }
                     let recovery_change = ms(t);
                     tab.draft = Default::default();
                     let result = json!({ "open": open, "load":load, "focused":focused, "pages": pages, "complete": complete, "edit": edit,
@@ -579,7 +586,9 @@ fn reopen(
     // Dropping the tab without cleanup releases the lock exactly as a
     // process exit would. Recovery must never point at the original.
     let original = std::fs::read(root.join(name)).unwrap();
-    app.tabs[index].checkpoint(cx).unwrap();
+    if let Some(steps) = app.tabs[index].checkpoint(cx).unwrap() {
+        steps.run().unwrap();
+    }
     drop(app.tabs.pop());
     app.recover(w, cx).unwrap();
     assert_eq!(app.tabs.len(), index + 1);

@@ -213,7 +213,7 @@ impl Workspace {
                     let answer = prompt.await;
                     let _ = this.update_in(cx, |app, w, cx| {
                         match answer {
-                            Ok(Ok(Some(path))) => match document::write_new(&path, &bytes) {
+                            Ok(Ok(Some(path))) => match document::write_chosen(&path, &bytes) {
                                 Ok(()) => return app.close_convert(w, cx),
                                 Err(e) => {
                                     if let Some(ConvertDialog::Convert { error, .. }) =
@@ -391,7 +391,7 @@ impl Workspace {
                 let answer = prompt.await;
                 let _ = this.update_in(cx, |app, w, cx| {
                     let Ok(Ok(Some(path))) = answer else { return };
-                    match document::write_new(&path, &bytes) {
+                    match document::write_chosen(&path, &bytes) {
                         Ok(()) => app.close_convert(w, cx),
                         Err(e) => {
                             if let Some(ConvertDialog::Bundle { error, .. }) =

@@ -10,10 +10,14 @@ use std::{
 impl crate::Workspace {
     /// Lays out the rest of a progressively opened document once its first
     /// blocks have had two frames on screen, as main's progressivePainted.
-    pub fn complete_soon(index: usize, w: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
+    pub fn complete_soon(
+        id: crate::file::TabId,
+        w: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
         cx.on_next_frame(w, move |_, w, cx| {
             cx.on_next_frame(w, move |a, _, cx| {
-                if let Some(t) = a.tabs.get_mut(index).and_then(crate::File::word_mut)
+                if let Some(t) = a.tab_mut(id).and_then(crate::File::word_mut)
                     && t.progressive == Progressive::Prefix
                 {
                     t.progressive = Progressive::Finish;
@@ -25,13 +29,15 @@ impl crate::Workspace {
 }
 
 pub struct Tab {
+    pub id: crate::file::TabId,
     pub links: crate::links::Links,
     pub draft: crate::recovery::Draft,
     pub sharing: Option<crate::sharing::Live>,
     pub remote: Option<crate::computers::Origin>,
     pub name: String,
     pub path: Option<PathBuf>,
-    original: Option<blake3::Hash>,
+    /// What is on disk at `path`, as this tab last read or wrote it.
+    pub disk: crate::storage::Disk,
     pub doc: WordView,
     pub check: Option<(u64, Vec<crate::check::Problem>)>,
     pub styles: Vec<PaintStyle>,
@@ -110,13 +116,14 @@ pub struct Summary {
 impl Tab {
     pub fn blank() -> Self {
         Self {
+            id: crate::file::TabId::next(),
             draft: Default::default(),
             sharing: None,
             remote: None,
             links: Default::default(),
             name: "Untitled.docx".into(),
             path: None,
-            original: None,
+            disk: Default::default(),
             doc: WordView::blank(),
             check: None,
             styles: vec![],
@@ -156,8 +163,12 @@ impl Tab {
                 .is_some_and(|s| s.eq_ignore_ascii_case("docx")),
             "This Word build opens .docx files"
         );
+        // The size and time first: a change after them shows at the next save.
+        let stamp = crate::storage::stamp(path);
         let bytes: std::sync::Arc<[u8]> = std::fs::read(path)?.into();
-        Self::from_bytes(path, bytes)
+        let tab = Self::from_bytes(path, bytes)?;
+        tab.disk.set_stamp(stamp);
+        Ok(tab)
     }
     pub fn from_bytes(path: &Path, bytes: std::sync::Arc<[u8]>) -> Result<Self> {
         let doc = WordView::open_arc(bytes.clone())?;
@@ -179,7 +190,7 @@ impl Tab {
                 .to_string_lossy()
                 .into_owned(),
             path: Some(path.to_owned()),
-            original: Some(blake3::hash(&bytes)),
+            disk: crate::storage::Disk::new(Some(blake3::hash(&bytes))),
             doc,
             links,
             progressive,
@@ -237,8 +248,13 @@ impl Tab {
             crate::file::extension(&path.to_string_lossy()) == "docx",
             "Keep the .docx extension"
         );
-        let warning = crate::storage::save(path, None, &bytes, versions)?;
-        self.original = Some(blake3::hash(&bytes));
+        let warning = crate::storage::save(
+            path,
+            &self.disk,
+            &bytes,
+            versions,
+            crate::storage::Target::Chosen,
+        )?;
         self.path = Some(path.to_owned());
         self.name = path
             .file_name()
@@ -248,19 +264,26 @@ impl Tab {
         self.doc.mark_saved();
         Ok(warning)
     }
+    /// Saves in place at once. The app saves through `File::prepare_save`.
+    #[cfg(test)]
     pub fn save(&mut self, versions: Option<&Path>) -> Result<Option<String>> {
         let bytes = self.bytes()?;
         let path = self
             .path
             .as_deref()
             .ok_or_else(|| anyhow::anyhow!("Choose a file first"))?;
-        let warning = crate::storage::save(path, self.original, &bytes, versions)?;
-        self.original = Some(blake3::hash(&bytes));
+        let warning = crate::storage::save(
+            path,
+            &self.disk,
+            &bytes,
+            versions,
+            crate::storage::Target::Own,
+        )?;
         self.doc.mark_saved();
         Ok(warning)
     }
     pub fn export(&self, path: &Path) -> Result<()> {
-        write_new(path, blocks_text(self.doc.body()).as_bytes())
+        write_chosen(path, blocks_text(self.doc.body()).as_bytes())
     }
     pub fn goto(&mut self, host: &mut crate::Host) {
         self.doc.layout(host);
@@ -281,7 +304,22 @@ impl Tab {
         ((width - page) / 2.).max(24. / self.zoom) - self.left
     }
 }
+/// Replaces the file at `path`, which must still hold the bytes hashed
+/// `original`.
 pub fn replace(path: &Path, original: Option<blake3::Hash>, bytes: &[u8]) -> Result<()> {
+    replace_known(
+        path,
+        &crate::storage::Known {
+            hash: original,
+            stamp: None,
+        },
+        bytes,
+    )
+}
+/// Replaces the file at `path`, which must still be as `known` describes.
+/// When its size and modification time are those `known` recorded, the file
+/// is not read again; otherwise its contents must hash the same.
+pub fn replace_known(path: &Path, known: &crate::storage::Known, bytes: &[u8]) -> Result<()> {
     let meta = path.symlink_metadata()?;
     ensure!(
         meta.is_file() && !meta.permissions().readonly(),
@@ -292,15 +330,35 @@ pub fn replace(path: &Path, original: Option<blake3::Hash>, bytes: &[u8]) -> Res
     temp.write_all(bytes)?;
     temp.as_file().set_permissions(meta.permissions())?;
     temp.as_file().sync_all()?;
+    let unchanged = known.stamp.is_some() && crate::storage::stamp(path) == known.stamp;
     ensure!(
-        Some(blake3::hash(&std::fs::read(path)?)) == original,
+        unchanged || Some(blake3::hash(&std::fs::read(path)?)) == known.hash,
         "File changed on disk. Use Save As to keep both versions."
     );
     temp.persist(path)?;
     Ok(())
 }
-// A copy or export must never overwrite an existing file.
+// A copy the app names itself must never overwrite an existing file.
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    temp_beside(path, bytes)?.persist_noclobber(path)?;
+    Ok(())
+}
+/// Writes a file the user chose in a save dialog, which has already asked
+/// whether to replace one that's there. The old file stays whole until the
+/// new one is written.
+pub fn write_chosen(path: &Path, bytes: &[u8]) -> Result<()> {
+    let file = temp_beside(path, bytes)?;
+    if let Ok(meta) = path.metadata() {
+        ensure!(
+            meta.is_file() && !meta.permissions().readonly(),
+            "That file can’t be replaced"
+        );
+        file.as_file().set_permissions(meta.permissions())?;
+    }
+    file.persist(path)?;
+    Ok(())
+}
+fn temp_beside(path: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile> {
     // A new file gets the mode other apps give one (0666 less the umask), not a temp file's 0600.
     #[cfg(unix)]
     let builder = {
@@ -312,8 +370,7 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let builder = tempfile::Builder::new();
     let mut file = builder.tempfile_in(path.parent().unwrap_or(Path::new(".")))?;
     file.write_all(bytes)?;
-    file.persist_noclobber(path)?;
-    Ok(())
+    Ok(file)
 }
 
 #[cfg(test)]
@@ -359,7 +416,20 @@ mod tests {
         let file = dir.path().join("original.docx");
         write_new(&file, b"original")?;
         assert!(write_new(&file, b"replacement").is_err());
-        assert_eq!(std::fs::read(file)?, b"original");
+        assert_eq!(std::fs::read(&file)?, b"original");
+        // A file chosen in a save dialog is replaced, keeping its mode.
+        write_chosen(&file, b"chosen")?;
+        assert_eq!(std::fs::read(&file)?, b"chosen");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640))?;
+            write_chosen(&file, b"again")?;
+            assert_eq!(
+                std::fs::metadata(&file)?.permissions().mode() & 0o777,
+                0o640
+            );
+        }
         Ok(())
     }
 }

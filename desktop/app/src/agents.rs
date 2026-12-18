@@ -1149,12 +1149,12 @@ impl Agents {
     }
 }
 
-/// A tab's identity while it's open: the address of its model, which a tab keeps.
+/// What a tool answers when the agent's copy closed while it waited.
+const LEFT: &str = "You left the document.";
+
+/// A tab's identity while it's open.
 fn tab_key(f: &File) -> usize {
-    match f {
-        File::Word(t) => &**t as *const Tab as usize,
-        File::Other(n) => &**n as *const crate::file::Native as usize,
-    }
+    f.id().number()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1857,7 +1857,7 @@ async fn join_copy(
             (d, existing)
         })
         .map_err(|_| gone())?;
-    let Some((index, role, title, kind)) = d else {
+    let Some((_, role, title, kind)) = d else {
         if let Some(c) = existing {
             let _ = this.update(cx, |app, _| app.leave_copy(&c));
         }
@@ -1885,15 +1885,20 @@ async fn join_copy(
         None => {
             if role == Role::Open {
                 let opened = this
-                    .update_in(cx, |app, w, cx| app.open_to_agents(index, w, cx))
+                    .update_in(cx, |app, w, cx| match app.doc_index(doc) {
+                        Some(index) => app.open_to_agents(index, w, cx),
+                        None => Err(anyhow::anyhow!("The document closed.")),
+                    })
                     .map_err(|_| gone())?;
                 opened.map_err(|e| format!("Couldn’t open “{title}” to you: {e}"))?;
             }
             // Waits for the tab's session to have the document, so others can join it.
             let until = Instant::now() + Duration::from_secs(15);
             let follows = loop {
+                // Looked up each time: tabs move and close while this waits.
                 let state = this
                     .update(cx, |app, _| {
+                        let index = app.doc_index(doc)?;
                         app.tabs.get(index).and_then(File::live).map(|l| {
                             (
                                 l.status,
@@ -2576,13 +2581,17 @@ async fn run_on(
                         .unwrap_or_default();
                     let list = app.list_documents(session, Some(&doc));
                     let mut host = Host(w.text_system().clone());
-                    let c = app.collab.agents.copy_mut(copy).unwrap();
-                    Answer::text(format!(
+                    let c = app
+                        .collab
+                        .agents
+                        .copy_mut(copy)
+                        .ok_or_else(|| LEFT.to_string())?;
+                    Ok(Answer::text(format!(
                         "{list}\nWhere everyone is:\n{}",
                         where_is_everyone(c, &mut host)
-                    ))
+                    )))
                 })
-                .map_err(|_| gone());
+                .map_err(|_| gone())?;
         }
         "wait_for_changes" => {
             let seconds = wait_for(30.).round().max(0.) as u64;
@@ -2597,16 +2606,20 @@ async fn run_on(
             if seconds == 0 {
                 return this
                     .update(cx, |app, _| {
-                        let c = app.collab.agents.copy(copy).unwrap();
-                        Answer::text(
+                        let c = app
+                            .collab
+                            .agents
+                            .copy(copy)
+                            .ok_or_else(|| LEFT.to_string())?;
+                        Ok(Answer::text(
                             if !c.comings.is_empty() || (messages && !c.inbox.is_empty()) {
                                 "Since your last call:"
                             } else {
                                 "Nothing new since your last call."
                             },
-                        )
+                        ))
                     })
-                    .map_err(|_| gone());
+                    .map_err(|_| gone())?;
             }
             let full = bool_arg(args, "full") == Some(true);
             return wait_for_changes(this, copy, seconds, began, full, messages, cx)
@@ -2619,7 +2632,13 @@ async fn run_on(
                     if !app.ai().messages {
                         return Err(OFF.to_string());
                     }
-                    send_message(app.collab.agents.copy_mut(copy).unwrap(), args)
+                    send_message(
+                        app.collab
+                            .agents
+                            .copy_mut(copy)
+                            .ok_or_else(|| LEFT.to_string())?,
+                        args,
+                    )
                 })
                 .map_err(|_| gone())?
                 .map(Answer::text);
@@ -2724,7 +2743,7 @@ fn run_sync(
         }
         "undo" | "redo" => {
             let undo = name == "undo";
-            let engine = c.engine.as_mut().unwrap();
+            let engine = c.engine.as_mut().ok_or(LEFT)?;
             let (can, did) = match engine {
                 Engine::Word(v) => {
                     let can = if undo { v.can_undo() } else { v.can_redo() };

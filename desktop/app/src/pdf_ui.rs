@@ -150,7 +150,7 @@ impl Workspace {
         // Pictures opened together show their set on the left.
         let set = left.then(|| self.image_set_sidebar(cx)).flatten();
         let tab = &self.tabs[self.active];
-        w.set_window_title(&format!("{} — Writan", tab.title()));
+        crate::set_title(w, format!("{} — Writan", tab.title()));
         let File::Other(n) = tab else { unreachable!() };
         let Model::Picture(p) = &n.model else {
             unreachable!()

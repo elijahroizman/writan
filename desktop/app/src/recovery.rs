@@ -5,6 +5,9 @@
 // instead of writing the whole file again. The journal starts with the hash
 // of the file it follows, so a journal left from an older copy is never
 // replayed onto a newer one.
+//
+// The model is serialized on the UI thread, which owns it. The writes and
+// their fsyncs run on a background thread, one round at a time, in order.
 use crate::{App, Context, File, Model, Window, Workspace, storage};
 use anyhow::{Result, ensure};
 use std::{
@@ -21,6 +24,9 @@ const JOURNAL_BYTES: usize = 512 * 1024;
 struct Snapshot {
     path: PathBuf,
     lock: fs::File,
+    /// Held while the copy is written or removed, so a background write
+    /// never lands in a folder being removed.
+    io: std::sync::Arc<std::sync::Mutex<()>>,
 }
 impl Snapshot {
     fn create(root: &Path, name: &str) -> Result<Self> {
@@ -37,35 +43,15 @@ impl Snapshot {
         Ok(Self {
             path: folder.keep().join(name),
             lock,
+            io: Default::default(),
         })
     }
+    #[cfg(test)]
     fn write(&self, bytes: &[u8]) -> Result<()> {
-        let mut tmp = tempfile::Builder::new()
-            .prefix(".partial-")
-            .tempfile_in(self.path.parent().unwrap())?;
-        tmp.write_all(bytes)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(&self.path)?;
-        Ok(())
+        Steps::new(self, vec![Step::Whole(bytes.to_vec())]).run()
     }
     fn journal(&self) -> PathBuf {
-        self.path.with_file_name(".journal")
-    }
-    /// Starts a journal after the file `bytes`.
-    fn restart_journal(&self, bytes: &[u8]) -> Result<()> {
-        let mut tmp = tempfile::Builder::new()
-            .prefix(".partial-")
-            .tempfile_in(self.path.parent().unwrap())?;
-        writeln!(tmp, "{}", blake3::hash(bytes).to_hex())?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(self.journal())?;
-        Ok(())
-    }
-    fn append(&self, line: &str) -> Result<()> {
-        let mut f = fs::File::options().append(true).open(self.journal())?;
-        f.write_all(format!("{line}\n").as_bytes())?;
-        f.sync_data()?;
-        Ok(())
+        journal_of(&self.path)
     }
     /// The changes to replay onto the file, when its journal follows it.
     fn changes(&self, bytes: &[u8]) -> Vec<serde_json::Value> {
@@ -80,6 +66,7 @@ impl Snapshot {
         lines.map_while(|l| serde_json::from_str(l).ok()).collect()
     }
     fn remove(self) -> Result<()> {
+        let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
         let dir = self.path.parent().unwrap();
         if self.path.try_exists()? {
             fs::remove_file(&self.path)?
@@ -93,6 +80,71 @@ impl Snapshot {
         Ok(())
     }
 }
+fn journal_of(copy: &Path) -> PathBuf {
+    copy.with_file_name(".journal")
+}
+
+/// One write to a recovery copy.
+enum Step {
+    /// The whole file.
+    Whole(Vec<u8>),
+    /// A new journal after the file that hashes so.
+    Journal(blake3::Hash),
+    /// A line added to the journal.
+    Append(String),
+}
+/// A tab's writes for one checkpoint, run in order off the UI thread.
+pub(crate) struct Steps {
+    copy: PathBuf,
+    io: std::sync::Arc<std::sync::Mutex<()>>,
+    steps: Vec<Step>,
+}
+impl Steps {
+    fn new(snapshot: &Snapshot, steps: Vec<Step>) -> Self {
+        Self {
+            copy: snapshot.path.clone(),
+            io: snapshot.io.clone(),
+            steps,
+        }
+    }
+    pub(crate) fn run(self) -> Result<()> {
+        let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = self.copy.parent().unwrap();
+        // Removed meanwhile: the tab was saved or closed.
+        if !dir.try_exists()? {
+            return Ok(());
+        }
+        for step in self.steps {
+            match step {
+                Step::Whole(bytes) => {
+                    let mut tmp = tempfile::Builder::new()
+                        .prefix(".partial-")
+                        .tempfile_in(dir)?;
+                    tmp.write_all(&bytes)?;
+                    tmp.as_file().sync_all()?;
+                    tmp.persist(&self.copy)?;
+                }
+                Step::Journal(hash) => {
+                    let mut tmp = tempfile::Builder::new()
+                        .prefix(".partial-")
+                        .tempfile_in(dir)?;
+                    writeln!(tmp, "{}", hash.to_hex())?;
+                    tmp.as_file().sync_all()?;
+                    tmp.persist(journal_of(&self.copy))?;
+                }
+                Step::Append(line) => {
+                    let mut f = fs::File::options()
+                        .append(true)
+                        .open(journal_of(&self.copy))?;
+                    f.write_all(format!("{line}\n").as_bytes())?;
+                    f.sync_data()?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn pending(root: &Path) -> Result<Vec<Snapshot>> {
     let mut out = vec![];
     if !root.try_exists()? {
@@ -125,6 +177,7 @@ fn pending(root: &Path) -> Result<Vec<Snapshot>> {
                 out.push(Snapshot {
                     path: file.path(),
                     lock,
+                    io: Default::default(),
                 });
                 break;
             }
@@ -168,11 +221,12 @@ struct Journal {
     /// An append failed after the engine handed its changes over: write the file whole.
     broken: bool,
 }
-#[derive(Debug, PartialEq)]
+/// Tells a tab's edits apart. Equal revisions mean the same contents.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Revision {
     Office(u64),
     Deck([u64; 5]),
-    Source(blake3::Hash),
+    Source(u64),
     Picture(u64),
 }
 fn root() -> Result<PathBuf> {
@@ -208,50 +262,65 @@ impl File {
     pub fn clear_snapshot(&mut self) -> Result<()> {
         self.draft_mut().clear()
     }
-    pub(crate) fn revision(&self, cx: &App) -> Revision {
+    pub(crate) fn revision(&self, _cx: &App) -> Revision {
         match self {
             File::Word(t) => Revision::Office(t.doc.revision()),
             File::Other(n) => match &n.model {
                 Model::Sheet(v) => Revision::Office(v.revision()),
                 Model::Slides(v) => Revision::Deck(v.versions()),
-                Model::Source { state, .. } => {
-                    Revision::Source(blake3::hash(state.read(cx).value().as_bytes()))
-                }
+                // Counted, not hashed: this runs at every frame.
+                Model::Source { edits, .. } => Revision::Source(edits.get()),
                 Model::Picture(p) => Revision::Picture(p.revision),
             },
         }
     }
-    pub fn checkpoint(&mut self, cx: &App) -> Result<()> {
+    /// The tab's recovery copy brought up to date: what to write, which the
+    /// caller runs off the UI thread. Serializing stays here, with the model.
+    pub(crate) fn checkpoint(&mut self, cx: &App) -> Result<Option<Steps>> {
         if let File::Word(t) = self {
             return checkpoint_word(t, &root()?);
         }
         if !self.dirty(cx) {
-            return self.clear_snapshot();
+            self.clear_snapshot()?;
+            return Ok(None);
         }
         let revision = self.revision(cx);
         if self.draft().revision.as_ref() == Some(&revision) {
-            return Ok(());
+            return Ok(None);
         }
-        let bytes = self.bytes(cx)?;
+        let bytes = self.committed_bytes(cx)?;
         if self.draft().file.is_none() {
             let snapshot = Snapshot::create(&root()?, self.name())?;
             self.draft_mut().file = Some(snapshot)
         }
-        self.draft().file.as_ref().unwrap().write(&bytes)?;
+        let snapshot = self.draft().file.as_ref().unwrap();
+        let steps = Steps::new(snapshot, vec![Step::Whole(bytes)]);
         self.draft_mut().revision = Some(revision);
-        Ok(())
+        Ok(Some(steps))
+    }
+    /// A background write of the copy at `copy` failed: the next checkpoint
+    /// writes the whole file again. Answers whether the tab still keeps that copy.
+    fn checkpoint_failed(&mut self, copy: &Path) -> bool {
+        let draft = self.draft_mut();
+        if draft.file.as_ref().is_none_or(|f| f.path != copy) {
+            return false;
+        }
+        draft.revision = None;
+        draft.journal.broken = true;
+        true
     }
 }
 /// A Word tab's checkpoint: its changes since the last one go into the
 /// journal, or the whole file is written when there is no journal to add to.
-pub(crate) fn checkpoint_word(t: &mut crate::document::Tab, root: &Path) -> Result<()> {
+pub(crate) fn checkpoint_word(t: &mut crate::document::Tab, root: &Path) -> Result<Option<Steps>> {
     use office_engine::collab::JournalTake;
     if !(t.doc.is_dirty() || t.draft.recovered) {
-        return t.draft.clear();
+        t.draft.clear()?;
+        return Ok(None);
     }
     let revision = Revision::Office(t.doc.revision());
     if t.draft.revision.as_ref() == Some(&revision) {
-        return Ok(());
+        return Ok(None);
     }
     let links = t.links.digest();
     let j = &mut t.draft.journal;
@@ -262,19 +331,15 @@ pub(crate) fn checkpoint_word(t: &mut crate::document::Tab, root: &Path) -> Resu
         match t.doc.recovery_take() {
             JournalTake::Empty => {
                 t.draft.revision = Some(revision);
-                return Ok(());
+                return Ok(None);
             }
             JournalTake::Delta(op) => {
                 let line = op.to_string();
                 if j.ops < JOURNAL_OPS && j.bytes + line.len() <= JOURNAL_BYTES {
-                    if let Err(e) = snapshot.append(&line) {
-                        j.broken = true;
-                        return Err(e);
-                    }
                     j.ops += 1;
                     j.bytes += line.len();
                     t.draft.revision = Some(revision);
-                    return Ok(());
+                    return Ok(Some(Steps::new(snapshot, vec![Step::Append(line)])));
                 }
             }
             JournalTake::Invalidated => {}
@@ -287,14 +352,14 @@ pub(crate) fn checkpoint_word(t: &mut crate::document::Tab, root: &Path) -> Resu
         t.draft.file = Some(Snapshot::create(root, &t.name)?);
     }
     let snapshot = t.draft.file.as_ref().unwrap();
-    snapshot.write(&bytes)?;
-    snapshot.restart_journal(&bytes)?;
+    let hash = blake3::hash(&bytes);
+    let steps = Steps::new(snapshot, vec![Step::Whole(bytes), Step::Journal(hash)]);
     t.draft.journal = Journal {
         links: Some(links),
         ..Journal::default()
     };
     t.draft.revision = Some(revision);
-    Ok(())
+    Ok(Some(steps))
 }
 
 /// Replays a Word snapshot's journal onto the tab opened from it.
@@ -340,6 +405,7 @@ pub(crate) fn adopt(file: &mut File, path: &Path, cx: &App) -> bool {
         file: Some(Snapshot {
             path: path.to_owned(),
             lock,
+            io: Default::default(),
         }),
         recovered: true,
         revision: Some(file.revision(cx)),
@@ -418,9 +484,40 @@ impl Workspace {
         self.checkpoint_pending = true;
         cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(Duration::from_secs(2)).await;
-            let _ = weak.update(cx, |a, cx| {
+            let Ok(writes) = weak.update(cx, |a, cx| {
+                let mut writes = vec![];
                 for t in &mut a.tabs {
-                    if let Err(error) = t.checkpoint(cx) {
+                    match t.checkpoint(cx) {
+                        Ok(Some(steps)) => writes.push((t.id(), steps)),
+                        Ok(None) => {}
+                        Err(error) => {
+                            a.status = format!("Recovery failed for {} · {error}", t.name());
+                            cx.notify()
+                        }
+                    }
+                }
+                writes
+            }) else {
+                return;
+            };
+            // One round at a time: the next waits for this one's writes.
+            let failed = cx
+                .background_executor()
+                .spawn(async move {
+                    writes
+                        .into_iter()
+                        .filter_map(|(id, steps)| {
+                            let copy = steps.copy.clone();
+                            steps.run().err().map(|e| (id, copy, e))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = weak.update(cx, |a, cx| {
+                for (id, copy, error) in failed {
+                    if let Some(t) = a.tab_mut(id)
+                        && t.checkpoint_failed(&copy)
+                    {
                         a.status = format!("Recovery failed for {} · {error}", t.name());
                         cx.notify()
                     }
@@ -435,6 +532,9 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn run(steps: Option<Steps>) -> Result<()> {
+        steps.map_or(Ok(()), Steps::run)
+    }
     #[test]
     fn only_abandoned_snapshots_reopen() -> Result<()> {
         let temp = tempfile::tempdir()?;
@@ -464,13 +564,13 @@ mod tests {
         let root = temp.path();
         let mut t = Tab::blank();
         t.doc.insert_text("First ");
-        checkpoint_word(&mut t, root)?;
+        run(checkpoint_word(&mut t, root)?)?;
         let path = t.draft.file.as_ref().unwrap().path.clone();
         let whole = fs::read(&path)?;
         t.doc.insert_text("second ");
-        checkpoint_word(&mut t, root)?;
+        run(checkpoint_word(&mut t, root)?)?;
         t.doc.insert_text("third");
-        checkpoint_word(&mut t, root)?;
+        run(checkpoint_word(&mut t, root)?)?;
         // The file stays as it was; the changes went into the journal.
         assert_eq!(fs::read(&path)?, whole);
         assert_eq!(t.draft.journal.ops, 2);
@@ -522,7 +622,7 @@ mod tests {
             let root = temp.path();
             t.finish_progressive(&mut office_engine::measure::FixedMeasurer::default());
             t.doc.insert_text("Recovered edit ");
-            checkpoint_word(&mut t, root)?;
+            run(checkpoint_word(&mut t, root)?)?;
             let spec = crate::word_commands::Spec {
                 latex: "x^2+1".into(),
                 display: false,
@@ -531,7 +631,7 @@ mod tests {
             };
             let _ = crate::word_commands::equation(&mut t.doc, &spec, false);
             t.doc.insert_text(" and more");
-            checkpoint_word(&mut t, root)?;
+            run(checkpoint_word(&mut t, root)?)?;
             let want = blocks_text(t.doc.body());
             assert!(want.contains("Recovered edit"), "{name}");
             let saved = t.bytes()?;
@@ -555,14 +655,14 @@ mod tests {
         let temp = tempfile::tempdir()?;
         let mut t = crate::document::Tab::blank();
         t.doc.insert_text("a");
-        checkpoint_word(&mut t, temp.path())?;
+        run(checkpoint_word(&mut t, temp.path())?)?;
         for _ in 0..JOURNAL_OPS {
             t.doc.insert_text("b");
-            checkpoint_word(&mut t, temp.path())?;
+            run(checkpoint_word(&mut t, temp.path())?)?;
         }
         assert_eq!(t.draft.journal.ops, JOURNAL_OPS);
         t.doc.insert_text("c");
-        checkpoint_word(&mut t, temp.path())?;
+        run(checkpoint_word(&mut t, temp.path())?)?;
         assert_eq!(t.draft.journal.ops, 0);
         let snapshot = t.draft.file.as_ref().unwrap();
         let bytes = fs::read(&snapshot.path)?;

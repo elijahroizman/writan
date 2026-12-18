@@ -18,6 +18,8 @@ pub struct Track {
     since: Option<Instant>,
     due: Option<Instant>,
     pub status: Option<Status>,
+    /// A save of this tab is writing on another thread.
+    pub saving: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -139,7 +141,7 @@ impl Workspace {
                         if a.autosave_busy(i) {
                             a.tabs[i].autosave_mut().due = Some(now + wait);
                         } else {
-                            a.autosave(i, cx);
+                            a.autosave_in_background(i, cx);
                         }
                     }
                 }
@@ -151,15 +153,78 @@ impl Workspace {
     }
 
     /// Whether tab `i` is in the middle of an entry that a save would cut
-    /// short: a word being composed with an input method, or a cell being typed.
+    /// short: a word being composed with an input method, a cell, a PDF
+    /// form field or text box being typed. Or its last save is still writing.
     fn autosave_busy(&self, i: usize) -> bool {
-        match &self.tabs[i] {
-            File::Word(t) => t.marked.is_some(),
-            File::Other(n) => matches!(&n.model, Model::Sheet(s) if s.edit.is_some()),
+        let f = &self.tabs[i];
+        f.autosave().saving
+            || match f {
+                File::Word(t) => t.marked.is_some(),
+                File::Other(n) => match &n.model {
+                    Model::Sheet(s) => s.edit.is_some(),
+                    Model::Picture(p) => p.view.editing.is_some() || p.view.draft.is_some(),
+                    _ => false,
+                },
+            }
+    }
+
+    /// Autosaves tab `i` from the timer: the file is serialized here and
+    /// written on another thread, so a slow disk never stops the window.
+    /// What is being typed stays open and waits for the next save.
+    fn autosave_in_background(&mut self, i: usize, cx: &mut Context<Self>) {
+        if !self.tabs[i].dirty(cx) || self.autosave_block(i).is_some() {
+            return;
+        }
+        let versions = self.prefs.versions();
+        let write = match self.tabs[i].prepare_save(false, versions.as_deref(), cx) {
+            Ok(write) => write,
+            Err(e) => {
+                return self.tabs[i]
+                    .autosave_mut()
+                    .saved(Status::Failed(e.to_string()));
+            }
+        };
+        self.tabs[i].autosave_mut().saving = true;
+        let id = write.id;
+        cx.spawn(async move |weak, cx| {
+            let (revision, result) = cx
+                .background_executor()
+                .spawn(async move { write.run() })
+                .await;
+            let _ = weak.update(cx, |a, cx| {
+                let Some(i) = a.tab_index(id) else { return };
+                let status = match result {
+                    Ok(warning) => {
+                        if let Some(warning) = a.tabs[i].finish_save(&revision, warning, cx) {
+                            a.status = warning
+                        }
+                        a.autosaved(i);
+                        Status::Saved
+                    }
+                    Err(e) => Status::Failed(e.to_string()),
+                };
+                a.tabs[i].autosave_mut().saved(status);
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+
+    /// Autosaves count once per file in a session, as main counts automatic actions.
+    fn autosaved(&mut self, i: usize) {
+        if let Some(path) = self.tabs[i].path().cloned()
+            && self.analytics.autosaved.insert(path)
+        {
+            let kind = crate::analytics::kind(self.tabs[i].name());
+            self.track(
+                "document_saved",
+                serde_json::json!({ "kind": kind, "autosave": true }),
+            );
         }
     }
 
-    /// Saves tab `i` if autosave covers it and it has changes. Answers whether it has none left.
+    /// Saves tab `i` now, if autosave covers it and it has changes, before
+    /// it closes or the app quits. Answers whether it has none left.
     pub fn autosave(&mut self, i: usize, cx: &mut Context<Self>) -> bool {
         if !self.tabs[i].dirty(cx) {
             return true;
@@ -173,16 +238,7 @@ impl Workspace {
                 if let Some(warning) = warning {
                     self.status = warning
                 }
-                // Autosaves count once per file in a session, as main counts automatic actions.
-                if let Some(path) = self.tabs[i].path().cloned()
-                    && self.analytics.autosaved.insert(path)
-                {
-                    let kind = crate::analytics::kind(self.tabs[i].name());
-                    self.track(
-                        "document_saved",
-                        serde_json::json!({ "kind": kind, "autosave": true }),
-                    );
-                }
+                self.autosaved(i);
                 Status::Saved
             }
             Err(e) => Status::Failed(e.to_string()),

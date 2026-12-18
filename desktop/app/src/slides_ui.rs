@@ -230,7 +230,7 @@ impl Workspace {
         };
         let host = &mut Host(w.text_system().clone());
         let tab = &mut self.tabs[self.active];
-        w.set_window_title(&format!("{} — Writan", tab.title()));
+        crate::set_title(w, format!("{} — Writan", tab.title()));
         let File::Other(n) = tab else { unreachable!() };
         let notes_open = n.notes.open(w);
         let zoom = crate::slides_canvas::relative_zoom(n);

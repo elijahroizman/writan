@@ -508,7 +508,7 @@ impl Workspace {
         let Model::Sheet(sheet) = &native.model else {
             bail!("Select a workbook")
         };
-        let revision = (native.original, sheet.revision());
+        let revision = (native.disk.hash(), sheet.revision());
         if action == "auto" && Some(revision) == last {
             return Ok(());
         }
