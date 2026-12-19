@@ -1,6 +1,6 @@
 // Scrollbars that look and behave like a Mac's overlay scrollbars, for Windows and Linux.
 //
-// A Mac keeps its own. Elsewhere scrollbars.css hides the webview's scrollbars and this draws a thumb over
+// A Mac keeps its own. Elsewhere app.css hides the webview's scrollbars and this draws a thumb over
 // the right or bottom edge of a box while it scrolls, or while the pointer is at that edge. The
 // thumb fades out a second later, widens under the pointer, and can be dragged; a click beside it
 // scrolls a page. It takes no room, so a layout is the same width on every system.
@@ -295,9 +295,11 @@ function wantsBars(box: Element): boolean {
 
 let overlay: Overlay | null = null
 
-/** Starts overlay scrollbars where the webview's own ones can be hidden; a Mac keeps its own. */
-export function startOverlayScrollbars() {
-  if (overlay || typeof CSS === 'undefined' || !CSS.supports('selector(::-webkit-scrollbar)')) return
-  document.documentElement.classList.add('overlay-scrollbars')
-  overlay = new Overlay()
+/**
+ * Starts the bars. main.tsx calls it on the first scroll or pointer movement, and has already
+ * hidden the webview's own scrollbars, so this code downloads only once someone needs it.
+ */
+export function startOverlayScrollbars(first: Event) {
+  overlay ??= new Overlay()
+  if (first.type === 'scroll' && first.target instanceof Element) overlay.show(first.target)
 }

@@ -1,19 +1,9 @@
 /*
- * Windows and Linux only: src/lib/scrollbars.ts loads this. It hides the webview's scrollbars and
- * styles the ones drawn like a Mac's over the edge of the box: a rounded thumb that shows while
- * the box scrolls or the pointer is at its edge, and widens on a faint track under the pointer.
- * Its grays are a Mac's, whatever the theme, so it looks the same everywhere.
+ * Windows and Linux only, loaded by src/lib/scrollbars.ts: the scrollbars drawn like a Mac's over
+ * the edge of the box. A rounded thumb shows while the box scrolls or the pointer is at its edge,
+ * and widens on a faint track under the pointer. Its grays are a Mac's, whatever the theme, so it
+ * looks the same everywhere. app.css hides the webview's own.
  */
-.overlay-scrollbars ::-webkit-scrollbar {
-  display: none;
-}
-
-/* Chromium draws its own scrollbar on a box that sets scrollbar-width, whatever the rule above says. */
-.overlay-scrollbars .update-notes,
-.overlay-scrollbars .cm-tooltip.cm-tooltip-autocomplete.tex-complete > ul {
-  scrollbar-width: auto;
-}
-
 .overlay-scrollbars-layer {
   --scrollbar-thumb: rgba(0, 0, 0, 0.42);
   --scrollbar-thumb-hover: rgba(0, 0, 0, 0.56);

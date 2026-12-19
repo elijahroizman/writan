@@ -143,7 +143,16 @@ button {
   outline-offset: -2px;
 }
 
-/* A Mac keeps its native scrollbars. Windows and Linux load scrollbars.css (src/lib/scrollbars.ts). */
+/* A Mac keeps its native scrollbars. Windows and Linux hide them and draw their own (src/lib/scrollbars.ts). */
+.overlay-scrollbars ::-webkit-scrollbar {
+  display: none;
+}
+
+/* Chromium draws its own scrollbar on a box that sets scrollbar-width, whatever the rule above says. */
+.overlay-scrollbars .update-notes,
+.overlay-scrollbars .cm-tooltip.cm-tooltip-autocomplete.tex-complete > ul {
+  scrollbar-width: auto;
+}
 
 .app {
   display: flex;
