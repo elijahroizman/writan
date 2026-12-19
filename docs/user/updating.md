@@ -17,7 +17,7 @@ On Linux a nightly installs from its GitHub pre-release rather than from Writan'
 
 ## Mac and Windows
 
-New versions download in the background, checked after launch and every four hours, and install when you quit. If the update feed is temporarily unavailable, Writan retries after 5 seconds, then 30 seconds, then 2 minutes. You can still click **Try again**. To install one straight away, click the update button in the tab bar. Updates are signed, and Writan refuses one whose signature doesn't match.
+New versions download in the background, checked after launch and every four hours, and install when you quit. If the update feed is temporarily unavailable, Writan retries after 5 seconds, then 30 seconds, then 2 minutes. You can still click **Try again**. To install one straight away, click the update button in the tab bar and then **Install and restart**. Writan doesn't ask you to save first. It keeps unsaved edits and untitled documents the way it does through a crash, and the new version opens the same tabs, the same tab in front and split view. Updates are signed, and Writan refuses one whose signature doesn't match.
 
 ## Debian and Ubuntu
 
@@ -28,7 +28,7 @@ Installing the .deb adds Writan's APT repository and its signing key:
 /usr/share/keyrings/writan-archive-keyring.gpg
 ```
 
-After that, new versions come with your system's other updates (Software Updater, or `sudo apt update && sudo apt upgrade`). The update button can also install one: it asks for your password, runs apt for Writan alone, and reopens the app.
+After that, new versions come with your system's other updates (Software Updater, or `sudo apt update && sudo apt upgrade`). The update button can also install one: it asks for your password, runs apt for Writan alone, and reopens the app where you were, with unsaved edits kept as on Mac and Windows.
 
 The repository has packages for x86_64 (amd64) and ARM64 (arm64) machines, and apt picks yours.
 

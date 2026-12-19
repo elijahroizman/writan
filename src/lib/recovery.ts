@@ -653,6 +653,22 @@ export async function flushRecovery(): Promise<void> {
 }
 
 /**
+ * Before a restart that should come back where it was (installing an update): copy every unsaved
+ * tab now, also one no edit has scheduled yet. Resolves to the tabs the store still lacks.
+ */
+export async function keepUnsaved(): Promise<string[]> {
+  if (stopped()) return useWorkspace.getState().tabs.filter((t) => t.dirty).map((t) => t.id)
+  for (const tab of useWorkspace.getState().tabs) {
+    if (tab.dirty && !stored.has(tab.id) && !timers.has(tab.id)) schedule(tab.id, 0)
+  }
+  await flushRecovery()
+  return useWorkspace
+    .getState()
+    .tabs.filter((t) => t.dirty && !(stored.has(t.id) && !timers.has(t.id) && !inFlightTabs.has(t.id) && !forceFullSnapshot.has(t.id)))
+    .map((t) => t.id)
+}
+
+/**
  * The user saved or discarded every unsaved tab and the app is about to quit: drop the copies, and
  * take no more until resumeRecovery() (the quit didn't happen after all).
  */
