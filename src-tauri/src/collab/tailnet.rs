@@ -169,26 +169,25 @@ fn device_name(cli: &PathBuf) -> Option<String> {
 }
 
 /// Whether `name` (lowercase, without a port) is this device's name on its tailnet, for the
-/// `Host` of a request Tailscale Serve passed on. The name is looked up again at most every
-/// `RECHECK`, so a page trying names can't keep Tailscale busy.
+/// `Host` of a request Tailscale Serve passed on. The name Tailscale gave is kept for `KEEP`, so
+/// a renamed device's old name stops working, and a page trying names can't keep Tailscale busy.
+/// A lookup that failed is tried again after `RETRY`. One lookup runs at a time; requests that
+/// come during it wait for its answer.
 pub fn is_this_device(name: &str) -> bool {
-    const RECHECK: Duration = Duration::from_secs(30);
-    static KNOWN: Mutex<(Option<String>, Option<Instant>)> = Mutex::new((None, None));
+    const KEEP: Duration = Duration::from_secs(60);
+    const RETRY: Duration = Duration::from_secs(5);
+    static KNOWN: Mutex<Option<(Option<String>, Instant)>> = Mutex::new(None);
     let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    let matches = |known: &Option<String>| {
-        known
-            .as_deref()
-            .is_some_and(|n| n.eq_ignore_ascii_case(name))
-    };
-    if matches(&known.0) {
-        return true;
+    let fresh = known
+        .as_ref()
+        .is_some_and(|(device, at)| at.elapsed() < if device.is_some() { KEEP } else { RETRY });
+    if !fresh {
+        *known = Some((cli().and_then(|cli| device_name(&cli)), Instant::now()));
     }
-    if known.1.is_some_and(|at| at.elapsed() < RECHECK) {
-        return false;
-    }
-    known.0 = cli().and_then(|cli| device_name(&cli));
-    known.1 = Some(Instant::now());
-    matches(&known.0)
+    known
+        .as_ref()
+        .and_then(|(device, _)| device.as_deref())
+        .is_some_and(|device| device.eq_ignore_ascii_case(name))
 }
 
 /// This device's tailnet addresses and the addresses of the other devices online on the tailnet,

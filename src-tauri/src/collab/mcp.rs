@@ -269,13 +269,39 @@ pub fn is_mcp_path(path: &str) -> bool {
 /// Whether a request's `Host` names this computer: 127.0.0.1, localhost or ::1, with any port, or
 /// (`this_device`) its name on the tailnet, which Tailscale Serve passes on. A page whose own name
 /// was pointed at 127.0.0.1 (DNS rebinding) sends its own name, and is refused.
+/// Anything else, such as text after a bracketed address or a port that isn't a number, is refused.
 fn host_allowed(host: Option<&str>, this_device: impl Fn(&str) -> bool) -> bool {
     let Some(host) = host.map(str::trim) else {
         return false;
     };
+    let port_ok = |port: Option<&str>| {
+        port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
     let name = match host.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or(""),
-        None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+        Some(rest) => {
+            let Some((name, after)) = rest.split_once(']') else {
+                return false;
+            };
+            let port = match after.strip_prefix(':') {
+                Some(port) => Some(port),
+                None if after.is_empty() => None,
+                None => return false,
+            };
+            if !port_ok(port) {
+                return false;
+            }
+            name
+        }
+        None => {
+            let (name, port) = match host.split_once(':') {
+                Some((name, port)) => (name, Some(port)),
+                None => (host, None),
+            };
+            if !port_ok(port) {
+                return false;
+            }
+            name
+        }
     }
     .to_ascii_lowercase();
     matches!(name.as_str(), "127.0.0.1" | "localhost" | "::1")
@@ -380,8 +406,6 @@ pub fn bridge_closed(mcp: &SharedMcp, id: u64) {
 struct Request {
     /// The `Mcp` it was checked against.
     generation: u64,
-    /// Its `Host` has to name this computer: the server's address has no secret.
-    check_host: bool,
     method: String,
     query: String,
     headers: Vec<(String, String)>,
@@ -433,6 +457,24 @@ fn read_request(stream: &TcpStream, mcp: &SharedMcp) -> Result<Request, &'static
             _ => return Err("404 Not Found"),
         }
     };
+    // Agents don't send Origin; a web page does. Refusing it, and a Host that isn't this
+    // computer's, keeps a page in a browser from driving the server (DNS rebinding), as MCP asks.
+    // Checked before the body is read, which a refused request never gets to send.
+    let named = |name: &'static str| {
+        req.headers
+            .iter()
+            .filter(move |h| h.name.eq_ignore_ascii_case(name))
+    };
+    if named("origin").next().is_some() {
+        return Err("403 Forbidden");
+    }
+    if check_host {
+        let mut hosts = named("host").map(|h| std::str::from_utf8(h.value).ok());
+        let host = hosts.next().flatten();
+        if hosts.next().is_some() || !host_allowed(host, super::tailnet::is_this_device) {
+            return Err("403 Forbidden");
+        }
+    }
     let headers: Vec<(String, String)> = req
         .headers
         .iter()
@@ -445,7 +487,6 @@ fn read_request(stream: &TcpStream, mcp: &SharedMcp) -> Result<Request, &'static
         .collect();
     let mut out = Request {
         generation,
-        check_host,
         method: req.method.ok_or("400 Bad Request")?.to_owned(),
         query: query.to_owned(),
         headers,
@@ -519,14 +560,6 @@ pub fn serve_http(stream: TcpStream, mcp: &SharedMcp) {
         Ok(req) => req,
         Err(status) => return respond(&stream, status, &[], ""),
     };
-    // Agents don't send Origin; a web page does. Refusing it, and a Host that isn't this
-    // computer's, keeps a page in a browser from driving the server (DNS rebinding), as MCP asks.
-    if req.header("origin").is_some()
-        || (req.check_host && !host_allowed(req.header("host"), super::tailnet::is_this_device))
-    {
-        respond(&stream, "403 Forbidden", &[], "");
-        return;
-    }
     match req.method.as_str() {
         "POST" => post(&stream, mcp, &req),
         "DELETE" => {
@@ -923,6 +956,12 @@ mod tests {
             "[::2]:47815",
             "",
             ":47815",
+            "[::1]evil.example",
+            "[::1]:47815evil",
+            "[::1",
+            "127.0.0.1:",
+            "127.0.0.1:47815:1",
+            "localhost:port",
         ] {
             assert!(!host_allowed(Some(host), device), "{host}");
         }
