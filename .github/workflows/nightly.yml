@@ -163,21 +163,15 @@ jobs:
           persist-credentials: false
       - name: Draft or finished
         id: state
-        # latest.json goes up last, just before the nightly goes public. A public nightly without
-        # it went public before its files were all there, from outside this workflow, as
-        # v1.2.0-nightly-2026-12-16-0138 did with no Linux packages. It goes back to a draft, out
-        # of sight of install.sh and the updaters, and the steps below finish it.
+        # A nightly that went public before it was finished goes back to a draft, and the steps
+        # below finish it (scripts/hide-unfinished-nightly.sh).
         run: |
           set -euo pipefail
-          release="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID")"
-          if jq -e .draft <<< "$release" > /dev/null; then
-            echo "draft=true" >> "$GITHUB_OUTPUT"
-          elif jq -e 'any(.assets[]; .name == "latest.json")' <<< "$release" > /dev/null; then
+          state="$(scripts/hide-unfinished-nightly.sh "$RELEASE_ID")"
+          if [ "$state" = finished ]; then
             echo "$TAG is finished already; leaving its files as they are."
             echo "draft=false" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::$TAG went public unfinished; making it a draft again."
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=true --silent
             echo "draft=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/download-artifact@v4
@@ -325,8 +319,8 @@ jobs:
   unfinished:
     # When a build or the publish job fails or is cancelled, a nightly that went public from
     # outside this workflow before it was finished goes back to a draft, so install.sh and the
-    # updaters never see a nightly with some platforms' files missing. A draft stays as it is, for
-    # rerunning the failed jobs, and a finished nightly (public with its latest.json) stays public.
+    # updaters never see a nightly with some platforms' files missing
+    # (scripts/hide-unfinished-nightly.sh). A draft stays a draft, for rerunning the failed jobs.
     name: Hide an unfinished nightly
     needs: [prepare, build, web-build, web, publish]
     if: (failure() || cancelled()) && inputs.publish && needs.prepare.outputs.release_id != ''
@@ -336,14 +330,11 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Make it a draft again
-        run: |
-          set -euo pipefail
-          release="$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID")"
-          if ! jq -e '.draft or any(.assets[]; .name == "latest.json")' <<< "$release" > /dev/null; then
-            echo "::warning::$TAG went public unfinished; making it a draft again."
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=true --silent
-          fi
+        run: scripts/hide-unfinished-nightly.sh "$RELEASE_ID"
 
   feed:
     # Points the nightly feed at this nightly unless it has a newer version, such as a stable
