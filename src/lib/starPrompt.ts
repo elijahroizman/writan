@@ -90,10 +90,13 @@ function whenIdle(): Promise<void> {
       timer = window.setTimeout(() => {
         if (useDialogs.getState().queue.length || hasOpenModal()) return restart()
         for (const type of ACTIVITY) window.removeEventListener(type, restart, true)
+        stopWatchingDialogs()
         resolve()
       }, IDLE_MS)
     }
     for (const type of ACTIVITY) window.addEventListener(type, restart, { capture: true, passive: true })
+    // The app's dialogs keep their keys (Escape included) from these listeners.
+    const stopWatchingDialogs = useDialogs.subscribe(restart)
     restart()
   })
 }
