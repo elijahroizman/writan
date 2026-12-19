@@ -143,7 +143,103 @@ button {
   outline-offset: -2px;
 }
 
-/* Scrollbars are left native: macOS overlay scrollbars are larger, auto-hide and scroll on the compositor. */
+/*
+ * A Mac keeps its native scrollbars. Windows and Linux hide the webview's and draw ones like a
+ * Mac's over the edge of the box (src/lib/scrollbars.ts): a rounded thumb that shows while the box
+ * scrolls or the pointer is at its edge, and widens on a faint track under the pointer. Its grays
+ * are a Mac's, whatever the theme, so it looks the same everywhere.
+ */
+.overlay-scrollbars ::-webkit-scrollbar {
+  display: none;
+}
+
+/* Chromium draws its own scrollbar on a box that sets scrollbar-width, whatever the rule above says. */
+.overlay-scrollbars .update-notes,
+.overlay-scrollbars .cm-tooltip.cm-tooltip-autocomplete.tex-complete > ul {
+  scrollbar-width: auto;
+}
+
+.overlay-scrollbars-layer {
+  --scrollbar-thumb: rgba(0, 0, 0, 0.42);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.56);
+  --scrollbar-track: rgba(0, 0, 0, 0.05);
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+[data-theme='dark'] .overlay-scrollbars-layer {
+  --scrollbar-thumb: rgba(255, 255, 255, 0.4);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.55);
+  --scrollbar-track: rgba(255, 255, 255, 0.06);
+}
+
+.overlay-scrollbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  border-radius: 7px;
+  opacity: 0;
+  touch-action: none;
+  transition:
+    opacity 0.3s ease,
+    background-color 0.15s ease;
+}
+
+.overlay-scrollbar-y {
+  justify-content: flex-end;
+  padding: 0 2px;
+}
+
+.overlay-scrollbar-x {
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 2px 0;
+}
+
+.overlay-scrollbar[data-shown] {
+  opacity: 1;
+  pointer-events: auto;
+  transition-duration: 0.1s, 0.15s;
+}
+
+.overlay-scrollbar:hover,
+.overlay-scrollbar[data-dragging] {
+  background: var(--scrollbar-track);
+}
+
+.overlay-scrollbar-thumb {
+  flex: none;
+  border-radius: 999px;
+  background: var(--scrollbar-thumb);
+  transition:
+    width 0.15s ease,
+    height 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.overlay-scrollbar-y > .overlay-scrollbar-thumb {
+  width: 7px;
+}
+
+.overlay-scrollbar-x > .overlay-scrollbar-thumb {
+  height: 7px;
+}
+
+.overlay-scrollbar-y:is(:hover, [data-dragging]) > .overlay-scrollbar-thumb {
+  width: 10px;
+}
+
+.overlay-scrollbar-x:is(:hover, [data-dragging]) > .overlay-scrollbar-thumb {
+  height: 10px;
+}
+
+.overlay-scrollbar:is(:hover, [data-dragging]) > .overlay-scrollbar-thumb {
+  background: var(--scrollbar-thumb-hover);
+}
 
 .app {
   display: flex;
