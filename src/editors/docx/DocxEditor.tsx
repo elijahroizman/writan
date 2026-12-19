@@ -84,7 +84,8 @@ import {
 } from '../../engine/word/react'
 import { usePinchZoom } from '../../lib/pinch'
 import { editPicture } from '../../lib/editPicture'
-import { isMac, openExternal, shortcut } from '../../lib/platform'
+import { isMac, openExternal } from '../../lib/platform'
+import { keyLabel } from '../../lib/keys'
 import { withKeys } from '../../state/shortcuts'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
@@ -737,13 +738,13 @@ function Inspector({
               />
             </div>
             <Tools>
-              <CommandButton slot="text.bold" label="Bold (⌘B)">
+              <CommandButton slot="text.bold" label={`Bold (${keyLabel('Mod+B')})`}>
                 <Bold size={15} />
               </CommandButton>
-              <CommandButton slot="text.italic" label="Italic (⌘I)">
+              <CommandButton slot="text.italic" label={`Italic (${keyLabel('Mod+I')})`}>
                 <Italic size={15} />
               </CommandButton>
-              <CommandButton slot="text.underline" label="Underline (⌘U)">
+              <CommandButton slot="text.underline" label={`Underline (${keyLabel('Mod+U')})`}>
                 <Underline size={15} />
               </CommandButton>
               <CommandButton slot="text.strike" label="Strikethrough">
@@ -857,7 +858,7 @@ function Inspector({
               <Act
                 icon={<Sigma size={15} />}
                 label="Equation"
-                title={shortcut(withKeys('Insert LaTeX math', 'docx.math'))}
+                title={withKeys('Insert LaTeX math', 'docx.math')}
                 disabled={!editor}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={onOpenMathModal}
@@ -865,7 +866,7 @@ function Inspector({
               <Act
                 icon={<PanelTop size={15} />}
                 label="Header"
-                title={shortcut(withKeys('Header on this page', 'docx.header'))}
+                title={withKeys('Header on this page', 'docx.header')}
                 disabled={!editor}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onHeaderFooter('header')}
@@ -873,7 +874,7 @@ function Inspector({
               <Act
                 icon={<PanelBottom size={15} />}
                 label="Footer"
-                title={shortcut(withKeys('Footer on this page', 'docx.footer'))}
+                title={withKeys('Footer on this page', 'docx.footer')}
                 disabled={!editor}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onHeaderFooter('footer')}
@@ -942,7 +943,7 @@ function LinkButton() {
       icon={<Link size={15} />}
       label="Link"
       disabled={!enabled}
-      title={enabled ? shortcut(withKeys('Link', 'docx.link')) : 'Select some text to link'}
+      title={enabled ? withKeys('Link', 'docx.link') : 'Select some text to link'}
       onMouseDown={(e) => e.preventDefault()}
       onClick={openAtCaret}
     />

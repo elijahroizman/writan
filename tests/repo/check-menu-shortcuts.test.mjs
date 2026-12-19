@@ -20,18 +20,22 @@ test('the repo gives every app shortcut a native menu item', () => {
   assert.deepEqual(check(process.cwd()), [])
 })
 
-test('normalize matches Mac glyphs and accelerators in any order', () => {
-  assert.equal(normalize('⌥⇧⌘C'), normalize('CmdOrCtrl+Alt+Shift+C'))
-  assert.equal(normalize('⌥⌘O'), normalize('Alt+CmdOrCtrl+O'))
-  assert.notEqual(normalize('⇧⌘C'), normalize('CmdOrCtrl+Alt+Shift+C'))
-  assert.equal(normalize('⌘↩'), normalize('CmdOrCtrl+Enter'))
-  assert.equal(normalize('⌘Esc'), normalize('CmdOrCtrl+Escape'))
-  assert.equal(normalize('⌘←'), normalize('CmdOrCtrl+Left'))
+test('normalize matches Hotkeys strings and accelerators in any order', () => {
+  assert.equal(normalize('Mod+Alt+Shift+C'), normalize('CmdOrCtrl+Alt+Shift+C'))
+  assert.equal(normalize('Mod+Alt+O'), normalize('Alt+CmdOrCtrl+O'))
+  assert.notEqual(normalize('Mod+Shift+C'), normalize('CmdOrCtrl+Alt+Shift+C'))
+  assert.equal(normalize('Mod+Enter'), normalize('CmdOrCtrl+Enter'))
+  assert.equal(normalize('Mod+Escape'), normalize('CmdOrCtrl+Escape'))
+  assert.equal(normalize('Mod+ArrowLeft'), normalize('CmdOrCtrl+Left'))
+  assert.equal(normalize('Mod+Shift+[Backslash]'), normalize('CmdOrCtrl+Shift+\\'))
+  assert.equal(normalize('Mod+Shift+[BracketLeft]'), normalize('CmdOrCtrl+Shift+['))
+  assert.equal(normalize('Control+Meta+T'), normalize('Ctrl+Cmd+T'))
+  assert.equal(normalize('Mod++'), normalize('CmdOrCtrl++'))
 })
 
 test('passes Item entries, item() calls, computed keys and accelerators', () => {
   const dir = fixture(
-    [line('copy-path', "'⌥⇧⌘C'"), line('palette', "'⌘K'"), line('revert', "isTauri ? '⌘R' : ''"), line('replace', "isMac ? '⌃H' : '⌘H'")],
+    [line('copy-path', "'Mod+Alt+Shift+C'"), line('palette', "'Mod+K'"), line('revert', "isTauri ? 'Mod+R' : ''"), line('replace', "isMac ? 'Control+H' : 'Mod+H'")],
     `Item("copy-path", "Copy Path", Some("CmdOrCtrl+Alt+Shift+C")),
      .item(&item(
          app,
@@ -54,9 +58,9 @@ test('passes a shortcut with no default keys when its menu item has no accelerat
 test('skips fixed keys, editor scopes and Windows-only ones', () => {
   const dir = fixture(
     [
-      line('system-owned', "'⌘X'", ', fixed: true'),
+      line('system-owned', "'Mod+X'", ', fixed: true'),
       line('fullscreen', "'F11'", ", platform: 'windows'"),
-      "  { id: 'docx.bold', label: 'Bold', group: 'G', scope: 'docx', keys: '⌘B' },",
+      "  { id: 'docx.bold', label: 'Bold', group: 'G', scope: 'docx', keys: 'Mod+B' },",
     ],
     '',
   )
@@ -66,14 +70,14 @@ test('skips fixed keys, editor scopes and Windows-only ones', () => {
 test('exempts the predefined and specially handled shortcuts without custom menu items', () => {
   const dir = fixture(
     [
-      line('tab-number', "'⌘1–9'"),
-      line('fullscreen-mac', "'⌃⌘F'"),
-      line('undo', "'⌘Z'"),
-      line('redo', "'⇧⌘Z'"),
-      line('cut', "'⌘X'"),
-      line('copy', "'⌘C'"),
-      line('paste', "'⌘V'"),
-      line('select-all', "'⌘A'"),
+      line('tab-number', "'Mod+1', through: 9"),
+      line('fullscreen-mac', "'Mod+Control+F'"),
+      line('undo', "'Mod+Z'"),
+      line('redo', "'Mod+Shift+Z'"),
+      line('cut', "'Mod+X'"),
+      line('copy', "'Mod+C'"),
+      line('paste', "'Mod+V'"),
+      line('select-all', "'Mod+A'"),
     ],
     '',
   )
@@ -81,7 +85,7 @@ test('exempts the predefined and specially handled shortcuts without custom menu
 })
 
 test('flags a shortcut with no menu item', () => {
-  const [problem] = check(fixture([line('copy-path', "'⌥⇧⌘C'")], 'Item("other", "Other", None),'))
+  const [problem] = check(fixture([line('copy-path', "'Mod+Alt+Shift+C'")], 'Item("other", "Other", None),'))
   assert.match(problem, /src\/state\/shortcuts\.ts:1: "copy-path" has keys but no menu item.*does nothing on a Mac/)
 })
 
@@ -96,18 +100,18 @@ test('flags a default accelerator where the shortcut has no default keys', () =>
 })
 
 test('flags a menu item with no accelerator', () => {
-  const [problem] = check(fixture([line('copy-path', "'⌥⇧⌘C'")], 'Item("copy-path", "Copy Path", None),'))
+  const [problem] = check(fixture([line('copy-path', "'Mod+Alt+Shift+C'")], 'Item("copy-path", "Copy Path", None),'))
   assert.match(problem, /no accelerator \(None\)/)
 })
 
 test('flags different keys', () => {
-  const [problem] = check(fixture([line('copy-path', "'⌥⇧⌘C'")], 'Item("copy-path", "Copy Path", Some("CmdOrCtrl+Shift+C")),'))
-  assert.match(problem, /is ⌥⇧⌘C here but CmdOrCtrl\+Shift\+C/)
+  const [problem] = check(fixture([line('copy-path', "'Mod+Alt+Shift+C'")], 'Item("copy-path", "Copy Path", Some("CmdOrCtrl+Shift+C")),'))
+  assert.match(problem, /is Mod\+Alt\+Shift\+C here but CmdOrCtrl\+Shift\+C/)
 })
 
 test('accepts any of several items for one id (Exit on Windows, Quit on a Mac)', () => {
   const dir = fixture(
-    [line('quit', "'⌘Q'", ", platform: 'mac'")],
+    [line('quit', "'Mod+Q'", ", platform: 'mac'")],
     `Item("quit", "Exit", Some("Alt+F4")),
      .item(&item(app, keys, "quit", "Quit Writan", Some("CmdOrCtrl+Q"))?)`,
   )
@@ -137,7 +141,7 @@ test('flags an item that only the Windows branch of the menu builds', () => {
 
 test('flags an item that only a cfg leaving out macOS builds', () => {
   const dir = fixture(
-    [line('settings', "'⌘,'")],
+    [line('settings', "'Mod+,'")],
     `#[cfg(not(target_os = "macos"))]
      let file_menu = append_entries(file_menu, app, keys, &[Item("settings", "Settings…", Some("CmdOrCtrl+,"))])?;`,
   )

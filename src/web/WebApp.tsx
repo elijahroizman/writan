@@ -24,8 +24,7 @@ import { startAnalytics } from '../lib/analytics/usage'
 import { download } from '../lib/platform'
 import { KINDS } from '../lib/kinds'
 import { analyticsShownOn, flushAnalytics, setAnalytics, track, useAnalytics } from '../state/analytics'
-import type { Scope } from '../state/shortcuts'
-import { engineKeysOf, keysFromEvent, movedBuiltIn, shortcutFor } from '../state/shortcuts'
+import { listenForShortcuts } from '../state/keyboard'
 import { useRenderReport } from '../state/renderReport'
 import { getEditor, useWorkspace } from '../state/workspace'
 import { ANALYTICS_COOKIE, getCookie, NAME_COOKIE, setCookie } from './cookies'
@@ -245,18 +244,10 @@ function Joined({ tabId }: { tabId: string }) {
 function useKeys(tabId: string | null) {
   useEffect(() => {
     if (!tabId) return
-    const onKey = (e: KeyboardEvent) => {
-      const keys = keysFromEvent(e)
-      if (!keys) return
-      const kind = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.kind
-      const scope: Scope | null = kind === 'docx' || kind === 'pptx' ? kind : null
-      const def = shortcutFor(keys, scope)
-      const editor = getEditor(tabId)
-      const stop = () => {
-        e.preventDefault()
-        e.stopPropagation()
-      }
-      if (def?.scope === 'app') {
+    return listenForShortcuts({
+      tabId: () => tabId,
+      runApp: (id) => {
+        const editor = getEditor(tabId)
         const run: Record<string, (() => void) | undefined> = {
           find: editor?.find,
           replace: editor?.replace,
@@ -267,23 +258,11 @@ function useKeys(tabId: string | null) {
           'zoom-out': editor?.zoom ? () => editor.zoom?.('out') : undefined,
           'zoom-reset': editor?.zoom ? () => editor.zoom?.('reset') : undefined,
         }
-        const f = run[def.id]
         // Everything else (new tab, close, quit…) stays the browser's.
-        if (!f) return
-        stop()
-        f()
-        return
-      }
-      if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select') && !e.target.closest('[data-engine-input]')) return
-      if (def && engineKeysOf(def) !== keys) {
-        const action = editor?.actions?.[def.id]
-        if (action && action() !== false) stop()
-        return
-      }
-      if (!def && movedBuiltIn(keys, scope)) stop()
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+        run[id]?.()
+        return !!run[id]
+      },
+    })
   }, [tabId])
 }
 
