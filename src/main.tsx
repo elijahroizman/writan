@@ -22,8 +22,18 @@ import './styles/app.css'
 startAppearance()
 startAppIcon()
 startFrontendReload()
-// Loaded apart, so a Mac, which keeps its own scrollbars, doesn't download them.
-if (!isMac) void import('./lib/scrollbars').then((m) => m.startOverlayScrollbars())
+// Windows and Linux hide the webview's scrollbars and draw ones like a Mac's (src/lib/scrollbars.ts),
+// loaded on the first scroll or pointer movement. Firefox can't hide them per box, so keeps its own.
+if (!isMac && CSS.supports('selector(::-webkit-scrollbar)')) {
+  document.documentElement.classList.add('overlay-scrollbars')
+  const start = (e: Event) => {
+    document.removeEventListener('scroll', start, true)
+    document.removeEventListener('pointermove', start, true)
+    void import('./lib/scrollbars').then((m) => m.startOverlayScrollbars(e))
+  }
+  document.addEventListener('scroll', start, { capture: true, passive: true })
+  document.addEventListener('pointermove', start, { capture: true, passive: true })
+}
 if (isTauri && isWindows) {
   // WebView2's pinch zoom is on so a touchpad pinch reaches the page (`configure_webview2` in
   // src-tauri/src/lib.rs); documents take theirs in usePinchZoom, and this stops the rest.
