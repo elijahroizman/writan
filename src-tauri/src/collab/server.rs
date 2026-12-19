@@ -695,6 +695,15 @@ mod tests {
         assert!(http(port, "POST", "/mcp/tok", &[], init).0.contains("404"));
         server.set_mcp(Some(("tok", "key")));
         assert!(http(port, "POST", "/mcp/nope", &[], init).0.contains("404"));
+        // A web page, and Tailscale Funnel passing on a request from the internet, are refused.
+        for header in [
+            ("Origin", "http://evil.example"),
+            ("Tailscale-Funnel-Request", "?1"),
+        ] {
+            assert!(http(port, "POST", "/mcp/tok", &[header], init)
+                .0
+                .contains("403"));
+        }
         // A web page can't drive it.
         assert!(http(
             port,

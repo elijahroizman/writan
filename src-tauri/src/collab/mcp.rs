@@ -459,13 +459,14 @@ fn read_request(stream: &TcpStream, mcp: &SharedMcp) -> Result<Request, &'static
     };
     // Agents don't send Origin; a web page does. Refusing it, and a Host that isn't this
     // computer's, keeps a page in a browser from driving the server (DNS rebinding), as MCP asks.
-    // Checked before the body is read, which a refused request never gets to send.
+    // Tailscale Funnel marks what it passes on from the internet: the address has no secret, so
+    // that's refused too. Checked before the body is read, which a refused request never sends.
     let named = |name: &'static str| {
         req.headers
             .iter()
             .filter(move |h| h.name.eq_ignore_ascii_case(name))
     };
-    if named("origin").next().is_some() {
+    if named("origin").next().is_some() || named("tailscale-funnel-request").next().is_some() {
         return Err("403 Forbidden");
     }
     if check_host {
@@ -522,6 +523,27 @@ fn respond(mut stream: &TcpStream, status: &str, headers: &[(&str, &str)], body:
     let _ = stream.flush();
 }
 
+/// Answers a request that's refused before its body was read. Closing with the body unread would
+/// reset the connection, and the client might never see the status, so what's already sent is
+/// read and dropped first, for a second at most.
+fn refuse(mut stream: &TcpStream, status: &str) {
+    respond(stream, status, &[], "");
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    let by = Instant::now() + Duration::from_secs(1);
+    let mut buf = [0u8; 16 << 10];
+    let mut left = MAX_HEAD as usize;
+    while left > 0 {
+        let wait = by.saturating_duration_since(Instant::now());
+        if wait.is_zero() || stream.set_read_timeout(Some(wait)).is_err() {
+            break;
+        }
+        match stream.read(&mut buf) {
+            Ok(n) if n > 0 => left = left.saturating_sub(n),
+            _ => break,
+        }
+    }
+}
+
 fn json_rpc_error(id: &Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
@@ -558,7 +580,7 @@ fn query_value(query: &str, name: &str) -> Option<String> {
 pub fn serve_http(stream: TcpStream, mcp: &SharedMcp) {
     let req = match read_request(&stream, mcp) {
         Ok(req) => req,
-        Err(status) => return respond(&stream, status, &[], ""),
+        Err(status) => return refuse(&stream, status),
     };
     match req.method.as_str() {
         "POST" => post(&stream, mcp, &req),
