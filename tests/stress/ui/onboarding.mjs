@@ -191,6 +191,17 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     check('an agent installed meanwhile brings the step back', (await step(page)) === 'look')
     await next(page)
     check('it lists just that agent', (await step(page)) === 'agents' && (await page.locator('.welcome-agent').count()) === 1 && (await page.locator('.welcome-agent', { hasText: 'Codex' }).count()) === 1)
+    const focus = (present) =>
+      page.evaluate((present) => {
+        window.agentsPresent = present
+        window.dispatchEvent(new Event('focus'))
+      }, present)
+    await focus([])
+    await page.locator('.welcome[data-step="details"]').waitFor()
+    check('when its last agent goes, the agents step moves on to the last details', (await page.locator('.welcome .step-dots button').count()) === 3)
+    await focus(['codex'])
+    await page.locator('.welcome .step-dots button').nth(3).waitFor()
+    check('and stays there when an agent comes back', (await step(page)) === 'details')
   } finally {
     await done(browser, logs)
   }

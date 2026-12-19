@@ -51,8 +51,14 @@ export default function SetupScreen() {
   // While Writan is still looking, the step stays: it's usually done long before anyone gets there.
   const steps: Step[] = agents?.length === 0 ? ['welcome', 'look', 'details'] : ['welcome', 'look', 'agents', 'details']
   const [current, setCurrent] = useState<Step>('welcome')
-  // The step after it, if the one shown has just gone.
+  // The step after it, if the one shown has just gone: only the agents step can go.
   const step = steps.includes(current) ? steps.indexOf(current) : steps.indexOf('details')
+  const gone = !steps.includes(current)
+  useEffect(() => {
+    if (!gone) return
+    progress.current.seen.add('details')
+    setCurrent('details')
+  }, [gone])
   const [channel, setChannel] = useState<UpdateChannel>(getUpdateChannel)
   const [analytics, setAnalyticsOn] = useState(() => analyticsShownOn(useAnalytics.getState().choice))
   const root = useRef<HTMLDivElement>(null)
@@ -64,7 +70,7 @@ export default function SetupScreen() {
     setUpdateChannel(channel)
     const p = progress.current
     track('onboarding_finished', {
-      steps_seen: furthest + 1,
+      steps_seen: steps.filter((s) => p.seen.has(s)).length,
       steps_total: steps.length,
       agents_connected: p.connected.size,
       latex_enabled: !!usePlugins.getState().enabled.latex,

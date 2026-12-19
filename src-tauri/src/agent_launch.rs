@@ -190,12 +190,13 @@ pub(crate) fn locate(program: &str) -> Option<(std::ffi::OsString, PathBuf)> {
 /// add a folder to it, and asking takes a shell's startup.
 const PATH_KEPT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The PATH a new terminal gets, asked at most once every `PATH_KEPT`.
+/// The PATH a new terminal gets, asked at most once every `PATH_KEPT`. A shell that gave none,
+/// such as one whose startup files wait for input, isn't asked again: each try costs the timeout.
 fn new_terminal_path() -> Option<std::ffi::OsString> {
     static KEPT: Mutex<Option<(std::time::Instant, Option<std::ffi::OsString>)>> = Mutex::new(None);
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, path)) = kept.as_ref() {
-        if at.elapsed() < PATH_KEPT {
+        if path.is_none() || at.elapsed() < PATH_KEPT {
             return path.clone();
         }
     }
@@ -205,20 +206,26 @@ fn new_terminal_path() -> Option<std::ffi::OsString> {
 }
 
 /// On Windows, the PATH in the registry, which installers change: Writan's own is the one it
-/// started with.
+/// started with. Its `%NAME%`s take the registry's values first, which an installer may have
+/// added since.
 #[cfg(windows)]
 fn login_path() -> Option<std::ffi::OsString> {
     use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
-    let machine = LOCAL_MACHINE
-        .open(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
-        .and_then(|k| k.get_string("Path"));
-    let user = CURRENT_USER
-        .open("Environment")
-        .and_then(|k| k.get_string("Path"));
-    let path = [machine, user]
+    let machine =
+        LOCAL_MACHINE.open(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
+    let user = CURRENT_USER.open("Environment");
+    let keys: Vec<_> = [&user, &machine].into_iter().flatten().collect();
+    let var = |name: &str| {
+        keys.iter()
+            .find_map(|k| k.get_string(name).ok())
+            .map(|v| expand_vars(&v, |n| std::env::var(n).ok()))
+            .or_else(|| std::env::var(name).ok())
+    };
+    let path = [&machine, &user]
         .into_iter()
         .flatten()
-        .map(|p| expand_vars(&p, |name| std::env::var(name).ok()))
+        .filter_map(|k| k.get_string("Path").ok())
+        .map(|p| expand_vars(&p, var))
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join(";");
@@ -301,7 +308,23 @@ fn find(program: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
         vec![program.to_owned()]
     };
     std::env::split_paths(path)
-        .find_map(|dir| names.iter().map(|n| dir.join(n)).find(|p| p.is_file()))
+        .find_map(|dir| names.iter().map(|n| dir.join(n)).find(|p| runnable(p)))
+}
+
+/// Whether `path` is a file this user can run: on macOS and Linux it needs an execute bit.
+fn runnable(path: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -634,6 +657,27 @@ mod tests {
     use super::*;
 
     const URL: &str = "http://127.0.0.1:47815/mcp?agent=claude&ask=r1";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_without_an_execute_bit_isnt_found() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("a"), dir.path().join("b"));
+        for d in [&first, &second] {
+            std::fs::create_dir(d).unwrap();
+            std::fs::write(d.join("claude"), "#!/bin/sh\n").unwrap();
+        }
+        std::fs::set_permissions(first.join("claude"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        std::fs::set_permissions(
+            second.join("claude"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let path = std::env::join_paths([&first, &second]).unwrap();
+        assert_eq!(find("claude", &path), Some(second.join("claude")));
+    }
 
     #[test]
     fn registry_paths_get_their_variables() {
