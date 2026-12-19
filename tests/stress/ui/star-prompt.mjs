@@ -81,6 +81,15 @@ try {
   for (const name of ['h', 'i', 'j']) await saveTo(`/tmp/star-${name}.md`)
   await page.waitForTimeout(4000)
   check('someone who starred it already is not asked', (await question.count()) === 0)
+
+  // Enter after a click on the question's text answers Not Now.
+  await page.evaluate(() => localStorage.setItem('writan.starPrompt', '{}'))
+  await fakeGitHub(false, true)
+  for (const name of ['k', 'l', 'm']) await saveTo(`/tmp/star-${name}.md`)
+  await question.getByRole('heading', { name: 'Enjoying Writan?' }).click()
+  await page.keyboard.press('Enter')
+  await question.waitFor({ state: 'detached' })
+  check('Enter answers Not Now', (await page.evaluate(() => window.starCalls.join())) === 'github_starred')
 } catch (err) {
   check('star prompt', false, err.message)
 } finally {

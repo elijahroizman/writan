@@ -21,7 +21,7 @@ window.addEventListener(
       answerDialog(current.id, current.cancelValue)
     } else if (e.key === 'Enter' && !inBox) {
       e.preventDefault()
-      const primary = current.buttons.find((b) => b.primary && !b.danger)
+      const primary = current.buttons.find((b) => b.focus) ?? current.buttons.find((b) => b.primary && !b.danger)
       if (primary) answerDialog(current.id, primary.value)
     } else if (e.key === 'Tab') {
       // Focus stays on the dialog's buttons.
