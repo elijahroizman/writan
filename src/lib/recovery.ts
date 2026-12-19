@@ -147,6 +147,8 @@ let started = false
 /** Set while quitting: the user already chose what happens to every unsaved tab. */
 let paused = false
 const stopped = () => !started || paused
+/** Tabs the user chose not to keep across an update's restart (skipRecovery). */
+const skipped = new Set<string>()
 
 function cancelCompact(tabId: string) {
   const handle = compactTimers.get(tabId)
@@ -170,7 +172,7 @@ function scheduleCompact(tabId: string) {
 }
 
 function schedule(tabId: string, wait = DELAY, asRecovered = false) {
-  if (stopped()) return
+  if (stopped() || skipped.has(tabId)) return
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   const editor = getEditor(tabId)
   // Op-log deltas are <1 ms regardless of document size; only full-snapshot editors need longer backoff.
@@ -343,7 +345,7 @@ async function store(tabId: string, asRecovered = false) {
 
 async function storeLocked(tabId: string, asRecovered: boolean) {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
-  if (!tab?.dirty) return
+  if (!tab?.dirty || skipped.has(tabId)) return
   // Only bypass the editor when raw recovered bytes are still intact (not released and no unapplied WAL ops).
   const useRawRecovered = asRecovered && tab.recovered && tab.bytes !== null && !tab.recoveryOps?.length
   const editor = useRawRecovered ? undefined : getEditor(tabId)
@@ -659,8 +661,9 @@ export async function flushRecovery(): Promise<void> {
  * tab now, also one no edit has scheduled yet. Resolves to the tabs the store still lacks.
  */
 export async function keepUnsaved(): Promise<string[]> {
-  if (stopped()) return useWorkspace.getState().tabs.filter((t) => t.dirty).map((t) => t.id)
+  if (stopped()) return useWorkspace.getState().tabs.filter((t) => t.dirty && !skipped.has(t.id)).map((t) => t.id)
   for (const tab of useWorkspace.getState().tabs) {
+    if (skipped.has(tab.id)) continue
     // A tab recovery reopened and is still moving to its new id: the store has it once that's done.
     if (!tab.dirty || stored.has(tab.id) || timers.has(tab.id) || inFlightTabs.has(tab.id)) continue
     schedule(tab.id, 0, tab.recovered && !getEditor(tab.id))
@@ -668,8 +671,30 @@ export async function keepUnsaved(): Promise<string[]> {
   await flushRecovery()
   return useWorkspace
     .getState()
-    .tabs.filter((t) => t.dirty && !(stored.has(t.id) && !timers.has(t.id) && !inFlightTabs.has(t.id) && !forceFullSnapshot.has(t.id)))
+    .tabs.filter((t) => t.dirty && !skipped.has(t.id) && !(stored.has(t.id) && !timers.has(t.id) && !inFlightTabs.has(t.id) && !forceFullSnapshot.has(t.id)))
     .map((t) => t.id)
+}
+
+/** The user chose not to keep this tab across an update's restart: drop its copy and take no more until unskipRecovery(). */
+export async function skipRecovery(tabId: string): Promise<void> {
+  skipped.add(tabId)
+  // A copy already under way would land after the deletion.
+  while (inFlightTabs.has(tabId)) await new Promise((resolve) => setTimeout(resolve, 20))
+  forget(tabId)
+  await queue
+}
+
+/** The update didn't restart after all: copy the skipped tabs that are still unsaved again. */
+export function unskipRecovery() {
+  const ids = [...skipped]
+  skipped.clear()
+  const { tabs } = useWorkspace.getState()
+  for (const id of ids) {
+    if (!tabs.find((t) => t.id === id)?.dirty) continue
+    // Its earlier changes went with the deleted copy: start again from the whole document.
+    forceFullSnapshot.add(id)
+    schedule(id, 0)
+  }
 }
 
 /**

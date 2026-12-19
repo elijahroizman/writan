@@ -1434,12 +1434,15 @@ async function restoreSplit(session: Session, recovered: Map<string, string>) {
   const saved = session.split
   if (!saved || !Array.isArray(saved.paths) || !Array.isArray(saved.tabs)) return
   const { tabs, activeId } = useWorkspace.getState()
-  const taken = new Set<string>()
-  const sides = [0, 1].map((i) => {
-    const id = recovered.get(saved.tabs[i]) ?? tabs.find((t) => saved.paths[i] && t.path === saved.paths[i] && !taken.has(t.id))?.id
-    if (id) taken.add(id)
-    return id
-  })
+  let active = activeId
+  // Sides recovery brought back first, so a side found by its file can't take one of theirs.
+  const sides = [0, 1].map((i) => recovered.get(saved.tabs[i]))
+  const taken = new Set(sides)
+  for (const i of [0, 1]) {
+    if (sides[i]) continue
+    sides[i] = tabs.find((t) => saved.paths[i] && t.path === saved.paths[i] && !taken.has(t.id))?.id
+    taken.add(sides[i])
+  }
   const ofKind = (id: string | undefined) => !!id && SPLIT_KINDS.has(tabs.find((t) => t.id === id)!.kind)
   if (!sides.some((id) => id === activeId) || !sides.every((id) => !id || ofKind(id))) return
   // A file beside a copy of itself reopens as one tab: make the copy again, from the file.
@@ -1451,9 +1454,11 @@ async function restoreSplit(session: Session, recovered: Map<string, string>) {
     await useWorkspace.getState().duplicateTab(other)
     sides[missing] = useWorkspace.getState().activeId
     if (sides[missing] === other) return
+    // The copy was the side in front.
+    if (session.activeTab === saved.tabs[missing]) active = sides[missing]!
   }
   for (const id of sides) if (useWorkspace.getState().tabs.find((t) => t.id === id)?.deferred) void ensureTabLoaded(id!)
   const ratio = typeof saved.ratio === 'number' ? saved.ratio : 0.5
-  useWorkspace.setState({ split: [sides[0]!, sides[1]!], splitPanels: {}, activeId })
+  useWorkspace.setState({ split: [sides[0]!, sides[1]!], splitPanels: {}, activeId: active })
   useWorkspace.getState().setSplitRatio(ratio)
 }
