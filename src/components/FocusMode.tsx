@@ -1,6 +1,5 @@
 import { AlignVerticalJustifyCenter, Minimize2, SunDim } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { shortcut } from '../lib/platform'
 import { dimming, useFocus } from '../state/focus'
 import { withKeys } from '../state/shortcuts'
 
@@ -125,16 +124,16 @@ export function FocusMode() {
   return (
     <div className={`focus-hud ${awake ? 'awake' : ''}`} role="toolbar" aria-label="Focus mode">
       <span className="focus-hud-label">Focus</span>
-      <button type="button" className={`focus-hud-btn ${typewriter ? 'on' : ''}`} aria-pressed={typewriter} title={shortcut(withKeys('Typewriter scrolling', 'typewriter'))} onClick={state.toggleTypewriter}>
+      <button type="button" className={`focus-hud-btn ${typewriter ? 'on' : ''}`} aria-pressed={typewriter} title={withKeys('Typewriter scrolling', 'typewriter')} onClick={state.toggleTypewriter}>
         <AlignVerticalJustifyCenter size={14} />
         Typewriter
       </button>
-      <button type="button" className={`focus-hud-btn ${state.dim ? 'on' : ''}`} aria-pressed={state.dim} title={shortcut(withKeys('Dim other paragraphs', 'focus-dim'))} onClick={state.toggleDim}>
+      <button type="button" className={`focus-hud-btn ${state.dim ? 'on' : ''}`} aria-pressed={state.dim} title={withKeys('Dim other paragraphs', 'focus-dim')} onClick={state.toggleDim}>
         <SunDim size={14} />
         Dim
       </button>
       <span className="sep" />
-      <button type="button" className="focus-hud-btn" title={shortcut(`${withKeys('Leave focus mode', 'focus-mode')} or Esc`)} onClick={() => state.setOn(false)}>
+      <button type="button" className="focus-hud-btn" title={`${withKeys('Leave focus mode', 'focus-mode')} or Esc`} onClick={() => state.setOn(false)}>
         <Minimize2 size={14} />
         Exit
       </button>

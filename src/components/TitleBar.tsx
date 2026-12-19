@@ -1,7 +1,8 @@
 import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, Menu, Minus, PanelLeft, PanelRight, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
-import { isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel, shortcut } from '../lib/platform'
+import { isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel } from '../lib/platform'
+import { keyLabel } from '../lib/keys'
 import { NARROW_TITLEBAR, useTileFit } from '../state/tileFit'
 import { displayPath, isRemotePath } from '../lib/remote'
 import { enabledKinds, usePlugins } from '../state/plugins'
@@ -79,7 +80,7 @@ const TabItem = memo(function TabItem({ id, group, title, kind, path, dirty, act
         type="button"
         className="tab-close"
         aria-label={isDirty ? `Close ${title} (unsaved changes)` : `Close ${title}`}
-        title={shortcut(withKeys(isDirty ? 'Unsaved changes — close' : 'Close', 'close-tab'))}
+        title={withKeys(isDirty ? 'Unsaved changes — close' : 'Close', 'close-tab')}
         onClick={(e) => {
           e.stopPropagation()
           void closeEntry(id, group)
@@ -336,7 +337,7 @@ export function TitleBar() {
           aria-selected={activeId === HOME_TAB_ID}
           aria-label="Home"
           className={`tab tab-home ${activeId === HOME_TAB_ID ? 'active' : ''}`}
-          title={shortcut('Home (⌘1)')}
+          title={`Home (${keyLabel('Mod+1')})`}
           onPointerDown={(e) => {
             if (document.activeElement instanceof HTMLElement && !e.currentTarget.contains(document.activeElement)) {
               document.activeElement.blur()
@@ -587,7 +588,7 @@ function AutosaveChip() {
       <button
         type="button"
         className="autosave-chip"
-        title={shortcut(`Press ⌘S to put the picture back in “${owner}”.`)}
+        title={`Press ${keyLabel('Mod+S')} to put the picture back in “${owner}”.`}
         onClick={() => void useWorkspace.getState().save(tab.id)}
       >
         {tab.dirty ? <Save size={14} /> : <Check size={14} />}
@@ -613,7 +614,7 @@ function AutosaveChip() {
     if (block.canSaveToEnable) {
       icon = <Save size={14} />
       text = block.reason === 'legacy-ppt' ? 'Save as .pptx to autosave' : 'Save to enable autosave'
-      title = `${block.message} ${shortcut('Click or press ⌘S to save.')}`
+      title = `${block.message} Click or press ${keyLabel('Mod+S')} to save.`
       return (
         <button
           type="button"
@@ -628,7 +629,7 @@ function AutosaveChip() {
     }
     icon = <SaveOff size={14} />
     text = 'Not autosaved'
-    title = `${block.message} ${shortcut('Save with ⌘S.')}`
+    title = `${block.message} Save with ${keyLabel('Mod+S')}.`
   } else if (status?.state === 'error') {
     icon = <CircleAlert size={14} />
     text = 'Couldn’t autosave'

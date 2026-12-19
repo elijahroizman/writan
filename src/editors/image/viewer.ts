@@ -11,7 +11,8 @@ import { decodePicture, isOpaque } from '../../lib/images/decode'
 import { formatFromHint, PICTURE_MIME, sniffPicture, type PictureFormat } from '../../lib/images/formats'
 import { getPackMeta } from '../../lib/ocr/catalog'
 import { useOcrPacks } from '../../lib/ocr/packs'
-import { isMac, saveBytesAs, shortcut, showError } from '../../lib/platform'
+import { isMac, saveBytesAs, showError } from '../../lib/platform'
+import { keyLabel } from '../../lib/keys'
 import { schedulePrintCleanup } from '../../lib/print'
 import type { IconName } from './icons'
 import { icon } from './icons'
@@ -906,8 +907,8 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     toolbar.append(divider(), button('rotate-left', 'rotateLeft', 'Turn left', () => rotate(-1)), button('rotate-right', 'rotateRight', 'Turn right', () => rotate(1)))
     toolbar.append(
       divider(),
-      button('undo', 'undo', shortcut('Undo (\u2318Z)'), undo),
-      button('redo', 'redo', shortcut(isMac ? 'Redo (\u21e7\u2318Z)' : 'Redo (\u2318Y)'), redo),
+      button('undo', 'undo', `Undo (${keyLabel('Mod+Z')})`, undo),
+      button('redo', 'redo', `Redo (${keyLabel(isMac ? 'Mod+Shift+Z' : 'Mod+Y')})`, redo),
     )
     toolbar.append(swatches, cropBar, divider())
   } else if (format) {
@@ -921,7 +922,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     editButton.textContent = `Edit a ${kind} copy`
     editButton.title = `Open a ${kind} copy in a new tab to mark up and save.`
   }
-  toolbar.append(button('copy', 'copy', shortcut('Copy (\u2318C)'), () => void copy()), button('more', 'more', 'More', toggleMenu))
+  toolbar.append(button('copy', 'copy', `Copy (${keyLabel('Mod+C')})`, () => void copy()), button('more', 'more', 'More', toggleMenu))
   root.appendChild(menu)
   function toggleMenu() {
     menu.hidden = !menu.hidden

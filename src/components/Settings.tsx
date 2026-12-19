@@ -9,7 +9,7 @@ import { formatBytes as formatOcrBytes, OCR_PACK_CATALOG } from '../lib/ocr/cata
 import { useOcrPacks } from '../lib/ocr/packs'
 import { SYSTEM_OCR, systemLanguages, systemReads } from '../lib/ocr/system'
 import type { CliStatus } from '../lib/platform'
-import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, shortcut, showError, tildify } from '../lib/platform'
+import { clearAllHistory, cliStatus, confirmDialog, historyUsage, isLinux, isMac, isTauri, isWindows, openExternal, pickFolder, revealInFinder, revealLabel, saveBytesAs, setCliInstalled, showError, tildify } from '../lib/platform'
 import type { FrontendStatus } from '../lib/frontend'
 import { frontendStatus, loadFrontend, loadOwnFrontend, reloadWindow } from '../lib/frontend'
 import type { ThemeDef } from '../lib/themes'
@@ -25,7 +25,9 @@ import { useTex } from '../state/tex'
 import { useSetup } from '../state/setup'
 import { analyticsShownOn, setAnalytics, useAnalytics } from '../state/analytics'
 import type { ShortcutDef } from '../state/shortcuts'
-import { SHORTCUTS, isValidKeys, keysFor, keysFromEvent, syncMenu, useShortcuts } from '../state/shortcuts'
+import { SHORTCUTS, clashes, isValidKeys, keysFor, shortcutLabel, syncMenu, useShortcuts } from '../state/shortcuts'
+import { useHotkeyRecorder } from '@tanstack/react-hotkeys'
+import { KEY_PLATFORM, keyCaps, keyLabel } from '../lib/keys'
 import { useFolder } from '../state/folder'
 import { setUpdateChannel, useUpdateChannel } from '../state/updateChannel'
 import { isNightlyVersion } from '../lib/versions'
@@ -791,7 +793,7 @@ function AutosavePage() {
 
   return (
     <SettingsSection title="Autosave">
-      <SettingsRow label="Save automatically" hint={`Files that already have a place save a few seconds after you stop editing. New ones wait for ${shortcut('⌘S')}.`}>
+      <SettingsRow label="Save automatically" hint={`Files that already have a place save a few seconds after you stop editing. New ones wait for ${keyLabel('Mod+S')}.`}>
         <Switch label="Autosave" checked={autosave.enabled} onChange={(enabled) => setAutosave({ enabled })} />
       </SettingsRow>
 
@@ -800,7 +802,7 @@ function AutosavePage() {
           <Segmented value={String(autosave.delay)} options={DELAYS} onChange={(v) => setAutosave({ delay: Number(v) })} disabled={!autosave.enabled} />
         </SettingsRow>
 
-        <SettingsRow column bare label="Autosave these files" hint={`Files you untick wait for ${shortcut('Save')}.`}>
+        <SettingsRow column bare label="Autosave these files" hint="Files you untick wait for Save.">
           <div className="kind-checks">
             {enabledKinds(plugins).map((k) => (
               <Checkbox key={k.id} checked={autosave.kinds[k.id] !== false} onChange={(on) => setAutosave({ kinds: { ...autosave.kinds, [k.id]: on } })} label={k.short} />
@@ -1040,7 +1042,7 @@ function AppearancePage() {
   return (
     <>
       <SettingsSection title="Appearance">
-        <SettingsRow label="Light and dark" hint={shortcut(keysFor('toggle-theme') ? `System follows your computer. ${keysFor('toggle-theme')} switches.` : 'System follows your computer.')}>
+        <SettingsRow label="Light and dark" hint={keysFor('toggle-theme') ? `System follows your computer. ${shortcutLabel('toggle-theme')} switches.` : 'System follows your computer.'}>
           <ModePicker />
         </SettingsRow>
 
@@ -1252,21 +1254,64 @@ function ThemeMenu({ name, items }: { name: string; items: MenuEntry[] }) {
   )
 }
 
-/** Every shortcut, grouped; click one and press new keys to change it. */
+/** Every shortcut, grouped; click one and press new keys to change it. Hotkeys' recorder reads the keys. */
 function ShortcutsPage() {
   const custom = useShortcuts((s) => s.custom)
+  const assign = useShortcuts((s) => s.assign)
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
   const [note, setNote] = useState<{ id: string; text: string } | null>(null)
+  const [hint, setHint] = useState<string | null>(null)
+  const id = useRef(editing)
+  id.current = editing
+  const recorder = useHotkeyRecorder({
+    platform: KEY_PLATFORM,
+    validate: (keys, { event }) => {
+      if (!isValidKeys(keys)) return `Include ${keyLabel('Mod')} in the shortcut, or use a function key.`
+      const owner = id.current ? clashes(id.current, keys, undefined, event).find((s) => s.fixed) : undefined
+      return owner ? `${keyLabel(keys)} is ${owner.label}, which can't change.` : true
+    },
+    onReject: (rejection) => setHint(rejection.message ?? "Those keys can't be a shortcut."),
+    onRecord: (keys, { event }) => {
+      if (!id.current) return
+      const lost = assign(id.current, keys, event)
+      setNote(lost.length ? { id: id.current, text: `Removed from ${lost.map((l) => l.label).join(', ')}.` } : null)
+      setEditing(null)
+    },
+    onClear: () => {
+      if (id.current) assign(id.current, '')
+      setEditing(null)
+    },
+    onCancel: () => setEditing(null),
+  })
+  const { startRecording, stopRecording } = recorder
+
+  useEffect(() => {
+    if (!editing) return
+    recording = true
+    setHint(null)
+    void syncMenu({ paused: true })
+    startRecording()
+    // Clicking elsewhere stops recording.
+    const onDown = (e: MouseEvent) => !(e.target as HTMLElement).closest('.shortcut-keys.recording') && setEditing(null)
+    window.addEventListener('mousedown', onDown, true)
+    return () => {
+      recording = false
+      stopRecording()
+      window.removeEventListener('mousedown', onDown, true)
+      void syncMenu()
+    }
+  }, [editing, startRecording, stopRecording])
+
   const q = query.trim().toLowerCase()
-  const shown = SHORTCUTS.filter((s) => !q || s.label.toLowerCase().includes(q) || s.group.toLowerCase().includes(q) || shortcut(keysFor(s.id, custom)).toLowerCase().includes(q))
+  const shown = SHORTCUTS.filter((s) => !q || s.label.toLowerCase().includes(q) || s.group.toLowerCase().includes(q) || shortcutLabel(s.id, custom).toLowerCase().includes(q))
   const groups = [...new Set(shown.map((s) => s.group))]
 
   return (
     <>
       <div className="shortcut-tools">
         <TextField className="shortcut-search" icon={<Search size={13} className="faint" />} value={query} placeholder="Search shortcuts" onChange={(e) => setQuery(e.currentTarget.value)} />
-        <span className="settings-hint">Click one and press new keys. {isMac ? '⌫' : 'Backspace'} removes it.</span>
+        <span className="settings-hint">Click one and press new keys. {keyLabel('Backspace')} removes it.</span>
       </div>
       {groups.map((group) => (
         <SettingsSection key={group} title={group} className="shortcut-group">
@@ -1279,12 +1324,12 @@ function ShortcutsPage() {
                 keys={keysFor(s.id, custom)}
                 changed={s.id in custom}
                 editing={editing === s.id}
-                note={note?.id === s.id ? note.text : null}
+                note={note?.id === s.id ? note.text : editing === s.id ? hint : null}
                 onEdit={(on) => {
                   setEditing(on ? s.id : null)
                   if (on) setNote(null)
                 }}
-                onNote={(text) => setNote(text ? { id: s.id, text } : null)}
+                onReset={() => setNote(null)}
               />
             ))}
         </SettingsSection>
@@ -1301,7 +1346,7 @@ function ShortcutRow({
   editing,
   note,
   onEdit,
-  onNote,
+  onReset,
 }: {
   def: ShortcutDef
   keys: string
@@ -1309,61 +1354,19 @@ function ShortcutRow({
   editing: boolean
   note: string | null
   onEdit: (on: boolean) => void
-  onNote: (text: string | null) => void
+  onReset: () => void
 }) {
-  const assign = useShortcuts((s) => s.assign)
   const reset = useShortcuts((s) => s.reset)
-  const [hint, setHint] = useState<string | null>(null)
-  // The page passes new callbacks every render; recording must not restart for that.
-  const done = useRef({ onEdit, onNote })
-  done.current = { onEdit, onNote }
-
-  useEffect(() => {
-    if (!editing) return
-    const { onEdit, onNote } = done.current
-    recording = true
-    setHint(null)
-    void syncMenu({ paused: true })
-    const onKey = (e: KeyboardEvent) => {
-      e.preventDefault()
-      e.stopPropagation()
-      const pressed = keysFromEvent(e)
-      if (!pressed) return
-      if (pressed === 'Esc') return onEdit(false)
-      if (pressed === '⌫' || pressed === '⌦') {
-        assign(def.id, '')
-        return onEdit(false)
-      }
-      if (!isValidKeys(pressed)) {
-        setHint(shortcut(`Include ⌘ in the shortcut, or use a function key.`))
-        return
-      }
-      const lost = assign(def.id, pressed)
-      onNote(lost.length ? `Removed from ${lost.map((l) => l.label).join(', ')}.` : null)
-      onEdit(false)
-    }
-    // Leaving the field, or clicking elsewhere, stops recording.
-    const onDown = (e: MouseEvent) => !(e.target as HTMLElement).closest('.shortcut-keys.recording') && onEdit(false)
-    window.addEventListener('keydown', onKey, true)
-    window.addEventListener('mousedown', onDown, true)
-    return () => {
-      recording = false
-      window.removeEventListener('keydown', onKey, true)
-      window.removeEventListener('mousedown', onDown, true)
-      void syncMenu()
-    }
-  }, [editing, def.id, assign])
-
+  const label = shortcutLabel(def.id)
   return (
     <div className="shortcut-row">
       <span className="shortcut-label">
         {def.label}
         {def.fixed && <span className="settings-hint"> (fixed)</span>}
         {note && <span className="shortcut-note">{note}</span>}
-        {editing && hint && <span className="shortcut-note">{hint}</span>}
       </span>
       {changed && !editing && (
-        <IconButton label="Use the default" size="sm" onClick={() => (reset(def.id), onNote(null))}>
+        <IconButton label="Use the default" size="sm" onClick={() => (reset(def.id), onReset())}>
           <RotateCcw size={13} />
         </IconButton>
       )}
@@ -1371,19 +1374,20 @@ function ShortcutRow({
         type="button"
         className={`shortcut-keys ${editing ? 'recording' : ''} ${keys ? '' : 'none'}`}
         disabled={def.fixed}
-        aria-label={`${def.label}: ${keys ? shortcut(keys) : 'no shortcut'}. Change`}
+        aria-label={`${def.label}: ${keys ? label : 'no shortcut'}. Change`}
         onClick={() => onEdit(!editing)}
       >
-        {editing ? 'Press keys…' : keys ? <Keys keys={keys} /> : 'None'}
+        {editing ? 'Press keys…' : keys ? <Keys id={def.id} keys={keys} /> : 'None'}
       </button>
     </div>
   )
 }
 
-/** Keys as separate caps on a Mac (⇧ ⌘ N) and as Ctrl+Shift+N on Windows. */
-function Keys({ keys }: { keys: string }) {
-  const text = shortcut(keys)
-  const caps = text.includes('+') ? text.split('+') : Array.from(text.match(/[⌃⌥⇧⌘]|[^⌃⌥⇧⌘]+/g) ?? [text])
+/** Keys as separate caps: ⇧ ⌘ N on a Mac, Ctrl Shift N elsewhere. */
+function Keys({ id, keys }: { id: string; keys: string }) {
+  const caps = keyCaps(keys)
+  const through = SHORTCUTS.find((s) => s.id === id)?.through
+  if (through) caps[caps.length - 1] += `–${through}`
   return (
     <>
       {caps.map((c, i) => (

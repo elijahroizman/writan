@@ -2,7 +2,7 @@ import {usePreviews,type Shot} from '../lib/previews/usePreviews'
 import './home.css'
 import { Folder, FolderOpen, MoreHorizontal, Search, Users } from 'lucide-react'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { basename, dirname, revealInFinder, revealLabel, isTauri, shortcut } from '../lib/platform'
+import { basename, dirname, revealInFinder, revealLabel, isTauri } from '../lib/platform'
 import { displayPath, isRemotePath } from '../lib/remote'
 import { folderName, useFolder } from '../state/folder'
 import { showJoinDialog, usePalette } from '../state/modals'
@@ -85,7 +85,7 @@ export const Home = memo(function Home() {
             <Kbd keys={keysFor('command-palette')} />
           </button>
           <span className="home-search-end">
-            <IconButton label={shortcut(withKeys('Open a file or folder…', 'open'))} onClick={() => void openDialog()}>
+            <IconButton label={withKeys('Open a file or folder…', 'open')} onClick={() => void openDialog()}>
               <FolderOpen size={16} strokeWidth={1.75} />
             </IconButton>
             <IconButton label="Join a shared document…" onClick={() => showJoinDialog()}>

@@ -57,6 +57,7 @@ import './sheets.css'
 import { showPartHistory } from '../../state/partHistory'
 import { useShared } from '../../collab/useShared'
 import { PeerDots } from '../../collab/cursors'
+import { keyLabel } from '../../lib/keys'
 import { usePlaces } from '../../collab/state'
 
 const NUMBER_FORMATS = [
@@ -991,7 +992,7 @@ const SheetCanvasBar = memo(function SheetCanvasBar({
         onZoomOut={() => onZoomStep('out')}
         onZoomIn={() => onZoomStep('in')}
         onReset={() => onZoomStep('fit')}
-        resetLabel="Actual size (⌘0)"
+        resetLabel={`Actual size (${keyLabel('Mod+0')})`}
       />
     </CanvasBar>
   )
@@ -1125,13 +1126,13 @@ const CellTextSection = memo(function CellTextSection({
         <NumberField label={<span className="sr-label">Font size</span>} value={t.size} precision={1} step={1} min={1} max={409} onCommit={(v) => onFormat({ size: v })} />
       </div>
       <Tools>
-        <IconButton label="Bold (⌘B)" active={t.bold} onClick={() => onFormat({ bold: !t.bold })}>
+        <IconButton label={`Bold (${keyLabel('Mod+B')})`} active={t.bold} onClick={() => onFormat({ bold: !t.bold })}>
           <Bold size={15} />
         </IconButton>
-        <IconButton label="Italic (⌘I)" active={t.italic} onClick={() => onFormat({ italic: !t.italic })}>
+        <IconButton label={`Italic (${keyLabel('Mod+I')})`} active={t.italic} onClick={() => onFormat({ italic: !t.italic })}>
           <Italic size={15} />
         </IconButton>
-        <IconButton label="Underline (⌘U)" active={t.underline} onClick={() => onFormat({ underline: !t.underline })}>
+        <IconButton label={`Underline (${keyLabel('Mod+U')})`} active={t.underline} onClick={() => onFormat({ underline: !t.underline })}>
           <Underline size={15} />
         </IconButton>
         <IconButton label="Strikethrough" active={t.strike} onClick={() => onFormat({ strike: !t.strike })}>
