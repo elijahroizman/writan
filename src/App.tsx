@@ -34,7 +34,7 @@ import * as platform from './lib/platform'
 import { flushAutosave, startAutosave } from './lib/autosave'
 import { isRemotePath, startRemote, useRemote } from './lib/remote'
 import { useAi } from './state/ai'
-import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks, useUpdate } from './state/update'
+import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks } from './state/update'
 import { startPlugins } from './state/plugins'
 import { flushAnalytics, track } from './state/analytics'
 import { kindOf } from './lib/analytics/events'
@@ -607,17 +607,13 @@ export async function runCommand(id: string) {
       openUpdatePanel()
       break
     case 'install-update':
-      // Asked first, and again just before the app goes for edits made while the update installed.
+      // Checked first, and again just before the app goes for edits made while the update installed.
+      if (restarting) break
+      restarting = true
       try {
         if (await keepForRestart()) await installUpdate({ restart: true, keep: keepForRestart })
       } finally {
-        // Still here and not restarting: what was discarded for the restart is unsaved again.
-        if (useUpdate.getState().phase !== 'installing') {
-          discarded.clear()
-          await loadRecovery()
-            .then((m) => m.unskipRecovery())
-            .catch((err) => console.error('Failed to resume crash recovery:', err))
-        }
+        restarting = false
       }
       break
   }
@@ -626,17 +622,15 @@ export async function runCommand(id: string) {
 /**
  * Install and restart: the new version opens where this one was, the way it does after a crash.
  * Unsaved tabs, untitled ones too, go into crash recovery instead of being saved or discarded, and
- * the session keeps the tabs, the one in front and split view. Asks only about what recovery can't
- * keep. Returns false if the user cancels.
+ * the session keeps the tabs, the one in front and split view. When recovery can't keep a tab, or
+ * a shared document's changes haven't reached the person sharing it, it says so and returns false.
  */
 async function keepForRestart(): Promise<boolean> {
   const ws = useWorkspace.getState
-  const unsaved = (id: string) => !!ws().tabs.find((t) => t.id === id)?.dirty
-  const guest = (id: string) => collabHooks.keeper(id) !== null
-  // Someone else's shared document is theirs to save, once what was done here reaches them. Waited
-  // for first, so nothing below goes stale while it waits.
-  const unsettled = new Set<string>()
-  for (const tab of ws().tabs) if (guest(tab.id) && !discarded.has(tab.id) && !(await collabHooks.settled(tab.id))) unsettled.add(tab.id)
+  // Someone else's shared document is theirs to save, once what was done here reaches them.
+  const guests = ws().tabs.filter((t) => collabHooks.keeper(t.id) !== null)
+  const settled = await Promise.all(guests.map((t) => collabHooks.settled(t.id)))
+  const unsettled = guests.filter((_, i) => !settled[i])
   // A picture opened out of a document goes back into it, which recovery then keeps with the document.
   for (const tab of ws().tabs.filter((t) => t.embeddedIn && t.dirty)) {
     await ws()
@@ -644,44 +638,23 @@ async function keepForRestart(): Promise<boolean> {
       .catch(() => false)
   }
   await flushAutosave()
-  const recovery = await loadRecovery()
-  const missing = new Set(await recovery.keepUnsaved())
-  const ask = ws().tabs.filter((t) => !discarded.has(t.id) && (guest(t.id) ? unsettled.has(t.id) : missing.has(t.id)))
-  if (!ask.length) {
-    persistSession()
-    return true
+  const missing = new Set(await (await loadRecovery()).keepUnsaved())
+  const lost = ws().tabs.find((t) => missing.has(t.id) && collabHooks.keeper(t.id) === null)
+  if (unsettled.length || lost) {
+    const tab = unsettled[0] ?? lost!
+    if (ws().tabs.some((t) => t.id === tab.id)) ws().activate(tab.id)
+    await platform.showMessage(
+      unsettled.length ? `Your changes haven't reached ${collabHooks.keeper(tab.id) ?? 'the person sharing it'} yet. Try again in a moment.` : 'Writan couldn’t keep its unsaved changes for the restart. Save it, then install the update.',
+      `“${tab.title}”`,
+    )
+    return false
   }
-  // Asking switches tabs: put back the one in front and split view afterwards.
-  const { activeId, split } = ws()
-  let ok = true
-  for (const tab of ask) {
-    if (!guest(tab.id) && !unsaved(tab.id)) continue
-    ws().activate(tab.id)
-    const choice = await platform.askSaveChanges(tab.title)
-    if (choice === 'cancel' || (choice === 'save' && (!(await ws().save(tab.id)) || unsaved(tab.id)))) {
-      ok = false
-      break
-    }
-    // Left out of this restart on purpose. It stays unsaved here if the update doesn't restart.
-    if (choice === 'discard') {
-      discarded.add(tab.id)
-      if (!guest(tab.id)) await recovery.skipRecovery(tab.id)
-    }
-  }
-  const ids = new Set(ws().tabs.map((t) => t.id))
-  useWorkspace.setState({
-    activeId: ids.has(activeId) ? activeId : ws().activeId,
-    ...(split && split.every((id) => ids.has(id)) ? { split } : {}),
-  })
-  if (!ok) return false
-  // Edits made while it asked.
-  await recovery.keepUnsaved()
   persistSession()
   return true
 }
 
-/** Tabs the user chose not to keep across an update's restart, while it installs. */
-const discarded = new Set<string>()
+/** Install and restart is checking or installing: a second click waits for it. */
+let restarting = false
 
 /** Walk through unsaved tabs (like macOS “Review Changes”). Returns false if the user cancels. */
 async function confirmDiscardAll(): Promise<boolean> {
