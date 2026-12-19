@@ -24,6 +24,12 @@ function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) 
   )
 }
 
+/** The browser's standalone relay has a secret in its address (`/mcp/<token>`): most of it is
+ * hidden on screen. The app's address has none and shows whole. */
+function masked(url: string) {
+  return url.replace(/(\/mcp\/)([^/?#]{4})[^/?#]*/, '$1$2••••••')
+}
+
 export function AiPage() {
   const agents = useAi((s) => s.agents)
   const messages = useAi((s) => s.messages)
@@ -33,8 +39,9 @@ export function AiPage() {
   const on = agents && status.state === 'on'
   const [tailnet, setTailnet] = useTailnet(on)
   // The app's server listens on this computer only, and Tailscale passes it to the tailnet. The
-  // browser's standalone relay listens on the network, with a secret in its address.
-  const reach = !isTauri ? 'Anyone with the address' : tailnet?.on ? 'Anyone on this computer or your tailnet' : 'Anyone on this computer'
+  // browser's standalone relay listens on the network, with a secret in its address. No hint
+  // until Tailscale has said whether it shares the server.
+  const reach = !isTauri ? 'Anyone with the address' : !tailnet ? null : tailnet.on ? 'Anyone on this computer or your tailnet' : 'Anyone on this computer'
   // Bumped after any row changes, so every row checks its agent again.
   const [changes, setChanges] = useState(0)
   const changed = () => setChanges((n) => n + 1)
@@ -94,11 +101,11 @@ export function AiPage() {
         </div>
       </SettingsSection>
       {on && status.local && (
-        <SettingsSection title="MCP server" hint={`${reach} can edit the documents you have open.`}>
+        <SettingsSection title="MCP server" hint={reach ? `${reach} can edit the documents you have open.` : undefined}>
           <div className="plugin-row">
             <span className="plugin-text">
               <span className="settings-label">Address</span>
-              <code className="settings-hint settings-code">{status.local}</code>
+              <code className="settings-hint settings-code">{masked(status.local)}</code>
             </span>
             <span className="settings-inline">
               <CopyButton text={status.local} label="Copy address" />
@@ -171,7 +178,8 @@ function useTailnet(on: boolean) {
     void import('@tauri-apps/api/core')
       .then(({ invoke }) => invoke<Tailnet>('agents_tailnet'))
       .then((t) => live && setTailnet(t))
-      .catch(() => {})
+      // Not known: as if Tailscale weren't here, so the row stays hidden.
+      .catch(() => live && setTailnet({ installed: false, running: false, on: false, url: null }))
     return () => {
       live = false
     }

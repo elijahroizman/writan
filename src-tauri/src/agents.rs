@@ -271,18 +271,23 @@ pub async fn agents_sync(url: String) -> Result<Vec<String>, String> {
 fn sync(home: &Path, want: &str) -> Vec<String> {
     let mut updated = Vec::new();
     for s in SPECS {
-        let stale = match s.config {
+        let saved = match s.config {
             Some(file) => std::fs::read_to_string(home.join(file))
                 .ok()
-                .is_some_and(|t| server_url(file, &t).is_some_and(|u| u != want)),
+                .and_then(|t| server_url(file, &t)),
             None => std::fs::read_to_string(home.join(".claude.json"))
                 .ok()
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                .and_then(|v| v["mcpServers"][NAME]["url"].as_str().map(String::from))
-                .is_some_and(|u| u != want),
+                .and_then(|v| v["mcpServers"][NAME]["url"].as_str().map(String::from)),
         };
-        if stale && install_mcp_in(home, s.id, want).is_ok() {
-            updated.push(format!("{}:mcp", s.id));
+        if let Some(old) = saved.filter(|u| u != want) {
+            if install_mcp_in(home, s.id, want).is_ok() {
+                updated.push(format!("{}:mcp", s.id));
+            } else if s.config.is_none() && valid_mcp_url(&old) {
+                // Claude Code's CLI takes the old entry out before it adds the new one: put the
+                // old one back, which the server still takes.
+                let _ = claude_add(&old);
+            }
         }
         if remove_old_skill(&home.join(s.old_skills)) {
             updated.push(format!("{}:skill removed", s.id));

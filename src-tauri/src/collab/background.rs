@@ -53,6 +53,11 @@ const IDENTIFIER: &str = "com.eliroizman.workspace";
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Changes when a server can't work with this app's `mcp.json` or address any more, so the app
+/// replaces a server from an older build even when it has the same version and path. 2: no secret
+/// in the MCP address. Servers from before it say none, which reads as 0.
+const PROTOCOL: u32 = 2;
+
 /// A request to the server has to arrive within this long.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -206,6 +211,8 @@ pub struct Health {
     proof: String,
     #[serde(default)]
     pub mcp: Option<bool>,
+    #[serde(default)]
+    protocol: u32,
 }
 
 /// Proves the server holds `key` without sending it: a hash of the key and the app's nonce.
@@ -360,9 +367,9 @@ fn update_login(config: &Config, exe: &Path) {
 fn run_current(mut config: Config) -> Result<Config, String> {
     let exe = executable()?;
     let running = health(&config);
-    let current = running
-        .as_ref()
-        .is_some_and(|h| h.version == VERSION && Path::new(&h.exe) == exe);
+    let current = running.as_ref().is_some_and(|h| {
+        h.version == VERSION && h.protocol == PROTOCOL && Path::new(&h.exe) == exe
+    });
     update_login(&config, &exe);
     if current && attach_app(&config).is_some() {
         return Ok(config);
@@ -787,6 +794,7 @@ async fn controls(
                 "mcp": mcp.lock().unwrap().is_some(),
                 "exe": executable().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
                 "proof": proof(key, &p["/health/".len()..]),
+                "protocol": PROTOCOL,
             })
             .to_string(),
         ),
@@ -889,6 +897,15 @@ mod tests {
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
         assert_eq!(conf["identifier"], IDENTIFIER);
+    }
+
+    #[test]
+    fn a_server_from_before_the_protocol_says_none() {
+        let old: Health = serde_json::from_str(
+            r#"{"app":"writan-mcp","version":"1.1.0","exe":"/x","proof":"p","mcp":true}"#,
+        )
+        .unwrap();
+        assert_ne!(old.protocol, PROTOCOL);
     }
 
     #[test]
