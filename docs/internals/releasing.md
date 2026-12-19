@@ -55,6 +55,7 @@ The maintainer can add `-f notes='…'` to put a paragraph above the highlights.
 See `.github/workflows/nightly.yml` and `scripts/nightly.mjs` (`scripts/check-nightly.mjs` tests note generation) for the pipeline. Key invariants:
 
 - A draft pre-release holds no git tag, so a failed run leaves the next nightly counting PRs from the same base. A stable hotfix doesn't reset the count.
+- A nightly goes public only once every platform's files are on it, with its `latest.json` uploaded last. A nightly that went public before that, from outside the workflow, goes back to a draft, without its tag, when the publish job runs or when the run fails (`scripts/hide-unfinished-nightly.sh`).
 - Linux `.deb`/`.rpm` files are renamed to the nightly label before signing with the updater key because the app checks the signed filename; Arch packages are signed with `APT_SIGNING_KEY`.
 - On Linux, nightly upgrades verify `.deb`/`.rpm` against the updater key (with a root-side SHA-256 check in `package_upgrade` in `src-tauri/src/update.rs`) and Arch packages with `gpgv` against Writan's keyring (`src-tauri/linux/pacman-update`, the root helper the Arch package installs) rather than `pacman -U <URL>`, so `RemoteFileSigLevel=Optional` or unrelated trusted keys can't weaken verification. Nightly upgrades work even when Writan's repo is disabled.
 

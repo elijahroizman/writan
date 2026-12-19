@@ -143,8 +143,9 @@ jobs:
 
   publish:
     # Runs only when every build passed. A failed build leaves the draft private and the feed
-    # on the previous nightly; rerun the failed jobs. Once the nightly is public, a rerun skips
-    # straight to the pruning, so a later step or the feed job can be rerun on its own.
+    # on the previous nightly; rerun the failed jobs. Once the nightly is finished, public with
+    # its latest.json, a rerun skips straight to the pruning, so a later step or the feed job can
+    # be rerun on its own.
     name: Publish nightly
     # After the web build is up too, so the links this nightly gives open.
     needs: [prepare, build, web]
@@ -160,13 +161,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Draft or public
+      - name: Draft or finished
         id: state
+        # A nightly that went public before it was finished goes back to a draft, and the steps
+        # below finish it (scripts/hide-unfinished-nightly.sh).
         run: |
           set -euo pipefail
-          draft="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)"
-          echo "draft=$draft" >> "$GITHUB_OUTPUT"
-          [ "$draft" = true ] || echo "$TAG is public already; leaving its files as they are."
+          state="$(scripts/hide-unfinished-nightly.sh "$RELEASE_ID")"
+          if [ "$state" = finished ]; then
+            echo "$TAG is finished already; leaving its files as they are."
+            echo "draft=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "draft=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/download-artifact@v4
         if: steps.state.outputs.draft == 'true'
         with:
@@ -271,6 +278,20 @@ jobs:
         if: steps.state.outputs.draft == 'true'
         run: |
           set -euo pipefail
+          # Every platform's files, so a nightly never goes public with one missing.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" \
+            --jq '.[] | select(.size > 0) | .name' > "$RUNNER_TEMP/uploaded"
+          missing=0
+          for file in Writan_{aarch64,x64}.app.tar.gz{,.sig} \
+            "Writan_${LABEL}"_{aarch64,x64}.dmg "Writan_${LABEL}"_{x64,arm64}-setup.exe{,.sig} \
+            "Writan_${LABEL}"_{amd64,arm64}.deb{,.sig} "Writan_${LABEL}"_{x86_64,aarch64}.rpm{,.sig} \
+            "Writan_${LABEL}"_{x86_64,aarch64}.pkg.tar.zst{,.sig}; do
+            if ! grep -Fxq -- "$file" "$RUNNER_TEMP/uploaded"; then
+              echo "::error::Missing $file; leaving $TAG in draft."
+              missing=1
+            fi
+          done
+          [ "$missing" = 0 ]
           scripts/update-feed.sh "$TAG" "$VERSION" "$RUNNER_TEMP" "$LABEL"
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "$RUNNER_TEMP/latest.json" --clobber
           gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
@@ -294,6 +315,26 @@ jobs:
               gh release delete "$tag" -R "$GITHUB_REPOSITORY" --cleanup-tag --yes
             fi
           done < "$RUNNER_TEMP/nightlies.tsv"
+
+  unfinished:
+    # When a build or the publish job fails or is cancelled, a nightly that went public from
+    # outside this workflow before it was finished goes back to a draft, so install.sh and the
+    # updaters never see a nightly with some platforms' files missing
+    # (scripts/hide-unfinished-nightly.sh). A draft stays a draft, for rerunning the failed jobs.
+    name: Hide an unfinished nightly
+    needs: [prepare, build, web-build, web, publish]
+    if: (failure() || cancelled()) && inputs.publish && needs.prepare.outputs.release_id != ''
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Make it a draft again
+        run: scripts/hide-unfinished-nightly.sh "$RELEASE_ID"
 
   feed:
     # Points the nightly feed at this nightly unless it has a newer version, such as a stable

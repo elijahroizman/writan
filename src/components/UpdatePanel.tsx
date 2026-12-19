@@ -40,6 +40,9 @@ function detail(phase: UpdatePhase, error: string | null, publishedAt: string | 
       ? `Writan ${shown} is out. Install the new .${linux.format === 'pacman' ? 'pkg.tar.zst' : linux.format} from GitHub, and later versions come through ${manager}.`
       : `Writan ${shown} is out. Download it from GitHub.`
   }
+  // The releases list can name a newer version before the update feed offers it: the feed moves
+  // to a release a minute or so after it is public. Nothing installs yet, so it isn't "newest".
+  if (updatesInstallable && phase === 'current' && version && newer(version, __APP_VERSION__)) return "It isn't ready to install yet. Check again in a few minutes."
   // Only a newer version installs, so a nightly stays put until a stable release passes it.
   if (channel === 'stable' && isNightlyVersion(__APP_VERSION__)) {
     return 'This copy is a nightly. Writan moves to stable at the next stable release newer than it.'
