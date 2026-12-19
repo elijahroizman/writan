@@ -57,15 +57,22 @@ else
 fi
 
 if [ "$nightly" = yes ]; then
-  # The newest nightly is the newest release tagged v<version>-nightly-<date>.
+  # The newest release tagged v<version>-nightly-<date> that has this computer's package. One
+  # that went public before its Linux packages were uploaded is skipped.
   releases=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=20") ||
     fail "couldn't reach GitHub for the newest nightly"
-  tag=$(echo "$releases" | grep -o '"tag_name": *"v[^"]*-nightly-[^"]*"' | head -n 1 | cut -d '"' -f 4)
-  version=${tag#v}
   case "$manager" in
-    apt) file="Writan_${version}_$deb.deb" ;;
-    *) file="Writan_${version}_$rpm.$([ "$manager" = dnf ] && echo rpm || echo pkg.tar.zst)" ;;
+    apt) suffix="_$deb\.deb" ;;
+    dnf) suffix="_$rpm\.rpm" ;;
+    pacman) suffix="_$rpm\.pkg\.tar\.zst" ;;
   esac
+  url=$(echo "$releases" | grep -o "\"browser_download_url\": *\"https://github\.com/$REPO/releases/download/v[^\"/]*-nightly-[^\"/]*/Writan_[^\"/]*$suffix\"" |
+    head -n 1 | cut -d '"' -f 4)
+  [ -n "$url" ] || fail "no recent nightly has a package for this computer. Leave out --nightly for the newest release."
+  file=${url##*/}
+  tag=${url%/*}
+  tag=${tag##*/}
+  version=${tag#v}
 else
   # The newest release: /releases/latest redirects to its tag, v<version>.
   tag=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")
