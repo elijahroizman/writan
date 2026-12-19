@@ -8,6 +8,7 @@ import { useFolder } from './folder'
 import { kindEnabled, usePlugins } from './plugins'
 import { useSettings } from './settings'
 import { track } from './analytics'
+import { recordSave } from '../lib/starPrompt'
 import { showHidden } from './tileFit'
 import { isEngineCold, openClock, openFailed, openRead } from '../lib/analytics/documents'
 import { kindOf as usageKind } from '../lib/analytics/events'
@@ -1040,6 +1041,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             addRecent(savePath, tab.kind)
             previewHooks.saved(tab.id)
             track('document_saved', { kind: usageKind(tab.kind), autosave: !!opts?.quiet })
+            recordSave(savePath)
             return true
           })
         } catch (err) {

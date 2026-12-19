@@ -9,6 +9,7 @@ pub mod command;
 mod defaults;
 mod files;
 mod frontend;
+mod github_star;
 mod headless;
 mod heic;
 mod history;
@@ -376,6 +377,8 @@ pub fn run() {
             files::list_dir,
             files::walk_dir,
             files::fetch_bytes,
+            github_star::github_starred,
+            github_star::github_star,
             history::history_list,
             history::history_read,
             history::history_label,
