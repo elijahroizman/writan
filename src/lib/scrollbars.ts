@@ -1,12 +1,14 @@
 // Scrollbars that look and behave like a Mac's overlay scrollbars, for Windows and Linux.
 //
-// A Mac keeps its own. Elsewhere app.css hides the webview's scrollbars and this draws a thumb over
+// A Mac keeps its own. Elsewhere scrollbars.css hides the webview's scrollbars and this draws a thumb over
 // the right or bottom edge of a box while it scrolls, or while the pointer is at that edge. The
 // thumb fades out a second later, widens under the pointer, and can be dragged; a click beside it
 // scrolls a page. It takes no room, so a layout is the same width on every system.
 //
 // One listener each for scroll and pointer movement on the document serves every box, and a box
-// gets its bars only while they show.
+// gets its bars only while they show. A Mac never loads this file or its styles.
+
+import '../styles/scrollbars.css'
 
 const HIT = 14 // px of edge that reveals the bar and takes clicks
 const INSET = 3 // px between the bar's ends and the box's corners
