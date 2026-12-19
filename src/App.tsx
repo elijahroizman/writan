@@ -34,7 +34,7 @@ import * as platform from './lib/platform'
 import { flushAutosave, startAutosave } from './lib/autosave'
 import { isRemotePath, startRemote, useRemote } from './lib/remote'
 import { useAi } from './state/ai'
-import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks } from './state/update'
+import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks, useUpdate } from './state/update'
 import { startPlugins } from './state/plugins'
 import { flushAnalytics, track } from './state/analytics'
 import { kindOf } from './lib/analytics/events'
@@ -608,7 +608,17 @@ export async function runCommand(id: string) {
       break
     case 'install-update':
       // Asked first, and again just before the app goes for edits made while the update installed.
-      if (await keepForRestart()) await installUpdate({ restart: true, keep: keepForRestart })
+      try {
+        if (await keepForRestart()) await installUpdate({ restart: true, keep: keepForRestart })
+      } finally {
+        // Still here and not restarting: what was discarded for the restart is unsaved again.
+        if (useUpdate.getState().phase !== 'installing') {
+          discarded.clear()
+          await loadRecovery()
+            .then((m) => m.unskipRecovery())
+            .catch((err) => console.error('Failed to resume crash recovery:', err))
+        }
+      }
       break
   }
 }
@@ -622,6 +632,11 @@ export async function runCommand(id: string) {
 async function keepForRestart(): Promise<boolean> {
   const ws = useWorkspace.getState
   const unsaved = (id: string) => !!ws().tabs.find((t) => t.id === id)?.dirty
+  const guest = (id: string) => collabHooks.keeper(id) !== null
+  // Someone else's shared document is theirs to save, once what was done here reaches them. Waited
+  // for first, so nothing below goes stale while it waits.
+  const unsettled = new Set<string>()
+  for (const tab of ws().tabs) if (guest(tab.id) && !discarded.has(tab.id) && !(await collabHooks.settled(tab.id))) unsettled.add(tab.id)
   // A picture opened out of a document goes back into it, which recovery then keeps with the document.
   for (const tab of ws().tabs.filter((t) => t.embeddedIn && t.dirty)) {
     await ws()
@@ -629,36 +644,44 @@ async function keepForRestart(): Promise<boolean> {
       .catch(() => false)
   }
   await flushAutosave()
-  const missing = new Set(await (await loadRecovery()).keepUnsaved())
-  const ask: DocTab[] = []
-  for (const tab of ws().tabs) {
-    // Someone else's shared document is theirs to save, once what was done here reaches them.
-    if (collabHooks.keeper(tab.id) !== null ? !(await collabHooks.settled(tab.id)) : missing.has(tab.id)) ask.push(tab)
+  const recovery = await loadRecovery()
+  const missing = new Set(await recovery.keepUnsaved())
+  const ask = ws().tabs.filter((t) => !discarded.has(t.id) && (guest(t.id) ? unsettled.has(t.id) : missing.has(t.id)))
+  if (!ask.length) {
+    persistSession()
+    return true
   }
   // Asking switches tabs: put back the one in front and split view afterwards.
   const { activeId, split } = ws()
   let ok = true
   for (const tab of ask) {
-    if (collabHooks.keeper(tab.id) === null && !unsaved(tab.id)) continue
+    if (!guest(tab.id) && !unsaved(tab.id)) continue
     ws().activate(tab.id)
     const choice = await platform.askSaveChanges(tab.title)
     if (choice === 'cancel' || (choice === 'save' && (!(await ws().save(tab.id)) || unsaved(tab.id)))) {
       ok = false
       break
     }
-    // Discarded on purpose: recovery drops its copy of a tab that's no longer unsaved.
-    if (choice === 'discard') useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tab.id ? { ...t, dirty: false } : t)) }))
+    // Left out of this restart on purpose. It stays unsaved here if the update doesn't restart.
+    if (choice === 'discard') {
+      discarded.add(tab.id)
+      if (!guest(tab.id)) await recovery.skipRecovery(tab.id)
+    }
   }
-  if (ask.length) {
-    const ids = new Set(ws().tabs.map((t) => t.id))
-    useWorkspace.setState({
-      activeId: ids.has(activeId) ? activeId : ws().activeId,
-      ...(split && split.every((id) => ids.has(id)) ? { split } : {}),
-    })
-  }
-  if (ok) persistSession()
-  return ok
+  const ids = new Set(ws().tabs.map((t) => t.id))
+  useWorkspace.setState({
+    activeId: ids.has(activeId) ? activeId : ws().activeId,
+    ...(split && split.every((id) => ids.has(id)) ? { split } : {}),
+  })
+  if (!ok) return false
+  // Edits made while it asked.
+  await recovery.keepUnsaved()
+  persistSession()
+  return true
 }
+
+/** Tabs the user chose not to keep across an update's restart, while it installs. */
+const discarded = new Set<string>()
 
 /** Walk through unsaved tabs (like macOS “Review Changes”). Returns false if the user cancels. */
 async function confirmDiscardAll(): Promise<boolean> {
