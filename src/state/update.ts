@@ -116,7 +116,7 @@ export function closeUpdatePanel(): void {
  * once without loading the updater. With `restart`, the new version opens right away, and `keep`
  * runs just before this copy exits, to save the session for the new one.
  */
-export function installUpdateIfReady({ restart, keep }: { restart: boolean; keep?: () => Promise<void> } = { restart: false }): Promise<void> {
+export function installUpdateIfReady({ restart, keep }: { restart: boolean; keep?: () => Promise<boolean> } = { restart: false }): Promise<void> {
   if (useUpdate.getState().phase !== 'ready') return Promise.resolve()
   return withUpdater((m) => m.installUpdate({ restart, keep }))
 }
