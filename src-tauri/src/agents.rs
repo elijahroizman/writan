@@ -37,7 +37,8 @@ struct AgentSpec {
     config: Option<&'static str>,
     /// Relative path under HOME where Writan 1.1 and earlier put its skill.
     old_skills: &'static str,
-    own_folder: &'static str,
+    /// The agent's command. It's installed when `agent_launch::locate` finds it.
+    command: &'static str,
 }
 
 /// Every agent Writan sets up, by the ids Settings › AI names them with.
@@ -46,37 +47,37 @@ const SPECS: &[AgentSpec] = &[
         id: "claude",
         config: None,
         old_skills: ".claude/skills",
-        own_folder: ".claude",
+        command: "claude",
     },
     AgentSpec {
         id: "codex",
         config: Some(".codex/config.toml"),
         old_skills: ".agents/skills",
-        own_folder: ".codex",
+        command: "codex",
     },
     AgentSpec {
         id: "antigravity",
         config: Some(".gemini/config/mcp_config.json"),
         old_skills: ".gemini/config/skills",
-        own_folder: ".gemini",
+        command: "agy",
     },
     AgentSpec {
         id: "grok",
         config: Some(".grok/config.toml"),
         old_skills: ".grok/skills",
-        own_folder: ".grok",
+        command: "grok",
     },
     AgentSpec {
         id: "hermes",
         config: Some(".hermes/config.yaml"),
         old_skills: ".hermes/skills",
-        own_folder: ".hermes",
+        command: "hermes",
     },
     AgentSpec {
         id: "pi",
         config: Some(".pi/agent/mcp.json"),
         old_skills: ".agents/skills",
-        own_folder: ".pi",
+        command: "pi",
     },
 ];
 
@@ -96,7 +97,7 @@ pub(crate) fn home() -> Result<PathBuf, String> {
 #[derive(Serialize)]
 pub struct Installed {
     pub mcp: bool,
-    /// The agent has run on this computer: its own folder is in the home folder.
+    /// The agent's command is on this computer, found the way Connect and Ask at the caret find it.
     pub present: bool,
 }
 
@@ -108,7 +109,7 @@ pub async fn agents_installed(agent: String) -> Result<Installed, String> {
         let home = home()?;
         Ok(Installed {
             mcp: has_mcp(&home, s.config),
-            present: home.join(s.own_folder).is_dir(),
+            present: crate::agent_launch::locate(s.command).is_some(),
         })
     })
     .await
@@ -329,37 +330,52 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn run_claude_cmd(unix_script: &str, win_cmd: &str, manual_hint: &str) -> Result<(), String> {
-    let output = if cfg!(windows) {
-        Command::new("cmd").args(["/C", win_cmd]).output()
-    } else {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
-        Command::new(shell).args(["-l", "-c", unix_script]).output()
+/// Runs Claude Code's CLI with `args`, found the way Ask at the caret finds it: apps opened from
+/// the Dock or Start menu don't get the terminal's PATH. `manual` is the command to give the
+/// person when it doesn't work.
+fn run_claude(args: &[&str], manual: &str) -> Result<(), String> {
+    let Some((path, claude)) = crate::agent_launch::locate("claude") else {
+        return Err("Couldn't find the claude command. Is Claude Code installed?".into());
     };
-    match output {
+    let mut cmd = Command::new(claude);
+    cmd.args(args)
+        .env("PATH", path)
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    match cmd.output() {
         Ok(o) if o.status.success() => Ok(()),
         Ok(o) => Err(format!(
-            "Claude Code's command didn't work ({}). Run this in a terminal instead: {manual_hint}",
+            "Claude Code's command didn't work ({}). Run this in a terminal instead: {manual}",
             String::from_utf8_lossy(&o.stderr).trim()
         )),
         Err(e) => Err(format!(
-            "Couldn't run Claude Code's command ({e}). Run this in a terminal instead: {manual_hint}"
+            "Couldn't run Claude Code's command ({e}). Run this in a terminal instead: {manual}"
         )),
     }
 }
 
 /// Claude Code keeps its servers in a big state file it writes itself, so its CLI adds and
-/// removes this one. Apps opened from the Dock or Start menu don't get the terminal's PATH, so
-/// on macOS and Linux it runs in a login shell.
+/// removes this one.
 fn claude_add(url: &str) -> Result<String, String> {
-    let add = format!("claude mcp add --transport http --scope user {NAME} '{url}'");
-    let script = format!("claude mcp remove --scope user {NAME} >/dev/null 2>&1; {add}");
-    if cfg!(windows) {
-        let _ = Command::new("cmd")
-            .args(["/C", &format!("claude mcp remove --scope user {NAME}")])
-            .output();
-    }
-    run_claude_cmd(&script, &add.replace('\'', "\""), &add)?;
+    let add = [
+        "mcp",
+        "add",
+        "--transport",
+        "http",
+        "--scope",
+        "user",
+        NAME,
+        url,
+    ];
+    let manual = format!("claude mcp add --transport http --scope user {NAME} '{url}'");
+    // An older address is taken out first. There's nothing to take out the first time.
+    let _ = run_claude(&["mcp", "remove", "--scope", "user", NAME], &manual);
+    run_claude(&add, &manual)?;
     Ok("Added to Claude Code.".into())
 }
 
@@ -524,8 +540,10 @@ fn claude_remove() -> Result<bool, String> {
     if !had {
         return Ok(false);
     }
-    let remove = format!("claude mcp remove --scope user {NAME}");
-    run_claude_cmd(&remove, &remove, &remove)?;
+    run_claude(
+        &["mcp", "remove", "--scope", "user", NAME],
+        &format!("claude mcp remove --scope user {NAME}"),
+    )?;
     Ok(true)
 }
 

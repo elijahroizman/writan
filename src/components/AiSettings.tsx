@@ -235,8 +235,37 @@ function TailnetRow({ tailnet, setTailnet }: { tailnet: Tailnet; setTailnet: (t:
 /** What Writan has put in an agent, and whether the agent is on this computer. */
 export interface AgentInstalled {
   mcp: boolean
-  /** The agent has run here: its own folder is in the home folder. */
+  /** Its command is here, found the way Connect and Ask at the caret find it. */
   present: boolean
+}
+
+async function agentInstalled(id: AgentId): Promise<AgentInstalled | null> {
+  const { invoke } = await import('@tauri-apps/api/core')
+  return invoke<AgentInstalled>('agents_installed', { agent: id }).catch(() => null)
+}
+
+/** Runs `check` now and each time the window comes back to the front: an agent installed in a
+ * terminal meanwhile shows up. */
+function useCheckOnFocus(check: () => void, deps: unknown[]) {
+  useEffect(() => {
+    check()
+    window.addEventListener('focus', check)
+    return () => window.removeEventListener('focus', check)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps)
+}
+
+/** The agents whose command is on this computer, or null until Writan knows. None outside the app. */
+export function useInstalledAgents(): AgentId[] | null {
+  const [ids, setIds] = useState<AgentId[] | null>(isTauri ? null : [])
+  useCheckOnFocus(() => {
+    if (!isTauri) return
+    void Promise.all(AGENT_IDS.map(agentInstalled)).then((all) => {
+      const found = AGENT_IDS.filter((_, i) => all[i]?.present)
+      setIds((had) => (had && had.join() === found.join() ? had : found))
+    })
+  }, [])
+  return ids
 }
 
 /**
@@ -250,12 +279,9 @@ export function useAgentSetup(id: AgentId, url: () => Promise<string>, changes: 
   const [busy, setBusy] = useState<'connect' | 'remove' | null>(null)
   const [note, setNote] = useState<{ text: string; error: boolean } | null>(null)
 
-  const check = async () => {
-    if (!isTauri) return
-    const { invoke } = await import('@tauri-apps/api/core')
-    setInstalled(await invoke<AgentInstalled>('agents_installed', { agent: id }).catch(() => null))
-  }
-  useEffect(() => void check(), [id, changes])
+  useCheckOnFocus(() => {
+    if (isTauri) void agentInstalled(id).then(setInstalled)
+  }, [id, changes])
 
   const run = async (what: NonNullable<typeof busy>, job: (invoke: typeof import('@tauri-apps/api/core').invoke) => Promise<string>) => {
     setBusy(what)
