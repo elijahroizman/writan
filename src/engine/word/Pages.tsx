@@ -6,7 +6,8 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
 import { shrinkPicture } from '../../lib/pictures'
-import { isMac, openExternal, shortcut } from '../../lib/platform'
+import { isMac, openExternal } from '../../lib/platform'
+import { keyLabel } from '../../lib/keys'
 import { spellingMenu } from '../../lib/spelling'
 import { dimming, useFocus } from '../../state/focus'
 import { PeerCaret, PeerSelection, together } from '../../collab/cursors'
@@ -476,7 +477,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
   // Links show where they go, and a hand while ⌘ (Ctrl) is held.
   const onMouseOver = (e: React.MouseEvent) => {
     const link = (e.target as HTMLElement).closest<HTMLElement>('.ln[data-link]')
-    if (link && !link.title) link.title = `${link.dataset.link}\n${shortcut('⌘Click')} to open`
+    if (link && !link.title) link.title = `${link.dataset.link}\n${keyLabel({ key: 'Click', mod: true })} to open`
   }
 
   // ── Keyboard and text

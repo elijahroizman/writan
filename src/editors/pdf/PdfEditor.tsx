@@ -35,6 +35,7 @@ import { Button, CenterState, IconButton, LinkButton, PopoverMenu, Section, Segm
 import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorFocus'
 import { useOcrPacks } from '../../lib/ocr/packs'
 import * as platform from '../../lib/platform'
+import { keyLabel } from '../../lib/keys'
 import { usePdfToWord } from '../../state/pdfToWord'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
@@ -1592,10 +1593,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       />
       {store && (
         <CanvasBar>
-          <IconButton label="Undo (⌘Z)" size="sm" disabled={!hist.canUndo || busy} onClick={() => void undo()}>
+          <IconButton label={`Undo (${keyLabel('Mod+Z')})`} size="sm" disabled={!hist.canUndo || busy} onClick={() => void undo()}>
             <Undo2 size={14} />
           </IconButton>
-          <IconButton label="Redo (⇧⌘Z)" size="sm" disabled={!hist.canRedo || busy} onClick={() => void redo()}>
+          <IconButton label={`Redo (${keyLabel('Mod+Shift+Z')})`} size="sm" disabled={!hist.canRedo || busy} onClick={() => void redo()}>
             <Redo2 size={14} />
           </IconButton>
           <span className="sep" />
@@ -1618,13 +1619,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           </span>
           <span className="sep" />
           <PageColorsButton pdf />
-          <IconButton label="Zoom out (⌘−)" size="sm" onClick={() => viewer.current?.step(-1)}>
+          <IconButton label={`Zoom out (${keyLabel('Mod+-')})`} size="sm" onClick={() => viewer.current?.step(-1)}>
             <Minus size={14} />
           </IconButton>
-          <IconButton label="Actual size (⌘0)" size="sm" className="readout" aria-label={formatZoom(zoom)} onClick={() => viewer.current?.setZoom(1)}>
+          <IconButton label={`Actual size (${keyLabel('Mod+0')})`} size="sm" className="readout" aria-label={formatZoom(zoom)} onClick={() => viewer.current?.setZoom(1)}>
             {formatZoom(zoom)}
           </IconButton>
-          <IconButton label="Zoom in (⌘+)" size="sm" onClick={() => viewer.current?.step(1)}>
+          <IconButton label={`Zoom in (${keyLabel('Mod++')})`} size="sm" onClick={() => viewer.current?.step(1)}>
             <Plus size={14} />
           </IconButton>
           <span className="sep" />

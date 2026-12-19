@@ -545,72 +545,7 @@ test('an 8,000-note Word comment thread resolves in linear time (M6)', () => {
   assert.ok(elapsed < 500, `8,000-note chain took ${elapsed.toFixed(1)}ms (expected < 500ms)`)
 })
 
-// ── state/shortcuts.ts (C9)
-
-const shortcuts = await load('state/shortcuts.ts')
-const { SHORTCUTS, useShortcuts, keysFor, scopesOverlap, matchesShortcutKeys, isValidKeys } = shortcuts
-const editable = SHORTCUTS.filter((s) => !s.fixed)
-const fixed = SHORTCUTS.filter((s) => s.fixed)
-const BY_FIXED = new Set(fixed.map((s) => s.id))
-const someKeys = elements([...new Set([...SHORTCUTS.map((s) => s.keys), '⌘1', '⌘5', '⌘9', '⌥⌘1', '⇧⌘1', '⌘0', '⌃⌘Q', '⌘J', 'F5', ''])])
-
-/** Shortcuts whose keys someone changed must not take keys a fixed shortcut answers. */
-function assertFixedSafe(custom) {
-  for (const f of fixed) assert.equal(keysFor(f.id, custom), f.keys, `${f.id} was changed`)
-  for (const s of editable) {
-    const keys = keysFor(s.id, custom)
-    if (!keys || keys === s.keys) continue
-    for (const f of fixed) assert.ok(!(scopesOverlap(f.scope, s.scope) && matchesShortcutKeys(f.keys, keys)), `${s.id} took ${keys} from ${f.id}`)
-  }
-}
-
-const op = oneOf(
-  map(tuple(elements(SHORTCUTS.map((s) => s.id)), someKeys), ([id, keys]) => ({ t: 'assign', id, keys })),
-  map(elements(SHORTCUTS.map((s) => s.id)), (id) => ({ t: 'reset', id })),
-  constant({ t: 'resetAll' }),
-)
-
-property('fixed shortcuts can never be taken or changed', array(op, 30), (ops) => {
-  useShortcuts.getState().resetAll()
-  for (const o of ops) {
-    const before = useShortcuts.getState().custom
-    if (o.t === 'assign') {
-      const losers = useShortcuts.getState().assign(o.id, o.keys)
-      assert.ok(losers.every((l) => !l.fixed))
-      if (BY_FIXED.has(o.id)) assert.equal(useShortcuts.getState().custom, before)
-    } else if (o.t === 'reset') useShortcuts.getState().reset(o.id)
-    else useShortcuts.getState().resetAll()
-    const custom = useShortcuts.getState().custom
-    assertFixedSafe(custom)
-    for (const id of Object.keys(custom)) assert.ok(!BY_FIXED.has(id), `${id} is fixed`)
-    assert.deepEqual(JSON.parse(stored.get('workspace.shortcuts') ?? '{}'), custom)
-  }
-})
-test('⌘1 to ⌘9 belong to "Go to tab" (C9)', () => {
-  useShortcuts.getState().resetAll()
-  const target = editable.find((s) => s.scope === 'app')
-  for (let n = 1; n <= 9; n++) {
-    assert.deepEqual(useShortcuts.getState().assign(target.id, `⌘${n}`), [])
-    assert.equal(keysFor(target.id), target.keys)
-  }
-  assert.ok(matchesShortcutKeys('⌘1–9', '⌘7') && !matchesShortcutKeys('⌘1–9', '⌘0') && !matchesShortcutKeys('⌘1–9', '⇧⌘1'))
-})
-
-let fresh = 0
-test('settings saved by anyone load without touching fixed shortcuts', async () => {
-  for (const raw of ['{"undo":"⌘U","copy":"","tab-number":"⌘T"}', '{"new-tab":"⌘3","save":"⌘C","open":"⌥⌘O"}', '[1,2]', 'not json', '{"__proto__":{"x":1},"new":"⌘Z"}']) {
-    stored.set('workspace.shortcuts', raw)
-    const again = await import(new URL(`state/shortcuts.ts#${++fresh}`, src).href)
-    const custom = again.useShortcuts.getState().custom
-    for (const f of fixed) assert.ok(!(f.id in custom), `${f.id} loaded from ${raw}`)
-    for (const [id, keys] of Object.entries(custom)) {
-      const def = SHORTCUTS.find((s) => s.id === id)
-      assert.ok(def && !def.fixed && (keys === '' || isValidKeys(keys)))
-      for (const f of fixed) assert.ok(!(keys && scopesOverlap(f.scope, def.scope) && matchesShortcutKeys(f.keys, keys)), `${id}=${keys} loaded`)
-    }
-  }
-  stored.clear()
-})
+// state/shortcuts.ts has its own file, shortcuts.test.mjs, which runs once per platform.
 
 // ── lib/platform.ts: which links a document may open (0adedb22, 43319c7c)
 

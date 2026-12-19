@@ -2,7 +2,8 @@
 // On a Mac, the native menu bar (src-tauri/src/menu.rs) runs every app-wide shortcut: App.tsx leaves
 // those keys to the menu, so a shortcut in src/state/shortcuts.ts with no menu item silently does
 // nothing there. Every remappable app-scope shortcut needs a menu Item with the same id. When the
-// shortcut has default keys, the item needs the same keys (⌘ → CmdOrCtrl, ⌥ → Alt, ⇧ → Shift, ⌃ → Ctrl).
+// shortcut has default keys, the item needs the same keys (Mod → CmdOrCtrl, Control → Ctrl, and a
+// key's place such as [Backslash] → \).
 // Only the macOS menu counts: an item that only Windows builds is no help on a Mac.
 //
 // Usage: node scripts/check-menu-shortcuts.mjs [repo]
@@ -23,7 +24,7 @@ export function shortcutsNeedingMenu(source) {
     if (WITHOUT_CUSTOM_ITEM.has(id)) return
     // The system or the editor owns fixed keys; F11 and the like are Windows-only and the menu there only labels keys.
     if (/fixed:\s*true/.test(line) || /platform:\s*'windows'/.test(line)) return
-    const expr = /keys:\s*(.+?)\s*(?:,\s*(?:builtIn|engineKeys|fixed|platform)\b|\s*\})/.exec(line)?.[1]
+    const expr = /keys:\s*(.+?)\s*(?:,\s*(?:through|alternates|builtIn|engineKeys|fixed|platform)\b|\s*\})/.exec(line)?.[1]
     if (!expr) return
     const literal = /^'((?:[^'\\]|\\.)*)'$/.exec(expr)
     out.push({ id, keys: literal ? unescape(literal[1]) : null, line: i + 1 })
@@ -126,20 +127,16 @@ export function macOnly(source) {
   return s
 }
 
-const MODS = { '⌘': 'cmdorctrl', '⌥': 'alt', '⇧': 'shift', '⌃': 'ctrl' }
-// Key names and their accelerator names, as ACCELERATOR_KEYS in src/state/shortcuts.ts has them (lower-cased).
-const KEYS = { '↩': 'enter', '⌫': 'backspace', '⌦': 'delete', '⇥': 'tab', esc: 'escape', '←': 'left', '→': 'right', '↑': 'up', '↓': 'down', return: 'enter' }
-/** A comparable form: sorted modifiers, then the key. "⌥⇧⌘C" and "CmdOrCtrl+Alt+Shift+C" match. */
+// Hotkeys' modifier names and Tauri's, lower-cased, as one name each.
+const MODS = { mod: 'cmdorctrl', cmdorctrl: 'cmdorctrl', commandorcontrol: 'cmdorctrl', cmd: 'cmdorctrl', command: 'cmdorctrl', meta: 'cmdorctrl', control: 'ctrl', ctrl: 'ctrl', alt: 'alt', option: 'alt', shift: 'shift' }
+// Hotkeys' key names, and keys written by their place, as Tauri names them (lower-cased).
+const KEYS = { return: 'enter', esc: 'escape', arrowleft: 'left', arrowright: 'right', arrowup: 'up', arrowdown: 'down', '[backslash]': '\\', '[bracketleft]': '[', '[bracketright]': ']', '[comma]': ',', '[period]': '.', '[slash]': '/', '[semicolon]': ';', '[quote]': "'", '[backquote]': '`', '[equal]': '=', '[minus]': '-' }
+/** A comparable form: sorted modifiers, then the key. "Mod+Alt+Shift+C" and "CmdOrCtrl+Alt+Shift+C" match. */
 export function normalize(keys) {
-  if (keys.includes('+') && keys.length > 1) {
-    const parts = keys.split('+').map((p) => p.toLowerCase())
-    const key = parts.pop()
-    return [...parts.map((p) => (p === 'cmd' || p === 'commandorcontrol' ? 'cmdorctrl' : p)).sort(), KEYS[key] ?? key].join('+')
-  }
-  const mods = [...keys].filter((c) => MODS[c]).map((c) => MODS[c]).sort()
-  const rest = [...keys].filter((c) => !MODS[c]).join('')
-  const key = KEYS[rest] ?? KEYS[rest.toLowerCase()] ?? rest.toLowerCase()
-  return [...mods, key].join('+')
+  const parts = keys.endsWith('++') ? [...keys.slice(0, -2).split('+'), '+'] : keys.split('+')
+  const key = parts.pop().toLowerCase()
+  const named = KEYS[key] ?? key.replace(/^\[(?:key|digit)(\w)\]$/, '$1')
+  return [...parts.map((p) => MODS[p.toLowerCase()] ?? p.toLowerCase()).sort(), named].join('+')
 }
 
 export function check(repo) {

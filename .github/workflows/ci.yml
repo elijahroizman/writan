@@ -1208,7 +1208,7 @@ jobs:
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
       - if: steps.nm.outputs.cache-hit != 'true'
         run: npm ci --no-audit --no-fund
-      - run: node --test tests/properties/frontend.test.mjs
+      - run: node --test tests/properties/frontend.test.mjs tests/properties/shortcuts.test.mjs
 
   repo:
     name: Repo lint and drift checks

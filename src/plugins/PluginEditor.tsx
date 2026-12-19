@@ -5,7 +5,9 @@ import type { ViewMode } from '../components/ViewSwitch'
 import { initialView, nextView, ViewSwitch } from '../components/ViewSwitch'
 import { CanvasBar, Workbench } from '../components/Workbench'
 import { KINDS } from '../lib/kinds'
-import { isTauri, openExternal, saveBytesAs, shortcut, showError } from '../lib/platform'
+import { isTauri, openExternal, saveBytesAs, showError } from '../lib/platform'
+import { keyLabel } from '../lib/keys'
+import { fromMacKeys } from '../state/shortcuts'
 import { schedulePrintCleanup } from '../lib/print'
 import { installSettled, pluginBaseUrl } from '../state/plugins'
 import { useSettings } from '../state/settings'
@@ -190,7 +192,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
               return false
             }),
           createPdfView: preview.current ? preview.current.createPdfView : lazyPdfView,
-          shortcut,
+          shortcut: (keys) => keyLabel(fromMacKeys(keys) ?? keys),
           tex,
           spelling: spellingAvailable() ? spellingService : undefined,
           print: async (content) => {

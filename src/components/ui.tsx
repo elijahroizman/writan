@@ -10,7 +10,7 @@ import { createPortal } from 'react-dom'
 import type { DocKind } from '../lib/kinds'
 import { KINDS } from '../lib/kinds'
 import { LOGO_PATHS, LOGO_SHADES } from '../lib/logo'
-import { shortcut } from '../lib/platform'
+import { keyLabel } from '../lib/keys'
 
 /* ───────────────────────── Brand ───────────────────────── */
 
@@ -130,7 +130,7 @@ export function ToolButton({
   )
 }
 
-/** An icon-only button. `label` is its tooltip and accessible name (written Mac-style; shown in this platform's keys). */
+/** An icon-only button. `label` is its tooltip and accessible name. */
 export function IconButton({
   label,
   active,
@@ -139,12 +139,11 @@ export function IconButton({
   className = '',
   ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; active?: boolean; size?: 'sm' }) {
-  const text = shortcut(label)
   return (
     <button
       type="button"
-      aria-label={text}
-      title={text}
+      aria-label={label}
+      title={label}
       aria-pressed={active}
       className={`icon-btn ${active ? 'active' : ''} ${size ?? ''} ${className}`}
       {...rest}
@@ -209,8 +208,8 @@ export function Segmented<T extends string>({
           type="button"
           role="radio"
           aria-checked={value === o.value}
-          title={shortcut(o.title ?? (typeof o.label === 'string' ? o.label : ''))}
-          aria-label={shortcut(o.title ?? (typeof o.label === 'string' ? o.label : o.value))}
+          title={o.title ?? (typeof o.label === 'string' ? o.label : '')}
+          aria-label={o.title ?? (typeof o.label === 'string' ? o.label : o.value)}
           className={value === o.value ? 'on' : ''}
           disabled={disabled}
           onClick={() => onChange(o.value)}
@@ -633,10 +632,10 @@ export function Switch({ checked, onChange, label, disabled }: { checked: boolea
 
 /* ───────────────────────── Text ───────────────────────── */
 
-/** A shortcut, written Mac-style (⌘⇧K) and shown in this platform's keys. Renders nothing for an empty one. */
+/** A shortcut, a Hotkeys string (Mod+Shift+K) shown in this platform's keys. Renders nothing for an empty one. */
 export function Kbd({ keys, className = '' }: { keys: string | null | undefined; className?: string }) {
   if (!keys) return null
-  return <kbd className={`kbd ${className}`}>{shortcut(keys)}</kbd>
+  return <kbd className={`kbd ${className}`}>{keyLabel(keys)}</kbd>
 }
 
 /** Secondary text under a label: “muted” for something to read, “faint” for something to skim. */

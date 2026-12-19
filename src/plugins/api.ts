@@ -45,7 +45,7 @@ export interface PluginEditorContext {
   updateDocument?(document: { bytes: Uint8Array; name: string }): boolean
   /** Save bytes to a file the user picks (an export). Resolves false if they cancel. */
   saveFile?(file: { bytes: Uint8Array; name: string }): Promise<boolean>
-  /** The host's platform-specific shortcut label. */
+  /** Keys as this platform writes them (⇧⌘K on a Mac, Ctrl+Shift+K elsewhere), from a TanStack Hotkeys string ("Mod+Shift+K") or Mac keys ("⇧⌘K"). */
   shortcut?(keys: string): string
   /** A read-only view of a PDF in `element`, drawn by Writan's own PDF engine. */
   createPdfView?(element: HTMLElement): PdfView

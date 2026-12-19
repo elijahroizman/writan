@@ -8,7 +8,7 @@ import type { DocTab } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
 import { useAppearance } from '../state/appearance'
 import { withKeys } from '../state/shortcuts'
-import { shortcut } from '../lib/platform'
+import { keyLabel } from '../lib/keys'
 import { fitPanels, useTileFit } from '../state/tileFit'
 import { AgentsPanel, useAgentsShown } from './AgentChat'
 import { usePartHistoryShown } from '../state/partHistory'
@@ -333,7 +333,7 @@ export function FindBar({
           }}
         />
         <span className="count">{query && count != null ? (count === 0 ? 'No results' : `${(current ?? 0) + 1} of ${count}`) : ''}</span>
-        <IconButton label="Previous (⇧↩)" size="sm" onClick={onPrev} disabled={!count}>
+        <IconButton label={`Previous (${keyLabel('Shift+Enter')})`} size="sm" onClick={onPrev} disabled={!count}>
           <ChevronUp size={14} />
         </IconButton>
         <IconButton label="Next (↩)" size="sm" onClick={onNext} disabled={!count}>
@@ -365,7 +365,7 @@ export function FindBar({
           <Button className="find-btn" title="Replace (↩)" disabled={!count} onClick={() => onReplace(replacement)}>
             Replace
           </Button>
-          <Button className="find-btn" title={shortcut('Replace all (⌘↩)')} disabled={!count} onClick={() => onReplaceAll(replacement)}>
+          <Button className="find-btn" title={`Replace all (${keyLabel('Mod+Enter')})`} disabled={!count} onClick={() => onReplaceAll(replacement)}>
             All
           </Button>
         </div>
@@ -400,10 +400,10 @@ export function UndoRedoButtons({
   const onMouseDown = keepFocus ? (e: React.MouseEvent) => e.preventDefault() : undefined
   return (
     <>
-      <IconButton label={shortcut('Undo (⌘Z)')} size="sm" disabled={!canUndo} onMouseDown={onMouseDown} onClick={onUndo}>
+      <IconButton label={`Undo (${keyLabel('Mod+Z')})`} size="sm" disabled={!canUndo} onMouseDown={onMouseDown} onClick={onUndo}>
         <Undo2 size={14} />
       </IconButton>
-      <IconButton label={shortcut('Redo (⇧⌘Z)')} size="sm" disabled={!canRedo} onMouseDown={onMouseDown} onClick={onRedo}>
+      <IconButton label={`Redo (${keyLabel('Mod+Shift+Z')})`} size="sm" disabled={!canRedo} onMouseDown={onMouseDown} onClick={onRedo}>
         <Redo2 size={14} />
       </IconButton>
     </>
@@ -437,7 +437,7 @@ export function ZoomControls({
   onZoomOut,
   onZoomIn,
   onReset,
-  resetLabel = 'Fit to window (⌘0)',
+  resetLabel = `Fit to window (${keyLabel('Mod+0')})`,
 }: {
   zoom: number
   canZoomOut: boolean
@@ -449,13 +449,13 @@ export function ZoomControls({
 }) {
   return (
     <>
-      <IconButton label={shortcut('Zoom out (⌘−)')} size="sm" onClick={onZoomOut} disabled={!canZoomOut}>
+      <IconButton label={`Zoom out (${keyLabel('Mod+-')})`} size="sm" onClick={onZoomOut} disabled={!canZoomOut}>
         <Minus size={14} />
       </IconButton>
-      <IconButton label={shortcut(resetLabel)} size="sm" className="readout" aria-label={formatZoom(zoom)} onClick={onReset}>
+      <IconButton label={resetLabel} size="sm" className="readout" aria-label={formatZoom(zoom)} onClick={onReset}>
         {formatZoom(zoom)}
       </IconButton>
-      <IconButton label={shortcut('Zoom in (⌘+)')} size="sm" onClick={onZoomIn} disabled={!canZoomIn}>
+      <IconButton label={`Zoom in (${keyLabel('Mod++')})`} size="sm" onClick={onZoomIn} disabled={!canZoomIn}>
         <Plus size={14} />
       </IconButton>
     </>
