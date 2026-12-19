@@ -1349,7 +1349,7 @@ export async function restoreSession() {
   } finally {
     try {
       const recovered = await recover(initialSession)
-      restoreSplit(initialSession, recovered)
+      await restoreSplit(initialSession, recovered)
     } finally {
       sessionRestored = true
       persistSession()
@@ -1430,7 +1430,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
 }
 
 /** Put split view back, with the tab in front as one of its sides. `recovered` maps the last run's tab ids to the tabs recovery reopened. */
-function restoreSplit(session: Session, recovered: Map<string, string>) {
+async function restoreSplit(session: Session, recovered: Map<string, string>) {
   const saved = session.split
   if (!saved || !Array.isArray(saved.paths) || !Array.isArray(saved.tabs)) return
   const { tabs, activeId } = useWorkspace.getState()
@@ -1440,11 +1440,20 @@ function restoreSplit(session: Session, recovered: Map<string, string>) {
     if (id) taken.add(id)
     return id
   })
-  const [left, right] = sides
-  if (!left || !right || left === right || (activeId !== left && activeId !== right)) return
-  if (!sides.every((id) => SPLIT_KINDS.has(tabs.find((t) => t.id === id)!.kind))) return
-  for (const id of sides) if (tabs.find((t) => t.id === id)?.deferred) void ensureTabLoaded(id!)
+  const ofKind = (id: string | undefined) => !!id && SPLIT_KINDS.has(tabs.find((t) => t.id === id)!.kind)
+  if (!sides.some((id) => id === activeId) || !sides.every((id) => !id || ofKind(id))) return
+  // A file beside a copy of itself reopens as one tab: make the copy again, from the file.
+  const missing = sides.indexOf(undefined)
+  if (missing !== -1) {
+    const other = sides[1 - missing]!
+    const tab = tabs.find((t) => t.id === other)!
+    if (!saved.paths[missing] || saved.paths[missing] !== tab.path || tab.dirty) return
+    await useWorkspace.getState().duplicateTab(other)
+    sides[missing] = useWorkspace.getState().activeId
+    if (sides[missing] === other) return
+  }
+  for (const id of sides) if (useWorkspace.getState().tabs.find((t) => t.id === id)?.deferred) void ensureTabLoaded(id!)
   const ratio = typeof saved.ratio === 'number' ? saved.ratio : 0.5
-  useWorkspace.setState({ split: [left, right], splitPanels: {} })
+  useWorkspace.setState({ split: [sides[0]!, sides[1]!], splitPanels: {}, activeId })
   useWorkspace.getState().setSplitRatio(ratio)
 }
