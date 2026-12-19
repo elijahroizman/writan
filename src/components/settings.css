@@ -235,6 +235,7 @@
 
 .settings-hint.error {
   color: var(--danger);
+  overflow-wrap: anywhere;
 }
 
 .settings-hint code,
