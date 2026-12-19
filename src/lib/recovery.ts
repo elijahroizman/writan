@@ -347,6 +347,8 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
   // Only bypass the editor when raw recovered bytes are still intact (not released and no unapplied WAL ops).
   const useRawRecovered = asRecovered && tab.recovered && tab.bytes !== null && !tab.recoveryOps?.length
   const editor = useRawRecovered ? undefined : getEditor(tabId)
+  // Recovered changes not yet replayed into an editor: the tab's bytes alone would drop them.
+  if (!editor && tab.recoveryOps?.length) return
   // Reading the bytes would cut short what the user is typing (a cell, a PDF form field).
   if (editor?.busy?.()) return schedule(tabId)
   const rev = editor?.getRevision?.()
@@ -650,6 +652,24 @@ export async function flushRecovery(): Promise<void> {
   }
   // Writes and deletions already queued.
   await queue
+}
+
+/**
+ * Before a restart that should come back where it was (installing an update): copy every unsaved
+ * tab now, also one no edit has scheduled yet. Resolves to the tabs the store still lacks.
+ */
+export async function keepUnsaved(): Promise<string[]> {
+  if (stopped()) return useWorkspace.getState().tabs.filter((t) => t.dirty).map((t) => t.id)
+  for (const tab of useWorkspace.getState().tabs) {
+    // A tab recovery reopened and is still moving to its new id: the store has it once that's done.
+    if (!tab.dirty || stored.has(tab.id) || timers.has(tab.id) || inFlightTabs.has(tab.id)) continue
+    schedule(tab.id, 0, tab.recovered && !getEditor(tab.id))
+  }
+  await flushRecovery()
+  return useWorkspace
+    .getState()
+    .tabs.filter((t) => t.dirty && !(stored.has(t.id) && !timers.has(t.id) && !inFlightTabs.has(t.id) && !forceFullSnapshot.has(t.id)))
+    .map((t) => t.id)
 }
 
 /**
