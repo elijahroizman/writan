@@ -1,7 +1,7 @@
 // Settings › AI agents. For now: letting AI agents into open documents through Writan's MCP server,
 // and setting that up in the agent someone uses. Later AI settings go on this page too.
 
-import { Bot, Check, Copy, RefreshCw } from 'lucide-react'
+import { Bot, Check, Copy } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AGENT_IDS, AGENTS, type AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
@@ -24,19 +24,17 @@ function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) 
   )
 }
 
-/** An MCP address with most of its secret hidden, for showing on screen. */
-function masked(url: string) {
-  return url.replace(/(\/mcp\/)([^/?#]{4})[^/?#]*/, '$1$2••••••')
-}
-
 export function AiPage() {
   const agents = useAi((s) => s.agents)
   const messages = useAi((s) => s.messages)
   const background = useAi((s) => s.background)
-  const token = useAi((s) => s.token)
-  const { setAgents, setMessages, setBackground, newAddress } = useAi.getState()
+  const { setAgents, setMessages, setBackground } = useAi.getState()
   const status = useAgentsStatus()
   const on = agents && status.state === 'on'
+  const [tailnet, setTailnet] = useTailnet(on)
+  // The app's server listens on this computer only, and Tailscale passes it to the tailnet. The
+  // browser's standalone relay listens on the network, with a secret in its address.
+  const reach = !isTauri ? 'Anyone with the address' : tailnet?.on ? 'Anyone on this computer or your tailnet' : 'Anyone on this computer'
   // Bumped after any row changes, so every row checks its agent again.
   const [changes, setChanges] = useState(0)
   const changed = () => setChanges((n) => n + 1)
@@ -96,26 +94,17 @@ export function AiPage() {
         </div>
       </SettingsSection>
       {on && status.local && (
-        <SettingsSection title="MCP server" hint="Anyone with the address can edit the documents you have open.">
+        <SettingsSection title="MCP server" hint={`${reach} can edit the documents you have open.`}>
           <div className="plugin-row">
             <span className="plugin-text">
               <span className="settings-label">Address</span>
-              <code className="settings-hint settings-code">{masked(status.local)}</code>
+              <code className="settings-hint settings-code">{status.local}</code>
             </span>
             <span className="settings-inline">
               <CopyButton text={status.local} label="Copy address" />
-              <Button
-                onClick={() =>
-                  void confirmDialog('Agents set up with the current address won’t be able to connect until you set them up again.', { title: 'Make a new address?', okLabel: 'New Address' }).then(
-                    (ok) => ok && newAddress(),
-                  )
-                }
-              >
-                <RefreshCw size={14} /> New address
-              </Button>
             </span>
           </div>
-          {isTauri && <TailnetRow token={token} />}
+          {isTauri && tailnet && <TailnetRow tailnet={tailnet} setTailnet={setTailnet} />}
           {isTauri && <CommandRow />}
         </SettingsSection>
       )}
@@ -169,19 +158,15 @@ interface Tailnet {
   installed: boolean
   running: boolean
   on: boolean
-  /** Without `/mcp/<token>`: `https://macbook.tail1234.ts.net:47815`. */
+  /** Without `/mcp`: `https://macbook.tail1234.ts.net:47815`. */
   url: string | null
 }
 
-/**
- * One button that lets agents on your other devices in through Tailscale, at this computer's name
- * on the tailnet. Hidden where Tailscale isn't installed.
- */
-function TailnetRow({ token }: { token: string }) {
+/** Whether Tailscale passes the MCP server on, asked once the server is on, in the app. */
+function useTailnet(on: boolean) {
   const [tailnet, setTailnet] = useState<Tailnet | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   useEffect(() => {
+    if (!isTauri || !on) return
     let live = true
     void import('@tauri-apps/api/core')
       .then(({ invoke }) => invoke<Tailnet>('agents_tailnet'))
@@ -190,9 +175,19 @@ function TailnetRow({ token }: { token: string }) {
     return () => {
       live = false
     }
-  }, [])
-  if (!tailnet?.installed) return null
-  const url = tailnet.on && tailnet.url ? `${tailnet.url}/mcp/${token}` : null
+  }, [on])
+  return [tailnet, setTailnet] as const
+}
+
+/**
+ * One button that lets agents on your other devices in through Tailscale, at this computer's name
+ * on the tailnet. Hidden where Tailscale isn't installed.
+ */
+function TailnetRow({ tailnet, setTailnet }: { tailnet: Tailnet; setTailnet: (t: Tailnet) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  if (!tailnet.installed) return null
+  const url = tailnet.on && tailnet.url ? `${tailnet.url}/mcp` : null
   const set = async (on: boolean) => {
     setBusy(true)
     setError(null)
@@ -210,7 +205,7 @@ function TailnetRow({ token }: { token: string }) {
     <div className="plugin-row">
       <span className="plugin-text">
         <span className="settings-label">On Tailscale</span>
-        {url ? <code className="settings-hint settings-code">{masked(url)}</code> : <span className="settings-hint">{hint}</span>}
+        {url ? <code className="settings-hint settings-code">{url}</code> : <span className="settings-hint">{hint}</span>}
         {error && <span className="settings-hint error">{error}</span>}
       </span>
       <span className="settings-inline">

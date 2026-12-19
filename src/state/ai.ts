@@ -1,6 +1,5 @@
-// Settings › AI: whether AI agents may join shared documents through Writan's MCP server, the
-// secret in its address, whether an agent may open Writan when it's closed, and whether they may
-// message other agents. Kept apart from the other settings, as the place later AI features'
+// Settings › AI: whether AI agents may join shared documents through Writan's MCP server,
+// whether an agent may open Writan when it's closed, and whether they may message other agents. Kept apart from the other settings, as the place later AI features'
 // settings go.
 
 import { create } from 'zustand'
@@ -13,7 +12,8 @@ export interface AiSettings {
    * before it was (Writan 0.15 and earlier saved `false` without asking) is kept. The browser
    * version needs a standalone relay for it, so there it's off until turned on. */
   agents: boolean
-  /** The secret in the MCP address. Kept, so agents set up once keep working. */
+  /** The secret in the standalone relay's MCP address, for the browser version
+   * (src-tauri/examples/collab_relay.rs). The app's address has none. */
   token: string
   /** Agents here can message the other agents in a document, theirs or other people's, and get
    * their messages. On unless turned off. */
@@ -46,8 +46,6 @@ interface AiState extends AiSettings {
   setAgents(on: boolean): void
   setMessages(on: boolean): void
   setBackground(on: boolean): void
-  /** A new secret: agents set up with the old address can't connect any more. */
-  newAddress(): void
 }
 
 function save(s: AiSettings) {
@@ -72,10 +70,6 @@ export const useAi = create<AiState>((set, get) => ({
   },
   setBackground: (background) => {
     set({ background })
-    save(get())
-  },
-  newAddress: () => {
-    set({ token: newToken() })
     save(get())
   },
 }))

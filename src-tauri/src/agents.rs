@@ -136,6 +136,11 @@ pub(crate) fn valid_mcp_url(url: &str) -> bool {
 }
 
 fn install_mcp_sync(agent: &str, url: &str) -> Result<String, String> {
+    install_mcp_in(&home()?, agent, url)
+}
+
+/// `install_mcp_sync` for an agent set up under `home`.
+fn install_mcp_in(home: &Path, agent: &str, url: &str) -> Result<String, String> {
     if !valid_mcp_url(url) {
         return Err("That isn't a Writan MCP address.".into());
     }
@@ -143,7 +148,7 @@ fn install_mcp_sync(agent: &str, url: &str) -> Result<String, String> {
     let Some(file) = s.config else {
         return claude_add(url);
     };
-    let path = home()?.join(file);
+    let path = home.join(file);
     let before = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -255,32 +260,35 @@ pub async fn agents_sync(url: String) -> Result<Vec<String>, String> {
         if !valid_mcp_url(&url) {
             return Err("That isn't a Writan MCP address.".into());
         }
-        let home = home()?;
-        let mut updated = Vec::new();
-        for s in SPECS {
-            // Every agent has the same address; older setups had `?agent=<id>` on it.
-            let want = url.as_str();
-            let stale = match s.config {
-                Some(file) => std::fs::read_to_string(home.join(file))
-                    .ok()
-                    .is_some_and(|t| server_url(file, &t).is_some_and(|u| u != want)),
-                None => std::fs::read_to_string(home.join(".claude.json"))
-                    .ok()
-                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                    .and_then(|v| v["mcpServers"][NAME]["url"].as_str().map(String::from))
-                    .is_some_and(|u| u != want),
-            };
-            if stale && install_mcp_sync(s.id, want).is_ok() {
-                updated.push(format!("{}:mcp", s.id));
-            }
-            if remove_old_skill(&home.join(s.old_skills)) {
-                updated.push(format!("{}:skill removed", s.id));
-            }
-        }
-        Ok(updated)
+        Ok(sync(&home()?, &url))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// `agents_sync` for the agents set up under `home`. Every agent has the same address, `want`;
+/// older setups had a secret in it (`/mcp/<token>`), and older still `?agent=<id>` on it.
+fn sync(home: &Path, want: &str) -> Vec<String> {
+    let mut updated = Vec::new();
+    for s in SPECS {
+        let stale = match s.config {
+            Some(file) => std::fs::read_to_string(home.join(file))
+                .ok()
+                .is_some_and(|t| server_url(file, &t).is_some_and(|u| u != want)),
+            None => std::fs::read_to_string(home.join(".claude.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v["mcpServers"][NAME]["url"].as_str().map(String::from))
+                .is_some_and(|u| u != want),
+        };
+        if stale && install_mcp_in(home, s.id, want).is_ok() {
+            updated.push(format!("{}:mcp", s.id));
+        }
+        if remove_old_skill(&home.join(s.old_skills)) {
+            updated.push(format!("{}:skill removed", s.id));
+        }
+    }
+    updated
 }
 
 fn tilde(rel: &str) -> String {
@@ -710,9 +718,24 @@ fn set_yaml_server(text: &str, url: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    const URL: &str = "http://192.168.1.20:47811/mcp/tok?agent=codex";
+    const URL: &str = "http://127.0.0.1:47815/mcp?agent=codex";
     const AG: &str = ".gemini/config/mcp_config.json";
     const PI: &str = ".pi/agent/mcp.json";
+
+    #[test]
+    fn sync_rewrites_an_address_that_had_a_token() {
+        let home = tempfile::tempdir().unwrap();
+        let codex = home.path().join(".codex/config.toml");
+        std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        let old = "model = \"x\"\n\n[mcp_servers.writan]\nurl = \"http://127.0.0.1:47815/mcp/an-old-token\"\n";
+        std::fs::write(&codex, old).unwrap();
+        let want = "http://127.0.0.1:47815/mcp";
+        assert_eq!(sync(home.path(), want), ["codex:mcp"]);
+        let text = std::fs::read_to_string(&codex).unwrap();
+        assert_eq!(server_url("config.toml", &text).as_deref(), Some(want));
+        assert!(text.starts_with("model = \"x\"\n"), "{text}");
+        assert!(sync(home.path(), want).is_empty());
+    }
 
     #[test]
     fn toml_gets_one_table_and_keeps_the_rest() {

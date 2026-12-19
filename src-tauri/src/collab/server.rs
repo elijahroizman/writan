@@ -7,7 +7,8 @@
 //!
 //! The standalone relay serves Writan's MCP server for AI agents on the same port (`mcp.rs`), for
 //! the browser build: `/mcp/<token>` is plain HTTP, and `/bridge/<key>` is the page's WebSocket
-//! that answers agents' tool calls. The app serves MCP from `background.rs` instead.
+//! that answers agents' tool calls. The relay listens on every interface, so unlike the app's
+//! server its MCP address keeps a secret. The app serves MCP from `background.rs` instead.
 //!
 //! Join codes are looked up on it too: `GET /join/<code>`, and UDP broadcasts on
 //! `codes::DISCOVERY_PORT` (see `codes.rs`).
@@ -253,9 +254,10 @@ impl Server {
     }
 
     /// Lets agents in at `/mcp/<token>`, with the page answering at `/bridge/<bridge_key>`, or
-    /// (`None`) stops. Agents' sessions start over either way.
+    /// (`None`) stops. Agents' sessions start over either way. The token stays because this
+    /// server listens on every interface.
     pub fn set_mcp(&self, token_and_key: Option<(&str, &str)>) {
-        *self.mcp.lock().unwrap() = token_and_key.map(|(token, key)| Mcp::new(token, key));
+        *self.mcp.lock().unwrap() = token_and_key.map(|(token, key)| Mcp::new(Some(token), key));
     }
 }
 
@@ -377,7 +379,7 @@ async fn serve(
 ) {
     let by = Instant::now() + HELLO_TIMEOUT;
     match peek_path(&stream, by).await {
-        Some(p) if p.starts_with("/mcp/") => {
+        Some(p) if mcp::is_mcp_path(&p) => {
             if let Some(s) = into_blocking_std(stream) {
                 tokio::task::spawn_blocking(move || mcp::serve_http(s, &mcp));
             }

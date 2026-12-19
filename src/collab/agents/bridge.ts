@@ -100,8 +100,9 @@ async function sendTools(to: Transport | null) {
 }
 
 /**
- * Lets agents in: starts the MCP server with `token` in its URL, and connects this page to it.
- * With `background`, an agent's call while Writan is closed opens it.
+ * Lets agents in: starts the MCP server, and connects this page to it. The app's server is at
+ * `/mcp`; the browser's standalone relay is at `/mcp/<token>`. With `background`, an agent's call
+ * while Writan is closed opens it.
  */
 export async function startAgents(token: string, background = false): Promise<void> {
   stopBridge()
@@ -110,18 +111,21 @@ export async function startAgents(token: string, background = false): Promise<vo
   try {
     let base: string
     let key: string
+    let path: string
     if (isTauri) {
       // Queued at once, so a switch flipped while this waits comes after it.
       const info = await inOrder(async (invoke) => {
         await resetNative()
-        return invoke<{ port: number; bridgeKey: string }>('agents_enable', { token, background })
+        return invoke<{ port: number; bridgeKey: string }>('agents_enable', { background })
       })
       base = `127.0.0.1:${info.port}`
       key = info.bridgeKey
+      path = '/mcp'
     } else {
       // The browser uses the standalone relay (cargo run --example collab_relay -- --mcp …).
       base = browserRelay().replace(/^wss?:\/\//, '')
       key = localStorage.getItem('workspace.agentsBridgeKey') ?? ''
+      path = `/mcp/${token}`
     }
     let t: Transport | null = null
     t = await connect(`ws://${base}/bridge/${key}`, {
@@ -140,13 +144,14 @@ export async function startAgents(token: string, background = false): Promise<vo
     }
     bridge = t
     void sendTools(t)
-    useAgentsStatus.setState({ state: 'on', local: `http://${base}/mcp/${token}`, message: null })
+    const local = `http://${base}${path}`
+    useAgentsStatus.setState({ state: 'on', local, message: null })
     if (isTauri) {
-      // After an update (or a new address or port), an agent set up before may hold an older
-      // address, or the skill older versions installed: bring its address up to date and take
-      // that skill out.
+      // After an update (or a new port), an agent set up before may hold an older address, like
+      // one with the secret older versions put in it, or the skill older versions installed:
+      // bring its address up to date and take that skill out.
       const { invoke } = await import('@tauri-apps/api/core')
-      void invoke<string[]>('agents_sync', { url: `http://${base}/mcp/${token}` })
+      void invoke<string[]>('agents_sync', { url: local })
         .then((updated) => updated.length && console.info(`Agents updated: ${updated.join(', ')}`))
         .catch(() => {})
     }
