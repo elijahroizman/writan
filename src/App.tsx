@@ -294,7 +294,7 @@ const EditorViews = memo(function EditorViews() {
   // Keep the session snapshot current.
   useEffect(() => {
     if (!sessionFrozen) persistSession()
-  }, [tabs, activeId])
+  }, [tabs, activeId, split])
 
   return (
     <div className="views" data-split={split ? '' : undefined} style={split ? ({ '--split': `${splitRatio * 100}%` } as React.CSSProperties) : undefined}>
@@ -607,19 +607,59 @@ export async function runCommand(id: string) {
       openUpdatePanel()
       break
     case 'install-update':
-      if (await confirmDiscardAll()) {
-        try {
-          await installUpdate({ restart: true })
-        } finally {
-          // Still here, so the install or relaunch didn't exit the app: keep saving the session.
-          sessionFrozen = false
-          await loadRecovery()
-            .then((m) => m.resumeRecovery())
-            .catch((err) => console.error('Failed to resume crash recovery:', err))
-        }
+      if (await keepForRestart()) {
+        await installUpdate({ restart: true, keep: keepSession })
       }
       break
   }
+}
+
+/**
+ * Install and restart: the new version opens where this one was, the way it does after a crash.
+ * Unsaved tabs, untitled ones too, go into crash recovery instead of being saved or discarded, and
+ * the session keeps the tabs, the one in front and split view. Asks only about what recovery can't
+ * keep. Returns false if the user cancels.
+ */
+async function keepForRestart(): Promise<boolean> {
+  const ws = useWorkspace.getState
+  // A picture opened out of a document goes back into it, which recovery then keeps with the document.
+  for (const tab of ws().tabs.filter((t) => t.embeddedIn && t.dirty)) {
+    await ws()
+      .save(tab.id, { quiet: true })
+      .catch(() => false)
+  }
+  await flushAutosave()
+  const missing = new Set(await (await loadRecovery()).keepUnsaved())
+  // Someone else's shared document is theirs to save: give what was done here a moment to reach them.
+  for (const tab of ws().tabs) if (collabHooks.keeper(tab.id) !== null) await collabHooks.settled(tab.id)
+  const ask = ws().tabs.filter((t) => missing.has(t.id) && collabHooks.keeper(t.id) === null)
+  // Asking switches tabs: put back the one in front and split view afterwards.
+  const { activeId, split } = ws()
+  let ok = true
+  for (const tab of ask) {
+    if (!ws().tabs.find((t) => t.id === tab.id)?.dirty) continue
+    ws().activate(tab.id)
+    const choice = await platform.askSaveChanges(tab.title)
+    if (choice === 'cancel' || (choice === 'save' && (!(await ws().save(tab.id)) || ws().tabs.find((t) => t.id === tab.id)?.dirty))) {
+      ok = false
+      break
+    }
+  }
+  if (ask.length) {
+    const ids = new Set(ws().tabs.map((t) => t.id))
+    useWorkspace.setState({
+      activeId: ids.has(activeId) ? activeId : ws().activeId,
+      ...(split && split.every((id) => ids.has(id)) ? { split } : {}),
+    })
+  }
+  if (ok) persistSession()
+  return ok
+}
+
+/** Just before an update's restart: the session and the last edits, for the new version to open. */
+async function keepSession() {
+  persistSession()
+  await (await loadRecovery()).flushRecovery()
 }
 
 /** Walk through unsaved tabs (like macOS “Review Changes”). Returns false if the user cancels. */

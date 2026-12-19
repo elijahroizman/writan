@@ -1294,6 +1294,8 @@ interface Session {
   activeTab?: string
   /** Pictures opened together, by their files, so they reopen as one tab. */
   groups?: string[][]
+  /** Split view: each side's file, and its tab id for an untitled document crash recovery brings back. */
+  split?: { paths: [string | null, string | null]; tabs: [string, string]; ratio: number }
 }
 
 // Read once at startup, before anything can overwrite it.
@@ -1320,13 +1322,22 @@ let lastPersistedSession: string | null = null
 /** Remember which files were open so the next launch picks up where you left off. */
 export function persistSession() {
   if (!sessionRestored) return
-  const { tabs, activeId } = useWorkspace.getState()
-  const paths = tabs.filter((t) => t.path && !t.path.startsWith('browser:')).map((t) => t.path as string)
+  const { tabs, activeId, split, splitRatio } = useWorkspace.getState()
+  const saved = (path: string | null | undefined) => (path && !path.startsWith('browser:') ? path : null)
+  const paths = tabs.flatMap((t) => saved(t.path) ?? [])
   const active = tabs.find((t) => t.id === activeId)?.path ?? null
   const groups = [...new Set(tabs.map((t) => t.group).filter((g): g is string => !!g))]
-    .map((g) => groupMembers(tabs, g).flatMap((t) => (t.path && !t.path.startsWith('browser:') ? [t.path] : [])))
+    .map((g) => groupMembers(tabs, g).flatMap((t) => saved(t.path) ?? []))
     .filter((paths) => paths.length)
-  const serialized = JSON.stringify({ paths, active, activeTab: activeId, ...(groups.length ? { groups } : {}) } satisfies Session)
+  const sides = split?.map((id) => saved(tabs.find((t) => t.id === id)?.path)) as [string | null, string | null] | undefined
+  const session: Session = {
+    paths,
+    active,
+    activeTab: activeId,
+    ...(groups.length ? { groups } : {}),
+    ...(split && sides ? { split: { paths: sides, tabs: split, ratio: splitRatio } } : {}),
+  }
+  const serialized = JSON.stringify(session)
   if (serialized === lastPersistedSession) return
   lastPersistedSession = serialized
   localStorage.setItem(STORAGE.session, serialized)
@@ -1337,7 +1348,8 @@ export async function restoreSession() {
     await reopen(initialSession)
   } finally {
     try {
-      await recover(initialSession)
+      const recovered = await recover(initialSession)
+      restoreSplit(initialSession, recovered)
     } finally {
       sessionRestored = true
       persistSession()
@@ -1375,9 +1387,9 @@ async function reopen(session: Session) {
  * reopened its file, or a new unsaved tab where it was in the tab bar (also when its file is gone,
  * so it can be saved somewhere else).
  */
-async function recover(session: Session) {
+async function recover(session: Session): Promise<Map<string, string>> {
   const docs = await recoveryHooks.load()
-  if (!docs.length) return
+  if (!docs.length) return new Map()
   const tabs = [...useWorkspace.getState().tabs]
   let activeId = useWorkspace.getState().activeId
   const pairs: [string, string][] = []
@@ -1411,7 +1423,28 @@ async function recover(session: Session) {
     pairs.push([doc.id, tab.id])
     if (session.activeTab === doc.id) activeId = tab.id
   }
-  if (!pairs.length) return
+  if (!pairs.length) return new Map()
   useWorkspace.setState({ tabs, activeId })
   recoveryHooks.adopt(pairs)
+  return new Map(pairs)
+}
+
+/** Put split view back, with the tab in front as one of its sides. `recovered` maps the last run's tab ids to the tabs recovery reopened. */
+function restoreSplit(session: Session, recovered: Map<string, string>) {
+  const saved = session.split
+  if (!saved || !Array.isArray(saved.paths) || !Array.isArray(saved.tabs)) return
+  const { tabs, activeId } = useWorkspace.getState()
+  const taken = new Set<string>()
+  const sides = [0, 1].map((i) => {
+    const id = recovered.get(saved.tabs[i]) ?? tabs.find((t) => saved.paths[i] && t.path === saved.paths[i] && !taken.has(t.id))?.id
+    if (id) taken.add(id)
+    return id
+  })
+  const [left, right] = sides
+  if (!left || !right || left === right || (activeId !== left && activeId !== right)) return
+  if (!sides.every((id) => SPLIT_KINDS.has(tabs.find((t) => t.id === id)!.kind))) return
+  for (const id of sides) if (tabs.find((t) => t.id === id)?.deferred) void ensureTabLoaded(id!)
+  const ratio = typeof saved.ratio === 'number' ? saved.ratio : 0.5
+  useWorkspace.setState({ split: [left, right], splitPanels: {} })
+  useWorkspace.getState().setSplitRatio(ratio)
 }

@@ -31,6 +31,7 @@ const all = [
   'tests/stress/native/save-conflict.mjs',
   'tests/stress/ui/bundle-loading.mjs',
   'tests/stress/ui/session.mjs',
+  'tests/stress/ui/update-restart.mjs',
   'tests/stress/ui/datasafety.mjs',
   'tests/stress/ui/pdf-select-drag-down.mjs',
   'tests/stress/ui/onboarding.mjs',
