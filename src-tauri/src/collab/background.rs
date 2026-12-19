@@ -5,12 +5,13 @@
 //! When the app exits, even unexpectedly, the connection closes and the server stops serving MCP
 //! unless the person turned on background access.
 //! It listens on 127.0.0.1 only, on a port that stays the same (`PORT`, or one picked once if
-//! something else has it), so every agent has one address: `http://127.0.0.1:<port>/mcp/<token>`.
-//! Agents on the person's other devices reach it through Tailscale (`tailnet.rs`).
+//! something else has it), so every agent has one address: `http://127.0.0.1:<port>/mcp`.
+//! Agents on the person's other devices reach it through Tailscale (`tailnet.rs`). Only this
+//! computer and the tailnet reach it, so the address holds no secret. Older versions put one in
+//! it, `/mcp/<token>`, and the server still takes those addresses (`mcp.rs`).
 //!
-//! The app and the server share `mcp.json` in the app's data folder: the port, the secret in the
-//! address, the key to the page's bridge and the server's controls, and whether an agent may open
-//! Writan. The app writes it, then asks the server to read it again at `/control/<key>/reload`.
+//! The app and the server share `mcp.json` in the app's data folder: the port, the key to the
+//! page's bridge and the server's controls, and whether an agent may open Writan. The app writes it, then asks the server to read it again at `/control/<key>/reload`.
 //! The page answers agents' calls over `/bridge/<key>`. While Writan is closed, the server answers
 //! `tools/list` with the list the page last sent, kept in `mcp-tools.json`, and a tool call opens
 //! Writan if Settings › AI agents allows it.
@@ -52,6 +53,11 @@ const IDENTIFIER: &str = "com.eliroizman.workspace";
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Changes when a server can't work with this app's `mcp.json` or address any more, so the app
+/// replaces a server from an older build even when it has the same version and path. 2: no secret
+/// in the MCP address. Servers from before it say none, which reads as 0.
+const PROTOCOL: u32 = 2;
+
 /// A request to the server has to arrive within this long.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -78,8 +84,6 @@ fn headless() -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     pub port: u16,
-    /// The secret in the MCP address.
-    pub token: String,
     /// The page's key to `/bridge/<key>`, and the app's to `/control/<key>/…`.
     pub key: String,
     /// Keep serving MCP when the desktop app isn't running. Off for older settings too.
@@ -116,7 +120,7 @@ impl Config {
 
     /// The address agents on this computer use.
     pub fn url(&self) -> String {
-        format!("http://127.0.0.1:{}/mcp/{}", self.port, self.token)
+        format!("http://127.0.0.1:{}/mcp", self.port)
     }
 
     /// A new config that lets agents on this computer in, for `writan serve` on a computer
@@ -207,6 +211,8 @@ pub struct Health {
     proof: String,
     #[serde(default)]
     pub mcp: Option<bool>,
+    #[serde(default)]
+    protocol: u32,
 }
 
 /// Proves the server holds `key` without sending it: a hash of the key and the app's nonce.
@@ -316,9 +322,9 @@ fn start(config: &Config, exe: &Path) -> Result<(), String> {
     Err("The MCP server didn't start.".into())
 }
 
-/// Lets agents in: keeps `token` and `background` for the server, and makes sure this build's server
-/// runs. Returns what it runs with.
-pub fn enable(token: &str, background: bool) -> Result<Config, String> {
+/// Lets agents in: keeps `background` for the server, and makes sure this build's server runs.
+/// Returns what it runs with.
+pub fn enable(background: bool) -> Result<Config, String> {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let old = Config::load();
     let key = match old
@@ -331,7 +337,6 @@ pub fn enable(token: &str, background: bool) -> Result<Config, String> {
     };
     let config = Config {
         port: old.as_ref().map_or(PORT, |c| c.port),
-        token: token.to_owned(),
         key,
         background,
         enabled: true,
@@ -344,7 +349,6 @@ pub fn enable(token: &str, background: bool) -> Result<Config, String> {
 fn new_config() -> Result<Config, String> {
     Ok(Config {
         port: PORT,
-        token: super::random_text(24)?,
         key: super::random_text(24)?,
         background: false,
         enabled: false,
@@ -363,9 +367,9 @@ fn update_login(config: &Config, exe: &Path) {
 fn run_current(mut config: Config) -> Result<Config, String> {
     let exe = executable()?;
     let running = health(&config);
-    let current = running
-        .as_ref()
-        .is_some_and(|h| h.version == VERSION && Path::new(&h.exe) == exe);
+    let current = running.as_ref().is_some_and(|h| {
+        h.version == VERSION && h.protocol == PROTOCOL && Path::new(&h.exe) == exe
+    });
     update_login(&config, &exe);
     if current && attach_app(&config).is_some() {
         return Ok(config);
@@ -669,7 +673,7 @@ pub fn serve(start: Start, listening: impl FnOnce(&Config)) -> i32 {
 
 /// The MCP side, for agents on this computer.
 fn new_mcp(config: &Config) -> Mcp {
-    let mut state = Mcp::new(&config.token, &config.key);
+    let mut state = Mcp::new(None, &config.key);
     if let Some(dir) = data_dir() {
         state.keep_tools_in(dir.join("mcp-tools.json"));
     }
@@ -708,7 +712,6 @@ impl Server {
             let mut guard = mcp.lock().unwrap();
             match (&config, guard.as_mut()) {
                 (Some(c), Some(m)) if enabled => {
-                    m.set_token(&c.token);
                     if !headless() {
                         m.set_opener(opener(c.opens_writan()));
                     }
@@ -744,7 +747,7 @@ async fn connection(stream: AsyncTcpStream, mcp: SharedMcp, key: Arc<str>) {
     let Some(path) = peek_path(&stream, by).await else {
         return;
     };
-    if path.starts_with("/mcp/") {
+    if mcp::is_mcp_path(&path) {
         if let Some(s) = into_blocking_std(stream) {
             tokio::task::spawn_blocking(move || mcp::serve_http(s, &mcp));
         }
@@ -755,8 +758,8 @@ async fn connection(stream: AsyncTcpStream, mcp: SharedMcp, key: Arc<str>) {
     }
 }
 
-/// The server's health check and the app's attach, reload and stop controls. Like the MCP
-/// address, a request a web page sends (with `Origin`) is refused.
+/// The server's health check and the app's attach, reload and stop controls. Like MCP, a request a
+/// web page sends (with `Origin`) is refused.
 async fn controls(
     mut stream: AsyncTcpStream,
     mcp: &SharedMcp,
@@ -791,6 +794,7 @@ async fn controls(
                 "mcp": mcp.lock().unwrap().is_some(),
                 "exe": executable().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
                 "proof": proof(key, &p["/health/".len()..]),
+                "protocol": PROTOCOL,
             })
             .to_string(),
         ),
@@ -843,6 +847,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_config_from_when_the_address_had_a_token_still_loads() {
+        let config: Config = serde_json::from_str(
+            r#"{"port":47815,"token":"an-old-token","key":"key","background":false,"enabled":true}"#,
+        )
+        .unwrap();
+        assert_eq!(config.url(), "http://127.0.0.1:47815/mcp");
+    }
+
+    #[test]
     fn old_launch_permission_does_not_opt_in_to_background_mcp() {
         let mut config: Config = serde_json::from_str(
             r#"{"port":47815,"token":"token","key":"key","launch":true,"enabled":true}"#,
@@ -884,6 +897,15 @@ mod tests {
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
         assert_eq!(conf["identifier"], IDENTIFIER);
+    }
+
+    #[test]
+    fn a_server_from_before_the_protocol_says_none() {
+        let old: Health = serde_json::from_str(
+            r#"{"app":"writan-mcp","version":"1.1.0","exe":"/x","proof":"p","mcp":true}"#,
+        )
+        .unwrap();
+        assert_ne!(old.protocol, PROTOCOL);
     }
 
     #[test]

@@ -481,9 +481,7 @@ fn status(json: bool) -> i32 {
         .as_ref()
         .and_then(|c| background::running(c).filter(|h| h.mcp.unwrap_or(c.enabled)));
     let tailnet_url = match (&config, &health) {
-        (Some(c), Some(_)) => tailnet::status(c.port)
-            .url
-            .map(|u| format!("{u}/mcp/{}", c.token)),
+        (Some(c), Some(_)) => tailnet::status(c.port).url.map(|u| format!("{u}/mcp")),
         _ => None,
     };
     let s = Status {
@@ -660,7 +658,7 @@ mod tests {
                 enabled: true,
                 running: true,
                 version: Some("1.2.0".into()),
-                url: Some("http://127.0.0.1:47815/mcp/abc".into()),
+                url: Some("http://127.0.0.1:47815/mcp".into()),
                 tailnet_url: None,
                 opens_writan: false,
             },
@@ -675,7 +673,7 @@ mod tests {
         assert!(text.contains("App:         running (process 42)"), "{text}");
         assert!(text.contains("MCP server:  running\n"), "{text}");
         assert!(
-            text.contains("Address:   http://127.0.0.1:47815/mcp/abc"),
+            text.contains("Address:   http://127.0.0.1:47815/mcp\n"),
             "{text}"
         );
         assert!(text.contains("Opens Writan for agents: no"), "{text}");

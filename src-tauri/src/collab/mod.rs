@@ -537,21 +537,14 @@ pub struct AgentsInfo {
     pub bridge_key: String,
 }
 
-/// Lets AI agents in through Writan's MCP server, at `/mcp/<token>` on its own port, from a
-/// process that can keep running after Writan quits (`background.rs`). With `background`, a call that
+/// Lets AI agents in through Writan's MCP server, at `/mcp` on its own port, from a process that
+/// can keep running after Writan quits (`background.rs`). With `background`, a call that
 /// comes while Writan is closed opens it. The page then connects to `/bridge/<bridgeKey>` to
 /// answer their tool calls.
 #[tauri::command]
-pub async fn agents_enable(token: String, background: Option<bool>) -> Result<AgentsInfo, String> {
-    if token.len() < 16
-        || !token
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err("That isn't a usable token.".into());
-    }
+pub async fn agents_enable(background: Option<bool>) -> Result<AgentsInfo, String> {
     let config = tauri::async_runtime::spawn_blocking(move || {
-        background::enable(&token, background.unwrap_or(false))
+        background::enable(background.unwrap_or(false))
     })
     .await
     .map_err(|e| e.to_string())?

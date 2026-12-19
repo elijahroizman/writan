@@ -9,7 +9,8 @@
 //!
 //! `--mcp <token> --bridge <key>` also serves Writan's MCP server for agents, as the app does
 //! when they're let in: `http://127.0.0.1:<port>/mcp/<token>`, answered by a page that sets
-//! localStorage `workspace.agentsBridgeKey` to `<key>`.
+//! localStorage `workspace.agentsBridgeKey` to `<key>`. Unlike the app's address, it has a token,
+//! because this relay listens on every interface.
 //!
 //! `--p2p` also shares every session over the internet, as the app does: it puts each new one in
 //! the code directory (`WRITAN_JOIN_URL`, or Writan's) and prints `code <session> <code>`. Guests,

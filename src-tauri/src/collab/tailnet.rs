@@ -5,11 +5,12 @@
 //! tailscale serve --bg --yes --https=<port> --set-path=/mcp http://127.0.0.1:<port>/mcp
 //! ```
 //!
-//! Tailscale then answers at `https://<device>.<tailnet>.ts.net:<port>/mcp/<token>`, on the
-//! tailnet only, with a certificate of its own. It passes only `/mcp` on, so the page's bridge and
-//! the server's controls stay on this computer. Tailscale keeps the setting itself, across
-//! restarts, until it's turned off. A request it passes on comes from 127.0.0.1 with
-//! `X-Forwarded-For`, which is how `mcp.rs` knows the agent isn't on this computer.
+//! Tailscale then answers at `https://<device>.<tailnet>.ts.net:<port>/mcp`, on the tailnet only,
+//! with a certificate of its own. It passes only `/mcp` on, so the page's bridge and the server's
+//! controls stay on this computer. Tailscale keeps the setting itself, across restarts, until it's
+//! turned off. A request it passes on comes from 127.0.0.1 with `X-Forwarded-For`, which is how
+//! `mcp.rs` knows the agent isn't on this computer, and keeps its `Host`, the device's name, which
+//! `mcp.rs` checks with `is_this_device`.
 //!
 //! The first time, a tailnet that hasn't turned on Serve and HTTPS certificates makes the command
 //! print a link to turn them on, and wait. Writan opens the link in the browser and keeps waiting.
@@ -17,7 +18,7 @@
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -38,7 +39,7 @@ pub struct Tailnet {
     pub running: bool,
     /// Tailscale passes the MCP address on.
     pub on: bool,
-    /// Where other devices reach the server, without `/mcp/<token>`:
+    /// Where other devices reach the server, without `/mcp`:
     /// `https://macbook.tail1234.ts.net:47815`.
     pub url: Option<String>,
 }
@@ -165,6 +166,28 @@ fn device_name(cli: &PathBuf) -> Option<String> {
     }
     let name = status["Self"]["DNSName"].as_str()?.trim_end_matches('.');
     (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// Whether `name` (lowercase, without a port) is this device's name on its tailnet, for the
+/// `Host` of a request Tailscale Serve passed on. The name Tailscale gave is kept for `KEEP`, so
+/// a renamed device's old name stops working, and a page trying names can't keep Tailscale busy.
+/// A lookup that failed is tried again after `RETRY`. One lookup runs at a time; requests that
+/// come during it wait for its answer.
+pub fn is_this_device(name: &str) -> bool {
+    const KEEP: Duration = Duration::from_secs(60);
+    const RETRY: Duration = Duration::from_secs(5);
+    static KNOWN: Mutex<Option<(Option<String>, Instant)>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let fresh = known
+        .as_ref()
+        .is_some_and(|(device, at)| at.elapsed() < if device.is_some() { KEEP } else { RETRY });
+    if !fresh {
+        *known = Some((cli().and_then(|cli| device_name(&cli)), Instant::now()));
+    }
+    known
+        .as_ref()
+        .and_then(|(device, _)| device.as_deref())
+        .is_some_and(|device| device.eq_ignore_ascii_case(name))
 }
 
 /// This device's tailnet addresses and the addresses of the other devices online on the tailnet,
@@ -332,7 +355,7 @@ mod tests {
         assert!(on.on, "{on:?}");
         let url = on.url.clone().unwrap();
         let got = crate::files::http_agent()
-            .get(format!("{url}/mcp/token"))
+            .get(format!("{url}/mcp"))
             .call()
             .unwrap()
             .into_body()
@@ -342,7 +365,14 @@ mod tests {
             .get(format!("{url}/bridge/key"))
             .call();
         let off = set(port, false, |_| {}).unwrap();
-        assert!(got.starts_with("GET /mcp/token "), "{got}");
+        assert!(got.starts_with("GET /mcp "), "{got}");
+        // The device's name, which `mcp.rs` takes as this computer's.
+        let device = url.trim_start_matches("https://").to_ascii_lowercase();
+        assert!(
+            got.to_ascii_lowercase()
+                .contains(&format!("\nhost: {device}")),
+            "{got}"
+        );
         assert!(
             got.to_ascii_lowercase().contains("x-forwarded-for:"),
             "{got}"
