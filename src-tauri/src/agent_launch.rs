@@ -175,7 +175,7 @@ pub(crate) fn plan(agent: &str, url: &str, prompt: &str) -> Result<Plan, String>
 /// started from a terminal. An app opened from the Dock or a desktop menu has a short one, without
 /// the folders that hold `claude` or a Node install's `codex`, so then it's the PATH the person's
 /// shell gives a new terminal, asked once.
-fn locate(program: &str) -> Option<(std::ffi::OsString, PathBuf)> {
+pub(crate) fn locate(program: &str) -> Option<(std::ffi::OsString, PathBuf)> {
     static LOGIN: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
     let own = std::env::var_os("PATH");
     if let Some(found) = own.as_deref().and_then(|p| find(program, p)) {

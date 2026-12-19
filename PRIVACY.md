@@ -113,6 +113,10 @@ When Settings › AI agents lets agents in, which is the default, Writan listens
 
 An agent can also ask Writan to download a picture from a web address to put in a document.
 
+### Starring on GitHub
+
+After you've saved three different documents, Writan asks once whether you'd like to star it on GitHub. To skip the question if you've starred it already, Writan asks GitHub with the account this computer is signed in to: a `GH_TOKEN` or `GITHUB_TOKEN` variable, or the GitHub CLI's login. If you choose **Star on GitHub**, Writan stars it with that account. Without one, it opens Writan's GitHub page in your browser. Writan doesn't keep the token or send it anywhere else.
+
 ### Videos and links
 
 Inserting a YouTube video in a slide downloads its thumbnail from YouTube. Playing a video loads YouTube's or Vimeo's player, and those services can see that you played it. Links you click open in your web browser.
