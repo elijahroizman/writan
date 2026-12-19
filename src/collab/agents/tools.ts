@@ -49,6 +49,12 @@ const histories = new WeakMap<WordEngine, History>()
 /** How long a copy spends working out who wrote what before it joined; the rest counts as there before. */
 const REPLAY_BUDGET = 2000
 
+/** The most calls one batch takes. */
+const BATCH_MAX = 100
+/** A batch starts no call after this many milliseconds, so it answers before the server gives up
+ * on the page (`CALL_TIMEOUT` in mcp.rs, 150 seconds). */
+const BATCH_BUDGET = 100_000
+
 /** Every connected agent, so their copies leave a document that stops being shared here. */
 const sessions = new Set<AgentSession>()
 
@@ -388,6 +394,27 @@ const AFTER_TOOLS: Tool[] = [
     inputSchema: { type: 'object', properties: { document: doc }, required: ['document'] },
   },
   {
+    name: 'batch',
+    description:
+      'Makes several changes to one document in one call, in order, and answers each as its own call would. It stops at the first that fails, and the ones before it stay done. Only tools that change a document go in it, like add_slide, add_shape, insert_paragraphs or write_cells. Reading, viewing and checking are calls of their own.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document: doc,
+        calls: {
+          type: 'array',
+          description: `1 to ${BATCH_MAX}.`,
+          items: {
+            type: 'object',
+            properties: { tool: { type: 'string' }, arguments: { type: 'object', description: 'As the tool takes them, without document.' } },
+            required: ['tool', 'arguments'],
+          },
+        },
+      },
+      required: ['document', 'calls'],
+    },
+  },
+  {
     name: 'wait_for_changes',
     description: 'Waits up to `seconds` for someone to edit the document, post in its chat, or come in or leave, then says who changed what. Returns at once if something you haven’t seen is waiting.',
     inputSchema: {
@@ -435,6 +462,10 @@ export const RENAMED: Record<string, string> = {
 /** Which kind of document each kind's own tools are for, to say so when one is called on another. */
 const KIND_OF = new Map<string, string>([...WORD_TOOLS.map((t) => [t.name, 'Word documents'] as const), ...SLIDES_TOOLS.map((t) => [t.name, 'presentations'] as const), ...SHEETS_TOOLS.map((t) => [t.name, 'workbooks'] as const)])
 const KIND_NAME = { docx: 'a Word document', pptx: 'a presentation', xlsx: 'a workbook' } as const
+
+/** The tools a batch runs: those that change a document. Nothing later in a batch can use what
+ * reading, viewing, checking or waiting answers, so those stay calls of their own. */
+const BATCHABLE = new Set([...WORD_TOOLS, ...SLIDES_TOOLS, ...SHEETS_TOOLS].map((t) => t.name).concat(['replace_text', 'format_text', 'add_picture', 'undo', 'redo', 'fix_problem']))
 
 /** The tools as an agent here sees them: without messages when Settings › AI turned them off. */
 export function listTools(): Tool[] {
@@ -500,6 +531,8 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
   /** The seconds asked for, at most what's left of MAX_WAIT since the call began. */
   const waitFor = (fallback: number) => Math.min(MAX_WAIT - (Date.now() - began) / 1000, Math.max(0, num(args, 'seconds') ?? fallback))
   switch (name) {
+    case 'batch':
+      return runBatch(session, copy, engine, args, local, began)
     case 'list_documents':
       return { text: `${listDocuments(session, copy.tab)}\nWhere everyone is:\n${whereIsEveryone(copy, engine)}` }
     case 'read_document': {
@@ -576,6 +609,51 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
   // Once everyone has it, the answer says what the document holds now.
   const now = answer.after && session.has(copy) ? await answer.after() : ''
   return { text: `${answer.text}${note}${now}`, pictures: answer.pictures }
+}
+
+/**
+ * batch: runs each call as its own call would run, one after another, and answers with every
+ * answer, numbered. Each call's change reaches the others before the next one starts, so each
+ * answer is about the shared document, as it would be on its own. The first call that fails
+ * stops the batch, and the answer is an error that still says what the calls before it did.
+ */
+async function runBatch(session: AgentSession, copy: Copy, engine: Engine, args: Args, local: boolean, began: number): Promise<Answer> {
+  const calls = args.calls
+  if (!Array.isArray(calls) || !calls.length) throw new ToolError('Give calls: a list of { tool, arguments }.')
+  if (calls.length > BATCH_MAX) throw new ToolError(`A batch takes at most ${BATCH_MAX} calls. Split it.`)
+  // Every call is checked before any runs, so a mistyped tool doesn't leave half a batch done.
+  const steps = calls.map((c: unknown, i) => {
+    const call = (c && typeof c === 'object' && !Array.isArray(c) ? c : {}) as Args
+    const tool = need(str(call, 'tool'), `the tool for call ${i + 1}`)
+    const a = call.arguments ?? {}
+    if (!a || typeof a !== 'object' || Array.isArray(a)) throw new ToolError(`Call ${i + 1}: give its arguments as an object.`)
+    if (!BATCHABLE.has(tool)) {
+      if (TOOLS.some((t) => t.name === tool)) throw new ToolError(`Call ${i + 1}: ${tool} can’t go in a batch, only tools that change the document. Call it on its own.`)
+      throw new ToolError(`Call ${i + 1}: Writan has no tool ${tool}.${RENAMED[tool] ? ` Use ${RENAMED[tool]}.` : ''}`)
+    }
+    const given = (a as Args).document
+    if (given !== undefined && given !== copy.tab) throw new ToolError(`Call ${i + 1} is for another document. A batch works on one.`)
+    return { tool, args: { ...(a as Args), document: copy.tab } }
+  })
+  const answers: string[] = []
+  const pictures: NonNullable<Answer['pictures']> = []
+  /** An error that says what the calls so far did, then why the batch stopped. */
+  const stopped = (why: string) => new ToolError([...answers, why].join('\n'))
+  for (const [i, step] of steps.entries()) {
+    const rest = plural(steps.length - i, 'call')
+    if (i && !session.has(copy)) throw stopped(`You left the document, so the last ${rest} didn’t run.`)
+    if (Date.now() - began > BATCH_BUDGET) throw stopped(`The batch ran out of time, so the last ${rest} didn’t run. Send them in another batch.`)
+    try {
+      const answer = await runOn(session, copy, engine, step.tool, step.args, local, began)
+      answers.push(`${i + 1}. ${step.tool}: ${answer.text}`)
+      if (answer.pictures) pictures.push(...answer.pictures)
+    } catch (err) {
+      const why = err instanceof ToolError ? err.message : `Something went wrong: ${String((err as Error)?.message ?? err)}`
+      const after = steps.length - i - 1
+      throw stopped(`${i + 1}. ${step.tool} failed: ${why}${after ? `\nThe ${plural(after, 'call')} after it didn’t run.` : ''}`)
+    }
+  }
+  return { text: answers.join('\n'), pictures: pictures.length ? pictures : undefined }
 }
 
 /**

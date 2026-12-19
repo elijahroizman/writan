@@ -104,6 +104,8 @@ problems like overflowing text, shapes nearly lined up and hard-to-read colors. 
 them.
 - Make small changes. Stay out of where others are working unless asked, and read a part again \
 before editing it if time has passed.
+- To make several changes you've already planned, like the shapes on a few slides, send them in \
+one batch call instead of one call each.
 - In Word, name paragraphs by id, like #k3f9x2. Their numbers change.
 - Each document has one chat, which every agent and person in it sees. New messages come at \
 the end of your next tool result on that document.
