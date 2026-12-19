@@ -1,0 +1,84 @@
+// After someone has saved three different documents, Writan asks once for a star on GitHub. In
+// the app, Star on GitHub stars it with the GitHub account this computer is signed in to (the
+// GitHub CLI's login or a GH_TOKEN variable, see src-tauri/src/github_star.rs). Without one, or
+// in a browser, it opens the repository page.
+
+import { showDialog, useDialogs } from './dialogs'
+import { isTauri, openExternal, showMessage } from './platform'
+
+const KEY = 'writan.starPrompt'
+const REPO_URL = 'https://github.com/elijahroizman/writan'
+const SAVES_BEFORE_ASKING = 3
+/** The question waits for this long without typing, clicking or scrolling. */
+const IDLE_MS = 3000
+const ACTIVITY = ['keydown', 'pointerdown', 'wheel'] as const
+
+interface Stored {
+  /** The documents saved so far, until there are enough to ask. */
+  saved?: string[]
+  asked?: boolean
+}
+
+const invoke = async <T>(cmd: string) => (await import('@tauri-apps/api/core')).invoke<T>(cmd)
+
+let asking = false
+
+/** Counts a saved document by its path, and asks for a star once three different ones are saved. */
+export function recordSave(path: string): void {
+  if (asking) return
+  try {
+    const stored = JSON.parse(localStorage.getItem(KEY) || '{}') as Stored
+    if (stored.asked) return
+    const saved = Array.isArray(stored.saved) ? stored.saved.filter((p) => typeof p === 'string') : []
+    if (!saved.includes(path)) saved.push(path)
+    if (saved.length < SAVES_BEFORE_ASKING) {
+      localStorage.setItem(KEY, JSON.stringify({ saved } satisfies Stored))
+      return
+    }
+    // Asked once, whatever the answer. Storage that can't remember that never asks.
+    localStorage.setItem(KEY, JSON.stringify({ asked: true } satisfies Stored))
+  } catch {
+    return
+  }
+  asking = true
+  void ask().finally(() => (asking = false))
+}
+
+async function ask(): Promise<void> {
+  // Someone who has already starred it isn't asked.
+  if (isTauri && (await invoke<boolean | null>('github_starred').catch(() => null)) === true) return
+  await whenIdle()
+  const answer = await showDialog({
+    kind: 'info',
+    title: 'Enjoying Writan?',
+    message: 'Star it on GitHub to help other people find it.',
+    buttons: [
+      { label: 'Not Now', value: 'no' },
+      { label: 'Star on GitHub', value: 'star', primary: true },
+    ],
+    cancelValue: 'no',
+  })
+  if (answer !== 'star') return
+  if (isTauri && (await invoke<boolean>('github_star').catch(() => false))) {
+    await showMessage('Your GitHub account now stars Writan.', 'Thanks for the star')
+    return
+  }
+  await openExternal(REPO_URL)
+}
+
+/** Resolves once no other dialog is open and nobody has typed, clicked or scrolled for IDLE_MS. */
+function whenIdle(): Promise<void> {
+  return new Promise((resolve) => {
+    let timer = 0
+    const restart = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        if (useDialogs.getState().queue.length) return restart()
+        for (const type of ACTIVITY) window.removeEventListener(type, restart, true)
+        resolve()
+      }, IDLE_MS)
+    }
+    for (const type of ACTIVITY) window.addEventListener(type, restart, { capture: true, passive: true })
+    restart()
+  })
+}

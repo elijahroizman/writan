@@ -115,6 +115,8 @@ export async function launch({ scale = Number(process.env.SCALE) || 2, viewport 
     return route.fulfill({ body: readFileSync(filePath), contentType: 'application/octet-stream' })
   })
   await page.addInitScript(() => localStorage.getItem('workspace.setupDone') || localStorage.setItem('workspace.setupDone', '2'))
+  // Tests save many documents; the GitHub star question (src/lib/starPrompt.ts) has its own test.
+  await page.addInitScript(() => localStorage.getItem('writan.starPrompt') || localStorage.setItem('writan.starPrompt', '{"asked":true}'))
   if (tauri) {
     // The webview's own screenshot (src-tauri/src/snapshot.rs), taken here by the browser.
     await context.exposeBinding('__windowSnapshot', async ({ page: from }) => (await from.screenshot({ animations: 'disabled' })).toString('base64'))
