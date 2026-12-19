@@ -57,17 +57,24 @@ else
 fi
 
 if [ "$nightly" = yes ]; then
-  # The newest release tagged v<version>-nightly-<date> that has this computer's package. One
-  # that went public before its Linux packages were uploaded is skipped.
+  # The newest release tagged v<version>-nightly-<date> that has this computer's package, fully
+  # uploaded. One that went public before its Linux packages were uploaded is skipped.
   releases=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=20") ||
     fail "couldn't reach GitHub for the newest nightly"
   case "$manager" in
-    apt) suffix="_$deb\.deb" ;;
-    dnf) suffix="_$rpm\.rpm" ;;
-    pacman) suffix="_$rpm\.pkg\.tar\.zst" ;;
+    apt) suffix="_$deb[.]deb" ;;
+    dnf) suffix="_$rpm[.]rpm" ;;
+    pacman) suffix="_$rpm[.]pkg[.]tar[.]zst" ;;
   esac
-  url=$(echo "$releases" | grep -o "\"browser_download_url\": *\"https://github\.com/$REPO/releases/download/v[^\"/]*-nightly-[^\"/]*/Writan_[^\"/]*$suffix\"" |
-    head -n 1 | cut -d '"' -f 4)
+  # One JSON field a line. Each asset lists its state and size before its download URL.
+  url=$(printf '%s\n' "$releases" | tr ',{}' '\n\n\n' | awk -v want="^https://github[.]com/$REPO/releases/download/v[^/]*-nightly-[^/]*/Writan_[^/]*$suffix\$" '
+    /"state":/ { uploaded = ($0 ~ /"state": *"uploaded"/) }
+    /"size":/ { size = $0; sub(/.*"size": */, "", size); size += 0 }
+    /"browser_download_url":/ {
+      u = $0; sub(/.*"browser_download_url": *"/, "", u); sub(/".*/, "", u)
+      if (uploaded && size > 0 && u ~ want) { print u; exit }
+      uploaded = 0; size = 0
+    }')
   [ -n "$url" ] || fail "no recent nightly has a package for this computer. Leave out --nightly for the newest release."
   file=${url##*/}
   tag=${url%/*}
