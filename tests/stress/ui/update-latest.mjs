@@ -59,6 +59,8 @@ async function panel(latest) {
 {
   const { browser, logs, text } = await panel('99.0.0')
   check('newer release: notes still show', text.includes('Release note text') && !text.includes('latest version'), text)
+  // The feed offers nothing yet, so the panel doesn't call it the newest release.
+  check('newer release: not ready to install yet', text.includes('isn’t ready to install yet') || text.includes("isn't ready to install yet"), text)
   await done(browser, logs)
 }
 
@@ -68,7 +70,7 @@ async function panel(latest) {
 // "Nightly v99.1.0 2099-01-02 10:15 UTC", the same as its release title. In UTC, so a clock in
 // Auckland (13 hours ahead) shows the same.
 {
-  const release = (tag, name, body, prerelease) => ({ tag_name: tag, name, body, html_url: `https://github.com/elijahroizman/writan/releases/tag/${tag}`, published_at: '2099-01-02T10:20:00Z', draft: false, prerelease })
+  const release = (tag, name, body, prerelease, assets = [{ name: 'latest.json', state: 'uploaded', size: 6015 }]) => ({ tag_name: tag, name, body, html_url: `https://github.com/elijahroizman/writan/releases/tag/${tag}`, published_at: '2099-01-02T10:20:00Z', draft: false, prerelease, assets })
   const list = [
     release('nightly', 'Nightly update feed', 'The update feed.', true),
     release('apt', 'APT repository', 'Packages', true),
@@ -77,6 +79,10 @@ async function panel(latest) {
     release('v99.1.0-nightly-2099-01-02-1015', 'Writan Nightly v99.1.0 2099-01-02 10:15 UTC', '- Second nightly note', true),
     // Not quite a nightly's tag: skipped, like the other pre-releases that aren't versions.
     release('v99.1.0-nightly-2099-01-03-10', 'Broken', '- Broken note', true),
+    // Public before the workflow finished it, with no latest.json: skipped, so neither the panel
+    // nor the Linux Update button offers it.
+    release('v99.1.0-nightly-2099-01-04-0800', 'Writan Nightly v99.1.0 2099-01-04 08:00 UTC', '- Unfinished note', true, [{ name: 'Writan_99.1.0-nightly.209901040800_x64.dmg', state: 'uploaded', size: 1024 }]),
+    release('v99.1.0-nightly-2099-01-05-0800', 'Writan Nightly v99.1.0 2099-01-05 08:00 UTC', '- Starter note', true, [{ name: 'latest.json', state: 'starter', size: 0 }]),
   ]
   const { browser, context, page, logs } = await launch({
     tauri: false,
@@ -98,6 +104,7 @@ async function panel(latest) {
   )
   const text = await page.locator('.update-panel').innerText()
   check('nightly: a tag that isn\'t a nightly\'s is left out', !text.includes('Broken note'), text)
+  check('nightly: an unfinished nightly is left out', !text.includes('Unfinished note') && !text.includes('Starter note'), text)
   await shot(page, join(TMP, 'update-panel-nightly.png'), '.update-panel')
   await done(browser, logs)
 }
