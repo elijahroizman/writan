@@ -294,7 +294,7 @@ const EditorViews = memo(function EditorViews() {
   // Keep the session snapshot current.
   useEffect(() => {
     if (!sessionFrozen) persistSession()
-  }, [tabs, activeId])
+  }, [tabs, activeId, split])
 
   return (
     <div className="views" data-split={split ? '' : undefined} style={split ? ({ '--split': `${splitRatio * 100}%` } as React.CSSProperties) : undefined}>
@@ -607,20 +607,54 @@ export async function runCommand(id: string) {
       openUpdatePanel()
       break
     case 'install-update':
-      if (await confirmDiscardAll()) {
-        try {
-          await installUpdate({ restart: true })
-        } finally {
-          // Still here, so the install or relaunch didn't exit the app: keep saving the session.
-          sessionFrozen = false
-          await loadRecovery()
-            .then((m) => m.resumeRecovery())
-            .catch((err) => console.error('Failed to resume crash recovery:', err))
-        }
+      // Checked first, and again just before the app goes for edits made while the update installed.
+      if (restarting) break
+      restarting = true
+      try {
+        if (await keepForRestart()) await installUpdate({ restart: true, keep: keepForRestart })
+      } finally {
+        restarting = false
       }
       break
   }
 }
+
+/**
+ * Install and restart: the new version opens where this one was, the way it does after a crash.
+ * Unsaved tabs, untitled ones too, go into crash recovery instead of being saved or discarded, and
+ * the session keeps the tabs, the one in front and split view. When recovery can't keep a tab, or
+ * a shared document's changes haven't reached the person sharing it, it says so and returns false.
+ */
+async function keepForRestart(): Promise<boolean> {
+  const ws = useWorkspace.getState
+  // Someone else's shared document is theirs to save, once what was done here reaches them.
+  const guests = ws().tabs.filter((t) => collabHooks.keeper(t.id) !== null)
+  const settled = await Promise.all(guests.map((t) => collabHooks.settled(t.id)))
+  const unsettled = guests.filter((_, i) => !settled[i])
+  // A picture opened out of a document goes back into it, which recovery then keeps with the document.
+  for (const tab of ws().tabs.filter((t) => t.embeddedIn && t.dirty)) {
+    await ws()
+      .save(tab.id, { quiet: true })
+      .catch(() => false)
+  }
+  await flushAutosave()
+  const missing = new Set(await (await loadRecovery()).keepUnsaved())
+  const lost = ws().tabs.find((t) => missing.has(t.id) && collabHooks.keeper(t.id) === null)
+  if (unsettled.length || lost) {
+    const tab = unsettled[0] ?? lost!
+    if (ws().tabs.some((t) => t.id === tab.id)) ws().activate(tab.id)
+    await platform.showMessage(
+      unsettled.length ? `Your changes haven't reached ${collabHooks.keeper(tab.id) ?? 'the person sharing it'} yet. Try again in a moment.` : 'Writan couldn’t keep its unsaved changes for the restart. Save it, then install the update.',
+      `“${tab.title}”`,
+    )
+    return false
+  }
+  persistSession()
+  return true
+}
+
+/** Install and restart is checking or installing: a second click waits for it. */
+let restarting = false
 
 /** Walk through unsaved tabs (like macOS “Review Changes”). Returns false if the user cancels. */
 async function confirmDiscardAll(): Promise<boolean> {

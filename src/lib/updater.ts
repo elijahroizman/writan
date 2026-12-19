@@ -281,14 +281,19 @@ export function channelChanged(): void {
   if (checksUpdates || useUpdate.getState().open) void checkForUpdates()
 }
 
+const INSTALLED = 'The update is installed. Quit and reopen Writan to use it.'
+
 /**
  * Install a downloaded update. With `restart`, the new version opens right away.
  * On Windows the installer takes over and this process exits. On macOS we quit
- * first and open the same bundle once this process is gone.
+ * first and open the same bundle once this process is gone. `keep` runs just
+ * before this process exits, after anything that can take a while (a password, a
+ * package manager, swapping the bundle), so the last edits make it across. It
+ * returns false when the user cancels, and this copy stays open.
  */
-export async function installUpdate({ restart }: { restart: boolean }): Promise<void> {
+export async function installUpdate({ restart, keep = async () => true }: { restart: boolean; keep?: () => Promise<boolean> }): Promise<void> {
   // apt and dnf ask for a password, so on Linux they only run when the button is pressed, not on quit.
-  if (packageReady && restart) return installPackage()
+  if (packageReady && restart) return installPackage(keep)
   if (!downloaded) return
   const update = downloaded
   useUpdate.setState({ phase: 'installing', error: null })
@@ -301,11 +306,14 @@ export async function installUpdate({ restart }: { restart: boolean }): Promise<
       installed = true
       downloaded = null
       if (restart) {
+        if (!(await keep())) return void useUpdate.setState({ phase: 'error', error: INSTALLED })
         const { invoke } = await import('@tauri-apps/api/core')
         await invoke('relaunch_in_place')
       }
       return
     }
+    // The Windows installer exits this process as soon as it starts.
+    if (!(await keep())) return void useUpdate.setState({ phase: 'ready', error: null })
     await update.install({ restartAfterInstall: restart })
     installed = true
     downloaded = null
@@ -319,7 +327,7 @@ export async function installUpdate({ restart }: { restart: boolean }): Promise<
     if (!installed) void update.close()
     useUpdate.setState({
       phase: 'error',
-      error: installed ? 'The update is installed. Quit and reopen Writan to use it.' : "The update couldn't be installed.",
+      error: installed ? INSTALLED : "The update couldn't be installed.",
     })
   }
 }
@@ -327,7 +335,7 @@ export async function installUpdate({ restart }: { restart: boolean }): Promise<
 /** How `package_upgrade` says the password prompt was dismissed (`pkexec` in src-tauri/src/tex.rs). */
 const cancelled = (message: string) => message.endsWith(' was cancelled.')
 
-async function installPackage(): Promise<void> {
+async function installPackage(keep: () => Promise<boolean>): Promise<void> {
   const version = useUpdate.getState().version
   useUpdate.setState({ phase: 'installing', error: null })
   const { invoke } = await import('@tauri-apps/api/core')
@@ -352,6 +360,7 @@ async function installPackage(): Promise<void> {
     return
   }
   packageReady = false
+  if (!(await keep())) return void useUpdate.setState({ phase: 'error', error: INSTALLED })
   const { relaunch } = await import('@tauri-apps/plugin-process')
   await relaunch()
 }
