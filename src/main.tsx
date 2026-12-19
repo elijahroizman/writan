@@ -13,7 +13,8 @@ import { useAgentsStatus } from './collab/agents/status'
 import { defaultAnalyticsOn, flushAnalytics, setAnalytics, track, useAnalytics } from './state/analytics'
 import { useUpdate } from './state/update'
 import { setUpdateChannel } from './state/updateChannel'
-import { isTauri, isWindows } from './lib/platform'
+import { isMac, isTauri, isWindows } from './lib/platform'
+import { startOverlayScrollbars } from './lib/scrollbars'
 // Inter, the UI font where the system has no San Francisco (Windows, Linux). Only declares the
 // faces; the files load only where the font stack reaches Inter, so never on a Mac.
 import '@fontsource-variable/inter/opsz.css'
@@ -22,6 +23,7 @@ import './styles/app.css'
 startAppearance()
 startAppIcon()
 startFrontendReload()
+if (!isMac) startOverlayScrollbars()
 if (isTauri && isWindows) {
   // WebView2's pinch zoom is on so a touchpad pinch reaches the page (`configure_webview2` in
   // src-tauri/src/lib.rs); documents take theirs in usePinchZoom, and this stops the rest.
