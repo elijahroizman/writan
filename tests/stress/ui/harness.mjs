@@ -82,7 +82,7 @@ export async function acquireBrowser({ engine = ENGINE, scrollbars = false } = {
 // `scrollbars` shows classic scrollbars, which take room as on a Mac with a mouse or on Windows.
 // `scale` is 2, as on a Retina Mac, so screenshots are sharp: at 1x a line of the document is 11
 // pixels tall and looks faint and blurred on the screen of whoever reads it. SCALE=1 overrides it.
-export async function launch({ scale = Number(process.env.SCALE) || 2, viewport = { width: 1400, height: 900 }, tauri = true, init, scrollbars = false, timezoneId, locale } = {}) {
+export async function launch({ scale = Number(process.env.SCALE) || 2, viewport = { width: 1400, height: 900 }, tauri = true, init, initArg, scrollbars = false, timezoneId, locale } = {}) {
   const browser = await acquireBrowser({ engine: ENGINE, scrollbars })
   mkdirSync(TMP, { recursive: true })
   const context = await browser.newContext({ viewport, deviceScaleFactor: scale, timezoneId, locale })
@@ -122,7 +122,7 @@ export async function launch({ scale = Number(process.env.SCALE) || 2, viewport 
     await context.exposeBinding('__windowSnapshot', async ({ page: from }) => (await from.screenshot({ animations: 'disabled' })).toString('base64'))
     await page.addInitScript(fakeTauri)
   }
-  if (init) await page.addInitScript(init)
+  if (init) await page.addInitScript(init, initArg)
   return { browser, context, page, logs }
 }
 
