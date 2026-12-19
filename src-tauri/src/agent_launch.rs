@@ -567,7 +567,7 @@ fn kill(pid: u32) {
 mod tests {
     use super::*;
 
-    const URL: &str = "http://127.0.0.1:47815/mcp/tok?agent=claude&ask=r1";
+    const URL: &str = "http://127.0.0.1:47815/mcp?agent=claude&ask=r1";
 
     #[test]
     fn claude_gets_the_prompt_on_stdin_and_only_writans_tools() {

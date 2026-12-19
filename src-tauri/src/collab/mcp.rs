@@ -2,8 +2,12 @@
 //! the documents open in Writan, shared or not, and edits them alongside people.
 //!
 //! The app serves it from a process of its own that can keep running after Writan quits
-//! (`background.rs`), at `/mcp/<token>`. The standalone relay (`examples/collab_relay.rs`) serves
-//! it on its own port (`server.rs`) for the browser build. Either way it speaks MCP's Streamable
+//! (`background.rs`), at `/mcp` on 127.0.0.1. Only this computer and, through Tailscale Serve
+//! (`tailnet.rs`), the person's tailnet reach it, so its address holds no secret. It refuses a
+//! request with `Origin` or with a `Host` that isn't this computer's, so a web page can't drive it.
+//! The standalone relay (`examples/collab_relay.rs`) serves it on its own port (`server.rs`) for
+//! the browser build. That port is open to the network, so there it's at `/mcp/<token>`. Either
+//! way it speaks MCP's Streamable
 //! HTTP transport: each JSON-RPC message is a POST, answered with one JSON response. This file
 //! only handles the transport and the session handshake. The tools are the page's
 //! (`src/collab/agents/tools.ts`), because the page has the document engine: every `tools/list`
@@ -130,12 +134,14 @@ struct Session {
     used: Instant,
 }
 
-/// The MCP side of the server: the token in the URL, the page's bridge and agents' sessions.
+/// The MCP side of the server: its address, the page's bridge and agents' sessions.
 pub struct Mcp {
-    /// Which `Mcp` this is: a new address starts a new one, and a request checked against the
-    /// old one is turned away even if it was already being read.
+    /// Which `Mcp` this is: letting agents in again starts a new one, and a request checked
+    /// against the old one is turned away even if it was already being read.
     generation: u64,
-    token: String,
+    /// The secret in the relay's address, `/mcp/<token>`. `None` for the app's server, which
+    /// takes `/mcp` and checks `Host` instead.
+    token: Option<String>,
     bridge_key: String,
     /// The page's connection, while it's open.
     bridge: Option<(u64, UnboundedSender<Cmd>)>,
@@ -161,10 +167,10 @@ pub struct Mcp {
 pub type SharedMcp = Arc<Mutex<Option<Mcp>>>;
 
 impl Mcp {
-    pub fn new(token: &str, bridge_key: &str) -> Mcp {
+    pub fn new(token: Option<&str>, bridge_key: &str) -> Mcp {
         Mcp {
             generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            token: token.to_owned(),
+            token: token.map(str::to_owned),
             bridge_key: bridge_key.to_owned(),
             bridge: None,
             remote: Vec::new(),
@@ -178,18 +184,15 @@ impl Mcp {
         }
     }
 
-    /// A new secret in the address: agents' sessions end, and requests checked against the old
-    /// one are turned away. The page's bridge stays.
-    pub fn set_token(&mut self, token: &str) {
-        if same(token, &self.token) {
-            return;
+    /// Whether a request for `path` is for this server. Without a token, anything after `/mcp`
+    /// is taken, so an agent set up with an older address that had a token still connects.
+    fn serves(&self, path: &str) -> bool {
+        match &self.token {
+            None => is_mcp_path(path),
+            Some(token) => path
+                .strip_prefix("/mcp/")
+                .is_some_and(|t| same(t.trim_end_matches('/'), token)),
         }
-        let ids: Vec<String> = self.sessions.keys().cloned().collect();
-        for id in ids {
-            self.end(&id);
-        }
-        self.token = token.to_owned();
-        self.generation = NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// What agents are told while no page is open, on a computer without the app (`writan serve`).
@@ -256,6 +259,27 @@ impl Mcp {
 /// The server's MCP state, if it's still the one a request was checked against.
 fn current(guard: &mut Option<Mcp>, generation: u64) -> Option<&mut Mcp> {
     guard.as_mut().filter(|m| m.generation == generation)
+}
+
+/// Whether `path` is the MCP server's: `/mcp`, or anything under it.
+pub fn is_mcp_path(path: &str) -> bool {
+    path == "/mcp" || path.starts_with("/mcp/")
+}
+
+/// Whether a request's `Host` names this computer: 127.0.0.1, localhost or ::1, with any port, or
+/// (`this_device`) its name on the tailnet, which Tailscale Serve passes on. A page whose own name
+/// was pointed at 127.0.0.1 (DNS rebinding) sends its own name, and is refused.
+fn host_allowed(host: Option<&str>, this_device: impl Fn(&str) -> bool) -> bool {
+    let Some(host) = host.map(str::trim) else {
+        return false;
+    };
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+    }
+    .to_ascii_lowercase();
+    matches!(name.as_str(), "127.0.0.1" | "localhost" | "::1")
+        || (!name.is_empty() && this_device(&name))
 }
 
 /// Compares secrets in time that doesn't depend on where they differ.
@@ -354,8 +378,10 @@ pub fn bridge_closed(mcp: &SharedMcp, id: u64) {
 
 /// An HTTP request, as far as MCP needs it.
 struct Request {
-    /// The `Mcp` whose token it had.
+    /// The `Mcp` it was checked against.
     generation: u64,
+    /// Its `Host` has to name this computer: the server's address has no secret.
+    check_host: bool,
     method: String,
     query: String,
     headers: Vec<(String, String)>,
@@ -400,10 +426,10 @@ fn read_request(stream: &TcpStream, mcp: &SharedMcp) -> Result<Request, &'static
     req.parse(&head).map_err(|_| "400 Bad Request")?;
     let target = req.path.ok_or("400 Bad Request")?.to_owned();
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-    let generation = {
+    let (generation, check_host) = {
         let guard = mcp.lock().unwrap();
-        match (guard.as_ref(), path.strip_prefix("/mcp/")) {
-            (Some(m), Some(token)) if same(token.trim_end_matches('/'), &m.token) => m.generation,
+        match guard.as_ref() {
+            Some(m) if m.serves(path) => (m.generation, m.token.is_none()),
             _ => return Err("404 Not Found"),
         }
     };
@@ -419,6 +445,7 @@ fn read_request(stream: &TcpStream, mcp: &SharedMcp) -> Result<Request, &'static
         .collect();
     let mut out = Request {
         generation,
+        check_host,
         method: req.method.ok_or("400 Bad Request")?.to_owned(),
         query: query.to_owned(),
         headers,
@@ -486,15 +513,17 @@ fn query_value(query: &str, name: &str) -> Option<String> {
     })
 }
 
-/// Serves one HTTP request on `/mcp/<token>`, then closes the connection.
+/// Serves one HTTP request on `/mcp` (or the relay's `/mcp/<token>`), then closes the connection.
 pub fn serve_http(stream: TcpStream, mcp: &SharedMcp) {
     let req = match read_request(&stream, mcp) {
         Ok(req) => req,
         Err(status) => return respond(&stream, status, &[], ""),
     };
-    // Agents don't send Origin; a web page does. Refusing it keeps a page in a browser on this
-    // network from driving the server (DNS rebinding), as MCP asks.
-    if req.header("origin").is_some() {
+    // Agents don't send Origin; a web page does. Refusing it, and a Host that isn't this
+    // computer's, keeps a page in a browser from driving the server (DNS rebinding), as MCP asks.
+    if req.header("origin").is_some()
+        || (req.check_host && !host_allowed(req.header("host"), super::tailnet::is_this_device))
+    {
         respond(&stream, "403 Forbidden", &[], "");
         return;
     }
@@ -857,8 +886,52 @@ mod tests {
     }
 
     #[test]
+    fn the_address_needs_a_token_only_on_the_relay() {
+        let app = Mcp::new(None, "k");
+        for path in ["/mcp", "/mcp/", "/mcp/an-old-token", "/mcp/an-old-token/"] {
+            assert!(app.serves(path), "{path}");
+        }
+        for path in ["/mcpx", "/", "/bridge/k", "/control/k/stop"] {
+            assert!(!app.serves(path), "{path}");
+        }
+        let relay = Mcp::new(Some("tok"), "k");
+        assert!(relay.serves("/mcp/tok") && relay.serves("/mcp/tok/"));
+        assert!(!relay.serves("/mcp") && !relay.serves("/mcp/") && !relay.serves("/mcp/nope"));
+    }
+
+    #[test]
+    fn only_this_computers_names_are_taken_as_the_host() {
+        let device = |name: &str| name == "mac.tail1.ts.net";
+        for host in [
+            "127.0.0.1:47815",
+            "127.0.0.1",
+            "localhost:47815",
+            "LocalHost",
+            "[::1]:47815",
+            "[::1]",
+            "mac.tail1.ts.net:47815",
+            "MAC.tail1.ts.net",
+        ] {
+            assert!(host_allowed(Some(host), device), "{host}");
+        }
+        for host in [
+            "evil.example:47815",
+            "127.0.0.1.evil.example",
+            "localhost.evil.example:47815",
+            "other.tail1.ts.net:47815",
+            "192.168.1.20:47815",
+            "[::2]:47815",
+            "",
+            ":47815",
+        ] {
+            assert!(!host_allowed(Some(host), device), "{host}");
+        }
+        assert!(!host_allowed(None, device));
+    }
+
+    #[test]
     fn only_the_bridge_a_call_went_to_answers_it() {
-        let mcp: SharedMcp = Arc::new(Mutex::new(Some(Mcp::new("t", "k"))));
+        let mcp: SharedMcp = Arc::new(Mutex::new(Some(Mcp::new(None, "k"))));
         let (page, _rx) = tokio::sync::mpsc::unbounded_channel();
         let local = bridge_opened(&mcp, page);
         let (other, _rx2) = tokio::sync::mpsc::unbounded_channel();
