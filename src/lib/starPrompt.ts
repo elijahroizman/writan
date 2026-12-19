@@ -4,14 +4,15 @@
 // in a browser, it opens the repository page.
 
 import { showDialog, useDialogs } from './dialogs'
+import { hasOpenModal } from './editorFocus'
 import { isTauri, openExternal, showMessage } from './platform'
 
 const KEY = 'writan.starPrompt'
 const REPO_URL = 'https://github.com/elijahroizman/writan'
 const SAVES_BEFORE_ASKING = 3
-/** The question waits for this long without typing, clicking or scrolling. */
+/** The question waits for this long without typing, clicking, pointer movement or scrolling. */
 const IDLE_MS = 3000
-const ACTIVITY = ['keydown', 'pointerdown', 'wheel'] as const
+const ACTIVITY = ['keydown', 'pointerdown', 'pointermove', 'wheel'] as const
 
 interface Stored {
   /** The documents saved so far, until there are enough to ask. */
@@ -30,13 +31,11 @@ export function recordSave(path: string): void {
     const stored = JSON.parse(localStorage.getItem(KEY) || '{}') as Stored
     if (stored.asked) return
     const saved = Array.isArray(stored.saved) ? stored.saved.filter((p) => typeof p === 'string') : []
-    if (!saved.includes(path)) saved.push(path)
-    if (saved.length < SAVES_BEFORE_ASKING) {
+    if (!saved.includes(path) && saved.length < SAVES_BEFORE_ASKING) {
+      saved.push(path)
       localStorage.setItem(KEY, JSON.stringify({ saved } satisfies Stored))
-      return
     }
-    // Asked once, whatever the answer. Storage that can't remember that never asks.
-    localStorage.setItem(KEY, JSON.stringify({ asked: true } satisfies Stored))
+    if (saved.length < SAVES_BEFORE_ASKING) return
   } catch {
     return
   }
@@ -44,16 +43,32 @@ export function recordSave(path: string): void {
   void ask().finally(() => (asking = false))
 }
 
+/** Asked once, whatever the answer. Storage that can't remember that never asks. */
+function markAsked(): boolean {
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ asked: true } satisfies Stored))
+    return true
+  } catch {
+    return false
+  }
+}
+
 async function ask(): Promise<void> {
   // Someone who has already starred it isn't asked.
-  if (isTauri && (await invoke<boolean | null>('github_starred').catch(() => null)) === true) return
+  if (isTauri && (await invoke<boolean | null>('github_starred').catch(() => null)) === true) {
+    markAsked()
+    return
+  }
+  // Quitting before the question shows leaves it for the next save.
   await whenIdle()
+  if (!markAsked()) return
   const answer = await showDialog({
     kind: 'info',
     title: 'Enjoying Writan?',
     message: 'Star it on GitHub to help other people find it.',
     buttons: [
-      { label: 'Not Now', value: 'no' },
+      // Not the star button: a Space or Enter meant for the document mustn't star it.
+      { label: 'Not Now', value: 'no', focus: true },
       { label: 'Star on GitHub', value: 'star', primary: true },
     ],
     cancelValue: 'no',
@@ -66,14 +81,14 @@ async function ask(): Promise<void> {
   await openExternal(REPO_URL)
 }
 
-/** Resolves once no other dialog is open and nobody has typed, clicked or scrolled for IDLE_MS. */
+/** Resolves once no dialog is open and nobody has typed, clicked, moved the pointer or scrolled for IDLE_MS. */
 function whenIdle(): Promise<void> {
   return new Promise((resolve) => {
     let timer = 0
     const restart = () => {
       window.clearTimeout(timer)
       timer = window.setTimeout(() => {
-        if (useDialogs.getState().queue.length) return restart()
+        if (useDialogs.getState().queue.length || hasOpenModal()) return restart()
         for (const type of ACTIVITY) window.removeEventListener(type, restart, true)
         resolve()
       }, IDLE_MS)

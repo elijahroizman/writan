@@ -46,9 +46,17 @@ try {
   await page.waitForTimeout(4000)
   check('two different documents saved: no question', (await question.count()) === 0)
 
+  // Reloading before the question shows leaves it for the next save.
   assert.equal(await saveTo('/tmp/star-c.md'), true)
+  await page.reload()
+  await page.waitForFunction(() => window.__workspace)
+  await page.waitForTimeout(4000)
+  check('reloading before the question shows: no question yet', (await question.count()) === 0)
+  await fakeGitHub(false, true)
+  assert.equal(await saveTo('/tmp/star-a.md'), true)
   await question.waitFor()
-  check('the third different document asks', true)
+  check('the next save after three different documents asks', true)
+  check('Not Now has focus, not the star button', (await page.evaluate(() => document.activeElement?.textContent)) === 'Not Now')
   await question.getByRole('button', { name: 'Star on GitHub' }).click()
   await page.getByRole('dialog', { name: 'Thanks for the star' }).waitFor()
   check('stars in place with a GitHub login', (await page.evaluate(() => window.starCalls.join())) === 'github_starred,github_star')

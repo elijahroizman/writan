@@ -49,6 +49,7 @@ export function Dialogs() {
     // The highlighted button, unless it's destructive (Revert, Delete): then Cancel, so Enter
     // can't throw anything away by accident.
     const start =
+      ref.current?.querySelector<HTMLButtonElement>('button[data-focus]') ??
       ref.current?.querySelector<HTMLButtonElement>('button.primary:not(.danger)') ??
       ref.current?.querySelector<HTMLButtonElement>('button:not(.danger)') ??
       ref.current?.querySelector<HTMLButtonElement>('button')
@@ -83,6 +84,7 @@ export function Dialogs() {
             <Button
               key={b.value}
               variant={b.primary ? (b.danger ? 'primary-danger' : 'primary') : b.danger ? 'danger' : 'default'}
+              data-focus={b.focus || undefined}
               onClick={() => answerDialog(current.id, b.value)}
             >
               {b.label}
