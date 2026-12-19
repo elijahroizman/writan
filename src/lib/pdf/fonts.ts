@@ -158,27 +158,34 @@ function addVariant(needed: Set<string>, bucket: string, bold: boolean, italic: 
 const SYSTEM_PREFIX = 'system/'
 
 /**
- * Names that are a bundled font or a generic family. The page always has these, so a family after
- * one in a CSS list never draws.
+ * Names the page always has, its bundled fonts (src/engine/fonts/fonts.css) and generic families,
+ * so a family after one in a CSS list never draws. The Noto fonts are bundled for PDFs only.
  */
-const BUNDLED_NAMES = new Set([
-  'carlito',
-  'caladea',
-  'liberation sans',
-  'liberation serif',
-  'liberation mono',
-  'noto sans arabic',
-  'noto sans math',
-  'noto sans',
-  'sans-serif',
-  'serif',
-  'monospace',
-  'system-ui',
-])
+const BUNDLED_NAMES = new Set(['carlito', 'caladea', 'liberation sans', 'liberation serif', 'liberation mono', 'sans-serif', 'serif', 'monospace', 'system-ui'])
 
-/** A CSS family's name, unquoted and in ASCII lower case, as office-pdf's fonts.rs keys it. */
-function familyName(raw: string): string {
-  return raw.replace(/^[\s'"]+|[\s'"]+$/g, '').replace(/[A-Z]/g, (c) => c.toLowerCase())
+/** A CSS family name in ASCII lower case, as office-pdf's fonts.rs keys it. */
+function keyName(name: string): string {
+  return name.replace(/[A-Z]/g, (c) => c.toLowerCase())
+}
+
+/** The family names in a CSS list, unquoted. A comma inside quotes is part of a name. */
+function familyList(css: string): string[] {
+  const names: string[] = []
+  let quote = ''
+  let start = 0
+  for (let i = 0; i <= css.length; i++) {
+    const ch = css[i]
+    if (quote) {
+      if (ch === quote) quote = ''
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === ',' || ch === undefined) {
+      const name = css.slice(start, i).replace(/^[ '"]+|[ '"]+$/g, '')
+      if (name) names.push(name)
+      start = i + 1
+    }
+  }
+  return names
 }
 
 /**
@@ -188,10 +195,8 @@ function familyName(raw: string): string {
  */
 function systemFamilies(css: string): string[] {
   const names: string[] = []
-  for (const part of css.split(',')) {
-    const name = familyName(part)
-    if (!name) continue
-    if (BUNDLED_NAMES.has(name)) break
+  for (const name of familyList(css)) {
+    if (BUNDLED_NAMES.has(keyName(name))) break
     names.push(name)
   }
   return names
@@ -222,14 +227,14 @@ function systemFont(family: string, variant: string): Promise<Uint8Array | null>
       const bytes = await invoke<ArrayBuffer>('system_font', { family, bold: variant.startsWith('bold'), italic: variant.endsWith('italic') })
       return bytes.byteLength ? new Uint8Array(bytes) : null
     } catch {
-      systemFontCache.delete(key)
       return null
     }
   })()
   systemFontCache.set(key, pending)
   void pending.then((bytes) => {
     if (systemFontCache.get(key) !== pending) return
-    // A family the computer doesn't have is asked for again next time: it may be installed by then.
+    // A family the computer doesn't have, or a failed request, is asked for again next time: it
+    // may be installed by then.
     if (!bytes) {
       systemFontCache.delete(key)
       return
@@ -252,22 +257,33 @@ function systemFont(family: string, variant: string): Promise<Uint8Array | null>
   return pending
 }
 
-export async function packFonts(keys: Iterable<string>, system: Iterable<string> = []): Promise<Uint8Array> {
+/** Installed fonts one export embeds at most, in bytes. The rest are drawn in the bundled fonts. */
+const SYSTEM_FONTS_PER_EXPORT = 64 * 1024 * 1024
+
+/** `system` maps each `system/<lower-case name>:<variant>` key to the family name as written. */
+export async function packFonts(keys: Iterable<string>, system: ReadonlyMap<string, string> = new Map()): Promise<Uint8Array> {
   const unique = [...new Set(keys)].filter((k) => k in FONT_URLS).sort()
-  const bundled = unique.map(async (k): Promise<[string, Uint8Array]> => [k, await fetchFont(k)])
-  const installed = [...new Set(system)].sort().map(async (key): Promise<[string, Uint8Array] | null> => {
-    const at = key.lastIndexOf(':')
-    const bytes = await systemFont(key.slice(SYSTEM_PREFIX.length, at), key.slice(at + 1))
-    return bytes ? [key, bytes] : null
-  })
-  const entries = await Promise.all([...bundled, ...installed])
-  return packBlobs(entries.filter((e): e is [string, Uint8Array] => e !== null))
+  const bundled = Promise.all(unique.map(async (k): Promise<[string, Uint8Array]> => [k, await fetchFont(k)]))
+  const installed = Promise.all(
+    [...system].sort(([a], [b]) => (a < b ? -1 : 1)).map(async ([key, family]): Promise<[string, Uint8Array] | null> => {
+      const bytes = await systemFont(family, key.slice(key.lastIndexOf(':') + 1))
+      return bytes ? [key, bytes] : null
+    }),
+  )
+  const entries = await bundled
+  let total = 0
+  for (const entry of await installed) {
+    if (!entry || total + entry[1].byteLength > SYSTEM_FONTS_PER_EXPORT) continue
+    total += entry[1].byteLength
+    entries.push(entry)
+  }
+  return packBlobs(entries)
 }
 
 export async function loadFontsForDocument(styles: ReadonlyArray<{ font: string }>, texts: Iterable<string>, hasSvg = false): Promise<Uint8Array> {
   const needed = new Set<string>(['liberation-sans:regular'])
   // The document's own fonts, when the app can read the computer's: the page draws with them.
-  const system = new Set<string>()
+  const system = new Map<string, string>()
   let anyBold = false
   let anyItalic = false
   for (const s of styles) {
@@ -277,7 +293,7 @@ export async function loadFontsForDocument(styles: ReadonlyArray<{ font: string 
     for (const bucket of parsed.buckets) addVariant(needed, bucket, parsed.bold, parsed.italic)
     if (isTauri) {
       const variant = parsed.bold && parsed.italic ? 'bold-italic' : parsed.bold ? 'bold' : parsed.italic ? 'italic' : 'regular'
-      for (const name of systemFamilies(parsed.families)) system.add(`${SYSTEM_PREFIX}${name}:${variant}`)
+      for (const name of systemFamilies(parsed.families)) system.set(`${SYSTEM_PREFIX}${keyName(name)}:${variant}`, name)
     }
   }
   if (hasSvg) {

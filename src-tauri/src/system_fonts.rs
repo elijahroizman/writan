@@ -44,6 +44,8 @@ struct FaceInfo {
     weight: u16,
     bold: bool,
     italic: bool,
+    /// Whether it's a variable font (it has an fvar table). Its outlines are the default instance's.
+    variable: bool,
 }
 
 fn find(family: &str, bold: bool, italic: bool) -> Option<Vec<u8>> {
@@ -56,6 +58,11 @@ fn find(family: &str, bold: bool, italic: bool) -> Option<Vec<u8>> {
     files.dedup();
     let faces: Vec<FaceInfo> = files.iter().flat_map(|path| faces_in(path)).collect();
     let face = choose(&faces, name, bold, italic)?;
+    // The page draws a variable font at the weight asked for, but the PDF holds the default
+    // instance's outlines: the bundled font's bold is closer than the default instance.
+    if face.variable && face.weight != if bold { 700 } else { 400 } {
+        return None;
+    }
     let data = std::fs::read(&face.path).ok()?;
     standalone_face(&data, face.index)
 }
@@ -64,7 +71,8 @@ fn find(family: &str, bold: bool, italic: bool) -> Option<Vec<u8>> {
 /// then in weight. A four-style family name (Windows' "Calibri Light") counts when no family has
 /// the name, its faces' bold flag standing for their weight.
 fn choose<'a>(faces: &'a [FaceInfo], name: &str, bold: bool, italic: bool) -> Option<&'a FaceInfo> {
-    let is = |names: &[String]| names.iter().any(|f| f.eq_ignore_ascii_case(name));
+    let name = name.to_lowercase();
+    let is = |names: &[String]| names.iter().any(|f| f.to_lowercase() == name);
     let mut candidates: Vec<(&FaceInfo, u16)> = faces
         .iter()
         .filter(|f| is(&f.families))
@@ -186,6 +194,11 @@ fn face_at(file: &mut File, offset: u32) -> Option<FaceInfo> {
         weight: os2.weight().to_number(),
         bold: os2.is_bold(),
         italic: os2.style() != os2::Style::Normal,
+        variable: records
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .any(|r| &r[..4] == b"fvar"),
     })
 }
 
@@ -356,6 +369,7 @@ mod tests {
             weight,
             bold,
             italic,
+            variable: false,
         }
     }
 
@@ -393,6 +407,8 @@ mod tests {
             Some(("Calibri Light".into(), 300, true))
         );
         assert_eq!(pick("Cambria", false, false), None);
+        let accented = [face(&["École Sans"], &["École Sans"], 400, false, false)];
+        assert!(choose(&accented, "école sans", false, false).is_some());
     }
 
     /// fontconfig finds an installed family's files, and the bold italic face comes back whole.

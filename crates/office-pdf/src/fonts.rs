@@ -42,7 +42,9 @@ fn bundled_key(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Names that are a bundled font or a generic family, never an installed font of the computer.
+/// Names the page always has, its bundled fonts and generic families, so it never draws an
+/// installed font of that name. The Noto fonts are bundled for PDFs only: the page draws an
+/// installed Noto Sans.
 fn is_bundled_name(name: &str) -> bool {
     matches!(
         name,
@@ -51,9 +53,6 @@ fn is_bundled_name(name: &str) -> bool {
             | "liberation sans"
             | "liberation serif"
             | "liberation mono"
-            | "noto sans arabic"
-            | "noto sans math"
-            | "noto sans"
             | "sans-serif"
             | "serif"
             | "monospace"
@@ -388,6 +387,11 @@ impl<'a> Fonts<'a> {
                 let face = rustybuzz::Face::from_slice(bytes, 0)?;
                 face.tables().glyf?;
                 if !embedding_allowed(&face) {
+                    return None;
+                }
+                // An installed font is checked before any text is shaped with it: one the subsetter
+                // refuses would otherwise fail the whole export instead of falling back.
+                if blob.key.starts_with(SYSTEM_PREFIX) && subsetter::subset(bytes, 0, &GlyphRemapper::new()).is_err() {
                     return None;
                 }
                 let postscript_name = face
@@ -903,8 +907,12 @@ impl<'a> Fonts<'a> {
 /// Whether the font's licence lets a PDF hold a subset of its outlines (the OS/2 table's fsType).
 /// A font that says no is passed over for the next font in the list, as a missing one is.
 fn embedding_allowed(face: &ttf_parser::Face<'_>) -> bool {
+    // permissions() is None for flags the specification doesn't allow together, such as Restricted
+    // with Preview and Print in a version 3 table: those count as a refusal.
     face.tables().os2.is_none_or(|os2| {
-        os2.permissions() != Some(ttf_parser::Permissions::Restricted) && os2.is_subsetting_allowed() && os2.is_outline_embedding_allowed()
+        os2.permissions().is_some_and(|p| p != ttf_parser::Permissions::Restricted)
+            && os2.is_subsetting_allowed()
+            && os2.is_outline_embedding_allowed()
     })
 }
 
@@ -1164,7 +1172,9 @@ mod tests {
         push_family_keys("\"Carlito\"", &mut keys);
         push_family_keys(" sans-serif", &mut keys);
         push_family_keys("Calibri Light", &mut keys);
-        assert_eq!(keys, ["carlito", "liberation-sans", "system/calibri light", "calibri-light"]);
+        // The Noto fonts are bundled for PDFs only, so the page draws an installed Noto Sans.
+        push_family_keys("Noto Sans", &mut keys);
+        assert_eq!(keys, ["carlito", "liberation-sans", "system/calibri light", "calibri-light", "system/noto sans", "noto-sans"]);
     }
 
     /// A font whose licence forbids embedding, or embedding a subset, is passed over for the
@@ -1173,7 +1183,9 @@ mod tests {
     fn fonts_that_forbid_embedding_are_passed_over() {
         let serif = include_bytes!("../../../src/engine/fonts/LiberationSerif-Regular.woff2").to_vec();
         let installed = ttf(include_bytes!("../../../src/engine/fonts/Caladea-Regular.woff2"));
-        for (fs_type, allowed) in [(0x0000, true), (0x0008, true), (0x0004, true), (0x0002, false), (0x0108, false), (0x0208, false)] {
+        for (fs_type, allowed) in
+            [(0x0000, true), (0x0008, true), (0x0004, true), (0x0002, false), (0x0006, false), (0x0108, false), (0x0208, false)]
+        {
             let blobs = HashMap::from([
                 ("liberation-serif:regular".to_string(), serif.clone()),
                 ("system/times new roman:regular".to_string(), with_fs_type(installed.clone(), fs_type)),
