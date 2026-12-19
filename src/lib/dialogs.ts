@@ -10,6 +10,8 @@ export interface DialogButton {
   /** Enter presses it, unless it's also `danger`. */
   primary?: boolean
   danger?: boolean
+  /** Takes focus first, and Enter presses it, instead of the primary button. */
+  focus?: boolean
 }
 
 export interface DialogRequest {
