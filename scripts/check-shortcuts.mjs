@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// Shortcuts are written Mac-style in the source (⌘⌥⇧⌃) and must reach the screen through shortcut() from
-// src/lib/platform.ts, so Windows and Linux see Ctrl+Shift+S. This fails on any such text, and any withKeys()
-// result, that isn't inside shortcut(), IconButton or CommandButton's label, <Kbd keys>, ZoomControls' resetLabel,
-// a Segmented option's title, a menu item's `shortcut:`, the registry's `keys:` or an `isMac ?` branch.
+// Shortcuts are TanStack Hotkeys strings ("Mod+Shift+S") shown through keyLabel() in src/lib/keys.ts,
+// withKeys() or <Kbd>, so a Mac reads ⇧⌘S and Windows and Linux read Ctrl+Shift+S. This fails on Mac key
+// text (⌘⌥⇧⌃) written into the source, which every platform would see, unless it's in an `isMac ?`
+// branch or used as data (matched or compared, never shown).
 
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -10,30 +10,18 @@ import { fileURLToPath } from 'node:url'
 import { parseAst } from 'rolldown/parseAst' // Vite's own bundler ships this TS/JSX parser.
 
 const MAC = /[⌘⌥⇧⌃]/
-// Functions that pass their text through shortcut().
-const CONVERTERS = new Set(['shortcut'])
-// JSX props whose component passes the text through shortcut().
-const SINK_PROPS = { IconButton: ['label'], CommandButton: ['label'], Kbd: ['keys'], ZoomControls: ['resetLabel'] }
-// Object fields and defaults that hold keys, not text: menu items render `shortcut` with <Kbd>; the SHORTCUTS
-// registry's `keys`; ZoomControls' `resetLabel` default goes through shortcut().
-const SINK_NAMES = new Set(['shortcut', 'keys', 'engineKeys', 'resetLabel'])
 // Keys used as data (matching, parsing), never shown.
-const DATA_METHODS = new Set(['includes', 'startsWith', 'endsWith', 'indexOf', 'split', 'test', 'match'])
-// keysFromEvent() builds the keys string a user pressed; whoever shows it uses <Kbd> or shortcut().
-const DATA_FUNCTIONS = new Set(['keysFromEvent'])
+const DATA_METHODS = new Set(['includes', 'startsWith', 'endsWith', 'indexOf', 'split', 'test', 'match', 'exec'])
 
 const nameOf = (n) => n?.type === 'Identifier' || n?.type === 'JSXIdentifier' ? n.name : n?.type === 'MemberExpression' ? nameOf(n.property) : n?.type === 'Literal' ? String(n.value) : undefined
 const isMacTest = (n) => nameOf(n) === 'isMac' || (n?.type === 'LogicalExpression' && n.operator === '&&' && (isMacTest(n.left) || isMacTest(n.right)))
 
-/** True when the node at the end of `path` reaches the screen only through shortcut() or a sink that applies it. */
-function converted(path) {
-  if (path.some((n) => n.type === 'FunctionDeclaration' && DATA_FUNCTIONS.has(nameOf(n.id)))) return true
-  let property // the object field we came up through, for Segmented options
+/** True when the text at the end of `path` never reaches the screen, or only on a Mac. */
+function allowed(path) {
   for (let i = path.length - 2; i >= 0; i--) {
     const p = path[i], child = path[i + 1]
     switch (p.type) {
       case 'CallExpression':
-        if (p.arguments.includes(child) && CONVERTERS.has(nameOf(p.callee))) return true
         if (p.arguments.includes(child) && p.callee.type === 'MemberExpression' && DATA_METHODS.has(nameOf(p.callee))) return true
         break
       case 'ConditionalExpression':
@@ -42,17 +30,6 @@ function converted(path) {
       case 'BinaryExpression':
         if (['===', '!==', '==', '!='].includes(p.operator)) return true
         break
-      case 'Property':
-        if (child === p.value && SINK_NAMES.has(nameOf(p.key))) return true
-        property = nameOf(p.key)
-        break
-      case 'AssignmentPattern':
-        return SINK_NAMES.has(nameOf(p.left))
-      case 'JSXAttribute': {
-        const tag = nameOf(path[i - 1].name), attr = nameOf(p.name)
-        if (tag === 'Segmented' && attr === 'options') return property === 'title'
-        return SINK_PROPS[tag]?.includes(attr) ?? false
-      }
       default:
         if (p.type.startsWith('TS') && !/^TS(As|Satisfies|NonNull|TypeAssertion)Expression$/.test(p.type)) return true // a type, not a value
         if (p.type.startsWith('JSX') && p.type !== 'JSXExpressionContainer') return false // shown as JSX text
@@ -80,11 +57,8 @@ export function checkSource(code, file) {
     if (node.type === 'Literal' && typeof node.value === 'string') text = node.value
     else if (node.type === 'JSXText') text = node.value
     else if (node.type === 'TemplateLiteral') text = node.quasis.map((q) => q.value.cooked ?? q.value.raw).join('…')
-    if (text !== undefined && MAC.test(text) && !converted(path)) {
-      problems.push(`${file}:${lineAt(code, node.start)}: ${show(text)} shows a Mac key on Windows. Pass it through shortcut() or <Kbd>.`)
-    }
-    if (node.type === 'CallExpression' && nameOf(node.callee) === 'withKeys' && !converted(path)) {
-      problems.push(`${file}:${lineAt(code, node.start)}: withKeys() shows Mac keys on Windows. Pass it through shortcut() or IconButton's label.`)
+    if (text !== undefined && MAC.test(text) && !allowed(path)) {
+      problems.push(`${file}:${lineAt(code, node.start)}: ${show(text)} shows a Mac key on Windows. Write the keys as a Hotkeys string ("Mod+S") and show them with keyLabel(), withKeys() or <Kbd>.`)
     }
     for (const key in node) {
       if (key === 'parent') continue

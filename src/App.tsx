@@ -45,8 +45,8 @@ import { useSettings } from './state/settings'
 import { useRenderReport } from './state/renderReport'
 import { useSetup } from './state/setup'
 import { useTex } from './state/tex'
-import type { Scope } from './state/shortcuts'
-import { engineKeysOf, keysFor, keysFromEvent, movedBuiltIn, shortcutFor, syncMenu } from './state/shortcuts'
+import { syncMenu } from './state/shortcuts'
+import { listenForShortcuts } from './state/keyboard'
 import type { DocTab } from './state/workspace'
 import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
@@ -906,66 +906,36 @@ export default function App() {
     }
   }, [])
 
-  // Keyboard: ⌘1–⌘9 everywhere; app shortcuts the Mac menu bar would handle, on Windows and in a
-  // browser; and editor shortcuts (see state/shortcuts.ts, which Settings can change).
-  // Capture phase, so an editor that swallows keys can't eat Save or Close Tab.
+  // Keyboard shortcuts (state/keyboard.ts), while no dialog that has the keyboard to itself is open.
   useEffect(() => {
-    const menuOwnsShortcuts = platform.isTauri && platform.isMac
-    const onKey = (e: KeyboardEvent) => {
-      // ⌘ (Ctrl) comes down before the ⌘, or ⌘K it starts: fetch Settings and the palette then.
-      if (e.key === (platform.isMac ? 'Meta' : 'Control')) {
-        void SettingsPanel.preload().catch(() => {})
-        void CommandPalette.preload().catch(() => {})
-      }
-      if (useSettings.getState().open || useSetup.getState().open || useNewFile.getState().open || useVersionHistory.getState().tabId || useSharePanel.getState().joining) return
-      // The palette answers its own keys; its shortcut still closes it.
-      if (usePalette.getState().open && keysFromEvent(e) !== keysFor('command-palette')) return
-      const mod = platform.isMac ? e.metaKey : e.ctrlKey
-      if (mod && (platform.isMac || !e.metaKey) && /^Digit[1-9]$/.test(e.code) && !e.shiftKey && !e.altKey) {
-        e.preventDefault()
+    // ⌘ (Ctrl) comes down before the ⌘, or ⌘K it starts: fetch Settings and the palette then.
+    const preload = (e: KeyboardEvent) => {
+      if (e.key !== (platform.isMac ? 'Meta' : 'Control')) return
+      void SettingsPanel.preload().catch(() => {})
+      void CommandPalette.preload().catch(() => {})
+    }
+    window.addEventListener('keydown', preload, true)
+    const stop = listenForShortcuts({
+      tabId: () => useWorkspace.getState().activeId,
+      paused: () => useSettings.getState().open || useSetup.getState().open || useNewFile.getState().open || !!useVersionHistory.getState().tabId || useSharePanel.getState().joining,
+      paletteOpen: () => usePalette.getState().open,
+      goToTab: (index) => {
         const ws = useWorkspace.getState()
         const prev = ws.activeId
-        ws.activateIndex(Number(e.code.slice(5)) - 1)
+        ws.activateIndex(index)
         if (useWorkspace.getState().activeId !== prev) blurNonModalOverlay()
-        return
-      }
-      const keys = keysFromEvent(e)
-      if (!keys) return
-      const ws = useWorkspace.getState()
-      const kind = ws.tabs.find((t) => t.id === ws.activeId)?.kind
-      const scope: Scope | null = kind === 'docx' || kind === 'pptx' ? kind : null
-      const def = shortcutFor(keys, scope)
-      const stop = () => {
-        e.preventDefault()
-        e.stopPropagation()
-      }
-      if (def?.scope === 'app') {
-        // The Mac menu runs it. If an engine has its own use for these keys (⌘K, a link in Word), keep them from it.
-        // A key with ⌃ but no ⌘ (Find and replace's ⌃H) that got this far went to the page, not the
-        // menu, and would delete a character: run it here.
-        if (menuOwnsShortcuts && !(keys.includes('⌃') && !keys.includes('⌘'))) {
-          if (movedBuiltIn(keys, scope)) e.stopPropagation()
-          return
-        }
-        if (!editorHandles(def.id)) return
-        stop()
-        void runCommand(def.id)
-        return
-      }
-      // Editor shortcuts are for the document, not a field beside it (speaker notes, a comment box).
-      if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select') && !e.target.closest('[data-engine-input]')) return
-      const editor = getEditor(ws.activeId)
-      // An engine shortcut still on its own keys: the engine does it.
-      if (def && engineKeysOf(def) !== keys) {
-        const action = editor?.actions?.[def.id]
-        if (action && action() !== false) stop()
-        return
-      }
-      // An engine shortcut moved to other keys: its old ones do nothing now.
-      if (!def && movedBuiltIn(keys, scope)) stop()
+      },
+      runApp: (id) => {
+        if (!editorHandles(id)) return false
+        void runCommand(id)
+        return true
+      },
+      menuOwnsApp: platform.isTauri && platform.isMac,
+    })
+    return () => {
+      window.removeEventListener('keydown', preload, true)
+      stop()
     }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
   }, [])
 
   // Browser-only drag & drop (inside the app, Tauri delivers dropped paths natively).

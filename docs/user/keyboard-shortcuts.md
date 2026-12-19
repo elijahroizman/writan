@@ -4,6 +4,8 @@ These are the defaults. **Settings › Keyboard shortcuts** (⌘,) lists every s
 
 On Windows and Linux, use Ctrl for ⌘, Alt for ⌥ and Shift for ⇧. There, Ctrl+Tab and Ctrl+Shift+Tab go to the next and previous tab, and F11 toggles full screen. On a Mac, full screen is ⌃⌘F.
 
+Shortcuts follow the characters your keyboard layout types. On a layout without Latin letters, such as Russian or Greek, ⌘ with a letter works by the key's place on a US keyboard: ⌘ and the key where K sits opens the command palette. On Windows, AltGr types its characters and never runs a shortcut.
+
 | | |
 | --- | --- |
 | Command palette: search commands, open tabs and recent files | ⌘K |

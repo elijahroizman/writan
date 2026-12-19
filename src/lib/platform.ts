@@ -22,36 +22,6 @@ export const isOmarchy = isTauri && isLinux && (window as { __writanOmarchy?: bo
 /** “Show in Finder” on a Mac, “Show in File Explorer” on Windows. */
 export const revealLabel = isMac ? 'Show in Finder' : isWindows ? 'Show in File Explorer' : 'Show in folder'
 
-const KEY_NAMES: Record<string, string> = {
-  '↩': 'Enter',
-  '−': 'Minus',
-  '+': 'Plus',
-  '⌫': 'Backspace',
-  '⌦': 'Delete',
-  '⇥': 'Tab',
-  '←': 'Left',
-  '→': 'Right',
-  '↑': 'Up',
-  '↓': 'Down',
-}
-
-/**
- * Shortcuts are written the Mac way in the source (“Duplicate (⇧⌘D)”). Everywhere else they
- * read Ctrl+Shift+D, the way Windows apps write them.
- */
-export function shortcut(text: string): string {
-  if (isMac) return text
-  return text.replace(/([⌃⌥⇧⌘]+)([^\s)]+)|↩/g, (match, mods: string | undefined, key: string | undefined) => {
-    if (!mods || !key) return KEY_NAMES[match] ?? match
-    const parts: string[] = []
-    if (/[⌘⌃]/.test(mods)) parts.push('Ctrl')
-    if (mods.includes('⌥')) parts.push('Alt')
-    if (mods.includes('⇧')) parts.push('Shift')
-    parts.push(KEY_NAMES[key] ?? key)
-    return parts.join('+')
-  })
-}
-
 const core = () => import('@tauri-apps/api/core')
 const dialog = () => import('@tauri-apps/plugin-dialog')
 
