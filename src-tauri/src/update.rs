@@ -80,6 +80,13 @@ struct GithubRelease {
     draft: bool,
     #[serde(default)]
     prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(serde::Deserialize)]
+struct GithubAsset {
+    name: String,
 }
 
 /// A nightly's tag: `v1.1.0-nightly-2026-11-28-0930` for `1.1.0-nightly.202611280930`, the same
@@ -123,7 +130,9 @@ pub(crate) fn version_from_tag(tag: &str) -> String {
 /// The release's version, for the releases `channel` follows. Drafts never reach the API. The
 /// other pre-releases are the APT, dnf and pacman repositories, the nightly feed, plugins and
 /// old dev builds, whose tags aren't versions, and the nightlies, which only the nightly channel
-/// lists.
+/// lists. A nightly counts once it has its latest.json, which the Nightly workflow uploads after
+/// checking every platform's files are there. One without it is unfinished: v1.2.0-nightly-
+/// 2026-12-16-0138 went public with no Linux packages, and the Update button offered it on Linux.
 fn real_version(release: &GithubRelease, channel: Channel) -> Option<String> {
     if release.draft {
         return None;
@@ -133,8 +142,9 @@ fn real_version(release: &GithubRelease, channel: Channel) -> Option<String> {
         return None;
     }
     let nightly = nightly_stamp(&version).is_some();
+    let finished = || release.assets.iter().any(|a| a.name == "latest.json");
     let listed = if release.prerelease {
-        nightly && channel == Channel::Nightly
+        nightly && channel == Channel::Nightly && finished()
     } else {
         !nightly
     };
@@ -984,6 +994,9 @@ mod tests {
             published_at: Some("2026-10-16T00:00:00Z".into()),
             draft: false,
             prerelease,
+            assets: vec![GithubAsset {
+                name: "latest.json".into(),
+            }],
         }
     }
 
@@ -1161,6 +1174,38 @@ mod tests {
         .unwrap();
         assert_eq!(back.version, "1.0.1");
         assert!(back.releases.is_empty());
+    }
+
+    #[test]
+    fn skips_a_nightly_without_its_latest_json() {
+        let mut unfinished = release(
+            "v1.2.0-nightly-2026-12-16-0138",
+            "Writan Nightly v1.2.0 2026-12-16 01:38 UTC",
+            "- Unfinished",
+            true,
+        );
+        unfinished.assets = vec![GithubAsset {
+            name: "Writan_1.2.0-nightly.202612160138_x64-setup.exe".into(),
+        }];
+        let releases = vec![
+            release("v1.1.0", "Writan v1.1.0", "- Stable", false),
+            release(
+                "v1.2.0-nightly-2026-12-15-0549",
+                "Writan Nightly v1.2.0 2026-12-15 05:49 UTC",
+                "- Finished",
+                true,
+            ),
+            unfinished,
+        ];
+        let notes = notes_from_list(
+            "1.2.0-nightly.202612150549",
+            &releases,
+            false,
+            Channel::Nightly,
+        )
+        .unwrap();
+        assert_eq!(notes.version, "1.2.0-nightly.202612150549");
+        assert!(notes.releases.is_empty());
     }
 
     #[test]

@@ -60,17 +60,21 @@ interface GithubRelease {
   published_at?: string | null
   draft?: boolean
   prerelease?: boolean
+  assets?: { name?: string }[]
 }
 
 // The release's version, for the releases `channel` follows. Drafts never reach the API. The
 // other pre-releases are the APT, dnf and pacman repositories, the nightly feed, plugins and old
 // dev builds, whose tags aren't versions, and the nightlies, which only the nightly channel lists.
+// A nightly counts once it has its latest.json, which the Nightly workflow uploads after checking
+// every platform's files are there (real_version in src-tauri/src/update.rs).
 const realVersion = (release: GithubRelease, channel: UpdateChannel): string | null => {
   if (release.draft) return null
   const version = versionFromTag(release.tag_name ?? '')
   if (!/^\d/.test(version)) return null
   const nightly = isNightlyVersion(version)
-  return (release.prerelease ? nightly && channel === 'nightly' : !nightly) ? version : null
+  const finished = () => release.assets?.some((asset) => asset.name === 'latest.json') ?? false
+  return (release.prerelease ? nightly && channel === 'nightly' && finished() : !nightly) ? version : null
 }
 
 const releaseName = (release: GithubRelease, version: string) => release.name?.trim() || `Writan ${version}`

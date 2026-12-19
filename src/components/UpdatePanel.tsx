@@ -46,6 +46,9 @@ function detail(phase: UpdatePhase, error: string | null, publishedAt: string | 
   }
   if (onLatest(phase, version)) return 'You’re on the latest version'
   if (!updatesInstallable) return date ? `Latest GitHub release · ${date}` : 'Latest GitHub release'
+  // The releases list can name a newer version before the update feed offers it: the feed moves
+  // to a nightly a minute after its release is public. Nothing installs yet, so it isn't "newest".
+  if (phase === 'current' && version && newer(version, __APP_VERSION__)) return "It isn't ready to install yet. Check again in a few minutes."
   return date ? `This is the newest release · ${date}` : 'This is the newest release'
 }
 
