@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -173,24 +173,90 @@ pub(crate) fn plan(agent: &str, url: &str, prompt: &str) -> Result<Plan, String>
 
 /// The PATH to find `program` on, and where it is. Writan's own PATH, if it's there: Writan was
 /// started from a terminal. An app opened from the Dock or a desktop menu has a short one, without
-/// the folders that hold `claude` or a Node install's `codex`, so then it's the PATH the person's
-/// shell gives a new terminal, asked once.
+/// the folders that hold `claude` or a Node install's `codex`, so then it's the PATH a new
+/// terminal gets (`new_terminal_path`). Connect, Ask at the caret and the welcome screen's list
+/// of installed agents all find agents here.
 pub(crate) fn locate(program: &str) -> Option<(std::ffi::OsString, PathBuf)> {
-    static LOGIN: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
     let own = std::env::var_os("PATH");
     if let Some(found) = own.as_deref().and_then(|p| find(program, p)) {
         return Some((own?, found));
     }
-    let login = LOGIN.get_or_init(login_path).clone()?;
-    let found = find(program, &login)?;
-    Some((login, found))
+    let fresh = new_terminal_path()?;
+    let found = find(program, &fresh)?;
+    Some((fresh, found))
+}
+
+/// How long Writan keeps the PATH a new terminal gets before asking again. Installing an agent can
+/// add a folder to it, and asking takes a shell's startup.
+const PATH_KEPT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The PATH a new terminal gets, asked at most once every `PATH_KEPT`.
+fn new_terminal_path() -> Option<std::ffi::OsString> {
+    static KEPT: Mutex<Option<(std::time::Instant, Option<std::ffi::OsString>)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, path)) = kept.as_ref() {
+        if at.elapsed() < PATH_KEPT {
+            return path.clone();
+        }
+    }
+    let path = login_path();
+    *kept = Some((std::time::Instant::now(), path.clone()));
+    path
+}
+
+/// On Windows, the PATH in the registry, which installers change: Writan's own is the one it
+/// started with.
+#[cfg(windows)]
+fn login_path() -> Option<std::ffi::OsString> {
+    use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
+    let machine = LOCAL_MACHINE
+        .open(r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")
+        .and_then(|k| k.get_string("Path"));
+    let user = CURRENT_USER
+        .open("Environment")
+        .and_then(|k| k.get_string("Path"));
+    let path = [machine, user]
+        .into_iter()
+        .flatten()
+        .map(|p| expand_vars(&p, |name| std::env::var(name).ok()))
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(";");
+    (!path.is_empty()).then(|| path.into())
+}
+
+/// `%NAME%` in a registry PATH replaced with the variable's value. A name with no value stays.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn expand_vars(text: &str, var: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) => match var(&after[..end]) {
+                Some(value) => {
+                    out.push_str(&value);
+                    rest = &after[end + 1..];
+                }
+                None => {
+                    out.push('%');
+                    rest = after;
+                }
+            },
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The PATH a new terminal gets from the person's shell.
+#[cfg(not(windows))]
 fn login_path() -> Option<std::ffi::OsString> {
-    if cfg!(windows) {
-        return None;
-    }
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     let mark = "__WRITAN_PATH__";
     let mut child = Command::new(&shell)
@@ -568,6 +634,15 @@ mod tests {
     use super::*;
 
     const URL: &str = "http://127.0.0.1:47815/mcp?agent=claude&ask=r1";
+
+    #[test]
+    fn registry_paths_get_their_variables() {
+        let var = |name: &str| (name == "USERPROFILE").then(|| r"C:\Users\sam".to_owned());
+        assert_eq!(
+            expand_vars(r"%USERPROFILE%\.local\bin;%NOPE%\x;50%", var),
+            r"C:\Users\sam\.local\bin;%NOPE%\x;50%"
+        );
+    }
 
     #[test]
     fn claude_gets_the_prompt_on_stdin_and_only_writans_tools() {

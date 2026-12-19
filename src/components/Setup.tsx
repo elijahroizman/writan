@@ -3,7 +3,7 @@ import './setup.css'
 import { AppWindow, ChartColumn, Check, RefreshCw, Sigma, SquareTerminal } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
-import { AGENT_IDS, type AgentId } from '../collab/agents/identity'
+import type { AgentId } from '../collab/agents/identity'
 import { useAgentsStatus } from '../collab/agents/status'
 import { canSetDefaults, defaultStatus, makeDefault } from '../lib/defaults'
 import type { CliStatus } from '../lib/platform'
@@ -20,45 +20,52 @@ import { useTex } from '../state/tex'
 import type { UpdateChannel } from '../state/updateChannel'
 import { getUpdateChannel, setUpdateChannel } from '../state/updateChannel'
 import { useWorkspace } from '../state/workspace'
-import { useAgentSetup } from './AiSettings'
+import { useAgentSetup, useInstalledAgents } from './AiSettings'
 import { disablePlugin } from './PluginList'
 import { ModePicker, ThemeGrid } from './ThemePicker'
 import { Button, LinkButton, Logo, Modal, Segmented, Spinner, StepDots, Switch } from './ui'
 
 const PRIVACY_URL = 'https://github.com/elijahroizman/writan/blob/main/PRIVACY.md'
 
-const STEPS = ['welcome', 'look', 'agents', 'details'] as const
+type Step = 'welcome' | 'look' | 'agents' | 'details'
 
 /** What happened on the way, for `onboarding_finished`. */
 interface Progress {
   connected: Set<AgentId>
   cli: boolean
-  /** The furthest step reached. */
-  seen: number
+  /** The steps reached. */
+  seen: Set<Step>
 }
 
 /**
- * The first run (state/setup.ts), and again from Settings › General › Show the tour again. Four
- * steps in the panel under the tabs: welcome, a look, AI agents, and the last details (default
- * apps, the terminal command, LaTeX, the update channel and usage data). Back and Continue move
- * between them and Enter continues. There's no skipping: the last step asks about usage data,
- * and the update channel and that choice are recorded when it finishes.
+ * The first run (state/setup.ts), and again from Settings › General › Show the tour again. Up to
+ * four steps in the panel under the tabs: welcome, a look, AI agents, and the last details
+ * (default apps, the terminal command, LaTeX, the update channel and usage data). AI agents lists
+ * only the agents installed here, and there's no such step when there are none. Back and Continue
+ * move between them and Enter continues. There's no skipping: the last step asks about usage
+ * data, and the update channel and that choice are recorded when it finishes.
  */
 export default function SetupScreen() {
-  const progress = useRef<Progress>({ connected: new Set(), cli: false, seen: 0 })
-  const [step, setStep] = useState(0)
+  const progress = useRef<Progress>({ connected: new Set(), cli: false, seen: new Set(['welcome']) })
+  const agents = useInstalledAgents()
+  // While Writan is still looking, the step stays: it's usually done long before anyone gets there.
+  const steps: Step[] = agents?.length === 0 ? ['welcome', 'look', 'details'] : ['welcome', 'look', 'agents', 'details']
+  const [current, setCurrent] = useState<Step>('welcome')
+  // The step after it, if the one shown has just gone.
+  const step = steps.includes(current) ? steps.indexOf(current) : steps.indexOf('details')
   const [channel, setChannel] = useState<UpdateChannel>(getUpdateChannel)
   const [analytics, setAnalyticsOn] = useState(() => analyticsShownOn(useAnalytics.getState().choice))
   const root = useRef<HTMLDivElement>(null)
-  const last = step === STEPS.length - 1
+  const last = step === steps.length - 1
+  const furthest = Math.max(...steps.map((s, i) => (progress.current.seen.has(s) ? i : 0)))
 
   const finish = () => {
     setAnalytics(analytics)
     setUpdateChannel(channel)
     const p = progress.current
     track('onboarding_finished', {
-      steps_seen: p.seen + 1,
-      steps_total: STEPS.length,
+      steps_seen: furthest + 1,
+      steps_total: steps.length,
       agents_connected: p.connected.size,
       latex_enabled: !!usePlugins.getState().enabled.latex,
       cli_installed: p.cli,
@@ -68,13 +75,13 @@ export default function SetupScreen() {
   }
 
   const show = (next: number) => {
-    progress.current.seen = Math.max(progress.current.seen, next)
-    setStep(next)
+    progress.current.seen.add(steps[next])
+    setCurrent(steps[next])
   }
   const next = () => (last ? finish() : show(step + 1))
 
   // Each step starts on Continue, so Enter moves on.
-  useEffect(() => root.current?.querySelector<HTMLButtonElement>('.welcome-go')?.focus(), [step])
+  useEffect(() => root.current?.querySelector<HTMLButtonElement>('.welcome-go')?.focus(), [current])
 
   // Enter continues, unless a control or another dialog has the key.
   const keys = useRef({ next })
@@ -95,20 +102,20 @@ export default function SetupScreen() {
 
   return (
     <Modal dim="blur" layer="welcome">
-      <div ref={root} className="welcome" role="dialog" aria-modal="true" aria-labelledby="welcome-title" data-step={STEPS[step]}>
+      <div ref={root} className="welcome" role="dialog" aria-modal="true" aria-labelledby="welcome-title" data-step={steps[step]}>
         <div className="welcome-flow">
-          <div className="welcome-page" key={step}>
-            {STEPS[step] === 'welcome' && <WelcomeStep />}
-            {STEPS[step] === 'look' && <LookStep />}
-            {STEPS[step] === 'agents' && <AgentsStep onConnected={(id) => progress.current.connected.add(id)} />}
-            {STEPS[step] === 'details' && (
+          <div className="welcome-page" key={steps[step]}>
+            {steps[step] === 'welcome' && <WelcomeStep />}
+            {steps[step] === 'look' && <LookStep />}
+            {steps[step] === 'agents' && <AgentsStep ids={agents} onConnected={(id) => progress.current.connected.add(id)} />}
+            {steps[step] === 'details' && (
               <DetailsStep channel={channel} onChannel={setChannel} analytics={analytics} onAnalytics={setAnalyticsOn} onCliInstalled={() => (progress.current.cli = true)} />
             )}
           </div>
 
           <div className="welcome-nav">
             <span className="welcome-nav-start" />
-            <StepDots count={STEPS.length} current={step} onPick={(i) => i <= progress.current.seen && show(i)} />
+            <StepDots count={steps.length} current={step} onPick={(i) => i <= furthest && show(i)} />
             <span className="welcome-nav-end">
               {step > 0 && (
                 <Button variant="quiet" onClick={() => show(step - 1)}>
@@ -187,16 +194,17 @@ async function agentsAddress(): Promise<string> {
   return settled
 }
 
-/** Every agent Writan sets up, with a button that connects it. One that hasn't run here yet can
- * still be connected, ready for when it's installed. */
-function AgentsStep({ onConnected }: { onConnected: (id: AgentId) => void }) {
+/** The agents installed here, `ids`, each with a button that connects it. Null while Writan is
+ * still looking. The rest are in Settings › AI agents. */
+function AgentsStep({ ids, onConnected }: { ids: AgentId[] | null; onConnected: (id: AgentId) => void }) {
   const [changes, setChanges] = useState(0)
   const changed = () => setChanges((n) => n + 1)
   return (
     <>
       <Head title="AI agents" line="They edit beside you. Connect one now or later in Settings." />
       <div className="welcome-agents">
-        {AGENT_IDS.map((id) => (
+        {ids === null && <Spinner size={16} />}
+        {ids?.map((id) => (
           <AgentConnect key={id} id={id} changes={changes} onChange={changed} onConnected={onConnected} />
         ))}
       </div>
@@ -244,7 +252,6 @@ function AgentConnect({ id, changes, onChange, onConnected }: { id: AgentId; cha
         {note?.error && <span className="welcome-hint error">{note.text}</span>}
         {wakeError && <span className="welcome-hint error">{wakeError}</span>}
         {configured && !agentsOn && !wakeError && <span className="welcome-hint">Set up, but agents are turned off.</span>}
-        {installed && !installed.present && !configured && !note && <span className="welcome-hint">Not installed</span>}
       </span>
       {configured && agentsOn ? (
         <Done>Connected</Done>

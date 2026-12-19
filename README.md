@@ -56,7 +56,7 @@ The `writan` command opens files and folders from a terminal: `writan .` opens t
 
 ### Connect an agent
 
-Install an agent such as [Claude Code](https://claude.com/product/claude-code) or [Codex](https://developers.openai.com/codex/cli) and sign in to it. The first time Writan opens, its welcome screen lists every agent Writan works with, with a **Connect** button for each. Later, open **Settings › AI agents**, click **Connect** next to the agent, and start a new session in it. Any other agent that takes a remote MCP server can use the address shown there, usually `http://127.0.0.1:47815/mcp`.
+Install an agent such as [Claude Code](https://claude.com/product/claude-code) or [Codex](https://developers.openai.com/codex/cli) and sign in to it. The first time Writan opens, its welcome screen lists the agents installed on your computer, with a **Connect** button for each. With none installed, it skips that step. Later, open **Settings › AI agents**, click **Connect** next to the agent, and start a new session in it. Any other agent that takes a remote MCP server can use the address shown there, usually `http://127.0.0.1:47815/mcp`.
 
 ## Why another document app?
 

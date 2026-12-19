@@ -1,5 +1,5 @@
 // The first run (src/components/Setup.tsx, src/state/setup.ts): four steps (welcome, a look, AI
-// agents, last details). A new install sees it, a copy that finished the 0.x one sees the new one
+// agents, last details), or three when no agent is installed. A new install sees it, a copy that finished the 0.x one sees the new one
 // once, quitting before the end shows it again, Enter continues, nothing skips it (the last step
 // asks about usage data), and finishing records the analytics choice, the update channel and an
 // onboarding_finished event.
@@ -7,14 +7,15 @@ import assert from 'node:assert/strict'
 import { check, done, launch, start } from './harness.mjs'
 
 /** Before the app runs: what an earlier launch left, once per tab, and a stand-in for the agent
- * and analytics commands. */
-function setup(saved, files = {}) {
+ * and analytics commands. The agents in `present` are installed. */
+function setup(saved, files = {}, present = ['claude', 'codex']) {
   return [
-    ({ saved, files }) => {
+    ({ saved, files, present }) => {
       const bridge = window.__TAURI_INTERNALS__
       const invoke = bridge.invoke
       window.sent = []
       window.agentFiles = files
+      window.agentsPresent ??= present
       bridge.invoke = async (cmd, args, opts) => {
         if (cmd === 'analytics_send') {
           window.sent.push(...JSON.parse(JSON.stringify(args.events)))
@@ -22,7 +23,7 @@ function setup(saved, files = {}) {
         }
         if (cmd === 'agents_installed') {
           const has = window.agentFiles[args.agent] ?? {}
-          return { mcp: !!has.mcp, present: args.agent === 'claude' || args.agent === 'codex' }
+          return { mcp: !!has.mcp, present: window.agentsPresent.includes(args.agent) }
         }
         if (cmd === 'agents_install_mcp') {
           ;(window.agentFiles[args.agent] ??= {}).mcp = args.url
@@ -40,14 +41,14 @@ function setup(saved, files = {}) {
       localStorage.removeItem('workspace.setupDone')
       for (const [key, value] of Object.entries(saved)) localStorage.setItem(key, value)
     },
-    { saved, files },
+    { saved, files, present },
   ]
 }
 
-async function open(saved, files) {
+async function open(saved, files, present) {
   const { browser, page, logs } = await launch()
   // After the harness's own scripts, so the bridge is there to wrap.
-  await page.addInitScript(...setup(saved, files))
+  await page.addInitScript(...setup(saved, files, present))
   await start(page)
   return { browser, page, logs }
 }
@@ -148,8 +149,7 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     await page.locator('.welcome-agent', { hasText: 'Claude Code' }).getByText('Connected').waitFor()
     check('Connect adds the same MCP address every agent has', (await page.evaluate(() => window.agentFiles.claude?.mcp)) === 'http://127.0.0.1:47800/mcp')
     check('Connect adds no skill', (await page.evaluate(() => window.agentFiles.claude?.skill)) === undefined)
-    check('every agent is listed', (await page.locator('.welcome-agent').count()) === 6)
-    check('the ones not found here say so', (await page.locator('.welcome-agent', { hasText: 'Not installed' }).count()) === 4)
+    check('only the agents installed here are listed', (await page.locator('.welcome-agent').count()) === 2)
 
     await next(page)
     const usage = page.getByRole('switch', { name: 'Help make Writan better' })
@@ -166,6 +166,31 @@ const next = (page) => page.getByRole('button', { name: 'Continue' }).click()
     await page.waitForFunction(() => window.__workspace)
     await page.waitForTimeout(600)
     check('the upgrader sees it once', (await page.locator('.welcome').count()) === 0)
+  } finally {
+    await done(browser, logs)
+  }
+}
+
+// With no agent installed there's no AI agents step. One installed while it's open shows up when
+// the window comes back to the front.
+{
+  const { browser, page, logs } = await open({}, {}, [])
+  try {
+    await dialog(page).waitFor()
+    await page.waitForTimeout(300)
+    check('three steps', (await page.locator('.welcome .step-dots button').count()) === 3)
+    await next(page)
+    await next(page)
+    check('no AI agents step: the last details come third', (await step(page)) === 'details')
+    await page.getByRole('button', { name: 'Back' }).click()
+    await page.evaluate(() => {
+      window.agentsPresent = ['codex']
+      window.dispatchEvent(new Event('focus'))
+    })
+    await page.locator('.welcome .step-dots button').nth(3).waitFor()
+    check('an agent installed meanwhile brings the step back', (await step(page)) === 'look')
+    await next(page)
+    check('it lists just that agent', (await step(page)) === 'agents' && (await page.locator('.welcome-agent').count()) === 1 && (await page.locator('.welcome-agent', { hasText: 'Codex' }).count()) === 1)
   } finally {
     await done(browser, logs)
   }

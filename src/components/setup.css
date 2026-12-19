@@ -126,6 +126,7 @@
   color: var(--fg-muted);
   font-size: 12px;
   line-height: 16px;
+  overflow-wrap: anywhere;
 }
 
 .welcome-hint.error,
@@ -175,6 +176,17 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
+}
+
+/* One agent, or the spinner while Writan looks: in the middle, as wide as a card. */
+.welcome-agents:has(> :only-child) {
+  grid-template-columns: minmax(0, calc(50% - 4px));
+  justify-content: center;
+  justify-items: center;
+}
+
+.welcome-agents > .welcome-agent {
+  justify-self: stretch;
 }
 
 .welcome-agent {
