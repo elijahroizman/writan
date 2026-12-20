@@ -849,15 +849,7 @@ impl WordDoc {
             Cmd::PageSetup { width_twips, height_twips, landscape, top, bottom, left, right } => {
                 use office_core::units::Emu;
                 v.set_page_setup(&move |s| {
-                    if let Some(w) = width_twips {
-                        s.page_width = Emu::from_twips(w);
-                    }
-                    if let Some(h) = height_twips {
-                        s.page_height = Emu::from_twips(h);
-                    }
-                    if let Some(l) = landscape {
-                        s.landscape = l;
-                    }
+                    s.set_paper(width_twips.map(Emu::from_twips), height_twips.map(Emu::from_twips), landscape);
                     if let Some(t) = top {
                         s.margin_top = Emu::from_twips(t);
                     }
