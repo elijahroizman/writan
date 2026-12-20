@@ -67,7 +67,11 @@ pub fn unpack_blobs(buf: &[u8]) -> Result<HashMap<String, Vec<u8>>, String> {
 }
 
 fn flate(bytes: &[u8]) -> Result<Vec<u8>, String> {
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    flate_with(bytes, flate2::Compression::default())
+}
+
+fn flate_with(bytes: &[u8], level: flate2::Compression) -> Result<Vec<u8>, String> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), level);
     encoder.write_all(bytes).map_err(|e| e.to_string())?;
     encoder.finish().map_err(|e| e.to_string())
 }

@@ -125,6 +125,7 @@ const ALL_SCENARIOS = [
   { name: 'formula workbook', type: 'formula-xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 2), ms('localEditMedianMs', 2), ms('localEditP90Ms', 4, 1.35), ms('globalEditMedianMs', 6), ms('globalEditMaxMs', 12, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'model workbook', type: 'model-xlsx', weight: 2, metrics: [ms('firstPaintMs', 20), ms('unrelatedEditMedianMs', 2), ms('inputEditMedianMs', 6), ms('dataEditMedianMs', 6), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'edited workbook to PDF', type: 'xlsx-pdf', weight: 2, metrics: [ms('exportMs', 20), ...mt, ...mem] },
+  { name: 'resized rows to PDF', type: 'xlsx-pdf-heights', weight: 2, metrics: [ms('exportMs', 20), bytes('outputBytes', 4096), ...mt, ...mem] },
   { name: '2,000-row workbook to PDF', type: 'xlsx-pdf', file: 'print-sheet.xlsx', weight: 3, metrics: [ms('exportMs', 30), ...mt, ...mem] },
   { name: 'bank export CSV', type: 'xlsx', file: 'bank-export.csv', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'large CSV', type: 'xlsx', file: 'large-export.csv', weight: 3, metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },
@@ -158,6 +159,7 @@ const ALL_SCENARIOS = [
   { name: 'photo-heavy PDF crash recovery', type: 'pdf-recovery', file: 'photo-document.pdf', weight: 3, metrics: [ms('recoveryWorkMs', 15), bytes('recoveryBytes', 4096), ...mt, ...mem] },
 
   // Cross-format exports, conversions, media decoding, image gallery, and multi-tab close cleanup
+  { name: 'CJK document and searchable TIFF to PDF', type: 'pdf-text', weight: 2, metrics: [ms('cjkMs', 25), ms('scanMs', 25), ...mt, ...mem] },
   { name: 'PDF export', type: 'pdf-export', weight: 3, metrics: [ms('wordNormal.ms', 20), ms('wordRepeat.ms', 12), ms('wordImageHeavy.ms', 30), ms('slidesLarge.ms', 30), ms('imagesBatch12.ms', 20), ...mt, ...mem] },
   { name: '2,000 OCR blocks to Word', type: 'ocr-docx', weight: 1, metrics: [ms('convertMs', 20), ...mt, ...mem] },
   { name: 'dense PDF to Word', type: 'pdf-docx', weight: 3, metrics: [ms('convertMs', 40), ...mt, ...mem] },

@@ -1303,15 +1303,19 @@ try {
     if (scrollMs == null) failures.push('no page in view could be selected after scrolling')
     console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, textMs, scrollMs, selectMs, heapMb, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
-  } else if (type === 'xlsx-pdf') {
+  } else if (type === 'xlsx-pdf' || type === 'xlsx-pdf-heights') {
     const file = target ?? `${root}generated/normal-sheet.xlsx`
     await open(page, file)
     await page.waitForSelector('.sg-cells > *', { timeout: 30000 })
-    const stats = await page.evaluate(async () => {
+    const stats = await page.evaluate(async (resize) => {
       const { convert, PdfEngine, pdfText } = await window.__loadPdfOcrTestApi()
       const { activeId } = window.__workspace.useWorkspace.getState()
       const e = window.__sheets
       e.run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: 'Draft' })
+      if (resize) {
+        for (const row of [0, 31, 67]) e.run({ cmd: 'rowHeight', sheet: 0, row, px: 55 })
+        if (!e.geometryOf(0).info.heights.length) throw new Error('Row resize did not apply')
+      }
       const rows = e.geometryOf(0).info.content[0]
       window.__fake.savePath = '/draft.pdf'
       const phase = await window.__perfProbe.measure(() => convert.convertAndDeliver(activeId, 'pdf', 'save'))
@@ -1330,7 +1334,7 @@ try {
       } finally {
         reader.destroy()
       }
-    })
+    }, type === 'xlsx-pdf-heights')
     console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ export: stats.mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-markdown') {
     const file = target ?? `${root}generated/normal-sheet.xlsx`
@@ -1617,6 +1621,34 @@ try {
       ),
     )
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-text') {
+    const stats = await page.evaluate(async (dir) => {
+      const { exporter } = await window.__loadPdfOcrTestApi()
+      const read = async (name) => {
+        const res = await fetch('/__fs?path=' + encodeURIComponent(dir + name))
+        if (!res.ok) throw new Error('Missing ' + name)
+        return new Uint8Array(await res.arrayBuffer())
+      }
+      const doc = await read('cjk.docx')
+      const scan = await read('scan.tif')
+      const cjk = await window.__perfProbe.measure(() => exporter.exportWordToPdf(doc, 'cjk.docx'))
+      // Keep recognition outside the measurement. Use repeated words with distinct OCR boxes.
+      const words = Array.from({ length: 600 }, (_, i) => ({
+        text: ['Café', 'total', 'sales', 'report'][i % 4], rtl: false,
+        xPt: (i % 15) * 60, yPt: Math.floor(i / 15) * 16, wPt: 42, hPt: 11 + i / 1000,
+      }))
+      const scanPdf = await window.__perfProbe.measure(() => exporter.exportImageToPdf(scan, 'scan.tif', {
+        pageIndex: 0, pageWidthPt: 900, pageHeightPt: 675, words,
+      }))
+      for (const phase of [cjk, scanPdf]) {
+        if (phase.result.length < 100 || phase.result[0] !== 0x25) throw new Error('Missing PDF output')
+      }
+      return {
+        cjkMs: cjk.ms, cjkBytes: cjk.result.length, scanMs: scanPdf.ms, scanBytes: scanPdf.result.length,
+        mainThread: { cjk: cjk.mainThread, scan: scanPdf.mainThread },
+      }
+    }, root + 'generated/')
+    console.log(JSON.stringify({ type, appMs, ...stats, mainThread: summarizeMainThread(stats.mainThread), errors: logs, failures }, null, 2))
   } else if (type === 'pdf-export') {
     const normalWordFile = `${root}generated/normal-document.docx`
     const wordFile = `${root}generated/image-heavy.docx`

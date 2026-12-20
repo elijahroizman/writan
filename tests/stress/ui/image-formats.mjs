@@ -79,16 +79,27 @@ function bmp() {
   return out
 }
 
-/** One uncompressed strip of RGB or WhiteIsZero grayscale pixels. */
-function tiff(grayBits = 0) {
+/** One strip of RGB or WhiteIsZero grayscale pixels, optionally compressed or rotated. */
+function tiff({ grayBits = 0, compressed = false, orientation = 1 } = {}) {
   const width = grayBits ? W - 1 : W
   const samples = grayBits ? 1 : 3
   const stride = Math.ceil(width * (grayBits || 24) / 8)
+  const pixels = Buffer.alloc(stride * H)
+  for (let y = 0; y < H; y++) {
+    const start = y * stride
+    if (grayBits) {
+      // WhiteIsZero. The first 24 pixels are black or dark gray.
+      pixels.fill(grayBits === 1 ? 255 : 192, start, start + (24 * grayBits) / 8)
+    } else {
+      for (let x = 0; x < W; x++) Buffer.from(colorAt(x)).copy(pixels, start + x * 3)
+    }
+  }
+  const strip = compressed ? deflateSync(pixels) : pixels
   const entries = [
-    [256, 3, 1, width], [257, 3, 1, H], [258, 3, samples, grayBits || 134], [259, 3, 1, 1], [262, 3, 1, grayBits ? 0 : 2],
-    [273, 4, 1, 140], [277, 3, 1, samples], [278, 3, 1, H], [279, 4, 1, stride * H], [284, 3, 1, 1],
+    [256, 3, 1, width], [257, 3, 1, H], [258, 3, samples, grayBits || 134], [259, 3, 1, compressed ? 8 : 1], [262, 3, 1, grayBits ? 0 : 2],
+    [273, 4, 1, 140], [274, 3, 1, orientation], [277, 3, 1, samples], [278, 3, 1, H], [279, 4, 1, strip.length],
   ]
-  const out = Buffer.alloc(140 + stride * H)
+  const out = Buffer.alloc(140 + strip.length)
   out.write('II', 0, 'ascii')
   out.writeUInt16LE(42, 2)
   out.writeUInt32LE(8, 4)
@@ -101,16 +112,8 @@ function tiff(grayBits = 0) {
     if (type === 3 && count === 1) out.writeUInt16LE(value, at + 8)
     else out.writeUInt32LE(value, at + 8)
   })
-  if (grayBits) {
-    // WhiteIsZero. The first 24 pixels are black or dark gray.
-    for (let y = 0; y < H; y++) {
-      const start = 140 + y * stride
-      out.fill(grayBits === 1 ? 255 : 192, start, start + (24 * grayBits) / 8)
-    }
-    return out
-  }
   for (let i = 0; i < 3; i++) out.writeUInt16LE(8, 134 + i * 2)
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) Buffer.from(colorAt(x)).copy(out, 140 + (y * W + x) * 3)
+  strip.copy(out, 140)
   return out
 }
 
@@ -431,6 +434,17 @@ try {
   const blues = fills.filter((c) => near(c, BLUE) && c[2] > 200).length
   check('the PDF draws the EMF and WMF as vector shapes', reds === 2 && blues === 2, `${reds} red, ${blues} blue fills`)
 
+  const exportTiff = async (bytes) => Buffer.from(await page.evaluate(async (data) => {
+    const { exporter } = await window.__loadPdfOcrTestApi()
+    return [...await exporter.exportImageToPdf(Uint8Array.from(data), 'scan.tif')]
+  }, [...bytes]))
+  const upright = tiff({ compressed: true })
+  const strip = upright.subarray(140)
+  check('PDF keeps the original compressed TIFF strip', (await exportTiff(upright)).includes(strip))
+  const rotated = await exportTiff(tiff({ compressed: true, orientation: 6 }))
+  check('PDF decodes rotated TIFFs before embedding', !rotated.includes(strip)
+    && rotated.includes(`/Width ${H}\n`) && rotated.includes(`/Height ${W}\n`))
+
   // ── A HEIC pasted into Word goes in as a JPEG
   const before = await page.evaluate(async (path) => {
     const tab = window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === path)
@@ -456,7 +470,7 @@ try {
   check('it went in as a JPEG', media.some((n) => /\.jpe?g$/.test(n)) && media.filter((n) => n.endsWith('.heic')).length === 1, media.join(', '))
 
   for (const [i, depth] of [1, 8].entries()) {
-    await paste(tiff(depth), 'scan.tif', 'image/tiff')
+    await paste(tiff({ grayBits: depth }), 'scan.tif', 'image/tiff')
     await page.waitForFunction(
       ([sel, count, width]) => [...document.querySelectorAll(sel)].filter((img) => img.complete && img.naturalWidth === width).length === count,
       [images, i + 1, W - 1],

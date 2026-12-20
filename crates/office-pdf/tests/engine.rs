@@ -750,7 +750,19 @@ fn sheet_packed_lines_match_paint_items() {
     let via_items = render_document_to_pdf(&sheet_doc_with(json!(items)), &HashMap::new(), &fonts).unwrap();
     let via_packed =
         office_pdf::render_sheet_pages(&sheet_doc(), &sheet_fonts(&fonts), |index| (index == 0).then(|| packed.clone())).unwrap();
-    assert_eq!(via_items, via_packed);
+    let (items, packed) = (loaded(&via_items), loaded(&via_packed));
+    let paths = |pdf: &Document| {
+        ops(pdf, pdf.get_pages()[&1])
+            .into_iter()
+            .filter(|op| matches!(op.operator.as_str(), "m" | "l"))
+            .map(|op| (op.operator, op.operands))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(paths(&items), paths(&packed));
+    let commands = ops(&packed, packed.get_pages()[&1]);
+    assert_eq!(commands.iter().filter(|op| op.operator == "S").count(), 1);
+    assert_eq!(commands.iter().filter(|op| op.operator == "RG").count(), 1);
+    assert_eq!(items.extract_text(&[1]).unwrap(), packed.extract_text(&[1]).unwrap());
 }
 
 #[test]
@@ -783,4 +795,156 @@ fn sheet_pages_reject_truncated_or_missing_records() {
     assert!(office_pdf::render_sheet_pages(&sheet_doc(), &sheet_fonts(&fonts), |index| (index == 0).then(|| invalid_utf8.clone())).is_err());
     // A page the closure can't produce is an error, never a silent blank page.
     assert!(office_pdf::render_sheet_pages(&sheet_doc(), &sheet_fonts(&fonts), |_| None).is_err());
+}
+
+#[test]
+fn ocr_words_keep_box_coordinates_at_different_heights() {
+    let layers = serde_json::from_value::<Vec<OcrPageLayer>>(json!([{
+        "pageIndex":0,"pageWidthPt":200,"pageHeightPt":100,
+        "words":[
+            {"text":"sales","xPt":10,"yPt":15,"wPt":39,"hPt":11.3482},
+            {"text":"sales","xPt":80,"yPt":30,"wPt":41,"hPt":11.4109},
+            {"text":"sales","xPt":100,"yPt":20,"wPt":12,"hPt":60,
+             "baselineX0Pt":110,"baselineY0Pt":20,"baselineX1Pt":110,"baselineY1Pt":80,"orientedHPt":15.432}
+        ]
+    }]))
+    .unwrap();
+    let pdf = loaded(&inject_ocr_text_layer(&original_pdf(false, false), &layers, &fonts(), false).unwrap());
+    let operations = ops(&pdf, pdf.get_pages()[&1]);
+    // Effective horizontal and vertical scales from the old, per-box font sizes.
+    let expected = [(11.3482, 147.21391, 10., 24.195614), (11.4109, 153.91295, 80., 39.246418), (15.432, 166.54831, 0., 0.)];
+    let mut words = expected.into_iter();
+    let mut scale = 0.;
+    for op in operations {
+        match op.operator.as_str() {
+            "Tf" => assert_eq!(op.operands[1].as_float().unwrap(), 12.),
+            "Tz" => scale = op.operands[0].as_float().unwrap(),
+            "Tm" => {
+                let (size, old_scale, x, y) = words.next().unwrap();
+                let matrix: Vec<_> = op.operands.iter().map(|v| v.as_float().unwrap()).collect();
+                assert!((12. * scale / 100. - size * old_scale / 100.).abs() < 1e-5);
+                assert!((12. * matrix[3] + size * 0.8951049).abs() < 1e-5);
+                assert_eq!(&matrix[4..], &[x, y]);
+            }
+            _ => {}
+        }
+    }
+    assert!(words.next().is_none());
+}
+
+#[test]
+fn text_mask_keeps_ink_and_antialiasing() {
+    use std::io::Write;
+    let input = sheet_doc_with(json!([{"t":"image","media":"run","x":10,"y":20,"w":20,"h":10}]));
+    let mut blob = b"WAM1".to_vec();
+    blob.extend(2u32.to_le_bytes());
+    blob.extend(2u32.to_le_bytes());
+    blob.extend([42, 88, 120]);
+    let mut encoder = flate2::write::ZlibEncoder::new(blob, flate2::Compression::default());
+    encoder.write_all(&[0, 128, 192, 255]).unwrap();
+    let mut blob = encoder.finish().unwrap();
+    let render = |data: &[u8]| render_document_to_pdf(&input, &HashMap::from([("run".into(), data.to_vec())]), &HashMap::new());
+    let pdf = loaded(&render(&blob).unwrap());
+    let ink = pdf.objects.values().filter_map(|o| o.as_stream().ok()).find(|s| s.dict.has(b"SMask")).unwrap();
+    assert_eq!(ink.content, [42, 88, 120]);
+    let mask = ink.dict.get_deref(b"SMask", &pdf).unwrap().as_stream().unwrap();
+    assert_eq!(mask.dict.get(b"ColorSpace").unwrap().as_name().unwrap(), b"DeviceGray");
+    assert_eq!(mask.dict.get(b"BitsPerComponent").unwrap().as_i64().unwrap(), 8);
+    assert_eq!(mask.decompressed_content().unwrap(), [0, 128, 192, 255]);
+    assert!(render(&blob[..blob.len() - 1]).is_err());
+    blob[4] = 1;
+    assert!(render(&blob).is_err());
+    blob[4..12].fill(255);
+    assert!(render(&blob).is_err());
+}
+
+#[test]
+fn resized_sheet_rows_keep_baselines_and_clip_overflow() {
+    let fonts = fonts();
+    let mut packed = pack_cell(0, [10., 0., 100., 50., 3., 42., 65.], "tall");
+    packed.extend(pack_cell(0, [10., 50., 100., 8., 3., 6., 65.], "short"));
+    packed.extend(pack_cell(0, [10., 58., 20., 40., 3., 22., 65.], "narrow"));
+    let pdf = loaded(&office_pdf::render_sheet_pages(&sheet_doc(), &sheet_fonts(&fonts), |_| Some(packed.clone())).unwrap());
+    let content = ops(&pdf, pdf.get_pages()[&1]);
+    let baselines: Vec<_> = content.iter().filter(|op| op.operator == "Tm").map(|op| op.operands[5].as_float().unwrap()).collect();
+    assert_eq!(baselines, [42., 56., 80.]);
+    // The page, the short row and the narrow cell need clips. The tall row fits.
+    assert_eq!(content.iter().filter(|op| op.operator == "W").count(), 3);
+    let text = pdf.extract_text(&[1]).unwrap();
+    assert!(text.contains("tall") && text.contains("short") && text.contains("narrow"));
+}
+
+#[test]
+fn resized_row_clips_italic_ink_and_decoration_like_full_export() {
+    let mut fonts = fonts();
+    fonts.insert("liberation-serif:italic".into(), include_bytes!("../../../src/engine/fonts/LiberationSerif-Italic.woff2").to_vec());
+    let styles = json!([
+        {"font":"16px Arial","color":"#000","decoration":"underline wavy"},
+        {"font":"italic 48px Liberation Serif","color":"#000"}
+    ]);
+    // Two unmerged cells in an 80px row. The j advances inside the cell but its hook
+    // extends more than 5px left of the origin, past the 3px inset into the populated cell.
+    let mut packed = Vec::new();
+    let mut items = Vec::new();
+    for (style, x, label) in [(0, 10., "left"), (1, 90., "j")] {
+        packed.extend(pack_cell(style, [x, 20., 80., 80., 3., 55., 60.], label));
+        items.push(json!({"t":"group","x":x,"y":20.,"w":80.,"h":80.,"rot":0.,"fh":false,"fv":false,"clip":true,
+            "items":[{"t":"text","x":3.,"y":55.,"w":60.,"s":style,"text":label}]}));
+    }
+    let full = render_document_to_pdf(&doc(vec![page(json!(items))], styles.clone()), &HashMap::new(), &fonts).unwrap();
+    let live = office_pdf::render_sheet_pages(&doc(vec![page(json!([]))], styles), &sheet_fonts(&fonts), |_| Some(packed.clone())).unwrap();
+    let clips = |bytes: &[u8]| {
+        let pdf = loaded(bytes);
+        let content = ops(&pdf, pdf.get_pages()[&1]);
+        content
+            .windows(2)
+            .filter(|pair| pair[0].operator == "re" && pair[1].operator == "W")
+            .map(|pair| pair[0].operands[2..].to_vec())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(clips(&full).len(), 3);
+    assert_eq!(clips(&live), clips(&full));
+}
+
+#[test]
+fn covered_ltr_matches_full_shaping() {
+    let fonts = fonts();
+    for text in ["“Café” • résumé", "Ελληνικά", "До свидания", "e\u{301}cole", "AΩ", "Hello שלום"] {
+        let (fast, full) = office_pdf::shape_fast_vs_slow(&fonts, "16px Arial", text, None, false, 0.).unwrap();
+        assert_eq!(fast, full, "{text}");
+    }
+}
+
+#[test]
+fn deflated_tiff_strips_validate_size_and_preserve_bytes() {
+    use std::io::Write;
+    let page = ImagePdfPageInput {
+        media_key: "scan".into(),
+        mime: "image/x-writan-deflate".into(),
+        width_pt: 100.,
+        height_pt: 50.,
+        ocr_layer: None,
+    };
+    let render =
+        |bytes: &[u8]| images_to_pdf(std::slice::from_ref(&page), &HashMap::from([("scan".into(), bytes.to_vec())]), &HashMap::new());
+    for (channels, color) in [(1, "DeviceGray"), (3, "DeviceRGB")] {
+        let mut blob = b"WDF1".to_vec();
+        blob.extend(2u32.to_le_bytes());
+        blob.extend(1u32.to_le_bytes());
+        blob.push(channels);
+        let mut encoder = flate2::write::ZlibEncoder::new(blob, flate2::Compression::fast());
+        encoder.write_all(&[10, 20, 30, 40, 50, 60][..2 * channels as usize]).unwrap();
+        let mut blob = encoder.finish().unwrap();
+        let pdf = loaded(&render(&blob).unwrap());
+        let image = pdf.objects.values().filter_map(|o| o.as_stream().ok()).find(|s| s.dict.has(b"ColorSpace")).unwrap();
+        assert_eq!(image.dict.get(b"ColorSpace").unwrap().as_name().unwrap(), color.as_bytes());
+        assert_eq!(image.content, &blob[13..]);
+        assert!(render(&blob[..blob.len() - 1]).is_err());
+        blob[4] = 1;
+        assert!(render(&blob).is_err());
+        blob[4] = 3;
+        assert!(render(&blob).is_err());
+        blob[4..12].fill(255);
+        assert!(render(&blob).is_err());
+    }
 }

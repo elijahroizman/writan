@@ -8,7 +8,7 @@ use pdf_writer::types::Predictor;
 use pdf_writer::{Filter, Name, Pdf, Ref};
 use png::{ColorType, Transformations};
 
-use crate::flate;
+use crate::flate_with;
 use crate::fonts::FontStore;
 use crate::model::{ImagePdfPageInput, PdfMetadata};
 use crate::ocr_layer::write_words;
@@ -45,6 +45,7 @@ fn images_to_pdf_with<KM: Borrow<str> + Eq + std::hash::Hash, VM: AsRef<[u8]>, K
         let valid_mime = match mime.as_str() {
             "image/jpeg" | "image/jpg" => bytes.starts_with(&[0xff, 0xd8]),
             "image/png" => is_png(bytes),
+            "image/x-writan-deflate" => bytes.starts_with(b"WDF1"),
             _ => false,
         };
         if !valid_mime {
@@ -69,6 +70,10 @@ fn is_png(bytes: &[u8]) -> bool {
 pub(crate) fn embed(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<(Ref, u8), String> {
     if is_png(bytes) {
         Ok((embed_png(pdf, next, bytes)?, 1))
+    } else if let Some(strip) = bytes.strip_prefix(b"WDF1") {
+        Ok((embed_strip(pdf, next, strip)?, 1))
+    } else if let Some(mask) = bytes.strip_prefix(b"WAM1") {
+        Ok((embed_text_mask(pdf, next, mask)?, 1))
     } else if bytes.starts_with(&[0xff, 0xd8]) {
         Ok((embed_jpeg(pdf, next, bytes)?, jpeg_exif_orientation(bytes)))
     } else {
@@ -214,13 +219,14 @@ fn embed_png(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref, String>
     embed_png_decoded(pdf, next, bytes)
 }
 
-/// An opaque, 8-bit, non-interlaced grey, colour or palette PNG. A PDF's FlateDecode with PNG
+/// An opaque, non-interlaced 8-bit PNG or 1-bit grey scan. A PDF's FlateDecode with PNG
 /// predictors reads its compressed rows exactly as a PNG decoder does, so they're copied into the
 /// PDF as they are instead of being decoded and compressed again.
 struct OpaquePng<'a> {
     width: u32,
     height: u32,
-    /// Bytes a pixel: 1 for grey and palette indices, 3 for colour.
+    depth: u8,
+    /// Components per pixel: 1 for grey and palette indices, 3 for colour.
     colors: u8,
     /// The palette's RGB entries, for a palette image.
     palette: Option<&'a [u8]>,
@@ -273,7 +279,7 @@ impl<'a> OpaquePng<'a> {
             3 => (1, 3),
             _ => return Ok(None),
         };
-        if depth != 8 || compression != 0 || filter != 0 || interlace != 0 {
+        if (depth != 8 && !(color_type == 0 && depth == 1)) || compression != 0 || filter != 0 || interlace != 0 {
             return Ok(None);
         }
         // The same limit as decoding: a palette image decodes to colour.
@@ -306,11 +312,11 @@ impl<'a> OpaquePng<'a> {
         if color_type == 3 && palette.is_none() {
             return Ok(None);
         }
-        let row = u64::from(width) * u64::from(colors) + 1;
+        let row = (u64::from(width) * u64::from(colors) * u64::from(depth)).div_ceil(8) + 1;
         if !rows_inflate(&data, row, u64::from(height)) {
             return Ok(None);
         }
-        Ok(Some(Self { width, height, colors, palette: palette.filter(|_| color_type == 3), data }))
+        Ok(Some(Self { width, height, depth, colors, palette: palette.filter(|_| color_type == 3), data }))
     }
 
     fn embed(self, pdf: &mut Pdf, next: &mut Ref) -> Ref {
@@ -321,9 +327,9 @@ impl<'a> OpaquePng<'a> {
             .decode_parms()
             .predictor(Predictor::PngOptimum)
             .colors(i32::from(self.colors))
-            .bits_per_component(8)
+            .bits_per_component(i32::from(self.depth))
             .columns(self.width as i32);
-        image.width(self.width as i32).height(self.height as i32).bits_per_component(8);
+        image.width(self.width as i32).height(self.height as i32).bits_per_component(i32::from(self.depth));
         match self.palette {
             Some(palette) => {
                 // Indices past the palette's end are black, as the PNG decoder draws them.
@@ -346,8 +352,12 @@ fn rows_inflate(data: &[u8], row: u64, rows: u64) -> bool {
     let Some(expected) = row.checked_mul(rows) else {
         return false;
     };
+    valid_stream(data, expected, Some(row))
+}
+
+fn valid_stream(data: &[u8], expected: u64, png_stride: Option<u64>) -> bool {
     let mut inflate = Decompress::new(true);
-    let mut out = vec![0u8; 64 * 1024];
+    let mut out = vec![0u8; expected.min(64 * 1024) as usize];
     loop {
         let (read, written) = (inflate.total_in(), inflate.total_out());
         let Some(input) = usize::try_from(read).ok().and_then(|at| data.get(at..)) else {
@@ -361,12 +371,14 @@ fn rows_inflate(data: &[u8], row: u64, rows: u64) -> bool {
             return false;
         }
         // The filter type starting each row in this piece: None, Sub, Up, Average or Paeth.
-        let mut at = (row - written % row) % row;
-        while at < made {
-            if out[at as usize] > 4 {
-                return false;
+        if let Some(row) = png_stride {
+            let mut at = (row - written % row) % row;
+            while at < made {
+                if out[at as usize] > 4 {
+                    return false;
+                }
+                at += row;
             }
-            at += row;
         }
         match status {
             Status::StreamEnd => return inflate.total_out() == expected && inflate.total_in() == data.len() as u64,
@@ -374,6 +386,58 @@ fn rows_inflate(data: &[u8], row: u64, rows: u64) -> bool {
             _ => {}
         }
     }
+}
+
+fn compress_pixels(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    flate_with(bytes, flate2::Compression::fast())
+}
+
+/// An unpredicted, chunky 8-bit TIFF strip. Verify its exact expanded size
+/// before copying the compressed stream into the PDF.
+fn embed_strip(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref, String> {
+    let (header, data) = bytes.split_at_checked(9).ok_or("Truncated image strip")?;
+    let width = u32::from_le_bytes(header[..4].try_into().unwrap());
+    let height = u32::from_le_bytes(header[4..8].try_into().unwrap());
+    let channels = header[8];
+    let space = match channels {
+        1 => Name(b"DeviceGray"),
+        3 => Name(b"DeviceRGB"),
+        _ => return Err("Invalid image strip channels".into()),
+    };
+    let pixels = u64::from(width) * u64::from(height);
+    // Respect both the TIFF decoder's 64 MP limit and the PDF image byte limit.
+    let max_pixels = (64 * 1024 * 1024).min(MAX_PNG_PIXEL_BYTES / u64::from(channels));
+    if pixels == 0 || pixels > max_pixels || !valid_stream(data, pixels * u64::from(channels), None) {
+        return Err("Invalid image strip data".into());
+    }
+    let id = next.bump();
+    let mut image = pdf.image_xobject(id, data);
+    image.filter(Filter::FlateDecode);
+    image.width(width as i32).height(height as i32).bits_per_component(8).color_space_name(space);
+    Ok(id)
+}
+
+/// The canvas supplies RGB ink and 8-bit coverage (see textMask in exporter.ts).
+/// The color and its soft mask both cover the unit square, independent of resolution.
+fn embed_text_mask(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref, String> {
+    let (header, alpha) = bytes.split_at_checked(11).ok_or("Truncated text mask")?;
+    let width = u32::from_le_bytes(header[..4].try_into().unwrap());
+    let height = u32::from_le_bytes(header[4..8].try_into().unwrap());
+    let count = u64::from(width) * u64::from(height);
+    if count == 0 || count > MAX_PNG_PIXEL_BYTES / 4 || !valid_stream(alpha, count, None) {
+        return Err("Invalid text mask dimensions".into());
+    }
+    let mask = next.bump();
+    let mut coverage = pdf.image_xobject(mask, alpha);
+    coverage.filter(Filter::FlateDecode);
+    coverage.width(width as i32).height(height as i32).bits_per_component(8).color_space().device_gray();
+    drop(coverage);
+
+    let id = next.bump();
+    let mut ink = pdf.image_xobject(id, &header[8..11]);
+    ink.width(1).height(1).bits_per_component(8).color_space().device_rgb();
+    ink.s_mask(mask);
+    Ok(id)
 }
 
 fn embed_png_decoded(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref, String> {
@@ -404,16 +468,16 @@ fn embed_png_decoded(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref,
             alphas.extend_from_slice(alpha);
         }
         if alphas.iter().any(|&byte| byte != 255) {
-            let compressed = flate(&alphas)?;
+            let compressed = compress_pixels(&alphas)?;
             let id = next.bump();
             let mut image = pdf.image_xobject(id, &compressed);
             image.filter(Filter::FlateDecode);
             image.width(width).height(height).bits_per_component(bits).color_space().device_gray();
             mask = Some(id);
         }
-        flate(&colors)?
+        compress_pixels(&colors)?
     } else {
-        flate(pixels)?
+        compress_pixels(pixels)?
     };
     let id = next.bump();
     let mut image = pdf.image_xobject(id, &color_data);
@@ -428,6 +492,7 @@ fn embed_png_decoded(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flate;
 
     fn encode(
         width: u32,
@@ -472,7 +537,8 @@ mod tests {
     fn unfiltered(stream: &lopdf::Stream, bpp: usize) -> Vec<u8> {
         let parms = decode_parms(stream).unwrap();
         let columns = parms.get(b"Columns").unwrap().as_i64().unwrap() as usize;
-        let row = columns * bpp;
+        let bits = parms.get(b"BitsPerComponent").unwrap().as_i64().unwrap() as usize;
+        let row = (columns * bpp * bits).div_ceil(8);
         let mut raw = Vec::new();
         std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&stream.content[..]), &mut raw).unwrap();
         let mut out: Vec<u8> = Vec::new();
@@ -529,6 +595,15 @@ mod tests {
             assert_eq!(decoded.decompressed_content().unwrap(), pixels);
             assert!(out.len() < again.len(), "{} bytes as they are, {} decoded", out.len(), again.len());
         }
+    }
+
+    #[test]
+    fn bilevel_scans_keep_packed_rows_and_padding() {
+        let pixels = [0xaa, 0x80, 0x55, 0x00];
+        let bytes = encode(9, 2, ColorType::Grayscale, png::BitDepth::One, &pixels, |_| {});
+        let (_, stream) = embedded(&bytes, false);
+        assert_eq!(stream.dict.get(b"BitsPerComponent").unwrap().as_i64().unwrap(), 1);
+        assert_eq!(unfiltered(&stream, 1), pixels);
     }
 
     #[test]
