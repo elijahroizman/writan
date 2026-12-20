@@ -1,5 +1,8 @@
 //! Times each phase of opening, drawing and saving a workbook:
 //! `cargo run --release -p office-sheets --example timing -- file.xlsx`.
+//!
+//! With `Sheet!A1=text` after the file, it also times opening as the app does (with the clock),
+//! typing `text` into that cell, undoing it and typing it again.
 use std::time::Instant;
 
 use office_core::{Compiler, Kind};
@@ -9,6 +12,9 @@ use office_sheets::Sheets;
 
 fn main() {
     let path = std::env::args().nth(1).expect("an .xlsx file");
+    if let Some(edit) = std::env::args().nth(2) {
+        return edits(&path, &edit);
+    }
     let bytes: std::sync::Arc<[u8]> = std::fs::read(&path).unwrap().into();
     let mut host = FixedMeasurer::default();
     phases(bytes.clone());
@@ -62,4 +68,30 @@ fn phases(bytes: std::sync::Arc<[u8]>) {
     .unwrap();
     let d = t.elapsed();
     println!("package {a:?} inflate {b:?} hollow {c:?} tokenize-rows {d:?} ({n} rows, {} bytes)", x.len());
+}
+
+/// Opens the workbook as the app does and times typing into one cell, undoing and typing again.
+fn edits(path: &str, edit: &str) {
+    use office_core::model::CellRef;
+    let (target, text) = edit.split_once('=').expect("Sheet!A1=text");
+    let (sheet, cell) = target.rsplit_once('!').expect("Sheet!A1");
+    let bytes = std::fs::read(path).unwrap();
+    let t = Instant::now();
+    let mut v = SheetsView::open_with_now(&bytes, path, Some(46000.5)).unwrap();
+    println!("open {:?}, {} circular", t.elapsed(), v.circular().len());
+    let s = v.sheets().iter().position(|s| s.name == sheet.trim_matches('\'')).expect("a sheet of that name");
+    let at = CellRef::parse(cell).expect("a cell");
+    let before = v.cell_info(s, at).input;
+    let t = Instant::now();
+    v.set_input(s, at, text);
+    println!("edit {:?}, {} circular", t.elapsed(), v.circular().len());
+    let t = Instant::now();
+    v.undo();
+    println!("undo {:?} (back to {before:?})", t.elapsed());
+    let t = Instant::now();
+    v.set_input(s, at, text);
+    println!("edit again {:?}", t.elapsed());
+    let t = Instant::now();
+    let out = v.save().unwrap();
+    println!("save {:?} ({} bytes)", t.elapsed(), out.len());
 }

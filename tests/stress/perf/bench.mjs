@@ -400,6 +400,57 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'model-xlsx') {
+    // A financial model: names, whole-column SUMIFS and whole-row SUMIFS. An edit should work
+    // out only the formulas that read the cell, so a note costs nothing and an input only its
+    // readers.
+    const file = target ?? `${root}generated/model-workbook.xlsx`
+    if (warm) await page.waitForTimeout(3000)
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForFunction(() => window.__sheets, null, { timeout: 60000 })
+    const readyMs = performance.now() - tOpen
+    await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const probe = window.__perfProbe
+      const inputs = e.sheets.findIndex((s) => s.name === 'Inputs')
+      const data = e.sheets.findIndex((s) => s.name === 'Data')
+      const nextTick = () => new Promise((r) => setTimeout(r, 0))
+      const median = (xs) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)]
+      const edits = (sheet, row, col, texts) =>
+        probe.measure(async () => {
+          const runs = []
+          for (const text of texts) {
+            const t = performance.now()
+            e.run({ cmd: 'input', sheet, row, col, text })
+            runs.push(performance.now() - t)
+            await nextTick()
+          }
+          return runs
+        })
+      // A note nothing reads, a named input 9,600 formulas read, and a data cell every total reads.
+      const unrelated = await edits(inputs, 3, 1, ['final', 'draft', 'final', 'draft', 'final'])
+      const input = await edits(inputs, 1, 1, ['1.2', '1.1', '1.2', '1.1', '1.2'])
+      const dataCell = await edits(data, 4, 2, ['500', '211.75', '500', '211.75', '500'])
+      const savePhase = await probe.measure(() => e.save())
+      return {
+        unrelatedEditMedianMs: median(unrelated.result),
+        inputEditMedianMs: median(input.result),
+        dataEditMedianMs: median(dataCell.result),
+        saveMs: savePhase.ms,
+        savedBytes: savePhase.result.byteLength,
+        heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        phases: { unrelatedEdit: unrelated.mainThread, inputEdit: input.mainThread, dataEdit: dataCell.mainThread, save: savePhase.mainThread },
+      }
+    })
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
+    console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'pptx') {
     const file = target ?? `${root}generated/large-deck.pptx`
     if (warm) await page.waitForTimeout(3000)

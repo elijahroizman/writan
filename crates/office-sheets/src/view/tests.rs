@@ -141,7 +141,7 @@ fn setting_the_clock_preserves_imported_formula_caches() {
     let bytes = SheetsView::blank(Kind::Sheets).save().unwrap();
     let mut package = Package::read(&bytes).unwrap();
     let source = format!(
-        r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1"><f>_xlfn.ANCHORARRAY(B1)</f><v>42</v></c><c r="B1"><f>A1*2</f><v>84</v></c><c r="C1"><f>NOW()</f><v>40000</v></c></row></sheetData></worksheet>"#,
+        r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1"><f>_xlfn.NOSUCHFUNCTION(B1)</f><v>42</v></c><c r="B1"><f>A1*2</f><v>84</v></c><c r="C1"><f>NOW()</f><v>40000</v></c></row></sheetData></worksheet>"#,
         ns::X
     );
     package.replace("xl/worksheets/sheet1.xml", source.into_bytes()).unwrap();
@@ -319,13 +319,13 @@ fn formatting_only_edits_skip_recalculation() {
     assert!(v.redo());
     assert_eq!(v.cell_info(0, dependent).display, "30");
 
-    // Formatting an empty cell adds it, which stretches the used range that A:A reads.
+    // Formatting an empty cell leaves it blank: COUNTBLANK counts the whole column as Excel does.
     let blanks = CellRef::new(0, 6);
     v.set_input(0, blanks, "=COUNTBLANK(F:F)");
     let before = v.cell_info(0, blanks).display;
     let far = CellRef::new(9, 5);
     v.format(0, Range { start: far, end: far }, &FormatPatch { bold: Some(true), ..Default::default() });
-    assert_ne!(v.cell_info(0, blanks).display, before, "F10 now counts");
+    assert_eq!(v.cell_info(0, blanks).display, before, "F10 is still blank");
 }
 
 #[test]
@@ -1383,10 +1383,10 @@ fn mixed_paste_recalculates_formulas_without_overwriting_plain_inputs() {
 fn edits_recalculate_like_a_full_pass() {
     let mut v = SheetsView::blank(Kind::Sheets);
     let show = |v: &SheetsView, r: u32, c: u32| v.cell_info(0, CellRef::new(r, c)).display;
-    // A formula of a blank cell is blank to COUNTA, though its stored result is 0.
+    // A formula of a blank cell is 0, as in Excel, so COUNTA counts it.
     v.set_input(0, CellRef::new(0, 0), "=Z1");
     v.set_input(0, CellRef::new(0, 1), "=COUNTA(A1)");
-    assert_eq!(show(&v, 0, 1), "0");
+    assert_eq!(show(&v, 0, 1), "1");
     // A range made of two references (A1):(A3) depends on the cells between them.
     v.set_input(0, CellRef::new(0, 5), "1");
     v.set_input(0, CellRef::new(1, 5), "2");
@@ -1569,7 +1569,8 @@ fn sol_review_excel_regressions() {
         assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "7");
     }
 
-    // Finding #3: Reopening a saved blank formula (=D1) and reading ISBLANK/COUNTA incrementally.
+    // Finding #3: Reopening a saved formula of a blank cell (=D1) and reading ISBLANK/COUNTA
+    // incrementally. A formula cell is never blank in Excel.
     {
         let mut v = SheetsView::blank(Kind::Sheets);
         v.set_input(0, CellRef::new(0, 0), "=D1");
@@ -1577,8 +1578,8 @@ fn sol_review_excel_regressions() {
         let mut reopened = SheetsView::open_with_now(&saved, "blank.xlsx", Some(46000.0)).unwrap();
         reopened.set_input(0, CellRef::new(0, 1), "=ISBLANK(A1)");
         reopened.set_input(0, CellRef::new(0, 2), "=COUNTA(A1)");
-        assert_eq!(reopened.cell_info(0, CellRef::new(0, 1)).display, "TRUE");
-        assert_eq!(reopened.cell_info(0, CellRef::new(0, 2)).display, "0");
+        assert_eq!(reopened.cell_info(0, CellRef::new(0, 1)).display, "FALSE");
+        assert_eq!(reopened.cell_info(0, CellRef::new(0, 2)).display, "1");
     }
 
     // Finding #4: XLOOKUP/XMATCH with FALSE matches a blank cell just like the fallback evaluator.
@@ -1638,7 +1639,7 @@ fn sol_review_excel_regressions() {
         assert!(has_formulas);
         assert!(circular.is_empty(), "progressive prefix column must not report false cycles");
         assert!(
-            !engine.expect("calc engine").may_have_cycles(),
+            engine.expect("calc engine").cycle_keys().is_none(),
             "5000-row acyclic prefix column must be proven acyclic statically without budget exhaustion"
         );
     }
@@ -1685,9 +1686,10 @@ fn sol_review_excel_regressions() {
         );
         let bytes = office_core::write(&doc, Kind::Sheets).unwrap();
         let mut v = SheetsView::open_with_now(&bytes, "open_isblank.xlsx", Some(46000.0)).unwrap();
-        assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "TRUE");
+        // A formula cell is never blank in Excel, whatever it comes to.
+        assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "FALSE");
         v.set_input(0, CellRef::new(0, 2), "=ISBLANK(A1)");
-        assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "TRUE");
+        assert_eq!(v.cell_info(0, CellRef::new(0, 2)).display, "FALSE");
     }
 
     // Final check: single-cell return/sum references in XLOOKUP, SUMIF, and AVERAGEIF keep working.
@@ -1886,4 +1888,152 @@ fn a_kept_formula_has_a_corner_mark() {
     assert_eq!(marks(&mut view, &mut host), 0);
     view.set_input(0, CellRef::parse("A1").unwrap(), "2");
     assert_eq!(marks(&mut view, &mut host), 1);
+}
+
+/// Like the PBO budget's DataQ sheet: quarterly figures, each under its year in row 2, then a
+/// column per year adding up its quarters with a whole-row SUMIFS that includes its own cell.
+/// The years come from a 250-step chain in row 7, so working out the first total goes too deep
+/// and is worked out again; the attempt cut short saw an empty year, which picks the total's
+/// own blank cell in row 2. Excel works it out, and it isn't circular.
+#[test]
+fn a_whole_row_sumifs_that_never_picks_its_own_cell_is_not_circular() {
+    const LOOP: &str = r#"<row r="9"><c r="A9"><f>A9+1</f><v>0</v></c></row>"#;
+    let years = 250u32;
+    let col = |c: u32| CellRef::column_name(c);
+    let (mut r1, mut r2, mut r6) = (String::new(), String::new(), String::new());
+    for q in 0..years * 4 {
+        let year = 2000 + q / 4;
+        r2.push_str(&format!(r#"<c r="{}2"><v>{year}</v></c>"#, col(q)));
+        r6.push_str(&format!(r#"<c r="{}6"><v>{}</v></c>"#, col(q), q + 1));
+    }
+    for y in 0..years {
+        let c = years * 4 + y;
+        // The last year is typed in; each other year is the one after it less one, so working
+        // out the first goes 250 formulas deep.
+        if y == years - 1 {
+            r1.push_str(&format!(r#"<c r="{}7"><v>{}</v></c>"#, col(c), 2000 + y));
+        } else {
+            r1.push_str(&format!(r#"<c r="{}7"><f>{}7-1</f><v>{}</v></c>"#, col(c), col(c + 1), 2000 + y));
+        }
+        // The four quarters of year y hold 4y+1 .. 4y+4.
+        let total = 16 * y + 10;
+        r6.push_str(&format!(r#"<c r="{0}6"><f>SUMIFS(6:6,$2:$2,{0}$7)</f><v>{total}</v></c>"#, col(c)));
+    }
+    let bytes = workbook_with(&format!(r#"<row r="2">{r2}</row><row r="6">{r6}</row><row r="7">{r1}</row>{LOOP}"#));
+    let mut view = SheetsView::open_with_now(&bytes, "dataq.xlsx", Some(46000.5)).unwrap();
+    // A9 refers to itself, so the pass that finds loops runs; it finds only that one.
+    let only_a9 = vec![(0, CellRef::parse("A9").unwrap())];
+    assert_eq!(view.circular(), only_a9);
+    let last = CellRef::new(5, years * 5 - 1);
+    assert_eq!(number(&view, &last.to_string()), Value::Number(f64::from(16 * (years - 1) + 10)));
+
+    // Changing a quarter works out its year's total and nothing turns circular.
+    view.set_input(0, CellRef::new(5, (years - 1) * 4), "1000");
+    assert_eq!(view.circular(), only_a9);
+    assert_eq!(number(&view, &last.to_string()), Value::Number(f64::from(16 * (years - 1) + 10 - ((years - 1) * 4 + 1) + 1000)));
+    // So does the year chain: moving the last year moves every year before it.
+    view.set_input(0, CellRef::new(6, years * 5 - 1), &(2000 + years - 2).to_string());
+    assert_eq!(view.circular(), only_a9);
+    assert_eq!(number(&view, &last.to_string()), Value::Number(f64::from(16 * (years - 2) + 10)));
+    view.undo();
+    view.undo();
+    assert_eq!(number(&view, &last.to_string()), Value::Number(f64::from(16 * (years - 1) + 10)));
+}
+
+/// [`workbook_with`], with defined names (`name`, formula) in the workbook.
+fn workbook_with_names(rows: &str, names: &[(&str, &str)]) -> Vec<u8> {
+    let bytes = workbook_with(rows);
+    let mut package = Package::read(&bytes).unwrap();
+    let book = String::from_utf8(package.part("xl/workbook.xml").unwrap().to_vec()).unwrap();
+    let defined: String = names.iter().map(|(n, f)| format!(r#"<definedName name="{n}">{f}</definedName>"#)).collect();
+    let book = book.replacen("</sheets>", &format!("</sheets><definedNames>{defined}</definedNames>"), 1);
+    package.replace("xl/workbook.xml", book.into_bytes()).unwrap();
+    package.to_bytes().unwrap()
+}
+
+#[test]
+fn an_edit_works_out_only_the_formulas_that_read_it() {
+    // Each formula's stored result is off by 1000, so one worked out again shows it.
+    let bytes = workbook_with_names(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>5</v></c><c r="C1"><f>Rate*2</f><v>1010</v></c><c r="D1"><f>SUM(A:A)</f><v>1003</v></c><c r="E1"><f>SUM((A1:A2,B1))</f><v>1008</v></c><c r="F1"><f>ROWS(A:A)</f><v>1002</v></c></row><row r="2"><c r="A2"><v>2</v></c></row>"#,
+        &[("Rate", "Sheet1!$B$1")],
+    );
+    let mut view = SheetsView::open_with_now(&bytes, "deps.xlsx", Some(46000.5)).unwrap();
+    // B2 is outside every range those formulas read, and inside the sheet's used area.
+    view.set_input(0, CellRef::parse("B2").unwrap(), "9");
+    assert_eq!(number(&view, "C1"), Value::Number(1010.0), "a name's formula waits for its cells");
+    assert_eq!(number(&view, "D1"), Value::Number(1003.0), "a whole column's formula waits for its column");
+    assert_eq!(number(&view, "E1"), Value::Number(1008.0), "a union's formula waits for its ranges");
+
+    view.set_input(0, CellRef::parse("B1").unwrap(), "6");
+    assert_eq!(number(&view, "C1"), Value::Number(12.0), "changing the name's cell works it out");
+    assert_eq!(number(&view, "E1"), Value::Number(9.0), "and the union, which reads B1");
+    assert_eq!(number(&view, "D1"), Value::Number(1003.0));
+    view.set_input(0, CellRef::parse("A5").unwrap(), "4");
+    assert_eq!(number(&view, "D1"), Value::Number(7.0), "a cell in the column works out its sum");
+    assert_eq!(number(&view, "F1"), Value::Number(1_048_576.0), "and ROWS(A:A), which reads it, as the sheet's height");
+}
+
+#[test]
+fn a_volatile_formula_is_worked_out_on_every_edit() {
+    let bytes = workbook_with(r#"<row r="1"><c r="A1"><f>NOW()</f><v>1</v></c></row>"#);
+    let mut view = SheetsView::open_with_now(&bytes, "volatile.xlsx", Some(46000.5)).unwrap();
+    view.set_input(0, CellRef::parse("H9").unwrap(), "1");
+    assert_eq!(number(&view, "A1"), Value::Number(46000.5));
+}
+
+/// Dynamic arrays as Excel 365 saves them: B1 spills A1:A3 into B1:B3, and C1 spills twice
+/// B1's spill (`B1#`). Only the formula cells hold formulas; the cells they fill hold values.
+#[test]
+fn dynamic_arrays_fill_their_cells_and_spill_references_read_them() {
+    let bytes = workbook_with(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1" cm="1"><f t="array" ref="B1:B3">A1:A3</f><v>1</v></c><c r="C1" cm="1"><f t="array" ref="C1:C3">_xlfn.ANCHORARRAY($B1)*2</f><v>2</v></c><c r="D1"><f>SUM(C1:C3)</f><v>12</v></c><c r="E1"><f>B2+C3</f><v>8</v></c></row><row r="2"><c r="A2"><v>2</v></c><c r="B2"><v>2</v></c><c r="C2"><v>4</v></c></row><row r="3"><c r="A3"><v>3</v></c><c r="B3"><v>3</v></c><c r="C3"><v>6</v></c></row>"#,
+    );
+    let mut doc = office_core::Compiler::new().with_layer(crate::Sheets).read(&bytes, Some("s.xlsx")).unwrap();
+    crate::recalculate_raw(&mut doc, None);
+    let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+    let v = |a: &str| sheets[0].value(CellRef::parse(a).unwrap()).clone();
+    assert_eq!((v("B2"), v("C3"), v("D1"), v("E1")), (Value::Number(2.0), Value::Number(6.0), Value::Number(12.0), Value::Number(8.0)));
+    let mut view = SheetsView::open_with_now(&bytes, "s.xlsx", Some(46000.5)).unwrap();
+    view.set_input(0, CellRef::parse("A3").unwrap(), "10");
+    assert_eq!(
+        (number(&view, "B3"), number(&view, "C3"), number(&view, "D1"), number(&view, "E1")),
+        (Value::Number(10.0), Value::Number(20.0), Value::Number(26.0), Value::Number(22.0))
+    );
+    assert!(view.undo());
+    assert_eq!(
+        (number(&view, "B3"), number(&view, "C3"), number(&view, "D1"), number(&view, "E1")),
+        (Value::Number(3.0), Value::Number(6.0), Value::Number(12.0), Value::Number(8.0))
+    );
+    // Saved, the filled cells keep their values and the formula its range.
+    let xml = sheet_xml(&view.save().unwrap(), "xl/worksheets/sheet1.xml");
+    assert!(xml.contains(r#"<f t="array" ref="C1:C3">_xlfn.ANCHORARRAY($B1)*2</f>"#), "{xml}");
+    assert!(xml.contains(r#"<c r="C3"><v>6</v></c>"#), "{xml}");
+}
+
+#[test]
+fn a_workbooks_own_date_formats_give_its_date_order() {
+    let bytes = workbook_with(r#"<row r="1"><c r="A1"><v>26</v></c><c r="B1"><f>("20/09/20"&amp;A1)-1</f><v>0</v></c></row>"#);
+    let mut package = Package::read(&bytes).unwrap();
+    let styles = String::from_utf8(package.part("xl/styles.xml").unwrap().to_vec()).unwrap();
+    let styles = styles.replacen("<fonts", r#"<numFmts count="1"><numFmt numFmtId="181" formatCode="dd/mm/yy;@"/></numFmts><fonts"#, 1);
+    package.replace("xl/styles.xml", styles.into_bytes()).unwrap();
+    let mut view = SheetsView::open_with_now(&package.to_bytes().unwrap(), "au.xlsx", Some(46000.5)).unwrap();
+    // The computer says month first, but the workbook's own formats say day first.
+    view.set_date_order(crate::eval::DateOrder::Mdy);
+    view.set_input(0, CellRef::parse("A1").unwrap(), "27");
+    assert_eq!(view.cell_info(0, CellRef::parse("B1").unwrap()).display, "46649");
+}
+
+/// A spilling formula whose last operation is an addition, as LONGRUN MT!BN75 in the PBO model.
+#[test]
+fn a_spilling_sum_fills_every_cell() {
+    let bytes = workbook_with(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c><c r="C1"><v>3</v></c></row><row r="2"><c r="A2"><v>10</v></c><c r="B2" cm="1"><f t="array" ref="B2:C2">(D2-A2)/5*B$1:C$1+A2</f><v>0</v></c><c r="C2"><v>0</v></c><c r="D2"><v>20</v></c></row>"#,
+    );
+    let mut doc = office_core::Compiler::new().with_layer(crate::Sheets).read(&bytes, Some("s.xlsx")).unwrap();
+    crate::recalculate_raw(&mut doc, None);
+    let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+    let v = |a: &str| sheets[0].value(CellRef::parse(a).unwrap()).clone();
+    assert_eq!((v("B2"), v("C2")), (Value::Number(14.0), Value::Number(16.0)));
 }

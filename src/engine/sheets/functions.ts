@@ -8,7 +8,7 @@ export interface SheetFunction {
   args: string[]
   /** What it gives, in a short sentence. */
   about: string
-  group: 'Maths' | 'Statistics' | 'Logic' | 'Text' | 'Lookup' | 'Date and time' | 'Information'
+  group: 'Maths' | 'Statistics' | 'Logic' | 'Text' | 'Lookup' | 'Date and time' | 'Information' | 'Finance'
 }
 
 const f = (group: SheetFunction['group'], name: string, args: string[], about: string): SheetFunction => ({ name, args, about, group })
@@ -158,6 +158,36 @@ export const FUNCTIONS: SheetFunction[] = [
   f('Date and time', 'WEEKNUM', ['serial_number', '[return_type]'], 'The week number of a date.'),
   f('Date and time', 'DATEVALUE', ['date_text'], 'Converts date text to a date serial number.'),
   f('Date and time', 'TIMEVALUE', ['time_text'], 'Converts time text to a fraction of a day.'),
+  f('Date and time', 'YEARFRAC', ['start_date', 'end_date', '[basis]'], 'The fraction of a year between two dates.'),
+  f('Lookup', 'OFFSET', ['reference', 'rows', 'cols', '[height]', '[width]'], 'A range moved and resized from another.'),
+  f('Lookup', 'INDIRECT', ['ref_text', '[a1]'], 'The range a piece of text names.'),
+  f('Lookup', 'ROW', ['[reference]'], 'The row number of a cell.'),
+  f('Lookup', 'COLUMN', ['[reference]'], 'The column number of a cell.'),
+  f('Lookup', 'TRANSPOSE', ['array'], 'Turns rows into columns and columns into rows.'),
+  f('Lookup', 'SORT', ['array', '[sort_index]', '[sort_order]', '[by_col]'], 'The rows of a range in order.'),
+  f('Finance', 'NPV', ['rate', 'value1', '[value2]', '…'], 'The net present value of payments at regular intervals.'),
+  f('Finance', 'IRR', ['values', '[guess]'], 'The internal rate of return of regular payments.'),
+  f('Finance', 'XNPV', ['rate', 'values', 'dates'], 'The net present value of payments on given dates.'),
+  f('Finance', 'XIRR', ['values', 'dates', '[guess]'], 'The internal rate of return of payments on given dates.'),
+  f('Finance', 'PMT', ['rate', 'nper', 'pv', '[fv]', '[type]'], 'The payment each period for a loan.'),
+  f('Finance', 'PV', ['rate', 'nper', 'pmt', '[fv]', '[type]'], 'The present value of regular payments.'),
+  f('Finance', 'FV', ['rate', 'nper', 'pmt', '[pv]', '[type]'], 'The future value of regular payments.'),
+  f('Finance', 'NPER', ['rate', 'pmt', 'pv', '[fv]', '[type]'], 'The number of periods to pay off a loan.'),
+  f('Finance', 'RATE', ['nper', 'pmt', 'pv', '[fv]', '[type]', '[guess]'], 'The interest rate per period of a loan.'),
+  f('Finance', 'IPMT', ['rate', 'per', 'nper', 'pv', '[fv]', '[type]'], 'The interest part of one payment.'),
+  f('Finance', 'PPMT', ['rate', 'per', 'nper', 'pv', '[fv]', '[type]'], 'The principal part of one payment.'),
+  f('Statistics', 'PERCENTILE', ['array', 'k'], 'The k-th percentile, k from 0 to 1.'),
+  f('Statistics', 'PERCENTILE.INC', ['array', 'k'], 'The k-th percentile, k from 0 to 1.'),
+  f('Statistics', 'PERCENTILE.EXC', ['array', 'k'], 'The k-th percentile, k strictly between 0 and 1.'),
+  f('Statistics', 'QUARTILE', ['array', 'quart'], 'A quartile, 0 (minimum) to 4 (maximum).'),
+  f('Statistics', 'QUARTILE.INC', ['array', 'quart'], 'A quartile, 0 (minimum) to 4 (maximum).'),
+  f('Statistics', 'QUARTILE.EXC', ['array', 'quart'], 'A quartile, 1 to 3, leaving out the ends.'),
+  f('Statistics', 'GEOMEAN', ['number1', '[number2]', '…'], 'The geometric mean of positive numbers.'),
+  f('Statistics', 'TREND', ["known_y's", "[known_x's]", "[new_x's]", '[const]'], 'Values along the straight line that best fits the data.'),
+  f('Statistics', 'SLOPE', ["known_y's", "known_x's"], 'The slope of the straight line that best fits the data.'),
+  f('Statistics', 'INTERCEPT', ["known_y's", "known_x's"], 'Where the best-fitting straight line crosses the y axis.'),
+  f('Statistics', 'FORECAST', ['x', "known_y's", "known_x's"], 'A value on the best-fitting straight line.'),
+  f('Statistics', 'FORECAST.LINEAR', ['x', "known_y's", "known_x's"], 'A value on the best-fitting straight line.'),
 ]
 
 /** Functions people reach for first, shown when nothing's typed yet. */

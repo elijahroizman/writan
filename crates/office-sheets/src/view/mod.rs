@@ -438,6 +438,12 @@ impl SheetsView {
         self.grid_revision
     }
 
+    /// The order this computer writes dates in, for reading text such as `20/09/2026` as a
+    /// date in formulas, when the workbook's own date formats don't say.
+    pub fn set_date_order(&mut self, order: crate::eval::DateOrder) {
+        crate::excel_mut(&mut self.doc).locale_date_order = Some(order);
+    }
+
     /// Sets what NOW() and TODAY() give, and works out the formulas that have no result yet.
     /// Opening a file must keep its cached results: our evaluator cannot reproduce every
     /// formula Excel supports.
@@ -462,12 +468,9 @@ impl SheetsView {
             self.calc = Some(engine);
         }
         let calc = self.calc.as_ref().unwrap();
-        self.circular = if calc.may_have_cycles() {
-            let mut all_keys: Vec<crate::CellKey> = calc.parsed.keys().copied().collect();
-            all_keys.sort_unstable();
-            crate::evaluate_parsed(&self.doc, self.now, &calc.parsed, &all_keys, Some(&calc.tables))
-        } else {
-            Vec::new()
+        self.circular = match calc.cycle_keys() {
+            Some(keys) => crate::evaluate_parsed(&self.doc, self.now, &calc.parsed, keys, Some(&calc.tables)),
+            None => Vec::new(),
         };
         let mut zeroed = false;
         if let Body::Workbook { sheets } = &mut self.doc.body {

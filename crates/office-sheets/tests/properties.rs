@@ -298,13 +298,8 @@ proptest! {
         sheets[0].cell_mut(target_cell).formula = Some(Box::new(format!("MATCH(Z1,{range},0)")));
         office_sheets::recalculate(&mut doc, None);
 
-        let expected = slots.iter().position(|&s| {
-            if query_kind <= 1 {
-                s <= 1
-            } else {
-                s == query_kind
-            }
-        });
+        // A blank to look for matches nothing in Excel, blank cells included.
+        let expected = if query_kind <= 1 { None } else { slots.iter().position(|&s| s == query_kind) };
         let Body::Workbook { sheets } = &doc.body else { unreachable!() };
         let got = sheets[0].value(target_cell);
         match expected {

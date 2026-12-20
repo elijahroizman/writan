@@ -580,6 +580,11 @@ impl StyleSheet {
     }
 
     /// The format code for a number format id: the workbook's own, or a built-in.
+    /// The workbook's own number formats' codes (not the built-in ones).
+    pub fn custom_number_formats(&self) -> impl Iterator<Item = &str> {
+        self.num_fmts.iter().map(|(_, code)| code.as_str())
+    }
+
     pub fn number_format(&self, id: u32) -> &str {
         self.num_fmts.iter().find(|(i, _)| *i == id).map(|(_, c)| c.as_str()).or_else(|| builtin(id)).unwrap_or("General")
     }
