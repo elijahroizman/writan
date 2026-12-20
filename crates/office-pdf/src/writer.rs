@@ -46,6 +46,14 @@ struct ParsedStyle {
     color: Color,
 }
 
+struct TextRun<'a> {
+    text: &'a str,
+    bounds: [f64; 3],
+    spacing: f64,
+    rtl: bool,
+    invisible: bool,
+}
+
 fn render_document_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str> + Ord, VF: AsRef<[u8]>>(
     input: &PdfDocumentInput,
     media: &HashMap<KM, VM>,
@@ -75,7 +83,7 @@ fn render_document_to_pdf_with<KM: Borrow<str>, VM: AsRef<[u8]>, KF: Borrow<str>
             clip_rect(&mut drawing.content, clip);
         }
         if let Some(bytes) = sheet_page(index)? {
-            engine.draw_sheet_page(&mut drawing, &bytes, &input.styles, &specs, transform)?;
+            engine.draw_sheet_page(&mut drawing, &bytes, &input.styles, &specs)?;
         } else {
             engine.draw_items(&mut drawing, &page.items, &input.styles, &specs, transform)?;
         }
@@ -325,7 +333,6 @@ impl<'a> Engine<'a> {
         mut bytes: &[u8],
         styles: &[PaintStyleInput],
         specs: &[ParsedStyle],
-        transform: Matrix,
     ) -> Result<(), String> {
         fn take<'a>(rest: &mut &'a [u8], n: usize) -> Result<&'a [u8], String> {
             let (head, tail) = rest.split_at_checked(n).ok_or("Truncated sheet page record")?;
@@ -339,39 +346,109 @@ impl<'a> Engine<'a> {
             }
             Ok(out)
         }
+        let mut grid = false;
+        // Isolate the page once. Ordinary opaque cells only change the fill and text state.
+        drawing.content.save_state();
         while !bytes.is_empty() {
             let tag = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().unwrap());
             if tag == u32::MAX {
-                let [x1, y1, x2, y2] = f64s(&mut bytes)?;
-                let line = PaintItemInput::Line { x1, y1, x2, y2, color: "#e1e1e1".into(), w: 1., dash: None };
-                self.draw_items(drawing, &[line], styles, specs, transform)?;
+                let coords = f64s(&mut bytes)?;
+                valid_coords(coords)?;
+                if !grid {
+                    drawing.content.save_state();
+                    let grey = 225. / 255.;
+                    drawing.content.set_stroke_rgb(grey, grey, grey).set_line_width(1.);
+                    grid = true;
+                }
+                let [x1, y1, x2, y2] = coords.map(|v| v as f32);
+                drawing.content.move_to(x1, y1).line_to(x2, y2);
                 continue;
+            }
+            if grid {
+                drawing.content.stroke().restore_state();
+                grid = false;
             }
             let [x, y, w, h, tx, ty, tw] = f64s(&mut bytes)?;
             let len = u32::from_le_bytes(take(&mut bytes, 4)?.try_into().unwrap()) as usize;
             let text = std::str::from_utf8(take(&mut bytes, len)?).map_err(|_| "Invalid UTF-8 in sheet page record")?;
             valid_coords([x, y, w, h, tx, ty, tw])?;
-            let item = PaintItemInput::Text {
-                x: tx,
-                y: ty,
-                w: tw,
-                s: tag as usize,
-                text: text.into(),
-                ws: None,
-                link: None,
-                rtl: false,
-                invisible: false,
-            };
-            // What a zero-rotation, unflipped clipping group does in draw_items.
-            let local = Matrix::translate(x, y);
-            drawing.content.save_state();
-            local.apply(&mut drawing.content);
-            clip_rect(&mut drawing.content, [0., 0., w, h]);
-            let result = self.draw_items(drawing, &[item], styles, specs, transform.then_local(local));
-            drawing.content.restore_state();
-            result?;
+            let style = styles.get(tag as usize).ok_or_else(|| format!("Unknown PDF paint style {tag}"))?;
+            let run = TextRun { text, bounds: [x + tx, y + ty, tw], spacing: 0., rtl: false, invisible: false };
+            self.draw_text(drawing, run, style, &specs[tag as usize], Some([x, y, w, h]))?;
         }
+        if grid {
+            drawing.content.stroke().restore_state();
+        }
+        drawing.content.restore_state();
         Ok(())
+    }
+
+    fn draw_text(
+        &mut self,
+        drawing: &mut PageDrawing,
+        run: TextRun<'_>,
+        style: &PaintStyleInput,
+        parsed: &ParsedStyle,
+        cell: Option<[f64; 4]>,
+    ) -> Result<[f64; 4], String> {
+        let TextRun { text, bounds: [x, y, w], spacing, rtl, invisible } = run;
+        valid_coords([x, y, w, spacing, style.shift.unwrap_or(0.), style.ascent.unwrap_or(0.), style.descent.unwrap_or(0.)])?;
+        let spec = &parsed.font;
+        let color = parsed.color;
+        let shaped = self.fonts.shape(text, spec, Some(rtl), style.small_caps, spacing)?;
+        let baseline = y - style.shift.unwrap_or(0.);
+        let ascent = style.ascent.unwrap_or(shaped.ascent);
+        let descent = style.descent.unwrap_or(shaped.descent);
+        let width = if w > 0. { w } else { shaped.width };
+        let rect = [x, baseline - ascent, width, ascent + descent];
+        let (draw_x, sx) = if w > 0. && shaped.width > w * 1.005 {
+            (x, (w / shaped.width).max(0.5))
+        } else if rtl && shaped.width > 0. && w - shaped.width > 0.5 {
+            (x + (w - shaped.width), 1.)
+        } else {
+            (x, 1.)
+        };
+        // A short resized row can cut through the glyphs even when the width fits.
+        let clip = cell.filter(|&[cx, cy, cw, ch]| {
+            x < cx || x + width.max(shaped.width * sx) > cx + cw || baseline - ascent < cy || baseline + descent > cy + ch
+        });
+        let isolate = cell.is_none() || clip.is_some() || color.alpha() != 1. || style.decoration.is_some();
+        if isolate {
+            drawing.content.save_state();
+        }
+        if let Some(clip) = clip {
+            clip_rect(&mut drawing.content, clip);
+        }
+        if !invisible {
+            self.draw_rect(drawing, rect, style.background.as_deref())?;
+        }
+        if invisible || color.alpha() > 0. {
+            if !invisible {
+                if cell.is_some() && color.alpha() == 1. && style.decoration.is_none() {
+                    fill_rgb(&mut drawing.content, color);
+                } else {
+                    self.path_style(drawing, Some(color), Some(color), spec.size / 16., None);
+                }
+            }
+            drawing.content.begin_text();
+            if invisible {
+                drawing.content.set_text_rendering_mode(TextRenderingMode::Invisible);
+            }
+            shaped.write(&mut drawing.content, &self.font_names, [draw_x, baseline], [sx, 1.]);
+            drawing.content.end_text();
+            if color.alpha() > 0. {
+                if let Some(decoration) = &style.decoration {
+                    if invisible {
+                        self.path_style(drawing, Some(color), Some(color), spec.size / 16., None);
+                    }
+                    draw_decoration(&mut drawing.content, [x, baseline, width, spec.size], decoration);
+                }
+            }
+        }
+        if isolate {
+            drawing.content.restore_state();
+        }
+        Ok(rect)
     }
 
     fn draw_items(
@@ -451,58 +528,8 @@ impl<'a> Engine<'a> {
                 }
                 PaintItemInput::Text { x, y, w, s, text, ws, link, rtl, invisible } => {
                     let style = styles.get(*s).ok_or_else(|| format!("Unknown PDF paint style {s}"))?;
-                    valid_coords([
-                        *x,
-                        *y,
-                        *w,
-                        ws.unwrap_or(0.),
-                        style.shift.unwrap_or(0.),
-                        style.ascent.unwrap_or(0.),
-                        style.descent.unwrap_or(0.),
-                    ])?;
-                    let ParsedStyle { font: spec, color } = &specs[*s];
-                    let color = *color;
-                    let shaped = self.fonts.shape(text, spec, Some(*rtl), style.small_caps, ws.unwrap_or(0.))?;
-                    let baseline = y - style.shift.unwrap_or(0.);
-                    let ascent = style.ascent.unwrap_or(shaped.ascent);
-                    let descent = style.descent.unwrap_or(shaped.descent);
-                    let width = if *w > 0. { *w } else { shaped.width };
-                    let rect = [*x, baseline - ascent, width, ascent + descent];
-                    if !*invisible {
-                        self.draw_rect(drawing, rect, style.background.as_deref())?;
-                    }
-                    if *invisible || color.alpha() > 0. {
-                        let (draw_x, sx) = if *w > 0. && shaped.width > 0. {
-                            if shaped.width > *w * 1.005 {
-                                (*x, (*w / shaped.width).max(0.5))
-                            } else if *rtl && (*w - shaped.width) > 0.5 {
-                                (*x + (*w - shaped.width), 1.0)
-                            } else {
-                                (*x, 1.0)
-                            }
-                        } else {
-                            (*x, 1.0)
-                        };
-                        drawing.content.save_state();
-                        if !*invisible {
-                            self.path_style(drawing, Some(color), Some(color), spec.size / 16., None);
-                        }
-                        drawing.content.begin_text();
-                        if *invisible {
-                            drawing.content.set_text_rendering_mode(TextRenderingMode::Invisible);
-                        }
-                        shaped.write(&mut drawing.content, &self.font_names, [draw_x, baseline], [sx, 1.]);
-                        drawing.content.end_text();
-                        if color.alpha() > 0. {
-                            if let Some(decoration) = &style.decoration {
-                                if *invisible {
-                                    self.path_style(drawing, Some(color), Some(color), spec.size / 16., None);
-                                }
-                                draw_decoration(&mut drawing.content, [*x, baseline, width, spec.size], decoration);
-                            }
-                        }
-                        drawing.content.restore_state();
-                    }
+                    let run = TextRun { text, bounds: [*x, *y, *w], spacing: ws.unwrap_or(0.), rtl: *rtl, invisible: *invisible };
+                    let rect = self.draw_text(drawing, run, style, &specs[*s], None)?;
                     if let Some(uri) = link.as_deref().filter(|uri| safe_uri(uri)) {
                         self.link(drawing, transform, rect, uri);
                     }

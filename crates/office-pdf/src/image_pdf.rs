@@ -8,7 +8,7 @@ use pdf_writer::types::Predictor;
 use pdf_writer::{Filter, Name, Pdf, Ref};
 use png::{ColorType, Transformations};
 
-use crate::flate;
+use crate::flate_with;
 use crate::fonts::FontStore;
 use crate::model::{ImagePdfPageInput, PdfMetadata};
 use crate::ocr_layer::write_words;
@@ -69,6 +69,8 @@ fn is_png(bytes: &[u8]) -> bool {
 pub(crate) fn embed(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<(Ref, u8), String> {
     if is_png(bytes) {
         Ok((embed_png(pdf, next, bytes)?, 1))
+    } else if let Some(mask) = bytes.strip_prefix(b"WAM1") {
+        Ok((embed_text_mask(pdf, next, mask)?, 1))
     } else if bytes.starts_with(&[0xff, 0xd8]) {
         Ok((embed_jpeg(pdf, next, bytes)?, jpeg_exif_orientation(bytes)))
     } else {
@@ -346,8 +348,12 @@ fn rows_inflate(data: &[u8], row: u64, rows: u64) -> bool {
     let Some(expected) = row.checked_mul(rows) else {
         return false;
     };
+    valid_stream(data, expected, Some(row))
+}
+
+fn valid_stream(data: &[u8], expected: u64, png_stride: Option<u64>) -> bool {
     let mut inflate = Decompress::new(true);
-    let mut out = vec![0u8; 64 * 1024];
+    let mut out = vec![0u8; expected.min(64 * 1024) as usize];
     loop {
         let (read, written) = (inflate.total_in(), inflate.total_out());
         let Some(input) = usize::try_from(read).ok().and_then(|at| data.get(at..)) else {
@@ -361,12 +367,14 @@ fn rows_inflate(data: &[u8], row: u64, rows: u64) -> bool {
             return false;
         }
         // The filter type starting each row in this piece: None, Sub, Up, Average or Paeth.
-        let mut at = (row - written % row) % row;
-        while at < made {
-            if out[at as usize] > 4 {
-                return false;
+        if let Some(row) = png_stride {
+            let mut at = (row - written % row) % row;
+            while at < made {
+                if out[at as usize] > 4 {
+                    return false;
+                }
+                at += row;
             }
-            at += row;
         }
         match status {
             Status::StreamEnd => return inflate.total_out() == expected && inflate.total_in() == data.len() as u64,
@@ -374,6 +382,33 @@ fn rows_inflate(data: &[u8], row: u64, rows: u64) -> bool {
             _ => {}
         }
     }
+}
+
+fn compress_pixels(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    flate_with(bytes, flate2::Compression::fast())
+}
+
+/// The canvas supplies RGB ink and 8-bit coverage (see textMask in exporter.ts).
+/// The color and its soft mask both cover the unit square, independent of resolution.
+fn embed_text_mask(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref, String> {
+    let (header, alpha) = bytes.split_at_checked(11).ok_or("Truncated text mask")?;
+    let width = u32::from_le_bytes(header[..4].try_into().unwrap());
+    let height = u32::from_le_bytes(header[4..8].try_into().unwrap());
+    let count = u64::from(width) * u64::from(height);
+    if count == 0 || count > MAX_PNG_PIXEL_BYTES / 4 || !valid_stream(alpha, count, None) {
+        return Err("Invalid text mask dimensions".into());
+    }
+    let mask = next.bump();
+    let mut coverage = pdf.image_xobject(mask, alpha);
+    coverage.filter(Filter::FlateDecode);
+    coverage.width(width as i32).height(height as i32).bits_per_component(8).color_space().device_gray();
+    drop(coverage);
+
+    let id = next.bump();
+    let mut ink = pdf.image_xobject(id, &header[8..11]);
+    ink.width(1).height(1).bits_per_component(8).color_space().device_rgb();
+    ink.s_mask(mask);
+    Ok(id)
 }
 
 fn embed_png_decoded(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref, String> {
@@ -404,16 +439,16 @@ fn embed_png_decoded(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref,
             alphas.extend_from_slice(alpha);
         }
         if alphas.iter().any(|&byte| byte != 255) {
-            let compressed = flate(&alphas)?;
+            let compressed = compress_pixels(&alphas)?;
             let id = next.bump();
             let mut image = pdf.image_xobject(id, &compressed);
             image.filter(Filter::FlateDecode);
             image.width(width).height(height).bits_per_component(bits).color_space().device_gray();
             mask = Some(id);
         }
-        flate(&colors)?
+        compress_pixels(&colors)?
     } else {
-        flate(pixels)?
+        compress_pixels(pixels)?
     };
     let id = next.bump();
     let mut image = pdf.image_xobject(id, &color_data);
@@ -428,6 +463,7 @@ fn embed_png_decoded(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flate;
 
     fn encode(
         width: u32,
