@@ -202,31 +202,21 @@
 
 ; One click, as in other apps' installers: opening the installer installs Writan
 ; with only a progress window and then opens it. Tauri's template has this as
-; its passive mode, /P, which the updater uses. Its .onInit reads /P into
-; $PassiveMode and then inserts SetContext, so this SetContext, Tauri's own
-; (utils.nsh) plus one line, makes every install passive. un.onInit reads /P
-; after SetContext, so a manual uninstall keeps its pages.
-!macroundef SetContext
-!macro SetContext
-  !if "${INSTALLMODE}" == "currentUser"
-    SetShellVarContext current
-  !else if "${INSTALLMODE}" == "perMachine"
-    SetShellVarContext all
-  !endif
+; its passive mode, /P, which the updater uses, and reads /P into $PassiveMode in
+; .onInit. The template includes this file before it declares $PassiveMode or
+; defines its own macros, so this can't replace one of them. MUI2 calls
+; WritanOneClick from .onGUIInit instead, after .onInit and before the first
+; page, and it makes every install passive. A silent install has no GUI and stays
+; silent. The uninstaller has its own GUI init, so a manual uninstall keeps its
+; pages.
+!define MUI_CUSTOMFUNCTION_GUIINIT WritanOneClick
 
-  ${If} ${RunningX64}
-    !if "${ARCH}" == "x64"
-      SetRegView 64
-    !else if "${ARCH}" == "arm64"
-      SetRegView 64
-    !else
-      SetRegView 32
-    !endif
-  ${EndIf}
-
-  !ifndef __UNINSTALL__
+; The template inserts this hook between its pages, after it declares
+; $PassiveMode, which WritanOneClick sets.
+!macro NSIS_HOOK_PREFINISHPAGE
+  Function WritanOneClick
     StrCpy $PassiveMode 1
-  !endif
+  FunctionEnd
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
@@ -239,7 +229,7 @@
     StrCpy $INSTDIR $0
     SetOutPath $INSTDIR
   ${EndIf}
-  ; Every install but a silent one is passive (SetContext above), with no
+  ; Every install but a silent one is passive (WritanOneClick above), with no
   ; "close it?" question: it closes Writan and opens it again at the end.
   ${If} $UpdateMode = 1
   ${OrIf} $PassiveMode = 1
