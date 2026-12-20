@@ -69,42 +69,58 @@ fn cell_has_formula(c: &office_core::model::SheetCell) -> bool {
 }
 
 fn recalculate_missing_formulas(doc: &mut Document) {
-    let has_uncached = match &doc.body {
-        Body::Workbook { sheets } => {
-            sheets.iter().any(|s| s.rows.iter().any(|r| r.cells.iter().any(|c| cell_has_formula(c) && matches!(c.value, Value::Empty))))
-        }
-        _ => false,
-    };
-    if !has_uncached {
+    let Body::Workbook { sheets } = &doc.body else { return };
+    if !sheets.iter().any(|s| s.rows.iter().any(|r| r.cells.iter().any(|c| cell_has_formula(c) && matches!(c.value, Value::Empty)))) {
         return;
     }
-    let saved: Vec<(usize, u32, u32, Value)> = match &doc.body {
-        Body::Workbook { sheets } => sheets
-            .iter()
-            .enumerate()
-            .flat_map(|(si, s)| {
-                s.rows.iter().flat_map(move |r| {
-                    let row_idx = r.index;
-                    r.cells
+    let saved: Vec<Vec<_>> = sheets
+        .iter()
+        .map(|sheet| {
+            sheet
+                .rows
+                .iter()
+                .flat_map(|row| {
+                    row.cells
                         .iter()
                         .filter(|c| cell_has_formula(c) && !matches!(c.value, Value::Empty))
-                        .map(move |c| (si, row_idx, c.col, c.value.clone()))
+                        .map(move |c| (row.index, c.col, c.value.clone()))
                 })
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
+                .collect()
+        })
+        .collect();
     office_sheets::recalculate(doc, None);
-    if let Body::Workbook { sheets } = &mut doc.body {
-        for (si, row_idx, col, val) in saved {
-            if let Some(cell) = sheets
-                .get_mut(si)
-                .and_then(|s| s.rows.iter_mut().find(|r| r.index == row_idx))
-                .and_then(|r| r.cells.iter_mut().find(|c| c.col == col))
-            {
-                if matches!(cell.value, Value::Error(_) | Value::Empty) {
-                    cell.value = val;
-                }
+    let Body::Workbook { sheets } = &mut doc.body else { return };
+    for (sheet, values) in sheets.iter_mut().zip(saved) {
+        restore_cached_values(sheet, values);
+    }
+}
+
+fn restore_cached_values(sheet: &mut office_core::model::Sheet, values: Vec<(u32, u32, Value)>) {
+    if values.is_empty() {
+        return;
+    }
+    // Recalculation can insert cells but preserves their order. Walk the saved addresses and
+    // the sheet together. For malformed input keep the first matching row and cell as before.
+    let ordered =
+        sheet.rows.is_sorted_by(|a, b| a.index < b.index) && sheet.rows.iter().all(|r| r.cells.is_sorted_by(|a, b| a.col < b.col));
+    let (mut row, mut cell) = (0, 0);
+    for (index, col, value) in values {
+        let target = if ordered {
+            while sheet.rows.get(row).is_some_and(|r| r.index < index) {
+                row += 1;
+                cell = 0;
+            }
+            let Some(r) = sheet.rows.get_mut(row).filter(|r| r.index == index) else { continue };
+            while r.cells.get(cell).is_some_and(|c| c.col < col) {
+                cell += 1;
+            }
+            r.cells.get_mut(cell).filter(|c| c.col == col)
+        } else {
+            sheet.rows.iter_mut().find(|r| r.index == index).and_then(|r| r.cells.iter_mut().find(|c| c.col == col))
+        };
+        if let Some(c) = target {
+            if matches!(c.value, Value::Error(_) | Value::Empty) {
+                c.value = value;
             }
         }
     }
@@ -1530,6 +1546,80 @@ fn parse_inline_markdown(input: &str, pics: &HashMap<&str, Image>) -> Paragraph 
 mod tests {
     use super::*;
     use office_core::model::{CellRef, Sheet, Value};
+
+    fn formula_sheet(name: &str, rows: u32) -> Sheet {
+        use office_core::model::{SheetCell, SheetRow};
+        let formula = |col, expr: &str, value| SheetCell { col, formula: Some(Box::new(expr.into())), value, ..Default::default() };
+        let rows = (0..rows)
+            .map(|i| SheetRow {
+                index: i * 2,
+                cells: vec![
+                    formula(1, "1+1", Value::Empty),
+                    formula(3, "1/0", Value::Number(i as f64)),
+                    formula(7, "6*7", Value::Number(-1.0)),
+                ],
+                ..Default::default()
+            })
+            .collect();
+        Sheet { name: name.into(), rows, ..Default::default() }
+    }
+
+    #[test]
+    fn conversion_recalculates_sparse_sheets_and_keeps_cached_values_on_errors() {
+        let mut doc = Document::new(Kind::Sheets);
+        doc.body = Body::Workbook { sheets: vec![formula_sheet("A", 1500), Sheet::default(), formula_sheet("B", 1200)] };
+        recalculate_missing_formulas(&mut doc);
+        let Body::Workbook { sheets } = doc.body else { panic!() };
+        for sheet in sheets {
+            for (i, row) in sheet.rows.iter().enumerate() {
+                assert_eq!(row.cells[0].value, Value::Number(2.0));
+                assert_eq!(row.cells[1].value, Value::Number(i as f64));
+                assert_eq!(row.cells[2].value, Value::Number(42.0));
+            }
+        }
+    }
+
+    #[test]
+    fn cached_values_match_the_first_row_and_cell_even_on_unordered_sheets() {
+        let mut sheet = formula_sheet("A", 4);
+        sheet.rows.swap(0, 2);
+        sheet.rows[0].cells.reverse();
+        let mut doc = Document::new(Kind::Sheets);
+        doc.body = Body::Workbook { sheets: vec![sheet.clone()] };
+        let mut expected = Document::new(Kind::Sheets);
+        expected.body = doc.body.clone();
+        office_sheets::recalculate(&mut expected, None);
+        let Body::Workbook { sheets } = &mut expected.body else { panic!() };
+        for row in sheet.rows {
+            for cell in row.cells {
+                if cell.value == Value::Empty {
+                    continue;
+                }
+                let r = sheets[0].rows.iter_mut().find(|r| r.index == row.index).unwrap();
+                if let Some(c) = r.cells.iter_mut().find(|c| c.col == cell.col) {
+                    if matches!(c.value, Value::Error(_) | Value::Empty) {
+                        c.value = cell.value;
+                    }
+                }
+            }
+        }
+        recalculate_missing_formulas(&mut doc);
+        assert_eq!(doc.body, expected.body);
+
+        for unordered in [false, true] {
+            let mut sheet = formula_sheet("B", 2);
+            if unordered {
+                sheet.rows[0].cells[2].col = 1;
+                sheet.rows[0].cells[2].value = Value::Empty;
+            }
+            restore_cached_values(&mut sheet, vec![(0, 1, Value::Number(8.0)), (0, 3, Value::Number(9.0))]);
+            assert_eq!(sheet.rows[0].cells[0].value, Value::Number(8.0));
+            assert_eq!(sheet.rows[0].cells[1].value, Value::Number(0.0));
+            if unordered {
+                assert_eq!(sheet.rows[0].cells[2].value, Value::Empty);
+            }
+        }
+    }
 
     #[test]
     fn docx_to_markdown_preserves_headings_lists_tables_and_formatting() {

@@ -143,6 +143,18 @@ table = f'<w:tbl><w:tblPr><w:tblBorders>{borders}</w:tblBorders></w:tblPr><w:tbl
 with open(os.path.join(out, "table-document.docx"), "wb") as f:
     f.write(docx(para('Quarterly budget') + table + para('Notes') + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' + para('Appendix')))
 
+# Navigate a table and split paragraphs with the rest of a long report still open.
+with open(os.path.join(out, "table-report.docx"), "wb") as f:
+    f.write(docx(table + "".join(pages)))
+
+# One missing result triggers recalculation. The other rows have stale or usable results.
+rows = ['<row r="1"><c r="A1"><f>1+1</f></c></row>']
+for r in range(2, 20001):
+    formula = "1/0" if r % 2 == 0 else "1+2"
+    rows.append(f'<row r="{r}"><c r="A{r}"><f>{formula}</f><v>{r}</v></c></row>')
+with open(os.path.join(out, "cached-formulas.xlsx"), "wb") as f:
+    f.write(xlsx("".join(rows)))
+
 # A large numeric/text grid for the spreadsheet viewport and input path.
 rows = []
 for r in range(1, 20_001):

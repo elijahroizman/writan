@@ -251,6 +251,26 @@ try {
       return { exportMs: phase.ms, outputBytes: phase.result.length, mainThread: phase.mainThread }
     })
     console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ export: stats.mainThread }), errors: logs, failures }, null, 2))
+  } else if (type === 'docx-table') {
+    const file = target ?? `${root}generated/table-report.docx`
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive)
+    const stats = await page.evaluate(() => {
+      const editor = window.__docxEditor
+      const focus = () => JSON.parse(editor.doc.selection()).focus[0].join('.')
+      editor.run({ cmd: 'move', to: 'docStart', extend: false })
+      const start = performance.now()
+      for (let i = 0; i < 40; i++) editor.run({ cmd: 'tab', shift: false })
+      const tabMs = performance.now() - start
+      if (focus() !== '0.10.0.0') throw Error('Tab did not reach the eleventh row')
+      editor.run({ cmd: 'move', to: 'docStart', extend: false })
+      const split = performance.now()
+      for (let i = 0; i < 8; i++) editor.run({ cmd: 'enter' })
+      const enterMs = performance.now() - split
+      if (focus() !== '0.0.0.8') throw Error('Enter did not split the first cell')
+      return { tabMs, enterMs }
+    })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, errors: logs, failures }))
   } else if (type === 'docx-typing') {
     await open(page, target ?? `${root}generated/table-document.docx`)
     const content = page.locator('.docx-page-content').first()
@@ -1017,6 +1037,20 @@ try {
     })
     const { copy, ...metrics } = stats
     console.log(JSON.stringify({ type, file, appMs, ...metrics, mainThread: summarizeMainThread({ copy }), errors: logs, failures }, null, 2))
+  } else if (type === 'formula-csv') {
+    const file = target ?? `${root}generated/cached-formulas.xlsx`
+    const stats = await page.evaluate(async (file) => {
+      const { convertClient } = await window.__loadPdfOcrTestApi()
+      const response = await fetch(`/__fs?path=${encodeURIComponent(file)}`)
+      const bytes = new Uint8Array(await response.arrayBuffer())
+      const csv = await window.__perfProbe.measure(() => convertClient.convertDocumentOffThread(bytes, 'cached-formulas.xlsx', 'csv'))
+      const text = new TextDecoder().decode(csv.result)
+      if (!text.startsWith('2\r\n2\r\n3\r\n4\r\n3\r\n') || !text.endsWith('3\r\n20000\r\n')) {
+        throw Error('CSV lost a calculated or cached result')
+      }
+      return { csvMs: csv.ms, mainThread: csv.mainThread }
+    }, file)
+    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ csv: stats.mainThread }), errors: logs, failures }))
   } else if (type === 'xlsx-csv') {
     const file = target ?? `${root}generated/normal-sheet.xlsx`
     await open(page, file)
