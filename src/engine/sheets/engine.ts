@@ -92,6 +92,8 @@ export interface CellInfo {
   validationRule?: ValidationSpec
   /** The table the cell is in. */
   table?: { name: string; range: string }
+  /** Its formula wasn't worked out again: it shows the result stored in the file. */
+  kept?: boolean
 }
 
 /** A conditional formatting rule as the inspector edits it (`rules::RuleSpec` in Rust). */
