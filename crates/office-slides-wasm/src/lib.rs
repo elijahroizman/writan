@@ -97,11 +97,6 @@ impl SlidesDoc {
         Ok(SlidesDoc { view, host, matches: Vec::new(), query: String::new() })
     }
 
-    #[wasm_bindgen(js_name = plainText)]
-    pub fn plain_text(&self) -> js_sys::Uint8Array {
-        byte_array(office_core::convert::slides_text(self.view.slides()).as_bytes())
-    }
-
     /// `{ width, height }` of a slide, in pixels.
     pub fn size(&self) -> String {
         let (w, h) = self.view.size();

@@ -54,8 +54,8 @@ export type Feature =
   | 'new_document'
   | 'bundle_pdf'
 
-/** What a document was exported or converted to (lib/convertMeta.ts). */
-export type ExportFormat = 'pdf' | 'docx' | 'pptx' | 'xlsx' | 'csv' | 'md' | 'txt'
+/** What a document was converted to (lib/convertMeta.ts), or copied as: Markdown. */
+export type ExportFormat = 'pdf' | 'docx' | 'xlsx' | 'csv' | 'jpg' | 'png' | 'md'
 
 /** Where the converted copy went: a new tab, a file, or the clipboard. */
 export type ExportDelivery = 'open' | 'save' | 'copy'

@@ -1,3 +1,5 @@
+// The list and its rows are the New File dialog's, so this loads their styles too.
+import './new-file.css'
 import './convert-dialog.css'
 import { ArrowDown, ArrowUp, Check, ClipboardCopy, Download, FileStack, FileText, FolderOpen } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -13,7 +15,7 @@ import {
 import type { ConvertFormat } from '../lib/convert'
 import * as platform from '../lib/platform'
 import { useConvertDialog, type ConvertModalMode } from '../state/modals'
-import { useWorkspace } from '../state/workspace'
+import { getEditor, useWorkspace } from '../state/workspace'
 import { DocBadge, Kbd, Modal } from './ui'
 
 export { useConvertDialog, type ConvertModalMode }
@@ -30,7 +32,9 @@ function ConvertFileDialog() {
   const close = useConvertDialog((s) => s.close)
 
   const tab = useMemo(() => tabs.find((t) => t.id === (requestedId ?? activeId)) ?? null, [tabs, requestedId, activeId])
-  const targets = useMemo(() => (tab ? targetsForKind(tab.kind) : []), [tab])
+  // A picture adds JPG, or PNG when it has see-through parts. Asked once, as the dialog opens.
+  const [picture] = useState(() => (tab?.kind === 'image' ? (getEditor(tab.id)?.pictureTarget?.() ?? null) : null))
+  const targets = useMemo(() => (tab ? targetsForKind(tab.kind, picture) : []), [tab, picture])
 
   const [index, setIndex] = useState(() => Math.max(0, targets.findIndex((t) => t.format === useConvertDialog.getState().format)))
   const [delivery, setDelivery] = useState<'open' | 'save'>('open')
@@ -173,7 +177,7 @@ function ConvertFileDialog() {
                 onMouseEnter={() => setIndex(i)}
                 onClick={() => void runConvert(t.format)}
               >
-                <DocBadge kind={t.format} size={28} />
+                <DocBadge kind={t.format === 'jpg' || t.format === 'png' ? 'image' : t.format} size={28} />
                 <span className="new-file-text">
                   <strong>{t.label}</strong>
                   <span className="muted">{t.hint}</span>

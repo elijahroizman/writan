@@ -59,15 +59,27 @@ The **Excel** button in a Word document's or presentation's inspector puts in a 
 
 ## Converting and exporting
 
-**File › Convert File…** turns the open document into another format, depending on what it is: Markdown, PDF, Word, PowerPoint, Excel, CSV or plain text. Open the result in a new tab or save it. **Copy as Markdown (for LLMs)** copies headings, lists and tables as Markdown to paste into an AI chat, and **Export as Markdown (.md)** saves them as a file. **Bundle open files into one PDF…** joins the open Word, PowerPoint, Excel, CSV, Markdown, text, image and PDF files into one PDF, in the order you pick.
+**File › Convert File…** turns the open document into a format made for what it holds. Open the result in a new tab or save it.
+
+| From | To |
+|---|---|
+| Word | PDF |
+| PowerPoint | PDF, a landscape page for each slide at the slide's size |
+| Excel | PDF, or CSV |
+| CSV | Excel |
+| Markdown or text | PDF, or Word |
+| PDF | Word (**Edit as Word document**, which reads scanned pages with OCR) |
+| A picture | PDF, or JPG (PNG when it has see-through parts) |
+
+**Export as PDF** does the same for the document in front of you, and for a set of pictures opened together. **Copy as Markdown (for LLMs)** copies a document's headings, lists and tables as Markdown to paste into an AI chat. **Bundle open files into one PDF…** joins the open Word, PowerPoint, Excel, CSV, Markdown, text, image and PDF files into one PDF, in the order you pick. LaTeX files become PDFs with the LaTeX plugin.
 
 ## Images
 
 A plain viewer for PNG, JPEG, HEIC, WebP, AVIF, GIF, BMP, TIFF, icons, SVG and Windows metafiles (EMF and WMF). Pinch or ⌘-scroll to zoom, double-click to switch between fitting the window and 100%, and drag to move around.
 
-The toolbar has a few touch-ups: **highlight**, **draw**, **line**, **arrow**, **box**, **select** (to crop, or to copy part of the picture), and **turn** left or right. Hold Shift while highlighting or drawing for a straight line, or while drawing a line or arrow to keep it level, upright or at 45°. ⌘Z undoes, ⌘C copies the picture (or the selection). Changes save into the same file and format; a file you haven't changed is saved back exactly as it was. **⋯** saves a copy as PNG or JPEG, or prints.
+The toolbar has a few touch-ups: **highlight**, **draw**, **line**, **arrow**, **box**, **select** (to crop, or to copy part of the picture), and **turn** left or right. Hold Shift while highlighting or drawing for a straight line, or while drawing a line or arrow to keep it level, upright or at 45°. ⌘Z undoes, ⌘C copies the picture (or the selection). Changes save into the same file and format; a file you haven't changed is saved back exactly as it was. **⋯** has **Convert to JPG** for a PNG with no see-through parts, which opens a JPG copy in a new tab, and prints.
 
-Only PNG and JPEG are saved back, so other kinds of picture open for viewing. **Edit a JPEG copy** (for HEIC, WebP and AVIF photos) or **Edit a PNG copy** (for the rest) opens a copy in a new tab to mark up and save. A GIF shows its first frame. A TIFF with several pages shows its first. An SVG or metafile drawing smaller than 2048 pixels is drawn bigger, so it stays sharp when you zoom in.
+Only PNG and JPEG are saved back, so other kinds of picture open for viewing. **Convert to JPG** opens a JPG copy in a new tab to mark up and save. A picture with see-through parts, such as a logo, gets **Convert to PNG** instead, since JPG has none. A GIF shows its first frame. A TIFF with several pages shows its first. An SVG or metafile drawing smaller than 2048 pixels is drawn bigger, so it stays sharp when you zoom in.
 
 Writan reads most pictures with the system's own web engine. A HEIC photo the web engine can't read is decoded by the system on macOS, and on Windows when the HEIF Image Extensions and HEVC Video Extensions from the Microsoft Store are installed. Either way the photo keeps its colors, such as an iPhone's Display P3. For what's left, Writan brings its own readers, each loaded the first time a picture needs it: [libheif](https://github.com/strukturag/libheif), under the LGPL-3.0, for HEIC on Linux and on Windows without those extensions, where it shows a photo's colors as sRGB; and a Rust WebAssembly decoder using [image-tiff](https://github.com/image-rs/image-tiff) (MIT) for TIFF outside Safari's engine, [metafile-rs](https://github.com/Dantusaikamal/metafile-rs) (Apache-2.0) for EMF and EMF+, and [wmf-rs](https://github.com/mythrnr/wmf-rs) (MIT) for WMF. AVIF needs a recent system: macOS 13 or later, Windows, or a Linux whose WebKitGTK reads it.
 
@@ -93,7 +105,7 @@ Scanned PDFs work like any other PDF. When a page is a picture of text, Writan r
 
 English is built in. If your scans are in other languages, choose them in **Settings › Scanned PDFs**. Each one downloads once, from a pinned release checked with SHA-256, the first time you choose it. Your documents are never sent anywhere.
 
-**Edit as Word document** (above) and **Convert file…** read a scanned PDF's text into a Word document. Pictures open in the Images viewer ([Images](#images) lists the kinds), where **Find** (⌘F, or Ctrl+F on Windows and Linux) finds the words in the picture and highlights them. Writan reads its text, on your computer, the first time you search it, and the bottom of the window says "Reading the text…" meanwhile. Drawing on the picture keeps the matches; cropping or turning it reads it again. **Show Recognized Text** in the **⋯** menu, or **File › Recognize Text (OCR)…** (`⌥⌘O` on a Mac, `Ctrl+Alt+O` on Windows and Linux), shows the text to copy, or saves it as Word or a searchable PDF.
+**Edit as Word document** (above) and **Convert file…** read a scanned PDF's text into a Word document. Pictures open in the Images viewer ([Images](#images) lists the kinds), where **Find** (⌘F, or Ctrl+F on Windows and Linux) finds the words in the picture and highlights them. Writan reads its text, on your computer, the first time you search it, and the bottom of the window says "Reading the text…" meanwhile. Drawing on the picture keeps the matches; cropping or turning it reads it again. **Show Recognized Text** in the **⋯** menu, or **File › Recognize Text (OCR)…** (`⌥⌘O` on a Mac, `Ctrl+Alt+O` on Windows and Linux), shows the text to copy, and **Save as Searchable PDF** saves the picture as a PDF whose text can be found and selected.
 
 ## Tabs
 

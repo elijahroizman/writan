@@ -1,18 +1,19 @@
-// One-click file conversion (Office formats, clean LLM-ready Markdown, PDF) and bundling
-// multiple open tabs into a single PDF.
+// One-click file conversion (File › Convert File…, Export as PDF, Edit as Word document), Copy as
+// Markdown, and bundling open tabs into a single PDF. Conversions go only into a format made for
+// the content: convertMeta.ts lists them.
 
 import { KINDS } from './kinds'
 import * as platform from './platform'
 import type { PdfOcrProgress } from './ocr/pdfOcr'
 import type { DocTab } from '../state/workspace'
 import { getEditor, useWorkspace } from '../state/workspace'
-import type { ConvertFormat, ConvertTarget } from './convertMeta'
+import type { ConvertFormat, ConvertTarget, PictureFormat } from './convertMeta'
 import { canExportMarkdown, canIncludeInPdfBundle, TARGET_INFO, targetsForKind, usesOcr } from './convertMeta'
 import { convertDocumentOffThread, markdownOffThread } from './convertClient'
 import { track } from '../state/analytics'
 import { kindOf } from './analytics/events'
 
-export { canExportMarkdown, canIncludeInPdfBundle, targetsForKind, usesOcr, type ConvertFormat, type ConvertTarget }
+export { canExportMarkdown, canIncludeInPdfBundle, targetsForKind, usesOcr, type ConvertFormat, type ConvertTarget, type PictureFormat }
 
 export type OcrStatus = (message: string) => void
 
@@ -150,20 +151,14 @@ interface ConvertOptions {
 export async function convertTab(tab: DocTab, target: ConvertFormat, options: ConvertOptions = {}): Promise<{ bytes: Uint8Array; name: string }> {
   const name = `${tab.title}.${TARGET_INFO[target].extension}`
   const { signal, onProgress } = options
-  if (target === 'txt' && (tab.kind === 'docx' || tab.kind === 'pptx')) {
+  if (!targetsForKind(tab.kind, target === 'jpg' || target === 'png' ? target : null).some((t) => t.format === target)) {
+    throw new Error(`Writan doesn’t convert this file to ${TARGET_INFO[target].label}.`)
+  }
+  if (target === 'jpg' || target === 'png') {
     signal?.throwIfAborted()
     const editor = getEditor(tab.id)
-    editor?.prepareSave?.()
-    const bytes = editor?.plainText?.()
-    if (bytes) return { bytes, name }
-  }
-  if (tab.kind === 'image' && target !== 'pdf') {
-    const result = await recognizeImage(await readTabBytes(tab), fileNameForTab(tab), signal, onProgress)
-    const { ocrResultsToPlainText, ocrResultsToMarkdown, ocrResultsToDocx } = await import('./ocr/toDocx')
-    const pages = [result.page]
-    if (target === 'docx') return { bytes: await ocrResultsToDocx(pages, tab.title, undefined, signal), name }
-    const text = target === 'md' ? ocrResultsToMarkdown(pages) : ocrResultsToPlainText(pages)
-    return { bytes: new TextEncoder().encode(text), name }
+    if (!editor?.encodePicture) throw new Error('Show the picture first, then convert it.')
+    return { bytes: await editor.encodePicture(target), name }
   }
   if (tab.kind === 'pdf' && target === 'docx') {
     // Only the pages are read: a Word copy leaves the PDF, and any signature on it, as it was.
@@ -193,11 +188,6 @@ export async function convertTab(tab: DocTab, target: ConvertFormat, options: Co
     const bytes = await tabToPdf(tab, undefined, signal)
     return { bytes, name }
   }
-  if (target === 'md' && tab.kind === 'xlsx') {
-    signal?.throwIfAborted()
-    const bytes = liveMarkdown(tab)
-    if (bytes) return { bytes, name }
-  }
   if (target === 'csv' && tab.kind === 'xlsx') {
     signal?.throwIfAborted()
     const editor = getEditor(tab.id)
@@ -207,13 +197,8 @@ export async function convertTab(tab: DocTab, target: ConvertFormat, options: Co
       if (bytes) return { bytes, name }
     }
   }
-  const srcBytes = await readTabBytes(tab)
-  if (tab.kind === 'pdf') {
-    const md = await pdfToMarkdown(srcBytes, getEditor(tab.id)?.getPassword?.() ?? '')
-    const text = target === 'md' ? md : md.replace(/^## Page \d+\n\n/gm, '')
-    return { bytes: new TextEncoder().encode(text), name }
-  }
-  const out = await convertDocumentOffThread(srcBytes, fileNameForTab(tab), target, signal)
+  // CSV and Excel, and Markdown or text to Word.
+  const out = await convertDocumentOffThread(await readTabBytes(tab), fileNameForTab(tab), target, signal)
   return { bytes: new Uint8Array(out), name }
 }
 

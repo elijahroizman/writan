@@ -115,7 +115,6 @@ fn build_with<R: Runtime>(app: &AppHandle<R>, keys: &Shortcuts) -> tauri::Result
                 Some("CmdOrCtrl+Alt+O"),
             ),
             Item("copy-markdown", "Copy as Markdown (for LLMs)", None),
-            Item("export-markdown", "Export as Markdown (.md)", None),
             Item("export-pdf", "Export as PDF", None),
             Item("bundle-pdf", "Bundle Open Files to PDF…", None),
             Sep,

@@ -1,9 +1,10 @@
-//! One-click document conversion between Office formats, clean LLM-friendly Markdown, and plain text.
+//! The conversion worker's document conversions: Markdown and text to Word, Excel to CSV and back,
+//! and any document to clean Markdown for Copy as Markdown.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use office_core::convert::{plain_text, to_kind};
+use office_core::convert::to_kind;
 use office_core::markdown::{escape_pipe_cell, normalize_markdown, sheets_to_markdown};
 use office_core::model::{
     Block, Body, BreakKind, Document, Frame, FrameContent, Inline, Kind, Link, ParaProps, Paragraph, Run, RunProps, Slide, Strike, Table,
@@ -21,8 +22,8 @@ use wasm_bindgen::prelude::*;
 
 use office_wasm::{byte_array, err, shared_bytes};
 
-/// Converts a document (`docx`, `pptx`, `ppt`, `xlsx`, `xlsm`, `csv`, `tsv`, `md`, `txt`) into
-/// `target` (`docx`, `pptx`, `xlsx`, `csv`, `md`, `txt`).
+/// Converts Markdown or text (`md`, `txt`) to `docx`, a workbook (`xlsx`, `xlsm`) to `csv`, or a
+/// `csv` or `tsv` file to `xlsx`. Other conversions are refused.
 #[wasm_bindgen(js_name = convertDocument)]
 pub fn convert_document(bytes: &js_sys::Uint8Array, name: &str, target: &str) -> Result<js_sys::Uint8Array, JsError> {
     let out = convert_inner_arc(shared_bytes(bytes), name, target).map_err(err)?;
@@ -113,30 +114,17 @@ pub fn convert_inner(bytes: &[u8], name: &str, target: &str) -> office_core::Res
 }
 
 fn convert_inner_arc(bytes: Arc<[u8]>, name: &str, target: &str) -> office_core::Result<Vec<u8>> {
-    match target {
-        "md" | "markdown" => Ok(to_markdown_inner_arc(bytes, name)?.into_bytes()),
-        "txt" => {
-            let ext = ext_lower(name);
-            if matches!(ext.as_str(), "txt" | "md" | "markdown") {
-                return Ok(bytes.to_vec());
-            }
-            let doc = open_document_arc(bytes, name)?;
-            Ok(plain_text(&doc)?.into_bytes())
-        }
-        "docx" | "pptx" | "xlsx" | "csv" => {
-            let kind = match target {
-                "docx" => Kind::Word,
-                "pptx" => Kind::Slides,
-                "xlsx" => Kind::Sheets,
-                "csv" => Kind::Csv,
-                _ => unreachable!(),
-            };
-            let doc = open_document_arc(bytes, name)?;
-            let converted = if doc.kind == kind { doc } else { to_kind(&doc, kind)? };
-            compiler().write(&converted, kind)
-        }
-        other => Err(office_core::Error::Invalid(format!("unsupported target format: {other}"))),
-    }
+    let ext = ext_lower(name);
+    let kind = match (ext.as_str(), target) {
+        ("md" | "markdown" | "txt", "docx") => Kind::Word,
+        ("xlsx" | "xlsm", "csv") => Kind::Csv,
+        ("csv" | "tsv", "xlsx") => Kind::Sheets,
+        _ => return Err(office_core::Error::Invalid(format!("Writan doesn't convert .{ext} files to {target}"))),
+    };
+    let doc = open_document_arc(bytes, name)?;
+    // A CSV file's sheet takes a name Excel allows.
+    let doc = if doc.kind == kind { doc } else { to_kind(&doc, kind)? };
+    compiler().write(&doc, kind)
 }
 
 pub fn to_markdown_inner(bytes: &[u8], name: &str) -> office_core::Result<String> {
@@ -1344,12 +1332,22 @@ mod tests {
     }
 
     #[test]
-    fn convert_between_office_and_markdown_formats() {
-        let md = "# Hello\n\nWorld\n";
-        let docx = convert_inner(md.as_bytes(), "note.md", "docx").unwrap();
-        let pptx = convert_inner(&docx, "note.docx", "pptx").unwrap();
-        let slides_md = to_markdown_inner(&pptx, "note.pptx").unwrap();
-        assert!(slides_md.contains("Hello"), "{slides_md}");
-        assert!(slides_md.contains("World"), "{slides_md}");
+    fn converts_only_into_formats_made_for_the_content() {
+        let docx = convert_inner(b"# Hello\n\nWorld\n", "note.md", "docx").unwrap();
+        let md = to_markdown_inner(&docx, "note.docx").unwrap();
+        assert!(md.contains("# Hello") && md.contains("World"), "{md}");
+        let xlsx = convert_inner(b"a,b\n1,2\n", "data.csv", "xlsx").unwrap();
+        assert_eq!(convert_inner(&xlsx, "data.xlsx", "csv").unwrap(), b"\xEF\xBB\xBFa,b\r\n1,2\r\n");
+        for (name, target) in [("note.docx", "pptx"), ("note.docx", "xlsx"), ("data.xlsx", "docx"), ("note.md", "pptx"), ("note.md", "txt")]
+        {
+            let bytes = if name.ends_with(".md") {
+                b"# Hi\n".to_vec()
+            } else if name.ends_with(".xlsx") {
+                xlsx.clone()
+            } else {
+                docx.clone()
+            };
+            assert!(convert_inner(&bytes, name, target).is_err(), "{name} to {target}");
+        }
     }
 }
