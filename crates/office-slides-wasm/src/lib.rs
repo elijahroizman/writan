@@ -189,6 +189,11 @@ impl SlidesDoc {
         json(&self.view.elements(&mut m, index))
     }
 
+    #[wasm_bindgen(js_name = chartInfo)]
+    pub fn chart_info(&self, slide: usize, id: u32) -> String {
+        json(&self.view.chart_info(slide, id))
+    }
+
     /// `{ active, frames, editing, canUndo, canRedo, dirty, boxes, text }`: what's selected, the
     /// selected frames' boxes, and the caret and selection while text is edited.
     pub fn state(&mut self) -> String {

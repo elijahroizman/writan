@@ -294,6 +294,10 @@ impl<'a> Paint<'a> {
         Self { doc, colors: crate::SlideColorMap::with_templates(doc, slide, layout, master) }
     }
 
+    pub(super) fn color_maps(&self) -> impl std::hash::Hash + '_ {
+        (&self.colors.slide_map, self.colors.layout_map, self.colors.master_map)
+    }
+
     pub fn color(&self, c: &Color) -> Rgba {
         self.colors.resolve(c)
     }

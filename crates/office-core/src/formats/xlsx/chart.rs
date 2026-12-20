@@ -157,13 +157,11 @@ pub fn read_chart(root: &Element) -> Option<Chart> {
     }
     series.sort_by_key(|(o, _)| *o);
     let series: Vec<ChartSeries> = series.into_iter().map(|(_, s)| s).collect();
-    let deleted = val(chart, "autoTitleDeleted").and_then(crate::units::parse_bool).unwrap_or(false);
-    let title = match chart.child(ns::C, "title") {
-        Some(t) => title_text(t).or_else(|| auto_title(&series)),
-        // Excel titles a chart of one series with its name unless the title was deleted.
-        None if !deleted && series.len() == 1 => auto_title(&series),
-        None => None,
+    let single_name = match series.as_slice() {
+        [s] => s.cache.name.as_deref().or(s.name.as_deref()),
+        _ => None,
     };
+    let title = chart_title(chart, single_name);
     let legend = chart.child(ns::C, "legend").map(|l| match val(l, "legendPos") {
         Some("b") => LegendPosition::Bottom,
         Some("t") => LegendPosition::Top,
@@ -200,8 +198,14 @@ pub fn read_chart(root: &Element) -> Option<Chart> {
     Some(Chart { kind, grouping, title, cat_title, val_title, legend, series, anchor: ChartAnchor::default(), source: None })
 }
 
-fn auto_title(series: &[ChartSeries]) -> Option<String> {
-    (series.len() == 1).then(|| series[0].cache.name.clone().or_else(|| series[0].name.clone())).flatten()
+/// Read the title without parsing the series again. A single series supplies the
+/// default title unless the author deleted it.
+pub fn chart_title(chart: &Element, single_name: Option<&str>) -> Option<String> {
+    match chart.child(ns::C, "title") {
+        Some(t) => title_text(t).or_else(|| single_name.map(str::to_owned)),
+        None if val(chart, "autoTitleDeleted").and_then(crate::units::parse_bool) == Some(true) => None,
+        None => single_name.map(str::to_owned),
+    }
 }
 
 fn title_text(t: &Element) -> Option<String> {

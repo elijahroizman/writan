@@ -10,6 +10,7 @@ mod commands;
 mod design;
 mod draw;
 mod elements;
+mod graphics;
 pub mod history;
 mod table_style;
 mod templates;
@@ -26,6 +27,7 @@ use office_engine::pos::Selection;
 use serde::Serialize;
 
 use crate::Decks;
+pub use chart::data::ChartInfo;
 pub use commands::{LinkedCell, RangeBoxes, TextOverlay, TextPatch, EXCEL_LINK_PREFIX, LATEX_MATH_PREFIX};
 pub use draw::{paint_diagram, Boxed};
 pub use elements::{Element, SlideInfo};
@@ -176,6 +178,7 @@ pub struct SlidesView {
     pub(crate) measure: Measure,
     pub(crate) styles: Styles,
     pub(crate) cache: flow::Cache,
+    graphics: graphics::Graphics,
     pub(crate) sel: Sel,
     pub(crate) history: History<SStep, Sel>,
     pub(crate) saved: u64,
@@ -248,6 +251,7 @@ impl SlidesView {
             measure: Measure::new(),
             styles: Styles::new(),
             cache: flow::Cache::new(),
+            graphics: Default::default(),
             sel: Sel::default(),
             history: History::new(),
             saved: 0,
@@ -338,6 +342,9 @@ impl SlidesView {
 
     /// Every slide changed (theme or fonts changed).
     pub(crate) fn touch_all(&mut self) {
+        // Cached items refer to this view's append-only styles and measured text.
+        // A theme, package or font change starts a fresh generation.
+        self.graphics = Default::default();
         let n = self.slides().len();
         self.revisions = (0..n as u64).map(|i| self.next_revision + i).collect();
         self.next_revision += n as u64;
@@ -391,14 +398,14 @@ impl SlidesView {
     pub fn paint(&mut self, host: &mut dyn Measurer, index: usize) -> SlidePaint {
         let (w, h) = self.size();
         let caret = self.caret_para(index);
-        let SlidesView { doc, art, tables, measure, styles, cache, .. } = self;
+        let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
         let Body::Slides { slides, .. } = &doc.body else {
             return SlidePaint { width: w, height: h, items: Vec::new() };
         };
         let Some(slide) = slides.get(index) else { return SlidePaint { width: w, height: h, items: Vec::new() } };
         let mut items = Vec::new();
         let mut ctx = Ctx { host, measure, styles };
-        let mut d = draw::Drawer { doc, art, tables, ctx: &mut ctx, cache, caret };
+        let mut d = draw::Drawer { doc, art, tables, ctx: &mut ctx, cache, graphics, caret };
         d.slide(slide, &mut items, w, h);
         SlidePaint { width: display::r(w), height: display::r(h), items }
     }

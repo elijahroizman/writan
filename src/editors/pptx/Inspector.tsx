@@ -69,7 +69,7 @@ import { TABLE_LOOKS, isTable, themeLook } from './table'
 import { DIRECTIONS, TRANSITIONS, changeTransition } from './transitions'
 import { parseVideoLink } from './video'
 import type { Deck, Element, Transition } from './types'
-import type { ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
+import type { ChartInfo, ShapeLook, SlidesEngine, TextLook } from '../../engine/slides/engine'
 import { LinkedExcelSection } from '../../links/LinkedExcelSection'
 import type { ExcelLink, ExcelLinksController } from '../../links/excelLinks'
 import { MathInspectorSection } from '../../math/MathInspectorSection'
@@ -139,6 +139,7 @@ export function Inspector({
   const el = deck.selectedElement
   const count = deck.selectedIds.length
   const slide = slides[activeIndex]
+  const chart = count === 1 && el?.type === 'chart' ? engine.chartInfo(activeIndex, Number(el.id)) : null
 
   const update = (patch: Partial<Element>) => el && engine.run({ cmd: 'setBox', id: Number(el.id), x: patch.x ?? el.x, y: patch.y ?? el.y, w: patch.width ?? el.width, h: patch.height ?? el.height, rot: patch.rotation ?? el.rotation })
 
@@ -159,7 +160,7 @@ export function Inspector({
             />
           ),
           equation: count === 1 && el ? <MathInspectorSection mathTag={el.mathTag} onEdit={() => onEditMathModal(el.id)} /> : null,
-          chart: count === 1 && el?.chart ? <ChartSection key={`${activeIndex}:${el.id}`} engine={engine} id={Number(el.id)} chart={el.chart} /> : null,
+          chart: el && chart ? <ChartSection key={`${activeIndex}:${el.id}`} engine={engine} id={Number(el.id)} chart={chart} /> : null,
           table: count === 1 && el && isTable(el) ? <TableSection deck={deck} el={el} /> : null,
           text:
             count > 1 ? (
@@ -909,7 +910,7 @@ function Swatches({ value, onPick }: { value: string | null; onPick: (hex: strin
   )
 }
 
-function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number; chart: NonNullable<Element['chart']> }) {
+function ChartSection({ engine, id, chart }: { engine: SlidesEngine; id: number; chart: ChartInfo }) {
   const [selected, setSelected] = useState(0)
   const series = Math.min(selected, chart.series.length - 1)
   const current = chart.series[series]

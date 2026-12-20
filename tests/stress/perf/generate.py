@@ -467,7 +467,7 @@ with open(os.path.join(out, "formula-workbook.xlsx"), "wb") as f:
 # 4. Heavy PowerPoint deck (120 slides, theme/master/layout, shapes, styled
 #    text, tables, embedded PNG images, speaker notes)
 # ---------------------------------------------------------------------------
-def build_large_deck(num_slides=120):
+def build_large_deck(num_slides=120, charts=False):
     P = "http://schemas.openxmlformats.org/presentationml/2006/main"
     A = "http://schemas.openxmlformats.org/drawingml/2006/main"
     PRES_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
@@ -665,6 +665,54 @@ def build_large_deck(num_slides=120):
         if s % 3 == 0:
             shapes.append(slide_table(40, 457200, 4800600, 5562600, 1752600, s))
 
+        if charts:
+            # Keep the editable title above two years of weekly sales and a SmartArt process.
+            shapes = shapes[:1]
+            c = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+            d = "http://schemas.openxmlformats.org/drawingml/2006/diagram"
+
+            def graphic(sid, x, y, w, h, uri, data):
+                return (
+                    f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{sid}" name="Graphic {sid}"/>'
+                    f'<p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+                    f'<p:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/></p:xfrm>'
+                    f'<a:graphic><a:graphicData uri="{uri}">{data}</a:graphicData></a:graphic></p:graphicFrame>'
+                )
+
+            for n in range(2):
+                series = []
+                for i, name in enumerate(["North", "South", "East", "West"]):
+                    points = "".join(
+                        f'<c:pt idx="{j}"><c:v>{100 + 40*i + j + (j*(7+n+i)) % 41}</c:v></c:pt>'
+                        for j in range(104)
+                    )
+                    series.append(
+                        f'<c:ser><c:idx val="{i}"/><c:order val="{i}"/><c:tx><c:v>{name}</c:v></c:tx>'
+                        f'<c:val><c:numLit><c:ptCount val="104"/>{points}</c:numLit></c:val></c:ser>'
+                    )
+                path = f"charts/chart{n+1}.xml"
+                parts.append((f"ppt/{path}", (
+                    f'{DECL}<c:chartSpace xmlns:c="{c}"><c:chart><c:plotArea><c:lineChart>'
+                    f'{"".join(series)}</c:lineChart></c:plotArea><c:legend/></c:chart></c:chartSpace>'
+                )))
+                overrides.append((f"/ppt/{path}", "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"))
+                s_rels.append((f"chart{n}", f"{R}/chart", f"../{path}"))
+                shapes.append(graphic(3+n, 457200+n*5715000, 1280160, 5562600, 3600000, c,
+                                      f'<c:chart xmlns:c="{c}" r:id="chart{n}"/>'))
+
+            nodes = ['<d:pt modelId="0" type="doc"/>']
+            links = []
+            for i, label in enumerate(["Plan", "Source", "Build", "Ship", "Review"], 1):
+                nodes.append(f'<d:pt modelId="{i}"><d:prSet loCatId="process"/><d:t><a:p><a:r><a:t>{label}</a:t></a:r></a:p></d:t></d:pt>')
+                links.append(f'<d:cxn modelId="{10+i}" srcId="0" destId="{i}" srcOrd="{i}" destOrd="0"/>')
+            parts.append(("ppt/diagrams/data1.xml", (
+                f'{DECL}<d:dataModel xmlns:d="{d}" xmlns:a="{A}"><d:ptLst>{"".join(nodes)}</d:ptLst>'
+                f'<d:cxnLst>{"".join(links)}</d:cxnLst></d:dataModel>'
+            )))
+            overrides.append(("/ppt/diagrams/data1.xml", "application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml"))
+            s_rels.append(("process", f"{R}/diagramData", "../diagrams/data1.xml"))
+            shapes.append(graphic(5, 457200, 5100000, 11277600, 1200000, d, f'<d:relIds xmlns:d="{d}" r:dm="process"/>'))
+
         # Every 4th slide gets speaker notes
         if s % 4 == 0:
             s_rels.append(("rIdNotes", R_NOTES, f"../notesSlides/notesSlide{s}.xml"))
@@ -757,6 +805,8 @@ with open(os.path.join(out, "large-deck.pptx"), "wb") as f:
     f.write(build_large_deck(120))
 with open(os.path.join(out, "normal-deck.pptx"), "wb") as f:
     f.write(build_large_deck(12))
+with open(os.path.join(out, "chart-slide.pptx"), "wb") as f:
+    f.write(build_large_deck(1, charts=True))
 
 
 # ---------------------------------------------------------------------------
