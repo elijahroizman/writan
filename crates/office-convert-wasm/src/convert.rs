@@ -1070,11 +1070,10 @@ pub fn markdown_to_word_with(md: &str, pictures: &[MarkdownPicture]) -> Document
 
     // Front matter: YAML between `---` lines at the very top.
     if owned_lines.first().is_some_and(|l| l.trim_start_matches('\u{feff}').trim_end() == "---") {
-        if let Some(end) = owned_lines.iter().skip(1).position(|l| matches!(l.trim_end(), "---" | "...")) {
-            let rows = front_matter_rows(&owned_lines[1..=end]);
-            if !rows.is_empty() {
-                blocks.push(Block::Table(properties_table(&rows)));
-            }
+        let end = owned_lines.iter().skip(1).position(|l| matches!(l.trim_end(), "---" | "..."));
+        // Otherwise the first line is a rule, and what's under it the note.
+        if let Some((end, rows)) = end.and_then(|end| Some((end, front_matter_rows(&owned_lines[1..=end])?))) {
+            blocks.push(Block::Table(properties_table(&rows)));
             i = end + 2;
         }
     }
@@ -1091,13 +1090,14 @@ pub fn markdown_to_word_with(md: &str, pictures: &[MarkdownPicture]) -> Document
         // Fenced code block.
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             let fence = if trimmed.starts_with("```") { "```" } else { "~~~" };
-            // Its lines keep the fence's indent taken off, as a list item's code has.
-            let indent = line.len() - line.trim_start().len();
+            // Its lines have the fence's indent taken off, as a list item's code has. Only spaces
+            // and tabs, which are a byte each.
+            let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
             let mut code = Vec::new();
             i += 1;
             while i < owned_lines.len() && !owned_lines[i].trim().starts_with(fence) {
                 let l = &owned_lines[i];
-                let cut = l.len() - l.trim_start().len();
+                let cut = l.len() - l.trim_start_matches([' ', '\t']).len();
                 code.push(l[cut.min(indent)..].to_string());
                 i += 1;
             }
@@ -1221,8 +1221,9 @@ pub fn markdown_to_word_with(md: &str, pictures: &[MarkdownPicture]) -> Document
     doc
 }
 
-/// Front matter's `key: value` lines, a list under a key joined with commas.
-fn front_matter_rows(lines: &[String]) -> Vec<(String, String)> {
+/// Front matter's `key: value` lines, a list under a key joined with commas. None when a line
+/// isn't YAML of that shape, or there are none: then the `---` above them is a rule.
+fn front_matter_rows(lines: &[String]) -> Option<Vec<(String, String)>> {
     fn unquote(v: &str) -> String {
         let v = v.trim();
         let v = v.strip_prefix('[').and_then(|v| v.strip_suffix(']')).unwrap_or(v);
@@ -1245,20 +1246,19 @@ fn front_matter_rows(lines: &[String]) -> Vec<(String, String)> {
         }
         let nested = line.starts_with([' ', '\t']) || t.starts_with("- ");
         if !nested {
-            if let Some((key, value)) = t.split_once(':') {
-                let value = value.trim();
-                rows.push((
-                    key.trim().to_string(),
-                    if value.is_empty() || value == "|" || value == ">" { Vec::new() } else { vec![unquote(value)] },
-                ));
-                continue;
+            // A key is a word or a quoted name, as YAML has it.
+            let (key, value) = t.split_once(':')?;
+            let key = key.trim();
+            if key.is_empty() || (key.contains(char::is_whitespace) && !key.starts_with(['"', '\''])) {
+                return None;
             }
+            let value = value.trim();
+            rows.push((key.to_string(), if value.is_empty() || value == "|" || value == ">" { Vec::new() } else { vec![unquote(value)] }));
+            continue;
         }
-        if let Some(last) = rows.last_mut() {
-            last.1.push(unquote(t.strip_prefix("- ").unwrap_or(t)));
-        }
+        rows.last_mut()?.1.push(unquote(t.strip_prefix("- ").unwrap_or(t)));
     }
-    rows.into_iter().map(|(k, v)| (k, v.join(", "))).collect()
+    (!rows.is_empty()).then(|| rows.into_iter().map(|(k, v)| (k, v.join(", "))).collect())
 }
 
 /// A `w:tbl` with a thin border in `color` (hex) on each of `sides`, and none on the others.
@@ -1593,6 +1593,22 @@ mod tests {
         let pkg = office_core::opc::Package::read(&docx).unwrap();
         assert!(pkg.part_names().any(|n| n.starts_with("word/media/")));
         assert!(!String::from_utf8_lossy(pkg.part("word/document.xml").unwrap()).contains(r#"w:sz w:val="0""#));
+    }
+
+    #[test]
+    fn a_rule_at_the_top_is_not_front_matter_and_odd_indents_do_not_panic() {
+        let doc = markdown_to_word("---\n\nIntro paragraph.\n\n---\n\nAfter.\n");
+        let Body::Flow { blocks } = &doc.body else { panic!() };
+        let text: Vec<String> =
+            blocks.iter().filter_map(|b| if let Block::Paragraph(p) = b { Some(p.plain_text()) } else { None }).collect();
+        assert_eq!(text, ["Intro paragraph.", "After."]);
+        assert_eq!(blocks.iter().filter(|b| matches!(b, Block::Table(_))).count(), 2, "two rules");
+        let doc = markdown_to_word(" ```\n\u{3000}x\n\tcode\n ```\n");
+        let Body::Flow { blocks } = &doc.body else { panic!() };
+        let Block::Table(code) = &blocks[0] else { panic!() };
+        let lines: Vec<String> =
+            code.rows[0].cells[0].blocks.iter().map(|b| if let Block::Paragraph(p) = b { p.plain_text() } else { String::new() }).collect();
+        assert_eq!(lines, ["\u{3000}x", "code"]);
     }
 
     #[test]
