@@ -161,7 +161,8 @@ pub fn parse(s: &str, system: DateSystem) -> Option<(f64, Option<&'static str>)>
 pub fn looks_like_an_id(s: &str) -> bool {
     let t = s.trim();
     let digits = t.trim_start_matches(['(', '-', '+', '$', '€', '£']);
-    let leading_zero = digits.starts_with('0') && digits.chars().nth(1).is_some_and(|c| c.is_ascii_digit() || c == ',');
+    let leading_zero =
+        digits.starts_with('0') && digits.chars().nth(1).is_some_and(|c| c.is_ascii_digit() || c == ',' || SPACES.contains(&c));
     let mantissa = digits.split(['e', 'E']).next().unwrap_or("");
     let significant = mantissa.trim_start_matches(['0', '.', ',']).chars().filter(char::is_ascii_digit).count();
     let phone = t.starts_with('+') && !t.contains(['.', ',']) && significant >= 8;
@@ -234,7 +235,7 @@ mod tests {
 
     #[test]
     fn ids_stay_text() {
-        for id in ["02134", "007", "0,123", "1234567890123456", "4111111111111111", "+14155550123", "+4930123456"] {
+        for id in ["02134", "007", "0,123", "0 000", "0\u{a0}123", "1234567890123456", "4111111111111111", "+14155550123", "+4930123456"] {
             assert!(looks_like_an_id(id), "{id}");
         }
         for n in ["0", "0.25", "0.5", "-0.75", "4250.00", "-1,850.00", "+3", "+1,250.00", "123456789012345", "1e5", "$0.99"] {

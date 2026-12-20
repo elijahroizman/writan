@@ -215,6 +215,14 @@ pub fn write_csv(doc: &Document) -> Result<Vec<u8>> {
     let system = excel.map(|x| x.date_system).unwrap_or_default();
     let mut date_formats: HashMap<u32, Option<String>> = HashMap::new();
     office_core::formats::csv::write_with(doc, &mut |cell| {
+        // A number no date shows (a negative one) is written as itself, not as `#####`.
+        let n = match cell.value {
+            Value::Number(n) => n,
+            _ => return None,
+        };
+        if !(0.0..2_958_466.0).contains(&n) {
+            return None;
+        }
         let (excel, style) = (excel?, cell.style?);
         let code = date_formats
             .entry(style)
