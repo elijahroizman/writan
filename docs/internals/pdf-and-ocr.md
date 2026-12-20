@@ -10,6 +10,12 @@ Vector PDF export lives in `crates/office-pdf`, `crates/office-pdf-wasm`, and `s
 - **Non-BMP extraction in PDFium:** PDFium's `FPDFText` drops non-BMP surrogate pairs during extraction, while PyMuPDF and standard readers read `/ActualText` cleanly (`crates/office-pdf/src/fonts.rs`). The viewer reads them back: `withPageObjects` in `src/editors/pdf/engine/worker.ts` takes a text object's `/ActualText` through `FPDFPageObjMark_GetParamBlobValue` (the string form decodes UTF-16 as UTF-8 and loses bytes), puts its characters in place of the object's own, and search uses the page's reading-order text there.
 - **RTL text streams:** RTL runs emit spec-faithful visual-LTR `TJ`/`Tj` streams rather than synthetic NBSP workarounds (`crates/office-pdf/src/fonts.rs`). In RTL-base paragraphs containing space-separated LTR words, PDFium geometrically reorders the LTR tokens (`2026 Hello`), whereas PyMuPDF extracts logical order (`Hello 2026`). The viewer doesn't use PDFium's order: it reads a mixed line's runs in the order the content stream draws them (one text object each), and a line drawn as one object by the bidirectional algorithm's levels. Pages with right-to-left text are searched in that order too.
 
+## PDF crash recovery
+
+The editor stores annotation, form and page edits in a write-ahead log. When a PDF opens, the editor replays the log in order after any password prompt. If an edit fails, the editor keeps the changes it already applied and warns the user before it clears the pending edits from the tab.
+
+A PDF annotation without a saved name can receive a new identifier on reload. Recovery uses the annotation type, position, contents and form field details only when they identify one annotation. Ambiguous edits and undoing deletion of a file annotation require a full snapshot. The editor also takes a snapshot for external page inserts, restored pages and stamp images larger than 256 KiB.
+
 ## Text recognition
 
 Scanned pages and pictures are read with the system's own text recognition on macOS and Windows, and with Tesseract on Linux and the web. Both give the same `OcrPageResult` (`src/lib/ocr/types.ts`): blocks, paragraphs, lines and words, each word with a box, baseline and confidence, boxed on the picture as it was given. Search, selection, searchable PDF and PDF to Word read only that.
