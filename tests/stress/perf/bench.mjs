@@ -1306,6 +1306,47 @@ try {
     })
     console.log(JSON.stringify({ type, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'tiff-png') {
+    await open(page, `${root}generated/normal-document.docx`)
+    await page.waitForSelector('.docx-page-content span')
+    await page.waitForFunction(() => !window.__docxEditor.progressive)
+    await resetProbe(page)
+    const stats = await page.evaluate(async (path) => {
+      const res = await fetch(`/__fs?path=${encodeURIComponent(path)}`)
+      if (!res.ok) throw Error(`Failed to read ${path}: ${res.status}`)
+      const data = new DataTransfer()
+      data.items.add(new File([await res.arrayBuffer()], 'scan.tif', { type: 'image/tiff' }))
+      const input = document.querySelector('.wp-input')
+      input.focus()
+      // Measure the media worker round trip before Word decodes and resizes the PNG.
+      const post = Worker.prototype.postMessage
+      let timer
+      try {
+        return await new Promise((resolve, reject) => {
+          timer = setTimeout(() => reject(Error('No TIFF to PNG worker reply')), 30000)
+          Worker.prototype.postMessage = function (msg, ...args) {
+            if (msg?.kind === 'tiffPng') {
+              const start = performance.now()
+              const reply = ({ data }) => {
+                if (data.id !== msg.id) return
+                this.removeEventListener('message', reply)
+                if (data.kind !== 'tiffPng') reject(Error(data.error ?? 'Unexpected TIFF reply'))
+                else resolve({ ms: performance.now() - start, outputBytes: data.bytes.byteLength })
+              }
+              this.addEventListener('message', reply)
+            }
+            return post.call(this, msg, ...args)
+          }
+          input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+        })
+      } finally {
+        clearTimeout(timer)
+        Worker.prototype.postMessage = post
+      }
+    }, target ?? `${root}generated/gray.tif`)
+    await page.waitForSelector('.docx-page .im img')
+    const mainThread = { total: await finishProbe(page) }
+    console.log(JSON.stringify({ type, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'media-pictures') {
     // Opens a Word document and a PowerPoint deck containing TIFF, EMF, and WMF pictures,
     // waiting until every picture decodes and paints on screen.
