@@ -601,6 +601,101 @@ with open(os.path.join(out, "excel-sheet.xlsx"), "wb") as f:
 
 
 # ---------------------------------------------------------------------------
+# 3b. Financial model: defined names, whole-column SUMIFS, and whole-row SUMIFS
+#     that include their own cell (as the PBO budget model has them)
+# ---------------------------------------------------------------------------
+def build_model_workbook():
+    main_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+    sheet_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
+    ws_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+    regions = ("North", "South", "East", "West")
+    months = 24
+    data_rows = 3000
+    forecast_rows = 400
+    growth, rate = 0.02, 1.1
+
+    def col(c):
+        s = ""
+        c += 1
+        while c:
+            c, rem = divmod(c - 1, 26)
+            s = chr(65 + rem) + s
+        return s
+
+    def text(ref, t):
+        return f'<c r="{ref}" t="inlineStr"><is><t>{t}</t></is></c>'
+
+    inputs = (
+        f'<sheetData><row r="1">{text("A1", "Growth")}<c r="B1"><v>{growth}</v></c></row>'
+        f'<row r="2">{text("A2", "Rate")}<c r="B2"><v>{rate}</v></c></row>'
+        f'<row r="4">{text("A4", "Note")}{text("B4", "draft")}</row></sheetData>'
+    )
+
+    totals = {}
+    data = ['<row r="1">' + text("A1", "Region") + text("B1", "Month") + text("C1", "Amount") + "</row>"]
+    for i in range(data_rows):
+        r = i + 2
+        reg = regions[i % 4]
+        month = (i * 7) % months + 1
+        amount = round(100 + (i * 37) % 900 + (i % 13) * 0.25, 2)
+        totals[(reg, month)] = totals.get((reg, month), 0.0) + amount
+        data.append(f'<row r="{r}">{text(f"A{r}", reg)}<c r="B{r}"><v>{month}</v></c><c r="C{r}"><v>{amount}</v></c></row>')
+
+    # Calc: month totals by region (whole-column SUMIFS), then a column per year adding up its
+    # months with a whole-row SUMIFS that includes its own cell. Row 20 holds each month's year.
+    year_cols = (months, months + 1)
+    calc = ['<row r="1">' + "".join(f'<c r="{col(m)}1"><v>{m}</v></c>' for m in range(1, months + 1))
+            + f'<c r="{col(year_cols[0] + 1)}1"><v>1</v></c><c r="{col(year_cols[1] + 1)}1"><f>{col(year_cols[0] + 1)}1+1</f><v>2</v></c></row>']
+    for k, reg in enumerate(regions):
+        r = k + 2
+        cells = [text(f"A{r}", reg)]
+        for m in range(1, months + 1):
+            v = totals.get((reg, m), 0.0)
+            cells.append(f'<c r="{col(m)}{r}"><f>SUMIFS(Data!$C:$C,Data!$A:$A,$A{r},Data!$B:$B,{col(m)}$1)</f><v>{v:.4f}</v></c>')
+        for y, c in enumerate(year_cols):
+            v = sum(totals.get((reg, m), 0.0) for m in range(1, months + 1) if (m - 1) // 12 == y)
+            cells.append(f'<c r="{col(c + 1)}{r}"><f>SUMIFS({r}:{r},$20:$20,{col(c + 1)}$1)</f><v>{v:.4f}</v></c>')
+        calc.append(f'<row r="{r}">{"".join(cells)}</row>')
+    calc.append('<row r="20">' + "".join(f'<c r="{col(m)}20"><v>{(m - 1) // 12 + 1}</v></c>' for m in range(1, months + 1)) + "</row>")
+
+    # Forecast: every cell uses the names Growth and Rate.
+    forecast = ['<row r="1">' + "".join(f'<c r="{col(m)}1"><v>{m}</v></c>' for m in range(1, months + 1)) + "</row>"]
+    for i in range(forecast_rows):
+        r = i + 2
+        reg_row = i % 4 + 2
+        cells = [f'<c r="A{r}"><v>{i + 1}</v></c>']
+        for m in range(1, months + 1):
+            base = totals.get((regions[i % 4], m), 0.0)
+            v = base * (1 + growth) ** m * rate * ((i + 1) / forecast_rows)
+            cells.append(f'<c r="{col(m)}{r}"><f>Calc!{col(m)}${reg_row}*(1+Growth)^{col(m)}$1*Rate*($A{r}/{forecast_rows})</f><v>{v:.6f}</v></c>')
+        forecast.append(f'<row r="{r}">{"".join(cells)}</row>')
+
+    all_sheets = [
+        ("Inputs", inputs),
+        ("Data", f'<sheetData>{"".join(data)}</sheetData>'),
+        ("Calc", f'<sheetData>{"".join(calc)}</sheetData>'),
+        ("Forecast", f'<sheetData>{"".join(forecast)}</sheetData>'),
+    ]
+    sheet_entries = "".join(f'<sheet name="{name}" sheetId="{i + 1}" r:id="rId{i + 1}"/>' for i, (name, _) in enumerate(all_sheets))
+    names = '<definedNames><definedName name="Growth">Inputs!$B$1</definedName><definedName name="Rate">Inputs!$B$2</definedName></definedNames>'
+    wb_rels = [(f"rId{i + 1}", ws_rel, f"worksheets/sheet{i + 1}.xml") for i in range(len(all_sheets))]
+    overrides = [("/xl/workbook.xml", main_ct)] + [(f"/xl/worksheets/sheet{i + 1}.xml", sheet_ct) for i in range(len(all_sheets))]
+    parts = [
+        ("[Content_Types].xml", types(overrides)),
+        ("_rels/.rels", rels([("rId1", OD, "xl/workbook.xml")])),
+        ("xl/workbook.xml", f'{DECL}<workbook xmlns="{X}" xmlns:r="{R}"><sheets>{sheet_entries}</sheets>{names}</workbook>'),
+        ("xl/_rels/workbook.xml.rels", rels(wb_rels)),
+    ]
+    for i, (_, body) in enumerate(all_sheets):
+        parts.append((f"xl/worksheets/sheet{i + 1}.xml", f'{DECL}<worksheet xmlns="{X}">{body}</worksheet>'))
+    return zipped(parts)
+
+
+with open(os.path.join(out, "model-workbook.xlsx"), "wb") as f:
+    f.write(build_model_workbook())
+
+
+# ---------------------------------------------------------------------------
 # 4. Heavy PowerPoint deck (120 slides, theme/master/layout, shapes, styled
 #    text, tables, embedded PNG images, speaker notes)
 # ---------------------------------------------------------------------------

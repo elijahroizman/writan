@@ -54,6 +54,19 @@ fn error_name(e: &str) -> &'static str {
     ERRORS.iter().find(|x| x.eq_ignore_ascii_case(e)).copied().unwrap_or("#VALUE!")
 }
 
+/// The order text gives a date's parts in, as the workbook's or the computer's dates are
+/// written: `20/09/2026` is a date only day first.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum DateOrder {
+    /// Month, day, year, as in the United States.
+    #[default]
+    Mdy,
+    /// Day, month, year, as in Australia and most of Europe.
+    Dmy,
+    /// Year, month, day, as in China and Japan.
+    Ymd,
+}
+
 /// What formulas can reach.
 pub trait Book {
     /// A cell's value, working its formula out first if it has one. `sheet` is `None` for the
@@ -85,6 +98,31 @@ pub trait Book {
     /// Told when the formula being worked out uses something Writan can't work out (a function
     /// it doesn't have, a formula it can't read, another workbook), so its result is a guess.
     fn unsupported(&mut self) {}
+    /// The cell (row, column) of the formula being worked out, on its own sheet.
+    fn here(&self) -> Option<(u32, u32)> {
+        None
+    }
+    /// Whether the formula being worked out is an array formula: entered with Ctrl+Shift+Enter
+    /// in older Excel, or any formula Excel 365 wrote as a dynamic array. Its operators then work
+    /// on whole ranges, cell by cell, where a plain formula takes the one cell in its own row or
+    /// column.
+    fn array_formula(&self) -> bool {
+        false
+    }
+    /// The range a dynamic array formula at (row, col) spills into, for `A1#`
+    /// (`ANCHORARRAY(A1)`): (first row, last row, first column, last column).
+    fn spill(&self, _sheet: Option<&str>, _row: u32, _col: u32) -> Option<(u32, u32, u32, u32)> {
+        None
+    }
+    /// The order of a date's parts when text is read as a date.
+    fn date_order(&self) -> DateOrder {
+        DateOrder::Mdy
+    }
+    /// The values of `[r0..=r1, c0..=c1]` at once, when the book can give them faster than cell
+    /// by cell (a range inside one array formula's result); `None` to read them one by one.
+    fn block(&mut self, _sheet: Option<&str>, _r0: u32, _r1: u32, _c0: u32, _c1: u32) -> Option<Vec<Vec<V>>> {
+        None
+    }
     /// Indexed exact-match lookup over `(r0..=r1, c0..=c1)`, returning row offset (vertical) or col offset (horizontal).
     /// When `allow_wildcards` is true (VLOOKUP/HLOOKUP/MATCH), wildcard keys return `None` to fall back.
     /// When `propagate_err` is true (XLOOKUP/XMATCH), an earlier error cell in the range returns `Err`.
@@ -128,6 +166,9 @@ type R = Result<V, &'static str>;
 struct Context<'a> {
     book: &'a mut dyn Book,
     names: Vec<String>,
+    /// Whether operators work on ranges cell by cell: in an array formula, and inside the
+    /// arguments of functions that take arrays (SUMPRODUCT).
+    array: bool,
 }
 
 impl Book for Context<'_> {
@@ -151,6 +192,21 @@ impl Book for Context<'_> {
     }
     fn unsupported(&mut self) {
         self.book.unsupported()
+    }
+    fn here(&self) -> Option<(u32, u32)> {
+        self.book.here()
+    }
+    fn array_formula(&self) -> bool {
+        self.array
+    }
+    fn spill(&self, sheet: Option<&str>, row: u32, col: u32) -> Option<(u32, u32, u32, u32)> {
+        self.book.spill(sheet, row, col)
+    }
+    fn date_order(&self) -> DateOrder {
+        self.book.date_order()
+    }
+    fn block(&mut self, sheet: Option<&str>, r0: u32, r1: u32, c0: u32, c1: u32) -> Option<Vec<Vec<V>>> {
+        self.book.block(sheet, r0, r1, c0, c1)
     }
     fn visit_range(
         &mut self,
@@ -220,8 +276,32 @@ impl Drop for Depth {
 
 /// Works out `expr`.
 pub fn eval(expr: &Expr, book: &mut dyn Book) -> V {
-    eval_inner(expr, &mut Context { book, names: Vec::new() }).unwrap_or_else(V::Err)
+    let array = book.array_formula();
+    let reading = Reading { order: book.date_order(), system: book.date_system() };
+    let outer = READING.with(|r| r.replace(reading));
+    let mut cx = Context { book, names: Vec::new(), array };
+    // Excel's last addition or subtraction in a formula comes to 0 when its operands nearly
+    // cancel (see `cancels`), which hides the binary rounding of numbers like 0.1.
+    let v = match expr {
+        Expr::Binary(op @ (Op::Add | Op::Sub), a, b) => Depth::enter().and_then(|_depth| match eval_chain(*op, a, b, &mut cx, true)? {
+            V::Num(n) => finite(n),
+            other => Ok(other),
+        }),
+        _ => eval_inner(expr, &mut cx),
+    };
+    READING.with(|r| r.set(outer));
+    v.unwrap_or_else(V::Err)
 }
+
+/// How text reads as a date while a formula is worked out: set by [`eval`] from its book, as
+/// text turns into a number deep inside arithmetic that has no book at hand.
+#[derive(Copy, Clone, Default)]
+struct Reading {
+    order: DateOrder,
+    system: DateSystem,
+}
+
+thread_local! { static READING: std::cell::Cell<Reading> = const { std::cell::Cell::new(Reading { order: DateOrder::Mdy, system: DateSystem::From1900 }) }; }
 
 fn eval_inner(expr: &Expr, book: &mut Context<'_>) -> R {
     let _depth = Depth::enter()?;
@@ -253,9 +333,9 @@ fn eval_unchecked(expr: &Expr, book: &mut Context<'_>) -> R {
             value?
         }
         Expr::Table(_) | Expr::Binary(Op::Range | Op::Intersect | Op::Union, _, _) => range_values(references(expr, book)?, book)?,
-        Expr::Neg(e) => V::Num(-num(&scalar(eval_inner(e, book)?))?),
-        Expr::Percent(e) => V::Num(num(&scalar(eval_inner(e, book)?))? / 100.0),
-        Expr::Binary(op, a, b) => eval_chain(*op, a, b, book)?,
+        Expr::Neg(e) => lift1(operand(e, book)?, |v| Ok(V::Num(-num(v)?)))?,
+        Expr::Percent(e) => lift1(operand(e, book)?, |v| Ok(V::Num(num(v)? / 100.0)))?,
+        Expr::Binary(op, a, b) => eval_chain(*op, a, b, book, false)?,
         Expr::Array(rows) => {
             let width = rows.first().map_or(0, Vec::len);
             if rows.iter().any(|r| r.len() != width) {
@@ -272,12 +352,12 @@ fn eval_unchecked(expr: &Expr, book: &mut Context<'_>) -> R {
 /// spine in a loop. The leftmost operand still runs first, and an error there
 /// still skips every operand to its right. Range, intersection and union stay
 /// on the recursive path.
-fn eval_chain(op: Op, left: &Expr, right: &Expr, book: &mut Context<'_>) -> R {
+fn eval_chain(op: Op, left: &Expr, right: &Expr, book: &mut Context<'_>, snap: bool) -> R {
     // Fast path: single binary op avoids heap-allocating `spine`.
     if !matches!(left, Expr::Binary(next, _, _) if !matches!(next, Op::Range | Op::Intersect | Op::Union)) {
-        let lhs = scalar(eval_inner(left, book)?);
-        let rhs = scalar(eval_inner(right, book)?);
-        return binary(op, &lhs, &rhs);
+        let lhs = operand(left, book)?;
+        let rhs = operand(right, book)?;
+        return apply(op, &lhs, &rhs, snap);
     }
     let mut spine = vec![(op, right)];
     let mut left = left;
@@ -288,11 +368,168 @@ fn eval_chain(op: Op, left: &Expr, right: &Expr, book: &mut Context<'_>) -> R {
         spine.push((*next, rhs.as_ref()));
         left = lower.as_ref();
     }
-    let mut acc = scalar(eval_inner(left, book)?);
-    for (op, rhs) in spine.into_iter().rev() {
-        acc = binary(op, &acc, &scalar(eval_inner(rhs, book)?))?;
+    let mut acc = operand(left, book)?;
+    let last = spine.len() - 1;
+    for (i, (op, rhs)) in spine.into_iter().rev().enumerate() {
+        acc = apply(op, &acc, &operand(rhs, book)?, snap && i == last)?;
     }
     Ok(acc)
+}
+
+/// An operator's operand: in an array formula, a range as it is; in a plain one, a single value.
+fn operand(e: &Expr, book: &mut Context<'_>) -> R {
+    if book.array {
+        eval_inner(e, book)
+    } else {
+        single(e, book)
+    }
+}
+
+/// A single value where a plain formula wants one. A range reference gives the cell in the
+/// formula's own row (for a column) or column (for a row), as Excel's implicit intersection
+/// does, and #VALUE! when there's none; anything else gives its top-left value.
+fn single(e: &Expr, book: &mut Context<'_>) -> R {
+    match e {
+        Expr::Ref(r) if r.end.is_some() => intersect(r, book),
+        // A name for a cell or range, looked up once (a name can't name itself through a reference).
+        Expr::Name(n) => match &book.name(n) {
+            Some(Expr::Ref(r)) if r.end.is_some() => intersect(r, book),
+            Some(Expr::Ref(r)) => reference(r, book),
+            _ => Ok(scalar(eval_inner(e, book)?)),
+        },
+        _ => Ok(scalar(eval_inner(e, book)?)),
+    }
+}
+
+/// The cell of a range in the formula's own row (for a column) or column (for a row), as
+/// Excel's implicit intersection gives it, and #VALUE! when there's none.
+fn intersect(r: &Reference, book: &mut Context<'_>) -> R {
+    external(r, book)?;
+    let (sheet, r0, r1, c0, c1) = full_bounds(r);
+    if r0 == r1 && c0 == c1 {
+        return Ok(book.cell(sheet, r0, c0));
+    }
+    let Some((row, col)) = book.here() else { return Ok(book.cell(sheet, r0, c0)) };
+    if c0 == c1 && (r0..=r1).contains(&row) {
+        Ok(book.cell(sheet, row, c0))
+    } else if r0 == r1 && (c0..=c1).contains(&col) {
+        Ok(book.cell(sheet, r0, col))
+    } else {
+        Err("#VALUE!")
+    }
+}
+
+/// An operator on two values, either of which may be an array. The outermost `+` or `-` of a
+/// formula (`snap`) comes to 0 when its operands nearly cancel, as in Excel (see `cancels`).
+fn apply(op: Op, a: &V, b: &V, snap: bool) -> R {
+    if matches!(a, V::Range(_)) || matches!(b, V::Range(_)) {
+        return Ok(lift2(a, b, |x, y| binary(op, x, y)));
+    }
+    let v = binary(op, a, b)?;
+    if let (true, V::Num(n), Ok(x), Ok(y)) = (snap && matches!(op, Op::Add | Op::Sub), &v, num(a), num(b)) {
+        if cancels(x, y, *n) {
+            return Ok(V::Num(0.0));
+        }
+    }
+    Ok(v)
+}
+
+/// Whether Excel's last addition or subtraction in a formula comes to 0 instead of `result`:
+/// when the result is below 2^-49 of the power of two the larger operand starts at, which hides
+/// the binary rounding of numbers like 0.1. The PBO budget model pins the edge: with operands
+/// in [2^24, 2^25), a result of 2.2e-8 (under 2^-25) is 0 and 4.5e-8 is kept.
+fn cancels(x: f64, y: f64, result: f64) -> bool {
+    let larger = x.abs().max(y.abs());
+    if result == 0.0 || !larger.is_normal() {
+        return false;
+    }
+    // The power of two `larger` starts at, from its exponent bits.
+    let exponent = ((larger.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+    result.abs() < 2f64.powi(exponent - 49)
+}
+
+/// Whether Excel compares two numbers as equal: the same to 15 significant digits.
+pub(crate) fn excel_equal(x: f64, y: f64) -> bool {
+    if x == y {
+        return true;
+    }
+    if x.is_sign_negative() != y.is_sign_negative() || (x - y).abs() > x.abs().max(y.abs()) * 1e-13 {
+        return false;
+    }
+    comparison_number(x) == comparison_number(y)
+}
+
+/// Scans and indexes must round alike, including at decimal ties and extreme exponents.
+/// Small integers already have at most 15 digits. Both signs of zero have one index key.
+pub(crate) fn comparison_number(x: f64) -> f64 {
+    if x == 0.0 {
+        0.0
+    } else if x.abs() < 1e15 && x.fract() == 0.0 {
+        x
+    } else {
+        format!("{x:.14e}").parse().unwrap_or(x)
+    }
+}
+
+/// The rows and columns of a value: a single value is 1 by 1.
+fn dims(v: &V) -> (usize, usize) {
+    match v {
+        V::Range(r) => (r.len(), r.first().map_or(0, Vec::len)),
+        _ => (1, 1),
+    }
+}
+
+/// The element at (r, c) of a value spread over a bigger array: a row or column of one is
+/// repeated along it, and a place past its end is `None` (#N/A in the result).
+fn element(v: &V, r: usize, c: usize) -> Option<&V> {
+    match v {
+        V::Range(g) => {
+            let (rows, cols) = dims(v);
+            g.get(if rows == 1 { 0 } else { r })?.get(if cols == 1 { 0 } else { c })
+        }
+        single => Some(single),
+    }
+}
+
+/// `f` cell by cell over two values of which one or both are arrays, as Excel's array
+/// arithmetic does: the result is as big as the bigger of each, and #N/A where one runs out.
+fn lift2(a: &V, b: &V, f: impl Fn(&V, &V) -> R) -> V {
+    let ((ra, ca), (rb, cb)) = (dims(a), dims(b));
+    let (rows, cols) = (ra.max(rb), ca.max(cb));
+    if !crate::array_fits(rows, cols) {
+        return V::Err("#NUM!");
+    }
+    // The element at (r, c), a single row or column repeating along the other way.
+    fn at(v: &V, n_rows: usize, n_cols: usize, r: usize, c: usize) -> Option<&V> {
+        match v {
+            V::Range(g) => g.get(if n_rows == 1 { 0 } else { r })?.get(if n_cols == 1 { 0 } else { c }),
+            single => Some(single),
+        }
+    }
+    V::Range(
+        (0..rows)
+            .map(|r| {
+                (0..cols)
+                    .map(|c| match (at(a, ra, ca, r, c), at(b, rb, cb, r, c)) {
+                        (Some(x), Some(y)) => f(x, y).unwrap_or_else(V::Err),
+                        _ => V::Err("#N/A"),
+                    })
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// `f` on each value of an array, or on a single value.
+fn lift1(v: V, f: impl Fn(&V) -> R) -> R {
+    let (rows, cols) = dims(&v);
+    if !crate::array_fits(rows, cols) {
+        return Err("#NUM!");
+    }
+    match v {
+        V::Range(rows) => Ok(V::Range(rows.iter().map(|row| row.iter().map(|x| f(x).unwrap_or_else(V::Err)).collect()).collect())),
+        single => f(&single),
+    }
 }
 
 /// A reference into another workbook (`[1]Sheet1!A1`): Writan has only this one.
@@ -331,6 +568,9 @@ fn reference(r: &Reference, book: &mut Context<'_>) -> R {
         return Ok(book.cell(r.sheet.as_deref(), row, col));
     }
     let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
+    if let Some(rows) = book.block(sheet, r0, r1, c0, c1) {
+        return Ok(V::Range(rows));
+    }
     Ok(V::Range((r0..=r1).map(|row| (c0..=c1).map(|col| book.cell(sheet, row, col)).collect()).collect()))
 }
 
@@ -360,14 +600,67 @@ fn num(v: &V) -> Result<f64, &'static str> {
         V::Num(n) => Ok(*n),
         V::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
         V::Empty => Ok(0.0),
-        V::Text(t) => t.trim().parse::<f64>().ok().or_else(|| percent_text(t)).ok_or("#VALUE!"),
+        V::Text(t) => text_number(t).ok_or("#VALUE!"),
         V::Err(e) => Err(e),
         V::Range(_) => num(&scalar(v.clone())),
     }
 }
 
-fn percent_text(t: &str) -> Option<f64> {
-    t.trim().strip_suffix('%')?.trim().parse::<f64>().ok().map(|n| n / 100.0)
+/// Text as the number arithmetic reads it as in Excel: `1,234.5`, `$12`, `(5)` (negative),
+/// `50%`, `1E3`, a date (`20/09/2026` in the workbook's date order, `1 Jul 2026`,
+/// `2026-07-01`) or a time (`10:30 PM`), with spaces around it allowed.
+pub(crate) fn text_number(t: &str) -> Option<f64> {
+    let s = t.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some(n) = plain_number(s) {
+        return Some(n);
+    }
+    let reading = READING.with(std::cell::Cell::get);
+    let time = || if s.contains(':') { parse_time_text(s) } else { Some(0.0) };
+    match parse_date_text_in(s, reading.system, reading.order) {
+        Some(date) => Some(date + time()?),
+        None if s.contains(':') || s.to_ascii_uppercase().ends_with('M') => parse_time_text(s),
+        None => None,
+    }
+}
+
+/// A number written out: a sign, `$`, thousands separators every three digits, `%` (any
+/// number of them) and brackets for a negative, as Excel reads them.
+fn plain_number(s: &str) -> Option<f64> {
+    let (bracketed, s) = match s.strip_prefix('(').and_then(|x| x.strip_suffix(')')) {
+        Some(inner) => (true, inner.trim()),
+        None => (false, s),
+    };
+    let body = s.trim_end_matches('%');
+    let percents = (s.len() - body.len()) as i32;
+    let body = body.trim_end();
+    let (negative, body) = match body.as_bytes().first() {
+        Some(b'-') => (true, body[1..].trim_start()),
+        Some(b'+') => (false, body[1..].trim_start()),
+        _ => (false, body),
+    };
+    let body = body.strip_prefix('$').map_or(body, str::trim_start);
+    if body.is_empty() || bracketed && negative {
+        return None;
+    }
+    // The digits before the point or exponent may be grouped in threes.
+    let split = body.find(['.', 'e', 'E']).unwrap_or(body.len());
+    let (int, rest) = body.split_at(split);
+    let groups: Vec<&str> = int.split(',').collect();
+    if groups.len() > 1 && (groups[0].is_empty() || groups[0].len() > 3 || groups[1..].iter().any(|g| g.len() != 3)) {
+        return None;
+    }
+    let digits: String = groups.concat() + rest;
+    if !digits.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
+        || !digits.bytes().next()?.is_ascii_digit() && !digits.starts_with('.')
+    {
+        return None;
+    }
+    let n: f64 = digits.parse().ok()?;
+    let n = n / 100f64.powi(percents);
+    Some(if negative || bracketed { -n } else { n })
 }
 
 pub fn text(v: &V) -> Result<String, &'static str> {
@@ -430,12 +723,29 @@ pub(crate) fn compare(a: &V, b: &V) -> Result<std::cmp::Ordering, &'static str> 
         }
         (V::Bool(x), V::Bool(y)) => x.cmp(y),
         _ if rank(a) != rank(b) => rank(a).cmp(&rank(b)),
-        _ => num(a)?.partial_cmp(&num(b)?).unwrap_or(Ordering::Equal),
+        _ => {
+            let (x, y) = (num(a)?, num(b)?);
+            if excel_equal(x, y) {
+                Ordering::Equal
+            } else {
+                x.partial_cmp(&y).unwrap_or(Ordering::Equal)
+            }
+        }
     })
 }
 
 fn binary(op: Op, a: &V, b: &V) -> R {
     use std::cmp::Ordering::*;
+    // Two numbers, the common case in array arithmetic.
+    if let (V::Num(x), V::Num(y)) = (a, b) {
+        match op {
+            Op::Add => return finite(x + y),
+            Op::Sub => return finite(x - y),
+            Op::Mul => return finite(x * y),
+            Op::Div if *y != 0.0 => return finite(x / y),
+            _ => {}
+        }
+    }
     Ok(match op {
         Op::Concat => V::Text((text(a)? + &text(b)?).into()),
         Op::Eq | Op::Ne | Op::Lt | Op::Le | Op::Gt | Op::Ge => {
@@ -481,8 +791,190 @@ fn is_reference(expr: &Expr, book: &Context<'_>, depth: usize) -> bool {
     match expr {
         Expr::Ref(_) | Expr::Table(_) | Expr::Binary(Op::Range | Op::Intersect | Op::Union, _, _) => true,
         Expr::Name(n) if depth < 128 => book.name(n).map_or_else(|| table_name(n, book).is_some(), |e| is_reference(&e, book, depth + 1)),
+        Expr::Call(name, args) if depth < 128 => match name.as_str() {
+            "OFFSET" | "INDIRECT" | "ANCHORARRAY" => true,
+            "INDEX" => args.first().is_some_and(|a| is_reference(a, book, depth + 1)),
+            _ => false,
+        },
         _ => false,
     }
+}
+
+/// A reference's rows and columns as written, a whole column running the sheet's height (not
+/// only to its last used row): (sheet, first row, last row, first column, last column).
+fn full_bounds(r: &Reference) -> (Option<&str>, u32, u32, u32, u32) {
+    let end = r.end.unwrap_or(r.start);
+    let span = |a: Option<u32>, b: Option<u32>, last: u32| match (a, b) {
+        (Some(a), Some(b)) => (a.min(b), a.max(b)),
+        _ => (0, last),
+    };
+    let (r0, r1) = span(r.start.row, end.row, crate::MAX_ROWS - 1);
+    let (c0, c1) = span(r.start.col, end.col, crate::MAX_COLS - 1);
+    (r.sheet.as_deref(), r0, r1, c0, c1)
+}
+
+/// A reference to the box from (r0, c0) to (r1, c1) on `sheet`.
+fn boxed(sheet: Option<&str>, r0: u32, r1: u32, c0: u32, c1: u32) -> Reference {
+    let part = |row, col| RefPart { row: Some(row), col: Some(col), row_abs: true, col_abs: true };
+    let end = ((r0, c0) != (r1, c1)).then(|| part(r1, c1));
+    Reference { sheet: sheet.map(str::to_string), start: part(r0, c0), end }
+}
+
+/// The reference a function gives: OFFSET, INDIRECT, INDEX of a reference, and ANCHORARRAY
+/// (`A1#`, the range a dynamic array spills into).
+fn call_reference(name: &str, args: &[Expr], book: &mut Context<'_>) -> Result<Vec<Reference>, &'static str> {
+    let number = |i: usize, book: &mut Context<'_>| -> Result<Option<f64>, &'static str> {
+        match args.get(i) {
+            None | Some(Expr::Missing) => Ok(None),
+            Some(a) => Ok(Some(num(&single(a, book)?)?)),
+        }
+    };
+    let one = |refs: Vec<Reference>| -> Result<Reference, &'static str> {
+        match <[Reference; 1]>::try_from(refs) {
+            Ok([r]) => Ok(r),
+            Err(_) => Err("#VALUE!"),
+        }
+    };
+    match name {
+        "OFFSET" => {
+            if !(3..=5).contains(&args.len()) {
+                return Err("#VALUE!");
+            }
+            let base = one(references(&args[0], book)?)?;
+            external(&base, book)?;
+            let (sheet, r0, r1, c0, c1) = full_bounds(&base);
+            let rows = number(1, book)?.unwrap_or(0.0).trunc() as i64;
+            let cols = number(2, book)?.unwrap_or(0.0).trunc() as i64;
+            let height = number(3, book)?.map_or(i64::from(r1 - r0 + 1), |h| h.trunc() as i64);
+            let width = number(4, book)?.map_or(i64::from(c1 - c0 + 1), |w| w.trunc() as i64);
+            if height == 0 || width == 0 {
+                return Err("#REF!");
+            }
+            // A negative height or width runs up or left from the moved corner.
+            let span = |start: i64, len: i64| if len > 0 { (start, start + len - 1) } else { (start + len + 1, start) };
+            let (top, bottom) = span(i64::from(r0) + rows, height);
+            let (left, right) = span(i64::from(c0) + cols, width);
+            if top < 0 || left < 0 || bottom >= i64::from(crate::MAX_ROWS) || right >= i64::from(crate::MAX_COLS) {
+                return Err("#REF!");
+            }
+            let sheet = sheet.map(str::to_string);
+            Ok(vec![boxed(sheet.as_deref(), top as u32, bottom as u32, left as u32, right as u32)])
+        }
+        "INDIRECT" => {
+            if !(1..=2).contains(&args.len()) {
+                return Err("#VALUE!");
+            }
+            let text = text(&single(&args[0], book)?)?;
+            let a1 = match args.get(1) {
+                None | Some(Expr::Missing) => true,
+                Some(a) => truthy(&single(a, book)?)?,
+            };
+            let text = text.trim();
+            if a1 {
+                match crate::formula::parse(text) {
+                    Ok(e @ (Expr::Ref(_) | Expr::Name(_) | Expr::Binary(Op::Range, _, _))) => references(&e, book).map_err(|_| "#REF!"),
+                    _ => Err("#REF!"),
+                }
+            } else {
+                r1c1(text, book.here()).map(|r| vec![r]).ok_or("#REF!")
+            }
+        }
+        "INDEX" => {
+            if !(2..=4).contains(&args.len()) {
+                return Err("#VALUE!");
+            }
+            let refs = references(&args[0], book)?;
+            let area = number(3, book)?.unwrap_or(1.0).trunc() as usize;
+            let r = refs.get(area.wrapping_sub(1)).ok_or("#REF!")?.clone();
+            let (sheet, r0, r1, c0, c1) = full_bounds(&r);
+            let rows = r1 - r0 + 1;
+            let cols = c1 - c0 + 1;
+            let (ri, ci) = index_position(rows, cols, number(1, book)?, number(2, book)?, args.len())?;
+            let (top, bottom) = if ri == 0 { (r0, r1) } else { (r0 + ri - 1, r0 + ri - 1) };
+            let (left, right) = if ci == 0 { (c0, c1) } else { (c0 + ci - 1, c0 + ci - 1) };
+            let sheet = sheet.map(str::to_string);
+            Ok(vec![boxed(sheet.as_deref(), top, bottom, left, right)])
+        }
+        "ANCHORARRAY" => {
+            let r = one(references(args.first().ok_or("#VALUE!")?, book)?)?;
+            let (sheet, row, _, col, _) = full_bounds(&r);
+            let (r0, r1, c0, c1) = book.spill(sheet, row, col).unwrap_or((row, row, col, col));
+            let sheet = sheet.map(str::to_string);
+            Ok(vec![boxed(sheet.as_deref(), r0, r1, c0, c1)])
+        }
+        _ => Err("#VALUE!"),
+    }
+}
+
+/// INDEX's row and column (1-based, 0 for all of them) in a range `rows` by `cols`, from its
+/// arguments: a blank or 0 means the whole column or row, and a single row or column takes
+/// one number as the position along it. #REF! when it's outside the range.
+fn index_position(rows: u32, cols: u32, row: Option<f64>, col: Option<f64>, given: usize) -> Result<(u32, u32), &'static str> {
+    let (row, col) = (row.unwrap_or(0.0).trunc(), col.unwrap_or(0.0).trunc());
+    if row < 0.0 || col < 0.0 {
+        return Err("#VALUE!");
+    }
+    // INDEX(B2:F2, 3) is the third of the row.
+    let (ri, ci) = if given == 2 && rows == 1 { (0, row as u32) } else { (row as u32, col as u32) };
+    if ri > rows || ci > cols {
+        return Err("#REF!");
+    }
+    Ok((ri, ci))
+}
+
+/// An R1C1 reference (`R2C3`, `R[-1]C`, `R1C1:R5C2`, `Sheet1!R1C1`), relative parts counted
+/// from the formula's own cell.
+fn r1c1(text: &str, here: Option<(u32, u32)>) -> Option<Reference> {
+    let (sheet, body) = match text.rsplit_once('!') {
+        Some((s, b)) => (Some(s.trim_matches('\'').replace("''", "'")), b),
+        None => (None, text),
+    };
+    let (hr, hc) = here.unwrap_or((0, 0));
+    // One part: `R`, `R2`, `R[-1]`, then the same for `C`.
+    let part = |s: &str, letter: char, base: u32, max: u32| -> Option<(Option<u32>, usize)> {
+        let rest = s.strip_prefix(letter).or_else(|| s.strip_prefix(letter.to_ascii_lowercase()))?;
+        let used = s.len() - rest.len();
+        if let Some(inner) = rest.strip_prefix('[') {
+            let close = inner.find(']')?;
+            let n: i64 = inner[..close].parse().ok()?;
+            let at = i64::from(base) + n;
+            return (0..i64::from(max)).contains(&at).then_some((Some(at as u32), used + close + 2));
+        }
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return Some((None, used));
+        }
+        let n: u32 = rest[..digits].parse().ok()?;
+        (1..=max).contains(&n).then_some((Some(n - 1), used + digits))
+    };
+    let corner = |s: &str| -> Option<RefPart> {
+        let (row, used) = part(s, 'R', hr, crate::MAX_ROWS).unwrap_or_default();
+        let (col, used2) = part(&s[used..], 'C', hc, crate::MAX_COLS).unwrap_or_default();
+        if used + used2 != s.len() || used + used2 == 0 {
+            return None;
+        }
+        // `R2` alone is the whole row and `C3` alone the whole column, but a lone `R` isn't.
+        if row.is_none() && col.is_none() {
+            return None;
+        }
+        Some(RefPart {
+            row: if used == 0 { None } else { row.or(Some(hr)) },
+            col: if used2 == 0 { None } else { col.or(Some(hc)) },
+            row_abs: false,
+            col_abs: false,
+        })
+    };
+    let (a, b) = match body.split_once(':') {
+        Some((a, b)) => (corner(a)?, Some(corner(b)?)),
+        None => (corner(body)?, None),
+    };
+    // A lone whole row or column (`R2`) is a range of one row or column.
+    let end = match (b, a.row.is_none() || a.col.is_none()) {
+        (Some(b), _) => Some(b),
+        (None, true) => Some(a),
+        (None, false) => None,
+    };
+    Some(Reference { sheet, start: a, end })
 }
 
 /// Resolve reference operators before fetching cells, so intersection never materializes
@@ -491,6 +983,7 @@ fn references(expr: &Expr, book: &mut Context<'_>) -> Result<Vec<Reference>, &'s
     let _depth = Depth::enter()?;
     match expr {
         Expr::Ref(r) => Ok(vec![r.clone()]),
+        Expr::Call(name, args) if is_reference(expr, book, 0) => call_reference(name, args, book),
         Expr::Table(r) => book.table(r).ok_or(if r.table.is_some() { "#NAME?" } else { "#VALUE!" })?,
         Expr::Name(n) => {
             if book.names.iter().any(|existing| existing.eq_ignore_ascii_case(n)) {
@@ -808,7 +1301,7 @@ fn to_15_digits(x: f64) -> f64 {
 /// on the number to 15 significant digits, so 2.675 and 57835.625 round up though each is a
 /// hair under in binary.
 fn round_to(n: f64, digits: i32, how: Rounding) -> f64 {
-    let Some((m, k)) = digits15(n) else { return if n.is_finite() { n } else { 0.0 } };
+    let Some((m, k)) = digits15(n) else { return round_unscaled(n, digits, how) };
     // `m` in units of 10^-digits is `m / 10^(k - digits)`.
     let drop = k - digits;
     if drop <= 0 {
@@ -832,8 +1325,310 @@ fn round_to(n: f64, digits: i32, how: Rounding) -> f64 {
     n.signum() * scaled(q, digits)
 }
 
+/// [`round_to`] for a number too small or large to take to 15 digits exactly: one far below
+/// the place rounded to comes to 0 (or one unit, rounding up), as `ROUND(-9.7E-9,3)` is 0 in
+/// Excel, and one far above it is already whole there.
+fn round_unscaled(n: f64, digits: i32, how: Rounding) -> f64 {
+    if !n.is_finite() || n == 0.0 {
+        return 0.0;
+    }
+    let unit = 10f64.powi(-digits.clamp(-308, 308));
+    if n.abs() >= unit {
+        // Large: rounding to tens, thousands and the like on a whole number this big changes
+        // nothing that 15 digits show.
+        let scaled = (n / unit).abs();
+        let q = match how {
+            Rounding::Half => (scaled + 0.5).floor(),
+            Rounding::Up => scaled.ceil(),
+            Rounding::Down => scaled.floor(),
+        };
+        return n.signum() * q * unit;
+    }
+    match how {
+        Rounding::Up => n.signum() * unit,
+        Rounding::Half if n.abs() * 2.0 >= unit => n.signum() * unit,
+        _ => 0.0,
+    }
+}
+
+/// Functions of single values that an array formula works out once per element when given an
+/// array, as Excel's array evaluation does: `ROUND(A1:A3, 0)` is three rounded values.
+const LIFT_ALL: &[&str] = &[
+    "ABS",
+    "INT",
+    "TRUNC",
+    "SIGN",
+    "SQRT",
+    "EXP",
+    "LN",
+    "LOG",
+    "LOG10",
+    "POWER",
+    "MOD",
+    "ROUND",
+    "ROUNDUP",
+    "ROUNDDOWN",
+    "MROUND",
+    "CEILING",
+    "FLOOR",
+    "CEILING.MATH",
+    "FLOOR.MATH",
+    "EVEN",
+    "ODD",
+    "DEGREES",
+    "RADIANS",
+    "SIN",
+    "COS",
+    "TAN",
+    "ASIN",
+    "ACOS",
+    "ATAN",
+    "ATAN2",
+    "QUOTIENT",
+    "FACT",
+    "LEN",
+    "LEFT",
+    "RIGHT",
+    "MID",
+    "UPPER",
+    "LOWER",
+    "PROPER",
+    "TRIM",
+    "CLEAN",
+    "FIND",
+    "SEARCH",
+    "SUBSTITUTE",
+    "REPT",
+    "VALUE",
+    "NUMBERVALUE",
+    "TEXT",
+    "CHAR",
+    "CODE",
+    "EXACT",
+    "FIXED",
+    "DOLLAR",
+    "TEXTBEFORE",
+    "TEXTAFTER",
+    "NOT",
+    "ISBLANK",
+    "ISNUMBER",
+    "ISTEXT",
+    "ISNONTEXT",
+    "ISLOGICAL",
+    "ISERR",
+    "ISERROR",
+    "ISNA",
+    "DATE",
+    "TIME",
+    "YEAR",
+    "MONTH",
+    "DAY",
+    "WEEKDAY",
+    "HOUR",
+    "MINUTE",
+    "SECOND",
+    "EDATE",
+    "EOMONTH",
+    "DATEVALUE",
+    "TIMEVALUE",
+    "DAYS",
+    "DATEDIF",
+    "WEEKNUM",
+    "YEARFRAC",
+];
+
+/// Lookups that an array formula works out once per element of an array of values to find.
+const LIFT_FIRST: &[&str] = &["XLOOKUP", "VLOOKUP", "HLOOKUP", "MATCH", "XMATCH"];
+
+/// Functions that can give an array.
+const ARRAY_RESULTS: &[&str] =
+    &["ANCHORARRAY", "OFFSET", "INDIRECT", "INDEX", "TRANSPOSE", "SORT", "TREND", "ROW", "COLUMN", "IF", "IFERROR", "IFNA"];
+
+/// Whether `e` can come to an array (cheaply, from its shape), so a function given it may need
+/// working out element by element.
+fn may_be_array(e: &Expr) -> bool {
+    match e {
+        Expr::Ref(r) => r.end.is_some(),
+        Expr::Name(_) | Expr::Array(_) | Expr::Table(_) => true,
+        Expr::Neg(x) | Expr::Percent(x) => may_be_array(x),
+        Expr::Binary(op, a, b) => matches!(op, Op::Range | Op::Intersect | Op::Union) || may_be_array(a) || may_be_array(b),
+        Expr::Call(name, args) => {
+            ARRAY_RESULTS.contains(&name.as_str())
+                || (LIFT_ALL.contains(&name.as_str()) || LIFT_FIRST.contains(&name.as_str())) && args.iter().any(may_be_array)
+        }
+        _ => false,
+    }
+}
+
+/// A value as a constant in a formula, to call a function with it.
+fn literal(v: &V) -> Expr {
+    match v {
+        V::Num(n) => Expr::Number(*n),
+        V::Text(t) => Expr::Text(t.to_string()),
+        V::Bool(b) => Expr::Bool(*b),
+        V::Err(e) => Expr::Error((*e).to_string()),
+        V::Empty | V::Range(_) => Expr::Missing,
+    }
+}
+
+/// In an array formula: IF, IFERROR and IFNA over arrays, and a function of single values given
+/// an array, worked out element by element. `None` when the call isn't one of those.
+fn array_call(name: &str, args: &[Expr], book: &mut Context<'_>) -> Option<R> {
+    let value = |e: &Expr, book: &mut Context<'_>| eval_inner(e, book).unwrap_or_else(V::Err);
+    match name {
+        // A branch keeps its array; the one not taken isn't worked out.
+        "IF" if (1..=3).contains(&args.len()) => {
+            let cond = value(&args[0], book);
+            let branch = |i: usize, default: bool, book: &mut Context<'_>| match args.get(i) {
+                Some(e) => value(e, book),
+                None => V::Bool(default),
+            };
+            if !matches!(&cond, V::Range(_)) {
+                return Some(match truthy(&cond) {
+                    Ok(true) => Ok(branch(1, true, book)),
+                    Ok(false) => Ok(branch(2, false, book)),
+                    Err(e) => Err(e),
+                });
+            }
+            let (yes, no) = (branch(1, true, book), branch(2, false, book));
+            let picked = lift2(&cond, &lift2(&yes, &no, |y, n| Ok(V::Range(vec![vec![y.clone(), n.clone()]]))), |c, pair| {
+                let V::Range(p) = pair else { return Ok(pair.clone()) };
+                Ok(if truthy(c)? { p[0][0].clone() } else { p[0][1].clone() })
+            });
+            Some(Ok(picked))
+        }
+        "IFERROR" | "IFNA" if args.len() == 2 => {
+            let v = value(&args[0], book);
+            let caught = |x: &V| matches!(x, V::Err(e) if name == "IFERROR" || *e == "#N/A");
+            match v {
+                V::Range(_) => {
+                    let alt = value(&args[1], book);
+                    Some(Ok(lift2(&v, &alt, |x, a| Ok(if caught(x) { a.clone() } else { x.clone() }))))
+                }
+                v if caught(&v) => Some(Ok(value(&args[1], book))),
+                v => Some(Ok(v)),
+            }
+        }
+        // Many values to find in one list: the list and what it returns are read once.
+        "XLOOKUP" if (3..=6).contains(&args.len()) && may_be_array(&args[0]) => {
+            let keys = value(&args[0], book);
+            let (rows, cols) = dims(&keys);
+            if !crate::array_fits(rows, cols) {
+                return Some(Err("#NUM!"));
+            }
+            let lookup = match grid(&args[1], book) {
+                Ok(g) => g,
+                Err(e) => return Some(Err(e)),
+            };
+            let returns = match grid(&args[2], book) {
+                Ok(g) => g,
+                Err(e) => return Some(Err(e)),
+            };
+            let vertical = lookup.len() > 1;
+            let width = lookup.first().map_or(0, Vec::len);
+            // One column (or row) of lookups returning one column (or row): otherwise the
+            // general way, element by element.
+            if (vertical && (width != 1 || returns.len() != lookup.len() || returns.first().map_or(0, Vec::len) != 1))
+                || (!vertical && (returns.len() != 1 || returns[0].len() != width))
+            {
+                return None;
+            }
+            let list: Vec<V> = lookup.into_iter().flatten().collect();
+            let found: Vec<V> = returns.into_iter().flatten().collect();
+            let number = |i: usize, default: f64, book: &mut Context<'_>| match args.get(i) {
+                None | Some(Expr::Missing) => Ok(default),
+                Some(a) => num(&scalar(value(a, book))),
+            };
+            let (mode, search) = match (number(4, 0.0, book), number(5, 1.0, book)) {
+                (Ok(m), Ok(s)) => (m, s),
+                (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
+            };
+            if ![-1.0, 0.0, 1.0, 2.0].contains(&mode) || ![-1.0, 1.0].contains(&search) {
+                return Some(Err("#VALUE!"));
+            }
+            let missing = match args.get(3) {
+                None | Some(Expr::Missing) => V::Err("#N/A"),
+                Some(a) => scalar(value(a, book)),
+            };
+            let one = |key: &V| -> V {
+                if let V::Err(e) = key {
+                    return V::Err(e);
+                }
+                match xmatch(key, &list, mode as i32, search < 0.0) {
+                    Ok(Some(i)) => found[i].clone(),
+                    Ok(None) => missing.clone(),
+                    Err(e) => V::Err(e),
+                }
+            };
+            Some(Ok(match keys {
+                V::Range(g) if (rows, cols) != (1, 1) => V::Range(g.iter().map(|row| row.iter().map(one).collect()).collect()),
+                key => one(&scalar(key)),
+            }))
+        }
+        _ => {
+            let first_only = LIFT_FIRST.contains(&name);
+            if !first_only && !LIFT_ALL.contains(&name) {
+                return None;
+            }
+            let lifted = |i: usize| i == 0 || !first_only;
+            if !args.iter().enumerate().any(|(i, a)| lifted(i) && may_be_array(a)) {
+                return None;
+            }
+            let values: Vec<Option<V>> =
+                args.iter().enumerate().map(|(i, a)| (lifted(i) && !matches!(a, Expr::Missing)).then(|| value(a, book))).collect();
+            // The arguments that stay as they are, a table column or a name resolved once to the
+            // range it is, rather than for every element.
+            let fixed: Vec<Expr> = args
+                .iter()
+                .enumerate()
+                .map(|(i, a)| match a {
+                    Expr::Table(_) | Expr::Name(_) if !lifted(i) && is_reference(a, book, 0) => match references(a, book) {
+                        Ok(refs) if refs.len() == 1 => Expr::Ref(refs.into_iter().next().unwrap()),
+                        _ => a.clone(),
+                    },
+                    _ => a.clone(),
+                })
+                .collect();
+            let (rows, cols) = values.iter().flatten().fold((1, 1), |(r, c), v| {
+                let (vr, vc) = dims(v);
+                (r.max(vr), c.max(vc))
+            });
+            if !crate::array_fits(rows, cols) {
+                return Some(Err("#NUM!"));
+            }
+            let at = |r: usize, c: usize| -> Vec<Expr> {
+                fixed
+                    .iter()
+                    .zip(&values)
+                    .map(|(a, v)| match v {
+                        Some(v) => element(v, r, c).map_or(Expr::Error("#N/A".into()), literal),
+                        None => a.clone(),
+                    })
+                    .collect()
+            };
+            if (rows, cols) == (1, 1) {
+                return Some(call(name, &at(0, 0), book));
+            }
+            Some(Ok(V::Range(
+                (0..rows).map(|r| (0..cols).map(|c| call(name, &at(r, c), book).map(scalar).unwrap_or_else(V::Err)).collect()).collect(),
+            )))
+        }
+    }
+}
+
 fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
-    let arg = |i: usize, book: &mut Context<'_>| -> R { args.get(i).map(|a| eval_inner(a, book).map(scalar)).unwrap_or(Ok(V::Empty)) };
+    if book.array {
+        if let Some(v) = array_call(name, args, book) {
+            return v;
+        }
+    }
+    let arg = |i: usize, book: &mut Context<'_>| -> R {
+        match args.get(i) {
+            Some(a) if book.array => eval_inner(a, book).map(scalar),
+            Some(a) => single(a, book),
+            None => Ok(V::Empty),
+        }
+    };
     let n_arg = |i: usize, book: &mut Context<'_>| -> Result<f64, &'static str> { num(&arg(i, book)?) };
     let optional_num = |i: usize, default: f64, book: &mut Context<'_>| -> Result<f64, &'static str> {
         if args.get(i).is_none_or(|a| matches!(a, Expr::Missing)) {
@@ -1518,7 +2313,9 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             for a in args {
                 if let Expr::Ref(r) = a {
                     if r.end.is_some() {
-                        let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
+                        // A whole column has a sheet's height of cells, not only its used rows.
+                        external(r, book)?;
+                        let (sheet, r0, r1, c0, c1) = full_bounds(r);
                         let total = (r1 - r0 + 1) as u64 * (c1 - c0 + 1) as u64;
                         let mut non_blank = 0u64;
                         if let Some(res) = book.visit_range(sheet, r0, r1, c0, c1, &mut |_, _, v| {
@@ -1586,15 +2383,20 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             })?
         }
         "SUMPRODUCT" => {
-            let grids: Vec<Vec<Vec<V>>> = args.iter().map(|a| grid(a, book)).collect::<Result<_, _>>()?;
-            let shape = grids.first().map(|g| (g.len(), g.first().map_or(0, Vec::len))).unwrap_or((0, 0));
-            if grids.iter().any(|g| g.len() != shape.0 || g.iter().any(|r| r.len() != shape.1)) {
-                return Err("#VALUE!");
-            }
+            // Its arguments work on whole arrays, even in a plain formula.
+            let outer = std::mem::replace(&mut book.array, true);
+            let grids: Result<Vec<Vec<Vec<V>>>, _> = args.iter().map(|a| grid(a, book)).collect();
+            book.array = outer;
+            let grids = grids?;
+            // An error in the values is the answer before arrays of different sizes are.
             for v in grids.iter().flatten().flatten() {
                 if let V::Err(e) = v {
                     return Err(e);
                 }
+            }
+            let shape = grids.first().map(|g| (g.len(), g.first().map_or(0, Vec::len))).unwrap_or((0, 0));
+            if grids.iter().any(|g| g.len() != shape.0 || g.iter().any(|r| r.len() != shape.1)) {
+                return Err("#VALUE!");
             }
             let mut total = 0.0;
             for r in 0..shape.0 {
@@ -1892,6 +2694,10 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             need(3, 4)?;
             let key = arg(0, book)?;
             let horizontal = name == "HLOOKUP";
+            // A blank to look for matches nothing, not the first blank cell.
+            if matches!(key, V::Empty) && args.get(3).is_some_and(|a| !matches!(a, Expr::Missing)) && !truthy(&arg(3, book)?)? {
+                return Err("#N/A");
+            }
             if let Expr::Ref(r) = &args[1] {
                 if r.end.is_some() {
                     let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
@@ -1940,6 +2746,11 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         "MATCH" => {
             let key = arg(0, book)?;
             let kind = if args.len() > 2 { n_arg(2, book)? as i32 } else { 1 };
+            // A blank to look for matches nothing, not the first blank cell, as in Excel (the PBO
+            // budget model's DataQ!KE98, MATCH(KE$2,$1:$1,0) of a blank KE2, is #N/A).
+            if kind == 0 && matches!(key, V::Empty) {
+                return Err("#N/A");
+            }
             let r_expr = args.get(1).ok_or("#N/A")?;
             if let Expr::Ref(r) = r_expr {
                 if r.end.is_some() {
@@ -1969,36 +2780,28 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         }
         "INDEX" => {
             let first = args.first().ok_or("#VALUE!")?;
-            if let Expr::Ref(r) = first {
-                if r.end.is_some() {
-                    let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
-                    let rows = (r1 - r0 + 1) as usize;
-                    let cols = (c1 - c0 + 1) as usize;
-                    let (ri, ci) = (
-                        if args.len() > 1 { n_arg(1, book)? as usize } else { 1 },
-                        if args.len() > 2 { n_arg(2, book)? as usize } else { 0 },
-                    );
-                    let (ri, ci) = match (rows, ci) {
-                        (1, 0) => (1, ri),
-                        (_, 0) => (ri, 1),
-                        _ => (ri, ci),
-                    };
-                    if ri == 0 || ci == 0 || ri > rows || ci > cols {
-                        return Err("#REF!");
-                    }
-                    return Ok(book.cell(sheet, r0 + (ri - 1) as u32, c0 + (ci - 1) as u32));
-                }
+            if is_reference(first, book, 0) {
+                return one_or_range(call_reference(name, args, book)?, book);
+            }
+            if !(2..=4).contains(&args.len()) {
+                return Err("#VALUE!");
             }
             let g = grid(first, book)?;
-            let (r, c) =
-                (if args.len() > 1 { n_arg(1, book)? as usize } else { 1 }, if args.len() > 2 { n_arg(2, book)? as usize } else { 0 });
-            // INDEX(column, n) and INDEX(row, n) both pick the nth.
-            let (r, c) = match (g.len(), c) {
-                (1, 0) => (1, r),
-                (_, 0) => (r, 1),
-                _ => (r, c),
+            let pick = |i: usize, book: &mut Context<'_>| -> Result<Option<f64>, &'static str> {
+                match args.get(i) {
+                    None | Some(Expr::Missing) => Ok(None),
+                    Some(_) => Ok(Some(n_arg(i, book)?)),
+                }
             };
-            g.get(r.wrapping_sub(1)).and_then(|row| row.get(c.wrapping_sub(1))).cloned().ok_or("#REF!")?
+            let (rows, cols) = (g.len() as u32, g.first().map_or(0, Vec::len) as u32);
+            let (ri, ci) = index_position(rows, cols, pick(1, book)?, pick(2, book)?, args.len())?;
+            let rows_taken: Vec<&Vec<V>> = if ri == 0 { g.iter().collect() } else { vec![&g[ri as usize - 1]] };
+            let picked: Vec<Vec<V>> =
+                rows_taken.into_iter().map(|row| if ci == 0 { row.clone() } else { vec![row[ci as usize - 1].clone()] }).collect();
+            match picked.as_slice() {
+                [row] if row.len() == 1 => row[0].clone(),
+                _ => V::Range(picked),
+            }
         }
         "CHOOSE" => {
             let i = n_arg(0, book)? as usize;
@@ -2009,9 +2812,9 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         }
         "ROWS" | "COLUMNS" => {
             let first = args.first().ok_or("#VALUE!")?;
-            if let Expr::Ref(r) = first {
-                if r.end.is_some() {
-                    let (_, r0, r1, c0, c1) = ref_bounds(r, book)?;
+            if is_reference(first, book, 0) {
+                if let [r] = references(first, book)?.as_slice() {
+                    let (_, r0, r1, c0, c1) = full_bounds(r);
                     return Ok(V::Num(if name == "ROWS" { r1 - r0 + 1 } else { c1 - c0 + 1 } as f64));
                 }
             }
@@ -2034,6 +2837,193 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             })
         }
         "TIME" => V::Num((n_arg(0, book)? * 3600.0 + n_arg(1, book)? * 60.0 + n_arg(2, book)?).rem_euclid(86_400.0) / 86_400.0),
+        // ---- references ----
+        "OFFSET" | "INDIRECT" | "ANCHORARRAY" => return one_or_range(call_reference(name, args, book)?, book),
+        "ROW" | "COLUMN" => {
+            need(0, 1)?;
+            let rows = name == "ROW";
+            let Some(first) = args.first().filter(|a| !matches!(a, Expr::Missing)) else {
+                let (row, col) = book.here().ok_or("#VALUE!")?;
+                return Ok(V::Num(f64::from(if rows { row } else { col }) + 1.0));
+            };
+            if !is_reference(first, book, 0) {
+                return Err("#VALUE!");
+            }
+            let [r] = references(first, book)?.try_into().map_err(|_| "#VALUE!")?;
+            let (_, r0, r1, c0, c1) = full_bounds(&r);
+            let (from, to) = if rows { (r0, r1) } else { (c0, c1) };
+            // An array formula gets every row (or column) number of a range.
+            if book.array && to > from && to - from < 1_000_000 {
+                let numbers = (from..=to).map(|n| V::Num(f64::from(n) + 1.0));
+                return Ok(V::Range(if rows { numbers.map(|v| vec![v]).collect() } else { vec![numbers.collect()] }));
+            }
+            V::Num(f64::from(from) + 1.0)
+        }
+        "TRANSPOSE" => {
+            need(1, 1)?;
+            V::Range(transpose(grid(&args[0], book)?))
+        }
+        "SORT" => {
+            need(1, 4)?;
+            let g = grid(&args[0], book)?;
+            let index = optional_num(1, 1.0, book)?.trunc();
+            let order = optional_num(2, 1.0, book)?.trunc();
+            let by_col = match args.get(3) {
+                None | Some(Expr::Missing) => false,
+                Some(_) => truthy(&arg(3, book)?)?,
+            };
+            if !(order == 1.0 || order == -1.0) || index < 1.0 {
+                return Err("#VALUE!");
+            }
+            let mut lines = if by_col { transpose(g) } else { g };
+            let key = index as usize - 1;
+            if lines.first().is_some_and(|l| key >= l.len()) {
+                return Err("#VALUE!");
+            }
+            lines.sort_by(|a, b| {
+                let o = sort_order(&a[key], &b[key]);
+                if order < 0.0 {
+                    o.reverse()
+                } else {
+                    o
+                }
+            });
+            V::Range(if by_col { transpose(lines) } else { lines })
+        }
+        // ---- finance ----
+        "NPV" => {
+            if args.len() < 2 {
+                return Err("#VALUE!");
+            }
+            let rate = n_arg(0, book)?;
+            V::Num(crate::finance::npv(rate, &numbers(&args[1..], book)?)?)
+        }
+        "IRR" => {
+            need(1, 2)?;
+            let guess = match args.get(1) {
+                None | Some(Expr::Missing) => None,
+                Some(_) => Some(n_arg(1, book)?),
+            };
+            V::Num(crate::finance::irr(&numbers(&args[..1], book)?, guess)?)
+        }
+        "XNPV" | "XIRR" => {
+            need(if name == "XNPV" { 3 } else { 2 }, 3)?;
+            let at = usize::from(name == "XNPV");
+            let as_numbers = |g: Vec<Vec<V>>| -> Result<Vec<f64>, &'static str> {
+                g.into_iter()
+                    .flatten()
+                    .map(|v| if let V::Num(n) = v { Ok(n) } else { Err(if let V::Err(e) = v { e } else { "#VALUE!" }) })
+                    .collect()
+            };
+            let values = as_numbers(grid(&args[at], book)?)?;
+            let dates = as_numbers(grid(&args[at + 1], book)?)?;
+            V::Num(if name == "XNPV" {
+                crate::finance::xnpv(n_arg(0, book)?, &values, &dates)?
+            } else {
+                let guess = match args.get(2) {
+                    None | Some(Expr::Missing) => None,
+                    Some(_) => Some(n_arg(2, book)?),
+                };
+                crate::finance::xirr(&values, &dates, guess)?
+            })
+        }
+        "PMT" | "PV" | "FV" | "NPER" => {
+            need(3, 5)?;
+            let (a, b, c) = (n_arg(0, book)?, n_arg(1, book)?, n_arg(2, book)?);
+            let (d, typ) = (optional_num(3, 0.0, book)?, optional_num(4, 0.0, book)?);
+            V::Num(match name {
+                "PMT" => crate::finance::pmt(a, b, c, d, typ)?,
+                "PV" => crate::finance::pv(a, b, c, d, typ)?,
+                "FV" => crate::finance::fv(a, b, c, d, typ)?,
+                _ => crate::finance::nper(a, b, c, d, typ)?,
+            })
+        }
+        "RATE" => {
+            need(3, 6)?;
+            let guess = match args.get(5) {
+                None | Some(Expr::Missing) => None,
+                Some(_) => Some(n_arg(5, book)?),
+            };
+            let (nper, pmt, pv) = (n_arg(0, book)?, n_arg(1, book)?, n_arg(2, book)?);
+            V::Num(crate::finance::rate(nper, pmt, pv, optional_num(3, 0.0, book)?, optional_num(4, 0.0, book)?, guess)?)
+        }
+        "IPMT" | "PPMT" => {
+            need(4, 6)?;
+            let (rate, per, nper, pv) = (n_arg(0, book)?, n_arg(1, book)?, n_arg(2, book)?, n_arg(3, book)?);
+            let (fv, typ) = (optional_num(4, 0.0, book)?, optional_num(5, 0.0, book)?);
+            V::Num(if name == "IPMT" {
+                crate::finance::ipmt(rate, per, nper, pv, fv, typ)?
+            } else {
+                crate::finance::ppmt(rate, per, nper, pv, fv, typ)?
+            })
+        }
+        // ---- statistics ----
+        "PERCENTILE" | "PERCENTILE.INC" | "PERCENTILE.EXC" | "QUARTILE" | "QUARTILE.INC" | "QUARTILE.EXC" => {
+            need(2, 2)?;
+            let values = numbers(&args[..1], book)?;
+            let k = n_arg(1, book)?;
+            V::Num(match name {
+                "PERCENTILE" | "PERCENTILE.INC" => crate::stats::percentile_inc(&values, k)?,
+                "PERCENTILE.EXC" => crate::stats::percentile_exc(&values, k)?,
+                "QUARTILE" | "QUARTILE.INC" => crate::stats::quartile_inc(&values, k)?,
+                _ => crate::stats::quartile_exc(&values, k)?,
+            })
+        }
+        "GEOMEAN" => V::Num(crate::stats::geomean(&numbers(args, book)?)?),
+        "SLOPE" | "INTERCEPT" => {
+            need(2, 2)?;
+            let (ys, xs) = paired(&args[0], &args[1], book)?;
+            V::Num(if name == "SLOPE" { crate::stats::slope(&ys, &xs)? } else { crate::stats::intercept(&ys, &xs)? })
+        }
+        "FORECAST" | "FORECAST.LINEAR" => {
+            need(3, 3)?;
+            let x = n_arg(0, book)?;
+            let (ys, xs) = paired(&args[1], &args[2], book)?;
+            V::Num(crate::stats::forecast_linear(x, &ys, &xs)?)
+        }
+        "TREND" => {
+            need(1, 4)?;
+            let numeric = |g: Vec<Vec<V>>| -> Result<Vec<f64>, &'static str> { g.into_iter().flatten().map(|v| num_strict(&v)).collect() };
+            let shape_of = |g: &Vec<Vec<V>>| (g.len(), g.first().map_or(0, Vec::len));
+            let y_grid = grid(&args[0], book).map_err(|_| "#VALUE!")?;
+            // Fitted values come out in the shape of the new x values, else the known x values,
+            // else the known y values.
+            let mut shape = Some(shape_of(&y_grid));
+            let ys = numeric(y_grid)?;
+            let xs = match args.get(1) {
+                None | Some(Expr::Missing) => Vec::new(),
+                Some(a) => {
+                    let g = grid(a, book).map_err(|_| "#VALUE!")?;
+                    shape = Some(shape_of(&g));
+                    numeric(g)?
+                }
+            };
+            let new_grid = match args.get(2) {
+                None | Some(Expr::Missing) => Vec::new(),
+                Some(a) => {
+                    let g = grid(a, book).map_err(|_| "#VALUE!")?;
+                    shape = Some(shape_of(&g));
+                    numeric(g)?
+                }
+            };
+            let konst = match args.get(3) {
+                None | Some(Expr::Missing) => true,
+                Some(_) => truthy(&arg(3, book)?)?,
+            };
+            let out = crate::stats::trend(&ys, &xs, &new_grid, konst)?;
+            let (rows, cols) = shape.unwrap_or((out.len(), 1));
+            match out.as_slice() {
+                [one] => V::Num(*one),
+                _ => V::Range(out.chunks(cols.max(1)).take(rows).map(|c| c.iter().map(|&n| V::Num(n)).collect()).collect()),
+            }
+        }
+        "YEARFRAC" => {
+            need(2, 3)?;
+            let start = date_arg(&arg(0, book)?, sys)?;
+            let end = date_arg(&arg(1, book)?, sys)?;
+            let basis = optional_num(2, 0.0, book)?.trunc();
+            V::Num(crate::stats::yearfrac(start, end, basis as i32)?)
+        }
         "NOW" => V::Num(book.now().ok_or("#N/A")?),
         "TODAY" => V::Num(book.now().ok_or("#N/A")?.floor()),
         _ => {
@@ -2041,6 +3031,58 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             return Err("#NAME?");
         }
     })
+}
+
+/// The value of a function's reference result: a single cell's value, or a range's.
+fn one_or_range(refs: Vec<Reference>, book: &mut Context<'_>) -> R {
+    if let [r] = refs.as_slice() {
+        if r.end.is_none() {
+            return reference(r, book);
+        }
+    }
+    range_values(refs, book)
+}
+
+/// SORT's order of values: numbers (and blanks), then text, then logical values, then errors.
+fn sort_order(a: &V, b: &V) -> std::cmp::Ordering {
+    let rank = |v: &V| match v {
+        V::Num(_) | V::Empty => 0,
+        V::Text(_) => 1,
+        V::Bool(_) => 2,
+        _ => 3,
+    };
+    rank(a).cmp(&rank(b)).then_with(|| compare(a, b).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+/// A value that must be a number, as TREND's ranges need: anything else, an error included,
+/// is #VALUE!.
+fn num_strict(v: &V) -> Result<f64, &'static str> {
+    match v {
+        V::Num(n) => Ok(*n),
+        _ => Err("#VALUE!"),
+    }
+}
+
+/// The pairs of numbers two ranges of the same size hold where both are numbers, as SLOPE,
+/// INTERCEPT and FORECAST take them: (y, x). #N/A when the sizes differ.
+fn paired(ys: &Expr, xs: &Expr, book: &mut Context<'_>) -> Result<(Vec<f64>, Vec<f64>), &'static str> {
+    let ys: Vec<V> = grid(ys, book)?.into_iter().flatten().collect();
+    let xs: Vec<V> = grid(xs, book)?.into_iter().flatten().collect();
+    if ys.len() != xs.len() {
+        return Err("#N/A");
+    }
+    let mut out = (Vec::new(), Vec::new());
+    for (y, x) in ys.iter().zip(&xs) {
+        match (y, x) {
+            (V::Err(e), _) | (_, V::Err(e)) => return Err(e),
+            (V::Num(y), V::Num(x)) => {
+                out.0.push(*y);
+                out.1.push(*x);
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 /// IFS aggregates require matching shapes, including the criteria ranges.
@@ -2286,9 +3328,15 @@ fn date_arg(v: &V, sys: DateSystem) -> Result<f64, &'static str> {
     Ok(serial)
 }
 
-/// Parse ISO, US numeric, and English month-name dates without a platform locale.
-/// DATEVALUE ignores a time suffix and returns only the date.
+/// [`parse_date_text_in`] in the date order of the formula being worked out.
 fn parse_date_text(s: &str, sys: DateSystem) -> Option<f64> {
+    parse_date_text_in(s, sys, READING.with(std::cell::Cell::get).order)
+}
+
+/// Parse ISO, numeric (in `order`) and English month-name dates without a platform locale.
+/// DATEVALUE ignores a time suffix and returns only the date. Numbers alone make a date only
+/// with `/` or `-` between them: `5 1 2026` isn't one.
+fn parse_date_text_in(s: &str, sys: DateSystem, order: DateOrder) -> Option<f64> {
     let s = s.trim();
     let s = if s.as_bytes().get(10) == Some(&b'T') { &s[..10] } else { s };
     let normalized = s.replace(['-', '/', ','], " ");
@@ -2306,12 +3354,22 @@ fn parse_date_text(s: &str, sys: DateSystem) -> Option<f64> {
             .position(|m| lower == *m || (lower.len() == 3 && m.starts_with(&lower)))
             .map(|i| i as i32 + 1)
     };
+    let alpha = |p: &str| p.chars().any(|c| c.is_ascii_alphabetic());
+    if !parts.iter().any(|p| alpha(p)) && !s.contains(['/', '-']) {
+        return None;
+    }
     let (y, m, d) = if parts[0].len() == 4 && parts[0].chars().all(|c| c.is_ascii_digit()) {
         (parts[0].parse().ok()?, month(parts[1])?, parts[2].parse().ok()?)
-    } else if parts[1].chars().any(|c| c.is_ascii_alphabetic()) {
+    } else if alpha(parts[1]) {
         (parts[2].parse().ok()?, month(parts[1])?, parts[0].parse().ok()?)
-    } else {
+    } else if alpha(parts[0]) {
         (parts[2].parse().ok()?, month(parts[0])?, parts[1].parse().ok()?)
+    } else {
+        match order {
+            DateOrder::Mdy => (parts[2].parse().ok()?, month(parts[0])?, parts[1].parse().ok()?),
+            DateOrder::Dmy => (parts[2].parse().ok()?, month(parts[1])?, parts[0].parse().ok()?),
+            DateOrder::Ymd => (parts[0].parse().ok()?, month(parts[1])?, parts[2].parse().ok()?),
+        }
     };
     let y = if (0..30).contains(&y) {
         2000 + y
@@ -2532,6 +3590,15 @@ mod tests {
 
     fn ev(f: &str) -> V {
         eval(&parse(f).unwrap(), &mut book())
+    }
+
+    #[test]
+    fn oversized_array_broadcasts_return_num() {
+        let mut cx = Context { book: &mut book(), names: Vec::new(), array: true };
+        // Each input has 1,001 cells. The output would have 1,002,001.
+        for formula in ["A1:A1001+A1:ALM1", "ROUND(A1:A1001,A1:ALM1)"] {
+            assert_eq!(eval_inner(&parse(formula).unwrap(), &mut cx).unwrap_or_else(V::Err), V::Err("#NUM!"), "{formula}");
+        }
     }
 
     #[test]

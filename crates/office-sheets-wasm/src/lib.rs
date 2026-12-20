@@ -4,6 +4,7 @@
 
 use office_core::model::ChartKind;
 use office_core::model::{CellRef, Kind, Range};
+use office_sheets::eval::DateOrder;
 use office_sheets::rules::{RuleSpec, ValidationSpec};
 use office_sheets::view::{ChartPatch, FormatPatch, SheetsView};
 use serde::Deserialize;
@@ -75,28 +76,47 @@ enum Cmd {
     RenameTable { name: String, to: String },
 }
 
+fn date_order(order: &str) -> DateOrder {
+    match order {
+        "dmy" => DateOrder::Dmy,
+        "ymd" => DateOrder::Ymd,
+        _ => DateOrder::Mdy,
+    }
+}
+
 #[wasm_bindgen]
 impl SheetsDoc {
     /// Opens a workbook or CSV file (`name` says which), or makes a new one when `bytes` is empty
     /// (`csv` in the name for a CSV file).
     #[wasm_bindgen(constructor)]
-    pub fn new(bytes: js_sys::Uint8Array, name: &str, host: Host, now: Option<f64>) -> Result<SheetsDoc, JsError> {
+    pub fn new(bytes: js_sys::Uint8Array, name: &str, host: Host, now: Option<f64>, order: Option<String>) -> Result<SheetsDoc, JsError> {
+        let order = order.as_deref().map(date_order);
         let csv = name.to_ascii_lowercase().ends_with(".csv") || name.to_ascii_lowercase().ends_with(".tsv");
         let bytes = shared_bytes(&bytes);
         let empty = bytes.is_empty();
         let mut view = if empty {
             let mut v = SheetsView::blank(if csv { Kind::Csv } else { Kind::Sheets });
+            if let Some(order) = order {
+                v.set_date_order(order);
+            }
             if let Some(n) = now {
                 v.set_now(n);
             }
             v
         } else {
-            SheetsView::open_with_now_arc(bytes, name, now).map_err(err)?
+            SheetsView::open_with_locale_arc(bytes, name, now, order).map_err(err)?
         };
         if view.kind == Kind::Csv && !empty {
             view.fit_columns(&mut JsMeasurer(&host), 0);
         }
         Ok(SheetsDoc { view, host, matches: Vec::new(), query: String::new() })
+    }
+
+    /// The order this computer writes dates in: `dmy`, `ymd` or `mdy`, for reading text as a
+    /// date in formulas when the workbook's own date formats don't say.
+    #[wasm_bindgen(js_name = setDateOrder)]
+    pub fn set_date_order(&mut self, order: &str) {
+        self.view.set_date_order(date_order(order));
     }
 
     #[wasm_bindgen(js_name = exportCsv)]

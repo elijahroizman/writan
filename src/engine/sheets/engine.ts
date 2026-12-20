@@ -213,6 +213,13 @@ export interface RangeSnapshot {
   rows: RangeCellSnapshot[][]
 }
 
+/** The order this computer writes dates in, for reading text such as 20/09/2026 as a date. */
+function localDateOrder(): 'dmy' | 'mdy' | 'ymd' {
+  const parts = new Intl.DateTimeFormat(undefined).formatToParts(new Date(2001, 1, 3)).map((p) => p.type)
+  const first = parts.find((t) => t === 'day' || t === 'month' || t === 'year')
+  return first === 'year' ? 'ymd' : first === 'day' ? 'dmy' : 'mdy'
+}
+
 /** Today, as a spreadsheet serial number (days since 30 December 1899, time as a fraction). */
 function serialNow() {
   const d = new Date()
@@ -249,7 +256,7 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
       if (!/\.(csv|tsv)$/i.test(name) || bytes?.length) expectKind(bytes, 'sheets')
       const [engine] = await Promise.all([loadEngine('sheets'), preloadFonts(BASE_FONTS)])
       t('engine+fonts')
-      const doc = trackDoc(new engine.SheetsDoc(bytes ?? new Uint8Array(), name, host, serialNow()))
+      const doc = trackDoc(new engine.SheetsDoc(bytes ?? new Uint8Array(), name, host, serialNow(), localDateOrder()))
       t('read')
       const e = track(new SheetsEngine(doc, release))
       e.refresh()
