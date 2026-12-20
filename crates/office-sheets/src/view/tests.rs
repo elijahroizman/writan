@@ -2037,3 +2037,49 @@ fn a_spilling_sum_fills_every_cell() {
     let v = |a: &str| sheets[0].value(CellRef::parse(a).unwrap()).clone();
     assert_eq!((v("B2"), v("C2")), (Value::Number(14.0), Value::Number(16.0)));
 }
+
+#[test]
+fn uncached_date_uses_the_locale_on_open() {
+    let bytes = workbook_with(r#"<row r="1"><c r="A1"><f>"20/09/2026"+1</f></c></row>"#);
+    let view = SheetsView::open_with_locale_arc(bytes.into(), "dates.xlsx", Some(46000.5), Some(crate::eval::DateOrder::Dmy)).unwrap();
+    assert_eq!(number(&view, "A1"), Value::Number(46286.0));
+}
+
+#[test]
+fn numeric_equality_agrees_with_cold_and_warm_indexes() {
+    for (formula, expected) in [
+        ("A1=0.3", Value::Bool(true)),
+        ("COUNTIF(A1:A2,0.3)", Value::Number(1.0)),
+        ("COUNTIFS(A1:A2,0.3)", Value::Number(1.0)),
+        ("SUMIF(A1:A2,0.3,B1:B2)", Value::Number(7.0)),
+        ("AVERAGEIF(A1:A2,0.3,B1:B2)", Value::Number(7.0)),
+        ("MATCH(0.3,A1:A2,0)", Value::Number(1.0)),
+        ("VLOOKUP(0.3,A1:B2,2,FALSE)", Value::Number(7.0)),
+        ("XLOOKUP(0.3,A1:A2,B1:B2)", Value::Number(7.0)),
+    ] {
+        // The two identical formulas share one evaluation pass and its indexes.
+        let bytes = workbook_with(&format!(
+            r#"<row r="1"><c r="A1"><f>0.1+0.2</f></c><c r="B1"><v>7</v></c><c r="C1"><f>{formula}</f></c><c r="D1"><f>{formula}</f></c></row>
+            <row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>9</v></c></row>"#
+        ));
+        let view = SheetsView::open_with_now(&bytes, "lookup.xlsx", Some(46000.5)).unwrap();
+        assert_eq!(number(&view, "C1"), expected, "cold {formula}");
+        assert_eq!(number(&view, "D1"), expected, "warm {formula}");
+    }
+}
+
+#[test]
+fn oversized_spills_keep_only_the_anchor() {
+    for range in ["A1:A1048576", "A1:B500001"] {
+        let bytes = workbook_with(&format!(r#"<row r="1"><c r="A1"><f t="array" ref="{range}">1</f></c></row>"#));
+        let doc = Compiler::new().with_layer(Sheets).read(&bytes, Some("spill.xlsx")).unwrap();
+        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+        let mut arrays = crate::Arrays::default();
+        arrays.note((0, 0, 0), sheets[0].cell(CellRef::new(0, 0)).unwrap());
+        assert!(arrays.children.is_empty(), "{range}");
+        assert_eq!(arrays.anchors[&(0, 0, 0)].0, (0, 0, 0, 0));
+    }
+    assert!(crate::array_fits(1, crate::MAX_ARRAY_CELLS));
+    assert!(!crate::array_fits(1, crate::MAX_ARRAY_CELLS + 1));
+    assert!(!crate::array_fits(usize::MAX, 2));
+}

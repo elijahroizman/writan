@@ -644,7 +644,8 @@ pub(crate) enum LookupKey {
 impl LookupKey {
     pub(crate) fn from_v(v: &V) -> Option<Self> {
         Some(match v {
-            V::Num(n) => Self::Num(if *n == 0.0 { 0.0f64.to_bits() } else { n.to_bits() }),
+            V::Num(n) if n.is_finite() => Self::Num(eval::comparison_number(*n).to_bits()),
+            V::Num(_) => return None,
             V::Bool(b) => Self::Bool(*b),
             V::Text(t) => Self::TextLower(t.to_lowercase()),
             V::Empty => Self::Empty,
@@ -773,6 +774,13 @@ pub(crate) struct SubsetEval {
     pub(crate) kept: Vec<CellKey>,
 }
 
+/// Bound both the computed array and the cells a workbook asks it to fill.
+const MAX_ARRAY_CELLS: usize = 1_000_000;
+
+fn array_fits(rows: usize, cols: usize) -> bool {
+    rows.checked_mul(cols).is_some_and(|cells| cells <= MAX_ARRAY_CELLS)
+}
+
 /// The workbook's array formulas: each one's range (a dynamic array's spill, or the cells a
 /// Ctrl+Shift+Enter formula fills), and the other cells of those ranges, by the formula that
 /// fills them.
@@ -794,15 +802,12 @@ impl Arrays {
             return;
         }
         let (s, row, col) = key;
-        let range = f.attr("ref").and_then(office_core::model::Range::parse).map_or((row, row, col, col), |r| {
-            (r.start.row.min(r.end.row), r.start.row.max(r.end.row), r.start.col.min(r.end.col), r.start.col.max(r.end.col))
-        });
-        // A range that doesn't start at the formula isn't one Excel wrote; take the cell alone.
-        let range = if (range.0, range.2) == (row, col) && (range.1 - range.0) as u64 * (range.3 - range.2) as u64 <= 1_000_000 {
-            range
-        } else {
-            (row, row, col, col)
-        };
+        // Keep only the anchor for malformed or oversized spills.
+        let range = f
+            .attr("ref")
+            .and_then(office_core::model::Range::parse)
+            .filter(|r| r.start == CellRef::new(row, col) && array_fits(r.rows() as usize, r.cols() as usize))
+            .map_or((row, row, col, col), |r| (row, r.end.row, col, r.end.col));
         let dynamic = cell.origin.get().is_some_and(|c| c.attr("cm").is_some());
         self.anchors.insert(key, (range, dynamic));
         for r in range.0..=range.1 {
