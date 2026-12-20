@@ -2078,3 +2078,144 @@ fn granular_structural_undo_redo_preserves_untouched_revisions() {
     assert!(v.redo());
     assert_eq!(v.slides().len(), 1);
 }
+
+/// Fails unless every `p:pic` in the deck's slides has its children in schema order (CT_Picture,
+/// CT_PictureNonVisual and CT_BlipFillProperties in ECMA-376 part 1), which PowerPoint enforces.
+fn assert_pictures_in_schema_order(bytes: &[u8]) {
+    use office_core::opc::Package;
+    use office_core::xml::{ns, Element};
+
+    fn in_order(el: &Element, order: &[&str], required: &[&str]) -> Result<(), String> {
+        let names: Vec<&str> = el.elements().map(|e| e.local.as_str()).collect();
+        let mut last = 0;
+        for n in &names {
+            let Some(at) = order.iter().position(|o| o == n) else { continue };
+            if at < last {
+                return Err(format!("{} has {names:?}, want the order {order:?}", el.local));
+            }
+            last = at;
+        }
+        match required.iter().find(|r| !names.contains(r)) {
+            Some(r) => Err(format!("{} has {names:?}, missing {r}", el.local)),
+            None => Ok(()),
+        }
+    }
+    fn check(el: &Element, found: &mut usize) -> Result<(), String> {
+        if el.is(ns::P, "pic") {
+            *found += 1;
+            in_order(el, &["nvPicPr", "blipFill", "spPr", "style", "extLst"], &["nvPicPr", "blipFill", "spPr"])?;
+            in_order(el.child(ns::P, "nvPicPr").unwrap(), &["cNvPr", "cNvPicPr", "nvPr"], &["cNvPr", "cNvPicPr", "nvPr"])?;
+            in_order(el.child(ns::P, "blipFill").unwrap(), &["blip", "srcRect", "tile", "stretch"], &["blip"])?;
+        }
+        el.elements().try_for_each(|c| check(c, found))
+    }
+    let pkg = Package::read(bytes).unwrap();
+    let mut found = 0;
+    for part in pkg.part_names().filter(|p| p.starts_with("ppt/slides/slide") && p.ends_with(".xml")) {
+        if let Err(e) = check(&pkg.xml(part).unwrap().root, &mut found) {
+            panic!("{part}: {e}");
+        }
+    }
+    assert!(found > 0, "the deck has pictures");
+}
+
+#[test]
+fn a_picture_cropped_before_its_first_save_is_written_in_schema_order() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&[]])).unwrap();
+    let id = v.insert_image(CLIPBOARD_PNG.to_vec(), "image/png", 200.0, 100.0, "Dashboard");
+    let to = Boxed { x: 10.0, y: 10.0, w: 140.0, h: 100.0, ..Default::default() };
+    v.crop_picture(id, [0.0, 0.0, 0.3, 0.0], to);
+    let saved = v.save().unwrap();
+    assert_pictures_in_schema_order(&saved);
+    let back = SlidesView::open(&saved).unwrap().elements(&mut host, 0);
+    let pic = back.iter().find(|e| e.kind == "image").unwrap();
+    assert_eq!(pic.crop, Some([0.0, 0.0, 0.3, 0.0]));
+}
+
+#[test]
+fn every_picture_edit_keeps_schema_order_in_any_sequence() {
+    let mut host = FixedMeasurer::default();
+    // One picture from the file the deck was opened from, one put in this session.
+    let mut v = SlidesView::open(&deck(&[&[]])).unwrap();
+    v.insert_image(CLIPBOARD_PNG.to_vec(), "image/png", 200.0, 100.0, "Reopened");
+    let mut v = SlidesView::open(&v.save().unwrap()).unwrap();
+    v.insert_image(CLIPBOARD_PNG.to_vec(), "image/png", 200.0, 100.0, "Fresh");
+    let ids: Vec<u32> = v.slides()[0].frames.iter().map(|f| f.id).collect();
+    let media: Vec<String> = v.slides()[0]
+        .frames
+        .iter()
+        .filter_map(|f| if let FrameContent::Picture { image } = &f.content { Some(image.media.clone()) } else { None })
+        .collect();
+    assert_eq!(ids.len(), 2);
+    for &id in &ids {
+        // Resize and turn first, then crop, crop again, flip, and take the crop off.
+        v.set_box(&mut host, id, Boxed { x: 20.0, y: 20.0, w: 180.0, h: 90.0, rot: 30.0, ..Default::default() });
+        v.crop_picture(id, [0.1, 0.0, 0.2, 0.0], Boxed { x: 20.0, y: 20.0, w: 140.0, h: 90.0, ..Default::default() });
+        assert_pictures_in_schema_order(&v.save().unwrap());
+        v.crop_picture(id, [0.0, 0.25, 0.0, 0.25], Boxed { x: 20.0, y: 20.0, w: 140.0, h: 45.0, ..Default::default() });
+        v.select_frames(vec![id]);
+        v.flip(&mut host, true);
+        assert_pictures_in_schema_order(&v.save().unwrap());
+    }
+    // Replacing a picture keeps its crop; giving it a new shape takes the crop off.
+    let edited = v.replace_media(&media[0], CLIPBOARD_PNG.to_vec(), "image/png", None).unwrap();
+    assert_pictures_in_schema_order(&v.save().unwrap());
+    v.replace_media(&edited, CLIPBOARD_PNG.to_vec(), "image/png", Some(0.5)).unwrap();
+    v.crop_picture(ids[1], [0.0; 4], Boxed { x: 20.0, y: 20.0, w: 140.0, h: 90.0, ..Default::default() });
+    let saved = v.save().unwrap();
+    assert_pictures_in_schema_order(&saved);
+    // And the saved file reads back the same way, saved again.
+    assert_pictures_in_schema_order(&SlidesView::open(&saved).unwrap().save().unwrap());
+}
+
+#[test]
+fn a_deck_saved_with_pictures_out_of_order_is_put_right_on_the_next_save() {
+    use office_core::opc::Package;
+
+    // The windows-pitch-deck journey's deck, with its photos made 1×1. A nightly saved slide 4's
+    // cropped picture with blipFill first, srcRect before blip, and no cNvPicPr.
+    let bytes = include_bytes!("../../../office-core/src/formats/test_data/tidewell-crop-order.pptx");
+    let original = Package::read(bytes).unwrap();
+    let broken = "ppt/slides/slide4.xml";
+    let xml = std::str::from_utf8(original.part(broken).unwrap()).unwrap();
+    assert!(xml.contains("<p:pic><p:blipFill><a:srcRect"), "the fixture has the broken picture");
+    let slides = |b: &[u8]| {
+        let pkg = Package::read(b).unwrap();
+        let mut parts: Vec<(String, Vec<u8>)> = pkg
+            .part_names()
+            .filter(|p| p.starts_with("ppt/slides/slide") && p.ends_with(".xml"))
+            .map(|p| (p.to_string(), pkg.part(p).unwrap().to_vec()))
+            .collect();
+        parts.sort();
+        parts
+    };
+    let before = slides(bytes);
+
+    let mut host = FixedMeasurer::default();
+    let crop = |saved: &[u8], host: &mut FixedMeasurer| {
+        let mut v = SlidesView::open(saved).unwrap();
+        let at = v.slides().iter().position(|s| s.part.as_deref() == Some(broken)).unwrap();
+        v.elements(host, at).into_iter().find_map(|e| e.crop.filter(|c| c[2] != 0.0))
+    };
+    // Saved with no change at all, and with a change on another slide only.
+    let untouched = SlidesView::open(bytes).unwrap().save().unwrap();
+    let mut v = SlidesView::open(bytes).unwrap();
+    assert_ne!(v.slides()[0].part.as_deref(), Some(broken));
+    v.set_active(0);
+    v.insert_text_box();
+    v.insert_text("Seed round");
+    let edited = v.save().unwrap();
+    for saved in [&untouched, &edited] {
+        assert_pictures_in_schema_order(saved);
+        assert_eq!(crop(saved, &mut host), Some([0.0, 0.0, 0.30705, 0.0]), "the crop stays");
+        // Every slide whose pictures were in order is kept byte for byte.
+        let after = slides(saved);
+        assert_eq!(before.iter().map(|(p, _)| p).collect::<Vec<_>>(), after.iter().map(|(p, _)| p).collect::<Vec<_>>());
+        for ((part, was), (_, now)) in before.iter().zip(after) {
+            if part != broken && (saved == &untouched || part != v.slides()[0].part.as_deref().unwrap()) {
+                assert!(was == &now, "{part} changed");
+            }
+        }
+    }
+}
