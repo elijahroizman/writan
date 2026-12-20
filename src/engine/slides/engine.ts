@@ -79,6 +79,19 @@ export interface ShapeLook {
   strokeWidth: number
 }
 
+export interface ChartInfo {
+  title: string
+  series: {
+    name: string
+    color: string
+    categories: string[]
+    numeric: boolean
+    values: (number | null)[]
+    sizes: string[]
+    colors: string[]
+  }[]
+}
+
 /** A frame on a slide, as the inspector reads it. Positions in slide pixels. */
 export interface Element {
   id: string
@@ -96,18 +109,6 @@ export interface Element {
   link?: { url?: string; anchor?: string; tooltip?: string }
   textStyle?: TextLook
   shapeStyle?: ShapeLook
-  chart?: {
-    title: string
-    series: {
-      name: string
-      color: string
-      categories: string[]
-      numeric: boolean
-      values: (number | null)[]
-      sizes: string[]
-      colors: string[]
-    }[]
-  }
   table?: { rows: number; columns: number; header: boolean; banded: boolean; style: string | null; textStyle?: TextLook }
   text: string
   placeholder?: string
@@ -204,6 +205,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   private elementsJson = ''
   private layoutsJson = ''
   private themeJson = ''
+  private inspectedChart?: { slide: number; id: number; revision: number; theme: number; info: ChartInfo | null }
   private lastVersions = [-1, -1, -1, -1, -1]
   private drawn = new Map<string, { revision: number; html: string; mediaIds: Set<string>; screen?: ScreenSlide & { key: string; from: string } }>()
   private mediaListeners = new Set<() => void>()
@@ -262,6 +264,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   getMediaVersion = () => this.mediaVersion
 
   protected override beforeDispose() {
+    this.inspectedChart = undefined
     this.mediaListeners.clear()
   }
 
@@ -326,6 +329,7 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     const [tVer, lVer, sVer, eVer, rVer] = JSON.parse(this.doc.versions()) as [number, number, number, number, number]
     const [ptVer, plVer, psVer, peVer, prVer] = this.lastVersions
     if (tVer !== ptVer) {
+      this.inspectedChart = undefined
       const theme = this.doc.theme()
       if (theme !== this.themeJson) {
         this.themeJson = theme
@@ -384,6 +388,18 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
     }
     this.lastVersions = [tVer, lVer, sVer, eVer, rVer]
     this.notify(true)
+  }
+
+  /** Keep only the last chart the inspector requested. */
+  chartInfo(slide: number, id: number): ChartInfo | null {
+    const revision = this.slides[slide]?.revision
+    if (this.disposed || revision == null) return null
+    const theme = this.lastVersions[0]
+    const hit = this.inspectedChart
+    if (hit && hit.slide === slide && hit.id === id && hit.revision === revision && hit.theme === theme) return hit.info
+    const info = JSON.parse(this.doc.chartInfo(slide, id)) as ChartInfo | null
+    this.inspectedChart = { slide, id, revision, theme, info }
+    return info
   }
 
   /** A slide drawn, as HTML in slide pixels; kept until the slide changes. */

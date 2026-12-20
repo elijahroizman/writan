@@ -2022,11 +2022,11 @@ impl SlidesView {
     fn edit_flow(&mut self, host: &mut dyn Measurer, id: u32) -> Option<(FlowLayout, f64, f64, Boxed)> {
         let active = self.sel.active;
         let caret = self.caret_para(active);
-        let SlidesView { doc, art, tables, measure, styles, cache, .. } = self;
+        let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
         let Body::Slides { slides, .. } = &doc.body else { return None };
         let slide = slides.get(active)?;
         let mut ctx = Ctx { host, measure, styles };
-        let mut d = Drawer { doc, art, tables, ctx: &mut ctx, cache, caret };
+        let mut d = Drawer { doc, art, tables, ctx: &mut ctx, cache, graphics, caret };
         let mut groups = Vec::new();
         let (f, map) = locate(&d, slide, &slide.frames, id, Map::IDENTITY, &mut groups)?;
         let b = d.boxed(slide, f, map);
