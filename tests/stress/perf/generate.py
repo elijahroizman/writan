@@ -179,6 +179,138 @@ big_table = f'<w:tbl><w:tblPr><w:tblBorders>{borders}</w:tblBorders></w:tblPr><w
 with open(os.path.join(out, "large-table-document.docx"), "wb") as f:
     f.write(docx(para('Annual Ledger') + big_table + para('End of ledger')))
 
+
+def build_comments_document(num_threads=300):
+    """A 40-page Word document with 300 comment threads and 100 replies (400 comments total)."""
+    W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+    W15 = "http://schemas.microsoft.com/office/word/2012/wordml"
+    W16CID = "http://schemas.microsoft.com/office/word/2016/wordml/cid"
+    W16CEX = "http://schemas.microsoft.com/office/word/2018/wordml/cex"
+    MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    MAIN_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    COMMENTS_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
+    COMMENTS_EX_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"
+    COMMENTS_IDS_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsIds+xml"
+    COMMENTS_CEX_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtensible+xml"
+    COMMENTS_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
+    COMMENTS_EX_REL = "http://schemas.microsoft.com/office/2011/relationships/commentsExtended"
+    COMMENTS_IDS_REL = "http://schemas.microsoft.com/office/2016/09/relationships/commentsIds"
+    COMMENTS_CEX_REL = "http://schemas.microsoft.com/office/2018/08/relationships/commentsExtensible"
+
+    body_paras = [
+        f'<w:p w14:paraId="00000001"><w:r><w:t xml:space="preserve">Overview paragraph without comments used for baseline typing and relocation checks across the review draft.</w:t></w:r></w:p>'
+    ]
+    comments_xml = []
+    comments_ex_xml = []
+    comments_ids_xml = []
+    comments_ext_xml = []
+
+    next_id = 0
+    reply_seq = 0
+    for i in range(1, num_threads + 1):
+        p_id = f"{i + 1:08X}"
+        cid = str(next_id)
+        next_id += 1
+        c_para_id = f"{0x10000 + i:08X}"
+        c_durable = f"{0x20000 + i:08X}"
+        resolved = "1" if i % 15 == 0 else "0"
+        words = [vocabulary[(i * 13 + w * 7) % len(vocabulary)] for w in range(14)]
+        lead = " ".join(words[:5])
+        target = f"review{i:03d} clause"
+        tail = " ".join(words[5:])
+        page_break = '<w:r><w:br w:type="page"/></w:r>' if (i % 8 == 0 and i < num_threads) else ""
+
+        reply_start = ""
+        reply_end = ""
+        if i % 3 == 0:
+            rid = str(next_id)
+            next_id += 1
+            r_para_id = f"{0x30000 + reply_seq:08X}"
+            r_durable = f"{0x40000 + reply_seq:08X}"
+            reply_seq += 1
+            reply_start = f'<w:commentRangeStart w:id="{rid}"/>'
+            reply_end = f'<w:commentRangeEnd w:id="{rid}"/><w:r><w:commentReference w:id="{rid}"/></w:r>'
+            comments_xml.append(
+                f'<w:comment w:id="{rid}" w:author="Editor" w:date="2026-01-12T11:30:00Z" w:initials="ED">'
+                f'<w:p w14:paraId="{r_para_id}"><w:r><w:t>Follow-up reply for item {i:03d}.</w:t></w:r></w:p>'
+                '</w:comment>'
+            )
+            comments_ex_xml.append(f'<w15:commentEx w15:paraId="{r_para_id}" w15:paraIdParent="{c_para_id}" w15:done="{resolved}"/>')
+            comments_ids_xml.append(f'<w16cid:commentId w16cid:paraId="{r_para_id}" w16cid:durableId="{r_durable}"/>')
+            comments_ext_xml.append(f'<w16cex:commentExtensible w16cex:durableId="{r_durable}" w16cex:dateUtc="2026-01-12T11:30:00Z"/>')
+
+        body_paras.append(
+            f'<w:p w14:paraId="{p_id}">'
+            f'<w:r><w:t xml:space="preserve">Section {i:03d} {lead} </w:t></w:r>'
+            f'<w:commentRangeStart w:id="{cid}"/>{reply_start}'
+            f'<w:r><w:t xml:space="preserve">{target}</w:t></w:r>'
+            f'<w:commentRangeEnd w:id="{cid}"/><w:r><w:commentReference w:id="{cid}"/></w:r>{reply_end}'
+            f'<w:r><w:t xml:space="preserve"> {tail}.</w:t></w:r>{page_break}'
+            '</w:p>'
+        )
+        comments_xml.append(
+            f'<w:comment w:id="{cid}" w:author="Reviewer" w:date="2026-01-12T10:00:00Z" w:initials="RV">'
+            f'<w:p w14:paraId="{c_para_id}"><w:r><w:t>Review note {i:03d}: verify wording and metrics.</w:t></w:r></w:p>'
+            '</w:comment>'
+        )
+        comments_ex_xml.append(f'<w15:commentEx w15:paraId="{c_para_id}" w15:done="{resolved}"/>')
+        comments_ids_xml.append(f'<w16cid:commentId w16cid:paraId="{c_para_id}" w16cid:durableId="{c_durable}"/>')
+        comments_ext_xml.append(f'<w16cex:commentExtensible w16cex:durableId="{c_durable}" w16cex:dateUtc="2026-01-12T10:00:00Z"/>')
+
+    # Add 19 trailing uncommented paragraphs so total body is 320 paragraphs (40 pages).
+    for j in range(19):
+        p_id = f"{num_threads + 2 + j:08X}"
+        body_paras.append(
+            f'<w:p w14:paraId="{p_id}"><w:r><w:t xml:space="preserve">Appendix note {j + 1}: additional prose without comments at the end of the review document.</w:t></w:r></w:p>'
+        )
+
+    return zipped([
+        (
+            "[Content_Types].xml",
+            types([
+                ("/word/document.xml", MAIN_CT),
+                ("/word/comments.xml", COMMENTS_CT),
+                ("/word/commentsExtended.xml", COMMENTS_EX_CT),
+                ("/word/commentsIds.xml", COMMENTS_IDS_CT),
+                ("/word/commentsExtensible.xml", COMMENTS_CEX_CT),
+            ]),
+        ),
+        ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
+        (
+            "word/_rels/document.xml.rels",
+            rels([
+                ("rId1", COMMENTS_REL, "comments.xml"),
+                ("rId2", COMMENTS_EX_REL, "commentsExtended.xml"),
+                ("rId3", COMMENTS_IDS_REL, "commentsIds.xml"),
+                ("rId4", COMMENTS_CEX_REL, "commentsExtensible.xml"),
+            ]),
+        ),
+        (
+            "word/document.xml",
+            f'{DECL}<w:document xmlns:w="{W}" xmlns:w14="{W14}" xmlns:r="{R}" xmlns:mc="{MC}" mc:Ignorable="w14"><w:body>{"".join(body_paras)}<w:sectPr/></w:body></w:document>',
+        ),
+        (
+            "word/comments.xml",
+            f'{DECL}<w:comments xmlns:w="{W}" xmlns:w14="{W14}" xmlns:mc="{MC}" mc:Ignorable="w14">{"".join(comments_xml)}</w:comments>',
+        ),
+        (
+            "word/commentsExtended.xml",
+            f'{DECL}<w15:commentsEx xmlns:w15="{W15}" xmlns:mc="{MC}" mc:Ignorable="w15">{"".join(comments_ex_xml)}</w15:commentsEx>',
+        ),
+        (
+            "word/commentsIds.xml",
+            f'{DECL}<w16cid:commentsIds xmlns:w16cid="{W16CID}" xmlns:mc="{MC}" mc:Ignorable="w16cid">{"".join(comments_ids_xml)}</w16cid:commentsIds>',
+        ),
+        (
+            "word/commentsExtensible.xml",
+            f'{DECL}<w16cex:commentsExtensible xmlns:w16cex="{W16CEX}" xmlns:mc="{MC}" mc:Ignorable="w16cex">{"".join(comments_ext_xml)}</w16cex:commentsExtensible>',
+        ),
+    ])
+
+
+with open(os.path.join(out, "comments-document.docx"), "wb") as f:
+    f.write(build_comments_document())
+
 # A large numeric/text grid for the spreadsheet viewport and input path.
 rows = []
 for r in range(1, 20_001):
