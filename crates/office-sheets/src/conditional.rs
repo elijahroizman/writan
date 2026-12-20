@@ -762,6 +762,7 @@ pub(crate) struct Stored<'a> {
     lookup_caches: StoredLookupCache,
     lookup_seen: FxHashSet<StoredLookupKey>,
     eq_agg_caches: StoredEqAggCache,
+    criteria: FxHashMap<crate::CritRangeKey, crate::CritIndex>,
     eq_agg_seen: FxHashSet<crate::EqAggKey>,
     cache_entries: usize,
     here: usize,
@@ -789,6 +790,7 @@ impl<'a> Stored<'a> {
             lookup_caches: FxHashMap::default(),
             lookup_seen: FxHashSet::default(),
             eq_agg_caches: FxHashMap::default(),
+            criteria: FxHashMap::default(),
             eq_agg_seen: FxHashSet::default(),
             cache_entries: 0,
             here: sheet,
@@ -1011,6 +1013,34 @@ impl Book for Stored<'_> {
         }
         Some(Ok(found))
     }
+    fn eq_offsets(&mut self, (sheet, r0, r1, c0, c1): eval::Bounds<'_>, key: &V, _earlier: &[eval::Bounds<'_>]) -> Option<Vec<(u32, u32)>> {
+        if self.instead.is_some() {
+            return None;
+        }
+        let key = LookupKey::from_v(key)?;
+        let si = self.index(sheet)?;
+        let range = (si, r0, r1, c0, c1);
+        if !self.criteria.contains_key(&range) {
+            let budget = MAX_STORED_CACHE_ENTRIES.saturating_sub(self.cache_entries);
+            if budget == 0 || (r1 - r0 > 4096 && !crate::repeated_range(&mut self.eq_agg_seen, (si, r0, r1, c0, c1, None))) {
+                return None;
+            }
+            let mut index = crate::CritIndex::default();
+            let mut entries = 1;
+            self.visit_range(sheet, r0, r1, c0, c1, &mut |row, col, v| {
+                index.push(row - r0, col - c0, &v);
+                entries += 1;
+                if entries + index.positions.len() > budget {
+                    return Err("#NUM!");
+                }
+                Ok(())
+            })?
+            .ok()?;
+            self.cache_entries += entries + index.positions.len();
+            self.criteria.insert(range, index);
+        }
+        Some(self.criteria[&range].offsets(&key))
+    }
     fn eq_aggregate(
         &mut self,
         crit_sheet: Option<&str>,
@@ -1162,6 +1192,23 @@ pub(crate) mod tests {
 
     const GREEN: &str = r#"<dxf><fill><patternFill><bgColor rgb="FF00B050"/></patternFill></fill></dxf>"#;
     const RED: &str = r#"<dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>"#;
+
+    #[test]
+    fn stored_criteria_respect_validation_overrides_and_cache_limits() {
+        let cells = row(1, &[s("A1", "x"), n("B1", 4.0)]) + &row(2, &[s("A2", "y"), n("B2", 6.0)]);
+        let doc = book(&cells, "", "", "");
+        let mut stored = Stored::new(&doc, 0, None);
+        let sum = formula::parse(r#"SUMIFS(B1:B2,A1:A2,"x")"#).unwrap();
+        assert_eq!(eval::eval(&sum, &mut stored), V::Num(4.0));
+        assert_eq!(stored.criteria.len(), 1);
+        stored.instead = Some((CellRef::new(1, 0), Value::Text("x".into())));
+        assert_eq!(eval::eval(&sum, &mut stored), V::Num(10.0));
+
+        let mut full = Stored::new(&doc, 0, None);
+        full.cache_entries = MAX_STORED_CACHE_ENTRIES - 1;
+        assert_eq!(eval::eval(&sum, &mut full), V::Num(4.0));
+        assert!(full.criteria.is_empty());
+    }
 
     /// CORPUS-010, LibreOffice's conditional_fmt_checkpriority.xlsx: the rules of the main list
     /// and the 2010 extension list are ordered together by priority.

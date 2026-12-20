@@ -553,6 +553,32 @@ try {
     const convertMs = await command('convert-file', '.convert-dialog', '.convert-dialog [role="listbox"]:focus')
     const focusMs = await command('focus-mode', '.focus-hud')
     console.log(JSON.stringify({ type, appMs, historyMs, convertMs, focusMs, errors: logs }))
+  } else if (type === 'sales-xlsx') {
+    const file = target ?? `${root}generated/sales.xlsx`
+    await resetProbe(page)
+    const start = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
+    const firstPaintMs = performance.now() - start
+    const openMT = await finishProbe(page)
+    const edits = await page.evaluate(async () => {
+      const e = window.__sheets
+      return window.__perfProbe.measure(() => {
+        const times = []
+        for (let amount = 2; amount <= 6; amount++) {
+          const t = performance.now()
+          e.run({ cmd: 'input', sheet: 0, row: 1, col: 1, text: String(amount) })
+          times.push(performance.now() - t)
+          const result = (col) => JSON.parse(e.doc.cell(0, 1, col)).display
+          if (result(4) !== String(9 + amount) || result(5) !== String(amount)) {
+            throw Error(`Stale sales summary: ${result(4)}, ${result(5)}`)
+          }
+        }
+        return times.sort((a, b) => a - b)[2]
+      })
+    })
+    const mainThread = summarizeMainThread({ open: openMT, edits: edits.mainThread })
+    console.log(JSON.stringify({ type, file, firstPaintMs, editMedianMs: edits.result, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'formula-xlsx') {
     const file = target ?? `${root}generated/formula-workbook.xlsx`
     if (warm) await page.waitForTimeout(3000)
