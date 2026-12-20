@@ -87,7 +87,7 @@ To mark up, crop or turn a picture in a Word document, a slide or a Markdown fil
 
 ## PDF export and offline text recognition (OCR)
 
-Word documents, presentations, workbooks and Markdown notes export as vector PDFs. Their text can be selected and searched, their fonts are embedded, equations and charts stay sharp at any zoom, and web and `mailto:` links work.
+Word documents, presentations, workbooks and Markdown notes export as vector PDFs. Their text can be selected and searched, their fonts are embedded (the document's own font where the computer has it, see [Fonts](#fonts)), equations and charts stay sharp at any zoom, and web and `mailto:` links work.
 
 Scanned PDFs work like any other PDF. When a page is a picture of text, Writan reads it in the background, on your computer, starting with the page you're on. Then **Find** (⌘F, or Ctrl+F on Windows and Linux) finds its words, and you can select, copy and highlight them. While it reads, the bottom of the page list says how far it has got. The file isn't changed. A scan with a line or two of real text, like a page number or a "downloaded from" footer, is still read.
 
@@ -231,6 +231,8 @@ Fonts with the same widths as Office's own, like Carlito for Calibri, don't coun
 ## Fonts
 
 Word documents use open-licensed stand-ins for Calibri, Cambria, Arial, Times New Roman and Courier New, with the same widths, so lines break where Word breaks them. Where the computer has the real font, documents use it. Linux doesn't come with Microsoft's fonts, so unless you install them yourself the stand-ins always show: Liberation Sans, Serif and Mono for Arial, Times New Roman and Courier New, and Carlito and Caladea for Calibri and Cambria.
+
+An exported PDF holds the fonts the document shows in. When the computer has the document's font, such as Times New Roman or Calibri Light on Windows or Helvetica on a Mac, the PDF embeds that font. Otherwise it embeds the stand-in. Only the letters the document uses are embedded.
 
 ## Appearance
 

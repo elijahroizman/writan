@@ -52,6 +52,9 @@ httparse = "1"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 # OS-native filesystem watcher for the themes folder (0 idle wakeups/sec on macOS/Linux/Windows).
 notify = "9"
+# Reads the name and style of installed fonts PDF export embeds, and copies a face out of a
+# collection (system_fonts.rs).
+ttf-parser = "0.25"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSObject", "NSArray", "NSURL", "NSEnumerator", "NSData", "NSRange", "NSDictionary", "NSError", "NSBundle"] }
@@ -65,7 +68,9 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 block2 = "0.6"
 # HEIC photos through ImageIO (heic/macos.rs), and text recognition in scanned pages and pictures
 # through Vision (system_ocr/macos.rs), with a CGImage of the page. The same versions wry uses.
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString", "CFBase", "CFCGTypes"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFNumber", "CFString", "CFBase", "CFCGTypes", "CFArray", "CFURL"] }
+# The files that hold an installed font family, for PDF export (system_fonts.rs). The same version wry uses.
+objc2-core-text = { version = "0.3", default-features = false, features = ["std", "CTFontDescriptor"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGImage", "CGColorSpace", "CGContext", "CGBitmapContext", "CGDataProvider"] }
 objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
 objc2-vision = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "objc2-core-foundation", "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNObservation", "VNTypes", "VNDefines"] }

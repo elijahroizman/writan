@@ -22,6 +22,7 @@ import notoArabicBoldUrl from '../../engine/fonts/pdf/NotoSansArabic-Bold.woff2?
 import notoArabicRegularUrl from '../../engine/fonts/pdf/NotoSansArabic-Regular.woff2?url'
 import notoMathRegularUrl from '../../engine/fonts/pdf/NotoSansMath-Regular.woff2?url'
 import notoSansRegularUrl from '../../engine/fonts/pdf/NotoSans-Regular.woff2?url'
+import { isTauri } from '../platform'
 import { packBlobs } from './blobs'
 
 const FONT_URLS: Record<string, string> = {
@@ -112,7 +113,7 @@ function familyBucket(raw: string): string | null {
   }
 }
 
-function parseStyleFonts(css: string): { buckets: string[]; bold: boolean; italic: boolean } {
+function parseStyleFonts(css: string): { buckets: string[]; families: string; bold: boolean; italic: boolean } {
   let bold = false
   let italic = false
   let tail = css.trimStart()
@@ -137,7 +138,7 @@ function parseStyleFonts(css: string): { buckets: string[]; bold: boolean; itali
     const b = familyBucket(part)
     if (b && !buckets.includes(b)) buckets.push(b)
   }
-  return { buckets, bold, italic }
+  return { buckets, families: tail, bold, italic }
 }
 
 const ARABIC_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/
@@ -153,14 +154,136 @@ function addVariant(needed: Set<string>, bucket: string, bold: boolean, italic: 
   else if (FONT_URLS[`${bucket}:regular`]) needed.add(`${bucket}:regular`)
 }
 
-export async function packFonts(keys: Iterable<string>): Promise<Uint8Array> {
+/** The font pack key prefix of an installed font (office-pdf's fonts.rs). */
+const SYSTEM_PREFIX = 'system/'
+
+/**
+ * Names the page always has, its bundled fonts (src/engine/fonts/fonts.css) and generic families,
+ * so a family after one in a CSS list never draws. The Noto fonts are bundled for PDFs only.
+ */
+const BUNDLED_NAMES = new Set(['carlito', 'caladea', 'liberation sans', 'liberation serif', 'liberation mono', 'sans-serif', 'serif', 'monospace', 'system-ui'])
+
+/** A CSS family name in ASCII lower case, as office-pdf's fonts.rs keys it. */
+function keyName(name: string): string {
+  return name.replace(/[A-Z]/g, (c) => c.toLowerCase())
+}
+
+/** The family names in a CSS list, unquoted. A comma inside quotes is part of a name. */
+function familyList(css: string): string[] {
+  const names: string[] = []
+  let quote = ''
+  let start = 0
+  for (let i = 0; i <= css.length; i++) {
+    const ch = css[i]
+    if (quote) {
+      if (ch === quote) quote = ''
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === ',' || ch === undefined) {
+      const name = css.slice(start, i).replace(/^[ '"]+|[ '"]+$/g, '')
+      if (name) names.push(name)
+      start = i + 1
+    }
+  }
+  return names
+}
+
+/**
+ * The families in a CSS list the computer may have, before the first bundled one: the page draws
+ * in the first of these that's installed, so the PDF embeds that one (office-pdf's fonts.rs tries
+ * `system/<name>` keys before the bundled font that stands in for them).
+ */
+function systemFamilies(css: string): string[] {
+  const names: string[] = []
+  for (const name of familyList(css)) {
+    if (BUNDLED_NAMES.has(keyName(name))) break
+    names.push(name)
+  }
+  return names
+}
+
+/**
+ * Installed fonts fetched before, least recently used first. Fetching one from the app takes 15
+ * to 20 ms on Windows, more than a warm export of a normal document, so a session's fonts stay
+ * up to this many bytes.
+ */
+const SYSTEM_FONT_BYTES = 32 * 1024 * 1024
+const systemFontCache = new Map<string, Promise<Uint8Array | null>>()
+const systemFontSizes = new Map<string, number>()
+let systemFontTotal = 0
+
+/** The installed face of `family` closest to the variant, from the app (src-tauri/src/system_fonts.rs). */
+function systemFont(family: string, variant: string): Promise<Uint8Array | null> {
+  const key = `${family}:${variant}`
+  const cached = systemFontCache.get(key)
+  if (cached) {
+    systemFontCache.delete(key)
+    systemFontCache.set(key, cached)
+    return cached
+  }
+  const pending = (async () => {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core')
+      const bytes = await invoke<ArrayBuffer>('system_font', { family, bold: variant.startsWith('bold'), italic: variant.endsWith('italic') })
+      return bytes.byteLength ? new Uint8Array(bytes) : null
+    } catch {
+      return null
+    }
+  })()
+  systemFontCache.set(key, pending)
+  void pending.then((bytes) => {
+    if (systemFontCache.get(key) !== pending) return
+    // A family the computer doesn't have, or a failed request, is asked for again next time: it
+    // may be installed by then.
+    if (!bytes) {
+      systemFontCache.delete(key)
+      return
+    }
+    // A font bigger than half the budget would push most others out: it's fetched each time instead.
+    if (bytes.byteLength > SYSTEM_FONT_BYTES / 2) {
+      systemFontCache.delete(key)
+      return
+    }
+    systemFontSizes.set(key, bytes.byteLength)
+    systemFontTotal += bytes.byteLength
+    for (const [old] of systemFontCache) {
+      if (systemFontTotal <= SYSTEM_FONT_BYTES) break
+      if (old === key) continue
+      systemFontCache.delete(old)
+      systemFontTotal -= systemFontSizes.get(old) ?? 0
+      systemFontSizes.delete(old)
+    }
+  })
+  return pending
+}
+
+/** Installed fonts one export embeds at most, in bytes. The rest are drawn in the bundled fonts. */
+const SYSTEM_FONTS_PER_EXPORT = 64 * 1024 * 1024
+
+/** `system` maps each `system/<lower-case name>:<variant>` key to the family name as written. */
+export async function packFonts(keys: Iterable<string>, system: ReadonlyMap<string, string> = new Map()): Promise<Uint8Array> {
   const unique = [...new Set(keys)].filter((k) => k in FONT_URLS).sort()
-  const entries = await Promise.all(unique.map(async (k): Promise<[string, Uint8Array]> => [k, await fetchFont(k)]))
+  const bundled = Promise.all(unique.map(async (k): Promise<[string, Uint8Array]> => [k, await fetchFont(k)]))
+  const installed = Promise.all(
+    [...system].sort(([a], [b]) => (a < b ? -1 : 1)).map(async ([key, family]): Promise<[string, Uint8Array] | null> => {
+      const bytes = await systemFont(family, key.slice(key.lastIndexOf(':') + 1))
+      return bytes ? [key, bytes] : null
+    }),
+  )
+  const entries = await bundled
+  let total = 0
+  for (const entry of await installed) {
+    if (!entry || total + entry[1].byteLength > SYSTEM_FONTS_PER_EXPORT) continue
+    total += entry[1].byteLength
+    entries.push(entry)
+  }
   return packBlobs(entries)
 }
 
 export async function loadFontsForDocument(styles: ReadonlyArray<{ font: string }>, texts: Iterable<string>, hasSvg = false): Promise<Uint8Array> {
   const needed = new Set<string>(['liberation-sans:regular'])
+  // The document's own fonts, when the app can read the computer's: the page draws with them.
+  const system = new Map<string, string>()
   let anyBold = false
   let anyItalic = false
   for (const s of styles) {
@@ -168,6 +291,10 @@ export async function loadFontsForDocument(styles: ReadonlyArray<{ font: string 
     anyBold ||= parsed.bold
     anyItalic ||= parsed.italic
     for (const bucket of parsed.buckets) addVariant(needed, bucket, parsed.bold, parsed.italic)
+    if (isTauri) {
+      const variant = parsed.bold && parsed.italic ? 'bold-italic' : parsed.bold ? 'bold' : parsed.italic ? 'italic' : 'regular'
+      for (const name of systemFamilies(parsed.families)) system.set(`${SYSTEM_PREFIX}${keyName(name)}:${variant}`, name)
+    }
   }
   if (hasSvg) {
     addVariant(needed, 'liberation-sans', false, false)
@@ -189,7 +316,7 @@ export async function loadFontsForDocument(styles: ReadonlyArray<{ font: string 
       needed.add('noto-sans:regular')
     }
   }
-  return packFonts(needed)
+  return packFonts(needed, system)
 }
 
 export async function loadFontsForOcrLayers(layers: ReadonlyArray<{ words: ReadonlyArray<{ text: string }> }>): Promise<Uint8Array> {
