@@ -1085,20 +1085,24 @@ with open(os.path.join(out, "normal-paper.pdf"), "wb") as f:
 def make_tiff(width, height, seed, deflate=True):
     """Deterministic RGB TIFF (uncompressed or Adobe Deflate)."""
     raw = rgb_pixels(width, height, seed)
+    return tiff_bytes(width, height, raw, 3, 8, deflate)
+
+
+def tiff_bytes(width, height, raw, samples, depth, deflate):
     payload = zlib.compress(bytes(raw), 6) if deflate else bytes(raw)
     compression = 8 if deflate else 1
     num_entries = 10
     ifd_off = 8
     bps_off = ifd_off + 2 + num_entries * 12 + 4
-    data_off = bps_off + 6
+    data_off = bps_off + (6 if samples == 3 else 0)
     entries = [
         (256, 4, 1, width),
         (257, 4, 1, height),
-        (258, 3, 3, bps_off),
+        (258, 3, samples, bps_off if samples == 3 else depth),
         (259, 3, 1, compression),
-        (262, 3, 1, 2),
+        (262, 3, 1, 2 if samples == 3 else 1),
         (273, 4, 1, data_off),
-        (277, 3, 1, 3),
+        (277, 3, 1, samples),
         (278, 4, 1, height),
         (279, 4, 1, len(payload)),
         (284, 3, 1, 1),
@@ -1107,9 +1111,43 @@ def make_tiff(width, height, seed, deflate=True):
     buf += b"II" + struct.pack("<HIH", 42, ifd_off, num_entries)
     for tag, ty, count, val in entries:
         buf += struct.pack("<HHII", tag, ty, count, val)
-    buf += struct.pack("<IHHH", 0, 8, 8, 8)
+    buf += struct.pack("<I", 0)
+    if samples == 3:
+        buf += struct.pack("<HHH", depth, depth, depth)
     buf += payload
     return bytes(buf)
+
+
+# Letter page at 300 dpi. Vary the ink and spacing on each line. The packed
+# version has two padding bits at the end of every row.
+def scan_tiff(depth):
+    width, height = 2550, 3300
+    paper = bytearray(b"\xff" * width * height)
+    for y in range(160, height - 160, 54):
+        for x in range(160, width - 200, 24):
+            n = (x * 17 + y * 31) % 97
+            if n < 18:
+                continue
+            stroke = bytes([n + 100]) + bytes([n]) * (3 + n % 10)
+            for row in range(y, y + 20 + n % 12):
+                start = row * width + x
+                paper[start:start + len(stroke)] = stroke
+    if depth == 1:
+        packed = bytearray()
+        stride = (width + 7) // 8
+        bits = b"0" * 128 + b"1" * 128
+        for start in range(0, len(paper), width):
+            row = paper[start:start + width].translate(bits)
+            packed.extend((int(row, 2) << (stride * 8 - width)).to_bytes(stride, "big"))
+        paper = packed
+    return tiff_bytes(width, height, paper, 1, depth, True)
+
+
+for name, depth in [("bilevel", 1), ("gray", 8)]:
+    with open(os.path.join(out, name + ".tif"), "wb") as f:
+        f.write(scan_tiff(depth))
+with open(os.path.join(out, "rgb.tif"), "wb") as f:
+    f.write(make_tiff(2048, 1536, 5, deflate=False))
 
 
 def make_emf(width, height, seed, rects=120):
