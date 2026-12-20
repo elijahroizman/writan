@@ -1134,6 +1134,35 @@ try {
     budget('median key', rest.medianKeyMs, 'PERF_BUDGET_KEY_MS')
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'markdown-find') {
+    const file = target ?? `${root}generated/large-notes.md`
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .md-body h1')
+    await page.evaluate(() => {
+      const ws = window.__workspace
+      ws.getEditor(ws.useWorkspace.getState().activeId).find()
+    })
+    const bar = page.locator('.view[data-active="true"] .find-bar')
+    await bar.locator('input').waitFor()
+    await resetProbe(page)
+    const start = performance.now()
+    const query = 'mdtoken'
+    for (let i = 1; i <= query.length; i++) await bar.locator('input').fill(query.slice(0, i))
+    const queryMs = performance.now() - start
+    const count = await bar.locator('.count').textContent()
+    if (!count.endsWith(' of 120')) throw Error(`Unexpected Markdown Find count: ${count}`)
+    // Walk back through the end of the note, then forward through the wrap.
+    const navigationMs = await bar.evaluate((el) => {
+      const prev = el.querySelector('button[aria-label^="Previous"]')
+      const next = el.querySelector('button[aria-label^="Next"]')
+      const start = performance.now()
+      for (let i = 0; i < 12; i++) prev.click()
+      for (let i = 0; i < 12; i++) next.click()
+      return performance.now() - start
+    })
+    const mainThread = summarizeMainThread({ find: await finishProbe(page) })
+    if (await page.evaluate(() => window.getSelection()?.toString()) !== query) throw Error('Markdown Find did not select its match')
+    console.log(JSON.stringify({ type, file, appMs, queryMs, navigationMs, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'markdown') {
     const file = target ?? `${root}generated/large-notes.md`
     await resetProbe(page)

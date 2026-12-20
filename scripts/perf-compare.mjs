@@ -114,6 +114,7 @@ const ALL_SCENARIOS = [
   { name: 'short note', type: 'markdown', file: 'normal-notes.md', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 3, 1.35), ms('p99KeyMs', 8, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 8), ms('exportMs', 15), ...mt, ...mem] },
   { name: 'note with equations', type: 'markdown', file: 'equations-notes.md', weight: 2, metrics: [ms('firstPaintMs', 18), ms('mathPaintMs', 20), ms('medianKeyMs', 3, 1.35), ms('p99KeyMs', 8, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 8), ms('exportMs', 15), ...mt, ...mem] },
   { name: 'long note', type: 'markdown', weight: 3, metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 6, 1.35), ms('p99KeyMs', 12, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 10), ms('exportMs', 20), ...mt, ...mem] },
+  { name: 'long note preview Find', type: 'markdown-find', file: 'large-notes.md', weight: 2, metrics: [ms('queryMs', 12), ms('navigationMs', 12), ...mt, ...mem] },
 
   // Spreadsheets: normal, large, formula cascades, PDF and CSV exports, and Copy as Markdown
   { name: 'normal workbook', type: 'xlsx', file: 'normal-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },

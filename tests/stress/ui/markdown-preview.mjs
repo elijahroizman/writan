@@ -258,6 +258,34 @@ try {
   assert.ok(scrollResult.afterTop > scrollResult.beforeTop + 100, `expected preview to scroll, got ${scrollResult.beforeTop} -> ${scrollResult.afterTop}`)
   assert.ok(scrollResult.activeOutline && scrollResult.activeOutline !== 'Top Heading', `expected active outline heading to advance, got ${scrollResult.activeOutline}`)
 
+  // Align a source heading with CodeMirror's top padding and check its exact preview anchor.
+  await page.evaluate(() => {
+    const scroller = document.querySelector('.md-source .cm-scroller')
+    const heading = [...scroller.querySelectorAll('.cm-line')].find((l) => l.textContent === '## Section 18')
+    scroller.scrollTop += heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 39
+  })
+  await page.waitForFunction(() => {
+    const preview = document.querySelector('.md-preview')
+    const offset = preview.querySelector('#section-18').getBoundingClientRect().top - preview.getBoundingClientRect().top
+    return Math.abs(offset - 24) < 2 && document.querySelector('.outline-item.active .label')?.textContent === 'Section 18'
+  }, null, { timeout: 5000 })
+
+  // Scroll the preview with the outline closed. Reopening it must use the new position.
+  const toggleOutline = () => page.evaluate(() => window.__workspace.useWorkspace.getState().toggleLeft('md'))
+  await toggleOutline()
+  await page.waitForSelector('.outline-item', { state: 'hidden' })
+  const source = page.locator('.md-source .cm-scroller')
+  const sourceTop = await source.evaluate((el) => el.scrollTop)
+  await page.evaluate(async () => {
+    const preview = document.querySelector('.md-preview')
+    const heading = preview.querySelector('#section-8')
+    preview.scrollTop += heading.getBoundingClientRect().top - preview.getBoundingClientRect().top
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  assert.equal(await source.evaluate((el) => el.scrollTop), sourceTop, 'scrolling the preview moved the source')
+  await toggleOutline()
+  await page.waitForFunction(() => document.querySelector('.outline-item.active .label')?.textContent === 'Section 8', null, { timeout: 5000 })
+
   // Printing from source-only mode with a newly added uncached local image must resolve it from disk.
   await page.evaluate(() => {
     const ws = window.__workspace
@@ -267,7 +295,7 @@ try {
   })
   await page.waitForSelector('.view[data-active="true"] .md-split.mode-write .cm-content', { timeout: 5000 })
   await cm.click()
-  await page.keyboard.press('Home')
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowUp' : 'Control+Home')
   await page.keyboard.type('<img alt="Figure 2" src="./fig2.png" loading="lazy">\n\n')
   const printImg = await page.evaluate(async () => {
     const origPrint = window.print
@@ -319,6 +347,107 @@ try {
   await article.locator('p a[href="https://example.com/notes"]').waitFor()
   await prepend('Body text', '## ')
   await article.locator('h2').filter({ hasText: 'Follow note Edited bold Body text' }).waitFor()
+
+  // Count scans after a height-changing edit. ResizeObserver runs after the
+  // frame callback, so wait through the following frame for duplicate work.
+  const scans = () => article.evaluate(async (body) => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const counts = body.scans
+    body.scans = { lines: 0, headings: 0 }
+    return counts
+  })
+  await article.evaluate((body) => {
+    const query = body.querySelectorAll.bind(body)
+    body.querySelectorAll = (selector) => {
+      if (body.scans && selector === '[data-line]') body.scans.lines++
+      if (body.scans && selector.includes('h1[id]')) body.scans.headings++
+      return query(selector)
+    }
+  })
+  await scans()
+  await prepend('Body text', 'Closed outline.\n\n')
+  await article.locator('p').filter({ hasText: 'Closed outline.' }).waitFor()
+  assert.deepEqual(await scans(), { lines: 0, headings: 0 })
+  await toggleOutline()
+  await page.waitForSelector('.view[data-active="true"] .outline-item.active')
+  await scans()
+  await prepend('Body text', 'Open outline.\n\n')
+  await article.locator('p').filter({ hasText: 'Open outline.' }).waitFor()
+  assert.deepEqual(await scans(), { lines: 0, headings: 1 })
+  await article.evaluate((body) => { delete body.querySelectorAll })
+
+  // The source and outline repeat the same words. Find must stay inside the preview.
+  const findPath = join(dir, 'find.md')
+  writeFileSync(findPath, `---
+title: Needle
+---
+
+# Overview
+
+A **Needle** here and a NEEDLE there.
+
+<details>
+<summary>Toggle</summary>
+
+Closed needle.
+
+</details>
+
+<div hidden>Hidden needle</div>
+<div style="display:none">Hidden needle</div>
+
+$needle$
+`)
+  await open(page, findPath)
+  await article.locator('[data-tex] svg').waitFor()
+  await page.evaluate(() => {
+    const ws = window.__workspace
+    ws.getEditor(ws.useWorkspace.getState().activeId).viewMode('split')
+  })
+  await cm.waitFor()
+  const bar = page.locator('.view[data-active="true"] .find-bar')
+  const input = bar.locator('input')
+  const expectCount = async (value) => {
+    await page.waitForFunction((value) => document.querySelector('.view[data-active="true"] .find-bar .count')?.textContent === value, value, { timeout: 5000 })
+  }
+  const selected = () => article.evaluate((el) => {
+    const selection = window.getSelection()
+    return el.contains(selection.anchorNode) ? selection.toString() : null
+  })
+  const find = () => page.evaluate(() => {
+    const ws = window.__workspace
+    ws.getEditor(ws.useWorkspace.getState().activeId).find()
+  })
+  await find()
+  await input.pressSequentially('needle')
+  assert.equal(await input.inputValue(), 'needle')
+  await expectCount('1 of 3')
+  assert.equal(await selected(), 'Needle')
+  await input.press('Shift+Enter')
+  await expectCount('3 of 3')
+  assert.equal(await selected(), 'NEEDLE')
+  await bar.locator('button[aria-label^="Next"]').click()
+  await expectCount('1 of 3')
+  await bar.locator('button[aria-label^="Next"]').click()
+  await expectCount('2 of 3')
+  assert.equal(await selected(), 'Needle')
+  await bar.locator('button[aria-label^="Previous"]').click()
+  await expectCount('1 of 3')
+  await input.fill('A needle here')
+  await expectCount('1 of 1')
+  assert.equal(await selected(), 'A Needle here')
+  await input.fill('needle')
+  await article.locator('summary').click()
+  await expectCount('1 of 4')
+  await article.locator('summary').click()
+  await expectCount('1 of 3')
+  await prepend('A **Needle**', 'Needle ')
+  await expectCount('1 of 4')
+  await bar.locator('button[aria-label^="Close"]').click()
+  await prepend('A **Needle**', 'Needle ')
+  await article.locator('p').filter({ hasText: 'Needle Needle A' }).waitFor()
+  await find()
+  await expectCount('1 of 5')
 
   // Open a plain .txt file and check releaseTabBytes, dirty tracking, and undo-to-clean.
   await open(page, txtPath)
