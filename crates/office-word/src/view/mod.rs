@@ -190,8 +190,10 @@ pub struct WordView {
     pub(crate) list_memo: ListMemo,
     /// Each body paragraph's list and level at the last layout.
     pub(crate) last_lists: Vec<Option<(String, u8)>>,
-    /// True when the body contains only top-level paragraphs (1:1 with `last_lists`).
-    pub(crate) flat_body_paras: bool,
+    /// True after `body_labels` has run at least once for the current document state.
+    pub(crate) labels_ready: bool,
+    /// True when every body paragraph had `list_of == None` (so `labels` is empty).
+    pub(crate) all_plain_lists: bool,
     /// Set while the document is shared with other copies (see `collab`).
     /// Another copy changed the document since it was saved here, while shared. Their changes
     /// aren't in the undo history, which [`Self::is_dirty`] otherwise goes by.
@@ -212,6 +214,17 @@ pub struct WordView {
     pub(crate) next_change_id: std::cell::Cell<u64>,
 }
 
+/// Single-cell edit hint inside one top-level table, allowing incremental table relayout.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CellDirty {
+    pub table: u32,
+    pub row: u32,
+    pub col: u32,
+    /// When the edit was in-place (`delta == 0`) inside this cell's direct block list, the dirty
+    /// inner block range `first..end`. `None` means relayout all blocks of this single cell.
+    pub inner: Option<(u32, u32)>,
+}
+
 /// What changed in the body since it was last laid out, so a layout pass can keep every other
 /// block's laid-out box.
 #[derive(Clone, Debug, PartialEq)]
@@ -223,39 +236,100 @@ pub(crate) enum Dirty {
         first: u32,
         end: u32,
         delta: i64,
+        /// True when every recorded splice since the last layout preserved all paragraph paths and
+        /// list properties `(numId, style, level)`.
+        labels_unchanged: bool,
+        /// True when any splice added/removed blocks (at top level or inside a cell) or replaced
+        /// a non-paragraph block so paragraph paths or counts may have shifted.
+        blocks_moved: bool,
+        /// When all recorded edits stayed inside one cell of one top-level table.
+        cell: Option<CellDirty>,
     },
     /// Anything else: lay it all out.
     Full,
 }
 
+fn same_list_props(a: &Paragraph, b: &Paragraph) -> bool {
+    fn num_id(p: &Paragraph) -> Option<&str> {
+        p.origin.get().and_then(|o| o.path(ns::W, &["pPr", "numPr", "numId"])).and_then(office_core::formats::docx::val)
+    }
+    a.props.level == b.props.level && a.props.style == b.props.style && num_id(a) == num_id(b)
+}
+
 impl Dirty {
     /// Notes that `removed` top-level blocks at `index` were replaced by `inserted` ones.
-    pub(crate) fn splice(&mut self, index: u32, removed: u32, inserted: u32) {
+    pub(crate) fn splice(
+        &mut self,
+        index: u32,
+        removed: u32,
+        inserted: u32,
+        splice_keeps_labels: bool,
+        splice_moved: bool,
+        splice_cell: Option<CellDirty>,
+    ) {
         let d = inserted as i64 - removed as i64;
         let (i, end_new) = (index, index + inserted);
         *self = match *self {
             Dirty::Full => Dirty::Full,
-            Dirty::Clean => Dirty::Blocks { first: i, end: end_new, delta: d },
-            Dirty::Blocks { first, end, delta } => {
+            Dirty::Clean => Dirty::Blocks {
+                first: i,
+                end: end_new,
+                delta: d,
+                labels_unchanged: splice_keeps_labels,
+                blocks_moved: splice_moved,
+                cell: splice_cell,
+            },
+            Dirty::Blocks { first, end, delta, labels_unchanged, blocks_moved, cell } => {
                 // The earlier range, in terms of the body after this change.
-                let end = if end >= index + removed { (end as i64 + d).max(0) as u32 } else { end.max(end_new) };
-                Dirty::Blocks { first: first.min(i), end: end.max(end_new), delta: delta + d }
+                let next_end = if end >= index + removed { (end as i64 + d).max(0) as u32 } else { end.max(end_new) };
+                let merged_cell = match (cell, splice_cell) {
+                    (Some(a), Some(b)) if delta == 0 && d == 0 && a.table == b.table && a.row == b.row && a.col == b.col => {
+                        let inner = match (a.inner, b.inner) {
+                            (Some((a0, a1)), Some((b0, b1))) => Some((a0.min(b0), a1.max(b1))),
+                            _ => None,
+                        };
+                        Some(CellDirty { table: a.table, row: a.row, col: a.col, inner })
+                    }
+                    _ => None,
+                };
+                Dirty::Blocks {
+                    first: first.min(i),
+                    end: next_end.max(end_new),
+                    delta: delta + d,
+                    labels_unchanged: labels_unchanged && splice_keeps_labels,
+                    blocks_moved: blocks_moved || splice_moved,
+                    cell: merged_cell,
+                }
             }
         }
     }
 
     /// Notes a change to a splice's container: the top-level block it's in, or the body itself.
     pub(crate) fn note(&mut self, splice: &Splice, undo: bool) {
-        match splice.container.first() {
-            Some(top) => self.splice(*top, 1, 1),
-            None => {
-                let (removed, inserted) = (splice.removed.len() as u32, splice.inserted.len() as u32);
-                if undo {
-                    self.splice(splice.index, inserted, removed)
-                } else {
-                    self.splice(splice.index, removed, inserted)
-                }
+        let (removed, inserted) = if undo { (&splice.inserted, &splice.removed) } else { (&splice.removed, &splice.inserted) };
+        let same_para_slots = removed.len() == inserted.len()
+            && removed.iter().zip(inserted).all(|(a, b)| matches!((a, b), (Block::Paragraph(_), Block::Paragraph(_))));
+        let splice_keeps_labels = same_para_slots
+            && removed.iter().zip(inserted).all(|(a, b)| match (a, b) {
+                (Block::Paragraph(pa), Block::Paragraph(pb)) => same_list_props(pa, pb),
+                _ => false,
+            });
+        let splice_moved = !same_para_slots;
+        match splice.container.as_slice() {
+            [] => self.splice(splice.index, removed.len() as u32, inserted.len() as u32, splice_keeps_labels, splice_moved, None),
+            [table, row, col, rest @ ..] => {
+                let inner =
+                    (rest.is_empty() && removed.len() == inserted.len()).then_some((splice.index, splice.index + inserted.len() as u32));
+                self.splice(
+                    *table,
+                    1,
+                    1,
+                    splice_keeps_labels,
+                    splice_moved,
+                    Some(CellDirty { table: *table, row: *row, col: *col, inner }),
+                );
             }
+            [top, ..] => self.splice(*top, 1, 1, false, true, None),
         }
     }
 }
@@ -495,7 +569,8 @@ impl WordView {
             unrecorded: false,
             list_memo: HashMap::new(),
             last_lists: Vec::new(),
-            flat_body_paras: false,
+            labels_ready: false,
+            all_plain_lists: false,
             others_changed: false,
             replica: None,
             journal: None,
@@ -616,44 +691,48 @@ impl WordView {
         if matches!(dirty_snapshot, Dirty::Full) {
             self.list_memo.clear();
         }
-        let moved = !matches!(dirty_snapshot, Dirty::Clean | Dirty::Blocks { delta: 0, .. });
-        let skip_labels = match &dirty_snapshot {
-            Dirty::Clean if !self.last_lists.is_empty() || body_now.is_empty() => true,
-            Dirty::Blocks { first, end, delta: 0 } if self.flat_body_paras && self.last_lists.len() == body_now.len() => {
-                let s = (*first as usize).min(body_now.len());
-                let e = (*end as usize).min(body_now.len());
-                body_now[s..e].iter().enumerate().all(|(offset, b)| {
-                    let Block::Paragraph(p) = b else { return false };
-                    let idx = s + offset;
-                    let key = list_key(p);
-                    self.list_memo.get(&key) == self.last_lists.get(idx)
-                })
-            }
-            Dirty::Blocks { first, end, .. } if self.flat_body_paras && self.labels.is_empty() && !self.last_lists.is_empty() => {
-                let s = (*first as usize).min(body_now.len());
-                let e = (*end as usize).min(body_now.len());
-                let all_plain = body_now[s..e].iter().all(|b| {
-                    let Block::Paragraph(p) = b else { return false };
-                    let key = list_key(p);
-                    self.list_memo.entry(key).or_insert_with(|| crate::list_of(&self.doc, p)).is_none()
-                });
-                if all_plain {
-                    self.last_lists.resize(body_now.len(), None);
-                    true
-                } else {
-                    false
+        let moved = !matches!(dirty_snapshot, Dirty::Clean | Dirty::Blocks { delta: 0, blocks_moved: false, .. });
+        let skip_labels = if !self.labels_ready {
+            false
+        } else {
+            match &dirty_snapshot {
+                Dirty::Clean => true,
+                Dirty::Blocks { labels_unchanged: true, .. } => true,
+                Dirty::Blocks { first, end, cell, .. } if self.all_plain_lists => {
+                    let dirty_all_plain = if let Some(cd) = cell {
+                        body_now
+                            .get(cd.table as usize)
+                            .and_then(|b| match b {
+                                Block::Table(t) => t.rows.get(cd.row as usize)?.cells.get(cd.col as usize),
+                                _ => None,
+                            })
+                            .is_some_and(|c| blocks_all_plain_lists(&self.doc, &c.blocks, &mut self.list_memo))
+                    } else {
+                        let s = (*first as usize).min(body_now.len());
+                        let e = (*end as usize).min(body_now.len());
+                        blocks_all_plain_lists(&self.doc, &body_now[s..e], &mut self.list_memo)
+                    };
+                    if dirty_all_plain {
+                        if moved {
+                            self.last_lists.clear();
+                        }
+                        true
+                    } else {
+                        false
+                    }
                 }
+                _ => false,
             }
-            _ => false,
         };
         let (labels_changed, labels_changed_outside_dirty) = if skip_labels {
             (false, false)
         } else if let Some(labels) = body_labels(&self.doc, &mut self.list_memo, &mut self.last_lists, moved) {
-            self.flat_body_paras = body_now.iter().all(|b| matches!(b, Block::Paragraph(_)));
+            self.labels_ready = true;
+            self.all_plain_lists = self.last_lists.iter().all(Option::is_none);
             let both_empty = self.labels.is_empty() && labels.is_empty();
             let outside_unchanged = both_empty
                 || match &dirty_snapshot {
-                    Dirty::Blocks { first, end, delta } => {
+                    Dirty::Blocks { first, end, delta, .. } => {
                         let old_end = (*end as i64 - *delta).max(0) as u32;
                         let new_ok = labels.iter().all(|(p, lbl)| {
                             let Some(&top) = p.0.first() else { return false };
@@ -686,7 +765,8 @@ impl WordView {
             self.labels = labels;
             (!both_empty, !outside_unchanged)
         } else {
-            self.flat_body_paras = body_now.iter().all(|b| matches!(b, Block::Paragraph(_)));
+            self.labels_ready = true;
+            self.all_plain_lists = self.last_lists.iter().all(Option::is_none);
             (false, false)
         };
         let t_labels = timing::now();
@@ -734,11 +814,12 @@ impl WordView {
         self.unrecorded = false;
         // Blocks laid out last time can be kept when the sections are the same ones, moved at most
         // by the blocks added or removed.
-        let (keep_from, keep_end, delta) = match dirty {
-            Dirty::Clean => (u32::MAX, u32::MAX, 0),
-            Dirty::Blocks { first, end, delta } => (first, end, delta),
-            Dirty::Full => (0, u32::MAX, 0),
+        let (keep_from, keep_end, delta, cell_dirty) = match dirty {
+            Dirty::Clean => (u32::MAX, u32::MAX, 0, None),
+            Dirty::Blocks { first, end, delta, cell, .. } => (first, end, delta, cell),
+            Dirty::Full => (0, u32::MAX, 0, None),
         };
+        let doc_has_notes = word(&self.doc).is_some_and(|w| !w.notes.is_empty());
         let reusable = dirty != Dirty::Full
             && self.sections.len() == sections.len()
             && self.sections.iter().zip(&sections).zip(&ranges).all(|((old, new), &(f, l))| {
@@ -781,14 +862,34 @@ impl WordView {
             };
             let flow = match old_flows.get_mut(i).and_then(Option::take) {
                 Some(old) if !labels_changed && delta == 0 && old.first == first && old.flow.blocks.len() == slice.len() => {
-                    let (f, unchanged) =
-                        relayout_in_place(&mut ctx, &mut self.cache, &mut r, old, slice, first, width, (keep_from, keep_end));
+                    let (f, unchanged) = relayout_in_place(
+                        &mut ctx,
+                        &mut self.cache,
+                        &mut r,
+                        old,
+                        slice,
+                        first,
+                        width,
+                        (keep_from, keep_end),
+                        cell_dirty,
+                        doc_has_notes,
+                    );
                     same_pagination &= unchanged;
                     f
                 }
                 Some(old) => {
-                    let (f, unchanged) =
-                        relayout(&mut ctx, &mut self.cache, &mut r, old, slice, first, width, (keep_from, keep_end, delta), &self.labels);
+                    let (f, unchanged) = relayout(
+                        &mut ctx,
+                        &mut self.cache,
+                        &mut r,
+                        old,
+                        slice,
+                        first,
+                        width,
+                        (keep_from, keep_end, delta),
+                        &self.labels,
+                        doc_has_notes,
+                    );
                     same_pagination &= unchanged;
                     f
                 }
@@ -1651,10 +1752,10 @@ fn change_bars(blocks: &[Block], flow: &FlowLayout, bar_x: f64, y: f64, rows: (f
                 }
             }
             BlockBox::Table(t) => {
-                for cell in &t.cells {
+                t.for_each_cell_in_y_range(rows.0 - t.y, rows.1 - t.y, |cell| {
                     let off = t.y + cell.y + cell.content_y;
                     change_bars(blocks, &cell.content, bar_x, y + off, (rows.0 - off, rows.1 - off), out);
-                }
+                });
             }
             _ => {}
         }
@@ -1665,16 +1766,22 @@ fn para_has_notes(p: &Paragraph) -> bool {
     p.content.iter().any(|i| matches!(i, Inline::Raw { .. }))
 }
 
-fn para_matches_geometry(prev: &BlockBox, next: &BlockBox, block: &Block) -> bool {
+fn block_matches_geometry(prev: &BlockBox, next: &BlockBox, block: &Block, doc_has_notes: bool) -> bool {
     match (prev, next, block) {
         (BlockBox::Para(op), BlockBox::Para(np), Block::Paragraph(par)) => {
-            !para_has_notes(par)
+            (!doc_has_notes || !para_has_notes(par))
                 && op.keep == np.keep
                 && op.spec.space_before == np.spec.space_before
                 && op.spec.space_after == np.spec.space_after
                 && op.layout.height == np.layout.height
                 && op.layout.lines.len() == np.layout.lines.len()
                 && op.layout.lines.iter().zip(&np.layout.lines).all(|(a, b)| a.top == b.top && a.height == b.height && a.ends == b.ends)
+        }
+        (BlockBox::Table(ot), BlockBox::Table(nt), Block::Table(_)) => {
+            !doc_has_notes
+                && ot.height == nt.height
+                && ot.rows.len() == nt.rows.len()
+                && ot.rows.iter().zip(&nt.rows).all(|(a, b)| a.y == b.y && a.height == b.height)
         }
         _ => false,
     }
@@ -1691,27 +1798,56 @@ fn relayout_in_place(
     first: u32,
     width: f64,
     (from, end): (u32, u32),
+    cell_dirty: Option<CellDirty>,
+    doc_has_notes: bool,
 ) -> (FlowLayout, bool) {
     let sec_end = first + slice.len() as u32;
     let mut same_breaks = true;
     if !slice.is_empty() && from != u32::MAX && from <= sec_end && end >= first {
-        let lo = from.saturating_sub(1).max(first) - first;
-        let hi = end.min(sec_end.saturating_sub(1)) - first;
+        // When only a single table cell changed, the top-level block is still a Table so adjacent
+        // paragraphs cannot change contextual spacing.
+        let single_cell_only = cell_dirty.filter(|cd| from == cd.table && end == cd.table + 1);
+        let (lo, hi) = if let Some(cd) = single_cell_only {
+            if cd.table < first || cd.table >= sec_end {
+                return (old.flow, true);
+            }
+            let k = cd.table - first;
+            (k, k)
+        } else {
+            (from.saturating_sub(1).max(first) - first, end.min(sec_end.saturating_sub(1)) - first)
+        };
         for (k, block) in slice.iter().enumerate().take(hi as usize + 1).skip(lo as usize) {
             let i = first + k as u32;
-            let mut new_box = flow::layout_block(ctx, cache, r, block, Path::top(i), width);
+            // Neighbors outside `from..end` only need re-checking when they are paragraphs
+            // (for contextual spacing); tables and raw blocks never depend on top-level siblings.
+            if (i < from || i >= end) && !matches!(block, Block::Paragraph(_)) {
+                continue;
+            }
             let prev = &mut old.flow.blocks[k];
-            if same_breaks && !para_matches_geometry(prev, &new_box, block) {
+            if let Some(cd) = cell_dirty.filter(|cd| cd.table == i) {
+                if let (BlockBox::Table(ot), Block::Table(t)) = (&mut *prev, block) {
+                    if let Some(geom_unchanged) = flow::update_table_cell(ctx, cache, r, ot, t, cd.row, cd.col, cd.inner) {
+                        if !geom_unchanged || doc_has_notes {
+                            same_breaks = false;
+                        }
+                        continue;
+                    }
+                }
+            }
+            let mut new_box = flow::layout_block(ctx, cache, r, block, Path::top(i), width);
+            if same_breaks && !block_matches_geometry(prev, &new_box, block, doc_has_notes) {
                 same_breaks = false;
             }
-            if let (BlockBox::Para(op), BlockBox::Para(np)) = (&*prev, &mut new_box) {
-                np.y = op.y;
+            match (&*prev, &mut new_box) {
+                (BlockBox::Para(op), BlockBox::Para(np)) => np.y = op.y,
+                (BlockBox::Table(ot), BlockBox::Table(nt)) => nt.y = ot.y,
+                _ => {}
             }
             *prev = new_box;
         }
     }
-    // When every replaced paragraph kept its exact height and spacing, every block's `y` and the
-    // total section height are unchanged, so restacking the whole section is unnecessary.
+    // When every replaced block kept its exact height and break geometry, every block's `y` and
+    // the total section height are unchanged, so restacking the whole section is unnecessary.
     let height = if same_breaks { old.flow.height } else { flow::restack(&mut old.flow.blocks) };
     (FlowLayout { blocks: old.flow.blocks, height }, same_breaks)
 }
@@ -1726,6 +1862,7 @@ fn relayout(
     width: f64,
     (from, end, delta): (u32, u32, i64),
     labels: &HashMap<Path, String>,
+    doc_has_notes: bool,
 ) -> (FlowLayout, bool) {
     let old_height = old.flow.height;
     let mut old_blocks: Vec<Option<BlockBox>> = old.flow.blocks.into_iter().map(Some).collect();
@@ -1741,7 +1878,7 @@ fn relayout(
         } else {
             None
         };
-        let near_edit = i + 1 == from || i == end;
+        let near_edit = matches!(block, Block::Paragraph(_)) && (i + 1 == from || i == end);
         let oi = old_index.and_then(|oi| usize::try_from(oi - old_first as i64).ok());
         let mut candidate = if !near_edit { oi.and_then(|oi| old_blocks.get_mut(oi).and_then(Option::take)) } else { None };
         // Moved into place first, then compared: a list label is looked up by the block's path.
@@ -1765,24 +1902,7 @@ fn relayout(
                     let prev_ref = oi
                         .and_then(|oi| old_blocks.get(oi).and_then(|o| o.as_ref()))
                         .or_else(|| old_blocks.get(k).and_then(|o| o.as_ref()));
-                    let matches_old = match (prev_ref, &b, block) {
-                        (Some(BlockBox::Para(op)), BlockBox::Para(np), Block::Paragraph(par)) => {
-                            !para_has_notes(par)
-                                && op.keep == np.keep
-                                && op.spec.space_before == np.spec.space_before
-                                && op.spec.space_after == np.spec.space_after
-                                && op.layout.height == np.layout.height
-                                && op.layout.lines.len() == np.layout.lines.len()
-                                && op
-                                    .layout
-                                    .lines
-                                    .iter()
-                                    .zip(&np.layout.lines)
-                                    .all(|(a, b)| a.top == b.top && a.height == b.height && a.ends == b.ends)
-                        }
-                        _ => false,
-                    };
-                    same_breaks &= matches_old;
+                    same_breaks &= prev_ref.is_some_and(|prev| block_matches_geometry(prev, &b, block, doc_has_notes));
                 }
                 b
             }
@@ -2055,6 +2175,36 @@ fn list_key(p: &Paragraph) -> (u64, Option<u8>) {
     std::hash::Hash::hash(&own, &mut h);
     std::hash::Hash::hash(&p.props.style, &mut h);
     (std::hash::Hasher::finish(&h), p.props.level)
+}
+
+/// Returns true iff every paragraph inside `blocks` (including inside tables and raw previews)
+/// has `list_of(doc, p) == None`.
+fn blocks_all_plain_lists(doc: &Document, blocks: &[Block], memo: &mut ListMemo) -> bool {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => {
+                let key = list_key(p);
+                if memo.entry(key).or_insert_with(|| crate::list_of(doc, p)).is_some() {
+                    return false;
+                }
+            }
+            Block::Table(t) => {
+                for row in &t.rows {
+                    for cell in &row.cells {
+                        if !cell.covered && !blocks_all_plain_lists(doc, &cell.blocks, memo) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            Block::Raw { preview, .. } => {
+                if !blocks_all_plain_lists(doc, preview, memo) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
 }
 
 /// List labels for the body's paragraphs, by path. Answers `None` when every paragraph is in the
