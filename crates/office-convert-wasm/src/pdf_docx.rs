@@ -1194,7 +1194,7 @@ fn overlap_y(a: BBox, b: BBox) -> f64 {
     a.bottom().min(b.bottom()) - a.y.max(b.y)
 }
 
-fn fill_for_box(boxes: &[PageBox], cell: BBox) -> Option<Rgb> {
+fn fill_for_box<'a>(boxes: impl IntoIterator<Item = &'a PageBox>, cell: BBox) -> Option<Rgb> {
     let area = cell.w * cell.h;
     if area <= 0.0 {
         return None;
@@ -1225,6 +1225,47 @@ fn text_direction_for(pieces: &[Piece]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Index rules by snapped coordinate and by the cells they cover along that line.
+/// Visit rules in their original order so equally thick borders keep the first color.
+fn grid_edges(rules: &[Rule], lines: &[f64], stops: &[f64], horizontal: bool) -> Vec<Vec<Option<BorderSpec>>> {
+    let n = stops.len() - 1;
+    let mut edges = vec![vec![None; n]; lines.len()];
+    // For a span of at most four points the four-point tolerance accepts
+    // even zero overlap. Fill those slots once per line after visiting its rules.
+    let narrow: Vec<_> = (0..n).filter(|&i| stops[i + 1] - stops[i] <= 4.0).collect();
+    let mut widest = vec![None; lines.len()];
+    let set = |edge: &mut Option<BorderSpec>, spec: BorderSpec| {
+        if edge.is_none_or(|old| spec.width_pt > old.width_pt) {
+            *edge = Some(spec);
+        }
+    };
+    for &Rule { b, color } in rules {
+        let (pos, width, start, end) =
+            if horizontal { (b.y + b.h * 0.5, b.h, b.x, b.right()) } else { (b.x + b.w * 0.5, b.w, b.y, b.bottom()) };
+        let spec = BorderSpec { width_pt: width.max(0.5), color };
+        let first = stops[1..].partition_point(|&v| v <= start);
+        let last = stops[..n].partition_point(|&v| v < end);
+        let lo = lines.partition_point(|&v| pos - v > 3.0);
+        let hi = lines.partition_point(|&v| v - pos <= 3.0);
+        for line in lo..hi {
+            set(&mut widest[line], spec);
+            for k in first..last {
+                let span = stops[k + 1] - stops[k];
+                let overlap = end.min(stops[k + 1]) - start.max(stops[k]);
+                if overlap >= span * 0.6 || overlap >= span - 4.0 {
+                    set(&mut edges[line][k], spec);
+                }
+            }
+        }
+    }
+    for (line, best) in edges.iter_mut().zip(widest) {
+        for &k in &narrow {
+            line[k] = best;
+        }
+    }
+    edges
 }
 
 /// Finds ruled 2D grid tables directly from intersecting horizontal and vertical rules, preserving
@@ -1351,49 +1392,19 @@ fn find_ruled_tables(
             }
         };
 
-        // Lookups for horizontal/vertical rule segments along each grid edge.
-        let h_edge = |yi: usize, c: usize| -> Option<BorderSpec> {
-            let y = ys[yi];
-            let x0 = xs[c];
-            let x1 = xs[c + 1];
-            let span = (x1 - x0).max(1.0);
-            let mut best: Option<BorderSpec> = None;
-            for r in &h_rules {
-                let ry = r.b.y + r.b.h * 0.5;
-                if (ry - y).abs() > 3.0 {
-                    continue;
-                }
-                let ov = (r.b.right().min(x1) - r.b.x.max(x0)).max(0.0);
-                if ov >= span * 0.6 || ov >= span - 4.0 {
-                    let spec = BorderSpec { width_pt: r.b.h.max(0.5), color: r.color };
-                    if best.is_none_or(|b| spec.width_pt > b.width_pt) {
-                        best = Some(spec);
-                    }
-                }
+        let h_edges = grid_edges(&h_rules, &ys, &xs, true);
+        let v_edges = grid_edges(&v_rules, &xs, &ys, false);
+        let h_edge = |yi: usize, c: usize| h_edges[yi][c];
+        let v_edge = |xi: usize, r: usize| v_edges[xi][r];
+
+        let mut fills = vec![Vec::new(); nrows];
+        for bx in boxes.iter().filter(|b| b.fill.is_some()) {
+            let first = ys[1..].partition_point(|&y| y < bx.b.y);
+            let last = ys[..nrows].partition_point(|&y| y <= bx.b.bottom());
+            for row in fills.iter_mut().take(last).skip(first) {
+                row.push(bx);
             }
-            best
-        };
-        let v_edge = |xi: usize, r: usize| -> Option<BorderSpec> {
-            let x = xs[xi];
-            let y0 = ys[r];
-            let y1 = ys[r + 1];
-            let span = (y1 - y0).max(1.0);
-            let mut best: Option<BorderSpec> = None;
-            for rule in &v_rules {
-                let rx = rule.b.x + rule.b.w * 0.5;
-                if (rx - x).abs() > 3.0 {
-                    continue;
-                }
-                let ov = (rule.b.bottom().min(y1) - rule.b.y.max(y0)).max(0.0);
-                if ov >= span * 0.6 || ov >= span - 4.0 {
-                    let spec = BorderSpec { width_pt: rule.b.w.max(0.5), color: rule.color };
-                    if best.is_none_or(|b| spec.width_pt > b.width_pt) {
-                        best = Some(spec);
-                    }
-                }
-            }
-            best
-        };
+        }
 
         // Precompute per-unit-cell fill colors and piece counts so spans don't merge across
         // distinct fills or separate unruled columns.
@@ -1402,31 +1413,26 @@ fn find_ruled_tables(
         for r in 0..nrows {
             for c in 0..ncols {
                 let cb = BBox { x: xs[c], y: ys[r], w: xs[c + 1] - xs[c], h: ys[r + 1] - ys[r] };
-                unit_fills[r][c] = fill_for_box(boxes, cb);
+                unit_fills[r][c] = fill_for_box(fills[r].iter().copied(), cb);
             }
         }
-        let find_band = |coords: &[f64], v: f64| -> usize {
-            let n = coords.len() - 1;
-            for k in 0..n {
-                if v <= coords[k + 1] + 1.0 {
-                    return k;
+        let find_band = |coords: &[f64], v: f64| coords[1..].partition_point(|&edge| edge + 1.0 < v).min(coords.len() - 2);
+        let mut crossings = vec![vec![false; xs.len()]; nrows];
+        for &(is_rot, idx) in &inside_p {
+            let b = get_piece(is_rot, idx).b;
+            let cy = b.y + b.h * 0.5;
+            unit_has_text[find_band(&ys, cy)][find_band(&xs, b.x + b.w * 0.5)] = true;
+            // A center within one point of a row edge counts on both sides.
+            let first = ys[1..].partition_point(|&y| y + 1.0 < cy);
+            let last = ys[..nrows].partition_point(|&y| y - 1.0 <= cy);
+            let lo = xs.partition_point(|&x| x <= b.x + 1.5);
+            let hi = xs.partition_point(|&x| x < b.right() - 1.5);
+            if lo < hi {
+                for row in &mut crossings[first..last] {
+                    row[lo..hi].fill(true);
                 }
             }
-            n - 1
-        };
-        for &(is_rot, idx) in &inside_p {
-            let p = get_piece(is_rot, idx);
-            let r = find_band(&ys, p.b.y + p.b.h * 0.5);
-            let c = find_band(&xs, p.b.x + p.b.w * 0.5);
-            unit_has_text[r][c] = true;
         }
-        let piece_crosses_x = |r: usize, x_pos: f64| -> bool {
-            inside_p.iter().any(|&(is_rot, idx)| {
-                let p = get_piece(is_rot, idx);
-                let cy = p.b.y + p.b.h * 0.5;
-                cy >= ys[r] - 1.0 && cy <= ys[r + 1] + 1.0 && p.b.x + 1.5 < x_pos && p.b.right() - 1.5 > x_pos
-            })
-        };
 
         // Build rectangular merged regions from missing internal rules.
         let mut visited = vec![vec![false; ncols]; nrows];
@@ -1439,13 +1445,14 @@ fn find_ruled_tables(
                     continue;
                 }
                 let fill = unit_fills[r][c];
+                let mut left_has = unit_has_text[r][c];
                 let mut cs = 1usize;
                 while c + cs < ncols && !visited[r][c + cs] && v_edge(c + cs, r).is_none() && unit_fills[r][c + cs] == fill {
-                    let left_has = (c..c + cs).any(|cc| unit_has_text[r][cc]);
                     let right_has = unit_has_text[r][c + cs];
-                    if left_has && right_has && !piece_crosses_x(r, xs[c + cs]) {
+                    if left_has && right_has && !crossings[r][c + cs] {
                         break;
                     }
+                    left_has |= right_has;
                     cs += 1;
                 }
                 let mut rs = 1usize;
@@ -1474,7 +1481,14 @@ fn find_ruled_tables(
                 let right_b = (0..rs).find_map(|dr| v_edge(c + cs, r + dr));
                 grid[r][c].col_span = cs as u32;
                 grid[r][c].row_span = rs as u32;
-                grid[r][c].fill = fill_for_box(boxes, cb).or(fill);
+                // A box covering 60% of the merged area has to cross its
+                // vertical midpoint. That row preserves the original paint order.
+                grid[r][c].fill = if cs == 1 && rs == 1 {
+                    fill
+                } else {
+                    let mid = ys[..nrows].partition_point(|&y| y <= cb.y + cb.h * 0.5).saturating_sub(1);
+                    fill_for_box(fills[mid].iter().copied(), cb).or(fill)
+                };
                 grid[r][c].borders = Some([top_b, right_b, bot_b, left_b]);
                 owner_boxes.push((r, c, cb));
             }
@@ -2049,26 +2063,49 @@ fn wrap_callouts(
 fn group_paragraphs(mut pieces: Vec<Piece>) -> Vec<Vec<Piece>> {
     pieces.sort_by(|a, b| a.b.y.total_cmp(&b.b.y).then(a.b.x.total_cmp(&b.b.x)));
     let mut paragraphs: Vec<Vec<Piece>> = Vec::new();
+    // Tops are sorted, but baselines can go backwards when font sizes change.
+    let mut lowest = f64::INFINITY;
+    let mut remaining: Vec<_> = pieces
+        .iter()
+        .rev()
+        .map(|p| {
+            lowest = lowest.min(p.baseline);
+            lowest
+        })
+        .collect();
+    // Keep creation order for ties and the exact horizontal extent of each paragraph.
+    let mut active: Vec<(usize, f64, f64)> = Vec::new();
     for piece in pieces {
-        let best = paragraphs
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| continues(p, &piece))
-            .min_by(|(_, a), (_, b)| {
-                let ga = piece.baseline - a.last().unwrap().baseline;
-                let gb = piece.baseline - b.last().unwrap().baseline;
-                ga.total_cmp(&gb)
-            })
-            .map(|(i, _)| i);
-        match best {
-            Some(i) => paragraphs[i].push(piece),
-            None => paragraphs.push(vec![piece]),
+        let baseline = remaining.pop().unwrap();
+        active.retain(|&(i, _, _)| {
+            let p = &paragraphs[i];
+            let last = p.last().unwrap();
+            let gap = baseline - last.baseline;
+            if p.len() == 1 {
+                // continues rejects a size ratio above 1.15. Round up for the cutoff.
+                gap <= last.size * 1.16 * 1.75
+            } else {
+                let pitch = last.baseline - p[p.len() - 2].baseline;
+                gap - pitch <= pitch * 0.25 + 0.5
+            }
+        });
+        let best = active.iter_mut().filter(|p| continues(&paragraphs[p.0], &piece, p.1, p.2)).min_by(|a, b| {
+            let gap = |i: usize| piece.baseline - paragraphs[i].last().unwrap().baseline;
+            gap(a.0).total_cmp(&gap(b.0))
+        });
+        if let Some((i, left, right)) = best {
+            *left = left.min(piece.b.x);
+            *right = right.max(piece.b.right());
+            paragraphs[*i].push(piece);
+        } else {
+            active.push((paragraphs.len(), piece.b.x, piece.b.right()));
+            paragraphs.push(vec![piece]);
         }
     }
     paragraphs
 }
 
-fn continues(paragraph: &[Piece], q: &Piece) -> bool {
+fn continues(paragraph: &[Piece], q: &Piece, left: f64, right: f64) -> bool {
     let last = paragraph.last().unwrap();
     let first = &paragraph[0];
     let s = last.size.max(q.size);
@@ -2097,8 +2134,8 @@ fn continues(paragraph: &[Piece], q: &Piece) -> bool {
     // The line broke where the text didn't fill it: the next word would have fit. A paragraph's
     // own lines show how wide it runs; a first line alone only has its column to go by.
     let (col_left, col_right) = if paragraph.len() >= 2 { (f64::MAX, f64::MIN) } else { last.col };
-    let right_edge = paragraph.iter().map(|p| p.b.right()).fold(q.b.right().max(col_right), f64::max);
-    let left_edge = paragraph.iter().map(|p| p.b.x).fold(q.b.x.min(col_left), f64::min);
+    let right_edge = q.b.right().max(col_right).max(right);
+    let left_edge = q.b.x.min(col_left).min(left);
     let centered = ((last.b.x + last.b.w / 2.0) - (q.b.x + q.b.w / 2.0)).abs() <= s && (last.b.x - q.b.x).abs() > s;
     let room = if centered {
         (right_edge - left_edge) - last.b.w
@@ -2431,8 +2468,6 @@ fn build_paragraph(
     (paragraph, marker)
 }
 
-/// Joins a paragraph's next line onto what came before: a space, or nothing where a word was
-/// hyphenated across the break or the script doesn't use spaces.
 /// Every word in the document, lowercased: evidence for joining a word hyphenated across lines.
 type Vocabulary = std::collections::HashSet<String>;
 
@@ -2454,9 +2489,6 @@ fn vocabulary(pages: &[Page]) -> Vocabulary {
 fn join_lines(content: &mut [Inline], next: &Piece, words: &Vocabulary) {
     let next_text = next.text();
     let next_first = next_text.trim_start().chars().next();
-    // The text so far, across its runs, to find the whole word that ends the line.
-    let line_end: String = content.iter().map(|i| if let Inline::Text(r) = i { r.text.as_str() } else { "" }).collect::<String>();
-    let line_end = line_end.trim_end();
     // Trailing spaces go, from the last runs back to the one the line's text ends in.
     for inline in content.iter_mut().rev() {
         if let Inline::Text(r) = inline {
@@ -2467,22 +2499,31 @@ fn join_lines(content: &mut [Inline], next: &Piece, words: &Vocabulary) {
             }
         }
     }
-    let Some(Inline::Text(run)) = content.iter_mut().rev().find(|i| matches!(i, Inline::Text(r) if !r.text.is_empty())) else { return };
-    // Read across runs: a hyphen may be a run of its own.
-    let before = line_end.chars().rev().nth(1);
-    let last = line_end.chars().next_back();
-    if last == Some('-') && before.is_some_and(char::is_alphabetic) && next_first.is_some_and(char::is_lowercase) {
-        // A hyphen at the end of a line either breaks a word (`recon-` `struction`) or belongs to
-        // it (`well-` `known`). It goes only when the document has the word without it.
-        let word = line_end.rsplit(char::is_whitespace).next().unwrap_or("");
-        let joined = word_key(&format!("{}{}", word.trim_end_matches('-'), next_text.split_whitespace().next().unwrap_or("")));
-        if words.contains(&joined) {
-            run.text.pop();
-        }
-    } else if last.is_some_and(is_cjk) && next_first.is_some_and(is_cjk) {
-    } else if last == Some('\u{AD}') {
-        run.text.pop();
+    // A hyphen can be a run of its own. Read back across formatting
+    // changes only when we need the preceding word.
+    let mut chars = content
+        .iter()
+        .rev()
+        .filter_map(|i| match i {
+            Inline::Text(r) => Some(r.text.chars().rev()),
+            _ => None,
+        })
+        .flatten()
+        .peekable();
+    let Some(last) = chars.next() else { return };
+    let hyphen = last == '-' && chars.peek().is_some_and(|c| c.is_alphabetic()) && next_first.is_some_and(char::is_lowercase);
+    let remove = if hyphen {
+        let word: Vec<_> = chars.take_while(|c| !c.is_whitespace()).collect();
+        let mut joined: String = word.into_iter().rev().collect();
+        joined.push_str(next_text.split_whitespace().next().unwrap_or(""));
+        words.contains(&word_key(&joined))
     } else {
+        last == '\u{AD}'
+    };
+    let Some(Inline::Text(run)) = content.iter_mut().rev().find(|i| matches!(i, Inline::Text(r) if !r.text.is_empty())) else { return };
+    if remove {
+        run.text.pop();
+    } else if !hyphen && !(is_cjk(last) && next_first.is_some_and(is_cjk)) {
         run.text.push(' ');
     }
 }
@@ -2854,6 +2895,113 @@ mod tests {
 
     fn texts(doc: &Document) -> Vec<String> {
         office_word::paragraphs(doc).into_iter().map(Paragraph::plain_text).collect()
+    }
+
+    fn line_piece(x: f64, y: f64, t: &str) -> Piece {
+        piece_from(serde_json::from_value(text(x, y, 100.0, t)).unwrap(), 0, &RulesByY::new(&[])).unwrap()
+    }
+
+    #[test]
+    fn long_wrapped_columns_keep_their_lines_and_split_words() {
+        let mut pieces = Vec::new();
+        for row in 0..500 {
+            for x in [20.0, 220.0, 420.0] {
+                let mut line = line_piece(x, 20.0 + row as f64 * 14.0, "struction and re");
+                for t in ["con", "-  "] {
+                    line.spans.push(Span { text: t.into(), italic: t == "con", ..line.spans[0].clone() });
+                }
+                pieces.push(line);
+            }
+        }
+        let paragraphs = group_paragraphs(pieces);
+        assert_eq!(paragraphs.len(), 3);
+        let words = Vocabulary::from(["reconstruction".into()]);
+        for (i, lines) in paragraphs.iter().enumerate() {
+            assert!(lines.iter().all(|line| line.b.x == 20.0 + i as f64 * 200.0));
+            assert_eq!(
+                cell_paragraph(lines, None, &words).plain_text(),
+                format!("{}struction and recon-  ", "struction and recon".repeat(499))
+            );
+        }
+    }
+
+    #[test]
+    fn paragraph_cutoff_allows_out_of_order_baselines_and_increasing_pitch() {
+        let mut lines = vec![line_piece(0.0, 20.0, "first"), line_piece(0.0, 39.0, "second"), line_piece(0.0, 63.0, "third")];
+        let mut tall = line_piece(250.0, 120.0, "other column");
+        tall.b.y = 25.0;
+        lines.push(tall);
+        let grouped = group_paragraphs(lines);
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0].iter().map(Piece::text).collect::<Vec<_>>(), ["first", "second", "third"]);
+    }
+
+    #[test]
+    fn edge_tolerance_keeps_the_first_thickest_rule_even_in_narrow_cells() {
+        let rule = |y, h, color| Rule { b: BBox { x: 10.0, y, w: 12.0, h }, color: Some(color) };
+        let rules = [rule(1.5, 1.0, Rgb::WHITE), rule(2.0, 2.0, Rgb::BLACK), rule(-1.0, 2.0, Rgb::WHITE)];
+        let edges = grid_edges(&rules, &[0.0, 3.0], &[0.0, 4.0, 10.0, 30.0, 60.0], true);
+        let border = Some(BorderSpec { width_pt: 2.0, color: Some(Rgb::BLACK) });
+        assert_eq!(edges, vec![vec![border, None, border, None]; 2]);
+    }
+
+    #[test]
+    fn full_grid_keeps_segment_colors_and_shading_across_merged_rows() {
+        let mut rules = Vec::new();
+        let mut fills = Vec::new();
+        let fill = |x, y, h, color| PageBox { b: BBox { x, y, w: 30.0, h }, fill: Some(color), stroke: None, stroke_width: 0.0 };
+        // Only this box covers most of the merged cell. It misses the first row.
+        fills.push(fill(0.0, 21.0, 39.0, Rgb::BLACK));
+        for r in 0..=200 {
+            let y = r as f64 * 20.0;
+            for k in 0..9 {
+                let start = if k == 0 && (1..=2).contains(&r) { 30.0 } else { 0.0 };
+                let b = BBox { x: k as f64 * 100.0 + start, y: y - 0.5, w: 100.0 - start, h: 1.0 };
+                rules.push(Rule { b, color: Some(Rgb(r as u8, k, 0)) });
+            }
+            for c in 0..30 {
+                fills.push(fill(c as f64 * 30.0, y, 20.0, Rgb(255, c, 0)));
+            }
+        }
+        for c in 0..=30 {
+            rules.push(Rule { b: BBox { x: c as f64 * 30.0 - 0.5, y: 0.0, w: 1.0, h: 4000.0 }, color: None });
+        }
+        let mut pieces = vec![line_piece(0.0, 12.0, "first"), line_piece(800.0, 3992.0, "last")];
+        let tables =
+            find_ruled_tables(&mut pieces, &mut vec![], &rules, &fills, &mut vec![false; rules.len()], &mut vec![false; fills.len()]);
+        assert_eq!(tables.len(), 1);
+        let rows = &tables[0].rows;
+        assert_eq!(rows.len(), 200);
+        assert_eq!(rows[0][0].row_span, 3);
+        assert_eq!(rows[0][0].fill, Some(Rgb::BLACK));
+        for (r, row) in rows.iter().enumerate() {
+            assert_eq!(row.len(), 30);
+            for (c, cell) in row.iter().enumerate().skip(1) {
+                assert_eq!(cell.fill, Some(Rgb(255, c as u8, 0)));
+                let top = cell.borders.unwrap()[0].unwrap();
+                assert_eq!(top.color, Some(Rgb(r as u8, ((c * 30 + 15) / 100) as u8, 0)));
+            }
+        }
+    }
+
+    #[test]
+    fn figure_labels_stay_in_the_drawing_and_captions_stay_editable() {
+        let mut pictures = Vec::new();
+        let mut fragments = Vec::new();
+        let mut expected = Vec::new();
+        for row in 0..40 {
+            let y = 20 + row * 60;
+            pictures
+                .push(json!({ "x": 20, "y": y, "w": 480, "h": 28, "figure": true, "offset": 0, "length": 4, "contentType": "image/png" }));
+            for x in (30..460).step_by(40) {
+                fragments.push(text(x as f64, y as f64 + 14.0, 20.0, "icon"));
+            }
+            let caption = format!("Caption {row}");
+            fragments.push(text(20.0, y as f64 + 45.0, 480.0, &caption));
+            expected.extend([String::new(), caption]);
+        }
+        let doc = convert_with(json!({"pages": [{"width": 540, "height": 2450, "pictures": pictures, "fragments": fragments}]}), b"fake");
+        assert_eq!(texts(&doc), expected);
     }
 
     #[test]

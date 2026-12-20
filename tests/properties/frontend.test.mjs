@@ -24,6 +24,7 @@ const load = (path) => import(new URL(path, src).href)
 
 const { compareVersions, versionFromTag, tagFromVersion, nightlyDate } = await load('lib/versions.ts')
 const { webAlias, webLink, WEB_DOMAIN } = await load('collab/webLink.ts')
+const { mergeFigureRows, overlaps, unionBox } = await load('editors/pdf/engine/boxes.ts')
 const layout = await load('editors/pdf/viewer/layout.ts')
 const { hiddenAfter, stepBack, leadingAutoSteps, stepDuration } = await load('editors/pptx/animations.ts')
 const { fold, pageText, searchPageText } = await load('editors/pdf/ocr.ts')
@@ -249,6 +250,47 @@ property('animation steps never throw, whatever has played', tuple(steps, done),
   }
   // Nothing has played: every frame that enters first is hidden.
   for (const t of hiddenAfter(ss, 0)) assert.ok(ss.flatMap((s) => s.effects).some((e) => e.class === 'entr'), t)
+})
+
+// The original paint-order scan is the reference for the indexed search.
+// A join can enable an earlier pair or rule one out on area or intervening text.
+function scanFigureRows(input, fragments, pageArea) {
+  const rows = input.slice()
+  for (let i = 0; i < rows.length; i++) {
+    for (let j = i + 1; j < rows.length; j++) {
+      const a = rows[i].box
+      const b = rows[j].box
+      const gap = Math.max(b.x - (a.x + a.w), a.x - (b.x + b.w))
+      if (gap < -2 || gap > 64 || Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) < Math.min(a.h, b.h) * 0.45) continue
+      const box = unionBox(a, b)
+      if (box.w * box.h > pageArea * 0.6) continue
+      const between = { x: Math.min(a.x + a.w, b.x + b.w), y: box.y, w: gap, h: box.h }
+      if (gap > 0 && fragments.some((t) => overlaps(between, t))) continue
+      rows[i] = { box, count: rows[i].count + rows[j].count, blocks: rows[i].blocks + rows[j].blocks }
+      rows.splice(j, 1)
+      i = -1
+      break
+    }
+  }
+  return rows
+}
+
+const iconBox = record({ x: int(0, 500), y: int(0, 200), w: int(3, 65), h: int(3, 100) })
+property('PDF figure rows match the first eligible pair in paint order', tuple(array(iconBox, 50), array(iconBox, 30), int(5000, 100000)), ([boxes, text, area]) => {
+  const figures = boxes.map((box, i) => ({ box, count: 1, blocks: i }))
+  assert.deepEqual(mergeFigureRows(figures, text, area), scanFigureRows(figures, text, area))
+})
+
+test('PDF icon rows stop at text and keep the first icon in paint order', () => {
+  const icons = []
+  const labels = []
+  const expected = []
+  for (let y = 0; y < 4000; y += 40) {
+    for (let x = 0; x < 1200; x += 40) icons.push({ box: { x, y, w: 20, h: 20 }, count: 1, blocks: 0 })
+    labels.push({ x: 580, y, w: 20, h: 20 })
+    for (const x of [0, 600]) expected.push({ box: { x, y, w: 580, h: 20 }, count: 15, blocks: 0 })
+  }
+  assert.deepEqual(mergeFigureRows(icons.reverse(), labels, 4800000), expected.reverse())
 })
 
 // ── editors/pdf/ocr.ts
