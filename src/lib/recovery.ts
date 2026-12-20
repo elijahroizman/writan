@@ -105,9 +105,8 @@ function walRangeFor(docId: string): IDBKeyRange {
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(bytes.byteLength)
-  copy.set(bytes)
-  const buf = await crypto.subtle.digest('SHA-256', copy)
+  const input = bytes.buffer instanceof ArrayBuffer ? (bytes as Uint8Array<ArrayBuffer>) : new Uint8Array(bytes)
+  const buf = await crypto.subtle.digest('SHA-256', input)
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
@@ -406,9 +405,10 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
     }
   }
 
-  // Fast path B: first edit on a clean disk-backed WAL tab — establish the base snapshot by
-  // reading the unmodified file asynchronously from disk (verifying SHA-256) so even Edit 1 never
-  // blocks with a multi-MB OOXML zip or PDFium FPDF_SaveAsCopy serialization.
+  // Fast path B: first edit on a clean disk-backed WAL tab — establish the base snapshot from
+  // unmodified bytes (reusing `tab.bytes` when still resident and matching `base`, otherwise
+  // reading asynchronously from disk) so even Edit 1 never blocks with a multi-MB OOXML zip or
+  // PDFium FPDF_SaveAsCopy serialization.
   if (
     editor?.takeRecoveryDelta &&
     !walState.has(tabId) &&
@@ -420,12 +420,17 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
     base
   ) {
     try {
-      const diskBytes = await platform.readFile(tab.path)
-      const actualDigest = await sha256Hex(diskBytes)
+      let diskBytes: Uint8Array | null = null
+      if (tab.bytes && (await sha256Hex(tab.bytes)) === base) {
+        diskBytes = tab.bytes
+      } else {
+        const read = await platform.readFile(tab.path)
+        if ((await sha256Hex(read)) === base) diskBytes = read
+      }
       const { tabs } = useWorkspace.getState()
       const now = tabs.find((t) => t.id === tabId)
       if (!now?.dirty || stopped()) return
-      if (actualDigest === base && now.path === tab.path && getEditor(tabId) === editor) {
+      if (diskBytes && now.path === tab.path && getEditor(tabId) === editor) {
         // Capture revision synchronously at the exact point the journal is drained so edits made
         // while IndexedDB writes are in flight are never marked as already stored.
         const revAtDrain = editor.getRevision?.()
