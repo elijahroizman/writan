@@ -958,12 +958,25 @@ try {
       }
     })
 
-    const rotateBtn = page.getByRole('button', { name: 'Rotate right', exact: true })
-    await rotateBtn.waitFor({ state: 'visible', timeout: 10000 })
+    const drawBtn = page.getByRole('button', { name: 'Draw', exact: true })
+    const selectBtn = page.getByRole('button', { name: 'Select', exact: true })
+    await drawBtn.waitFor({ state: 'visible', timeout: 10000 })
+    const drawAndCommit = async (offsetY) => {
+      await drawBtn.click()
+      const drawLayer = page.locator('.view[data-active="true"] .page[data-page-number="1"] .tool-layer.draw')
+      await drawLayer.waitFor({ state: 'visible', timeout: 10000 })
+      const box = await drawLayer.boundingBox()
+      if (!box) throw new Error('Missing PDF draw layer bounding box')
+      await page.mouse.move(box.x + 80, box.y + offsetY)
+      await page.mouse.down()
+      await page.mouse.move(box.x + 180, box.y + offsetY + 12, { steps: 4 })
+      await page.mouse.up()
+      await selectBtn.click()
+    }
     await resetProbe(page)
 
     // Edit 1: establishes base snapshot (+ WAL op 1 on WAL builds, or full snapshot on main).
-    await rotateBtn.click()
+    await drawAndCommit(120)
     await page.waitForFunction(
       () => window.__pdfRecoveryPerf.docsPuts >= 1 && window.__pdfRecoveryPerf.events.some((e) => e.db === 'writan-recovery'),
       null,
@@ -985,7 +998,7 @@ try {
     // Edits 2 & 3: steady-state edits (WAL deltas only vs repeated full PDF serializations).
     let prevEvents = afterEdit1.events
     for (let edit = 2; edit <= 3; edit++) {
-      await rotateBtn.click()
+      await drawAndCommit(120 + edit * 30)
       await page.waitForFunction((n) => window.__pdfRecoveryPerf.events.length > n, prevEvents, { timeout: 20000 })
       await page.waitForTimeout(80)
       prevEvents = await page.evaluate(() => window.__pdfRecoveryPerf.events.length)
@@ -1009,6 +1022,16 @@ try {
         opsPuts: p.opsPuts,
       }
     }, afterEdit1)
+
+    // Save and close the tab so retainedMb measures post-close cleanup (including WAL caches and
+    // workers) without racing background scanned-page OCR completion between slow and fast builds.
+    await page.evaluate(async () => {
+      const ws = window.__workspace.useWorkspace.getState()
+      const ok = await ws.save()
+      if (!ok) throw new Error('PDF save after recovery edits failed')
+      await ws.closeTab()
+    })
+    await page.waitForTimeout(150)
 
     const mainThread = summarizeMainThread({ open: openMT, recovery: recoveryMT })
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, ...stats, mainThread, errors: logs, failures }, null, 2))
