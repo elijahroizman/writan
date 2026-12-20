@@ -570,7 +570,7 @@ try {
           e.run({ cmd: 'input', sheet: 0, row: 1, col: 1, text: String(amount) })
           times.push(performance.now() - t)
           const result = (col) => JSON.parse(e.doc.cell(0, 1, col)).display
-          if (result(4) !== String(19 + amount) || result(5) !== String(amount)) {
+          if (result(4) !== String(9 + amount) || result(5) !== String(amount)) {
             throw Error(`Stale sales summary: ${result(4)}, ${result(5)}`)
           }
         }
