@@ -1748,7 +1748,9 @@ fn formulas_that_give_dates_show_and_save_as_dates() {
     // A number no date can show is written as itself.
     v.set_input(0, CellRef::new(0, 1), "=A1-100000");
     assert_eq!(v.export_csv().unwrap().unwrap(), b"\xef\xbb\xbf2026-03-15,-53904\r\n");
+}
 
+#[test]
 fn a_count_to_the_bottom_of_another_sheet_survives_inserting_and_deleting_rows() {
     let mut v = SheetsView::blank(Kind::Sheets);
     v.add_sheet();
