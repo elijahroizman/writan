@@ -2084,43 +2084,20 @@ function restoreParents(docPtr: number, from: number, count: number) {
   }
 }
 
-/** The full names of the form fields on a document's pages. */
-function fieldNames(docPtr: number): string[] {
-  const names: string[] = []
-  for (let index = 0; index < mod.FPDF_GetPageCount(docPtr); index++) {
-    if (mod.EPDFPage_GetAnnotCountRaw(docPtr, index) === 0) continue
-    const pagePtr = mod.FPDF_LoadPage(docPtr, index)
-    if (!pagePtr) continue
-    const info = mod.PDFiumExt_OpenFormFillInfo()
-    const handle = mod.PDFiumExt_InitFormFillEnvironment(docPtr, info)
-    mod.FORM_OnAfterLoadPage(pagePtr, handle)
-    try {
-      for (let i = 0; i < mod.FPDFPage_GetAnnotCount(pagePtr); i++) {
-        const annot = mod.FPDFPage_GetAnnot(pagePtr, i)
-        if (!annot) continue
-        try {
-          if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.WIDGET) continue
-          const len = mod.FPDFAnnot_GetFormFieldName(handle, annot, 0, 0)
-          if (len <= 2) continue
-          const buf = scratch(len)
-          mod.FPDFAnnot_GetFormFieldName(handle, annot, buf, len)
-          names.push(mod.pdfium.UTF16ToString(buf))
-          free(buf)
-        } finally {
-          mod.FPDFPage_CloseAnnot(annot)
-        }
-      }
-    } finally {
-      mod.FORM_OnBeforeClosePage(pagePtr, handle)
-      mod.PDFiumExt_ExitFormFillEnvironment(handle)
-      mod.PDFiumExt_CloseFormFillInfo(info)
-      mod.FPDF_ClosePage(pagePtr)
-    }
+/** The open document as PDFium saves it, without its encryption, so its strings can be read. */
+function plainCopy(docPtr: number): Uint8Array {
+  const bytes = saveDocument(docPtr)
+  if (!mod.EPDF_IsEncrypted(docPtr)) return bytes
+  const copy = openSource(bytes, openPassword)
+  try {
+    mod.EPDF_RemoveEncryption(copy.docPtr)
+    return saveDocument(copy.docPtr)
+  } finally {
+    copy.close()
   }
-  return names
 }
 
-/** Whether pages inserted into the open document brought form fields: each save adds them to its form (joinFields). */
+/** Whether pages inserted into the open document brought form fields: each save adds the ones still on its pages to its form (joinFields). */
 let joinOnSave = false
 
 /**
@@ -2141,7 +2118,7 @@ function importPages(destPtr: number, bytes: Uint8Array, password: string, at: n
       const pages = saved && picked.length < all ? new Set(picked.map((i) => mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, i))) : undefined
       // Renamed fields get new strings, which an encrypted copy would need to encrypt.
       if (join && mod.EPDF_IsEncrypted(docPtr)) mod.EPDF_RemoveEncryption(docPtr)
-      const fixed = prepareImport(saved ? bytes : saveDocument(docPtr), pages, join ? () => fieldNames(destPtr) : undefined)
+      const fixed = prepareImport(saved ? bytes : saveDocument(docPtr), pages, join ? () => plainCopy(destPtr) : undefined)
       if (fixed) {
         const relinkedSrc = openSource(fixed.bytes, password)
         src.close()
@@ -2272,8 +2249,9 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
 async function save(): Promise<ArrayBuffer> {
   const saved = await task(engine.saveAsCopy(doc!))
   if (!joinOnSave) return saved
-  const joined = joinFields(new Uint8Array(saved))
-  return joined.length === saved.byteLength ? saved : (joined.buffer as ArrayBuffer)
+  const bytes = new Uint8Array(saved)
+  const joined = joinFields(bytes)
+  return joined === bytes ? saved : (joined.buffer as ArrayBuffer)
 }
 
 /**
