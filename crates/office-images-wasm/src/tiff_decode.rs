@@ -1,6 +1,6 @@
-//! TIFF decoding to upright straight-alpha RGBA8 pixels using the `tiff` crate.
+//! TIFF decoding to upright PNG or straight-alpha RGBA8 pixels.
 
-use std::io::Cursor;
+use std::io::{self, Cursor, Read, Seek};
 use tiff::decoder::{BufferLayoutPreference, Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
 use tiff::ColorType;
@@ -29,90 +29,29 @@ pub struct EncodedPng {
 
 /// Decodes the first valid image page of a TIFF directly into PNG bytes.
 pub fn decode_tiff_to_png_bytes(bytes: &[u8]) -> Result<EncodedPng, String> {
-    let decoded = decode_tiff_bytes(bytes, None)?;
-    let opaque = decoded.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
+    let page = read_page(bytes)?;
+    let (width, height) = upright_size(page.width, page.height, page.orientation);
+    let (pixels, color, depth) = page.into_png_pixels()?;
     let mut out = Vec::new();
     {
-        let mut encoder = png::Encoder::new(&mut out, decoded.width, decoded.height);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        encoder.set_filter(png::FilterType::Sub);
-        if opaque {
-            encoder.set_color(png::ColorType::Rgb);
-            let mut rgb = Vec::with_capacity((decoded.rgba.len() / 4) * 3);
-            for p in decoded.rgba.as_chunks::<4>().0 {
-                rgb.extend_from_slice(&p[..3]);
-            }
-            let mut writer = encoder.write_header().map_err(|e| format!("couldn't encode PNG header: {e}"))?;
-            writer.write_image_data(&rgb).map_err(|e| format!("couldn't encode PNG data: {e}"))?;
-        } else {
-            encoder.set_color(png::ColorType::Rgba);
-            let mut writer = encoder.write_header().map_err(|e| format!("couldn't encode PNG header: {e}"))?;
-            writer.write_image_data(&decoded.rgba).map_err(|e| format!("couldn't encode PNG data: {e}"))?;
-        }
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        // Up turns repeated scanlines into zeros. The small packed buffer can
+        // also use DEFLATE matches across rows without slowing down large RGB photos.
+        encoder.set_compression(if depth == png::BitDepth::One { png::Compression::Default } else { png::Compression::Fast });
+        encoder.set_filter(if color == png::ColorType::Grayscale { png::FilterType::Up } else { png::FilterType::Sub });
+        let mut writer = encoder.write_header().map_err(|e| format!("couldn't encode PNG header: {e}"))?;
+        writer.write_image_data(&pixels).map_err(|e| format!("couldn't encode PNG data: {e}"))?;
     }
-    Ok(EncodedPng { width: decoded.width, height: decoded.height, png: out })
+    Ok(EncodedPng { width, height, png: out })
 }
 
 /// Decodes the first valid image page of a TIFF file into upright straight-alpha RGBA8 pixels.
 pub fn decode_tiff_bytes(bytes: &[u8], max_size: Option<u32>) -> Result<DecodedPicture, String> {
-    let mut limits = Limits::default();
-    limits.decoding_buffer_size = 256 * 1024 * 1024;
-    limits.intermediate_buffer_size = 128 * 1024 * 1024;
-    limits.ifd_value_size = 1024 * 1024;
-
-    let mut decoder = Decoder::new(Cursor::new(bytes)).map_err(|e| format!("couldn't read this TIFF file: {e}"))?.with_limits(limits);
-
-    for _ in 0..MAX_DIRECTORIES {
-        if let Ok((width, height)) = decoder.dimensions() {
-            if width > 0 && height > 0 {
-                return decode_current_page(&mut decoder, width, height, max_size);
-            }
-        }
-        if !decoder.more_images() {
-            break;
-        }
-        decoder.next_image().map_err(|e| format!("couldn't read next TIFF page: {e}"))?;
-    }
-
-    Err("This TIFF file has no picture in it.".into())
-}
-
-fn decode_current_page(
-    decoder: &mut Decoder<Cursor<&[u8]>>,
-    width: u32,
-    height: u32,
-    max_size: Option<u32>,
-) -> Result<DecodedPicture, String> {
-    let pixel_count = u64::from(width) * u64::from(height);
-    if pixel_count == 0 || pixel_count > MAX_PIXELS {
-        return Err("This TIFF picture is too large or empty.".into());
-    }
-
-    let color_type = decoder.colortype().map_err(|e| format!("unsupported TIFF color format: {e}"))?;
-    let orientation = decoder.find_tag_unsigned::<u16>(Tag::Orientation).ok().flatten().unwrap_or(1);
-    let associated_alpha =
-        decoder.find_tag_unsigned_vec::<u16>(Tag::ExtraSamples).ok().flatten().and_then(|v| v.first().copied()) == Some(1);
-    let palette = if matches!(color_type, ColorType::Palette(_)) { Some(read_palette(decoder, color_type.bit_depth())?) } else { None };
-
-    let mut buf = DecodingResult::U8(Vec::new());
-    let layout = decoder.read_image_to_buffer(&mut buf).map_err(|e| format!("couldn't decode TIFF image data: {e}"))?;
-    if buf.as_buffer(0).as_bytes().len() < layout.complete_len {
-        return Err("Not enough memory to decode all TIFF color planes.".into());
-    }
-
-    let mut rgba = to_rgba8(&buf, &layout, color_type, width, height, palette.as_deref())?;
-    drop(buf);
-
-    if associated_alpha && has_alpha(color_type) {
-        unpremultiply(&mut rgba);
-    }
-
-    let (mut out_w, mut out_h) = (width, height);
-    if (2..=8).contains(&orientation) {
-        rgba = upright(&rgba, width, height, orientation)?;
-        (out_w, out_h) = upright_size(width, height, orientation);
-    }
+    let page = read_page(bytes)?;
+    let (mut out_w, mut out_h) = upright_size(page.width, page.height, page.orientation);
+    let mut rgba = page.into_rgba()?;
 
     if let Some(limit) = max_size {
         if limit > 0 && out_w.max(out_h) > limit {
@@ -128,11 +67,158 @@ fn decode_current_page(
     Ok(DecodedPicture { width: out_w, height: out_h, rgba })
 }
 
-fn has_alpha(color_type: ColorType) -> bool {
-    matches!(color_type, ColorType::RGBA(_) | ColorType::GrayA(_) | ColorType::CMYKA(_))
+// tiff 0.11 normalizes WhiteIsZero, but ignores FillOrder. Reverse only the
+// strip/tile bytes, before decompression (including Group 4 fax), never IFDs.
+struct TiffReader<'a> {
+    cursor: Cursor<&'a [u8]>,
+    reverse_bits: bool,
 }
 
-fn read_palette(decoder: &mut Decoder<Cursor<&[u8]>>, bit_depth: u8) -> Result<Vec<[u8; 3]>, String> {
+impl Read for TiffReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.cursor.read(buf)?;
+        if self.reverse_bits {
+            for byte in &mut buf[..n] {
+                *byte = byte.reverse_bits();
+            }
+        }
+        Ok(n)
+    }
+}
+
+impl Seek for TiffReader<'_> {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.cursor.seek(pos)
+    }
+}
+
+struct Page {
+    width: u32,
+    height: u32,
+    orientation: u16,
+    color_type: ColorType,
+    associated_alpha: bool,
+    palette: Option<Vec<[u8; 3]>>,
+    layout: BufferLayoutPreference,
+    buf: DecodingResult,
+}
+
+fn read_page(bytes: &[u8]) -> Result<Page, String> {
+    let mut limits = Limits::default();
+    limits.decoding_buffer_size = 256 * 1024 * 1024;
+    limits.intermediate_buffer_size = 128 * 1024 * 1024;
+    limits.ifd_value_size = 1024 * 1024;
+
+    let mut decoder = Decoder::new(TiffReader { cursor: Cursor::new(bytes), reverse_bits: false })
+        .map_err(|e| format!("couldn't read this TIFF file: {e}"))?
+        .with_limits(limits);
+
+    for _ in 0..MAX_DIRECTORIES {
+        if let Ok((width, height)) = decoder.dimensions() {
+            if width > 0 && height > 0 {
+                return decode_current_page(&mut decoder, width, height);
+            }
+        }
+        if !decoder.more_images() {
+            break;
+        }
+        decoder.next_image().map_err(|e| format!("couldn't read next TIFF page: {e}"))?;
+    }
+
+    Err("This TIFF file has no picture in it.".into())
+}
+
+fn decode_current_page(decoder: &mut Decoder<TiffReader<'_>>, width: u32, height: u32) -> Result<Page, String> {
+    let pixel_count = u64::from(width) * u64::from(height);
+    if pixel_count == 0 || pixel_count > MAX_PIXELS {
+        return Err("This TIFF picture is too large or empty.".into());
+    }
+
+    let color_type = decoder.colortype().map_err(|e| format!("unsupported TIFF color format: {e}"))?;
+    let orientation = decoder.find_tag_unsigned::<u16>(Tag::Orientation).ok().flatten().unwrap_or(1);
+    let associated_alpha =
+        decoder.find_tag_unsigned_vec::<u16>(Tag::ExtraSamples).ok().flatten().and_then(|v| v.first().copied()) == Some(1);
+    let palette = if matches!(color_type, ColorType::Palette(_)) { Some(read_palette(decoder, color_type.bit_depth())?) } else { None };
+
+    decoder.inner().reverse_bits = decoder.find_tag_unsigned::<u16>(Tag::FillOrder).ok().flatten() == Some(2);
+    let mut buf = DecodingResult::U8(Vec::new());
+    let layout = decoder.read_image_to_buffer(&mut buf).map_err(|e| format!("couldn't decode TIFF image data: {e}"))?;
+    if buf.as_buffer(0).as_bytes().len() < layout.complete_len {
+        return Err("Not enough memory to decode all TIFF color planes.".into());
+    }
+
+    Ok(Page { width, height, orientation, color_type, associated_alpha, palette, layout, buf })
+}
+
+// PNG expects interleaved rows without stride padding.
+fn packed(layout: &BufferLayoutPreference, stride: usize) -> bool {
+    layout.planes == 1 && layout.row_stride.map(|s| s.get()) == Some(stride)
+}
+
+impl Page {
+    fn into_rgba(self) -> Result<Vec<u8>, String> {
+        let Self { width, height, orientation, color_type, associated_alpha, palette, layout, buf } = self;
+        let mut rgba = match buf {
+            DecodingResult::U8(pixels) if color_type == ColorType::RGBA(8) && packed(&layout, width as usize * 4) => pixels,
+            other => to_rgba8(&other, &layout, color_type, width, height, palette.as_deref())?,
+        };
+        if associated_alpha && has_alpha(color_type) {
+            unpremultiply(&mut rgba);
+        }
+        upright::<4>(rgba, width, height, orientation)
+    }
+
+    fn into_png_pixels(self) -> Result<(Vec<u8>, png::ColorType, png::BitDepth), String> {
+        use png::BitDepth::{Eight, One};
+        use png::ColorType::{Grayscale, Rgb, Rgba};
+        let (w, h, orientation) = (self.width, self.height, self.orientation);
+        let mut rgba = match (self.color_type, self.buf) {
+            (ColorType::Gray(1), DecodingResult::U8(pixels)) if packed(&self.layout, (w as usize).div_ceil(8)) => {
+                return Ok((upright_bilevel(pixels, w, h, orientation)?, Grayscale, One));
+            }
+            (ColorType::Gray(8), DecodingResult::U8(pixels)) if packed(&self.layout, w as usize) => {
+                return Ok((upright::<1>(pixels, w, h, orientation)?, Grayscale, Eight));
+            }
+            (ColorType::RGB(8), DecodingResult::U8(pixels)) if packed(&self.layout, w as usize * 3) => {
+                return Ok((upright::<3>(pixels, w, h, orientation)?, Rgb, Eight));
+            }
+            (ColorType::RGB(8), DecodingResult::U8(pixels)) if self.layout.planes == 3 => {
+                // Interleave the three planes in upright order in a single pass.
+                let row = self.layout.row_stride.ok_or("Invalid TIFF row stride.")?.get();
+                let plane = self.layout.plane_stride.ok_or("Invalid TIFF plane stride.")?.get();
+                let (out_w, _) = upright_size(w, h, orientation);
+                let mut rgb = alloc_zeroed(w as usize * h as usize * 3)?;
+                for y in 0..h as usize {
+                    for x in 0..w as usize {
+                        let (ux, uy) = upright_xy(x, y, w as usize, h as usize, orientation);
+                        let to = (uy * out_w as usize + ux) * 3;
+                        let i = y * row + x;
+                        rgb[to..to + 3].copy_from_slice(&[pixels[i], pixels[i + plane], pixels[i + plane * 2]]);
+                    }
+                }
+                return Ok((rgb, Rgb, Eight));
+            }
+            (_, buf) => Self { buf, ..self }.into_rgba()?,
+        };
+        if rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+            return Ok((rgba, Rgba, Eight));
+        }
+
+        // Compact in place. Each destination ends before the next unread pixel.
+        for i in 0..rgba.len() / 4 {
+            rgba.copy_within(i * 4..i * 4 + 3, i * 3);
+        }
+        rgba.truncate(rgba.len() / 4 * 3);
+        Ok((rgba, Rgb, Eight))
+    }
+}
+
+fn has_alpha(color_type: ColorType) -> bool {
+    // tiff 0.11 reports grayscale with an extra alpha sample as Multiband.
+    matches!(color_type, ColorType::RGBA(_) | ColorType::GrayA(_) | ColorType::CMYKA(_) | ColorType::Multiband { num_samples: 2, .. })
+}
+
+fn read_palette(decoder: &mut Decoder<TiffReader<'_>>, bit_depth: u8) -> Result<Vec<[u8; 3]>, String> {
     let raw = decoder
         .find_tag_unsigned_vec::<u16>(Tag::ColorMap)
         .map_err(|e| format!("couldn't read TIFF palette: {e}"))?
@@ -160,6 +246,10 @@ fn read_palette(decoder: &mut Decoder<Cursor<&[u8]>>, bit_depth: u8) -> Result<V
 
 fn alloc_rgba(width: u32, height: u32) -> Result<Vec<u8>, String> {
     let len = usize::try_from(u64::from(width) * u64::from(height) * 4).map_err(|_| "TIFF picture exceeds memory limit.".to_string())?;
+    alloc_zeroed(len)
+}
+
+fn alloc_zeroed(len: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     out.try_reserve_exact(len).map_err(|_| "Not enough memory for this TIFF picture.".to_string())?;
     out.resize(len, 0);
@@ -735,25 +825,56 @@ fn upright_size(width: u32, height: u32, orientation: u16) -> (u32, u32) {
     }
 }
 
-fn upright(stored: &[u8], width: u32, height: u32, orientation: u16) -> Result<Vec<u8>, String> {
+fn upright_xy(x: usize, y: usize, w: usize, h: usize, orientation: u16) -> (usize, usize) {
+    match orientation {
+        2 => (w - 1 - x, y),
+        3 => (w - 1 - x, h - 1 - y),
+        4 => (x, h - 1 - y),
+        5 => (y, x),
+        6 => (h - 1 - y, x),
+        7 => (h - 1 - y, w - 1 - x),
+        8 => (y, w - 1 - x),
+        _ => (x, y),
+    }
+}
+
+fn upright<const N: usize>(stored: Vec<u8>, width: u32, height: u32, orientation: u16) -> Result<Vec<u8>, String> {
+    if !(2..=8).contains(&orientation) {
+        return Ok(stored);
+    }
     let (w, h) = (width as usize, height as usize);
+    let (out_w, _) = upright_size(width, height, orientation);
+    let mut out = alloc_zeroed(stored.len())?;
+    for (y, row) in stored.chunks_exact(w * N).enumerate() {
+        for (x, pixel) in row.as_chunks::<N>().0.iter().enumerate() {
+            let (ux, uy) = upright_xy(x, y, w, h, orientation);
+            let at = (uy * out_w as usize + ux) * N;
+            out[at..at + N].copy_from_slice(pixel);
+        }
+    }
+    Ok(out)
+}
+
+fn upright_bilevel(mut stored: Vec<u8>, width: u32, height: u32, orientation: u16) -> Result<Vec<u8>, String> {
+    let (w, h) = (width as usize, height as usize);
+    let stride = w.div_ceil(8);
+    if !(2..=8).contains(&orientation) {
+        // Discard TIFF padding even if WhiteIsZero inverted it.
+        if !w.is_multiple_of(8) {
+            for row in stored.chunks_exact_mut(stride) {
+                row[stride - 1] &= 0xff << (8 - w % 8);
+            }
+        }
+        return Ok(stored);
+    }
     let (out_w, out_h) = upright_size(width, height, orientation);
-    let mut out = alloc_rgba(out_w, out_h)?;
-    let out_w = out_w as usize;
-    for (y, row) in stored.chunks_exact(w * 4).enumerate() {
-        for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
-            let (ux, uy) = match orientation {
-                2 => (w - 1 - x, y),
-                3 => (w - 1 - x, h - 1 - y),
-                4 => (x, h - 1 - y),
-                5 => (y, x),
-                6 => (h - 1 - y, x),
-                7 => (h - 1 - y, w - 1 - x),
-                8 => (y, w - 1 - x),
-                _ => (x, y),
-            };
-            let at = (uy * out_w + ux) * 4;
-            out[at..at + 4].copy_from_slice(pixel);
+    let out_stride = (out_w as usize).div_ceil(8);
+    let mut out = alloc_zeroed(out_stride * out_h as usize)?;
+    for (y, row) in stored.chunks_exact(stride).enumerate() {
+        for x in 0..w {
+            let (ux, uy) = upright_xy(x, y, w, h, orientation);
+            let bit = (row[x / 8] >> (7 - x % 8)) & 1;
+            out[uy * out_stride + ux / 8] |= bit << (7 - ux % 8);
         }
     }
     Ok(out)
@@ -858,7 +979,7 @@ mod tests {
         for compression in [Compression::Lzw, Compression::Deflate(DeflateLevel::Balanced), Compression::Packbits] {
             let mut out = Cursor::new(Vec::new());
             TiffEncoder::new(&mut out).unwrap().with_compression(compression).write_image::<RGB8>(2, 2, &rgb).unwrap();
-            let decoded = decode_tiff_bytes(&out.into_inner(), None).unwrap();
+            let decoded = check_png(&out.into_inner(), png::ColorType::Rgb, png::BitDepth::Eight);
             assert_eq!((decoded.width, decoded.height), (2, 2));
             assert_eq!(&decoded.rgba[0..4], &[10, 20, 30, 255]);
             assert_eq!(&decoded.rgba[4..8], &[200, 150, 100, 255]);
@@ -930,26 +1051,181 @@ mod tests {
         assert!(decode_tiff_bytes(&looping, None).is_err());
     }
 
+    // Construct a single strip so tests can control its bit order and padding.
+    fn strip_tiff(width: u32, height: u32, tags: &[(u16, u32)], data: &[u8]) -> Vec<u8> {
+        let mut entries = vec![(256, 4, 1, width), (257, 4, 1, height), (278, 4, 1, height), (279, 4, 1, data.len() as u32)];
+        entries.extend(tags.iter().map(|&(tag, value)| (tag, 3, 1, value)));
+        if tags.contains(&(262, 6)) {
+            entries.push((530, 3, 2, 0x0001_0001)); // Full-resolution YCbCr
+        }
+        let offset = 8 + 2 + (entries.len() as u32 + 1) * 12 + 4;
+        entries.push((273, 4, 1, offset));
+        entries.sort_by_key(|e| e.0);
+        make_raw_tiff(&entries, data)
+    }
+
+    fn check_png(tiff: &[u8], color: png::ColorType, depth: png::BitDepth) -> DecodedPicture {
+        let expected = decode_tiff_bytes(tiff, None).unwrap();
+        let encoded = decode_tiff_to_png_bytes(tiff).unwrap();
+        assert_eq!((encoded.width, encoded.height), (expected.width, expected.height));
+        let mut decoder = png::Decoder::new(encoded.png.as_slice());
+        decoder.set_transformations(png::Transformations::EXPAND);
+        let mut reader = decoder.read_info().unwrap();
+        assert_eq!((reader.info().color_type, reader.info().bit_depth), (color, depth));
+        let mut buf = vec![0; reader.output_buffer_size()];
+        let frame = reader.next_frame(&mut buf).unwrap();
+        assert_eq!((frame.width, frame.height), (expected.width, expected.height));
+        let rgba: Vec<u8> = buf[..frame.buffer_size()]
+            .chunks_exact(frame.color_type.samples())
+            .flat_map(|pixel| match *pixel {
+                [g] => [g, g, g, 255],
+                [r, g, b] => [r, g, b, 255],
+                [r, g, b, a] => [r, g, b, a],
+                _ => panic!("Unexpected PNG pixel"),
+            })
+            .collect();
+        assert_eq!(rgba, expected.rgba);
+        expected
+    }
+
     #[test]
-    fn encodes_tiff_directly_to_png() {
-        let mut pixels = Vec::new();
-        for _y in 0..4 {
-            for x in 0..6 {
-                pixels.extend_from_slice(if x < 3 { &[220, 40, 40] } else { &[40, 120, 220] });
+    fn direct_png_preserves_odd_rows_and_all_orientations() {
+        use flate2::write::ZlibEncoder;
+        use png::BitDepth::{Eight, One};
+        use png::ColorType::{Grayscale, Rgb};
+        use std::io::Write;
+
+        // Three 13-pixel rows with nonzero padding, asymmetric ink, and distinct RGB channels.
+        let mono = vec![0x91, 0x57, 0x42, 0x2b, 0x07, 0x86];
+        let gray: Vec<u8> = (0..39).map(|i| (17 * i) as u8).collect();
+        let rgb: Vec<u8> = (0..117).map(|i| (31 * i) as u8).collect();
+        for (samples, photo, depth, color, raw) in [
+            (1, 0, One, Grayscale, &mono),
+            (1, 1, One, Grayscale, &mono),
+            (1, 0, Eight, Grayscale, &gray),
+            (1, 1, Eight, Grayscale, &gray),
+            (3, 2, Eight, Rgb, &rgb),
+        ] {
+            let mut encoder = ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(raw).unwrap();
+            let deflated = encoder.finish().unwrap();
+            for orientation in 1..=8 {
+                let mut reference = None;
+                for (compression, data) in [(1, raw), (8, &deflated)] {
+                    for fill in [1, 2] {
+                        let mut strip = data.clone();
+                        if fill == 2 {
+                            strip.iter_mut().for_each(|b| *b = b.reverse_bits());
+                        }
+                        let tags = [(258, depth as u32), (259, compression), (262, photo), (266, fill), (274, orientation), (277, samples)];
+                        let decoded = check_png(&strip_tiff(13, 3, &tags, &strip), color, depth);
+                        if orientation == 1 {
+                            let first = match (samples, depth, photo) {
+                                (3, _, _) => [0, 31, 62, 255],
+                                (_, One, 1) | (_, Eight, 0) => [255; 4],
+                                _ => [0, 0, 0, 255],
+                            };
+                            assert_eq!(decoded.rgba[..4], first);
+                        }
+                        assert_eq!(&decoded, reference.get_or_insert_with(|| decoded.clone()));
+                    }
+                }
             }
         }
-        let tiff = encode_rgb8(6, 4, &pixels);
-        let encoded = decode_tiff_to_png_bytes(&tiff).unwrap();
-        assert_eq!((encoded.width, encoded.height), (6, 4));
-        assert!(encoded.png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn reverses_fill_order_before_fax_decompression() {
+        // libtiff Group 4 strip, 9 by 2, only the second pixel is white.
+        let data = [0xc4, 0x15, 0x03, 0x20, 0x00, 0x02];
+        let tiff = strip_tiff(9, 2, &[(258, 1), (259, 4), (262, 1), (266, 2)], &data);
+        let decoded = check_png(&tiff, png::ColorType::Grayscale, png::BitDepth::One);
+        let mut expected = [0, 0, 0, 255].repeat(18);
+        expected[4..8].fill(255);
+        assert_eq!(decoded.rgba, expected);
+    }
+
+    #[test]
+    fn png_interleaves_planar_rgb_while_rotating() {
+        let offset = 8 + 2 + 10 * 12 + 4;
+        let mut extra = Vec::new();
+        for value in [offset + 24u32, offset + 30, offset + 36, 6, 6, 6] {
+            extra.extend_from_slice(&value.to_le_bytes());
+        }
+        extra.extend(0..18);
+        let tiff = make_raw_tiff(
+            &[
+                (256, 3, 1, 3),
+                (257, 3, 1, 2),
+                (258, 3, 1, 8),
+                (262, 3, 1, 2),
+                (273, 4, 3, offset),
+                (274, 3, 1, 6),
+                (277, 3, 1, 3),
+                (278, 3, 1, 2),
+                (279, 4, 3, offset + 12),
+                (284, 3, 1, 2),
+            ],
+            &extra,
+        );
+        let decoded = check_png(&tiff, png::ColorType::Rgb, png::BitDepth::Eight);
+        assert_eq!(decoded.rgba[..4], [3, 9, 15, 255]);
+    }
+
+    #[test]
+    fn png_preserves_alpha_and_color_conversions() {
+        use png::BitDepth::Eight;
+        use png::ColorType::{Rgb, Rgba};
+        for (samples, photo, data) in [(2, 1, &[40, 128, 0, 0][..]), (4, 2, &[40, 20, 10, 128, 0, 0, 0, 0][..])] {
+            for alpha in [1, 2] {
+                let tags = [(258, 8), (262, photo), (274, 8), (277, samples), (338, alpha)];
+                let decoded = check_png(&strip_tiff(2, 1, &tags, data), Rgba, Eight);
+                assert_eq!(decoded.rgba[4], if alpha == 1 { 80 } else { 40 });
+                assert_eq!(decoded.rgba[7], 128);
+            }
+        }
+        for (samples, photo, bits, data) in [
+            (4, 2, 8, &[12, 30, 42, 255, 128, 52, 200, 255][..]),
+            (1, 1, 16, &[0, 0, 0, 128][..]),
+            (3, 2, 16, &[255, 255, 0, 0, 0, 128, 0, 0, 255, 255, 0, 0][..]),
+            (4, 5, 8, &[255, 0, 0, 0, 0, 0, 0, 255][..]),
+            (3, 6, 8, &[80, 130, 128, 210, 128, 100][..]),
+        ] {
+            let tags = [(258, bits), (262, photo), (274, 6), (277, samples)];
+            check_png(&strip_tiff(2, 1, &tags, data), Rgb, Eight);
+        }
+    }
+
+    #[test]
+    fn lab_uses_the_color_conversion_fallback() {
+        // tiff 0.11 recognizes Lab but rejects it when reading strips. Exercise
+        // the conversion with an already decoded page of neutral Lab samples.
+        let mut page = read_page(&encode_rgb8(2, 1, &[0, 0, 0, 255, 0, 0])).unwrap();
+        page.color_type = ColorType::Lab(8);
+        let (pixels, color, depth) = page.into_png_pixels().unwrap();
+        assert_eq!((color, depth), (png::ColorType::Rgb, png::BitDepth::Eight));
+        assert_eq!(pixels, [0, 0, 0, 255, 255, 255]);
     }
 
     #[test]
     fn respects_exif_orientation() {
-        // 3x2 pixels: 0 1 2 / 3 4 5, orientation 6 (90 deg CW) -> 2x3: 3 0 / 4 1 / 5 2
-        let stored: Vec<u8> = (0..6u8).flat_map(|n| [n, n, n, 255]).collect();
-        let turned = upright(&stored, 3, 2, 6).unwrap();
-        let vals: Vec<u8> = turned.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
-        assert_eq!(vals, vec![3, 0, 4, 1, 5, 2]);
+        // Each row gives the source pixel indices in upright scanline order.
+        let expected = [
+            [0, 1, 2, 3, 4, 5],
+            [2, 1, 0, 5, 4, 3],
+            [5, 4, 3, 2, 1, 0],
+            [3, 4, 5, 0, 1, 2],
+            [0, 3, 1, 4, 2, 5],
+            [3, 0, 4, 1, 5, 2],
+            [5, 2, 4, 1, 3, 0],
+            [2, 5, 1, 4, 0, 3],
+        ];
+        for (i, indices) in expected.iter().enumerate() {
+            let tiff = strip_tiff(3, 2, &[(258, 8), (262, 1), (274, i as u32 + 1)], &[0, 1, 2, 3, 4, 5]);
+            let decoded = check_png(&tiff, png::ColorType::Grayscale, png::BitDepth::Eight);
+            assert_eq!((decoded.width, decoded.height), if i < 4 { (3, 2) } else { (2, 3) });
+            let values: Vec<u8> = decoded.rgba.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+            assert_eq!(&values, indices);
+        }
     }
 }
