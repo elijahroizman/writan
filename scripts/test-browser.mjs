@@ -90,6 +90,7 @@ const all = [
   'tests/stress/ui/markdown-read-only.mjs',
   'tests/stress/ui/edit-picture.mjs',
   'tests/stress/ui/recovery-oplog.mjs',
+  'tests/stress/ui/pdf-recovery-wal.mjs',
   'tests/stress/ui/updater.mjs',
 ]
 const shardArg = process.argv.find((a) => a.startsWith('--shard='))?.slice(8)

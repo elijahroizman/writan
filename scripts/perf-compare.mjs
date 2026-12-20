@@ -150,6 +150,8 @@ const ALL_SCENARIOS = [
   { name: 'dense PDF grid, selectable text', type: 'pdf-grid', weight: 1, metrics: [ms('textMs', 25), ...mem] },
   { name: 'JPEG album thumbnails', type: 'pdf-jpeg', weight: 1, metrics: [ms('thumbnailsMs', 25), ...mem] },
   { name: 'photo-heavy PDF scrolling', type: 'photo-pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ms('scrollMedianMs', 25, 1.35), ms('scrollMaxMs', 35, 1.35), ...mt, ...mem] },
+  { name: 'normal PDF crash recovery', type: 'pdf-recovery', file: 'normal-paper.pdf', weight: 2, metrics: [ms('recoveryWorkMs', 10), bytes('recoveryBytes', 1024), ...mt, ...mem] },
+  { name: 'photo-heavy PDF crash recovery', type: 'pdf-recovery', file: 'photo-document.pdf', weight: 3, metrics: [ms('recoveryWorkMs', 15), bytes('recoveryBytes', 4096), ...mt, ...mem] },
 
   // Cross-format exports, conversions, media decoding, image gallery, and multi-tab close cleanup
   { name: 'PDF export', type: 'pdf-export', weight: 3, metrics: [ms('wordNormal.ms', 20), ms('wordRepeat.ms', 12), ms('wordImageHeavy.ms', 30), ms('slidesLarge.ms', 30), ms('imagesBatch12.ms', 20), ...mt, ...mem] },
