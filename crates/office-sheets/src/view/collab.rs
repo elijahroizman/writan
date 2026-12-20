@@ -21,6 +21,8 @@
 //! A formula's result isn't part of the check: every copy works results out again after each
 //! change, but not between taking back a pending change and checking the next one.
 
+use std::sync::Arc;
+
 use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCell, SheetPicture, SheetRow};
 use office_core::xml::{ns, Element};
 use office_engine::collab::Lost;
@@ -28,7 +30,7 @@ use office_engine::collab::{self, fingerprint, send_content, take_content, Repli
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::commands::put_cell;
+use super::commands::{apply_row_origin, put_cell};
 use super::{CStep, SheetSel, SheetsView};
 use crate::CellFormat;
 
@@ -38,6 +40,23 @@ impl CStep {
             CStep::Cells { sheet, cells } => {
                 CStep::Cells { sheet: *sheet, cells: cells.iter().map(|(at, old, new)| (*at, new.clone(), old.clone())).collect() }
             }
+            CStep::SheetMeta { sheet, before_origin, after_origin, before_size, after_size } => CStep::SheetMeta {
+                sheet: *sheet,
+                before_origin: after_origin.clone(),
+                after_origin: before_origin.clone(),
+                before_size: *after_size,
+                after_size: *before_size,
+            },
+            CStep::RowOrigin { sheet, row, before, after } => {
+                CStep::RowOrigin { sheet: *sheet, row: *row, before: after.clone(), after: before.clone() }
+            }
+            CStep::Merges { sheet, before, after } => CStep::Merges { sheet: *sheet, before: after.clone(), after: before.clone() },
+            CStep::InsertSheet { index, sheet } => CStep::RemoveSheet { index: *index, sheet: Arc::clone(sheet) },
+            CStep::RemoveSheet { index, sheet } => CStep::InsertSheet { index: *index, sheet: Arc::clone(sheet) },
+            CStep::MoveSheet { from, to } => CStep::MoveSheet { from: *to, to: *from },
+            CStep::RenameSheet { sheet, before, after } => {
+                CStep::RenameSheet { sheet: *sheet, before: after.clone(), after: before.clone() }
+            }
             CStep::Sheet { sheet, before, after } => CStep::Sheet { sheet: *sheet, before: after.clone(), after: before.clone() },
             CStep::Book { before, after } => CStep::Book { before: after.clone(), after: before.clone() },
             CStep::Charts { sheet, before, after } => CStep::Charts { sheet: *sheet, before: after.clone(), after: before.clone() },
@@ -45,6 +64,23 @@ impl CStep {
             CStep::Part { name, before, after } => CStep::Part { name: name.clone(), before: after.clone(), after: before.clone() },
         }
     }
+}
+
+/// Sheet metadata sent without rows or cells (column widths, CF/validation rules, shown size).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SentSheetMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    size: Option<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "office_core::model::wire::off", with = "office_core::model::wire::origin")]
+    origin: Origin,
+}
+
+/// One row's XML origin as sent on the wire.
+#[derive(Serialize, Deserialize)]
+struct SentRowOrigin {
+    #[serde(default, skip_serializing_if = "office_core::model::wire::off", with = "office_core::model::wire::origin")]
+    origin: Origin,
 }
 
 /// A cell's style as it's sent: an index every copy has (one from before sharing started), or
@@ -134,6 +170,42 @@ fn same_sheet(a: &Sheet, b: &Sheet) -> bool {
     }
 }
 
+/// Whether a step's new content introduces or leaves a reference to `sheet_name`.
+fn step_references_sheet(step: &CStep, sheet_name: &str) -> bool {
+    match step {
+        CStep::Cells { cells, .. } => {
+            cells.iter().any(|(_, _, after)| after.as_ref().is_some_and(|c| super::commands::cell_references_sheet(c, sheet_name)))
+        }
+        CStep::Charts { after, .. } => super::commands::charts_reference_sheet(after, sheet_name),
+        CStep::SheetMeta { after_origin, .. } => super::commands::sheet_origin_references_sheet(after_origin, sheet_name),
+        CStep::Sheet { after, .. } => super::commands::sheet_references_sheet(after, sheet_name),
+        CStep::InsertSheet { sheet, .. } => super::commands::sheet_references_sheet(sheet, sheet_name),
+        CStep::Book { after, .. } => after.iter().any(|s| super::commands::sheet_references_sheet(s, sheet_name)),
+        CStep::Names { after, .. } => after.0.iter().any(|n| super::commands::formula_references_sheet(&n.formula, sheet_name)),
+        CStep::Part { after, .. } => super::commands::part_bytes_reference_sheet(after, sheet_name),
+        CStep::RowOrigin { .. }
+        | CStep::Merges { .. }
+        | CStep::RemoveSheet { .. }
+        | CStep::MoveSheet { .. }
+        | CStep::RenameSheet { .. } => false,
+    }
+}
+
+/// Sheet renames `(before, after)` carried by a step (including legacy `Book` steps).
+fn step_renames(step: &CStep) -> Vec<(&str, &str)> {
+    match step {
+        CStep::RenameSheet { before, after, .. } if before != after => vec![(before.as_str(), after.as_str())],
+        CStep::Book { before, after } => before
+            .iter()
+            .filter_map(|b| {
+                let a = after.iter().find(|a| same_sheet(a, b))?;
+                (a.name != b.name).then_some((b.name.as_str(), a.name.as_str()))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn sent_name(n: &crate::DefinedName) -> SentName {
     SentName { name: n.name.clone(), sheet: n.sheet, formula: n.formula.clone(), hidden: n.hidden }
 }
@@ -203,7 +275,12 @@ impl SheetsView {
                     let count: usize = l.steps.iter().map(|s| if let CStep::Cells { cells, .. } = s { cells.len() } else { 0 }).sum();
                     json!({ "id": l.id, "what": "cells", "sheet": sheet(*i), "at": cells.first().map(|c| c.0.to_string()), "cells": count, "restore": self.put_back(l).is_some() })
                 }
-                [CStep::Sheet { sheet: i, .. } | CStep::Charts { sheet: i, .. }, ..] => {
+                [CStep::Sheet { sheet: i, .. }
+                | CStep::SheetMeta { sheet: i, .. }
+                | CStep::RowOrigin { sheet: i, .. }
+                | CStep::Merges { sheet: i, .. }
+                | CStep::RenameSheet { sheet: i, .. }
+                | CStep::Charts { sheet: i, .. }, ..] => {
                     json!({ "id": l.id, "what": "sheet", "sheet": sheet(*i), "restore": false })
                 }
                 _ => json!({ "id": l.id, "what": "sheet", "sheet": null, "restore": false }),
@@ -261,12 +338,18 @@ impl SheetsView {
                 list.push((*cell, value.clone()));
             }
         }
+        let renames: Vec<(&str, &str)> = since.iter().flat_map(|s| step_renames(s)).collect();
         let mut out = Vec::new();
         for (sheet, cells) in mine {
             let s = self.sheets().get(sheet)?;
             let cells: Vec<_> = cells
                 .into_iter()
-                .filter_map(|(at, mine)| {
+                .filter_map(|(at, mut mine)| {
+                    if let Some(cell) = &mut mine {
+                        for &(old, new) in &renames {
+                            super::commands::rewrite_cell_sheet_rename(cell, old, new);
+                        }
+                    }
                     let now = s.cell(at).cloned();
                     (now != mine).then_some((at, now, mine))
                 })
@@ -325,6 +408,16 @@ impl SheetsView {
     pub(crate) fn shared_replay(&mut self, steps: Vec<CStep>) -> bool {
         match collab::replay(self, &steps) {
             Some(done) => {
+                // Reject undoing or redoing a sheet rename if another peer introduced a
+                // reference to the sheet's old name that this history entry did not rewrite.
+                let dangling =
+                    done.iter().flat_map(step_renames).any(|(old, _)| super::commands::workbook_references_sheet(&self.doc, old));
+                if dangling {
+                    for s in done.iter().rev() {
+                        self.revert_step(s);
+                    }
+                    return false;
+                }
                 self.shared_made(&done);
                 true
             }
@@ -365,6 +458,39 @@ impl SheetsView {
             sent.value = office_core::model::Value::Empty;
         }
         sent
+    }
+
+    fn checked_sheet_struct(&self, s: &Sheet) -> SentSheet {
+        SentSheet {
+            name: s.name.clone(),
+            rows: s
+                .rows
+                .iter()
+                .map(|r| SentRow {
+                    index: r.index,
+                    cells: r.cells.iter().map(|c| self.checked_cell(c)).collect(),
+                    origin: r.origin.clone(),
+                })
+                .collect(),
+            merges: s.merges.clone(),
+            hidden: s.hidden,
+            charts: s.charts.clone(),
+            pictures: s.pictures.clone(),
+            size: s.size,
+            part: s.part.clone(),
+            origin: self.sent_origin(&s.origin),
+        }
+    }
+
+    fn sheet_meta_fingerprint(&self, origin: &Origin, size: Option<(u32, u32)>) -> String {
+        let sent = self.sent_origin(origin);
+        let xml = sent.get().map(|e| e.to_xml_string());
+        fingerprint(&(size, xml))
+    }
+
+    fn row_origin_fingerprint(origin: Option<&Origin>) -> String {
+        let xml = origin.and_then(|o| o.get()).map(|e| e.to_xml_string());
+        fingerprint(&xml)
     }
 
     fn checked_sheet(&self, s: &Sheet) -> Value {
@@ -495,9 +621,29 @@ impl SheetsView {
     fn map_sheet(&self, index: usize, since: &[&CStep]) -> Option<usize> {
         let mut i = index;
         for s in since {
-            let CStep::Book { before, after } = s else { continue };
-            let Some(sheet) = before.get(i) else { continue };
-            i = after.iter().position(|s| same_sheet(s, sheet))?;
+            match s {
+                CStep::Book { before, after } => {
+                    let Some(sheet) = before.get(i) else { continue };
+                    i = after.iter().position(|s| same_sheet(s, sheet))?;
+                }
+                CStep::InsertSheet { index: at, .. } => {
+                    if i >= *at {
+                        i += 1;
+                    }
+                }
+                CStep::RemoveSheet { index: at, .. } => {
+                    if i == *at {
+                        return None;
+                    }
+                    if i > *at {
+                        i -= 1;
+                    }
+                }
+                CStep::MoveSheet { from, to } => {
+                    i = crate::calc::remap_moved_sheet(i, *from, *to);
+                }
+                _ => {}
+            }
         }
         Some(i)
     }
@@ -537,6 +683,110 @@ impl SheetsView {
             cells.push((*at, before, after));
         }
         Some(CStep::Cells { sheet, cells })
+    }
+
+    fn take_sheet_meta(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
+        let index = self.map_sheet(step["sheet"].as_u64()? as usize, since)?;
+        let s = self.sheets().get(index)?;
+        if self.sheet_meta_fingerprint(&s.origin, s.size) != step["before"].as_str()? {
+            return None;
+        }
+        let before_origin = s.origin.clone();
+        let before_size = s.size;
+        let old = SentSheetMeta { size: before_size, origin: self.sent_origin(&before_origin) };
+        let sent: SentSheetMeta = take_content(&old, &step["after"])?;
+        let after_origin = self.real_origin(sent.origin);
+        let after_size = sent.size;
+        let s = self.sheets_mut().get_mut(index)?;
+        s.origin = after_origin.clone();
+        s.size = after_size;
+        Some(CStep::SheetMeta { sheet: index, before_origin, after_origin, before_size, after_size })
+    }
+
+    fn take_row_origin(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
+        let index = self.map_sheet(step["sheet"].as_u64()? as usize, since)?;
+        let row = step["row"].as_u64()? as u32;
+        let s = self.sheets().get(index)?;
+        let before = s.rows.binary_search_by_key(&row, |r| r.index).ok().map(|i| s.rows[i].origin.clone());
+        if Self::row_origin_fingerprint(before.as_ref()) != step["before"].as_str()? {
+            return None;
+        }
+        let old = before.as_ref().map(|o| SentRowOrigin { origin: o.clone() });
+        let sent: Option<SentRowOrigin> = take_content(&old, &step["after"])?;
+        let after = sent.map(|r| r.origin);
+        apply_row_origin(&mut self.sheets_mut()[index], row, after.as_ref());
+        Some(CStep::RowOrigin { sheet: index, row, before, after })
+    }
+
+    fn take_merges(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
+        let index = self.map_sheet(step["sheet"].as_u64()? as usize, since)?;
+        let s = self.sheets().get(index)?;
+        if fingerprint(&s.merges) != step["before"].as_str()? {
+            return None;
+        }
+        let before = s.merges.clone();
+        let after: Vec<Range> = serde_json::from_value(step["after"].clone()).ok()?;
+        self.sheets_mut()[index].merges = after.clone();
+        Some(CStep::Merges { sheet: index, before, after })
+    }
+
+    fn take_insert_sheet(&mut self, step: &Value) -> Option<CStep> {
+        let index = step["index"].as_u64()? as usize;
+        if index > self.sheets().len() {
+            return None;
+        }
+        let sent: SentSheet = take_content(&(), &step["sheet"])?;
+        if self.sheets().iter().any(|s| s.name.eq_ignore_ascii_case(&sent.name)) {
+            return None;
+        }
+        let sheet = self.real_sheet(sent);
+        self.sheets_mut().insert(index, sheet.clone());
+        Some(CStep::InsertSheet { index, sheet: Arc::new(sheet) })
+    }
+
+    fn take_remove_sheet(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
+        if self.sheets().len() <= 1 {
+            return None;
+        }
+        let index = self.map_sheet(step["index"].as_u64()? as usize, since)?;
+        let current = self.sheets().get(index)?;
+        if fingerprint(&self.checked_sheet_struct(current)) != step["before"].as_str()? {
+            return None;
+        }
+        let removed = self.sheets_mut().remove(index);
+        Some(CStep::RemoveSheet { index, sheet: Arc::new(removed) })
+    }
+
+    fn take_move_sheet(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
+        let from = self.map_sheet(step["from"].as_u64()? as usize, since)?;
+        let to = step["to"].as_u64()? as usize;
+        let n = self.sheets().len();
+        if from >= n || to >= n || from == to {
+            return None;
+        }
+        let s = self.sheets_mut().remove(from);
+        self.sheets_mut().insert(to, s);
+        Some(CStep::MoveSheet { from, to })
+    }
+
+    fn take_rename_sheet(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
+        let index = self.map_sheet(step["sheet"].as_u64()? as usize, since)?;
+        let before = step["before"].as_str()?.to_string();
+        let after = step["after"].as_str()?.to_string();
+        if self.sheets().get(index)?.name != before {
+            return None;
+        }
+        // Reject a concurrent rename if another peer introduced references to `before` that
+        // this rename's companion rewrite steps could not know about.
+        if since.iter().any(|s| step_references_sheet(s, &before)) {
+            return None;
+        }
+        let lower = after.to_lowercase();
+        if self.sheets().iter().enumerate().any(|(i, s)| i != index && s.name.to_lowercase() == lower) {
+            return None;
+        }
+        self.sheets_mut()[index].name = after.clone();
+        Some(CStep::RenameSheet { sheet: index, before, after })
     }
 
     fn take_sheet(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
@@ -633,6 +883,56 @@ impl Shared for SheetsView {
                     json!([at, check, send_content(&old, &new.as_ref().map(|c| self.sent_cell(c)))])
                 }).collect::<Vec<_>>(),
             }),
+            CStep::SheetMeta { sheet, before_origin, after_origin, before_size, after_size } => {
+                let old_origin = self.sent_origin(before_origin);
+                let new_origin = if before_origin.id() == after_origin.id() { old_origin.clone() } else { self.sent_origin(after_origin) };
+                let old = SentSheetMeta { size: *before_size, origin: old_origin };
+                let new = SentSheetMeta { size: *after_size, origin: new_origin };
+                json!({
+                    "k": "sheetMeta",
+                    "sheet": sheet,
+                    "before": self.sheet_meta_fingerprint(before_origin, *before_size),
+                    "after": send_content(&old, &new),
+                })
+            }
+            CStep::RowOrigin { sheet, row, before, after } => {
+                let old = before.as_ref().map(|o| SentRowOrigin { origin: o.clone() });
+                let new = after.as_ref().map(|o| SentRowOrigin { origin: o.clone() });
+                json!({
+                    "k": "rowOrigin",
+                    "sheet": sheet,
+                    "row": row,
+                    "before": Self::row_origin_fingerprint(before.as_ref()),
+                    "after": send_content(&old, &new),
+                })
+            }
+            CStep::Merges { sheet, before, after } => json!({
+                "k": "merges",
+                "sheet": sheet,
+                "before": fingerprint(before),
+                "after": after,
+            }),
+            CStep::InsertSheet { index, sheet } => json!({
+                "k": "insertSheet",
+                "index": index,
+                "sheet": send_content(&(), &self.sent_sheet(sheet)),
+            }),
+            CStep::RemoveSheet { index, sheet } => json!({
+                "k": "removeSheet",
+                "index": index,
+                "before": fingerprint(&self.checked_sheet_struct(sheet)),
+            }),
+            CStep::MoveSheet { from, to } => json!({
+                "k": "moveSheet",
+                "from": from,
+                "to": to,
+            }),
+            CStep::RenameSheet { sheet, before, after } => json!({
+                "k": "renameSheet",
+                "sheet": sheet,
+                "before": before,
+                "after": after,
+            }),
             CStep::Sheet { sheet, before, after } => json!({
                 "k": "sheet",
                 "sheet": sheet,
@@ -673,6 +973,13 @@ impl Shared for SheetsView {
         let since = since.as_slice();
         let s = match step["k"].as_str()? {
             "cells" => self.take_cells(step, since),
+            "sheetMeta" => self.take_sheet_meta(step, since),
+            "rowOrigin" => self.take_row_origin(step, since),
+            "merges" => self.take_merges(step, since),
+            "insertSheet" => self.take_insert_sheet(step),
+            "removeSheet" => self.take_remove_sheet(step, since),
+            "moveSheet" => self.take_move_sheet(step, since),
+            "renameSheet" => self.take_rename_sheet(step, since),
             "sheet" => self.take_sheet(step, since),
             "book" => self.take_book(step),
             "charts" => self.take_charts(step, since),
@@ -681,6 +988,12 @@ impl Shared for SheetsView {
             _ => None,
         };
         if let Some(step) = &s {
+            // Reject a concurrent edit whose formulas/charts/names/rules reference a sheet name
+            // that another peer already renamed since this edit's base.
+            if since.iter().flat_map(|s| step_renames(s)).any(|(old, _)| step_references_sheet(step, old)) {
+                self.apply(step, true);
+                return None;
+            }
             self.note_step_formulas(step);
             self.changed(None);
         }
@@ -689,6 +1002,7 @@ impl Shared for SheetsView {
 
     fn revert_step(&mut self, step: &CStep) {
         self.apply(step, true);
+        self.calc = None;
         self.changed(None);
     }
 
@@ -1072,5 +1386,209 @@ mod tests {
                     .unwrap();
             assert!(xml.contains(r#"t="inlineStr""#), "copy {i} saved non-inline XML: {xml}");
         }
+    }
+
+    #[test]
+    fn lightweight_presentation_and_sheet_steps_sync_and_undo_across_peers() {
+        use crate::rules::ValidationSpec;
+        let mut room = Room::new(&book(), 2);
+
+        // Column width, row height (existing and empty rows), sheet size, validation, merge (empty and clearing).
+        room.views[0].set_column_width(0, 0, Some(160.0));
+        room.views[0].set_row_height(0, 0, Some(34.0));
+        room.views[0].set_row_height(0, 10, Some(28.0));
+        room.views[0].set_sheet_size(0, 120, 15);
+        room.views[0]
+            .set_validation(
+                0,
+                Range::parse("C1:C3").unwrap(),
+                &ValidationSpec { kind: "list".into(), value1: "A, B".into(), ..Default::default() },
+            )
+            .unwrap();
+        room.views[0].toggle_merge(0, Range::parse("A1:B1").unwrap());
+        room.sync();
+        room.agree();
+        assert!((room.views[1].grid(0).width(0) - 160.0).abs() <= 1.0);
+        assert!((room.views[1].grid(0).height(0) - 34.0).abs() <= 1.0);
+        assert!((room.views[1].grid(0).height(10) - 28.0).abs() <= 1.0);
+        assert_eq!(room.views[1].sheets()[0].size, Some((120, 15)));
+        assert!(room.views[1].validation_spec(0, CellRef::parse("C2").unwrap()).is_some());
+        assert_eq!(room.views[1].sheets()[0].merges, vec![Range::parse("A1:B1").unwrap()]);
+        assert_eq!(room.views[1].sheets()[0].value(CellRef::parse("B1").unwrap()), &Value::Empty);
+
+        // Concurrent column resize and cell edit on the same sheet both survive without conflict.
+        room.views[0].set_column_width(0, 2, Some(130.0));
+        room.views[1].set_input(0, CellRef::parse("A3").unwrap(), "concurrent");
+        room.sync();
+        room.agree();
+        assert!((room.views[1].grid(0).width(2) - 130.0).abs() <= 1.0);
+        assert_eq!(room.views[0].sheets()[0].value(CellRef::parse("A3").unwrap()), &Value::Text("concurrent".into()));
+
+        // Concurrent row resize on an absent row and cell input in that row both survive.
+        room.views[0].set_row_height(0, 20, Some(42.0));
+        room.views[1].set_input(0, CellRef::new(20, 0), "in-row-20");
+        room.sync();
+        room.agree();
+        assert!((room.views[1].grid(0).height(20) - 42.0).abs() <= 1.0);
+        assert_eq!(room.views[0].sheets()[0].value(CellRef::new(20, 0)), &Value::Text("in-row-20".into()));
+
+        // Sheet add, move, rename, delete, and undo sync cleanly across peers.
+        room.views[0].add_sheet();
+        room.views[0].set_input(1, CellRef::new(0, 0), "tab2");
+        room.views[0].move_sheet(1, 0);
+        room.views[0].rename_sheet(0, "First");
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[1].sheets()[0].name, "First");
+        assert_eq!(room.views[1].sheets()[0].value(CellRef::new(0, 0)), &Value::Text("tab2".into()));
+
+        room.views[0].delete_sheet(0);
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[1].sheets().len(), 1);
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[1].sheets().len(), 2);
+        assert_eq!(room.views[1].sheets()[0].name, "First");
+        assert_eq!(room.views[1].sheets()[0].value(CellRef::new(0, 0)), &Value::Text("tab2".into()));
+    }
+
+    #[test]
+    fn concurrent_sheet_rename_and_formula_reference_never_produce_silent_ref_error() {
+        let two_sheet_book = || {
+            let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+            v.sheets_mut()[0].set(CellRef::new(0, 0), Value::Number(10.0));
+            v.add_sheet();
+            v.save().unwrap()
+        };
+        let bytes = two_sheet_book();
+
+        // Order 1: Peer A's `=Sheet1!A1` on Sheet2 arrives first, Peer B's rename `Sheet1 -> New` second.
+        let mut room = Room::new(&bytes, 2);
+        room.views[0].set_input(1, CellRef::new(0, 0), "=Sheet1!A1");
+        room.views[1].rename_sheet(0, "New");
+        room.send(0);
+        room.send(1);
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[0].sheets()[0].name, "Sheet1");
+        assert_eq!(room.views[0].sheets()[1].value(CellRef::new(0, 0)), &Value::Number(10.0));
+        assert_eq!(room.views[1].sheets()[1].value(CellRef::new(0, 0)), &Value::Number(10.0));
+        assert_eq!(room.views[0].collab_lost(), json!([]));
+        let lost_b = room.views[1].collab_lost();
+        assert_eq!(lost_b.as_array().unwrap().len(), 1);
+        assert_eq!(lost_b[0]["what"], "sheet");
+        assert_eq!(lost_b[0]["sheet"], "Sheet1");
+        // Peer A can still undo cleanly.
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[1].sheets()[1].cell(CellRef::new(0, 0)), None);
+
+        // Order 2: Peer B's rename `Sheet1 -> New` arrives first, Peer A's `=Sheet1!A1` second.
+        let mut room = Room::new(&bytes, 2);
+        room.views[0].set_input(1, CellRef::new(0, 0), "=Sheet1!A1");
+        room.views[1].rename_sheet(0, "New");
+        room.send(1);
+        room.send(0);
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[0].sheets()[0].name, "New");
+        assert_eq!(room.views[0].sheets()[1].cell(CellRef::new(0, 0)), None);
+        assert_eq!(room.views[1].collab_lost(), json!([]));
+        let lost_a = room.views[0].collab_lost();
+        assert_eq!(lost_a.as_array().unwrap().len(), 1);
+        assert_eq!(lost_a[0]["what"], "cells");
+        assert_eq!(lost_a[0]["sheet"], "Sheet2");
+        assert_eq!(lost_a[0]["restore"], true);
+        // Restoring the lost formula rewrites `Sheet1!` to `New!` so it evaluates to 10, not #REF!.
+        assert!(room.views[0].collab_restore(lost_a[0]["id"].as_u64().unwrap()));
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[0].sheets()[1].value(CellRef::new(0, 0)), &Value::Number(10.0));
+        assert_eq!(room.views[1].sheets()[1].value(CellRef::new(0, 0)), &Value::Number(10.0));
+        assert_eq!(room.views[1].cell_info(1, CellRef::new(0, 0)).input, "=New!A1");
+
+        // Unrelated concurrent edits on Sheet2 still merge with a rename of Sheet1 in both orders.
+        for rename_first in [false, true] {
+            let mut room = Room::new(&bytes, 2);
+            room.views[0].set_input(1, CellRef::new(0, 0), "plain note");
+            room.views[1].rename_sheet(0, "New");
+            if rename_first {
+                room.send(1);
+                room.send(0);
+            } else {
+                room.send(0);
+                room.send(1);
+            }
+            room.sync();
+            room.agree();
+            assert_eq!(room.views[0].sheets()[0].name, "New");
+            assert_eq!(room.views[0].sheets()[1].value(CellRef::new(0, 0)), &Value::Text("plain note".into()));
+            assert_eq!(room.views[0].collab_lost(), json!([]));
+            assert_eq!(room.views[1].collab_lost(), json!([]));
+        }
+    }
+
+    #[test]
+    fn shared_rename_undo_redo_and_recovery_preserve_formula_references() {
+        use office_engine::collab::JournalTake;
+        let mut init = SheetsView::blank(office_core::model::Kind::Sheets);
+        init.sheets_mut()[0].set(CellRef::new(0, 0), Value::Number(10.0));
+        init.add_sheet();
+        let bytes = init.save().unwrap();
+
+        // Undo of a rename is rejected if another peer added a reference to the new sheet name.
+        let mut room = Room::new(&bytes, 2);
+        room.views[1].rename_sheet(0, "New");
+        room.sync();
+        room.views[0].set_input(1, CellRef::new(0, 0), "=New!A1");
+        room.sync();
+        assert!(!room.views[1].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[0].sheets()[0].name, "New");
+        assert_eq!(room.views[0].sheets()[1].value(CellRef::new(0, 0)), &Value::Number(10.0));
+        assert_eq!(room.views[1].sheets()[1].value(CellRef::new(0, 0)), &Value::Number(10.0));
+
+        // Redo of an undone rename is rejected if another peer added a reference to the old name.
+        let mut room = Room::new(&bytes, 2);
+        room.views[1].rename_sheet(0, "New");
+        room.sync();
+        assert!(room.views[1].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[0].sheets()[0].name, "Sheet1");
+        room.views[0].set_input(1, CellRef::new(0, 0), "=Sheet1!A1");
+        room.sync();
+        assert!(!room.views[1].redo());
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[0].sheets()[0].name, "Sheet1");
+        assert_eq!(room.views[0].sheets()[1].value(CellRef::new(0, 0)), &Value::Number(10.0));
+
+        // Crash recovery replays formula entry, rename, and undo consistently without #REF!.
+        let mut live = SheetsView::open(&bytes, "Book.xlsx").unwrap();
+        let mut recovered = SheetsView::open(&bytes, "Book.xlsx").unwrap();
+        live.recovery_start();
+        live.set_input(1, CellRef::new(0, 0), "=Sheet1!A1");
+        live.rename_sheet(0, "New");
+        match live.recovery_take() {
+            JournalTake::Delta(op) => assert!(recovered.recovery_apply(&op)),
+            _ => panic!("expected WAL delta"),
+        }
+        assert_eq!(recovered.sheets()[0].name, "New");
+        assert_eq!(recovered.cell_info(1, CellRef::new(0, 0)).input, "=New!A1");
+        assert_eq!(recovered.sheets()[1].value(CellRef::new(0, 0)), &Value::Number(10.0));
+
+        assert!(live.undo());
+        match live.recovery_take() {
+            JournalTake::Delta(op) => assert!(recovered.recovery_apply(&op)),
+            _ => panic!("expected WAL delta on undo"),
+        }
+        assert_eq!(recovered.sheets()[0].name, "Sheet1");
+        assert_eq!(recovered.cell_info(1, CellRef::new(0, 0)).input, "=Sheet1!A1");
+        assert_eq!(recovered.sheets()[1].value(CellRef::new(0, 0)), &Value::Number(10.0));
     }
 }
