@@ -831,6 +831,11 @@ export const Grid = memo(function Grid({
             />
           ))}
           <GridPictures pictures={engine.picturesOf(sheet)} engine={engine} z={z} />
+          {editing === null && engine.cell?.kept && !engine.cell.validation?.prompt && (
+            <div className="sg-prompt sg-kept" role="tooltip" style={{ left: curX, top: curY + curH + 4 }}>
+              <span>Not recalculated. Writan can’t work out this formula or one it depends on, so it shows the value saved in the file.</span>
+            </div>
+          )}
           {editing === null && engine.cell?.validation?.prompt && (
             <div className="sg-prompt" role="tooltip" style={{ left: curX, top: curY + curH + 4 }}>
               {engine.cell.validation.promptTitle && <strong>{engine.cell.validation.promptTitle}</strong>}

@@ -1749,3 +1749,115 @@ fn formulas_that_give_dates_show_and_save_as_dates() {
     v.set_input(0, CellRef::new(0, 1), "=A1-100000");
     assert_eq!(v.export_csv().unwrap().unwrap(), b"\xef\xbb\xbf2026-03-15,-53904\r\n");
 }
+
+/// A one-sheet workbook whose `sheetData` is `rows`, as Excel saves it: formulas with results.
+fn workbook_with(rows: &str) -> Vec<u8> {
+    let bytes = SheetsView::blank(Kind::Sheets).save().unwrap();
+    let mut package = Package::read(&bytes).unwrap();
+    let source = format!(r#"<worksheet xmlns="{}"><sheetData>{rows}</sheetData></worksheet>"#, ns::X);
+    package.replace("xl/worksheets/sheet1.xml", source.into_bytes()).unwrap();
+    package.to_bytes().unwrap()
+}
+
+fn number(view: &SheetsView, at: &str) -> Value {
+    view.sheets()[0].value(CellRef::parse(at).unwrap()).clone()
+}
+
+#[test]
+fn a_formula_writan_cannot_work_out_keeps_excels_result_and_so_do_its_readers() {
+    // B1 calls a function Writan doesn't have; C1 reads it; D1 reads only A1; E1 catches B1's
+    // error, which in Excel there isn't; F1 looks it up.
+    let bytes = workbook_with(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>NOPE(A1)</f><v>42</v></c><c r="C1"><f>B1*2</f><v>84</v></c><c r="D1"><f>A1+1</f><v>2</v></c><c r="E1"><f>IFERROR(NOPE(A1),0)</f><v>7</v></c><c r="F1"><f>VLOOKUP(42,B1:C1,2,FALSE)</f><v>84</v></c></row>"#,
+    );
+    let mut view = SheetsView::open(&bytes, "model.xlsx").unwrap();
+    view.set_now(46000.5);
+    assert!(!view.kept(0, CellRef::parse("B1").unwrap()), "nothing is marked before anything is worked out");
+
+    view.set_input(0, CellRef::parse("A1").unwrap(), "5");
+    assert_eq!(number(&view, "B1"), Value::Number(42.0), "keeps Excel's result, not #NAME?");
+    assert_eq!(number(&view, "C1"), Value::Number(84.0), "a reader keeps its result too");
+    assert_eq!(number(&view, "D1"), Value::Number(6.0), "a formula Writan can work out is worked out");
+    assert_eq!(number(&view, "E1"), Value::Number(7.0), "IFERROR doesn't turn the missing function into 0");
+    assert_eq!(number(&view, "F1"), Value::Number(84.0), "a lookup through a kept cell keeps its result");
+    for at in ["B1", "C1", "E1", "F1"] {
+        assert!(view.kept(0, CellRef::parse(at).unwrap()), "{at} is marked");
+        assert!(view.cell_info(0, CellRef::parse(at).unwrap()).kept);
+    }
+    assert!(!view.kept(0, CellRef::parse("D1").unwrap()));
+    assert!(!view.cell_info(0, CellRef::parse("D1").unwrap()).kept);
+
+    // Saved, the file keeps Excel's results and asks Excel to work everything out on open.
+    let saved = view.save().unwrap();
+    let sheet = sheet_xml(&saved, "xl/worksheets/sheet1.xml");
+    assert!(sheet.contains(r#"<c r="B1"><f>NOPE(A1)</f><v>42</v></c>"#), "{sheet}");
+    assert!(sheet.contains(r#"<c r="C1"><f>B1*2</f><v>84</v></c>"#), "{sheet}");
+    let workbook = sheet_xml(&saved, "xl/workbook.xml");
+    assert!(workbook.contains(r#"fullCalcOnLoad="1""#), "{workbook}");
+
+    // Undone, every result is the file's again.
+    assert!(view.undo());
+    for (at, n) in [("A1", 1.0), ("B1", 42.0), ("C1", 84.0), ("D1", 2.0), ("E1", 7.0), ("F1", 84.0)] {
+        assert_eq!(number(&view, at), Value::Number(n), "{at} after undo");
+    }
+}
+
+#[test]
+fn a_workbook_writan_works_out_whole_is_saved_without_asking_excel_to_recalculate() {
+    let bytes = workbook_with(r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>A1*2</f><v>2</v></c></row>"#);
+    let mut view = SheetsView::open(&bytes, "plain.xlsx").unwrap();
+    view.set_input(0, CellRef::parse("A1").unwrap(), "4");
+    assert_eq!(number(&view, "B1"), Value::Number(8.0));
+    assert!(!sheet_xml(&view.save().unwrap(), "xl/workbook.xml").contains("fullCalcOnLoad"));
+}
+
+#[test]
+fn a_formula_writan_cannot_read_keeps_its_result() {
+    // Excel wrote it, so a formula Writan can't parse keeps Excel's result.
+    let bytes = workbook_with(
+        r#"<row r="1"><c r="A1"><v>3</v></c><c r="B1"><f>SUM(A1:A2)+)</f><v>9</v></c><c r="C1"><f>B1+A1</f><v>12</v></c></row>"#,
+    );
+    let mut view = SheetsView::open(&bytes, "unread.xlsx").unwrap();
+    view.set_input(0, CellRef::parse("A1").unwrap(), "4");
+    assert_eq!(number(&view, "B1"), Value::Number(9.0));
+    assert_eq!(number(&view, "C1"), Value::Number(12.0));
+    assert!(view.kept(0, CellRef::parse("C1").unwrap()));
+}
+
+#[test]
+fn a_new_formula_with_a_missing_function_still_shows_name_error() {
+    let mut view = SheetsView::blank(Kind::Sheets);
+    view.set_input(0, CellRef::new(0, 0), "=NOPE(1)");
+    view.set_input(0, CellRef::new(0, 1), "=A1+1");
+    assert_eq!(number(&view, "A1"), Value::Error("#NAME?".into()), "there is no stored result to keep");
+    assert_eq!(number(&view, "B1"), Value::Error("#NAME?".into()));
+    assert!(view.kept(0, CellRef::new(0, 0)), "marked all the same: Writan can't work it out");
+}
+
+#[test]
+fn recalculating_a_document_keeps_results_writan_cannot_work_out() {
+    let bytes = workbook_with(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>NOPE(A1)</f><v>42</v></c><c r="C1"><f>B1*2</f><v>84</v></c><c r="D1"><f>A1+1</f><v>5</v></c></row>"#,
+    );
+    let mut doc = office_core::Compiler::new().with_layer(crate::Sheets).read(&bytes, Some("book.xlsx")).unwrap();
+    let report = crate::recalculate_with_report(&mut doc, None);
+    let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+    assert_eq!(sheets[0].value(CellRef::parse("B1").unwrap()), &Value::Number(42.0));
+    assert_eq!(sheets[0].value(CellRef::parse("C1").unwrap()), &Value::Number(84.0));
+    assert_eq!(sheets[0].value(CellRef::parse("D1").unwrap()), &Value::Number(2.0));
+    assert_eq!(report.kept, vec![(0, CellRef::parse("B1").unwrap()), (0, CellRef::parse("C1").unwrap())]);
+    assert!(crate::excel(&doc).unwrap().recalc_on_open);
+}
+
+#[test]
+fn a_kept_formula_has_a_corner_mark() {
+    let bytes = workbook_with(r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>NOPE(A1)</f><v>42</v></c></row>"#);
+    let mut view = SheetsView::open(&bytes, "mark.xlsx").unwrap();
+    let mut host = FixedMeasurer::default();
+    let marks = |view: &mut SheetsView, host: &mut FixedMeasurer| {
+        view.paint(host, 0, 0, 5, 0, 5).items.iter().filter(|i| matches!(i, Item::Path { fill: Some(f), .. } if f == KEPT_MARK)).count()
+    };
+    assert_eq!(marks(&mut view, &mut host), 0);
+    view.set_input(0, CellRef::parse("A1").unwrap(), "2");
+    assert_eq!(marks(&mut view, &mut host), 1);
+}

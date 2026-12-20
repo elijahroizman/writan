@@ -66,6 +66,9 @@ pub struct Excel {
     pub styles: StyleSheet,
     pub date_system: DateSystem,
     pub names: Vec<DefinedName>,
+    /// Some formulas keep the result the file had because Writan can't work them out: saving
+    /// tells Excel to work out every formula again when it opens the file (`fullCalcOnLoad`).
+    pub recalc_on_open: bool,
 }
 
 /// A defined name: `TaxRate` for `Settings!$B$2`.
@@ -81,7 +84,7 @@ pub struct DefinedName {
 
 impl Default for Excel {
     fn default() -> Excel {
-        Excel { styles: StyleSheet::new_default(), date_system: DateSystem::default(), names: Vec::new() }
+        Excel { styles: StyleSheet::new_default(), date_system: DateSystem::default(), names: Vec::new(), recalc_on_open: false }
     }
 }
 
@@ -125,7 +128,7 @@ impl Layer for Sheets {
                 }
             }
         }
-        doc.extensions.insert(Excel { styles: styles.unwrap_or_else(StyleSheet::new_default), date_system, names });
+        doc.extensions.insert(Excel { styles: styles.unwrap_or_else(StyleSheet::new_default), date_system, names, recalc_on_open: false });
         if doc.kind == Kind::Csv {
             format_csv_fields(doc);
         }
@@ -183,7 +186,11 @@ impl Layer for Sheets {
         if let Some(excel) = doc.extensions.get::<Excel>() {
             excel.styles.write(package)?;
         }
-        write_sizes(doc, package)
+        write_sizes(doc, package)?;
+        if excel(doc).is_some_and(|x| x.recalc_on_open) {
+            write_full_calc(package)?;
+        }
+        Ok(())
     }
 }
 
@@ -282,6 +289,22 @@ fn write_sizes(doc: &Document, pkg: &mut Package) -> Result<()> {
     } else {
         workbook.root.remove_children(ns::X, "definedNames");
     }
+    let media = pkg.content_type(&main).unwrap_or("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml").to_string();
+    pkg.put_xml(&main, &workbook, &media);
+    Ok(())
+}
+
+/// Asks Excel to work out every formula when it opens the file, as some results in it are the
+/// ones the file had before Writan changed the cells they depend on.
+fn write_full_calc(pkg: &mut Package) -> Result<()> {
+    let main = pkg.main_part()?;
+    let mut workbook = pkg.xml(&main)?;
+    let mut calc = workbook.root.child(ns::X, "calcPr").cloned().unwrap_or_else(|| Element::new(ns::X, "calcPr"));
+    if calc.attr("fullCalcOnLoad").and_then(parse_bool) == Some(true) {
+        return Ok(());
+    }
+    calc.set_attr("", "fullCalcOnLoad", "1");
+    workbook.root.place(calc, WORKBOOK_ORDER);
     let media = pkg.content_type(&main).unwrap_or("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml").to_string();
     pkg.put_xml(&main, &workbook, &media);
     Ok(())
@@ -404,6 +427,32 @@ pub fn formula(doc: &Document, sheet_index: usize, at: CellRef) -> Option<String
     None
 }
 
+/// Every formula on a sheet, shared ones included, with its cell: [`formula`] for a whole
+/// sheet, reading each shared group once.
+pub fn sheet_formulas(doc: &Document, sheet_index: usize) -> Vec<(CellRef, String)> {
+    let Some(s) = sheet(doc, sheet_index) else { return Vec::new() };
+    let mut reader = SheetFormulas::new(s);
+    let mut out = Vec::new();
+    for row in &s.rows {
+        for c in &row.cells {
+            let at = CellRef::new(row.index, c.col);
+            if let Some(text) = reader.read(at, c) {
+                out.push((at, text));
+            }
+        }
+    }
+    out
+}
+
+/// A formula as the evaluator takes it. One Writan can't read (Excel wrote it, so the syntax
+/// is new to Writan) is a call to a function no one has, so it keeps its stored result.
+pub(crate) fn parse_formula(text: &str) -> Expr {
+    formula::parse(text).unwrap_or_else(|_| Expr::Call(UNREADABLE.into(), Vec::new()))
+}
+
+/// The function an unreadable formula calls: no real function has a name with a space.
+pub(crate) const UNREADABLE: &str = "UNREADABLE FORMULA";
+
 pub(crate) struct SheetFormulas<'a> {
     sheet: &'a Sheet,
     leaders: Option<HashMap<&'a str, (CellRef, &'a str)>>,
@@ -448,26 +497,38 @@ pub struct Recalculation {
     pub formulas: usize,
     /// The formulas found in a circular reference (sheet index and cell), in sheet order.
     pub circular: Vec<(usize, CellRef)>,
+    /// The formulas that kept the result stored in the file, because they use something Writan
+    /// can't work out or read a formula that does (sheet index and cell), in sheet order.
+    pub kept: Vec<(usize, CellRef)>,
 }
 
 /// Works out every formula in the workbook again and puts the results in the cells, as Excel
 /// does when it recalculates. `now` (a serial number) is what NOW() and TODAY() give; without
-/// one they're #N/A. A formula in a circular reference comes to 0, as in Excel. Returns how
-/// many formulas there were.
+/// one they're #N/A. A formula in a circular reference comes to 0, as in Excel. A formula
+/// Writan can't work out, and every formula that reads one, keeps the result stored in the
+/// file, and the workbook is marked for Excel to work it out on open. Returns how many
+/// formulas there were.
 pub fn recalculate(doc: &mut Document, now: Option<f64>) -> usize {
     recalculate_with_report(doc, now).formulas
 }
 
 /// [`recalculate`], also saying which formulas are in a circular reference.
 pub fn recalculate_with_report(doc: &mut Document, now: Option<f64>) -> Recalculation {
-    calculate(doc, now, |_| true)
+    calculate(doc, now, true, |_| true)
+}
+
+/// [`recalculate_with_report`] for checking the evaluator: every formula's result replaces the
+/// stored one, even where Writan can't work the formula out.
+#[doc(hidden)]
+pub fn recalculate_raw(doc: &mut Document, now: Option<f64>) -> Recalculation {
+    calculate(doc, now, false, |_| true)
 }
 
 /// Works out only the formulas that have no result yet, as a file written by a library
 /// without a calculation engine (openpyxl) has them; every other formula keeps the result
 /// Excel stored for it. Returns how many formulas were worked out.
 pub fn calculate_uncached(doc: &mut Document, now: Option<f64>) -> usize {
-    calculate(doc, now, uncached).formulas
+    calculate(doc, now, true, uncached).formulas
 }
 
 /// Whether a formula cell has no stored result. An empty `v` under `t="str"` may be a real
@@ -477,30 +538,30 @@ fn uncached(cell: &SheetCell) -> bool {
     cell.value.is_empty()
 }
 
-fn calculate(doc: &mut Document, now: Option<f64>, include: impl Fn(&SheetCell) -> bool) -> Recalculation {
-    let (results, circular) = evaluate(doc, now, include);
-    let formulas = results.len();
+fn calculate(doc: &mut Document, now: Option<f64>, keep_stored: bool, include: impl Fn(&SheetCell) -> bool) -> Recalculation {
+    let (formulas, ev) = evaluate(doc, now, keep_stored, include);
     if let Body::Workbook { sheets } = &mut doc.body {
-        for ((s, r, c), value) in results {
+        for ((s, r, c), value) in ev.results {
             let cell = sheets[s].cell_mut(CellRef::new(r, c));
             if cell.value != value {
                 cell.value = value;
             }
         }
     }
-    Recalculation { formulas, circular }
+    if keep_stored && !ev.kept.is_empty() {
+        excel_mut(doc).recalc_on_open = true;
+    }
+    let kept = ev.kept.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect();
+    Recalculation { formulas, circular: ev.circular, kept }
 }
 
 /// The formulas in a circular reference (sheet index and cell), in sheet order, found by
 /// working the workbook out without changing it.
 pub fn circular_references(doc: &Document, now: Option<f64>) -> Vec<(usize, CellRef)> {
-    evaluate(doc, now, |_| true).1
+    evaluate(doc, now, true, |_| true).1.circular
 }
 
 pub(crate) type CellKey = (usize, u32, u32);
-
-/// Every formula's result, and the formulas in a circular reference (see [`evaluate`]).
-type Evaluated = (Vec<(CellKey, Value)>, Vec<(usize, CellRef)>);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum LookupKey {
@@ -526,6 +587,8 @@ struct LookupIndex {
     map: FxHashMap<LookupKey, usize>,
     deps: Vec<CellKey>,
     first_err: Option<(usize, &'static str)>,
+    /// A cell in the range keeps its stored result, so whatever uses the index does too.
+    kept: bool,
 }
 
 type CritRangeKey = (usize, u32, u32, u32, u32);
@@ -542,6 +605,7 @@ struct CritBucket {
 struct SumMemoEntry {
     result: (u64, f64, usize),
     deps: Vec<CellKey>,
+    kept: bool,
 }
 
 /// Criterion-side index for COUNTIF/SUMIF/AVERAGEIF: stores only criterion-range positions and
@@ -551,6 +615,7 @@ struct CritIndex {
     positions: FxHashMap<LookupKey, CritBucket>,
     deps: Vec<CellKey>,
     sum_memo: FxHashMap<(CritRangeKey, LookupKey), SumMemoEntry>,
+    kept: bool,
 }
 
 /// Whether a single cell holds a formula (either in `formula` or as a shared-formula `<f/>` origin).
@@ -580,7 +645,7 @@ pub(crate) fn open_evaluate_with_engine(doc: &mut Document, now: Option<f64>) ->
     let circular = if engine.may_have_cycles() {
         let mut all_keys: Vec<CellKey> = engine.parsed.keys().copied().collect();
         all_keys.sort_unstable();
-        evaluate_parsed(doc, now, &engine.parsed, &all_keys, Some(&engine.tables)).1
+        evaluate_parsed(doc, now, &engine.parsed, &all_keys, Some(&engine.tables))
     } else {
         Vec::new()
     };
@@ -606,66 +671,80 @@ pub(crate) fn open_evaluate_with_engine(doc: &mut Document, now: Option<f64>) ->
 }
 
 /// Works out the formulas of the cells `include` picks; the rest keep their stored results.
-fn evaluate(doc: &Document, now: Option<f64>, include: impl Fn(&SheetCell) -> bool) -> Evaluated {
-    let Body::Workbook { sheets } = &doc.body else { return (Vec::new(), Vec::new()) };
+/// Returns how many formulas were worked out, and what came of them.
+fn evaluate(doc: &Document, now: Option<f64>, keep_stored: bool, include: impl Fn(&SheetCell) -> bool) -> (usize, SubsetEval) {
+    let Body::Workbook { sheets } = &doc.body else { return (0, SubsetEval::default()) };
     let mut formulas: FxHashMap<CellKey, Rc<Expr>> = FxHashMap::default();
     for (si, s) in sheets.iter().enumerate() {
         let mut reader = SheetFormulas::new(s);
         for row in &s.rows {
             for c in row.cells.iter().filter(|c| include(c)) {
                 if let Some(text) = reader.read_cow(CellRef::new(row.index, c.col), c) {
-                    let expr = formula::parse(&text).unwrap_or(Expr::Error("#NAME?".into()));
-                    formulas.insert((si, row.index, c.col), Rc::new(expr));
+                    formulas.insert((si, row.index, c.col), Rc::new(parse_formula(&text)));
                 }
             }
         }
     }
     if formulas.is_empty() {
-        return (Vec::new(), Vec::new());
+        return (0, SubsetEval::default());
     }
     let mut keys: Vec<CellKey> = formulas.keys().copied().collect();
     keys.sort_unstable();
-    evaluate_parsed(doc, now, &formulas, &keys, None)
+    let known = Known { keep_stored, ..Known::default() };
+    (keys.len(), evaluate_subset(doc, now, &formulas, &keys, known))
 }
 
+#[derive(Default)]
 pub(crate) struct SubsetEval {
+    /// Each formula's result, for the cell. A formula that keeps its stored result has none.
     pub(crate) results: Vec<(CellKey, Value)>,
     pub(crate) circular: Vec<(usize, CellRef)>,
     pub(crate) saw_cycle: bool,
     pub(crate) empties: Vec<CellKey>,
     pub(crate) resolved_zeros: Vec<(CellKey, bool)>,
+    /// The formulas worked out that use something Writan can't work out, or read a formula
+    /// that does, in key order. Their cells keep the result stored in the file.
+    pub(crate) kept: Vec<CellKey>,
 }
 
+/// What a pass knows of the formulas it doesn't work out, and how it treats their results.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Known<'a> {
+    /// When set, only these formulas are worked out; every other formula reads its stored
+    /// result (`V::Empty` if in `empty_results`, or worked out if in `unverified_zeros`).
+    pub(crate) active_subset: Option<&'a FxHashSet<CellKey>>,
+    pub(crate) empty_results: Option<&'a FxHashSet<CellKey>>,
+    pub(crate) unverified_zeros: Option<&'a FxHashSet<CellKey>>,
+    /// Formulas outside the pass that kept a stored result: reading one keeps the reader's too.
+    pub(crate) kept: Option<&'a FxHashSet<CellKey>>,
+    pub(crate) tables: Option<&'a [Table]>,
+    /// Whether a formula Writan can't work out keeps its stored result rather than the guess.
+    pub(crate) keep_stored: bool,
+}
+
+/// The formulas in a circular reference among `keys`, worked out without keeping any result.
 pub(crate) fn evaluate_parsed(
     doc: &Document,
     now: Option<f64>,
     formulas: &FxHashMap<CellKey, Rc<Expr>>,
     keys: &[CellKey],
     tables_cached: Option<&[Table]>,
-) -> Evaluated {
-    let ev = evaluate_subset(doc, now, formulas, keys, None, None, None, tables_cached);
-    (ev.results, ev.circular)
+) -> Vec<(usize, CellRef)> {
+    evaluate_subset(doc, now, formulas, keys, Known { tables: tables_cached, keep_stored: true, ..Known::default() }).circular
 }
 
-/// Evaluates `keys` using `formulas`. When `active_subset` is `Some(set)`, formulas outside `set`
-/// read their stored cached value directly from `doc` without re-evaluating (returning `V::Empty`
-/// if present in `empty_results`, or lazily evaluating if present in `unverified_zeros`).
-#[allow(clippy::too_many_arguments)]
+/// Evaluates `keys` using `formulas`, as `known` says.
 pub(crate) fn evaluate_subset(
     doc: &Document,
     now: Option<f64>,
     formulas: &FxHashMap<CellKey, Rc<Expr>>,
     keys: &[CellKey],
-    active_subset: Option<&FxHashSet<CellKey>>,
-    empty_results: Option<&FxHashSet<CellKey>>,
-    unverified_zeros: Option<&FxHashSet<CellKey>>,
-    tables_cached: Option<&[Table]>,
+    known: Known<'_>,
 ) -> SubsetEval {
-    let empty_eval =
-        || SubsetEval { results: Vec::new(), circular: Vec::new(), saw_cycle: false, empties: Vec::new(), resolved_zeros: Vec::new() };
-    let Body::Workbook { sheets } = &doc.body else { return empty_eval() };
+    let Known { active_subset, empty_results, unverified_zeros, kept: kept_before, tables: tables_cached, keep_stored } = known;
+    let Body::Workbook { sheets } = &doc.body else { return SubsetEval::default() };
     if keys.is_empty() {
-        return empty_eval();
+        return SubsetEval::default();
     }
     let owned_tables;
     let tables: &[Table] = match tables_cached {
@@ -694,6 +773,9 @@ pub(crate) fn evaluate_subset(
         active_subset,
         empty_results,
         unverified_zeros,
+        kept_before,
+        kept: FxHashSet::default(),
+        keep_stored,
         done: FxHashMap::with_capacity_and_hasher(keys.len(), FxBuildHasher),
         working: FxHashSet::default(),
         path: Vec::new(),
@@ -717,6 +799,7 @@ pub(crate) fn evaluate_subset(
     let mut circular: FxHashSet<CellKey> = FxHashSet::default();
     if saw_cycle {
         book.done.clear();
+        book.kept.clear();
         book.reads.clear();
         book.lookup_caches.clear();
         book.lookup_seen.clear();
@@ -732,6 +815,7 @@ pub(crate) fn evaluate_subset(
             }
             circular.extend(found);
             book.done = circular.iter().map(|&k| (k, V::Num(0.0))).collect();
+            book.kept.clear();
             book.reads.clear();
             book.lookup_caches.clear();
             book.lookup_seen.clear();
@@ -742,9 +826,17 @@ pub(crate) fn evaluate_subset(
         }
     }
     let mut empties = Vec::new();
+    let mut kept = Vec::new();
     let results = keys
         .iter()
-        .map(|k| {
+        .filter_map(|k| {
+            // A circular formula is 0 whatever it reads.
+            if book.kept.contains(k) && !circular.contains(k) {
+                kept.push(*k);
+                if book.keeps_stored(k) {
+                    return None;
+                }
+            }
             let val = match book.done.get(k) {
                 Some(V::Empty) => {
                     empties.push(*k);
@@ -753,7 +845,7 @@ pub(crate) fn evaluate_subset(
                 Some(v) => v.to_value(),
                 None => Value::Number(0.0),
             };
-            (*k, val)
+            Some((*k, val))
         })
         .collect();
     let mut resolved_zeros = Vec::new();
@@ -772,6 +864,7 @@ pub(crate) fn evaluate_subset(
         saw_cycle,
         empties,
         resolved_zeros,
+        kept,
     }
 }
 
@@ -887,6 +980,13 @@ struct Workbook<'a> {
     /// Reopened formula cells with stored `0.0` whose true `V::Empty` vs `V::Num(0.0)` type hasn't
     /// been verified yet; evaluated on demand when read by an active formula.
     unverified_zeros: Option<&'a FxHashSet<CellKey>>,
+    /// Formulas outside this pass that kept their stored result.
+    kept_before: Option<&'a FxHashSet<CellKey>>,
+    /// Formulas in this pass that use something Writan can't work out, or read a formula that
+    /// does or that is in `kept_before`.
+    kept: FxHashSet<CellKey>,
+    /// Whether a formula in `kept` gives its stored result (when it has one) rather than the guess.
+    keep_stored: bool,
     done: FxHashMap<CellKey, V>,
     working: FxHashSet<CellKey>,
     /// The formulas being worked out, outermost first.
@@ -941,6 +1041,24 @@ impl Workbook<'_> {
             && self.active_subset.is_none_or(|sub| sub.contains(key) || self.unverified_zeros.is_some_and(|uz| uz.contains(key)))
     }
 
+    /// Marks the formula being worked out as keeping its stored result.
+    fn keep_reader(&mut self) {
+        if let Some(&from) = self.path.last() {
+            self.kept.insert(from);
+        }
+    }
+
+    /// Whether the formula at `key` keeps its stored result, in this pass or from before it.
+    #[inline]
+    fn is_kept(&self, key: &CellKey) -> bool {
+        (!self.kept.is_empty() && self.kept.contains(key)) || self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(key))
+    }
+
+    /// Whether a kept formula's cell shows its stored result: it has one, and the pass keeps them.
+    fn keeps_stored(&self, key: &CellKey) -> bool {
+        self.keep_stored && !self.sheets[key.0].value(CellRef::new(key.1, key.2)).is_empty()
+    }
+
     #[inline]
     fn stored_v(&self, s: usize, r: u32, c: u32) -> V {
         if self.empty_results.is_some_and(|e| e.contains(&(s, r, c))) {
@@ -955,6 +1073,9 @@ impl Workbook<'_> {
         let is_unverified_zero =
             self.active_subset.is_some_and(|sub| !sub.contains(&key)) && self.unverified_zeros.is_some_and(|uz| uz.contains(&key));
         if self.active_subset.is_some_and(|sub| !sub.contains(&key)) && !is_unverified_zero {
+            if self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(&key)) {
+                self.keep_reader();
+            }
             return self.stored_v(s, r, c);
         }
         let Some(expr) = self.formulas.get(&key) else {
@@ -966,7 +1087,11 @@ impl Workbook<'_> {
             }
         }
         if let Some(v) = self.done.get(&key) {
-            return v.clone();
+            let v = v.clone();
+            if !self.kept.is_empty() && self.kept.contains(&key) {
+                self.keep_reader();
+            }
+            return v;
         }
         if self.deep.is_some() {
             return V::Empty;
@@ -1004,6 +1129,18 @@ impl Workbook<'_> {
                 V::Empty
             } else {
                 V::Num(0.0)
+            }
+        } else {
+            v
+        };
+        // A formula Writan can't work out gives what the file says it came to, and so does
+        // every formula that reads it: a guess would spread.
+        let v = if !self.kept.is_empty() && self.kept.contains(&key) {
+            self.keep_reader();
+            if self.keeps_stored(&key) {
+                self.stored_v(s, r, c)
+            } else {
+                v
             }
         } else {
             v
@@ -1051,6 +1188,10 @@ impl Book for Workbook<'_> {
         self.now
     }
 
+    fn unsupported(&mut self) {
+        self.keep_reader();
+    }
+
     fn visit_range(
         &mut self,
         sheet: Option<&str>,
@@ -1082,10 +1223,15 @@ impl Book for Workbook<'_> {
                 let is_formula = self.is_active_formula(&(si, r_idx, col));
                 let v = if is_formula {
                     self.value(si, r_idx, col)
-                } else if self.empty_results.is_some_and(|e| e.contains(&(si, r_idx, col))) {
-                    V::Empty
                 } else {
-                    V::from_value(&self.sheets[si].rows[ri].cells[ci].value)
+                    if self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(&(si, r_idx, col))) {
+                        self.keep_reader();
+                    }
+                    if self.empty_results.is_some_and(|e| e.contains(&(si, r_idx, col))) {
+                        V::Empty
+                    } else {
+                        V::from_value(&self.sheets[si].rows[ri].cells[ci].value)
+                    }
                 };
                 visited += 1;
                 if let Err(e) = visit(r_idx, col, v) {
@@ -1131,6 +1277,7 @@ impl Book for Workbook<'_> {
             let mut deps = Vec::new();
             let mut hit_working = false;
             let mut first_err: Option<(usize, &'static str)> = None;
+            let mut kept = false;
             // Sheets are sparse, so even a full column is scanned through its stored cells. Blank
             // slots all have the same lookup key; only the first can ever be found, as `or_insert`
             // keeps the earliest match.
@@ -1165,6 +1312,7 @@ impl Book for Workbook<'_> {
                             deps.push((si, r0, cc));
                         }
                         let v = self.value(si, r0, cc);
+                        kept |= self.is_kept(&(si, r0, cc));
                         if let V::Err(e) = v {
                             if first_err.is_none() {
                                 first_err = Some((i, e));
@@ -1194,6 +1342,7 @@ impl Book for Workbook<'_> {
                             deps.push((si, rr, c0));
                         }
                         let v = self.value(si, rr, c0);
+                        kept |= self.is_kept(&(si, rr, c0));
                         if let V::Err(e) = v {
                             if first_err.is_none() {
                                 first_err = Some((i, e));
@@ -1238,10 +1387,13 @@ impl Book for Workbook<'_> {
             // down a sheet scan sparsely instead of accumulating overlapping copies.
             if (entries <= 4096 || repeated) && fits {
                 self.lookup_entries += entries;
-                self.lookup_caches.insert(cache_key, LookupIndex { map, deps, first_err });
+                self.lookup_caches.insert(cache_key, LookupIndex { map, deps, first_err, kept });
             } else {
                 return Some(answer(&map, first_err));
             }
+        }
+        if self.lookup_caches[&cache_key].kept {
+            self.keep_reader();
         }
         let index = &self.lookup_caches[&cache_key];
         if self.record_reads && !index.deps.is_empty() {
@@ -1290,6 +1442,7 @@ impl Book for Workbook<'_> {
             let mut deps = Vec::new();
             let mut hit_working = false;
             let mut stored_offsets = 0usize;
+            let mut kept = false;
 
             let row_len = self.sheets[csi].rows.len();
             let mut ri = self.sheets[csi].rows.partition_point(|row| row.index < cr0);
@@ -1315,6 +1468,10 @@ impl Book for Workbook<'_> {
                     } else {
                         self.stored_v(csi, rr, cc)
                     };
+                    if self.is_kept(&ckey) {
+                        kept = true;
+                        self.keep_reader();
+                    }
                     if let Some(item_key) = LookupKey::from_v(&cv) {
                         if item_key != LookupKey::Empty {
                             let entry = positions.entry(item_key).or_insert_with(|| CritBucket {
@@ -1342,10 +1499,13 @@ impl Book for Workbook<'_> {
             let fits = entries <= MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries);
             if fits {
                 self.lookup_entries += entries;
-                self.eq_agg_caches.insert(cache_key, CritIndex { positions, deps, sum_memo: FxHashMap::default() });
+                self.eq_agg_caches.insert(cache_key, CritIndex { positions, deps, sum_memo: FxHashMap::default(), kept });
             } else {
                 return Some(Ok(self.sum_matching_offsets(positions.get(&lk), resolved_sum)));
             }
+        }
+        if self.eq_agg_caches[&cache_key].kept {
+            self.keep_reader();
         }
         if self.record_reads {
             if let Some(&from) = self.path.last() {
@@ -1367,12 +1527,15 @@ impl Book for Workbook<'_> {
             Some(sum_key @ (vsi, vr0, vr1, vc0, vc1)) => {
                 let memo_key = (sum_key, lk.clone());
                 if let Some(memo) = self.eq_agg_caches[&cache_key].sum_memo.get(&memo_key) {
-                    let result = memo.result;
+                    let (result, kept) = (memo.result, memo.kept);
                     if self.record_reads && !memo.deps.is_empty() {
                         if let Some(&from) = self.path.last() {
                             let deps = memo.deps.clone();
                             self.reads.entry(from).or_default().extend(deps);
                         }
+                    }
+                    if kept {
+                        self.keep_reader();
                     }
                     return Some(Ok(result));
                 }
@@ -1385,6 +1548,7 @@ impl Book for Workbook<'_> {
                 let mut num_count = 0usize;
                 let mut hit_working = false;
                 let mut sum_deps = Vec::new();
+                let mut kept = false;
                 for (dr, dc) in offsets {
                     let tr = vr0 + dr;
                     let tc = vc0 + dc;
@@ -1400,6 +1564,7 @@ impl Book for Workbook<'_> {
                             sum += n;
                             num_count += 1;
                         }
+                        kept |= self.is_kept(&skey);
                     }
                 }
                 let result = (count, sum, num_count);
@@ -1408,7 +1573,7 @@ impl Book for Workbook<'_> {
                     if cost <= MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries) {
                         self.lookup_entries += cost;
                         if let Some(idx) = self.eq_agg_caches.get_mut(&cache_key) {
-                            idx.sum_memo.insert(memo_key, SumMemoEntry { result, deps: sum_deps });
+                            idx.sum_memo.insert(memo_key, SumMemoEntry { result, deps: sum_deps, kept });
                         }
                     }
                 }
