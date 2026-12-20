@@ -539,13 +539,18 @@ fn write_picture(frame: &Frame, image: &Image, id: u32, ctx: &mut PartCtx, out: 
     let mut el = match origin_as(&frame.origin, ns::P, "pic") {
         Some(o) if o.child(ns::P, "nvPicPr").is_some() => o,
         // A picture put in this session has no XML of its own until it's saved: an edit such as a
-        // crop waits in a bare `p:pic`, and goes into the full picture here.
+        // crop waits in a bare `p:pic`, and goes into the full picture here, with anything else
+        // the bare one has.
         Some(o) => {
             let mut el = template();
-            if let Some(edited) = o.child(ns::P, "blipFill") {
-                let fill = el.child_or_insert(ns::P, "blipFill");
-                for c in edited.elements().filter(|c| !c.is(ns::A, "blip")) {
-                    fill.place(c.clone(), crate::formats::dml::BLIP_FILL);
+            for c in o.elements() {
+                if c.is(ns::P, "blipFill") {
+                    let fill = el.child_or_insert(ns::P, "blipFill");
+                    for c in c.elements().filter(|c| !c.is(ns::A, "blip")) {
+                        fill.place(c.clone(), crate::formats::dml::BLIP_FILL);
+                    }
+                } else {
+                    el.place(c.clone(), PIC);
                 }
             }
             el

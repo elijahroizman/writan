@@ -2210,7 +2210,9 @@ fn a_deck_saved_with_pictures_out_of_order_is_put_right_on_the_next_save() {
         assert_pictures_in_schema_order(saved);
         assert_eq!(crop(saved, &mut host), Some([0.0, 0.0, 0.30705, 0.0]), "the crop stays");
         // Every slide whose pictures were in order is kept byte for byte.
-        for ((part, was), (_, now)) in before.iter().zip(slides(saved)) {
+        let after = slides(saved);
+        assert_eq!(before.iter().map(|(p, _)| p).collect::<Vec<_>>(), after.iter().map(|(p, _)| p).collect::<Vec<_>>());
+        for ((part, was), (_, now)) in before.iter().zip(after) {
             if part != broken && (saved == &untouched || part != v.slides()[0].part.as_deref().unwrap()) {
                 assert!(was == &now, "{part} changed");
             }
