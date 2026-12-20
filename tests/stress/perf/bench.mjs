@@ -923,21 +923,16 @@ try {
       const { activeId } = window.__workspace.useWorkspace.getState()
       const e = window.__sheets
       e.run({ cmd: 'input', sheet: 0, row: 0, col: 0, text: 'New|draft' })
-      window.__fake.savePath = '/draft.md'
-      const save = await window.__perfProbe.measure(() => convert.convertAndDeliver(activeId, 'md', 'save'))
-      const bytes = window.__fake.files.get('/draft.md')
-      const text = new TextDecoder().decode(bytes)
-      if (!save.result || !text.startsWith('| New\\|draft | 99 |') || !text.endsWith(`| ${e.geometryOf(0).info.content[0] * 97 + 20} |\n`)) {
-        throw new Error('Markdown export lost the edited first cell or the last row')
-      }
       let copied
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (s) => { copied = s } } })
       const copy = await window.__perfProbe.measure(() => convert.copyTabAsMarkdown(activeId))
-      if (copied !== text) throw new Error('Copied and saved Markdown differ')
-      return { exportMs: save.ms, copyMs: copy.ms, outputBytes: bytes.length, save: save.mainThread, copy: copy.mainThread }
+      if (!copied?.startsWith('| New\\|draft | 99 |') || !copied.endsWith(`| ${e.geometryOf(0).info.content[0] * 97 + 20} |\n`)) {
+        throw new Error('Copy as Markdown lost the edited first cell or the last row')
+      }
+      return { copyMs: copy.ms, outputBytes: copied.length, copy: copy.mainThread }
     })
-    const { save, copy, ...metrics } = stats
-    console.log(JSON.stringify({ type, file, appMs, ...metrics, mainThread: summarizeMainThread({ save, copy }), errors: logs, failures }, null, 2))
+    const { copy, ...metrics } = stats
+    console.log(JSON.stringify({ type, file, appMs, ...metrics, mainThread: summarizeMainThread({ copy }), errors: logs, failures }, null, 2))
   } else if (type === 'xlsx-csv') {
     const file = target ?? `${root}generated/normal-sheet.xlsx`
     await open(page, file)
@@ -1240,33 +1235,6 @@ try {
     })
     console.log(JSON.stringify({ type, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
-  } else if (type === 'office-text') {
-    const file = target ?? `${root}generated/normal-document.docx`
-    const slides = file.endsWith('.pptx')
-    const normalDeck = file.endsWith('normal-deck.pptx')
-    await open(page, file)
-    await page.waitForSelector(slides ? '.sc-slide .slide-surface > *' : '.docx-page-content span', { timeout: 30000 })
-    if (!slides) await page.waitForFunction(() => !window.__docxEditor.progressive)
-    const stats = await page.evaluate(async ({ slides, normalDeck }) => {
-      const { convert } = await window.__loadPdfOcrTestApi()
-      const { activeId } = window.__workspace.useWorkspace.getState()
-      const editor = slides ? window.__slides : window.__docxEditor
-      if (slides) {
-        editor.run({ cmd: 'insertTextBox' })
-        editor.run({ cmd: 'beginEdit', id: Number(editor.elements.at(-1).id), x: null, y: null })
-      }
-      editor.run({ cmd: 'insertText', text: 'Unsaved draft' })
-      window.__fake.savePath = '/draft.txt'
-      const phase = await window.__perfProbe.measure(() => convert.convertAndDeliver(activeId, 'txt', 'save'))
-      const bytes = window.__fake.files.get('/draft.txt')
-      const text = new TextDecoder().decode(bytes)
-      const sentinel = slides ? (normalDeck ? 'Key 12.1.4' : 'Key 120.1.4') : 'token005x7'
-      if (!phase.result || !text.includes('Unsaved draft') || !text.includes(sentinel)) {
-        throw new Error('Plain text export lost the edit or the source text')
-      }
-      return { exportMs: phase.ms, outputBytes: bytes.length, mainThread: phase.mainThread }
-    }, { slides, normalDeck })
-    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ export: stats.mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'convert') {
     const docxFile = `${root}generated/large-document.docx`
     const xlsxFile = `${root}generated/formula-workbook.xlsx`

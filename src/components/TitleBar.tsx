@@ -176,7 +176,6 @@ function appMenuItems() {
       commandItem('edit-as-word', 'Edit PDF as Word Document'),
       commandItem('ocr-document', 'Recognize Text (OCR)…'),
       commandItem('copy-markdown', 'Copy as Markdown (for LLMs)'),
-      commandItem('export-markdown', 'Export as Markdown (.md)'),
       commandItem('export-pdf', 'Export as PDF'),
       commandItem('bundle-pdf', 'Bundle Open Files to PDF…'),
       commandItem('print', 'Print…', true),

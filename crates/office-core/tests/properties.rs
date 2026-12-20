@@ -697,62 +697,6 @@ proptest! {
         }
     }
 
-    // ---- Commit 2ddbd4eb: convert.rs every-kind-to-every-other & sheet_to_table/table_to_sheet merge extents ----
-
-    #[test]
-    fn convert_every_kind_and_table_sheet_merge_roundtrip(
-        rows in 2u32..=6,
-        cols in 2u32..=6,
-        cell_texts in prop::collection::vec("[a-zA-Z0-9]{0,6}", 0..16),
-        merge_r0 in 0u32..4,
-        merge_c0 in 0u32..4,
-        merge_dr in 0u32..3,
-        merge_dc in 0u32..3,
-    ) {
-        use office_core::convert::{sheet_to_table, table_to_sheet, to_kind};
-        use office_core::units::Emu;
-
-        let mut sheet = Sheet::new("Grid");
-        for (idx, txt) in cell_texts.iter().enumerate() {
-            let r = (idx as u32) % rows;
-            let c = ((idx as u32) / rows) % cols;
-            if !txt.is_empty() {
-                sheet.set(CellRef::new(r, c), Value::Text(Arc::from(txt.as_str())));
-            }
-        }
-        let r0 = merge_r0.min(rows - 1);
-        let c0 = merge_c0.min(cols - 1);
-        let r1 = (r0 + merge_dr).min(rows - 1);
-        let c1 = (c0 + merge_dc).min(cols - 1);
-        let expected_merge = if (r0, c0) != (r1, c1) {
-            let rg = Range { start: CellRef::new(r0, c0), end: CellRef::new(r1, c1) };
-            sheet.merges.push(rg);
-            Some(rg)
-        } else {
-            None
-        };
-
-        let table = sheet_to_table(&sheet, Emu(5_000_000)).unwrap();
-        let back_sheet = table_to_sheet(&table, "Grid");
-        if let Some(rg) = expected_merge {
-            prop_assert!(table.rows.len() > rg.end.row as usize);
-            prop_assert!(table.rows[0].cells.len() > rg.end.col as usize);
-            prop_assert_eq!(back_sheet.merges, vec![rg]);
-        }
-
-        // Convert across every pair of Kinds without panicking.
-        let mut wb = Document::new(Kind::Sheets);
-        wb.body = Body::Workbook { sheets: vec![sheet] };
-        let kinds = [Kind::Word, Kind::Slides, Kind::Sheets, Kind::Csv];
-        for &k1 in &kinds {
-            let d1 = to_kind(&wb, k1).unwrap();
-            for &k2 in &kinds {
-                let d2 = to_kind(&d1, k2).unwrap();
-                prop_assert!(office_core::convert::fits(&d2, k2));
-            }
-        }
-    }
-
     // ---- Audit fixes: CSV edge cases & DOCX spacing ----
 
     #[test]
@@ -792,10 +736,9 @@ proptest! {
 
 #[test]
 fn office_core_audit_bug_regressions() {
-    use office_core::convert::{sheet_to_table, table_to_sheet, to_kind};
     use office_core::formats::dml::read_src_rect;
     use office_core::formats::xlsx::read_color;
-    use office_core::model::{Block, Cell, ParaProps, Paragraph, Row, Table};
+    use office_core::model::{Block, Cell, Row, Table};
     use office_core::units::Emu;
 
     // 1. xlsx/read.rs: fast scanner rejects `<rowr="1">` (missing delimiter after tag name) just like the slow path.
@@ -813,44 +756,10 @@ fn office_core_audit_bug_regressions() {
         assert_eq!(fast, slow, "fast/slow mismatch on {tricky}");
     }
 
-    // 2. convert.rs: tall paragraph leaving negative room before a multi-row header table with row_span > 1.
-    let mut word = Document::new(Kind::Word);
-    let tall = Paragraph { props: ParaProps { space_before: Some(Emu(10_000_000)), ..Default::default() }, ..Paragraph::text("Tall") };
-    let mut t = Table::from_text(&(0..25).map(|i| vec![format!("r{i}"), "x".into()]).collect::<Vec<_>>(), Emu(10_000_000));
-    t.rows[0].header = true;
-    t.rows[0].cells[1].row_span = 2;
-    t.rows[1].cells[1].covered = true;
-    word.body = Body::Flow { blocks: vec![Block::Paragraph(tall), Block::Table(t)] };
-    let slides = to_kind(&word, Kind::Slides).unwrap();
-    let Body::Slides { slides, .. } = &slides.body else { panic!() };
-    assert!(slides.len() >= 3, "table must split across slides even after a tall paragraph");
-    for s in slides {
-        for f in &s.frames {
-            if let office_core::model::FrameContent::Table { table } = &f.content {
-                for (r, row) in table.rows.iter().enumerate() {
-                    for cell in &row.cells {
-                        assert!(r + cell.row_span as usize <= table.rows.len(), "row_span exceeds slide table rows");
-                    }
-                }
-            }
-        }
-    }
-
-    // 3. convert.rs: zero-span cell in table_to_sheet & unnormalized merge in sheet_to_table.
-    let mut bad_tbl = Table::from_text(&[vec!["a".into(), "b".into()]], Emu(2000));
-    bad_tbl.rows[0].cells[0].col_span = 2;
-    bad_tbl.rows[0].cells[0].row_span = 0;
-    let s = table_to_sheet(&bad_tbl, "S");
-    assert_eq!(s.merges, vec![Range::parse("A1:B1").unwrap()]);
-
-    let mut unnorm = Sheet::new("U");
-    unnorm.merges.push(Range { start: CellRef::new(2, 2), end: CellRef::new(0, 0) });
-    let t_back = sheet_to_table(&unnorm, Emu(3000)).unwrap();
-    assert_eq!(t_back.rows.len(), 3);
-    assert_eq!(t_back.rows[0].cells[0].row_span, 3);
+    // 2 and 3 tested reshaping a document into another kind, which Writan no longer does.
 
     // 4. sheet.rs: check_laid_out does not wrap u64 multiplication at (u32::MAX, u32::MAX).
-    assert!(unnorm.check_laid_out(CellRef::new(u32::MAX, u32::MAX)).is_err());
+    assert!(Sheet::new("U").check_laid_out(CellRef::new(u32::MAX, u32::MAX)).is_err());
 
     // 5. csv.rs: refuses huge sparse sheet instead of OOMing, but allows ragged 50x1 + 100k x 1 CSV.
     let mut sparse = Sheet::new("Sparse");

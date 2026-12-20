@@ -512,17 +512,10 @@ async function verifyReconstruction(page) {
     const { toDocx } = window.ocrApi
     const bytes = await toDocx.ocrResultsToDocx(pages, 'OCR field notes')
     const tab = window.__workspace.useWorkspace.getState().openUnsaved(bytes, 'OCR field notes.docx')
-    return { plain: toDocx.ocrResultsToPlainText(pages), markdown: toDocx.ocrResultsToMarkdown(pages), tab }
+    return { plain: toDocx.ocrResultsToPlainText(pages), tab }
   }, structuredPages())
   assert(result.plain.startsWith('Field notes'))
-  assert.match(result.markdown, /^# Field notes/m)
-  assert.match(result.markdown, /^- Alpha$/m)
-  assert.match(result.markdown, /^3\. Gamma$/m)
-  assert.match(result.markdown, /^---$/m)
-  assert.match(result.markdown, /\u200fשלום עולם/u)
-  for (const exported of [result.plain, result.markdown]) {
-    for (const text of ['Left one', 'Right two', 'Name City Score', 'Liam Paris 456', 'שלום עולם']) assert(exported.includes(text))
-  }
+  for (const text of ['Left one', 'Right two', 'Name City Score', 'Liam Paris 456', 'שלום עולם']) assert(result.plain.includes(text))
   assert(result.tab)
   await page.waitForFunction(tab => {
     const editor = window.__workspace.getEditor(tab)
@@ -541,7 +534,7 @@ async function verifyReconstruction(page) {
   assert.match(xml, /<w:tbl>[\s\S]*<w:tblBorders>[\s\S]*<w:insideV\b[\s\S]*<\/w:tblBorders>[\s\S]*Name[\s\S]*City[\s\S]*Score[\s\S]*Liam[\s\S]*Paris[\s\S]*456[\s\S]*<\/w:tbl>/)
   const rtlParagraph = (xml.match(/<w:p[ >][\s\S]*?<\/w:p>/g) ?? []).find(p => p.includes('שלום עולם'))
   assert.match(rtlParagraph, /<w:bidi\b/)
-  console.log('PASS  OCR plain text and Markdown, and Writan DOCX reopen/save with page breaks, column order, heading, lists, bordered table and RTL')
+  console.log('PASS  OCR plain text, and Writan DOCX reopen/save with page breaks, column order, heading, lists, bordered table and RTL')
 }
 
 async function verifySearchablePdf(page, scan) {
