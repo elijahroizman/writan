@@ -71,6 +71,7 @@ const all = [
   'tests/stress/ui/slides-empty-bullet-output.mjs',
   'tests/stress/ui/updater-linux.mjs',
   'tests/stress/native/pdf-page-select.mjs',
+  'tests/stress/native/pdf-insert-files.mjs',
   'tests/stress/ui/sheet-rename.mjs',
   'tests/stress/ui/sheets-autofill.mjs',
   'tests/stress/ui/reload.mjs',

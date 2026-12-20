@@ -317,6 +317,12 @@ async function withSaveLock<T>(path: string, save: () => Promise<T>): Promise<T>
   }
 }
 
+/** Why a save failed, in a sentence: no "Error:" in front, never empty. */
+export function saveError(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err ?? '')
+  return message.replace(/^Error:\s*/, '').trim() || 'The file couldn’t be written.'
+}
+
 /** Autosave plugs in here (see lib/autosave.ts); until it does, nothing autosaves. */
 export const autosaveHooks = {
   /** A tab's document just changed. */
@@ -1046,7 +1052,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           })
         } catch (err) {
           if (opts?.quiet) throw err
-          await platform.showError(String(err))
+          await platform.showError(saveError(err), `Couldn’t save “${first.title}”`)
           return false
         }
       })()

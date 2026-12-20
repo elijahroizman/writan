@@ -7,7 +7,7 @@ import { isTauri } from './platform'
 import type { AutosaveSettings } from '../state/settings'
 import { useSettings } from '../state/settings'
 import type { DocTab } from '../state/workspace'
-import { autosaveHooks, getEditor, useWorkspace } from '../state/workspace'
+import { autosaveHooks, getEditor, saveError, useWorkspace } from '../state/workspace'
 
 /** Keep typing and it still saves at least this often. */
 const MAX_WAIT = 30_000
@@ -110,7 +110,7 @@ async function run(tabId: string, timed = false): Promise<boolean> {
       setStatus(tabId, { state: 'saved' })
       return true
     } catch (err) {
-      setStatus(tabId, { state: 'error', message: String(err) })
+      setStatus(tabId, { state: 'error', message: saveError(err) })
       return false
     } finally {
       running.delete(tabId)

@@ -457,14 +457,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     const files = (await platform.pickFiles()).filter((f) => f.name.toLowerCase().endsWith('.pdf'))
     if (!files.length) return
     const key = keyAt(afterIndex)
-    for (const f of files) {
-      addPages(async () => {
-        const at = indexOfKey(key) + 1
-        // A fresh copy each time: the worker takes the buffer, and redo inserts the file again.
-        const r = await call((s) => s.engine.call('insertPdf', [at, f.bytes.slice().buffer]))
-        return { pages: r.pages, at, count: r.count }
-      })
-    }
+    // One step for all the files, in the order picked, so one undo takes them all out.
+    addPages(async () => {
+      const at = indexOfKey(key) + 1
+      // Fresh copies each time: redo inserts the files again.
+      const r = await call((s) => s.engine.call('insertPdfs', [at, files.map((f) => ({ name: f.name, bytes: f.bytes.slice().buffer }))]))
+      return { pages: r.pages, at, count: r.count }
+    })
   }
 
   const deletePage = (index: number) => {

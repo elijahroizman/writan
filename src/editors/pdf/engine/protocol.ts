@@ -241,6 +241,7 @@ export interface Api {
   duplicate(key: number): PageInfo[]
   insertBlank(at: number, width: number, height: number): PageInfo[]
   insertPdf(at: number, bytes: ArrayBuffer, password?: string): { pages: PageInfo[]; count: number }
+  insertPdfs(at: number, files: { name: string; bytes: ArrayBuffer }[]): { pages: PageInfo[]; count: number }
   /** Delete pages; the returned token puts them back (see restorePages). */
   deletePages(keys: number[]): { pages: PageInfo[]; token: number }
   restorePages(token: number): PageInfo[]

@@ -11,6 +11,7 @@ import { mergeBoxes, overlaps, unionBox } from './boxes'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
+import { ALIAS, relinkParents } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response } from './protocol'
@@ -2008,22 +2009,142 @@ function insertBlank(at: number, width: number, height: number) {
   return readPages()
 }
 
-function insertPdf(at: number, bytes: ArrayBuffer, password = '') {
-  const src = new Uint8Array(bytes)
-  const filePtr = scratch(src.length)
-  heap().HEAPU8.set(src, filePtr)
-  const srcDoc = mod.FPDF_LoadMemDocument(filePtr, src.length, password)
+/** A document's bytes as PDFium would save them. */
+function saveDocument(docPtr: number): Uint8Array {
+  const writer = mod.PDFiumExt_OpenFileWriter()
   try {
-    if (!srcDoc) {
-      throw new Error(mod.FPDF_GetLastError() === 4 ? 'That PDF is password protected, so its pages can’t be inserted.' : 'That file isn’t a PDF Writan can read.')
+    if (!mod.PDFiumExt_SaveAsCopy(docPtr, writer)) throw new Error('Couldn’t copy the pages')
+    const size = mod.PDFiumExt_GetFileWriterSize(writer)
+    const ptr = scratch(size)
+    try {
+      mod.PDFiumExt_GetFileWriterData(writer, ptr, size)
+      return heap().HEAPU8.slice(ptr, ptr + size)
+    } finally {
+      free(ptr)
     }
-    const count = mod.FPDF_GetPageCount(srcDoc)
-    if (!mod.FPDF_ImportPagesByIndex(ctx().docPtr, srcDoc, 0, 0, at)) throw new Error('Couldn’t insert the pages')
-    return { pages: readPages(), count }
   } finally {
-    if (srcDoc) mod.FPDF_CloseDocument(srcDoc)
-    free(filePtr)
+    mod.PDFiumExt_CloseFileWriter(writer)
   }
+}
+
+/** Open `bytes` as a second document, only to copy pages out of it. */
+function openSource(bytes: Uint8Array, password: string) {
+  const ptr = scratch(bytes.length)
+  heap().HEAPU8.set(bytes, ptr)
+  const docPtr = mod.FPDF_LoadMemDocument(ptr, bytes.length, password)
+  if (!docPtr) {
+    const locked = mod.FPDF_GetLastError() === 4
+    free(ptr)
+    throw new Error(locked ? 'That PDF is password protected, so its pages can’t be inserted.' : 'That file isn’t a PDF Writan can read.')
+  }
+  return {
+    docPtr,
+    close() {
+      mod.FPDF_CloseDocument(docPtr)
+      free(ptr)
+    },
+  }
+}
+
+/**
+ * After an import of relinked pages (relink.ts), point each copied field and popup at its copied
+ * parent again, then take away the /Type that let a parent field pass for an annotation.
+ */
+function restoreParents(docPtr: number, from: number, count: number) {
+  for (const pass of ['relink', 'untype'] as const) {
+    for (let index = from; index < from + count; index++) {
+      if (mod.EPDFPage_GetAnnotCountRaw(docPtr, index) === 0) continue
+      const pagePtr = mod.FPDF_LoadPage(docPtr, index)
+      if (!pagePtr) continue
+      try {
+        for (let i = mod.FPDFPage_GetAnnotCount(pagePtr) - 1; i >= 0; i--) {
+          let annot = mod.FPDFPage_GetAnnot(pagePtr, i)
+          // Up the chain of parents; shared ones are done once, then the chain stops at them.
+          for (let depth = 0; annot && depth < 32; depth++) {
+            let next = 0
+            if (pass === 'relink') {
+              if (mod.FPDFAnnot_HasKey(annot, ALIAS)) {
+                next = mod.FPDFAnnot_GetLinkedAnnot(annot, ALIAS)
+                if (next) mod.EPDFAnnot_SetLinkedAnnot(annot, 'Parent', next)
+                mod.EPDFAnnot_SetLinkedAnnot(annot, ALIAS, 0)
+              }
+            } else {
+              next = mod.FPDFAnnot_GetLinkedAnnot(annot, 'Parent')
+              if (depth > 0 && mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.UNKNOWN) mod.EPDFAnnot_SetLinkedAnnot(annot, 'Type', 0)
+            }
+            mod.FPDFPage_CloseAnnot(annot)
+            annot = next
+          }
+          if (annot) mod.FPDFPage_CloseAnnot(annot)
+        }
+      } finally {
+        mod.FPDF_ClosePage(pagePtr)
+      }
+    }
+  }
+}
+
+/**
+ * Copy pages (all, or `indices`) of the PDF in `bytes` into `destPtr` at `at`; returns how many.
+ * `saved`: the bytes are PDFium's own output already.
+ */
+function importPages(destPtr: number, bytes: Uint8Array, password: string, at: number, indices?: number[], saved = false) {
+  let src = openSource(bytes, password)
+  try {
+    const all = mod.FPDF_GetPageCount(src.docPtr)
+    const picked = indices ?? Array.from({ length: all }, (_, i) => i)
+    // Only annotations (form fields, popups) have a /Parent the import would break.
+    let relinked = false
+    if (picked.some((i) => mod.EPDFPage_GetAnnotCountRaw(src.docPtr, i) > 0)) {
+      // Some of the pages: their numbers in `bytes`, so parent fields keep only kids on them.
+      const docPtr = src.docPtr
+      const pages = saved && picked.length < all ? new Set(picked.map((i) => mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, i))) : undefined
+      const fixed = relinkParents(saved ? bytes : saveDocument(src.docPtr), pages)
+      if (fixed) {
+        const relinkedSrc = openSource(fixed, password)
+        src.close()
+        src = relinkedSrc
+        relinked = true
+      }
+    }
+    if (!withIndices(picked, (ptr) => mod.FPDF_ImportPagesByIndex(destPtr, src.docPtr, ptr, picked.length, at))) throw new Error('Couldn’t insert the pages')
+    if (relinked) restoreParents(destPtr, at, picked.length)
+    return picked.length
+  } finally {
+    src.close()
+  }
+}
+
+function insertPdf(at: number, bytes: ArrayBuffer, password = '') {
+  const count = importPages(ctx().docPtr, new Uint8Array(bytes), password, at)
+  return { pages: readPages(), count }
+}
+
+/**
+ * Insert several PDFs at `at`, in order, as one change: each is opened first, so one that can't
+ * be read stops the lot before anything changes, and if a copy still fails, the pages already in
+ * come out again.
+ */
+function insertPdfs(at: number, files: { name: string; bytes: ArrayBuffer }[]) {
+  const docPtr = ctx().docPtr
+  for (const f of files) {
+    try {
+      openSource(new Uint8Array(f.bytes), '').close()
+    } catch (err) {
+      throw new Error(`${f.name}: ${(err as Error).message}`)
+    }
+  }
+  const before = mod.FPDF_GetPageCount(docPtr)
+  const added = () => mod.FPDF_GetPageCount(docPtr) - before
+  try {
+    for (const f of files) importPages(docPtr, new Uint8Array(f.bytes), '', at + added())
+  } catch (err) {
+    // By the page count, so pages a failing copy did add come out too.
+    for (let i = added() - 1; i >= 0; i--) mod.FPDFPage_Delete(docPtr, at + i)
+    readPages()
+    throw err
+  }
+  return { pages: readPages(), count: added() }
 }
 
 function deletePages(keys: number[]) {
@@ -2051,7 +2172,17 @@ function restorePages(token: number) {
 }
 
 async function extract(keys: number[]) {
-  return task(engine.extractPages(doc!, keys.map(indexOf)))
+  const indices = keys.map(indexOf)
+  const docPtr = ctx().docPtr
+  if (!indices.some((i) => mod.EPDFPage_GetAnnotCountRaw(docPtr, i) > 0)) return task(engine.extractPages(doc!, indices))
+  // Pages with form fields or popups go through importPages, so their links come along.
+  const out = mod.FPDF_CreateNewDocument()
+  try {
+    importPages(out, saveDocument(docPtr), openPassword, 0, indices, true)
+    return saveDocument(out).buffer
+  } finally {
+    mod.FPDF_CloseDocument(out)
+  }
 }
 
 // ── Open and save
@@ -2178,6 +2309,7 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
   duplicate,
   insertBlank,
   insertPdf,
+  insertPdfs,
   deletePages,
   restorePages,
   extract,
@@ -2254,7 +2386,10 @@ async function runNext() {
     }
   } catch (err) {
     const e = err as Error & { code?: number }
-    response.error = { message: e.message || String(err), code: e.code }
+    // A WebAssembly trap's own text ("Out of bounds memory access") means nothing to a reader.
+    if (err instanceof WebAssembly.RuntimeError) console.error(`PDFium ${req.method}`, err)
+    const message = err instanceof WebAssembly.RuntimeError ? 'Writan’s PDF engine failed on this document.' : e.message || String(err)
+    response.error = { message, code: e.code }
   }
   self.postMessage(response, transfer)
   running = false
