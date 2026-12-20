@@ -133,6 +133,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const access = useMemo(() => new Compartment(), [])
   /** The source lines Read mode showed when it was left, so the Edit view opens there. */
   const readingAt = useRef<{ top: number; bottom: number } | null>(null)
+  /** The source line at the top of Edit source when it was left, so Read opens there. */
+  const sourceAt = useRef<number | null>(null)
   const [outlineState, setOutlineState] = useState<{ headings: Heading[]; minHeadingLevel: number }>({ headings: [], minHeadingLevel: 1 })
   const [activeSlug, setActiveSlug] = useState<string | null>(null)
   const [findOpen, setFindOpen] = useState(false)
@@ -212,6 +214,35 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     offsetsDirtyRef.current = false
     return true
   }, [])
+
+  /** Scrolls the preview so source line `line` (from 0) sits at its top. */
+  const scrollPreviewToLine = useCallback(
+    (line: number) => {
+      const preview = previewRef.current
+      if (!preview || preview.offsetParent === null) return
+      if (offsetsDirtyRef.current && !measureOffsets()) return
+      const lines = lineOffsetsRef.current
+      let lo = 0
+      let hi = lines.length - 1
+      let idx = -1
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1
+        if (lines[mid].line <= line) {
+          idx = mid
+          lo = mid + 1
+        } else {
+          hi = mid - 1
+        }
+      }
+      preview.scrollTop = idx >= 0 ? Math.max(0, lines[idx].top - 24) : 0
+    },
+    [measureOffsets],
+  )
+  /**
+   * The source line Read mode opens at after Edit source. A long note's preview renders in the
+   * worker after Read shows, so the line waits for that render.
+   */
+  const pendingPreviewLine = useRef<number | null>(null)
 
   const updateActiveHeading = useCallback(() => {
     const preview = previewRef.current
@@ -382,6 +413,10 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
             () => {},
           )
         }
+        if (pendingPreviewLine.current !== null) {
+          scrollPreviewToLine(pendingPreviewLine.current)
+          if (rev === file.revision) pendingPreviewLine.current = null
+        }
       }
       if ('headings' in payload) {
         const nextOutline = { headings: payload.headings, minHeadingLevel: payload.minHeadingLevel }
@@ -397,7 +432,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         setFindState({ count, current: count ? currentMatchIndex(preview, needle) : 0 })
       }
     },
-    [syncLocalImages, updateActiveHeading],
+    [syncLocalImages, updateActiveHeading, scrollPreviewToLine, file],
   )
 
   const runRender = useCallback(() => {
@@ -529,31 +564,9 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     syncFrame.current = requestAnimationFrame(() => {
       syncFrame.current = 0
       const view = viewRef.current
-      const preview = previewRef.current
-      if (!view || !preview || preview.offsetParent === null) return
-      if (offsetsDirtyRef.current && !measureOffsets()) return
-      const lines = lineOffsetsRef.current
-      if (!lines.length) {
-        preview.scrollTop = 0
-        return
-      }
-      const top = view.lineBlockAtHeight(view.scrollDOM.scrollTop)
-      const line = view.state.doc.lineAt(top.from).number - 1
-      let lo = 0
-      let hi = lines.length - 1
-      let idx = -1
-      while (lo <= hi) {
-        const mid = (lo + hi) >>> 1
-        if (lines[mid].line <= line) {
-          idx = mid
-          lo = mid + 1
-        } else {
-          hi = mid - 1
-        }
-      }
-      preview.scrollTop = idx >= 0 ? Math.max(0, lines[idx].top - 24) : 0
+      if (view) scrollPreviewToLine(sourceTopLine(view))
     })
-  }, [measureOffsets])
+  }, [scrollPreviewToLine])
   useEffect(() => () => cancelAnimationFrame(syncFrame.current), [])
 
   // CodeMirror lives as long as the tab; it's hidden rather than destroyed in preview mode.
@@ -587,7 +600,10 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
             }
           }),
           EditorView.domEventHandlers({
-            scroll: () => syncPreviewToSource(),
+            // Hidden in Read mode, where its own layout changes must not move the preview.
+            scroll: () => {
+              if (modeRef.current !== 'read') syncPreviewToSource()
+            },
           }),
         ],
       }),
@@ -637,6 +653,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const switchMode = useCallback(
     (next: ViewMode | 'cycle') => {
       if (modeRef.current === 'read') readingAt.current = previewLines()
+      if (modeRef.current === 'write' && viewRef.current) sourceAt.current = sourceTopLine(viewRef.current)
       setMode((m) => nextView(m, next))
     },
     [previewLines],
@@ -651,7 +668,16 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     view.dispatch({ effects: access.reconfigure(mode === 'read' ? READ_ONLY : []) })
     if (mode === 'read') {
       if (view.hasFocus) previewRef.current?.focus({ preventScroll: true })
-      if (from === 'write') syncPreviewToSource()
+      const line = from === 'write' ? sourceAt.current : null
+      sourceAt.current = null
+      if (line === null) return
+      // The preview just got its width back, so measure it again.
+      offsetsDirtyRef.current = true
+      pendingPreviewLine.current = line
+      if (renderedRevRef.current === file.revision) {
+        scrollPreviewToLine(line)
+        pendingPreviewLine.current = null
+      }
       return
     }
     // From Read, open the source where the reader was, with the cursor there unless it already is.
@@ -666,7 +692,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       selection: keep ? undefined : { anchor: top },
       effects: EditorView.scrollIntoView(top, { y: 'start', yMargin: 24 }),
     })
-  }, [mode, access, syncPreviewToSource])
+  }, [mode, access, file, scrollPreviewToLine])
 
   // Track layout changes and scroll position on the preview to keep cached offsets & outline highlight fresh.
   useEffect(() => {
@@ -702,6 +728,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       cancelAnimationFrame(frame)
     }
   }, [mode, updateActiveHeading])
+
+  // Once the reader scrolls, a render still on its way leaves the preview where they put it.
+  const stopPendingScroll = () => {
+    pendingPreviewLine.current = null
+  }
 
   const onPreviewClick = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement
@@ -962,7 +993,16 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     <Workbench tab={tab} left={outline} right={inspector}>
       <div className={`md-split mode-${mode}`}>
         <div className="md-source" ref={sourceHost} inert={mode === 'read'} />
-        <div className="md-preview" ref={previewRef} tabIndex={-1} onClick={onPreviewClick} onDoubleClick={onPreviewDoubleClick}>
+        <div
+          className="md-preview"
+          ref={previewRef}
+          tabIndex={-1}
+          onClick={onPreviewClick}
+          onDoubleClick={onPreviewDoubleClick}
+          onWheel={stopPendingScroll}
+          onPointerDown={stopPendingScroll}
+          onKeyDown={stopPendingScroll}
+        >
           <article className="md-body" ref={articleRef} />
         </div>
       </div>
@@ -980,6 +1020,17 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       </CanvasBar>
     </Workbench>
   )
+}
+
+/**
+ * The source line (from 0) at the top of the editor's view. A blank line there shows nothing in
+ * the preview, so this skips to the text after it.
+ */
+function sourceTopLine(view: EditorView) {
+  const { doc } = view.state
+  let line = doc.lineAt(view.lineBlockAtHeight(view.scrollDOM.scrollTop).from)
+  for (let i = 0; i < 20 && !line.text.trim() && line.number < doc.lines; i++) line = doc.line(line.number + 1)
+  return line.number - 1
 }
 
 async function runPrint(tabId: string) {
