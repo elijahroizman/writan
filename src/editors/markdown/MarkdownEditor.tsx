@@ -26,6 +26,7 @@ import { documentReady } from '../../lib/analytics/documents'
 import { schedulePrintCleanup } from '../../lib/print'
 import { clearMarkdownMathCache, drawMath } from '../../math/markdownMath'
 import { codeLanguages } from './languages'
+import { type FindAction, indexPreview } from './previewFind'
 import type { Heading, MarkdownBlock, MarkdownRenderPayload, MountedBlock } from './render'
 import { patchMarkdownArticle, renderMarkdown, renderMarkdownAsync, renderMarkdownBlocksSync, retainMarkdownRenderer, SYNC_RENDER_LIMIT } from './render'
 import './markdown.css'
@@ -73,8 +74,9 @@ interface ImageCacheEntry {
 
 let printQueue: Promise<void> = Promise.resolve()
 
-function isHiddenInLayout(el: HTMLElement): boolean {
+function isHiddenInLayout(el: HTMLElement, hasDetails: boolean): boolean {
   if (el.offsetParent === null) return true
+  if (!hasDetails) return false
   let cur: HTMLElement | null = el
   while (cur) {
     const details: HTMLDetailsElement | null = cur.parentElement?.closest('details') ?? null
@@ -180,7 +182,34 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   // Cached scroll/heading offsets rebuilt lazily after DOM patches, resizes, or image loads.
   const lineOffsetsRef = useRef<{ line: number; top: number }[]>([])
   const headingOffsetsRef = useRef<{ id: string; top: number }[]>([])
-  const offsetsDirtyRef = useRef(true)
+  const linesDirtyRef = useRef(true)
+  const headingsDirtyRef = useRef(true)
+  const measuredSize = useRef<DOMRect | null>(null)
+  const scheduleLayout = useRef<() => void>(() => {})
+  const findIndex = useRef<ReturnType<typeof indexPreview> | null>(null)
+
+  const runFind = useCallback((query: string, action: FindAction = 'count') => {
+    findQuery.current = query
+    const article = articleRef.current
+    if (!article || !query) {
+      setFindState(null)
+      return
+    }
+    const index = findIndex.current ?? indexPreview(article)
+    if (index.cacheable) findIndex.current = index
+    setFindState(index.search(query, action))
+  }, [])
+
+  const refreshFind = useCallback(() => {
+    findIndex.current = null
+    if (findOpenRef.current && findQuery.current) runFind(findQuery.current)
+  }, [runFind])
+
+  const invalidateLayout = useCallback(() => {
+    linesDirtyRef.current = true
+    headingsDirtyRef.current = true
+    scheduleLayout.current()
+  }, [])
 
   // Local image Blob URL cache: avoids re-reading and re-hashing unchanged files on every edit.
   const imageUrlsRef = useRef(new Map<string, ImageCacheEntry>())
@@ -193,25 +222,20 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
   }, [tab.id, tab.loadId])
 
-  const measureOffsets = useCallback(() => {
+  const measureLines = useCallback(() => {
     const preview = previewRef.current
     const article = articleRef.current
     if (!preview || !article || preview.offsetParent === null) return false
     const previewTop = preview.getBoundingClientRect().top - preview.scrollTop
+    const hasDetails = article.querySelector('details') !== null
     const lines: { line: number; top: number }[] = []
     for (const el of article.querySelectorAll<HTMLElement>('[data-line]')) {
-      if (isHiddenInLayout(el)) continue
+      if (isHiddenInLayout(el, hasDetails)) continue
       const n = Number(el.dataset.line)
       if (!Number.isNaN(n)) lines.push({ line: n, top: el.getBoundingClientRect().top - previewTop })
     }
-    const headings: { id: string; top: number }[] = []
-    for (const h of article.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]')) {
-      if (isHiddenInLayout(h)) continue
-      headings.push({ id: h.id, top: h.getBoundingClientRect().top - previewTop })
-    }
     lineOffsetsRef.current = lines
-    headingOffsetsRef.current = headings
-    offsetsDirtyRef.current = false
+    linesDirtyRef.current = false
     return true
   }, [])
 
@@ -220,7 +244,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     (line: number) => {
       const preview = previewRef.current
       if (!preview || preview.offsetParent === null) return
-      if (offsetsDirtyRef.current && !measureOffsets()) return
+      if (linesDirtyRef.current && !measureLines()) return
       const lines = lineOffsetsRef.current
       let lo = 0
       let hi = lines.length - 1
@@ -236,7 +260,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       }
       preview.scrollTop = idx >= 0 ? Math.max(0, lines[idx].top - 24) : 0
     },
-    [measureOffsets],
+    [measureLines],
   )
   /**
    * The source line Read mode opens at after Edit source. A long note's preview renders in the
@@ -246,8 +270,19 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
 
   const updateActiveHeading = useCallback(() => {
     const preview = previewRef.current
-    if (!preview || modeRef.current === 'write' || preview.offsetParent === null) return
-    if (offsetsDirtyRef.current && !measureOffsets()) return
+    const article = articleRef.current
+    if (!preview || !article || preview.offsetParent === null) return
+    if (headingsDirtyRef.current) {
+      const previewTop = preview.getBoundingClientRect().top - preview.scrollTop
+      const hasDetails = article.querySelector('details') !== null
+      const headings = []
+      for (const h of article.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]')) {
+        if (!isHiddenInLayout(h, hasDetails)) headings.push({ id: h.id, top: h.getBoundingClientRect().top - previewTop })
+      }
+      headingOffsetsRef.current = headings
+      headingsDirtyRef.current = false
+      measuredSize.current = article.getBoundingClientRect()
+    }
     const headings = headingOffsetsRef.current
     if (!headings.length) {
       setActiveSlug((prev) => (prev === null ? prev : null))
@@ -268,7 +303,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     }
     const next = idx >= 0 ? headings[idx].id : null
     setActiveSlug((prev) => (prev === next ? prev : next))
-  }, [measureOffsets])
+  }, [])
 
   const syncLocalImages = useCallback((revalidate: boolean) => {
     const article = articleRef.current
@@ -402,37 +437,28 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         const result = patchMarkdownArticle(article, mountedBlocksRef.current, payload.blocks)
         mountedBlocksRef.current = result.mounted
         renderedRevRef.current = rev
-        offsetsDirtyRef.current = true
+        invalidateLayout()
         if (result.contentChanged) {
+          refreshFind()
           syncLocalImages(false)
           // Equations are drawn once the math module is here; their height moves what follows.
           void drawMath(result.addedElements).then(
             (drew) => {
-              if (drew) offsetsDirtyRef.current = true
+              if (drew && aliveRef.current) {
+                invalidateLayout()
+                refreshFind()
+              }
             },
             () => {},
           )
-        }
-        if (pendingPreviewLine.current !== null) {
-          scrollPreviewToLine(pendingPreviewLine.current)
-          if (rev === file.revision) pendingPreviewLine.current = null
         }
       }
       if ('headings' in payload) {
         const nextOutline = { headings: payload.headings, minHeadingLevel: payload.minHeadingLevel }
         setOutlineState((prev) => (headingsEqual(prev, nextOutline) ? prev : nextOutline))
       }
-      updateActiveHeading()
-      if (findOpenRef.current && findQuery.current && previewRef.current) {
-        const preview = previewRef.current
-        const needle = findQuery.current.toLowerCase()
-        const haystack = preview.innerText.toLowerCase()
-        let count = 0
-        for (let i = haystack.indexOf(needle); i !== -1; i = haystack.indexOf(needle, i + needle.length)) count++
-        setFindState({ count, current: count ? currentMatchIndex(preview, needle) : 0 })
-      }
     },
-    [syncLocalImages, updateActiveHeading, scrollPreviewToLine, file],
+    [syncLocalImages, invalidateLayout, refreshFind],
   )
 
   const runRender = useCallback(() => {
@@ -510,6 +536,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     const failed = failedImagesRef.current
     return () => {
       aliveRef.current = false
+      findIndex.current = null
       window.clearTimeout(renderTimerRef.current)
       clearMarkdownMathCache()
       renderEpochRef.current++
@@ -630,7 +657,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const previewLines = useCallback(() => {
     const preview = previewRef.current
     if (!preview || preview.offsetParent === null) return null
-    if (offsetsDirtyRef.current && !measureOffsets()) return null
+    if (linesDirtyRef.current && !measureLines()) return null
     const lines = lineOffsetsRef.current
     const lastAbove = (y: number) => {
       let lo = 0
@@ -648,7 +675,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       return idx >= 0 ? lines[idx].line : 0
     }
     return { top: lastAbove(preview.scrollTop + 4), bottom: lastAbove(preview.scrollTop + preview.clientHeight) }
-  }, [measureOffsets])
+  }, [measureLines])
 
   const switchMode = useCallback(
     (next: ViewMode | 'cycle') => {
@@ -680,7 +707,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       if (view.hasFocus) previewRef.current?.focus({ preventScroll: true })
       if (line === null) return
       // The preview just got its width back, so measure it again.
-      offsetsDirtyRef.current = true
+      linesDirtyRef.current = true
       pendingPreviewLine.current = line
       if (renderedRevRef.current === file.revision) {
         scrollPreviewToLine(line)
@@ -700,40 +727,51 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     })
   }, [mode, access, file, scrollPreviewToLine])
 
-  // Track layout changes and scroll position on the preview to keep cached offsets & outline highlight fresh.
+  // Patches, resizes and scrolling share one frame. Only scrolling needs line offsets.
   useEffect(() => {
     const preview = previewRef.current
     const article = articleRef.current
     if (!preview || !article || mode === 'write') return
-    offsetsDirtyRef.current = true
     let frame = 0
-    const onScroll = () => {
-      if (!frame) {
-        frame = requestAnimationFrame(() => {
-          frame = 0
-          updateActiveHeading()
-        })
-      }
+    const schedule = () => {
+      if (frame || (!leftOpen && pendingPreviewLine.current === null)) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        if (pendingPreviewLine.current !== null && renderedRevRef.current === file.revision) {
+          scrollPreviewToLine(pendingPreviewLine.current)
+          pendingPreviewLine.current = null
+        }
+        if (leftOpen) updateActiveHeading()
+      })
     }
-    const onLayoutChange = () => {
-      offsetsDirtyRef.current = true
-      onScroll()
+    scheduleLayout.current = schedule
+    const onToggle = () => {
+      refreshFind()
+      invalidateLayout()
     }
-    const ro = new ResizeObserver(onLayoutChange)
-    ro.observe(preview)
+    const ro = new ResizeObserver(([entry]) => {
+      // ResizeObserver runs after rAF. A height-changing edit may already
+      // have measured the new box in this frame.
+      const size = entry.borderBoxSize?.[0]
+      const measured = measuredSize.current
+      if (size && measured && size.inlineSize === measured.width && size.blockSize === measured.height) return
+      invalidateLayout()
+    })
     ro.observe(article)
-    preview.addEventListener('scroll', onScroll, { passive: true })
-    preview.addEventListener('load', onLayoutChange, true)
-    preview.addEventListener('toggle', onLayoutChange, true)
-    updateActiveHeading()
+    preview.addEventListener('scroll', schedule, { passive: true })
+    preview.addEventListener('load', invalidateLayout, true)
+    preview.addEventListener('toggle', onToggle, true)
+    invalidateLayout()
     return () => {
       ro.disconnect()
-      preview.removeEventListener('scroll', onScroll)
-      preview.removeEventListener('load', onLayoutChange, true)
-      preview.removeEventListener('toggle', onLayoutChange, true)
+      preview.removeEventListener('scroll', schedule)
+      preview.removeEventListener('load', invalidateLayout, true)
+      preview.removeEventListener('toggle', onToggle, true)
       cancelAnimationFrame(frame)
+      scheduleLayout.current = () => {}
+      measuredSize.current = null
     }
-  }, [mode, updateActiveHeading])
+  }, [mode, leftOpen, file, updateActiveHeading, scrollPreviewToLine, invalidateLayout, refreshFind])
 
   // Once the reader scrolls, a render still on its way leaves the preview where they put it.
   const stopPendingScroll = () => {
@@ -825,43 +863,10 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     }
   }
 
-  // Recompute retained find query when Find reopens so counts are never stale after an async render.
   useEffect(() => {
-    if (!findOpen || !findQuery.current || !previewRef.current) return
-    const preview = previewRef.current
-    const needle = findQuery.current.toLowerCase()
-    const haystack = preview.innerText.toLowerCase()
-    let count = 0
-    for (let i = haystack.indexOf(needle); i !== -1; i = haystack.indexOf(needle, i + needle.length)) count++
-    setFindState({ count, current: count ? currentMatchIndex(preview, needle) : 0 })
-  }, [findOpen])
-
-  // ── Find in preview (the source editor uses CodeMirror's own search panel).
-  const runFind = (query: string, backwards = false) => {
-    findQuery.current = query
-    const preview = previewRef.current
-    if (!preview || !query) {
-      setFindState(null)
-      return
-    }
-    const haystack = preview.innerText.toLowerCase()
-    const needle = query.toLowerCase()
-    let count = 0
-    for (let i = haystack.indexOf(needle); i !== -1; i = haystack.indexOf(needle, i + needle.length)) count++
-    // window.find is non-standard but supported by WebKit; it selects and scrolls to the match.
-    const find = (window as unknown as { find?: (...args: unknown[]) => boolean }).find
-    if (count && find) {
-      if (!preview.contains(window.getSelection()?.anchorNode ?? null)) {
-        const range = document.createRange()
-        range.setStart(preview, 0)
-        range.collapse(true)
-        window.getSelection()?.removeAllRanges()
-        window.getSelection()?.addRange(range)
-      }
-      find(query, false, backwards, true, false, false, false)
-    }
-    setFindState({ count, current: currentMatchIndex(preview, needle) })
-  }
+    if (findOpen && findQuery.current) runFind(findQuery.current)
+    if (!findOpen) findIndex.current = null
+  }, [findOpen, runFind])
 
   useEffect(
     () =>
@@ -1017,9 +1022,9 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       <FindBar
         open={findOpen}
         onClose={() => setFindOpen(false)}
-        onQuery={(q) => runFind(q)}
-        onNext={() => runFind(findQuery.current)}
-        onPrev={() => runFind(findQuery.current, true)}
+        onQuery={(q) => runFind(q, 'query')}
+        onNext={() => runFind(findQuery.current, 'next')}
+        onPrev={() => runFind(findQuery.current, 'prev')}
         count={findState?.count ?? null}
         current={findState?.current ?? null}
       />
@@ -1068,18 +1073,6 @@ function safeDecodeURI(s: string, decode = decodeURI) {
 function mimeFor(path: string) {
   const ext = path.split('.').pop()?.toLowerCase()
   return ext === 'svg' ? 'image/svg+xml' : ext === 'jpg' ? 'image/jpeg' : `image/${ext}`
-}
-
-function currentMatchIndex(root: HTMLElement, needle: string) {
-  const sel = window.getSelection()
-  if (!sel || !sel.rangeCount || !root.contains(sel.anchorNode)) return 0
-  const range = document.createRange()
-  range.setStart(root, 0)
-  range.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset)
-  const before = range.toString().toLowerCase()
-  let n = 0
-  for (let i = before.indexOf(needle); i !== -1; i = before.indexOf(needle, i + needle.length)) n++
-  return n
 }
 
 function waitForImages(root: HTMLElement) {
