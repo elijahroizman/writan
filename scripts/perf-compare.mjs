@@ -16,7 +16,7 @@
 // Build both with VITE_TEST_HOOKS=1, then:
 //   node scripts/perf-compare.mjs [--webkit] [--shard=k/n] <main's dist> <this dist>
 //
-// It runs Chromium, or WebKit with --webkit, which is the engine of the Mac app. PERF_BUDGET_*
+// It runs Chromium, or WebKit with --webkit, which is the engine of the Mac and Linux apps. PERF_BUDGET_*
 // limits apply to this build in Chromium only. WebKit and other systems than Linux compare
 // timings and bytes only.
 import { spawn, spawnSync } from 'node:child_process'
@@ -57,8 +57,8 @@ const os = { linux: 'Linux', darwin: 'macOS', win32: 'Windows' }[process.platfor
 
 // In one pair, a metric is worse when this build's value is over `ratio` times main's and more
 // than `floor` above it. A tighter subtle threshold catches consistent smaller regressions across
-// 7 of 8 alternating pairs (e.g. a +10-15% slowdown that misses the primary bar). WebKit on macOS
-// runners varies more between runs of one build, so its timing ratios and floors stay wider.
+// 7 of 8 alternating pairs (e.g. a +10-15% slowdown that misses the primary bar). WebKit varies
+// more between runs of one build, so its timing ratios and floors stay wider.
 const ms = (key, floor, ratio = 1.15) => {
   const primaryRatio = webkit ? Math.max(ratio, 1.3) : ratio
   const primaryFloor = webkit ? Math.round(floor * 1.5) : floor
