@@ -103,6 +103,7 @@ const ALL_SCENARIOS = [
   // Word: normal, equations, table typing, long, large paste, PDF export
   { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word document with equations', type: 'docx', file: 'equations-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Word table in a long report', type: 'docx-table', weight: 2, metrics: [ms('tabMs', 8), ms('enterMs', 8), ...mem] },
   { name: 'Word typing above a table', type: 'docx-typing', weight: 2, metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), ...mem] },
   { name: 'long Word document', type: 'docx', weight: 3, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'long Word document, large paste', type: 'big-paste', weight: 2, metrics: [ms('pasteMs', 15), ...mt, ...mem] },
@@ -123,6 +124,7 @@ const ALL_SCENARIOS = [
   { name: 'bank export CSV', type: 'xlsx', file: 'bank-export.csv', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'edited workbook copied as Markdown', type: 'xlsx-markdown', weight: 1, metrics: [ms('copyMs', 12), ...mt, ...mem] },
   { name: 'large edited workbook copied as Markdown', type: 'xlsx-markdown', file: 'large-sheet.xlsx', weight: 2, metrics: [ms('copyMs', 20), ...mt, ...mem] },
+  { name: 'cached formulas to CSV', type: 'formula-csv', weight: 2, metrics: [ms('csvMs', 20), ...mt, ...mem] },
   { name: 'edited workbook to CSV', type: 'xlsx-csv', weight: 1, metrics: [ms('csvMs', 12), ...mt, ...mem] },
   { name: 'large edited workbook to CSV', type: 'xlsx-csv', file: 'large-sheet.xlsx', weight: 2, metrics: [ms('csvMs', 20), ...mt, ...mem] },
 
