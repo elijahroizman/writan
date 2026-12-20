@@ -882,3 +882,37 @@ fn covered_ltr_matches_full_shaping() {
         assert_eq!(fast, full, "{text}");
     }
 }
+
+#[test]
+fn deflated_tiff_strips_validate_size_and_preserve_bytes() {
+    use std::io::Write;
+    let page = ImagePdfPageInput {
+        media_key: "scan".into(),
+        mime: "image/x-writan-deflate".into(),
+        width_pt: 100.,
+        height_pt: 50.,
+        ocr_layer: None,
+    };
+    let render =
+        |bytes: &[u8]| images_to_pdf(std::slice::from_ref(&page), &HashMap::from([("scan".into(), bytes.to_vec())]), &HashMap::new());
+    for (channels, color) in [(1, "DeviceGray"), (3, "DeviceRGB")] {
+        let mut blob = b"WDF1".to_vec();
+        blob.extend(2u32.to_le_bytes());
+        blob.extend(1u32.to_le_bytes());
+        blob.push(channels);
+        let mut encoder = flate2::write::ZlibEncoder::new(blob, flate2::Compression::fast());
+        encoder.write_all(&[10, 20, 30, 40, 50, 60][..2 * channels as usize]).unwrap();
+        let mut blob = encoder.finish().unwrap();
+        let pdf = loaded(&render(&blob).unwrap());
+        let image = pdf.objects.values().filter_map(|o| o.as_stream().ok()).find(|s| s.dict.has(b"ColorSpace")).unwrap();
+        assert_eq!(image.dict.get(b"ColorSpace").unwrap().as_name().unwrap(), color.as_bytes());
+        assert_eq!(image.content, &blob[13..]);
+        assert!(render(&blob[..blob.len() - 1]).is_err());
+        blob[4] = 1;
+        assert!(render(&blob).is_err());
+        blob[4] = 3;
+        assert!(render(&blob).is_err());
+        blob[4..12].fill(255);
+        assert!(render(&blob).is_err());
+    }
+}

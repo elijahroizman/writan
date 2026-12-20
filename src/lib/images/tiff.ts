@@ -14,11 +14,8 @@ import { decodeTiffToPngWasm, decodeTiffWasm, loadImagesWasm } from './wasmLoade
 export const MAIN_THREAD_TIFF_PIXELS = 500_000
 export const MAIN_THREAD_TIFF_BYTES = 1024 * 1024
 
-/**
- * Reads the first IFD's width and height without decoding pixels. Returns null for BigTIFF,
- * damaged headers, or a directory with no dimensions (which goes to the worker).
- */
-function tiffDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+/** Classic TIFF's first image directory. BigTIFF and invalid headers go to the decoder. */
+function firstDirectory(bytes: Uint8Array) {
   if (bytes.length < 8 || bytes[0] !== bytes[1]) return null
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const le = bytes[0] === 0x49 ? true : bytes[0] === 0x4d ? false : null
@@ -27,6 +24,13 @@ function tiffDimensions(bytes: Uint8Array): { width: number; height: number } | 
   if (ifd + 2 > bytes.length) return null
   const count = view.getUint16(ifd, le)
   if (ifd + 2 + count * 12 > bytes.length) return null
+  return { view, le, ifd, count }
+}
+
+function tiffDimensions(bytes: Uint8Array): { width: number; height: number } | null {
+  const directory = firstDirectory(bytes)
+  if (!directory) return null
+  const { view, le, ifd, count } = directory
   let width = 0
   let height = 0
   for (let i = 0; i < count; i++) {
@@ -40,6 +44,57 @@ function tiffDimensions(bytes: Uint8Array): { width: number; height: number } | 
     else height = val
   }
   return width > 0 && height > 0 ? { width, height } : null
+}
+
+/**
+ * PDF can use an upright, 8-bit grayscale or RGB Deflate strip without a predictor.
+ * Read only the layout tags. Anything else goes through the regular TIFF decoder.
+ */
+export function deflatedTiffStrip(bytes: Uint8Array) {
+  const directory = firstDirectory(bytes)
+  if (!directory) return
+  const { view, le, ifd, count } = directory
+  const entries = new Map<number, number>()
+  for (let i = 0; i < count; i++) {
+    const entry = ifd + 2 + i * 12
+    const tag = view.getUint16(entry, le)
+    if (tag > 339) continue
+    if (entries.has(tag)) return
+    entries.set(tag, entry)
+  }
+  // A scalar SHORT or LONG. An array of strip offsets or byte counts means multiple strips.
+  const scalar = (tag: number, fallback = 0) => {
+    const entry = entries.get(tag)
+    if (entry === undefined) return fallback
+    if (view.getUint32(entry + 4, le) !== 1) return 0
+    const type = view.getUint16(entry + 2, le)
+    return type === 3 ? view.getUint16(entry + 8, le) : type === 4 ? view.getUint32(entry + 8, le) : 0
+  }
+  if (scalar(259) !== 8) return // Adobe Deflate
+  if (entries.has(324) || entries.has(325) || entries.has(338)) return // Tiles or extra samples
+  // Default fill order, orientation, planar configuration and predictor.
+  if (scalar(266, 1) !== 1 || scalar(274, 1) !== 1 || scalar(284, 1) !== 1 || scalar(317, 1) !== 1) return
+  const width = scalar(256)
+  const height = scalar(257)
+  const channels = scalar(277, 1)
+  const offset = scalar(273)
+  const length = scalar(279)
+  if (!width || !height || !offset || !length || offset + length > bytes.length || scalar(278, height) < height) return
+  if (channels !== 1 && channels !== 3) return
+  if (scalar(262) !== (channels === 1 ? 1 : 2)) return // BlackIsZero or RGB
+  // BitsPerSample and SampleFormat are SHORT arrays, one entry per channel.
+  const allSamples = (tag: number, value: number) => {
+    const entry = entries.get(tag)
+    if (entry === undefined || view.getUint16(entry + 2, le) !== 3 || view.getUint32(entry + 4, le) !== channels) return false
+    const start = channels === 1 ? entry + 8 : view.getUint32(entry + 8, le)
+    if (start + channels * 2 > bytes.length) return false
+    for (let c = 0; c < channels; c++) {
+      if (view.getUint16(start + c * 2, le) !== value) return false
+    }
+    return true
+  }
+  if (!allSamples(258, 8) || (entries.has(339) && !allSamples(339, 1))) return
+  return { width, height, channels, data: bytes.subarray(offset, offset + length) }
 }
 
 /** Whether a TIFF is small enough to decode on the main thread. */
