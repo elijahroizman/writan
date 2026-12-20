@@ -36,9 +36,18 @@ pub fn to_kind(doc: &Document, kind: Kind) -> Result<Document> {
             }
         }
     }
-    // A CSV file's dialect only means something to CSV.
+    // A CSV file's dialect, and the text its fields had, only mean something to CSV.
     if kind != Kind::Csv {
         out.extensions.remove::<crate::formats::csv::Dialect>();
+        if doc.kind == Kind::Csv {
+            if let Body::Workbook { sheets } = &mut out.body {
+                for cell in sheets.iter_mut().flat_map(|s| &mut s.rows).flat_map(|r| &mut r.cells) {
+                    if crate::formats::csv::has_field_origin(cell) {
+                        cell.origin = Origin::default();
+                    }
+                }
+            }
+        }
     }
     Ok(out)
 }

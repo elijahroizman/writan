@@ -91,7 +91,8 @@ impl Layer for Sheets {
     }
 
     fn kinds(&self) -> &[Kind] {
-        &[Kind::Sheets]
+        // A CSV file is edited as a workbook, so it gets a style sheet too.
+        &[Kind::Sheets, Kind::Csv]
     }
 
     fn after_read(&self, doc: &mut Document) -> Result<()> {
@@ -125,6 +126,9 @@ impl Layer for Sheets {
             }
         }
         doc.extensions.insert(Excel { styles: styles.unwrap_or_else(StyleSheet::new_default), date_system, names });
+        if doc.kind == Kind::Csv {
+            format_csv_fields(doc);
+        }
         Ok(())
     }
 
@@ -180,6 +184,27 @@ impl Layer for Sheets {
             excel.styles.write(package)?;
         }
         write_sizes(doc, package)
+    }
+}
+
+/// Gives the cells a CSV file's dates, percentages and amounts of money went into the number
+/// format typing them would give (`1/31/2026` shows as a date).
+fn format_csv_fields(doc: &mut Document) {
+    use office_core::formats::csv;
+    let Some(excel) = doc.extensions.get_mut::<Excel>() else { return };
+    let Body::Workbook { sheets } = &mut doc.body else { return };
+    let mut styles: HashMap<String, u32> = HashMap::new();
+    for cell in sheets.iter_mut().flat_map(|s| &mut s.rows).flat_map(|r| &mut r.cells) {
+        let Some(code) = csv::shown_format(cell) else { continue };
+        let style = match styles.get(code) {
+            Some(&style) => style,
+            None => {
+                let style = excel.styles.add(&CellFormat { number_format: code.to_string(), ..Default::default() });
+                styles.insert(code.to_string(), style);
+                style
+            }
+        };
+        cell.style = (style != 0).then_some(style);
     }
 }
 
