@@ -267,23 +267,69 @@ fn append_columns<T>(
     ordered.extend(reading_order(std::mem::take(second), rtl, min_gap, depth + 1));
 }
 
+/// Sweep right neighbours in increasing x. A left block waits until the first
+/// neighbour that overlaps it vertically. Leaves are in top-to-bottom order,
+/// and each subtree stores the greatest bottom of its waiting blocks.
 pub(crate) fn column_cut<T>(blocks: &[(OcrBBox, T)], min_gap: f64) -> Option<f64> {
+    let mut starts: Vec<_> = (0..blocks.len()).filter(|&i| blocks[i].0.w > 0.0).collect();
+    let leftmost_end = starts.iter().map(|&i| blocks[i].0.right()).reduce(f64::min)?;
+    if !starts.iter().any(|&i| blocks[i].0.x >= leftmost_end + min_gap) {
+        return None;
+    }
+    let mut by_y = starts.clone();
+    starts.sort_unstable_by(|&a, &b| blocks[a].0.x.total_cmp(&blocks[b].0.x));
+    by_y.sort_unstable_by(|&a, &b| blocks[a].0.y.total_cmp(&blocks[b].0.y));
+    let at = |i: usize| blocks[by_y[i]].0;
+    let mut ends: Vec<_> = (0..by_y.len()).collect();
+    ends.sort_unstable_by(|&a, &b| at(a).right().total_cmp(&at(b).right()).then_with(|| at(a).x.total_cmp(&at(b).x)));
+    let base = ends.len().next_power_of_two();
+    let mut bottoms = vec![f64::NEG_INFINITY; 2 * base];
+    let update = |tree: &mut [f64], i: usize, bottom: f64| {
+        let mut node = base + i;
+        tree[node] = bottom;
+        while node > 1 {
+            node /= 2;
+            tree[node] = tree[node * 2].max(tree[node * 2 + 1]);
+        }
+    };
+    let mut pending = ends.iter().copied().peekable();
     let mut best = None;
-    for &(left, _) in blocks.iter().filter(|(b, _)| b.w > 0.0 && b.h > 0.0) {
-        let right = blocks
-            .iter()
-            .map(|(b, _)| *b)
-            .filter(|b| b.w > 0.0 && b.x >= left.right() + min_gap && b.y < left.bottom() && b.bottom() > left.y)
-            .min_by(|a, b| a.x.total_cmp(&b.x));
-        let Some(right) = right else { continue };
-        let gap = right.x - left.right();
-        let split = left.right() + gap * 0.5;
-        let crossing = blocks.iter().filter(|(b, _)| b.x < split && b.right() > split).count();
-        if best.is_none_or(|(count, width, _)| crossing < count || (crossing == count && gap > width)) {
-            best = Some((crossing, gap, split));
+    for &index in &starts {
+        let right = blocks[index].0;
+        while let Some(i) = pending.next_if(|&i| at(i).right() + min_gap <= right.x) {
+            if at(i).h > 0.0 {
+                update(&mut bottoms, i, at(i).bottom());
+            }
+        }
+        while bottoms[1] > right.y {
+            // The first waiting block ending below this top must start above
+            // this bottom, or all remaining blocks start too low.
+            let mut node = 1;
+            while node < base {
+                node *= 2;
+                if bottoms[node] <= right.y {
+                    node += 1;
+                }
+            }
+            let i = node - base;
+            let left = at(i);
+            if left.y >= right.bottom() {
+                break;
+            }
+            update(&mut bottoms, i, f64::NEG_INFINITY);
+            let gap = right.x - left.right();
+            let split = left.right() + gap * 0.5;
+            // Strictly crossing: exclude both edges. On ties keep input order.
+            // A tiny positive width can round away at large coordinates.
+            let crossing =
+                starts.partition_point(|&j| blocks[j].0.x < split) - ends.partition_point(|&j| at(j).right() <= split && at(j).x < split);
+            let rank = (crossing, -gap, by_y[i]);
+            if best.is_none_or(|(prev, _)| rank < prev) {
+                best = Some((rank, split));
+            }
         }
     }
-    best.map(|(_, _, split)| split)
+    best.map(|(_, split)| split)
 }
 
 type Content = Vec<(Block, Option<ListMarker>)>;
@@ -616,6 +662,67 @@ mod tests {
     use super::*;
     use office_core::units::FontSize;
     use serde_json::{json, Value};
+
+    fn brute_cut<T>(blocks: &[(OcrBBox, T)], min_gap: f64) -> Option<f64> {
+        let mut best = None;
+        for &(left, _) in blocks.iter().filter(|(b, _)| b.w > 0.0 && b.h > 0.0) {
+            let right = blocks
+                .iter()
+                .map(|(b, _)| *b)
+                .filter(|b| b.w > 0.0 && b.x >= left.right() + min_gap && b.y < left.bottom() && b.bottom() > left.y)
+                .min_by(|a, b| a.x.total_cmp(&b.x));
+            let Some(right) = right else { continue };
+            let gap = right.x - left.right();
+            let split = left.right() + gap * 0.5;
+            let crossing = blocks.iter().filter(|(b, _)| b.x < split && b.right() > split).count();
+            if best.is_none_or(|(count, width, _)| crossing < count || (crossing == count && gap > width)) {
+                best = Some((crossing, gap, split));
+            }
+        }
+        best.map(|(_, _, split)| split)
+    }
+
+    #[test]
+    fn dense_column_cuts_match_the_first_widest_gap_with_fewest_crossings() {
+        let mut blocks = Vec::new();
+        for i in 0..2000 {
+            // Repeated coordinates, touching edges, empty boxes and spanning headings.
+            let x = ((i * 71) % 7) as f64 * 80.0;
+            let y = ((i * 133) % 301) as f64 * 9.0;
+            let w = if i % 43 == 0 { 500.0 } else { (i % 5) as f64 * 15.0 };
+            blocks.push((OcrBBox { x, y, w, h: (i % 6) as f64 * 4.5 }, i));
+        }
+        for n in [2, 19, 113, 2000] {
+            for gap in [0.0, 20.0, 45.0] {
+                assert_eq!(column_cut(&blocks[..n], gap), brute_cut(&blocks[..n], gap));
+            }
+        }
+    }
+
+    #[test]
+    fn column_ties_follow_input_order_and_ignore_zero_width_at_the_cut() {
+        let block = |x, w| (OcrBBox { x, y: 0.0, w, h: 12.0 }, ());
+        let mut blocks = [block(100.0, 50.0), block(0.0, 50.0), block(200.0, 50.0), block(175.0, 1e-20)];
+        assert_eq!(column_cut(&blocks, 50.0), Some(175.0));
+        blocks.swap(0, 1);
+        assert_eq!(column_cut(&blocks, 50.0), Some(75.0));
+    }
+
+    #[test]
+    fn dense_columns_read_in_order_in_both_directions() {
+        let blocks: Vec<_> = (0..1800)
+            .map(|i| {
+                let (col, row) = (i % 6, i / 6);
+                (OcrBBox { x: col as f64 * 100.0, y: row as f64 * 12.0, w: 80.0, h: 10.0 }, (col, row))
+            })
+            .collect();
+        for rtl in [false, true] {
+            let ordered = reading_order(blocks.clone(), rtl, 20.0, 0);
+            for (i, (_, pos)) in ordered.into_iter().enumerate() {
+                assert_eq!(pos, (if rtl { 5 - i / 300 } else { i / 300 }, i % 300));
+            }
+        }
+    }
 
     fn bbox(x: i32, y: i32, w: i32, h: i32) -> Value {
         json!({ "x": x, "y": y, "w": w, "h": h })
