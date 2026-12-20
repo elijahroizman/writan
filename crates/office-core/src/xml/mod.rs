@@ -399,6 +399,35 @@ impl Element {
         }
     }
 
+    /// Whether the children in `order`'s slots come in that order, as [`Element::place`] reads it.
+    pub fn children_in_order(&self, order: &[&[&str]]) -> bool {
+        let mut last = 0;
+        self.elements().filter_map(|e| order.iter().position(|names| names.contains(&e.local.as_str()))).all(|slot| {
+            let ok = slot >= last;
+            last = slot;
+            ok
+        })
+    }
+
+    /// Puts the children in `order`'s slots in that order, as [`Element::place`] reads it. A child
+    /// in no slot (an extension, unknown markup, text) moves with the child before it.
+    pub fn sort_children(&mut self, order: &[&[&str]]) {
+        let mut slot = 0;
+        let mut keyed: Vec<(usize, Node)> = std::mem::take(&mut self.children)
+            .into_iter()
+            .map(|n| {
+                if let Node::Element(e) = &n {
+                    if let Some(s) = order.iter().position(|names| names.contains(&e.local.as_str())) {
+                        slot = s;
+                    }
+                }
+                (slot, n)
+            })
+            .collect();
+        keyed.sort_by_key(|(s, _)| *s);
+        self.children = keyed.into_iter().map(|(_, n)| n).collect();
+    }
+
     /// Removes the children in `ns` named any of `names` (one slot of a [`Element::place`] order).
     pub fn clear(&mut self, ns: &str, names: &[&str]) {
         self.children.retain(|n| !matches!(n, Node::Element(e) if e.in_ns(ns) && names.contains(&e.local.as_str())));

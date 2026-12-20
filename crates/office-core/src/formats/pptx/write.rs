@@ -519,8 +519,13 @@ fn patch_nv(el: &mut Element, nv: &str, frame: &Frame, id: u32) {
     }
 }
 
+/// The children of `p:pic`, in schema order.
+const PIC: &[&[&str]] = &[&["nvPicPr"], &["blipFill"], &["spPr"], &["style"], &["extLst"]];
+/// The children of `p:nvPicPr`, in schema order.
+const NV_PIC_PR: &[&[&str]] = &[&["cNvPr"], &["cNvPicPr"], &["nvPr"]];
+
 fn write_picture(frame: &Frame, image: &Image, id: u32, ctx: &mut PartCtx, out: &mut Out) -> Result<Element> {
-    let mut el = origin_as(&frame.origin, ns::P, "pic").unwrap_or_else(|| {
+    let template = || {
         let mut locks = Element::new(ns::A, "picLocks");
         locks.set_attr("", "noChangeAspect", "1");
         let fill = Element::new(ns::P, "blipFill")
@@ -530,8 +535,35 @@ fn write_picture(frame: &Frame, image: &Image, id: u32, ctx: &mut PartCtx, out: 
             .with_child(nv_props("nvPicPr", Element::new(ns::P, "cNvPicPr").with_child(locks)))
             .with_child(fill)
             .with_child(Element::new(ns::P, "spPr"))
-    });
+    };
+    let mut el = match origin_as(&frame.origin, ns::P, "pic") {
+        Some(o) if o.child(ns::P, "nvPicPr").is_some() => o,
+        // A picture put in this session has no XML of its own until it's saved: an edit such as a
+        // crop waits in a bare `p:pic`, and goes into the full picture here, with anything else
+        // the bare one has.
+        Some(o) => {
+            let mut el = template();
+            for c in o.elements() {
+                if c.is(ns::P, "blipFill") {
+                    let fill = el.child_or_insert(ns::P, "blipFill");
+                    for c in c.elements().filter(|c| !c.is(ns::A, "blip")) {
+                        fill.place(c.clone(), crate::formats::dml::BLIP_FILL);
+                    }
+                } else {
+                    el.place(c.clone(), PIC);
+                }
+            }
+            el
+        }
+        None => template(),
+    };
     patch_nv(&mut el, "nvPicPr", frame, id);
+    if let Some(nv) = el.child_mut(ns::P, "nvPicPr") {
+        if nv.child(ns::P, "cNvPicPr").is_none() {
+            nv.place(Element::new(ns::P, "cNvPicPr"), NV_PIC_PR);
+        }
+        nv.sort_children(NV_PIC_PR);
+    }
     let rid = ctx.image(out, &image.media)?;
     let blip = el.child_or_insert(ns::P, "blipFill").child_or_insert(ns::A, "blip");
     if rel_attr(blip, "embed") != Some(rid.as_str()) {
@@ -545,7 +577,23 @@ fn write_picture(frame: &Frame, image: &Image, id: u32, ctx: &mut PartCtx, out: 
         shape.xfrm = Some(crate::drawing::Xfrm { width: image.width, height: image.height, ..Default::default() });
     }
     shape.patch(el.child_or_insert(ns::P, "spPr"));
+    // PowerPoint refuses children out of schema order, whatever order the edits came in.
+    el.sort_children(PIC);
+    if let Some(fill) = el.child_mut(ns::P, "blipFill") {
+        fill.sort_children(crate::formats::dml::BLIP_FILL);
+    }
     Ok(el)
+}
+
+/// Whether `el` holds a `p:pic` whose children aren't in schema order.
+pub(crate) fn pictures_out_of_order(el: &Element) -> bool {
+    if el.is(ns::P, "pic") {
+        let nv = el.child(ns::P, "nvPicPr");
+        return !el.children_in_order(PIC)
+            || nv.is_none_or(|nv| nv.child(ns::P, "cNvPicPr").is_none() || !nv.children_in_order(NV_PIC_PR))
+            || el.child(ns::P, "blipFill").is_some_and(|f| !f.children_in_order(crate::formats::dml::BLIP_FILL));
+    }
+    el.elements().any(pictures_out_of_order)
 }
 
 fn write_table(table: &Table, ctx: &mut PartCtx) -> Element {

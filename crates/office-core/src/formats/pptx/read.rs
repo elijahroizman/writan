@@ -84,7 +84,11 @@ fn read_slide(pkg: &Package, part: &str, doc: &mut Document) -> Result<Slide> {
         origin: crate::model::Origin::new(origin),
         read_as: crate::model::Fingerprint::default(),
     };
-    slide.read_as = crate::model::Fingerprint(Some(slide.fingerprint()));
+    // Older Writan builds saved cropped pictures out of schema order, which PowerPoint asks to
+    // repair. Such a slide doesn't count as untouched, so the next save writes it again.
+    if !tree.is_some_and(super::write::pictures_out_of_order) {
+        slide.read_as = crate::model::Fingerprint(Some(slide.fingerprint()));
+    }
     Ok(slide)
 }
 
