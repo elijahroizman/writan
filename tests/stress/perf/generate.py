@@ -1389,9 +1389,13 @@ def build_photo_pdf():
             + b"\nendstream"
         )
 
+    return pdf_pages(objs, page_nums)
+
+
+def pdf_pages(objs, page_nums):
     objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>"
     kids = " ".join(f"{n} 0 R" for n in page_nums)
-    objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>".encode("ascii")
+    objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_nums)} >>".encode("ascii")
     body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
     offsets = []
     for i, o in enumerate(objs, 1):
@@ -1407,6 +1411,44 @@ def build_photo_pdf():
 
 with open(os.path.join(out, "photo-document.pdf"), "wb") as f:
     f.write(build_photo_pdf())
+
+
+def build_dense_grid():
+    # One short cell per line segment. Every vertical gap is a possible column cut.
+    cells = [f"1 0 0 1 {10 + col * 16} {580 - row * 14} Tm ({(col + row) % 10}) Tj"
+             for row in range(40) for col in range(200)]
+    data = zlib.compress(("BT /F1 6 Tf\n" + "\n".join(cells) + "\nET").encode())
+    return pdf_pages([
+        None, None,
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 3220 600] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        f"<< /Filter /FlateDecode /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream",
+    ], [3])
+
+
+def build_jpeg_album():
+    # One JPEG per page, with the same JFIF header and a distinct JPEG comment.
+    with open(os.path.join(os.path.dirname(__file__), "../../../crates/office-pdf/tests/fixtures/pixels.jpg"), "rb") as f:
+        pixels = f.read()
+    draw = b"q 300 0 0 300 0 0 cm /Im Do Q"
+    objs = [None, None, f"<< /Length {len(draw)} >>\nstream\n".encode() + draw + b"\nendstream"]
+    pages = []
+    for i in range(1024):
+        comment = b" " * 640 + struct.pack(">I", i) * 128
+        jpeg = pixels[:20] + b"\xff\xfe" + struct.pack(">H", len(comment) + 2) + comment + pixels[20:]
+        pages.append(len(objs) + 1)
+        objs.append((f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 3 0 R "
+                     f"/Resources << /XObject << /Im {len(objs) + 2} 0 R >> >> >>").encode())
+        objs.append((f"<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB "
+                     f"/BitsPerComponent 8 /Filter /DCTDecode /Length {len(jpeg)} >>\nstream\n").encode()
+                    + jpeg + b"\nendstream")
+    return pdf_pages(objs, pages)
+
+
+with open(os.path.join(out, "dense-grid.pdf"), "wb") as f:
+    f.write(build_dense_grid())
+with open(os.path.join(out, "jpeg-album.pdf"), "wb") as f:
+    f.write(build_jpeg_album())
 
 large_img_dir = os.path.join(out, "images-large")
 os.makedirs(large_img_dir, exist_ok=True)

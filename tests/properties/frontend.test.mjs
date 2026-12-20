@@ -413,6 +413,155 @@ test("words recognized on a scan join the page's text in reading order", () => {
   assert.equal(pdfText.textOf(page, s, e), 'words')
 })
 
+// One glyph per cell makes the PDF character ids independent of the line order.
+function cellPage(cells, rtl = false) {
+  return pdfText.buildPageText({
+    codes: Uint32Array.from(cells, (_, i) => (rtl ? 0x5d0 : 65) + i % 20),
+    flags: new Uint8Array(cells.length),
+    boxes: Float32Array.from(cells.flatMap(([x, y, w]) => [x, y, w, 10])),
+  }, [], 50000, 50000)
+}
+
+// Describe the expected tree with original character ids. Check the renumbered rows,
+// the bounds of every region and the inverse mapping used for search and selection.
+function checkCells(cells, expected, rtl = false) {
+  const page = cellPage(cells, rtl)
+  const ids = []
+  function tree([kind, ...parts]) {
+    const start = ids.length
+    const node = kind === 'rows'
+      ? { kind, rows: [parts.map((id) => ids.push(id) - 1)] }
+      : { kind, children: parts.map(tree) }
+    const region = ids.slice(start).map((id) => cells[id])
+    return {
+      ...node,
+      lo: Math.min(...region.map(([x]) => x)),
+      hi: Math.max(...region.map(([x, , w]) => x + Math.max(w, 0.01))),
+      lo2: Math.min(...region.map(([, y]) => y)),
+      hi2: Math.max(...region.map(([, y]) => y + 10)),
+    }
+  }
+  assert.deepEqual(page.tree, tree(expected))
+  assert.deepEqual([...page.ids], ids)
+  for (const [pos, id] of ids.entries()) {
+    assert.equal(page.ownPos[id], pos)
+    assert.equal(page.lineOf[pos], pos)
+    assert.equal(page.lines[pos].start, pos)
+    assert.equal(page.lines[pos].end, pos + 1)
+  }
+}
+
+test('PDF columns use the upper middle width, keep the first equal gap and read below a spanning title', () => {
+  const cells = [[200, 50, 50], [100, 50, 50], [0, 50, 50], [200, 70, 0], [100, 70, 1], [0, 70, 10]]
+  const column = (id) => ['bands', ['rows', id], ['rows', id + 3]]
+  checkCells([cells[2], cells[5]], ['bands', ['rows', 0], ['rows', 1]])
+  checkCells(cells, ['columns', column(2), ['columns', column(1), column(0)]])
+  checkCells(cells, ['columns', ['columns', column(0), column(1)], column(2)], true)
+  checkCells([...cells, [0, 0, 250]], ['bands', ['rows', 6], ['columns', column(2), ['columns', column(1), column(0)]]])
+})
+
+property('PDF columns agree with sorting the widths on each side', array(tuple(int(0, 85), int(0, 85)), 12, 2), (rows) => {
+  const cells = rows.flatMap(([a, b], i) => [[100, i * 20, b], [0, i * 20, a]])
+  const wide = (side) => rows.map((r) => r[side]).sort((a, b) => a - b)[rows.length >> 1] >= 50
+  const column = (offset) => ['bands', ...rows.map((_, i) => ['rows', 2 * i + offset])]
+  checkCells(cells, wide(0) && wide(1)
+    ? ['columns', column(1), column(0)]
+    : ['bands', ...rows.map((_, i) => ['rows', 2 * i + 1, 2 * i])])
+})
+
+test('a dense PDF grid keeps every cell in row order', () => {
+  const cells = Array.from({ length: 12000 }, (_, i) => [(299 - i % 300) * 30, Math.floor(i / 300) * 20, 8])
+  const page = cellPage(cells)
+  assert.equal(page.tree.kind, 'bands')
+  assert.equal(page.tree.children.length, 40)
+  assert.equal(page.size, cells.length)
+  for (let i = 0; i < page.size; i++) assert.equal(page.ids[i], i + 299 - 2 * (i % 300))
+})
+
+test('a dense PDF page with running text reads down all 96 columns', () => {
+  const cells = Array.from({ length: 96 * 32 }, (_, i) => [(i % 96) * 80, Math.floor(i / 96) * 20, 60])
+  const page = cellPage(cells)
+  assert.equal(page.size, cells.length)
+  let region = page.tree
+  for (let col = 0; col < 96; col++) {
+    assert.equal(region.lo, col * 80)
+    assert.equal(region.hi, 95 * 80 + 60)
+    const column = col === 95 ? region : region.children[0]
+    assert.equal(column.kind, 'bands')
+    for (let row = 0; row < 32; row++) {
+      const pos = col * 32 + row
+      assert.equal(page.ids[pos], row * 96 + col)
+      assert.deepEqual(column.children[row].rows, [[pos]])
+    }
+    if (col < 95) {
+      assert.equal(region.kind, 'columns')
+      region = region.children[1]
+    }
+  }
+})
+
+test('PDF text pieces drawn as separate objects keep their spaces and number order', () => {
+  const g = glyphsOf([{ x: 0, y: 10, text: 'abc םולש 123 xyz' }])
+  g.order = Int32Array.from(g.codes, (_, i) => i)
+  const page = pdfText.buildPageText(g, [], 612, 792)
+  assert.equal(pdfText.textOf(page), 'abc שלום 123 xyz')
+  assert.deepEqual([...page.ids], [0, 1, 2, 3, 7, 6, 5, 4, 8, 9, 10, 11, 12, 13, 14, 15])
+})
+
+// ── editors/pdf/engine/photo.ts
+
+const { jpegStreams, plainImageStream } = await load('editors/pdf/engine/photo.ts')
+
+function streamFile(entries) {
+  return Buffer.concat(entries.flatMap(([bytes, extra = ''], i) => [
+    Buffer.from(`${i + 1} 0 obj\n<< /Filter /DCTDecode ${extra} >>\nstream${i % 2 ? '\r' : ''}\n`),
+    bytes, Buffer.from('\nendstream\nendobj\n'),
+  ]))
+}
+
+test('PDF photo matching rejects missing, encrypted, duplicate and modified images', () => {
+  const jpeg = Buffer.alloc(1503, 42)
+  jpeg.set([0xff, 0xd8, 0xff, 0xe0])
+  const matches = (file) => plainImageStream(file, jpegStreams(file), jpeg)
+  assert.equal(matches(streamFile([[jpeg, '/ColorSpace /DeviceRGB']])), true)
+  // The worker checks the color space separately using PDFium metadata.
+  assert.equal(matches(streamFile([[jpeg, '/ColorSpace /DeviceCMYK']])), true)
+  for (const key of ['Mask', 'SMask', 'ImageMask', 'Decode', 'DecodeParms', 'Alternates', 'OC']) {
+    assert.equal(matches(streamFile([[jpeg, `/${key} 7 0 R ${' '.repeat(300)}`]])), false)
+  }
+  assert.equal(matches(Buffer.from('1 0 obj << /Filter /FlateDecode >> stream\n')), false)
+  assert.equal(matches(streamFile([[Buffer.alloc(jpeg.length, 0x81)]])), false)
+  assert.equal(matches(streamFile([[jpeg], [jpeg]])), false)
+  assert.equal(matches(streamFile([[jpeg, '/Mask 7 0 R'], [jpeg]])), false)
+  const other = Buffer.from(jpeg)
+  other[other.length - 1]++
+  assert.equal(matches(streamFile([[other], [jpeg]])), true)
+  assert.equal(matches(streamFile([[other], [jpeg, '/Decode [1 0]']])), false)
+  assert.equal(matches(streamFile([[other], [other]])), false)
+})
+
+test('PDF photos with shared headers match only exact bytes, including short and unaligned views', () => {
+  const images = Array.from({ length: 1024 }, (_, i) => {
+    const bytes = Buffer.alloc(2049, 0).subarray(1)
+    bytes.set([0xff, 0xd8, 0xff, 0xe0])
+    bytes.writeUInt32BE(i, 764)
+    return bytes
+  })
+  const file = streamFile(images.map((jpeg, i) => [jpeg, i % 3 ? '' : '/Mask [0 1]']))
+  const streams = jpegStreams(file)
+  assert.equal(streams.length, images.length)
+  for (const [i, jpeg] of images.entries()) {
+    assert.equal(plainImageStream(file.subarray(), streams, jpeg), i % 3 !== 0)
+  }
+  // A prefix can match without relying on a direct /Length or an endstream marker.
+  const last = images.at(-2)
+  for (const n of [1, 63, 64, 65, 765, 768, 1023, 1024, 2047]) {
+    assert.equal(plainImageStream(file, streams, last.subarray(0, n)), n >= 768)
+  }
+  const truncated = file.subarray(0, streams[0].start + 30)
+  assert.equal(plainImageStream(truncated, jpegStreams(truncated), last), false)
+})
+
 // ── lib/textdecode.ts and lib/textcodec.ts
 
 test('Windows-1252 maps all 256 bytes to 256 different characters and back', () => {

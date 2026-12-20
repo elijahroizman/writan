@@ -729,6 +729,36 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, actions: actionsMT })
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, searchMs, repeatSearchMs, editMs, saveMs, exportMs, ...output, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-grid') {
+    const file = `${root}generated/dense-grid.pdf`
+    const start = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.page[data-loaded="true"] .text-layer[data-ready]', { timeout: 60000 })
+    const textMs = performance.now() - start
+    console.log(JSON.stringify({ type, file, textMs, errors: logs, failures }, null, 2))
+  } else if (type === 'pdf-jpeg') {
+    // Request thumbnails across the album. Each page needs a fresh JPEG lookup.
+    const file = `${root}generated/jpeg-album.pdf`
+    const stats = await page.evaluate(async (file) => {
+      const { PdfEngine } = await window.__loadPdfOcrTestApi()
+      const bytes = await (await fetch(`/__fs?path=${encodeURIComponent(file)}`)).arrayBuffer()
+      const reader = await PdfEngine.create()
+      try {
+        const { pages } = await reader.call('open', [bytes, ''])
+        let photos = 0
+        const start = performance.now()
+        for (let i = 0; i < pages.length; i += 8) {
+          const bitmap = await reader.call('render', [pages[i].key, 0.25, null])
+          if (bitmap.photo) photos++
+          for (const band of bitmap.bands) band.image?.close()
+        }
+        if (photos !== 128) throw Error(`Decoded ${photos} of 128 JPEG pages as photos`)
+        return { photos, thumbnailsMs: performance.now() - start }
+      } finally {
+        reader.destroy()
+      }
+    }, file)
+    console.log(JSON.stringify({ type, file, ...stats, errors: logs, failures }, null, 2))
   } else if (type === 'photo-pdf') {
     // Scrolls across a 24-page raster photo PDF to catch viewer page-cache bloat and scroll stalls.
     const file = target ?? `${root}generated/photo-document.pdf`
