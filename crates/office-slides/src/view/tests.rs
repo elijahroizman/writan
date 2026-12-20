@@ -839,9 +839,116 @@ fn chart_ex_choices_draw_and_keep_the_original_layout_on_save() {
         let data = reopened.copy_frames();
         assert!(reopened.paste_frames(&data));
         assert_eq!(
-            SlidesView::open(&reopened.save().unwrap()).unwrap().elements(&mut host, 0).iter().filter(|e| e.chart.is_some()).count(),
+            SlidesView::open(&reopened.save().unwrap()).unwrap().elements(&mut host, 0).iter().filter(|e| e.kind == "chart").count(),
             2
         );
+    }
+}
+
+#[test]
+fn chart_data_is_only_in_the_inspector_response() {
+    let mut view = SlidesView::open(&chart_deck(&format!("<c:barChart>{CHART_SERIES}</c:barChart>"), false)).unwrap();
+    let elements = view.elements(&mut FixedMeasurer::default(), 0);
+    assert_eq!(elements[1].kind, "chart");
+    let frame = serde_json::to_value(&elements[1]).unwrap();
+    assert!(frame.get("chart").is_none());
+    assert!(!frame.to_string().contains("April"));
+    assert!(view.chart_info(1, 20).is_none());
+    assert!(view.chart_info(0, 2).is_none());
+    let info = serde_json::to_value(view.chart_info(0, 20).unwrap()).unwrap();
+    assert_eq!(
+        info,
+        serde_json::json!({
+            "title": "", "series": [{
+                "name": "", "color": "#4472c4", "categories": ["April", "May", "June"],
+                "numeric": false, "values": [95.0, null, 5.0], "sizes": [], "colors": ["#4472c4", "#4472c4", "#d9d9d9"]
+            }]
+        })
+    );
+}
+
+#[test]
+fn chart_repaints_only_when_its_inputs_change() {
+    use office_core::model::{ChartEdit, ChartField::*};
+    let mut view = SlidesView::open(&chart_deck(&format!("<c:barChart>{CHART_SERIES}</c:barChart>"), false)).unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut previous = chart_items(&view.paint(&mut host, 0));
+    assert!(view.begin_edit(&mut host, 2, None));
+    view.insert_text("Updated");
+    view.end_edit();
+    let edited = view.paint(&mut host, 0);
+    assert_eq!(chart_items(&edited), previous);
+    assert_eq!(view.graphics.chart_hits, 1);
+    view.graphics = Default::default();
+    assert_eq!(serde_json::to_vec(&view.paint(&mut host, 0)).unwrap(), serde_json::to_vec(&edited).unwrap());
+    for (field, value) in [(Title, "Sales"), (Value, "17"), (Color, "00847D")] {
+        assert!(view.edit_chart(20, ChartEdit { field, point: 0, series: 0, value: value.into() }));
+        let next = chart_items(&view.paint(&mut host, 0));
+        assert_ne!(next, previous);
+        previous = next;
+    }
+    assert_eq!(view.graphics.chart_hits, 0);
+    let info = serde_json::to_value(view.chart_info(0, 20).unwrap()).unwrap();
+    assert_eq!(info["title"], "Sales");
+    assert_eq!(info["series"][0]["values"][0], 17.0);
+    assert_eq!(info["series"][0]["color"], "#00847d");
+
+    host.advance = 0.75;
+    view.fonts_changed();
+    assert_ne!(chart_items(&view.paint(&mut host, 0)), previous);
+    assert_eq!(view.graphics.chart_hits, 0);
+    view.move_frames(&mut host, &[20], 10., 15.);
+    view.paint(&mut host, 0);
+    assert_eq!(view.graphics.chart_hits, 1);
+    view.set_box(&mut host, 20, Boxed { x: 110., y: 215., w: 340., h: 240., ..Default::default() });
+    let resized = view.paint(&mut host, 0);
+    assert_eq!(view.graphics.chart_hits, 1);
+    assert_eq!(view.paint(&mut host, 0).items, resized.items);
+    assert_eq!(view.graphics.chart_hits, 2);
+    assert!(view.apply_theme("Graphite").unwrap());
+    let themed = view.paint(&mut host, 0);
+    assert_eq!(view.graphics.chart_hits, 0);
+    assert!(texts(&themed.items).contains(&"Sales".into()));
+    assert_eq!(view.paint(&mut host, 0).items, themed.items);
+    assert_eq!(view.graphics.chart_hits, 1);
+    view.graphics = Default::default();
+    assert_eq!(serde_json::to_vec(&view.paint(&mut host, 0)).unwrap(), serde_json::to_vec(&themed).unwrap());
+}
+
+#[test]
+fn chart_cache_respects_slide_colors_and_evicts_old_sizes() {
+    let mut view = SlidesView::open(&chart_deck(&format!("<c:barChart>{CHART_SERIES}</c:barChart>"), false)).unwrap();
+    let mut host = FixedMeasurer::default();
+    let original = view.paint(&mut host, 0);
+    for width in 300..332 {
+        view.set_box(&mut host, 20, Boxed { x: 100., y: 200., w: width as f64, h: 300., ..Default::default() });
+        view.paint(&mut host, 0);
+    }
+    view.set_box(&mut host, 20, Boxed { x: 100., y: 200., w: 400., h: 300., ..Default::default() });
+    assert_eq!(view.paint(&mut host, 0).items, original.items);
+    assert_eq!(view.graphics.chart_hits, 0);
+    view.duplicate_slides(&[0]);
+    view.slides_mut()[1].origin = Default::default();
+    view.paint(&mut host, 1);
+    assert_eq!(view.graphics.chart_hits, 0, "the copy has a different slide color map");
+}
+
+#[test]
+fn diagram_frames_are_reused_and_evicted() {
+    use office_core::xml::ns;
+    let mut host = FixedMeasurer::default();
+    for cached in [false, true] {
+        let mut view = SlidesView::open(&deck_with_diagram(cached)).unwrap();
+        let first = view.paint(&mut host, 0);
+        assert_eq!(view.paint(&mut host, 0).items, first.items);
+        assert_eq!(view.graphics.diagram_hits, 1);
+        let FrameContent::Raw { xml, .. } = &view.slides()[0].frames[1].content else { panic!() };
+        let data = xml.path(ns::A, &["graphic", "graphicData"]).unwrap().clone();
+        for width in 1..=32 {
+            view.graphics.diagram(view.doc.package.as_ref().unwrap(), "ppt/slides/slide1.xml", &data, (Emu(width * 100000), Emu(1000000)));
+        }
+        assert_eq!(view.paint(&mut host, 0).items, first.items);
+        assert_eq!(view.graphics.diagram_hits, 1, "the first entry was evicted");
     }
 }
 
@@ -855,6 +962,8 @@ fn unavailable_charts_keep_the_placeholder() {
         let mut host = FixedMeasurer::default();
         let p = view.paint(&mut host, 0);
         assert!(matches!(chart_items(&p).as_slice(), [Item::Path { dash: "dash", .. }]));
+        assert_eq!(view.elements(&mut host, 0)[1].kind, "other");
+        assert!(view.chart_info(0, 20).is_none());
     }
 }
 

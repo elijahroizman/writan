@@ -481,6 +481,31 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pptx-charts') {
+    await open(page, `${root}generated/chart-slide.pptx`)
+    await page.waitForSelector('.sc-stage [data-id=chart]')
+    await resetProbe(page)
+    const stats = await page.evaluate(async () => {
+      const e = window.__slides
+      if (document.querySelectorAll('.sc-stage [data-id=chart]').length !== 2 || !e.html(0).includes('Source')) {
+        throw Error('Expected two charts and a SmartArt process')
+      }
+      e.run({ cmd: 'beginEdit', id: 2, x: null, y: null })
+      const times = []
+      const text = 'Weekly sales review'
+      for (const key of text) {
+        const start = performance.now()
+        e.run({ cmd: 'insertText', text: key })
+        e.html(0)
+        times.push(performance.now() - start)
+        await new Promise(requestAnimationFrame)
+      }
+      if (!e.elements[0].text.includes(text)) throw Error('Title did not change')
+      times.sort((a, b) => a - b)
+      return { editMedianMs: times[Math.floor(times.length / 2)], editP90Ms: times[Math.floor(times.length * 0.9)] }
+    })
+    const mainThread = summarizeMainThread({ typing: await finishProbe(page) })
+    console.log(JSON.stringify({ type, ...stats, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'pptx-navigation') {
     // Jump outside the mounted filmstrip. Timing setActive alone misses the frame when
     // the new canvas is ready but the sidebar is still showing an empty window.
