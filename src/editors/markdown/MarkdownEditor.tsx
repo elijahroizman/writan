@@ -652,7 +652,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
 
   const switchMode = useCallback(
     (next: ViewMode | 'cycle') => {
-      if (modeRef.current === 'read') readingAt.current = previewLines()
+      if (modeRef.current === 'read') {
+        // A render still on its way would land at this line, so that's where the reader is.
+        const pending = pendingPreviewLine.current
+        readingAt.current = pending === null ? previewLines() : { top: pending, bottom: pending }
+      }
       if (modeRef.current === 'write' && viewRef.current) sourceAt.current = sourceTopLine(viewRef.current)
       setMode((m) => nextView(m, next))
     },
@@ -665,11 +669,15 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     shownMode.current = mode
     const view = viewRef.current
     if (!view || from === mode) return
+    // Each switch uses only the place saved as it left the view before.
+    const reading = from === 'read' ? readingAt.current : null
+    const line = from === 'write' ? sourceAt.current : null
+    readingAt.current = null
+    sourceAt.current = null
+    pendingPreviewLine.current = null
     view.dispatch({ effects: access.reconfigure(mode === 'read' ? READ_ONLY : []) })
     if (mode === 'read') {
       if (view.hasFocus) previewRef.current?.focus({ preventScroll: true })
-      const line = from === 'write' ? sourceAt.current : null
-      sourceAt.current = null
       if (line === null) return
       // The preview just got its width back, so measure it again.
       offsetsDirtyRef.current = true
@@ -681,13 +689,11 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
       return
     }
     // From Read, open the source where the reader was, with the cursor there unless it already is.
-    const at = from === 'read' ? readingAt.current : null
-    readingAt.current = null
-    if (!at) return
+    if (!reading) return
     const { doc, selection } = view.state
-    const top = doc.line(Math.min(at.top + 1, doc.lines)).from
+    const top = doc.line(Math.min(reading.top + 1, doc.lines)).from
     const head = doc.lineAt(selection.main.head).number - 1
-    const keep = head >= at.top && head <= at.bottom
+    const keep = head >= reading.top && head <= reading.bottom
     view.dispatch({
       selection: keep ? undefined : { anchor: top },
       effects: EditorView.scrollIntoView(top, { y: 'start', yMargin: 24 }),
@@ -1001,7 +1007,9 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           onDoubleClick={onPreviewDoubleClick}
           onWheel={stopPendingScroll}
           onPointerDown={stopPendingScroll}
-          onKeyDown={stopPendingScroll}
+          onKeyDown={(e) => {
+            if (SCROLL_KEYS.has(e.key)) stopPendingScroll()
+          }}
         >
           <article className="md-body" ref={articleRef} />
         </div>
@@ -1036,6 +1044,9 @@ function sourceTopLine(view: EditorView) {
 async function runPrint(tabId: string) {
   await getEditor(tabId)?.print?.()
 }
+
+/** Keys that scroll the preview. Others, like a view shortcut's modifiers, leave it alone. */
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
 const IMAGE_EXT = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i
 
