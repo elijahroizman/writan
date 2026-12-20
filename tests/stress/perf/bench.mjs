@@ -1505,6 +1505,44 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, appMs, openAllMs, ...rest, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'font-tabs') {
+    // With a Word document and a deck open, opens a Word document in five fonts at ten sizes, then
+    // another Word document. The first measures each new face and size, and its italic faces load
+    // late, so every open tab measures its styles again. The second needs no new faces.
+    const settled = () =>
+      page.evaluate(async () => {
+        await document.fonts.ready
+        // host.ts tells the editors 30 ms after a face arrives; let them lay out and draw again.
+        await new Promise((r) => setTimeout(r, 60))
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      })
+    for (const [file, ready] of [
+      ['normal-document.docx', '.view[data-active="true"] .docx-page-content span'],
+      ['normal-deck.pptx', '.view[data-active="true"] .sc-slide .slide-surface > *'],
+    ]) {
+      await open(page, `${root}generated/${file}`)
+      await page.waitForSelector(ready, { timeout: 60000 })
+    }
+    await settled()
+    const wordReady = '.view[data-active="true"] .docx-page-content span'
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, target ?? `${root}generated/fonts-document.docx`)
+    await page.waitForSelector(wordReady, { timeout: 60000 })
+    const openMs = performance.now() - tOpen
+    await settled()
+    const fontsMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+    await resetProbe(page)
+    const tSecond = performance.now()
+    await open(page, `${root}generated/table-document.docx`)
+    await page.waitForSelector(wordReady, { timeout: 60000 })
+    await page.waitForFunction(() => !window.__docxEditor?.progressive, null, { timeout: 30000 })
+    const secondOpenMs = performance.now() - tSecond
+    const secondMT = await finishProbe(page)
+    const mainThread = summarizeMainThread({ open: openMT, second: secondMT })
+    console.log(JSON.stringify({ type, appMs, openMs, fontsMs, secondOpenMs, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'big-paste') {
     // Pastes 2,500 paragraphs into the 300-page Word document to catch quadratic reflow regressions.
     const file = target ?? `${root}generated/large-document.docx`

@@ -93,22 +93,34 @@ export class StyleSheet {
 
   add(styles: PaintStyle[]) {
     if (!styles.length) return
-    // Compute all font metrics before inserting any CSS rules so DOM layout reads aren't
-    // interleaved with CSSOM style invalidations.
+    this.insert(styles, this.rules(styles, this.ascents.length))
+  }
+
+  /**
+   * Each style's ascent and CSS rule, numbered from `first`. Reads every font's metrics before
+   * anything changes the sheets, so those reads never wait on restyling the page.
+   */
+  private rules(styles: PaintStyle[], first: number) {
+    const ascents: number[] = []
     const rules: string[] = []
-    for (const s of styles) {
-      this.sent.push(s)
-      const id = this.ascents.length
+    styles.forEach((s, i) => {
       const [ascent, descent] = host.metrics(s.font)
-      this.ascents.push(ascent)
-      this.shifts.push(s.shift ?? 0)
+      ascents.push(ascent)
       const h = (ascent + descent).toFixed(2)
-      let rule = `.${this.prefix}${id}{font:${s.font};color:${s.color};line-height:${h}px;height:${h}px`
+      let rule = `.${this.prefix}${first + i}{font:${s.font};color:${s.color};line-height:${h}px;height:${h}px`
       if (s.decoration) rule += `;text-decoration:${s.decoration};text-decoration-skip-ink:auto`
       if (s.background) rule += `;background:${s.background}`
       if (s.smallCaps) rule += `;font-variant:small-caps`
-      rule += '}'
-      rules.push(rule)
+      rules.push(rule + '}')
+    })
+    return { ascents, rules }
+  }
+
+  private insert(styles: PaintStyle[], { ascents, rules }: { ascents: number[]; rules: string[] }) {
+    for (let i = 0; i < styles.length; i++) {
+      this.sent.push(styles[i])
+      this.ascents.push(ascents[i])
+      this.shifts.push(styles[i].shift ?? 0)
     }
     const sheet = this.sheet.sheet
     let css = ''
@@ -137,11 +149,15 @@ export class StyleSheet {
     this.darkSheet.textContent = ''
   }
 
-  /** Keep style ids stable while replacing fallback font metrics with the loaded font's. */
+  /**
+   * Keep style ids stable while replacing fallback font metrics with the loaded font's. Measures
+   * every style before emptying the sheets, so no measurement lays out a page left unstyled.
+   */
   remeasure() {
     const styles = this.sent
+    const measured = this.rules(styles, 0)
     this.reset()
-    this.add(styles)
+    if (styles.length) this.insert(styles, measured)
   }
 
   /** A style as the engine sent it, and its ascent and descent, for drawing it on a canvas. */

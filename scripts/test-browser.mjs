@@ -55,6 +55,7 @@ const all = [
   'tests/stress/ui/latex-preview.mjs',
   'tests/stress/ui/linked-excel.mjs',
   'tests/stress/ui/css-fonts.mjs',
+  'tests/stress/ui/font-metrics.mjs',
   'tests/stress/ui/slides-video.mjs',
   'tests/stress/ui/pdf-to-word.mjs',
   'tests/stress/ui/slides-theme-content.mjs',
