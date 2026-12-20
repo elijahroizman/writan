@@ -1137,13 +1137,13 @@ jobs:
           cd "$RUNNER_TEMP/perf-dists"
           zstd -qdc perf-dists.tar.zst | tar -xf -
       # release-cache.yml saves the WebKit download and its system packages on main, where
-      # every pull request can read them.
+      # every pull request can read them. A pull request also saves its own for its next push.
       - name: Playwright version
         id: playwright
         run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Cache Playwright WebKit
         id: pw-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-${{ runner.arch }}-ubuntu24-playwright-webkit-${{ steps.playwright.outputs.version }}
