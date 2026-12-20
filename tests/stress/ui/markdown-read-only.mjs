@@ -48,10 +48,11 @@ async function scrollSourceTo(text) {
     const find = () => [...scroller.querySelectorAll('.cm-line')].find((l) => l.textContent === text)
     const lines = () => [...scroller.querySelectorAll('.cm-line')].map((l) => l.textContent)
     for (let i = 0; i < 200 && !find(); i++) {
-      // Part numbers past the last one drawn are further down.
-      const shown = lines().map((t) => Number(/(\d+)$/.exec(t)?.[1])).filter((n) => n)
+      // Lines are numbered (Part 7, Section 7) after the lines inserted at the top, so scroll down
+      // past those and past lower numbers, and up past higher ones.
+      const shown = lines().map((t) => Number(/^## \w+ (\d+)$/.exec(t)?.[1])).filter((n) => n)
       const want = Number(/(\d+)$/.exec(text)[1])
-      scroller.scrollTop += shown.length && Math.max(...shown) < want ? 400 : -400
+      scroller.scrollTop += !shown.length || Math.max(...shown) < want ? 400 : -400
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
     }
     scroller.scrollTop += find().getBoundingClientRect().top - scroller.getBoundingClientRect().top - 40
@@ -234,6 +235,36 @@ try {
   const longBack = await page.$eval(`${preview} h2#part-40`, (h) => h.getBoundingClientRect().top - h.closest('.md-preview').getBoundingClientRect().top)
   check('Read renders the long note in the worker', renders > 0, String(renders))
   check('a long note opens in Read where the source was, after the worker renders', longBack > -60 && longBack < 200, String(longBack))
+
+  // ── 8. Leaving Read before that render arrives: the Edit view opens at the source's place,
+  // and the late render doesn't move it.
+  await page.keyboard.press(`${mod}+Alt+3`)
+  await page.waitForFunction(() => document.querySelector('.view[data-active=true] .md-split.mode-write'))
+  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.insertText(Array.from({ length: 150 }, (_, i) => `More line ${i + 1}.\n\n`).join(''))
+  await scrollSourceTo('## Part 20')
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage
+    window.__restoreWorker = () => (Worker.prototype.postMessage = post)
+    Worker.prototype.postMessage = function (...args) {
+      setTimeout(() => post.apply(this, args), 300)
+    }
+  })
+  await page.keyboard.press(`${mod}+Alt+1`)
+  await page.waitForFunction(() => document.querySelector('.view[data-active=true] .md-split.mode-read'))
+  await page.keyboard.press(`${mod}+Alt+2`)
+  await page.waitForFunction(() => document.querySelector('.view[data-active=true] .md-split.mode-split'))
+  await page.waitForFunction(() => document.querySelector('.view[data-active=true] .md-preview')?.textContent.includes('More line 150.'), null, { timeout: 15000 })
+  await page.waitForTimeout(800)
+  await page.evaluate(() => window.__restoreWorker())
+  const quick = await page.evaluate(() => {
+    const view = document.querySelector('.view[data-active=true]')
+    const source = view.querySelector('.md-source .cm-scroller').getBoundingClientRect()
+    const heading = [...view.querySelectorAll('.md-source .cm-line')].find((l) => l.textContent === '## Part 20')
+    return heading ? heading.getBoundingClientRect().top - source.top : null
+  })
+  // The source opens at Part 20 or the paragraph just above it.
+  check('switching away before the render arrives keeps the source’s place', quick !== null && quick > -10 && quick < 320, String(quick))
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }
