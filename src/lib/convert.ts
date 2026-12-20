@@ -5,11 +5,12 @@
 import { KINDS } from './kinds'
 import * as platform from './platform'
 import type { PdfOcrProgress } from './ocr/pdfOcr'
+import type { NotePicture } from './markdownPictures'
 import type { DocTab } from '../state/workspace'
 import { getEditor, useWorkspace } from '../state/workspace'
 import type { ConvertFormat, ConvertTarget, PictureFormat } from './convertMeta'
 import { canExportMarkdown, canIncludeInPdfBundle, TARGET_INFO, targetsForKind, usesOcr } from './convertMeta'
-import { convertDocumentOffThread, markdownOffThread } from './convertClient'
+import { convertDocumentOffThread, markdownOffThread, notesToDocxOffThread } from './convertClient'
 import { track } from '../state/analytics'
 import { kindOf } from './analytics/events'
 
@@ -197,8 +198,10 @@ export async function convertTab(tab: DocTab, target: ConvertFormat, options: Co
       if (bytes) return { bytes, name }
     }
   }
-  // CSV and Excel, and Markdown or text to Word.
-  const out = await convertDocumentOffThread(await readTabBytes(tab), fileNameForTab(tab), target, signal)
+  const srcBytes = await readTabBytes(tab)
+  if ((tab.kind === 'md' || tab.kind === 'txt') && target === 'docx') return { bytes: await noteToDocx(tab, srcBytes, signal), name }
+  // CSV and Excel.
+  const out = await convertDocumentOffThread(srcBytes, fileNameForTab(tab), target, signal)
   return { bytes: new Uint8Array(out), name }
 }
 
@@ -280,15 +283,23 @@ export async function tabToPdf(tab: DocTab, title?: string, signal?: AbortSignal
     case 'csv':
       return await sheetBytesToPdf(bytes, fileNameForTab(tab), signal)
     case 'md':
-    case 'txt': {
-      const docxBytes = await convertDocumentOffThread(bytes, fileNameForTab(tab), 'docx')
-      return await docxBytesToPdf(docxBytes, docTitle)
-    }
+    case 'txt':
+      return await docxBytesToPdf(await noteToDocx(tab, bytes, signal), docTitle)
     case 'image':
       return await imageBytesToPdf(bytes, fileNameForTab(tab))
     default:
       throw new Error(`“${tab.title}” (${tab.kind}) can’t be exported to PDF yet.`)
   }
+}
+
+/** A Markdown or text tab as Word, with the pictures a note shows. */
+async function noteToDocx(tab: DocTab, bytes: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
+  let pictures: NotePicture[] = []
+  if (tab.kind === 'md') {
+    const { notePictures } = await import('./markdownPictures')
+    pictures = await notePictures(new TextDecoder().decode(bytes), tab.path, signal)
+  }
+  return notesToDocxOffThread(bytes, fileNameForTab(tab), pictures, signal)
 }
 
 async function docxBytesToPdf(bytes: Uint8Array, title?: string): Promise<Uint8Array> {
