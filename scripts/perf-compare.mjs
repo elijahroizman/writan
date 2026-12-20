@@ -120,6 +120,7 @@ const ALL_SCENARIOS = [
   { name: 'formula workbook', type: 'formula-xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 2), ms('localEditMedianMs', 2), ms('localEditP90Ms', 4, 1.35), ms('globalEditMedianMs', 6), ms('globalEditMaxMs', 12, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'edited workbook to PDF', type: 'xlsx-pdf', weight: 2, metrics: [ms('exportMs', 20), ...mt, ...mem] },
   { name: '2,000-row workbook to PDF', type: 'xlsx-pdf', file: 'print-sheet.xlsx', weight: 3, metrics: [ms('exportMs', 30), ...mt, ...mem] },
+  { name: 'bank export CSV', type: 'xlsx', file: 'bank-export.csv', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'edited workbook copied as Markdown', type: 'xlsx-markdown', weight: 1, metrics: [ms('copyMs', 12), ...mt, ...mem] },
   { name: 'large edited workbook copied as Markdown', type: 'xlsx-markdown', file: 'large-sheet.xlsx', weight: 2, metrics: [ms('copyMs', 20), ...mt, ...mem] },
   { name: 'edited workbook to CSV', type: 'xlsx-csv', weight: 1, metrics: [ms('csvMs', 12), ...mt, ...mem] },

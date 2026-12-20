@@ -124,6 +124,10 @@ fn convert_inner_arc(bytes: Arc<[u8]>, name: &str, target: &str) -> office_core:
     let doc = open_document_arc(bytes, name)?;
     // A CSV file's sheet takes a name Excel allows.
     let doc = if doc.kind == kind { doc } else { to_kind(&doc, kind)? };
+    if kind == Kind::Csv {
+        // Dates as the dates they show, as the editor saves them.
+        return office_sheets::write_csv(&doc);
+    }
     compiler().write(&doc, kind)
 }
 
