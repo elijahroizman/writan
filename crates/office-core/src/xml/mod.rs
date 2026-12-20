@@ -399,6 +399,16 @@ impl Element {
         }
     }
 
+    /// Whether the children in `order`'s slots come in that order, as [`Element::place`] reads it.
+    pub fn children_in_order(&self, order: &[&[&str]]) -> bool {
+        let mut last = 0;
+        self.elements().filter_map(|e| order.iter().position(|names| names.contains(&e.local.as_str()))).all(|slot| {
+            let ok = slot >= last;
+            last = slot;
+            ok
+        })
+    }
+
     /// Puts the children in `order`'s slots in that order, as [`Element::place`] reads it. A child
     /// in no slot (an extension, unknown markup, text) moves with the child before it.
     pub fn sort_children(&mut self, order: &[&[&str]]) {

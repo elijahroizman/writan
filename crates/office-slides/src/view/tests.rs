@@ -2170,42 +2170,50 @@ fn every_picture_edit_keeps_schema_order_in_any_sequence() {
 }
 
 #[test]
-fn a_picture_saved_out_of_order_is_put_right_when_its_slide_changes() {
+fn a_deck_saved_with_pictures_out_of_order_is_put_right_on_the_next_save() {
     use office_core::opc::Package;
 
-    // What Writan wrote before: blipFill first, srcRect before blip, no cNvPicPr and no stretch.
-    let mut v = SlidesView::open(&deck(&[&[]])).unwrap();
-    v.insert_image(CLIPBOARD_PNG.to_vec(), "image/png", 200.0, 100.0, "Dashboard");
-    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
-    let part = "ppt/slides/slide1.xml";
-    let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
-    let start = xml.find("<p:pic>").unwrap();
-    let end = xml.find("</p:pic>").unwrap() + "</p:pic>".len();
-    let pic = &xml[start..end];
-    let cut = |from: &str, to: &str| {
-        let a = pic.find(from).unwrap();
-        let b = pic[a..].find(to).unwrap() + a + to.len();
-        pic[a..b].to_string()
+    // The windows-pitch-deck journey's deck, with its photos made 1×1. A nightly saved slide 4's
+    // cropped picture with blipFill first, srcRect before blip, and no cNvPicPr.
+    let bytes = include_bytes!("../../../office-core/src/formats/test_data/tidewell-crop-order.pptx");
+    let original = Package::read(bytes).unwrap();
+    let broken = "ppt/slides/slide4.xml";
+    let xml = std::str::from_utf8(original.part(broken).unwrap()).unwrap();
+    assert!(xml.contains("<p:pic><p:blipFill><a:srcRect"), "the fixture has the broken picture");
+    let slides = |b: &[u8]| {
+        let pkg = Package::read(b).unwrap();
+        let mut parts: Vec<(String, Vec<u8>)> = pkg
+            .part_names()
+            .filter(|p| p.starts_with("ppt/slides/slide") && p.ends_with(".xml"))
+            .map(|p| (p.to_string(), pkg.part(p).unwrap().to_vec()))
+            .collect();
+        parts.sort();
+        parts
     };
-    let nv = cut("<p:nvPicPr>", "</p:nvPicPr>");
-    let c_nv_pic = cut("<p:cNvPicPr>", "</p:cNvPicPr>");
-    let blip = {
-        let a = pic.find("<a:blip ").unwrap();
-        let b = pic[a..].find("/>").unwrap() + a + 2;
-        pic[a..b].to_string()
-    };
-    let sp = cut("<p:spPr>", "</p:spPr>");
-    let a = office_core::xml::ns::A;
-    let broken =
-        format!(r#"<p:pic><p:blipFill><a:srcRect xmlns:a="{a}" r="30705"/>{blip}</p:blipFill>{}{sp}</p:pic>"#, nv.replace(&c_nv_pic, ""));
-    pkg.replace(part, xml.replace(pic, &broken).into_bytes()).unwrap();
-    // An untouched slide is copied as it was; one edit on it writes the picture again.
+    let before = slides(bytes);
+
     let mut host = FixedMeasurer::default();
-    let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+    let crop = |saved: &[u8], host: &mut FixedMeasurer| {
+        let mut v = SlidesView::open(saved).unwrap();
+        let at = v.slides().iter().position(|s| s.part.as_deref() == Some(broken)).unwrap();
+        v.elements(host, at).into_iter().find_map(|e| e.crop.filter(|c| c[2] != 0.0))
+    };
+    // Saved with no change at all, and with a change on another slide only.
+    let untouched = SlidesView::open(bytes).unwrap().save().unwrap();
+    let mut v = SlidesView::open(bytes).unwrap();
+    assert_ne!(v.slides()[0].part.as_deref(), Some(broken));
+    v.set_active(0);
     v.insert_text_box();
-    v.insert_text("Ask: $2M seed");
-    let saved = v.save().unwrap();
-    assert_pictures_in_schema_order(&saved);
-    let back = SlidesView::open(&saved).unwrap().elements(&mut host, 0);
-    assert_eq!(back.iter().find(|e| e.kind == "image").and_then(|e| e.crop), Some([0.0, 0.0, 0.30705, 0.0]));
+    v.insert_text("Seed round");
+    let edited = v.save().unwrap();
+    for saved in [&untouched, &edited] {
+        assert_pictures_in_schema_order(saved);
+        assert_eq!(crop(saved, &mut host), Some([0.0, 0.0, 0.30705, 0.0]), "the crop stays");
+        // Every slide whose pictures were in order is kept byte for byte.
+        for ((part, was), (_, now)) in before.iter().zip(slides(saved)) {
+            if part != broken && (saved == &untouched || part != v.slides()[0].part.as_deref().unwrap()) {
+                assert!(was == &now, "{part} changed");
+            }
+        }
+    }
 }
