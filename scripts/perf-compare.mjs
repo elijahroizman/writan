@@ -130,6 +130,7 @@ const ALL_SCENARIOS = [
   { name: 'normal deck', type: 'pptx', file: 'normal-deck.pptx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'large deck', type: 'pptx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'jump to first and last slides', type: 'pptx-navigation', weight: 2, metrics: [ms('jumpMedianMs', 6), ...mem] },
+  { name: 'slide history', type: 'pptx-history', weight: 2, metrics: [ms('slideStateMs', 1), ms('restoreSlideMs', 1), ...mem] },
 
   // PDF viewer: open, search, scroll, copy, select, zoom, highlight/save/flatten, photo cache
   // In WebKit a search races the text the viewer reads in the background, so its time varies up
