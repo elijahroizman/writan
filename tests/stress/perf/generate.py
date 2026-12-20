@@ -446,10 +446,10 @@ with open(os.path.join(out, "formula-workbook.xlsx"), "wb") as f:
     f.write(build_formula_workbook())
 
 
-def build_excel_workbook(num_rows=3000):
+def build_excel_workbook(num_rows=5000):
     """A sales list the way Excel saves one: every row has spans and x14ac:dyDescent, some a
-    height or a style, the text is in a shared string table with rich and phonetic entries, and a
-    shared formula fills a column."""
+    height or a style, the text (about 9,000 strings) is in a shared string table with rich and
+    phonetic entries, and a shared formula fills a column."""
     main_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
     sheet_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
     sst_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"
@@ -479,13 +479,13 @@ def build_excel_workbook(num_rows=3000):
         strings.append(f'<si><t>東京{i}</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh><phoneticPr fontId="1"/></si>')
         return len(strings) - 1
 
-    header = ["Customer", "Region", "Product", "Date", "Units", "Price", "Total", "Notes"]
-    rows = ['<row r="1" spans="1:8" s="1" customFormat="1" ht="20.25" customHeight="1" x14ac:dyDescent="0.3">'
+    header = ["Customer", "Region", "Product", "Date", "Units", "Price", "Total", "Notes", "Order"]
+    rows = ['<row r="1" spans="1:9" s="1" customFormat="1" ht="20.25" customHeight="1" x14ac:dyDescent="0.3">'
             + "".join(f'<c r="{chr(65 + i)}1" s="1" t="s"><v>{s(h)}</v></c>' for i, h in enumerate(header)) + "</row>"]
     uses = len(header)
     for r in range(2, num_rows + 2):
         cells = [
-            f'<c r="A{r}" t="s"><v>{s(f"Customer {r % 1200:04d}")}</v></c>',
+            f'<c r="A{r}" t="s"><v>{s(f"Customer {r % 4000:04d}")}</v></c>',
             f'<c r="B{r}" t="s"><v>{s(("North", "South", "East", "West")[r % 4])}</v></c>',
             f'<c r="C{r}" t="s"><v>{s(f"Product {r % 40:02d}")}</v></c>',
             f'<c r="D{r}" s="2"><v>{45658 + r % 365}</v></c>',
@@ -495,16 +495,17 @@ def build_excel_workbook(num_rows=3000):
             if r == 2 else
             f'<c r="G{r}" s="3"><f t="shared" si="0"/><v>{(1 + r * 7 % 50) * (r * 37 % 9000) / 100}</v></c>',
         ]
-        uses += 3
+        uses += 4
         if r % 25 == 0:
             cells.append(f'<c r="H{r}" t="s"><v>{rich(r) if r % 50 else phonetic(r)}</v></c>')
             uses += 1
+        cells.append(f'<c r="I{r}" t="s"><v>{s(f"SO-{r:06d}")}</v></c>')
         attrs = ' ht="18" customHeight="1"' if r % 10 == 0 else ""
-        rows.append(f'<row r="{r}" spans="1:8"{attrs} x14ac:dyDescent="0.25">{"".join(cells)}</row>')
+        rows.append(f'<row r="{r}" spans="1:9"{attrs} x14ac:dyDescent="0.25">{"".join(cells)}</row>')
 
     sheet = (
         f'{DECL}<worksheet xmlns="{X}" xmlns:r="{R}" xmlns:mc="{mc}" mc:Ignorable="x14ac" xmlns:x14ac="{x14ac}">'
-        f'<dimension ref="A1:H{num_rows + 1}"/><sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews>'
+        f'<dimension ref="A1:I{num_rows + 1}"/><sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews>'
         '<sheetFormatPr defaultRowHeight="15" x14ac:dyDescent="0.25"/><cols><col min="1" max="1" width="18" customWidth="1"/></cols>'
         f'<sheetData>{"".join(rows)}</sheetData>'
         '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>'
