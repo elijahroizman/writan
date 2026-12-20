@@ -33,9 +33,24 @@ struct StaticDeps {
     /// True if this formula must always re-evaluate on every recalc (volatiles, unresolvable
     /// sheet names, or dynamic refs).
     always_dirty: bool,
+    /// True if this formula referenced a sheet name that did not exist when deps were extracted.
+    unresolved_sheet: bool,
     /// True if this formula can reach cells outside `cells`/`ranges` (tables, dynamic range
     /// operators, INDIRECT/OFFSET), preventing static-only cycle proofs.
     dynamic_ref: bool,
+}
+
+/// Maps a sheet index across a tab move from `from` to `to`.
+pub(crate) fn remap_moved_sheet(idx: usize, from: usize, to: usize) -> usize {
+    if idx == from {
+        to
+    } else if from < to && idx > from && idx <= to {
+        idx - 1
+    } else if to < from && idx >= to && idx < from {
+        idx + 1
+    } else {
+        idx
+    }
 }
 
 /// The ranges formulas read on one sheet, with the formulas reading each, and the ranges
@@ -116,7 +131,6 @@ struct GraphName {
 /// How many defined names one formula's dependencies are followed through. Past it, the
 /// formula is treated as reading anything (a name that names itself, or a very deep chain).
 const MAX_NAME_EXPANSIONS: usize = 256;
-
 /// Persistent calculation state cached on `SheetsView`.
 pub(crate) struct CalcEngine {
     /// Parsed AST per formula cell.
@@ -129,6 +143,8 @@ pub(crate) struct CalcEngine {
     range_deps: Vec<SheetRanges>,
     /// Formula cells that always recalculate on edits (volatiles, dynamic refs, open refs).
     always_dirty: FxHashSet<CellKey>,
+    /// Formula cells that referenced an unresolved sheet name when deps were extracted.
+    unresolved_sheet_formulas: FxHashSet<CellKey>,
     /// Formulas with `dynamic_ref == true`.
     dynamic: FxHashSet<CellKey>,
     /// Defined names, parsed once, to follow formulas' references through them.
@@ -177,6 +193,7 @@ impl CalcEngine {
             cell_deps: FxHashMap::with_capacity_and_hasher(est_formulas, FxBuildHasher),
             range_deps: vec![SheetRanges::default(); sheets.len()],
             always_dirty: FxHashSet::default(),
+            unresolved_sheet_formulas: FxHashSet::default(),
             dynamic: FxHashSet::default(),
             names,
             cycle_keys: None,
@@ -235,6 +252,7 @@ impl CalcEngine {
             cell_deps: FxHashMap::default(),
             range_deps: Vec::new(),
             always_dirty: FxHashSet::default(),
+            unresolved_sheet_formulas: FxHashSet::default(),
             dynamic: FxHashSet::default(),
             names: Vec::new(),
             cycle_keys: None,
@@ -254,6 +272,129 @@ impl CalcEngine {
         self.cycle_keys.as_deref()
     }
 
+    pub(crate) fn sheet_count(&self) -> usize {
+        self.range_deps.len()
+    }
+
+    pub(crate) fn has_dynamic_refs(&self) -> bool {
+        !self.dynamic.is_empty()
+    }
+
+    /// Registers a newly appended empty sheet at the end of the workbook without rebuilding
+    /// parsed ASTs. Re-extracts dependencies for any formulas that previously referenced an
+    /// unresolved sheet name and returns those keys for incremental recalculation.
+    pub(crate) fn append_empty_sheet(&mut self, name: &str) -> Vec<CellKey> {
+        let new_idx = self.range_deps.len();
+        self.range_deps.push(SheetRanges::default());
+        self.sheet_names.entry(name.to_ascii_lowercase()).or_insert(new_idx);
+        if self.unresolved_sheet_formulas.is_empty() {
+            return Vec::new();
+        }
+        let mut keys: Vec<CellKey> = self.unresolved_sheet_formulas.iter().copied().collect();
+        keys.sort_unstable();
+        for &key in &keys {
+            let was_cycle = self.cycle_keys.as_ref().is_some_and(|c| c.binary_search(&key).is_ok());
+            if let Some(expr) = self.parsed.get(&key).cloned() {
+                self.insert_formula(key, expr);
+                if was_cycle {
+                    let c = self.cycle_keys.get_or_insert_with(Vec::new);
+                    if let Err(i) = c.binary_search(&key) {
+                        c.insert(i, key);
+                    }
+                }
+            }
+        }
+        keys
+    }
+
+    /// Removes the last sheet when it is empty and unreferenced by any formula, keeping the
+    /// calculation graph intact. Returns `false` if any formula may depend on the removed sheet.
+    pub(crate) fn try_pop_unused_empty_sheet(&mut self, index: usize, name: &str) -> bool {
+        if self.range_deps.len() != index + 1 || !self.dynamic.is_empty() {
+            return false;
+        }
+        if !self.range_deps[index].deps.is_empty()
+            || self.cell_deps.keys().any(|&(s, _, _)| s == index)
+            || self.parsed.keys().any(|&(s, _, _)| s == index)
+            || self.names.iter().any(|n| n.sheet == Some(index))
+        {
+            return false;
+        }
+        self.range_deps.pop();
+        let lower = name.to_ascii_lowercase();
+        if self.sheet_names.get(&lower).copied() == Some(index) {
+            self.sheet_names.remove(&lower);
+        }
+        true
+    }
+
+    /// Remaps all sheet indices in place after moving tab `from` to tab `to`, keeping parsed
+    /// ASTs and dependency edges intact without re-parsing formulas.
+    pub(crate) fn move_sheet(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.range_deps.len() || to >= self.range_deps.len() {
+            return;
+        }
+        let map = |s: usize| remap_moved_sheet(s, from, to);
+        let map_key = |(s, r, c): CellKey| (map(s), r, c);
+
+        self.parsed = self.parsed.drain().map(|(k, v)| (map_key(k), v)).collect();
+        self.forward = self
+            .forward
+            .drain()
+            .map(|(k, mut deps)| {
+                for c in &mut deps.cells {
+                    c.0 = map(c.0);
+                }
+                for (s, _) in &mut deps.ranges {
+                    *s = map(*s);
+                }
+                (map_key(k), deps)
+            })
+            .collect();
+        self.cell_deps = self
+            .cell_deps
+            .drain()
+            .map(|(k, mut v)| {
+                for dep in &mut v {
+                    dep.0 = map(dep.0);
+                }
+                (map_key(k), v)
+            })
+            .collect();
+        let moved_ranges = self.range_deps.remove(from);
+        self.range_deps.insert(to, moved_ranges);
+        for sheet_ranges in &mut self.range_deps {
+            for deps in sheet_ranges.deps.values_mut() {
+                for dep in deps {
+                    dep.0 = map(dep.0);
+                }
+            }
+        }
+        self.always_dirty = self.always_dirty.drain().map(map_key).collect();
+        self.unresolved_sheet_formulas = self.unresolved_sheet_formulas.drain().map(map_key).collect();
+        self.dynamic = self.dynamic.drain().map(map_key).collect();
+        for name in &mut self.names {
+            if let Some(sheet) = &mut name.sheet {
+                *sheet = map(*sheet);
+            }
+        }
+        if let Some(keys) = &mut self.cycle_keys {
+            for key in keys.iter_mut() {
+                key.0 = map(key.0);
+            }
+            keys.sort_unstable();
+        }
+        for idx in self.sheet_names.values_mut() {
+            *idx = map(*idx);
+        }
+        for table in &mut self.tables {
+            table.remap_index(map);
+        }
+        self.kept = self.kept.drain().map(map_key).collect();
+        self.arrays.anchors = self.arrays.anchors.drain().map(|(k, v)| (map_key(k), v)).collect();
+        self.arrays.children = self.arrays.children.drain().map(|(k, v)| (map_key(k), map_key(v))).collect();
+    }
+
     /// Inserts or replaces a formula's AST and dependency edges.
     pub(crate) fn insert_formula(&mut self, key: CellKey, expr: Rc<Expr>) {
         if self.parsed.contains_key(&key) {
@@ -271,6 +412,9 @@ impl CalcEngine {
         if deps.always_dirty {
             self.always_dirty.insert(key);
         }
+        if deps.unresolved_sheet {
+            self.unresolved_sheet_formulas.insert(key);
+        }
         if deps.dynamic_ref {
             self.dynamic.insert(key);
         }
@@ -282,6 +426,7 @@ impl CalcEngine {
     pub(crate) fn remove_formula(&mut self, key: CellKey) {
         self.parsed.remove(&key);
         self.always_dirty.remove(&key);
+        self.unresolved_sheet_formulas.remove(&key);
         self.kept.remove(&key);
         if let Some(keys) = &mut self.cycle_keys {
             if let Ok(i) = keys.binary_search(&key) {
@@ -309,13 +454,15 @@ impl CalcEngine {
     }
 
     /// Updates the formula graph for a batch of edited cells on `sheet`.
+    /// When `undo` is `true`, transitions from `new` back to `old` without cloning.
     /// Returns `false` if any edited cell belongs to a shared-formula group (caller should drop
     /// the cached engine and rebuild cleanly).
-    pub(crate) fn patch_cells(&mut self, sheet: usize, cells: &[(CellRef, Option<SheetCell>, Option<SheetCell>)]) -> bool {
+    pub(crate) fn patch_cells(&mut self, sheet: usize, cells: &[(CellRef, Option<SheetCell>, Option<SheetCell>)], undo: bool) -> bool {
         if sheet >= self.range_deps.len() {
             return false;
         }
-        for (at, old, new) in cells {
+        for (at, before, after) in cells {
+            let (old, new) = if undo { (after, before) } else { (before, after) };
             // If old or new has shared-formula XML origin, rebuild safely so leader/follower
             // relationships stay exact.
             let old_shared = old.as_ref().is_some_and(is_shared_cell);
@@ -943,6 +1090,7 @@ fn extract_deps(expr: &Expr, current_sheet: usize, sheet_names: &FxHashMap<Strin
                 let Some((ts, rect)) = ref_rect(r, current_sheet, sheet_names) else {
                     // Sheet name doesn't exist yet; adding a sheet later could resolve it.
                     out.always_dirty = true;
+                    out.unresolved_sheet = true;
                     continue;
                 };
                 let (r0, r1, c0, c1) = rect;
@@ -1032,4 +1180,82 @@ fn extract_deps(expr: &Expr, current_sheet: usize, sheet_names: &FxHashMap<Strin
         out.ranges.dedup();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use office_core::model::Kind;
+    use office_core::opc::Package;
+    use office_core::Compiler;
+
+    use super::*;
+
+    #[test]
+    fn move_sheet_remaps_defined_names_arrays_dynamic_and_cycle_keys() {
+        use crate::conditional::tests::{book, n, row};
+        // Sheet 0 ("Sheet1") has a spilled dynamic array B1:B3, a formula reading B1#, a dynamic
+        // INDIRECT formula, a cycle D1<->E1, and a sheet-scoped defined name LocalRate.
+        let cells = concat!(
+            r#"<row r="1"><c r="A1"><v>1</v></c>"#,
+            r#"<c r="B1" cm="1"><f t="array" ref="B1:B3">A1:A3*LocalRate</f><v>2</v></c>"#,
+            r#"<c r="C1"><f>SUM(_xlfn.ANCHORARRAY(B1))</f><v>12</v></c>"#,
+            r#"<c r="D1"><f>E1+1</f><v>0</v></c><c r="E1"><f>D1+1</f><v>0</v></c>"#,
+            r#"<c r="F1"><f>INDIRECT("A1")</f><v>1</v></c></row>"#,
+            r#"<row r="2"><c r="A2"><v>2</v></c><c r="B2"><v>4</v></c></row>"#,
+            r#"<row r="3"><c r="A3"><v>3</v></c><c r="B3"><v>6</v></c></row>"#,
+        );
+        let other = row(1, &[n("A1", 2.0)]);
+        let doc = book(cells, "", &other, "");
+        let bytes = Compiler::new().with_layer(crate::Sheets).write(&doc, Kind::Sheets).unwrap();
+        let mut pkg = Package::read(&bytes).unwrap();
+        let wb = String::from_utf8(pkg.part("xl/workbook.xml").unwrap().to_vec()).unwrap().replace(
+            "</sheets>",
+            r#"</sheets><definedNames><definedName name="LocalRate" localSheetId="0">Other!$A$1</definedName></definedNames>"#,
+        );
+        pkg.replace("xl/workbook.xml", wb.into_bytes()).unwrap();
+        let mut doc = Compiler::new().with_layer(crate::Sheets).read(&pkg.to_bytes().unwrap(), Some("move.xlsx")).unwrap();
+
+        let (mut engine, _) = CalcEngine::build(&doc);
+        assert_eq!(engine.names.len(), 1);
+        assert_eq!(engine.names[0].sheet, Some(0));
+        assert!(engine.arrays.anchors.contains_key(&(0, 0, 1)));
+        assert_eq!(engine.arrays.children.get(&(0, 1, 1)), Some(&(0, 0, 1)));
+        assert_eq!(engine.arrays.children.get(&(0, 2, 1)), Some(&(0, 0, 1)));
+        assert!(engine.dynamic.contains(&(0, 0, 5)));
+        assert!(engine.cycle_keys.as_ref().is_some_and(|keys| keys.contains(&(0, 0, 3)) && keys.contains(&(0, 0, 4))));
+
+        // Move Sheet1 from index 0 to index 1.
+        if let Body::Workbook { sheets } = &mut doc.body {
+            let s = sheets.remove(0);
+            sheets.insert(1, s);
+        }
+        for name in &mut crate::excel_mut(&mut doc).names {
+            if let Some(s) = &mut name.sheet {
+                *s = remap_moved_sheet(*s, 0, 1);
+            }
+        }
+        engine.move_sheet(0, 1);
+
+        assert_eq!(engine.names[0].sheet, Some(1));
+        assert_eq!(engine.sheet_names.get("data"), Some(&1));
+        assert_eq!(engine.sheet_names.get("other"), Some(&0));
+        assert!(engine.arrays.anchors.contains_key(&(1, 0, 1)));
+        assert!(!engine.arrays.anchors.contains_key(&(0, 0, 1)));
+        assert_eq!(engine.arrays.children.get(&(1, 1, 1)), Some(&(1, 0, 1)));
+        assert_eq!(engine.arrays.children.get(&(1, 2, 1)), Some(&(1, 0, 1)));
+        assert!(engine.dynamic.contains(&(1, 0, 5)));
+        let cycle_keys = engine.cycle_keys.as_ref().expect("cycle keys preserved");
+        assert!(cycle_keys.windows(2).all(|w| w[0] < w[1]), "cycle_keys remain sorted");
+        assert!(cycle_keys.contains(&(1, 0, 3)) && cycle_keys.contains(&(1, 0, 4)));
+
+        // Editing Other!A1 (now sheet 0) incrementally updates the moved spilled array and SUM(B1#).
+        if let Body::Workbook { sheets } = &mut doc.body {
+            sheets[0].set(CellRef::new(0, 0), office_core::model::Value::Number(5.0));
+        }
+        engine.evaluate_incremental(&mut doc, None, &[(0, 0, 0)], &[]);
+        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+        assert_eq!(sheets[1].value(CellRef::parse("B1").unwrap()), &office_core::model::Value::Number(5.0));
+        assert_eq!(sheets[1].value(CellRef::parse("B3").unwrap()), &office_core::model::Value::Number(15.0));
+        assert_eq!(sheets[1].value(CellRef::parse("C1").unwrap()), &office_core::model::Value::Number(30.0));
+    }
 }

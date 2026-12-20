@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use office_core::drawing::{Color, Rgb};
 use office_core::model::{quote_sheet, Body, CellRef, Origin, Range, Sheet, SheetCell, SheetRow, Value};
@@ -88,38 +89,128 @@ impl SheetsView {
     }
 
     pub(super) fn record(&mut self, steps: Vec<CStep>, before: SheetSel) {
-        let recalculate = steps.iter().any(step_changes_values);
-        let mut all_cells_only = true;
-        let mut changed_cells: Vec<crate::CellKey> = Vec::new();
+        let mut plan = CalcPlan::default();
         for s in &steps {
-            self.note_step_formulas(s);
-            match s {
-                CStep::Cells { sheet, cells } => {
-                    if let Some(calc) = &mut self.calc {
-                        if !calc.patch_cells(*sheet, cells) {
-                            self.calc = None;
-                        }
-                    }
-                    for (at, _, _) in cells {
-                        changed_cells.push((*sheet, at.row, at.col));
-                    }
-                }
-                CStep::Charts { .. } => {}
-                CStep::Sheet { .. } | CStep::Book { .. } | CStep::Names { .. } | CStep::Part { .. } => {
-                    all_cells_only = false;
-                    self.calc = None;
-                }
-            }
+            self.update_calc_for_step(s, false, false, &mut plan);
         }
         let after = self.sel;
         self.shared_made(&steps);
         self.history.record(steps, before, after, None);
-        if recalculate {
-            if all_cells_only {
-                self.recalculate_changed(&changed_cells);
-            } else {
-                self.recalculate();
+        self.finish_calc(plan);
+    }
+
+    fn has_sheet_scoped_names(&self) -> bool {
+        crate::names(&self.doc).iter().any(|n| n.sheet.is_some() && !n.name.eq_ignore_ascii_case(crate::SIZE_NAME))
+    }
+
+    fn update_calc_for_step(&mut self, step: &CStep, undo: bool, is_history_replay: bool, plan: &mut CalcPlan) {
+        self.note_step_formulas(step);
+        match step {
+            CStep::Cells { sheet, cells } => {
+                if let Some(calc) = &mut self.calc {
+                    if !calc.patch_cells(*sheet, cells, undo) {
+                        self.calc = None;
+                        plan.full = true;
+                    }
+                }
+                if is_history_replay || step_changes_values(step) {
+                    plan.incremental = true;
+                    for (at, _, _) in cells {
+                        plan.changed_cells.push((*sheet, at.row, at.col));
+                    }
+                }
             }
+            CStep::SheetMeta { .. } | CStep::RowOrigin { .. } | CStep::Merges { .. } | CStep::Charts { .. } => {}
+            CStep::InsertSheet { index, sheet } if !undo => self.calc_after_insert_sheet(*index, sheet, plan),
+            CStep::RemoveSheet { index, sheet } if undo => self.calc_after_insert_sheet(*index, sheet, plan),
+            CStep::InsertSheet { index, sheet } => self.calc_after_remove_sheet(*index, sheet, plan),
+            CStep::RemoveSheet { index, sheet } => self.calc_after_remove_sheet(*index, sheet, plan),
+            CStep::MoveSheet { from, to } => {
+                let (eff_from, eff_to) = if undo { (*to, *from) } else { (*from, *to) };
+                for (s, _) in &mut self.circular {
+                    *s = crate::calc::remap_moved_sheet(*s, eff_from, eff_to);
+                }
+                self.circular.sort_unstable();
+                if self.has_sheet_scoped_names() {
+                    self.calc = None;
+                    if self.has_formulas {
+                        plan.full = true;
+                    }
+                } else if let Some(calc) = &mut self.calc {
+                    calc.move_sheet(eff_from, eff_to);
+                }
+            }
+            CStep::RenameSheet { .. } => {
+                self.calc = None;
+                if self.has_formulas {
+                    plan.full = true;
+                }
+            }
+            CStep::Sheet { .. } | CStep::Book { .. } | CStep::Names { .. } | CStep::Part { .. } => {
+                self.calc = None;
+                if is_history_replay || step_changes_values(step) {
+                    plan.full = true;
+                }
+            }
+        }
+    }
+
+    fn calc_after_insert_sheet(&mut self, index: usize, sheet: &Sheet, plan: &mut CalcPlan) {
+        let sheet_count = self.sheets().len();
+        let is_appended_empty = index + 1 == sheet_count && sheet.rows.is_empty() && sheet.part.is_none() && sheet.origin.get().is_none();
+        if is_appended_empty {
+            if !self.has_formulas {
+                return;
+            }
+            if let Some(calc) = &mut self.calc {
+                if calc.sheet_count() + 1 == sheet_count {
+                    let refreshed = calc.append_empty_sheet(&sheet.name);
+                    if !refreshed.is_empty() {
+                        plan.incremental = true;
+                        plan.changed_cells.extend(refreshed);
+                    } else if calc.has_dynamic_refs() {
+                        plan.incremental = true;
+                    }
+                    return;
+                }
+            }
+            self.calc = None;
+            plan.full = true;
+        } else {
+            self.calc = None;
+            if self.has_formulas {
+                plan.full = true;
+            }
+        }
+    }
+
+    fn calc_after_remove_sheet(&mut self, index: usize, sheet: &Sheet, plan: &mut CalcPlan) {
+        let is_popped_empty = index == self.sheets().len() && sheet.rows.is_empty() && sheet.part.is_none() && sheet.origin.get().is_none();
+        if is_popped_empty {
+            if !self.has_formulas {
+                return;
+            }
+            if let Some(calc) = &mut self.calc {
+                if calc.try_pop_unused_empty_sheet(index, &sheet.name) {
+                    return;
+                }
+            }
+            self.calc = None;
+            plan.full = true;
+        } else {
+            self.calc = None;
+            if self.has_formulas {
+                plan.full = true;
+            }
+        }
+    }
+
+    fn finish_calc(&mut self, plan: CalcPlan) {
+        if plan.full {
+            self.calc = None;
+            self.recalculate();
+        } else if plan.incremental {
+            self.recalculate_changed(&plan.changed_cells);
         }
     }
 
@@ -150,16 +241,6 @@ impl SheetsView {
             self.pending_cut = None;
         }
         (!steps.is_empty()).then_some(CStep::Cells { sheet, cells: steps })
-    }
-
-    /// Changes a whole sheet through `f` (rows and columns, widths, merges), as one step.
-    pub(super) fn change_sheet(&mut self, sheet: usize, f: impl FnOnce(&mut SheetsView)) {
-        let Some(before) = self.sheets().get(sheet).cloned() else { return };
-        let sel = self.sel;
-        f(self);
-        let Some(after) = self.sheets().get(sheet).cloned() else { return };
-        self.changed(Some(sheet));
-        self.record(vec![CStep::Sheet { sheet, before: Box::new(before), after: Box::new(after) }], sel);
     }
 
     /// Inserts or deletes rows or columns through `f`, as one step, then moves the references
@@ -232,13 +313,6 @@ impl SheetsView {
         Some(CStep::Names { before: Box::new((before, old_origin)), after: Box::new((after, self.doc.origin.clone())) })
     }
 
-    fn change_book(&mut self, f: impl FnOnce(&mut SheetsView)) {
-        self.change_book_with_steps(|v| {
-            f(v);
-            Vec::new()
-        });
-    }
-
     pub(super) fn change_book_with_steps(&mut self, f: impl FnOnce(&mut SheetsView) -> Vec<CStep>) {
         let before = self.sheets().to_vec();
         let sel = self.sel;
@@ -253,35 +327,27 @@ impl SheetsView {
     pub fn undo(&mut self) -> bool {
         let Some(e) = self.history.undo() else { return false };
         self.pending_cut = None;
-        let mut all_cells_only = self.replica.is_none();
-        let mut changed_cells: Vec<crate::CellKey> = Vec::new();
+        let mut plan = CalcPlan::default();
         if self.replica.is_some() {
             if !self.shared_replay(e.steps.iter().rev().map(CStep::inverse).collect()) {
                 return false;
             }
             self.calc = None;
+            if e.steps.iter().any(|s| matches!(s, CStep::Cells { .. }) || step_changes_values(s)) {
+                plan.full = true;
+            }
         } else {
             for s in e.steps.iter().rev() {
-                if let CStep::Cells { sheet, cells } = s {
-                    for (at, _, _) in cells {
-                        changed_cells.push((*sheet, at.row, at.col));
-                    }
-                } else if !matches!(s, CStep::Charts { .. }) {
-                    all_cells_only = false;
-                }
                 self.apply(s, true);
+                self.update_calc_for_step(s, true, true, &mut plan);
             }
             self.journal_made(e.steps.iter().rev().map(CStep::inverse));
         }
         self.sel = e.before;
-        // Always worked out again: the history keeps cells with the results they had then, which a
-        // volatile formula (RAND, NOW) has since changed.
-        if all_cells_only {
-            self.recalculate_changed(&changed_cells);
-        } else {
-            self.calc = None;
-            self.recalculate();
-        }
+        // Cell/structural steps always work formulas out again: history keeps cells with the
+        // results they had then, which a volatile formula (RAND, NOW) may have since changed.
+        // Presentation-only steps leave `self.calc` intact and skip recalculation.
+        self.finish_calc(plan);
         self.changed(None);
         true
     }
@@ -289,35 +355,24 @@ impl SheetsView {
     pub fn redo(&mut self) -> bool {
         let Some(e) = self.history.redo() else { return false };
         self.pending_cut = None;
-        let mut all_cells_only = self.replica.is_none();
-        let mut changed_cells: Vec<crate::CellKey> = Vec::new();
+        let mut plan = CalcPlan::default();
         if self.replica.is_some() {
             if !self.shared_replay(e.steps.clone()) {
                 return false;
             }
             self.calc = None;
+            if e.steps.iter().any(|s| matches!(s, CStep::Cells { .. }) || step_changes_values(s)) {
+                plan.full = true;
+            }
         } else {
             for s in &e.steps {
-                if let CStep::Cells { sheet, cells } = s {
-                    for (at, _, _) in cells {
-                        changed_cells.push((*sheet, at.row, at.col));
-                    }
-                } else if !matches!(s, CStep::Charts { .. }) {
-                    all_cells_only = false;
-                }
                 self.apply(s, false);
+                self.update_calc_for_step(s, false, true, &mut plan);
             }
             self.journal_made(e.steps.iter().cloned());
         }
         self.sel = e.after;
-        // Always worked out again: the history keeps cells with the results they had then, which a
-        // volatile formula (RAND, NOW) has since changed.
-        if all_cells_only {
-            self.recalculate_changed(&changed_cells);
-        } else {
-            self.calc = None;
-            self.recalculate();
-        }
+        self.finish_calc(plan);
         self.changed(None);
         true
     }
@@ -326,22 +381,58 @@ impl SheetsView {
         self.note_step_formulas(step);
         match step {
             CStep::Cells { sheet, cells } => {
-                if let Some(calc) = &mut self.calc {
-                    let ok = if undo {
-                        let rev: Vec<_> = cells.iter().map(|(at, old, new)| (*at, new.clone(), old.clone())).collect();
-                        calc.patch_cells(*sheet, &rev)
-                    } else {
-                        calc.patch_cells(*sheet, cells)
-                    };
-                    if !ok {
-                        self.calc = None;
-                    }
-                }
                 for (at, old, new) in cells {
                     let target = if undo { old } else { new };
                     if let Some(s) = self.sheets_mut().get_mut(*sheet) {
                         put_cell(s, *at, target.clone());
                     }
+                }
+            }
+            CStep::SheetMeta { sheet, before_origin, after_origin, before_size, after_size } => {
+                if let Some(s) = self.sheets_mut().get_mut(*sheet) {
+                    s.origin = if undo { before_origin.clone() } else { after_origin.clone() };
+                    s.size = if undo { *before_size } else { *after_size };
+                }
+            }
+            CStep::RowOrigin { sheet, row, before, after } => {
+                if let Some(s) = self.sheets_mut().get_mut(*sheet) {
+                    apply_row_origin(s, *row, if undo { before.as_ref() } else { after.as_ref() });
+                }
+            }
+            CStep::Merges { sheet, before, after } => {
+                if let Some(s) = self.sheets_mut().get_mut(*sheet) {
+                    s.merges = if undo { before.clone() } else { after.clone() };
+                }
+            }
+            CStep::InsertSheet { index, sheet } => {
+                let sheets = self.sheets_mut();
+                if undo {
+                    if *index < sheets.len() {
+                        sheets.remove(*index);
+                    }
+                } else {
+                    sheets.insert((*index).min(sheets.len()), (**sheet).clone());
+                }
+            }
+            CStep::RemoveSheet { index, sheet } => {
+                let sheets = self.sheets_mut();
+                if undo {
+                    sheets.insert((*index).min(sheets.len()), (**sheet).clone());
+                } else if *index < sheets.len() {
+                    sheets.remove(*index);
+                }
+            }
+            CStep::MoveSheet { from, to } => {
+                let (f, t) = if undo { (*to, *from) } else { (*from, *to) };
+                let sheets = self.sheets_mut();
+                if f < sheets.len() && t < sheets.len() && f != t {
+                    let s = sheets.remove(f);
+                    sheets.insert(t, s);
+                }
+            }
+            CStep::RenameSheet { sheet, before, after } => {
+                if let Some(s) = self.sheets_mut().get_mut(*sheet) {
+                    s.name = if undo { before.clone() } else { after.clone() };
                 }
             }
             CStep::Sheet { sheet, before, after } => {
@@ -617,12 +708,33 @@ impl SheetsView {
 
     /// Sets a column's width in pixels (`None`: back to the default).
     pub fn set_column_width(&mut self, sheet: usize, col: u32, px: Option<f64>) {
-        self.change_sheet(sheet, |v| crate::set_column_width(&mut v.doc, sheet, col, px.map(|p| ((p - 5.0) / 7.0).max(0.0))));
+        let Some(s) = self.sheets().get(sheet) else { return };
+        let before_origin = s.origin.clone();
+        let size = s.size;
+        let before_sel = self.sel;
+        crate::set_column_width(&mut self.doc, sheet, col, px.map(|p| ((p - 5.0) / 7.0).max(0.0)));
+        let Some(s) = self.sheets().get(sheet) else { return };
+        let after_origin = s.origin.clone();
+        if before_origin.id() == after_origin.id() || before_origin.get() == after_origin.get() {
+            return;
+        }
+        self.changed(Some(sheet));
+        self.record(vec![CStep::SheetMeta { sheet, before_origin, after_origin, before_size: size, after_size: size }], before_sel);
     }
 
     /// Sets a row's height in pixels (`None`: back to the default).
     pub fn set_row_height(&mut self, sheet: usize, row: u32, px: Option<f64>) {
-        self.change_sheet(sheet, |v| crate::set_row_height(&mut v.doc, sheet, row, px.map(|p| p * 72.0 / 96.0)));
+        let Some(s) = self.sheets().get(sheet) else { return };
+        let before = s.rows.binary_search_by_key(&row, |r| r.index).ok().map(|i| s.rows[i].origin.clone());
+        let before_sel = self.sel;
+        crate::set_row_height(&mut self.doc, sheet, row, px.map(|p| p * 72.0 / 96.0));
+        let Some(s) = self.sheets().get(sheet) else { return };
+        let after = s.rows.binary_search_by_key(&row, |r| r.index).ok().map(|i| s.rows[i].origin.clone());
+        if before.is_some() == after.is_some() && before.as_ref().and_then(Origin::get) == after.as_ref().and_then(Origin::get) {
+            return;
+        }
+        self.changed(Some(sheet));
+        self.record(vec![CStep::RowOrigin { sheet, row, before, after }], before_sel);
     }
 
     /// Inserts `n` rows above row `at` (or deletes `n` rows from it, for a negative `n`).
@@ -734,44 +846,77 @@ impl SheetsView {
     /// Sets how many rows and columns a sheet shows. It never shows fewer than it has in use.
     pub fn set_sheet_size(&mut self, sheet: usize, rows: u32, cols: u32) {
         let size = (rows.clamp(1, crate::MAX_ROWS), cols.clamp(1, crate::MAX_COLS));
-        if self.sheets().get(sheet).is_none_or(|s| s.size == Some(size)) {
+        let Some(s) = self.sheets().get(sheet) else { return };
+        if s.size == Some(size) {
             return;
         }
-        self.change_sheet(sheet, |v| {
-            if let Some(s) = v.sheets_mut().get_mut(sheet) {
-                s.size = Some(size);
-            }
-        });
+        let before_size = s.size;
+        let origin = s.origin.clone();
+        let before_sel = self.sel;
+        self.sheets_mut()[sheet].size = Some(size);
+        self.changed(Some(sheet));
+        self.record(
+            vec![CStep::SheetMeta { sheet, before_origin: origin.clone(), after_origin: origin, before_size, after_size: Some(size) }],
+            before_sel,
+        );
     }
 
     /// Merges a range (keeping the top-left value), or unmerges any merge it touches.
     pub fn toggle_merge(&mut self, sheet: usize, range: Range) {
-        self.change_sheet(sheet, |v| {
-            let Some(s) = v.sheets_mut().get_mut(sheet) else { return };
-            let touching: Vec<usize> = s.merges.iter().enumerate().filter(|(_, m)| overlaps(m, &range)).map(|(i, _)| i).collect();
-            if !touching.is_empty() {
-                for i in touching.into_iter().rev() {
-                    s.merges.remove(i);
-                }
-                return;
+        let Some(s) = self.sheets().get(sheet) else { return };
+        let touching: Vec<usize> = s.merges.iter().enumerate().filter(|(_, m)| overlaps(m, &range)).map(|(i, _)| i).collect();
+        let before_sel = self.sel;
+        if !touching.is_empty() {
+            let before = s.merges.clone();
+            let s_mut = &mut self.sheets_mut()[sheet];
+            for i in touching.into_iter().rev() {
+                s_mut.merges.remove(i);
             }
-            if range.start == range.end {
-                return;
+            let after = s_mut.merges.clone();
+            self.changed(Some(sheet));
+            self.record(vec![CStep::Merges { sheet, before, after }], before_sel);
+            return;
+        }
+        if range.start == range.end {
+            return;
+        }
+        let mut to_clear = Vec::new();
+        let start_row = s.rows.partition_point(|r| r.index < range.start.row);
+        for r in &s.rows[start_row..] {
+            if r.index > range.end.row {
+                break;
             }
-            for r in &mut s.rows {
-                if r.index < range.start.row || r.index > range.end.row {
-                    continue;
+            let start_col = r.cells.partition_point(|c| c.col < range.start.col);
+            for c in &r.cells[start_col..] {
+                if c.col > range.end.col {
+                    break;
                 }
-                for c in &mut r.cells {
-                    let at = CellRef::new(r.index, c.col);
-                    if range.contains(at) && at != range.start {
-                        c.value = Value::Empty;
-                        c.formula = None;
-                    }
+                let at = CellRef::new(r.index, c.col);
+                if at != range.start && (!c.value.is_empty() || crate::cell_has_formula(c)) {
+                    to_clear.push(at);
                 }
             }
-            s.merges.push(range);
-        });
+        }
+        let before = s.merges.clone();
+        let mut steps = Vec::with_capacity(2);
+        if !to_clear.is_empty() {
+            if let Some(cell_step) = self.cell_changes(sheet, &to_clear, |v, at| {
+                if let Some(s) = v.sheets_mut().get_mut(sheet) {
+                    let c = s.cell_mut(at);
+                    c.value = Value::Empty;
+                    c.formula = None;
+                    drop_formula_markup(&mut c.origin);
+                }
+            }) {
+                steps.push(cell_step);
+            }
+        }
+        let s_mut = &mut self.sheets_mut()[sheet];
+        s_mut.merges.push(range);
+        let after = s_mut.merges.clone();
+        steps.insert(0, CStep::Merges { sheet, before, after });
+        self.changed(Some(sheet));
+        self.record(steps, before_sel);
     }
 
     // ---- sheets ----
@@ -780,8 +925,12 @@ impl SheetsView {
         let n = self.sheets().len();
         let name =
             (n + 1..).map(|k| format!("Sheet{k}")).find(|name| !self.sheets().iter().any(|s| s.name.eq_ignore_ascii_case(name))).unwrap();
-        self.change_book(|v| v.sheets_mut().push(Sheet::new(name)));
+        let before = self.sel;
+        let sheet = Sheet::new(name);
+        self.sheets_mut().push(sheet.clone());
         self.sel = SheetSel { sheet: n, ..Default::default() };
+        self.changed(None);
+        self.record(vec![CStep::InsertSheet { index: n, sheet: Arc::new(sheet) }], before);
     }
 
     pub fn rename_sheet(&mut self, sheet: usize, name: &str) {
@@ -799,28 +948,31 @@ impl SheetsView {
             return;
         }
         self.cancel_cut_on_sheet(sheet);
-        self.change_book_with_steps(|v| {
-            let rename = SheetRename { old: &old, new: &name, quoted: quote_sheet(&name) };
-            for s in v.sheets_mut() {
-                rename_sheet_references(s, &rename);
-            }
-            let mut steps = rename_package_references(&mut v.doc, &rename);
-            steps.extend(v.rewrite_names(|_, f| rename.formula(f).unwrap_or_else(|| f.to_string())));
-            v.sheets_mut()[sheet].name = name;
-            steps
-        });
+        let before = self.sel;
+        let mut steps = Vec::new();
+        let rename = SheetRename { old: &old, new: &name, quoted: quote_sheet(&name) };
+        for (i, s) in self.sheets_mut().iter_mut().enumerate() {
+            steps.extend(rename_sheet_references(i, s, &rename));
+        }
+        steps.extend(rename_package_references(&mut self.doc, &rename));
+        steps.extend(self.rewrite_names(|_, f| rename.formula(f).unwrap_or_else(|| f.to_string())));
+        self.sheets_mut()[sheet].name = name.clone();
+        steps.insert(0, CStep::RenameSheet { sheet, before: old, after: name });
+        self.changed(None);
+        self.record(steps, before);
     }
 
     /// Deletes a sheet; a workbook keeps at least one.
     pub fn delete_sheet(&mut self, sheet: usize) {
-        if self.sheets().len() <= 1 {
+        if self.sheets().len() <= 1 || sheet >= self.sheets().len() {
             return;
         }
         self.cancel_cut_on_sheet(sheet);
-        self.change_book(|v| {
-            v.sheets_mut().remove(sheet);
-        });
+        let before = self.sel;
+        let removed = self.sheets_mut().remove(sheet);
         self.sel = SheetSel { sheet: sheet.saturating_sub(1), ..Default::default() };
+        self.changed(None);
+        self.record(vec![CStep::RemoveSheet { index: sheet, sheet: Arc::new(removed) }], before);
     }
 
     pub fn move_sheet(&mut self, from: usize, to: usize) {
@@ -828,11 +980,12 @@ impl SheetsView {
         if from >= n || to >= n || from == to {
             return;
         }
-        self.change_book(|v| {
-            let s = v.sheets_mut().remove(from);
-            v.sheets_mut().insert(to, s);
-        });
+        let before = self.sel;
+        let s = self.sheets_mut().remove(from);
+        self.sheets_mut().insert(to, s);
         self.sel.sheet = to;
+        self.changed(None);
+        self.record(vec![CStep::MoveSheet { from, to }], before);
     }
 
     // ---- clipboard ----
@@ -1110,18 +1263,30 @@ impl SheetsView {
     }
 }
 
+#[derive(Default)]
+struct CalcPlan {
+    full: bool,
+    incremental: bool,
+    changed_cells: Vec<crate::CellKey>,
+}
+
 /// Whether a recorded step can change what a formula comes to: a cell's value or formula (a
 /// cell's origin can carry the markup of a shared formula the `formula` field doesn't hold), a
-/// sheet's name, merges or tables, or the sheets, defined names and imported parts the formulas
-/// read. Steps that only change presentation — styles, number formats, column widths, row
-/// heights, a sheet's shown size, charts — leave every calculated value as it was, so the
-/// workbook isn't worked out again.
+/// sheet's name or tables, or the sheets, defined names and imported parts the formulas read.
+/// Steps that only change presentation (styles, number formats, column widths, row heights, a
+/// sheet's shown size, merges, charts, or tab order) leave every calculated value as it was, so
+/// the workbook isn't worked out again.
 fn step_changes_values(step: &CStep) -> bool {
     match step {
         CStep::Cells { cells, .. } => cells.iter().any(|(_, old, new)| cell_changes_values(old.as_ref(), new.as_ref())),
         CStep::Sheet { before, after, .. } => sheet_changes_values(before, after),
-        CStep::Book { .. } | CStep::Names { .. } | CStep::Part { .. } => true,
-        CStep::Charts { .. } => false,
+        CStep::InsertSheet { .. }
+        | CStep::RemoveSheet { .. }
+        | CStep::RenameSheet { .. }
+        | CStep::Book { .. }
+        | CStep::Names { .. }
+        | CStep::Part { .. } => true,
+        CStep::SheetMeta { .. } | CStep::RowOrigin { .. } | CStep::Merges { .. } | CStep::MoveSheet { .. } | CStep::Charts { .. } => false,
     }
 }
 
@@ -1176,6 +1341,32 @@ pub(crate) fn put_cell(s: &mut Sheet, at: CellRef, cell: Option<SheetCell>) {
                 // as it was. A row read from the file keeps its markup (its height).
                 if s.rows[i].cells.is_empty() && s.rows[i].origin.get().is_none() {
                     s.rows.remove(i);
+                }
+            }
+        }
+    }
+}
+
+/// Restores one row's XML origin (creating the row if needed, or removing it when `target` is
+/// `None` and the row holds no cells).
+pub(crate) fn apply_row_origin(s: &mut Sheet, row: u32, target: Option<&Origin>) {
+    match target {
+        Some(origin) => {
+            let i = match s.rows.binary_search_by_key(&row, |r| r.index) {
+                Ok(i) => i,
+                Err(i) => {
+                    s.rows.insert(i, SheetRow { index: row, ..Default::default() });
+                    i
+                }
+            };
+            s.rows[i].origin = origin.clone();
+        }
+        None => {
+            if let Ok(i) = s.rows.binary_search_by_key(&row, |r| r.index) {
+                if s.rows[i].cells.is_empty() {
+                    s.rows.remove(i);
+                } else {
+                    s.rows[i].origin = Origin::default();
                 }
             }
         }
@@ -1266,31 +1457,50 @@ fn has_rules(s: &Sheet) -> bool {
     s.origin.get().is_some_and(|r| r.elements().any(|e| matches!(e.local.as_str(), "conditionalFormatting" | "dataValidations" | "extLst")))
 }
 
-fn rename_sheet_references(sheet: &mut Sheet, rename: &SheetRename<'_>) {
+fn rename_sheet_references(sheet_index: usize, sheet: &mut Sheet, rename: &SheetRename<'_>) -> Vec<CStep> {
+    let mut steps = Vec::new();
+    let mut changed_cells = Vec::new();
     for row in &mut sheet.rows {
         for cell in &mut row.cells {
             if let Some(next) = cell.formula.as_deref().and_then(|f| rename.formula(f)) {
+                let before = cell.clone();
                 // Shared followers still use their leader at the same offset.
                 set_formula_markup(&mut cell.origin, &next);
                 cell.formula = Some(Box::new(next));
+                changed_cells.push((CellRef::new(row.index, cell.col), Some(before), Some(cell.clone())));
             }
         }
     }
-    for chart in &mut sheet.charts {
-        for series in &mut chart.series {
-            for formula in [series.name_ref.as_mut(), series.categories.as_mut(), Some(&mut series.values)].into_iter().flatten() {
-                if let Some(next) = rename.formula(formula) {
-                    *formula = next;
+    if !changed_cells.is_empty() {
+        steps.push(CStep::Cells { sheet: sheet_index, cells: changed_cells });
+    }
+    let charts_need_rename = sheet.charts.iter().any(|chart| {
+        chart.series.iter().any(|series| {
+            [series.name_ref.as_deref(), series.categories.as_deref(), Some(series.values.as_str())]
+                .into_iter()
+                .flatten()
+                .any(|f| rename.formula(f).is_some())
+        })
+    });
+    if charts_need_rename {
+        let before = sheet.charts.clone();
+        for chart in &mut sheet.charts {
+            for series in &mut chart.series {
+                for formula in [series.name_ref.as_mut(), series.categories.as_mut(), Some(&mut series.values)].into_iter().flatten() {
+                    if let Some(next) = rename.formula(formula) {
+                        *formula = next;
+                    }
                 }
             }
         }
+        steps.push(CStep::Charts { sheet: sheet_index, before, after: sheet.charts.clone() });
     }
-    let Some(root) = sheet.origin.get() else { return };
+    let Some(root) = sheet.origin.get() else { return steps };
     if !root
         .elements()
         .any(|e| matches!(e.local.as_str(), "conditionalFormatting" | "dataValidations" | "dataConsolidate" | "hyperlinks" | "extLst"))
     {
-        return;
+        return steps;
     }
     let mut root = root.clone();
     let mut changed = false;
@@ -1321,8 +1531,12 @@ fn rename_sheet_references(sheet: &mut Sheet, rename: &SheetRename<'_>) {
         }
     }
     if changed {
-        sheet.origin = Origin::new(root);
+        let before_origin = sheet.origin.clone();
+        let after_origin = Origin::new(root);
+        sheet.origin = after_origin.clone();
+        steps.push(CStep::SheetMeta { sheet: sheet_index, before_origin, after_origin, before_size: sheet.size, after_size: sheet.size });
     }
+    steps
 }
 
 pub(super) fn rewrite_formula_nodes(
@@ -1342,6 +1556,123 @@ pub(super) fn rewrite_formula_nodes(
         changed |= rewrite_formula_nodes(child, rewrite, is_formula);
     }
     changed
+}
+
+fn any_formula_node(el: &Element, check: &impl Fn(&str) -> bool, is_formula: impl Fn(&Element) -> bool + Copy) -> bool {
+    if is_formula(el) && el.elements().next().is_none() {
+        return check(&el.text());
+    }
+    el.elements().any(|child| any_formula_node(child, check, is_formula))
+}
+
+fn source_references_sheet(source: &Element, sheet_name: &str) -> bool {
+    source.attr_ns(ns::R, "id").is_none() && source.attr("sheet").is_some_and(|s| s.eq_ignore_ascii_case(sheet_name))
+}
+
+pub(super) fn formula_references_sheet(src: &str, sheet_name: &str) -> bool {
+    SheetRename::new(sheet_name, "").formula(src).is_some()
+}
+
+pub(super) fn cell_references_sheet(cell: &SheetCell, sheet_name: &str) -> bool {
+    cell.formula.as_deref().is_some_and(|f| formula_references_sheet(f, sheet_name))
+        || cell.origin.get().and_then(|o| o.child(ns::X, "f")).is_some_and(|f| formula_references_sheet(&f.text(), sheet_name))
+}
+
+pub(super) fn charts_reference_sheet(charts: &[office_core::model::Chart], sheet_name: &str) -> bool {
+    charts.iter().any(|chart| {
+        chart.series.iter().any(|series| {
+            [series.name_ref.as_deref(), series.categories.as_deref(), Some(series.values.as_str())]
+                .into_iter()
+                .flatten()
+                .any(|f| formula_references_sheet(f, sheet_name))
+        })
+    })
+}
+
+pub(super) fn sheet_origin_references_sheet(origin: &Origin, sheet_name: &str) -> bool {
+    const XM: &str = "http://schemas.microsoft.com/office/excel/2006/main";
+    let Some(root) = origin.get() else { return false };
+    for e in root.elements() {
+        match e.local.as_str() {
+            "conditionalFormatting" | "dataValidations" | "extLst" => {
+                if any_formula_node(e, &|f| formula_references_sheet(f, sheet_name), |node| {
+                    node.is(XM, "f") || ["formula", "formula1", "formula2"].iter().any(|name| node.is(ns::X, name))
+                }) {
+                    return true;
+                }
+            }
+            "dataConsolidate" => {
+                if e.child(ns::X, "dataRefs").is_some_and(|refs| {
+                    refs.elements().filter(|node| node.is(ns::X, "dataRef")).any(|s| source_references_sheet(s, sheet_name))
+                }) {
+                    return true;
+                }
+            }
+            "hyperlinks"
+                if e.elements()
+                    .filter(|e| e.is(ns::X, "hyperlink") && e.attr_ns(ns::R, "id").is_none())
+                    .any(|link| link.attr("location").is_some_and(|f| formula_references_sheet(f, sheet_name))) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+pub(super) fn sheet_references_sheet(sheet: &Sheet, sheet_name: &str) -> bool {
+    sheet.rows.iter().flat_map(|r| r.cells.iter()).any(|c| cell_references_sheet(c, sheet_name))
+        || charts_reference_sheet(&sheet.charts, sheet_name)
+        || sheet_origin_references_sheet(&sheet.origin, sheet_name)
+}
+
+pub(super) fn part_bytes_reference_sheet(bytes: &[u8], sheet_name: &str) -> bool {
+    let Ok(xml) = office_core::xml::parse(bytes) else { return false };
+    if xml.root.is(ns::X, "table") {
+        any_formula_node(&xml.root, &|f| formula_references_sheet(f, sheet_name), is_table_formula)
+    } else if xml.root.is(ns::X, "pivotCacheDefinition") {
+        xml.root
+            .child(ns::X, "cacheSource")
+            .and_then(|s| s.child(ns::X, "worksheetSource"))
+            .is_some_and(|s| source_references_sheet(s, sheet_name))
+    } else {
+        false
+    }
+}
+
+pub(super) fn workbook_references_sheet(doc: &office_core::model::Document, sheet_name: &str) -> bool {
+    const TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml";
+    const PIVOT: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
+    if let Body::Workbook { sheets } = &doc.body {
+        if sheets.iter().any(|s| sheet_references_sheet(s, sheet_name)) {
+            return true;
+        }
+    }
+    if crate::names(doc).iter().any(|n| formula_references_sheet(&n.formula, sheet_name)) {
+        return true;
+    }
+    if let Some(pkg) = &doc.package {
+        for name in pkg.part_names() {
+            if !matches!(pkg.content_type(name), Some(TABLE | PIVOT)) {
+                continue;
+            }
+            if pkg.xml_bytes(name).is_ok_and(|bytes| part_bytes_reference_sheet(bytes, sheet_name)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(super) fn rewrite_cell_sheet_rename(cell: &mut SheetCell, old: &str, new: &str) {
+    let rename = SheetRename::new(old, new);
+    if let Some(next) = cell.formula.as_deref().and_then(|f| rename.formula(f)) {
+        set_formula_markup(&mut cell.origin, &next);
+        cell.formula = Some(Box::new(next));
+    } else if let Some(next) = cell.origin.get().and_then(|o| o.child(ns::X, "f")).and_then(|f| rename.formula(&f.text())) {
+        set_formula_markup(&mut cell.origin, &next);
+    }
 }
 
 fn is_table_formula(el: &Element) -> bool {
@@ -2089,16 +2420,20 @@ fn adjust_formula_on(src: &str, sheet_name: &str, local: bool, axis: Axis, at: u
     out
 }
 
-struct SheetRename<'a> {
+pub(super) struct SheetRename<'a> {
     old: &'a str,
     new: &'a str,
     quoted: String,
 }
 
-impl SheetRename<'_> {
+impl<'a> SheetRename<'a> {
+    pub(super) fn new(old: &'a str, new: &'a str) -> Self {
+        Self { old, new, quoted: quote_sheet(new) }
+    }
+
     /// Rewrite only sheet qualifiers, including in formulas the evaluator doesn't understand.
     /// The rest of the original text (coordinates, functions, and whitespace) stays verbatim.
-    fn formula(&self, src: &str) -> Option<String> {
+    pub(super) fn formula(&self, src: &str) -> Option<String> {
         let b = src.as_bytes();
         let mut out = String::new();
         let mut copied = 0;

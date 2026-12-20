@@ -70,6 +70,10 @@ impl Table {
             .collect()
     }
 
+    pub(crate) fn remap_index(&mut self, map: impl Fn(usize) -> usize) {
+        self.index = map(self.index);
+    }
+
     pub(crate) fn find<'b>(tables: &'b [Self], name: Option<&str>, here: Option<(usize, CellRef)>) -> Option<&'b Self> {
         let name = name.map(str::to_uppercase);
         tables.iter().find(|t| match &name {
