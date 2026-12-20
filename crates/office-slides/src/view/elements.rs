@@ -78,8 +78,6 @@ pub struct Element {
     pub shape_style: Option<ShapeLook>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<TableInfo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub chart: Option<super::chart::data::ChartInfo>,
     /// All the frame's text, paragraphs on their own lines.
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,18 +162,17 @@ impl SlidesView {
     /// The slide's frames as the inspector sees them.
     pub fn elements(&mut self, host: &mut dyn Measurer, index: usize) -> Vec<Element> {
         let caret = self.caret_para(index);
-        let SlidesView { doc, art, tables, measure, styles, cache, .. } = self;
+        let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
         let Body::Slides { slides, .. } = &doc.body else { return Vec::new() };
         let Some(slide) = slides.get(index) else { return Vec::new() };
         let mut ctx = Ctx { host, measure, styles };
-        let d = Drawer { doc, art, tables, ctx: &mut ctx, cache, caret };
+        let mut d = Drawer { doc, art, tables, ctx: &mut ctx, cache, graphics, caret };
         let sctx = SlideCtx::new(doc, art, slide);
-        slide.frames.iter().map(|f| element(&d, &sctx, f, Map::IDENTITY, slide.relationship_part())).collect()
+        slide.frames.iter().map(|f| element(&mut d, &sctx, f, Map::IDENTITY, slide.relationship_part())).collect()
     }
 }
 
-fn element(d: &Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Option<&str>) -> Element {
-    let chart = super::chart::data::info(d.doc, &sctx.paint, part, &f.content);
+fn element(d: &mut Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Option<&str>) -> Element {
     let b = d.boxed_with(sctx.tpl_layout, sctx.tpl_master, f, map);
     let txbox = f.origin.get().and_then(|o| o.path(ns::P, &["nvSpPr", "cNvSpPr"])).and_then(|c| c.attr("txBox")).is_some_and(|v| v == "1");
     let kind = match &f.content {
@@ -185,7 +182,7 @@ fn element(d: &Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Option<&s
         FrameContent::Picture { .. } => "image",
         FrameContent::Table { .. } => "table",
         FrameContent::Group { .. } => "group",
-        FrameContent::Raw { .. } if chart.is_some() => "chart",
+        FrameContent::Raw { .. } if d.graphics.is_chart(d.doc, part, &f.content) => "chart",
         FrameContent::Raw { .. } => "other",
     };
     let shape_look = match &f.content {
@@ -298,7 +295,6 @@ fn element(d: &Drawer, sctx: &SlideCtx<'_>, f: &Frame, map: Map, part: Option<&s
         text_style,
         shape_style,
         table,
-        chart,
         text: f.paragraphs().iter().map(|p| p.plain_text()).collect::<Vec<_>>().join("\n"),
         placeholder: f.placeholder.as_ref().map(|p| p.kind.clone().unwrap_or_else(|| "body".into())),
         children,

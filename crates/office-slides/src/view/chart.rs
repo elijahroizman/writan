@@ -181,6 +181,32 @@ struct Layer<'a> {
     colors: SeriesColors,
 }
 
+pub(super) fn has_series(root: &Element) -> bool {
+    if !bounded_cache(root) {
+        return false;
+    }
+    if root.in_ns(ns::CX) {
+        let Some(region) = root.path(ns::CX, &["chart", "plotArea", "plotAreaRegion"]) else { return false };
+        // Several series can refer to the same data, so count those levels
+        // once per reference, as in data::extended.
+        let mut budget = MAX_POINTS * 6;
+        for s in region.children_named(ns::CX, "series") {
+            for category in [true, false] {
+                if let Some(level) = data::levels(root, s, category).and_then(|d| d.child(ns::CX, "lvl")) {
+                    let count = level.attr("ptCount").and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let end =
+                        level.children_named(ns::CX, "pt").filter_map(|p| p.attr("idx")?.parse::<usize>().ok()).max().map_or(0, |i| i + 1);
+                    let Some(left) = budget.checked_sub(count.max(end)) else { return false };
+                    budget = left;
+                }
+            }
+        }
+        region.child(ns::CX, "series").is_some()
+    } else {
+        root.path(ns::C, &["chart", "plotArea"]).is_some_and(|plot| groups(plot).any(|g| g.child(ns::C, "ser").is_some()))
+    }
+}
+
 // Check sparse indexes before expanding any caches. Count declared points across all series.
 fn bounded_cache(root: &Element) -> bool {
     fn visit(el: &Element, budget: &mut usize, series: &mut usize) -> bool {

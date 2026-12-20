@@ -26,6 +26,13 @@ pub struct Series {
 }
 
 impl SlidesView {
+    /// Only the selected chart needs the inspector's series and point data.
+    pub fn chart_info(&self, slide: usize, frame_id: u32) -> Option<ChartInfo> {
+        let slide = self.slides().get(slide)?;
+        let frame = find_frame(&slide.frames, frame_id)?;
+        info(&self.doc, &Paint::new(&self.doc, slide), slide.relationship_part(), &frame.content)
+    }
+
     pub fn edit_chart(&mut self, id: u32, mut edit: ChartEdit) -> bool {
         use office_core::model::ChartField::*;
         let Some(slide) = self.slides().get(self.sel.active) else { return false };
@@ -57,7 +64,7 @@ pub(super) fn sizes(s: &Element) -> Vec<String> {
     s.child(ns::C, "bubbleSize").map(|v| read_data(v).1).unwrap_or_default()
 }
 
-pub(in crate::view) fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameContent) -> Option<ChartInfo> {
+fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameContent) -> Option<ChartInfo> {
     let FrameContent::Raw { xml, chart_part, edits } = content else { return None };
     let pkg = doc.package.as_ref()?;
     let target = chart_part.clone().or_else(|| pptx::chart_target(pkg, part?, xml))?;
@@ -109,7 +116,11 @@ pub(in crate::view) fn info(doc: &Document, paint: &Paint, part: Option<&str>, c
                 push(read_series(s), &colors, display[i], numeric, sizes(s));
             }
         }
-        read_chart(root)?.title
+        let single_name = match series.as_slice() {
+            [s] => Some(s.name.as_str()),
+            _ => None,
+        };
+        office_core::formats::xlsx::chart::chart_title(root.child(ns::C, "chart")?, single_name)
     };
     (!series.is_empty()).then_some(ChartInfo { title: title.unwrap_or_default(), series })
 }

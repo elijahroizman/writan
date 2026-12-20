@@ -97,6 +97,7 @@ pub struct Drawer<'a, 'b, 'c> {
     pub tables: &'a TableStyles,
     pub ctx: &'b mut Ctx<'c>,
     pub cache: &'b mut flow::Cache,
+    pub(super) graphics: &'b mut super::graphics::Graphics,
     /// The frame and paragraph the caret is in while editing: an empty paragraph there shows its
     /// bullet, as PowerPoint does.
     pub caret: Option<(u32, u32)>,
@@ -323,7 +324,10 @@ impl Drawer<'_, '_, '_> {
                 let target =
                     chart_part.clone().or_else(|| office_core::formats::pptx::chart_target(self.doc.package.as_ref()?, part?, xml));
                 if let Some(chart) = target.and_then(|target| {
-                    super::chart::draw(self.ctx, self.doc, &sctx.paint, &target, edits, xml.descendant(ns::A, "blip").is_some(), b)
+                    let picture = xml.descendant(ns::A, "blip").is_some();
+                    self.graphics.chart(sctx, &target, edits, picture, b, || {
+                        super::chart::draw(self.ctx, self.doc, &sctx.paint, &target, edits, picture, b)
+                    })
                 }) {
                     items.push(chart);
                 } else {
@@ -541,7 +545,7 @@ impl Drawer<'_, '_, '_> {
         let diagram = xml.path(ns::A, &["graphic", "graphicData"]).filter(|d| office_core::formats::diagram::is_diagram(d));
         if let (Some(data), Some(pkg), Some(part)) = (diagram, self.doc.package.as_ref(), part) {
             let size = xml.child(ns::P, "xfrm").map(Xfrm::parse).map(|x| (x.width, x.height)).unwrap_or_default();
-            let frames = office_core::formats::pptx::diagram_frames(pkg, part, data, size);
+            let frames = self.graphics.diagram(pkg, part, data, size);
             if !frames.is_empty() {
                 self.diagram(sctx, Some(part), &frames, size, b, out);
                 return;
@@ -610,7 +614,7 @@ pub fn paint_diagram(
     let (art, tables, mut cache) = (ArtSet { parts: Default::default() }, TableStyles::default(), flow::Cache::new());
     let slide = Slide::default();
     let sctx = SlideCtx::new(doc, &art, &slide);
-    let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, caret: None };
+    let mut d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics: &mut Default::default(), caret: None };
     d.diagram(&sctx, Some(part), &frames, size, &Boxed { w, h, ..Default::default() }, &mut out);
     out
 }
