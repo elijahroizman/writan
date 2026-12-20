@@ -28,6 +28,7 @@ mod plugins;
 #[cfg(test)]
 mod prop_tests;
 mod quit;
+mod region;
 /// Opening files on the person's other computers (`writan serve`, pairing).
 pub mod remote;
 mod render_report;
@@ -389,6 +390,7 @@ pub fn run() {
             take_pending_opens,
             perf_report_startup,
             analytics::analytics_send,
+            region::system_region,
             render_report::render_report_send,
             heic::decode_heic,
             snapshot::window_snapshot,

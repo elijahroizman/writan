@@ -278,11 +278,12 @@ fn resolve_marks(blocks: &[office_core::model::Block], marks: Vec<(String, Vec<u
 
 #[wasm_bindgen]
 impl WordDoc {
-    /// Opens a Word file, or makes a new A4 document when `bytes` is empty.
+    /// Opens a Word file, or makes a new document when `bytes` is empty: on US Letter for
+    /// `letter`, else on A4.
     #[wasm_bindgen(constructor)]
-    pub fn new(bytes: js_sys::Uint8Array, host: Host) -> Result<WordDoc, JsError> {
+    pub fn new(bytes: js_sys::Uint8Array, host: Host, letter: Option<bool>) -> Result<WordDoc, JsError> {
         let bytes = shared_bytes(&bytes);
-        let view = if bytes.is_empty() { WordView::blank() } else { WordView::open_arc(bytes).map_err(err)? };
+        let view = if bytes.is_empty() { WordView::blank(letter.unwrap_or(false)) } else { WordView::open_arc(bytes).map_err(err)? };
         Ok(WordDoc { view, host, matches: Vec::new(), drawn: Default::default(), progressive: false })
     }
 
