@@ -82,9 +82,9 @@ pub trait Book {
     ) -> Option<Result<u64, &'static str>> {
         None
     }
-    /// Indexed exact-match lookup over `(r0..=r1, c0..=c1)`, returning row offset (vertical) or col offset (horizontal).
-    /// When `allow_wildcards` is true (VLOOKUP/HLOOKUP/MATCH), wildcard keys return `None` to fall back.
-    /// When `propagate_err` is true (XLOOKUP/XMATCH), an earlier error cell in the range returns `Err`.
+    /// Told when the formula being worked out uses something Writan can't work out (a function
+    /// it doesn't have, a formula it can't read, another workbook), so its result is a guess.
+    fn unsupported(&mut self) {}
     /// Indexed exact-match lookup over `(r0..=r1, c0..=c1)`, returning row offset (vertical) or col offset (horizontal).
     /// When `allow_wildcards` is true (VLOOKUP/HLOOKUP/MATCH), wildcard keys return `None` to fall back.
     /// When `propagate_err` is true (XLOOKUP/XMATCH), an earlier error cell in the range returns `Err`.
@@ -148,6 +148,9 @@ impl Book for Context<'_> {
     }
     fn now(&self) -> Option<f64> {
         self.book.now()
+    }
+    fn unsupported(&mut self) {
+        self.book.unsupported()
     }
     fn visit_range(
         &mut self,
@@ -292,7 +295,17 @@ fn eval_chain(op: Op, left: &Expr, right: &Expr, book: &mut Context<'_>) -> R {
     Ok(acc)
 }
 
+/// A reference into another workbook (`[1]Sheet1!A1`): Writan has only this one.
+fn external(r: &Reference, book: &mut Context<'_>) -> Result<(), &'static str> {
+    if r.sheet.as_deref().is_some_and(|s| s.starts_with('[')) {
+        book.unsupported();
+        return Err("#REF!");
+    }
+    Ok(())
+}
+
 fn ref_bounds<'a>(r: &'a Reference, book: &mut Context<'_>) -> Result<(Option<&'a str>, u32, u32, u32, u32), &'static str> {
+    external(r, book)?;
     let sheet = r.sheet.as_deref();
     let end = r.end.ok_or("#VALUE!")?;
     // A whole column (or row) runs to the last row (or column) the sheet uses; only those need
@@ -312,6 +325,7 @@ fn ref_bounds<'a>(r: &'a Reference, book: &mut Context<'_>) -> Result<(Option<&'
 }
 
 fn reference(r: &Reference, book: &mut Context<'_>) -> R {
+    external(r, book)?;
     if r.end.is_none() {
         let (row, col) = (r.start.row.ok_or("#REF!")?, r.start.col.ok_or("#REF!")?);
         return Ok(book.cell(r.sheet.as_deref(), row, col));
@@ -1961,7 +1975,10 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         "TIME" => V::Num((n_arg(0, book)? * 3600.0 + n_arg(1, book)? * 60.0 + n_arg(2, book)?).rem_euclid(86_400.0) / 86_400.0),
         "NOW" => V::Num(book.now().ok_or("#N/A")?),
         "TODAY" => V::Num(book.now().ok_or("#N/A")?.floor()),
-        _ => return Err("#NAME?"),
+        _ => {
+            book.unsupported();
+            return Err("#NAME?");
+        }
     })
 }
 
