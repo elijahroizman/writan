@@ -515,6 +515,35 @@ try {
       return { jumpMedianMs: times[Math.floor(times.length / 2)] }
     })
     console.log(JSON.stringify({ type, file, ...stats, errors: logs, failures }, null, 2))
+  } else if (type === 'pptx-history') {
+    const files = [1, 2, 3, 0].map((v) => `${root}generated/slide-history-${v}.pptx`)
+    await open(page, files.at(-1))
+    await page.waitForSelector('.view[data-active="true"] .sc-slide .slide-surface > *', { timeout: 60000 })
+    const stats = await page.evaluate(async (files) => {
+      const { module, doc } = window.__slides
+      const part = doc.slideId(83)
+      const initial = doc.slideHash(part)
+      const versions = await Promise.all(files.map(async (file) => {
+        const res = await fetch(`/__fs?path=${encodeURIComponent(file)}`)
+        if (!res.ok) throw new Error(`Failed to read ${file}: ${res.status}`)
+        return new Uint8Array(await res.arrayBuffer())
+      }))
+      const start = performance.now()
+      const hashes = versions.map((bytes) => module.slideState(bytes, part))
+      const slideStateMs = (performance.now() - start) / versions.length
+      if (!initial || hashes.at(-1) !== initial || new Set(hashes).size !== versions.length) {
+        throw new Error('Expected a different slide title in each version and the original slide last')
+      }
+      let restoreMs = 0
+      for (const [i, bytes] of versions.entries()) {
+        const t = performance.now()
+        const result = doc.restoreSlide(bytes, part)
+        restoreMs += performance.now() - t
+        if (result !== 'done' || doc.slideHash(part) !== hashes[i]) throw new Error(`Restore of ${files[i]} failed: ${result}`)
+      }
+      return { slideStateMs, restoreSlideMs: restoreMs / versions.length }
+    }, files)
+    console.log(JSON.stringify({ type, ...stats, errors: logs, failures }, null, 2))
   } else if (type === 'pdf-copy') {
     // Select more pages than the viewer keeps in memory. Time Copy until the app hands off
     // the text, without writing a benchmark document to the user's clipboard.
