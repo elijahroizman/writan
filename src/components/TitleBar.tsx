@@ -1,7 +1,7 @@
 import { ArrowRightLeft, Check, CircleAlert, ClipboardCopy, Columns2, Copy, FileDown, FileStack, FileWarning, FolderOpen, History, Menu, Minus, PanelLeft, PanelRight, Plus, Save, SaveOff, Square, Users, X } from 'lucide-react'
 import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { autosaveBlock, useAutosaveStatus } from '../lib/autosave'
-import { isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel } from '../lib/platform'
+import { isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel, showError } from '../lib/platform'
 import { keyLabel } from '../lib/keys'
 import { NARROW_TITLEBAR, useTileFit } from '../state/tileFit'
 import { displayPath, isRemotePath } from '../lib/remote'
@@ -608,7 +608,6 @@ function AutosaveChip() {
   const block = autosaveBlock(tab, autosave)
   let icon = <Save size={14} />
   let text = ''
-  let tone = ''
   let title = tab.path ? `Autosaves to ${displayPath(tab.path)}` : 'This file has not been saved yet.'
   if (block) {
     if (block.canSaveToEnable) {
@@ -630,11 +629,15 @@ function AutosaveChip() {
     icon = <SaveOff size={14} />
     text = 'Not autosaved'
     title = `${block.message} Save with ${keyLabel('Mod+S')}.`
-  } else if (status?.state === 'error') {
-    icon = <CircleAlert size={14} />
-    text = 'Couldn’t autosave'
-    tone = 'error'
-    title = status.message ?? ''
+  } else if (status?.state === 'error' && tab.dirty) {
+    // A button, since macOS shows no tooltip here: clicking says why.
+    const reason = status.message || 'The file couldn’t be written.'
+    return (
+      <button type="button" className="autosave-chip error" title={reason} onClick={() => void showError(reason, 'Couldn’t autosave')}>
+        <CircleAlert size={14} />
+        <span>Couldn’t autosave</span>
+      </button>
+    )
   } else if (status?.state === 'saving') {
     text = 'Saving…'
   } else if (status?.state === 'saved' && !tab.dirty) {
@@ -642,7 +645,7 @@ function AutosaveChip() {
     text = 'Saved'
   }
   return (
-    <span className={`autosave-chip ${tone}`} role="status" title={title}>
+    <span className="autosave-chip" role="status" title={title}>
       {icon}
       {text && <span>{text}</span>}
     </span>
