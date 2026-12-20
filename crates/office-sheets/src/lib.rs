@@ -665,7 +665,8 @@ struct LookupIndex {
 type CritRangeKey = (usize, u32, u32, u32, u32);
 pub(crate) type EqAggKey = (usize, u32, u32, u32, u32, Option<(usize, u32, u32, u32, u32)>);
 
-/// Criterion-side bucket for COUNTIF/SUMIF/AVERAGEIF: matching offsets plus self-range numeric sum/count.
+/// Matching offsets in row-major order, plus totals for single-criterion aggregates.
+#[derive(Default)]
 struct CritBucket {
     offsets: Vec<(u32, u32)>,
     self_sum: f64,
@@ -679,14 +680,30 @@ struct SumMemoEntry {
     kept: bool,
 }
 
-/// Criterion-side index for COUNTIF/SUMIF/AVERAGEIF: stores only criterion-range positions and
-/// self-sums without eagerly evaluating any separate sum_range cells (avoiding false circularity
-/// on unrelated rows).
+/// Index only the criterion cells. Reading unrelated result cells can create false cycles.
+#[derive(Default)]
 struct CritIndex {
     positions: FxHashMap<LookupKey, CritBucket>,
     deps: Vec<CellKey>,
     sum_memo: FxHashMap<(CritRangeKey, LookupKey), SumMemoEntry>,
     kept: bool,
+}
+
+impl CritIndex {
+    fn push(&mut self, dr: u32, dc: u32, value: &V) {
+        if let Some(key) = LookupKey::from_v(value).filter(|k| *k != LookupKey::Empty) {
+            let bucket = self.positions.entry(key).or_default();
+            bucket.offsets.push((dr, dc));
+            if let V::Num(n) = value {
+                bucket.self_sum += n;
+                bucket.self_num_count += 1;
+            }
+        }
+    }
+
+    fn offsets(&self, key: &LookupKey) -> Vec<(u32, u32)> {
+        self.positions.get(key).map(|b| b.offsets.clone()).unwrap_or_default()
+    }
 }
 
 /// Whether a single cell holds a formula (either in `formula` or as a shared-formula `<f/>` origin).
@@ -1129,6 +1146,15 @@ const MAX_DEPTH: usize = 200;
 
 /// How many cells the exact-lookup indexes of one pass may hold together.
 const MAX_LOOKUP_ENTRIES: usize = 1_000_000;
+const MAX_SEEN_RANGES: usize = 16_384;
+
+fn repeated_range<K: Copy + Eq + std::hash::Hash>(seen: &mut FxHashSet<K>, key: K) -> bool {
+    if seen.len() < MAX_SEEN_RANGES {
+        !seen.insert(key)
+    } else {
+        seen.contains(&key)
+    }
+}
 
 impl Workbook<'_> {
     fn sheet_index(&self, name: Option<&str>) -> Option<usize> {
@@ -1596,8 +1622,8 @@ impl Book for Workbook<'_> {
                 self.saw_cycle |= hit_working;
                 return Some(answer(&map, first_err));
             }
-            let entries = map.len() + deps.len();
-            let repeated = !self.lookup_seen.insert(cache_key);
+            let entries = 1 + map.len() + deps.len();
+            let repeated = repeated_range(&mut self.lookup_seen, cache_key);
             let fits = entries <= MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries);
             // Small indexes are cheap enough to keep at once. A large one is kept when its exact
             // range comes back: repeated full-column lookups still hit, while moving ranges filled
@@ -1629,6 +1655,18 @@ impl Book for Workbook<'_> {
         Some(Ok(found))
     }
 
+    fn eq_offsets(&mut self, (sheet, r0, r1, c0, c1): eval::Bounds<'_>, key: &V, earlier: &[eval::Bounds<'_>]) -> Option<Vec<(u32, u32)>> {
+        let key = LookupKey::from_v(key)?;
+        let range = (self.sheet_index(sheet)?, r0, r1, c0, c1);
+        // Reordering must neither skip a dependency on a kept cell nor introduce
+        // one on an excluded row. Check the same bounded indexes on later calls.
+        for &(s, a, b, c, d) in earlier {
+            let prior = (self.sheet_index(s)?, a, b, c, d);
+            self.criterion_index(prior, false)?;
+        }
+        Some(self.criterion_index(range, earlier.is_empty())?.offsets(&key))
+    }
+
     fn eq_aggregate(
         &mut self,
         crit_sheet: Option<&str>,
@@ -1648,90 +1686,7 @@ impl Book for Workbook<'_> {
             Some((ss, vr0, vr1, vc0, vc1)) => Some((self.sheet_index(ss)?, vr0, vr1, vc0, vc1)),
         };
         let cache_key: CritRangeKey = (csi, cr0, cr1, cc0, cc1);
-        if !self.eq_agg_caches.contains_key(&cache_key) {
-            // Only build the criterion-range index once the same range is queried a second time,
-            // or immediately when the range has <= 4096 rows.
-            let repeated = !self.eq_agg_seen.insert(cache_key);
-            if !repeated && (cr1 - cr0) > 4096 {
-                return None;
-            }
-            let mut positions: FxHashMap<LookupKey, CritBucket> = FxHashMap::default();
-            let mut deps = Vec::new();
-            let mut hit_working = false;
-            let mut stored_offsets = 0usize;
-            let mut kept = false;
-
-            let row_len = self.sheets[csi].rows.len();
-            let mut ri = self.sheets[csi].rows.partition_point(|row| row.index < cr0);
-            while ri < row_len {
-                let rr = self.sheets[csi].rows[ri].index;
-                if rr > cr1 {
-                    break;
-                }
-                let cell_len = self.sheets[csi].rows[ri].cells.len();
-                let mut ci = self.sheets[csi].rows[ri].cells.partition_point(|c| c.col < cc0);
-                while ci < cell_len {
-                    let cc = self.sheets[csi].rows[ri].cells[ci].col;
-                    if cc > cc1 {
-                        break;
-                    }
-                    let ckey = (csi, rr, cc);
-                    if self.working.contains(&ckey) {
-                        hit_working = true;
-                    }
-                    let cv = if self.is_active_formula(&ckey) {
-                        deps.push(ckey);
-                        self.value(csi, rr, cc)
-                    } else {
-                        self.stored_v(csi, rr, cc)
-                    };
-                    if self.is_kept(&ckey) {
-                        kept = true;
-                        self.keep_reader();
-                    }
-                    if let Some(item_key) = LookupKey::from_v(&cv) {
-                        if item_key != LookupKey::Empty {
-                            let entry = positions.entry(item_key).or_insert_with(|| CritBucket {
-                                offsets: Vec::new(),
-                                self_sum: 0.0,
-                                self_num_count: 0,
-                            });
-                            entry.offsets.push((rr - cr0, cc - cc0));
-                            stored_offsets += 1;
-                            if let V::Num(n) = cv {
-                                entry.self_sum += n;
-                                entry.self_num_count += 1;
-                            }
-                        }
-                    }
-                    ci += 1;
-                }
-                ri += 1;
-            }
-            if hit_working || self.deep.is_some() {
-                self.saw_cycle |= hit_working;
-                return Some(Ok(self.sum_matching_offsets(positions.get(&lk), resolved_sum)));
-            }
-            let entries = stored_offsets + positions.len() + deps.len();
-            let fits = entries <= MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries);
-            if fits {
-                self.lookup_entries += entries;
-                self.eq_agg_caches.insert(cache_key, CritIndex { positions, deps, sum_memo: FxHashMap::default(), kept });
-            } else {
-                return Some(Ok(self.sum_matching_offsets(positions.get(&lk), resolved_sum)));
-            }
-        }
-        if self.eq_agg_caches[&cache_key].kept {
-            self.keep_reader();
-        }
-        if self.record_reads && self.deep.is_none() {
-            if let Some(&from) = self.path.last() {
-                if !self.eq_agg_caches[&cache_key].deps.is_empty() {
-                    let deps = self.eq_agg_caches[&cache_key].deps.clone();
-                    self.reads.entry(from).or_default().extend(deps);
-                }
-            }
-        }
+        self.criterion_index(cache_key, true)?;
         match resolved_sum {
             None => {
                 let res = self.eq_agg_caches[&cache_key]
@@ -1758,8 +1713,7 @@ impl Book for Workbook<'_> {
                 }
                 // Only evaluate sum_range cells for the rows matching `lk` so unrelated rows
                 // (e.g. B1=SUMIF(A1:A2,"x",B1:B2) where A1="y") never trigger false circularity.
-                let offsets: Vec<(u32, u32)> =
-                    self.eq_agg_caches[&cache_key].positions.get(&lk).map(|b| b.offsets.clone()).unwrap_or_default();
+                let offsets = self.eq_agg_caches[&cache_key].offsets(&lk);
                 let count = offsets.len() as u64;
                 let mut sum = 0.0;
                 let mut num_count = 0usize;
@@ -1801,29 +1755,74 @@ impl Book for Workbook<'_> {
 }
 
 impl Workbook<'_> {
-    fn sum_matching_offsets(&mut self, entry: Option<&CritBucket>, resolved_sum: Option<(usize, u32, u32, u32, u32)>) -> (u64, f64, usize) {
-        let Some(bucket) = entry else {
-            return (0, 0.0, 0);
-        };
-        let count = bucket.offsets.len() as u64;
-        match resolved_sum {
-            None => (count, bucket.self_sum, bucket.self_num_count),
-            Some((vsi, vr0, vr1, vc0, vc1)) => {
-                let mut sum = 0.0;
-                let mut num_count = 0usize;
-                for &(dr, dc) in &bucket.offsets {
-                    let tr = vr0 + dr;
-                    let tc = vc0 + dc;
-                    if tr <= vr1 && tc <= vc1 {
-                        if let V::Num(n) = self.value(vsi, tr, tc) {
-                            sum += n;
-                            num_count += 1;
-                        }
-                    }
+    fn criterion_index(&mut self, cache_key: CritRangeKey, allow_formula_reads: bool) -> Option<&CritIndex> {
+        let (csi, cr0, cr1, cc0, cc1) = cache_key;
+        if !self.eq_agg_caches.contains_key(&cache_key) {
+            let budget = MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries);
+            if budget == 0 || (cr1 - cr0 > 4096 && !repeated_range(&mut self.eq_agg_seen, cache_key)) {
+                return None;
+            }
+            let mut index = CritIndex::default();
+            let mut visited = 0;
+            let row_len = self.sheets[csi].rows.len();
+            let mut ri = self.sheets[csi].rows.partition_point(|row| row.index < cr0);
+            while ri < row_len {
+                let rr = self.sheets[csi].rows[ri].index;
+                if rr > cr1 {
+                    break;
                 }
-                (count, sum, num_count)
+                let cell_len = self.sheets[csi].rows[ri].cells.len();
+                let mut ci = self.sheets[csi].rows[ri].cells.partition_point(|c| c.col < cc0);
+                while ci < cell_len {
+                    let cc = self.sheets[csi].rows[ri].cells[ci].col;
+                    if cc > cc1 {
+                        break;
+                    }
+                    let ckey = (csi, rr, cc);
+                    if self.working.contains(&ckey) {
+                        return None;
+                    }
+                    let cv = if self.is_active_formula(&ckey) {
+                        if !allow_formula_reads {
+                            return None;
+                        }
+                        index.deps.push(ckey);
+                        self.value(csi, rr, cc)
+                    } else {
+                        self.stored_v(csi, rr, cc)
+                    };
+                    index.kept |= self.is_kept(&ckey);
+                    index.push(rr - cr0, cc - cc0, &cv);
+                    visited += 1;
+                    if visited + index.positions.len() + index.deps.len() >= budget {
+                        return None;
+                    }
+                    ci += 1;
+                }
+                ri += 1;
+            }
+            // Nested formulas can use more of the shared budget while we build this index.
+            let entries = 1 + visited + index.positions.len() + index.deps.len();
+            if self.deep.is_some() || entries > MAX_LOOKUP_ENTRIES.saturating_sub(self.lookup_entries) {
+                return None;
+            }
+            self.lookup_entries += entries;
+            self.eq_agg_caches.insert(cache_key, index);
+        }
+        let index = &self.eq_agg_caches[&cache_key];
+        if !allow_formula_reads && (index.kept || !index.deps.is_empty()) {
+            return None;
+        }
+        if index.kept {
+            self.keep_reader();
+        }
+        let index = &self.eq_agg_caches[&cache_key];
+        if self.record_reads && self.deep.is_none() && !index.deps.is_empty() {
+            if let Some(&from) = self.path.last() {
+                self.reads.entry(from).or_default().extend(index.deps.iter().copied());
             }
         }
+        Some(index)
     }
 }
 
