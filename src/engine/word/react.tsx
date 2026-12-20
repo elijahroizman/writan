@@ -307,19 +307,21 @@ function Root({
 }
 
 function Viewport({ className, children }: { className?: string; children: ReactNode }) {
-  const { viewport, zoom, engine } = useCtx()
+  const { viewport, zoom } = useCtx()
+  // The widest page, so a change of paper or orientation fits the page to the view again.
+  const pageWidth = useWordSelector((e) => Math.max(0, ...e.sizes.map((s) => s[0])), 0)
   useLayoutEffect(() => {
     const el = viewport.current
     if (!el) return
     const update = () => {
       if (el.clientWidth === 0) return
-      zoom.resize(el.clientWidth, Math.max(...(engine?.sizes.map((s) => s[0]) ?? [794])))
+      zoom.resize(el.clientWidth, pageWidth || 794)
     }
     update()
     const ro = new ResizeObserver(update)
     ro.observe(el)
     return () => ro.disconnect()
-  }, [viewport, zoom, engine])
+  }, [viewport, zoom, pageWidth])
   return (
     <div className={className} ref={viewport} style={{ overflow: 'auto', position: 'relative' }}>
       {children}
@@ -656,7 +658,8 @@ export function usePageSetup() {
   const engine = useDocxEditor()
   const pageSetupRaw = useWordSelector((e) => e.doc.pageSetup(), null)
   const pageSetup = useMemo(() => (pageSetupRaw ? (JSON.parse(pageSetupRaw) as PageSetup) : null), [pageSetupRaw])
-  const headerFooter = useWordSelector((e) => e.state.headerFooter, null)
+  // Page setup belongs to the body's sections, so it waits while a header or footer is edited.
+  const inBody = useWordSelector((e) => !e.state.headerFooter, false)
   const apply = (p: { pageWidthTwips?: number; pageHeightTwips?: number; orientation?: 'portrait' | 'landscape'; marginTopTwips?: number; marginBottomTwips?: number; marginLeftTwips?: number; marginRightTwips?: number; scope?: string }) =>
     engine?.run({
       cmd: 'pageSetup',
@@ -668,7 +671,7 @@ export function usePageSetup() {
       left: p.marginLeftTwips ?? null,
       right: p.marginRightTwips ?? null,
     })
-  return { pageSetup, apply, isEnabled: headerFooter !== null && !headerFooter }
+  return { pageSetup, apply, isEnabled: !!engine && inBody }
 }
 
 export function useDocumentOutline() {

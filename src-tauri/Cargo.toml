@@ -57,7 +57,7 @@ notify = "9"
 ttf-parser = "0.25"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSObject", "NSArray", "NSURL", "NSEnumerator", "NSData", "NSRange", "NSDictionary", "NSError", "NSBundle"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSUserDefaults", "NSString", "NSObject", "NSArray", "NSURL", "NSEnumerator", "NSData", "NSRange", "NSDictionary", "NSError", "NSBundle", "NSLocale"] }
 # ⌘O's panel, which picks files or a folder.
 objc2 = "0.6"
 # NSSpellChecker: spelling in Word documents and presentations (spelling.rs). NSPasteboard: the

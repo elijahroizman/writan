@@ -17,6 +17,7 @@ import { isMac, isTauri, isWeb, isWindows } from '../lib/platform'
 import { ANALYTICS_COOKIE, ANALYTICS_ID_COOKIE, deleteCookie, getCookie, setCookie } from '../web/cookies'
 import type { EventName, Events } from '../lib/analytics/events'
 import { versionOf } from '../lib/analytics/events'
+import { languages, placeless, regionOf, timeZone } from '../lib/region'
 
 const CHOICE_KEY = 'workspace.analytics'
 const ID_KEY = 'workspace.analyticsId'
@@ -80,20 +81,6 @@ const EUROPEAN_ZONES = new Set([
   'GB', 'GB-Eire', 'Eire', 'Iceland', 'Portugal', 'Poland', 'WET', 'CET', 'MET', 'EET',
 ])
 
-function regionOf(tag: string): string | null {
-  try {
-    const region = new Intl.Locale(tag).region
-    if (region) return region.toUpperCase()
-  } catch {
-    // Not a valid tag: fall back to reading it.
-  }
-  const match = /^[a-z]{2,3}(?:[-_][a-z]{4})?[-_]([a-z]{2})\b/i.exec(tag)
-  return match ? match[1].toUpperCase() : null
-}
-
-/** Zones that say nothing about where the computer is. */
-const placeless = (zone: string) => !zone || zone === 'UTC' || zone === 'GMT' || zone.startsWith('Etc/') || zone === 'Universal' || zone === 'Zulu'
-
 /**
  * Whether the setting starts on: everywhere but the EU, the EEA, the UK and Switzerland, where
  * the law asks for agreement first. Worked out on this computer, and nothing is looked up. The
@@ -102,15 +89,9 @@ const placeless = (zone: string) => !zone || zone === 'UTC' || zone === 'GMT' ||
  * reports en-GB.
  */
 export function defaultAnalyticsOn(): boolean {
-  let zone = ''
-  try {
-    zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? ''
-  } catch {
-    // No time zone: go by the languages.
-  }
+  const zone = timeZone()
   if (!placeless(zone)) return !(zone.startsWith('Europe/') || EUROPEAN_ZONES.has(zone))
-  const languages = typeof navigator === 'undefined' ? [] : navigator.languages?.length ? navigator.languages : [navigator.language]
-  for (const tag of languages) {
+  for (const tag of languages()) {
     const region = tag ? regionOf(tag) : null
     if (region && EUROPE.has(region)) return false
   }
