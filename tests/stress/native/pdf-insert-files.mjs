@@ -4,7 +4,8 @@
 // their /Parent pointing into the closed file, so saving failed with "Out of bounds memory access"
 // and the fields of a saved copy lost their names. Extract copies pages the same way. A file
 // that can't be read stops the whole insert before anything changes. Then a
-// failing autosave says why.
+// failing autosave says why. Inserted forms keep their own fields: a top field whose name the
+// document already uses gets a new one, and every field is listed in the saved /AcroForm.
 // Runs against a VITE_TEST_HOOKS build with a faked Tauri backend.
 //   node tests/stress/native/pdf-insert-files.mjs http://localhost:4173/ [chromium|webkit]
 import assert from 'node:assert/strict'
@@ -70,7 +71,8 @@ function objectsOf(pdf) {
   return new Map([...pdf.matchAll(/(\d+) 0 obj\s*([\s\S]*?)endobj/g)].map((m) => [Number(m[1]), m[2]]))
 }
 
-/** Each page's text, in page order, and the full name of each form field on the pages, from a saved PDF. */
+/** Each page's text, in page order, the full name of each form field on the pages, and the top
+ *  fields the pages have but the /AcroForm doesn't list, from a saved PDF. */
 function readSaved(pdf) {
   const objects = objectsOf(pdf)
   // Keys are read with strings blanked out, since the field values look like keys.
@@ -89,21 +91,27 @@ function readSaved(pdf) {
   }
   const texts = order.map((num) => /\(([^)]*page \d+)\) Tj/.exec(streamText(objects.get(ref(objects.get(num), 'Contents'))))?.[1])
   const names = []
+  const tops = new Set()
   const annots = order.flatMap((num) => [...(/\/Annots\s*\[([^\]]*)\]/.exec(objects.get(num))?.[1] ?? '').matchAll(/(\d+) 0 R/g)].map((m) => Number(m[1])))
   for (const num of annots) {
     const text = objects.get(num)
     if (!/\/Subtype\s*\/Widget/.test(text)) continue
     let name = /\/T\s*\(([^)]*)\)/.exec(text)?.[1] ?? ''
+    let top = num
     let parent = ref(text, 'Parent')
     for (let depth = 0; parent && depth < 8; depth++) {
       const p = objects.get(parent)
       assert.ok(p, `field ${num} points at object ${parent}, which isn't in the saved file`)
       name = `${/\/T\s*\(([^)]*)\)/.exec(p)?.[1]}${name ? '.' + name : ''}`
+      top = parent
       parent = ref(p, 'Parent')
     }
     names.push(name)
+    tops.add(top)
   }
-  return { texts, names }
+  const form = ref(root, 'AcroForm') ? objects.get(ref(root, 'AcroForm')) : root
+  const listed = new Set([...(/\/Fields\s*\[([^\]]*)\]/.exec(form ?? '')?.[1] ?? '').matchAll(/(\d+) 0 R/g)].map((m) => Number(m[1])))
+  return { texts, names, unlisted: [...tops].filter((t) => !listed.has(t)) }
 }
 
 const files = {
@@ -217,14 +225,16 @@ try {
   const pdf = await saved('/docs/base.pdf')
   assert.ok(!pdf.includes('WritanParent'), 'the saved file still has the temporary parent links')
   assert.ok(!/<<\s*\/Type\s*\/Annot\s*\/T\b/.test(pdf), 'a parent field kept the temporary /Type /Annot')
-  const { texts, names } = readSaved(pdf)
+  assert.ok(!pdf.includes('WritanDR'), 'the saved file still has the carried form resources')
+  const { texts, names, unlisted } = readSaved(pdf)
   assert.ok(pdf.includes('(One 1 /Parent 1 0 R endstream)'), 'a field value that looks like PDF syntax was changed')
   assert.deepEqual(texts, ['Base page 1', 'One page 1', 'One page 2', 'Two page 1', 'Two page 2', 'Two page 3', 'Three page 1', 'Three page 2', 'Base page 2'], 'pages are not in the order picked')
   assert.deepEqual(
     names.sort(),
-    ['applicant.line1', 'applicant.line1', 'applicant.line1', 'applicant.line2', 'applicant.line2', 'applicant.line2', 'kind', 'kind', 'kind', 'kind', 'kind', 'kind'],
-    'the inserted form fields lost their parent fields',
+    ['applicant.line1', 'applicant.line2', 'applicant_2.line1', 'applicant_2.line2', 'applicant_3.line1', 'applicant_3.line2', 'kind', 'kind', 'kind_2', 'kind_2', 'kind_3', 'kind_3'],
+    'the inserted form fields lost their parent fields or share a name with the document’s',
   )
+  assert.deepEqual(unlisted, [], 'the /AcroForm doesn’t list the inserted fields')
 
   // Reopen what was saved: all nine pages are there.
   await page.evaluate(async () => {
@@ -244,7 +254,7 @@ try {
   await page.waitForFunction(() => window.__fake.writes.includes('/docs/extracted.pdf'))
   const extracted = readSaved(await saved('/docs/extracted.pdf'))
   assert.deepEqual(extracted.texts, ['One page 1'], 'the extracted page is not the one clicked')
-  assert.deepEqual(extracted.names.sort(), ['applicant.line1', 'kind', 'kind'], 'the extracted form fields lost their parent fields')
+  assert.deepEqual(extracted.names.sort(), ['applicant_2.line1', 'kind_2', 'kind_2'], 'the extracted form fields lost their parent fields')
 
   // A failing autosave says why, and so does a failing save.
   await page.evaluate(() => (window.__fake.writeError = 'The disk is full.'))
@@ -263,7 +273,7 @@ try {
   await dialog.getByRole('button', { name: 'OK' }).click()
 
   assert.deepEqual(errors, [])
-  console.log(`pdf-insert-files: ${kind} passed an unreadable file stopping the insert, a three-file insert in order, one-step undo and redo, save, form fields, reopen, extract, autosave error and save error`)
+  console.log(`pdf-insert-files: ${kind} passed an unreadable file stopping the insert, a three-file insert in order, one-step undo and redo, save, form fields with their own names in the /AcroForm, reopen, extract, autosave error and save error`)
 } finally {
   await browser.close()
 }
