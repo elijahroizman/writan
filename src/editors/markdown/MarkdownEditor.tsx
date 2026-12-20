@@ -3,11 +3,11 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { ensureSyntaxTree, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { openSearchPanel } from '@codemirror/search'
 import type { Text } from '@codemirror/state'
-import { EditorState } from '@codemirror/state'
+import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
 import { Copy, Printer } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import { CanvasBar, FindBar, Workbench } from '../../components/Workbench'
 import { Section } from '../../components/ui'
@@ -37,6 +37,12 @@ const NEW_NOTE = '# Untitled\n\n'
  * again. One slow render isn't enough: the first after startup runs on cold code.
  */
 const SYNC_RENDER_BUDGET_MS = 8
+
+/**
+ * Read mode takes no typing. The hidden source keeps no focus and refuses keys, paste, cut, drop
+ * and IME text, so nothing typed there can change the note out of sight.
+ */
+const READ_ONLY = [EditorState.readOnly.of(true), EditorView.editable.of(false)]
 
 const highlight = HighlightStyle.define([
   { tag: tags.heading1, fontSize: '1.45em', fontWeight: '700' },
@@ -124,6 +130,9 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   const file = useMemo(() => new TextFile(tab.bytes, NEW_NOTE), [tab.loadId])
   const initial = file.text
   const [mode, setMode] = useState<ViewMode>(() => initialView(!!tab.bytes))
+  const access = useMemo(() => new Compartment(), [])
+  /** The source lines Read mode showed when it was left, so the Edit view opens there. */
+  const readingAt = useRef<{ top: number; bottom: number } | null>(null)
   const [outlineState, setOutlineState] = useState<{ headings: Heading[]; minHeadingLevel: number }>({ headings: [], minHeadingLevel: 1 })
   const [activeSlug, setActiveSlug] = useState<string | null>(null)
   const [findOpen, setFindOpen] = useState(false)
@@ -558,6 +567,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           ...baseCodeMirrorExtensions('Start writing…', markdownProse),
           markdown({ base: markdownLanguage, codeLanguages }),
           syntaxHighlighting(highlight),
+          access.of(modeRef.current === 'read' ? READ_ONLY : []),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) {
               for (const spot of pictureSpots.current) spot.pos = u.changes.mapPos(spot.pos, -1)
@@ -592,12 +602,71 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Read mode focuses the preview, so the arrow keys and Page Down scroll it.
   useEffect(() => {
-    if (!active || mode === 'read') return
-    const focus = () => viewRef.current?.focus()
+    if (!active) return
+    const focus = mode === 'read' ? () => previewRef.current?.focus({ preventScroll: true }) : () => viewRef.current?.focus()
     if (canAutoFocusEditor()) focus()
     return registerActiveEditorFocus(focus)
   }, [active, mode])
+
+  /** The first and last source lines in view in the preview, or null when it isn't laid out. */
+  const previewLines = useCallback(() => {
+    const preview = previewRef.current
+    if (!preview || preview.offsetParent === null) return null
+    if (offsetsDirtyRef.current && !measureOffsets()) return null
+    const lines = lineOffsetsRef.current
+    const lastAbove = (y: number) => {
+      let lo = 0
+      let hi = lines.length - 1
+      let idx = -1
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1
+        if (lines[mid].top <= y) {
+          idx = mid
+          lo = mid + 1
+        } else {
+          hi = mid - 1
+        }
+      }
+      return idx >= 0 ? lines[idx].line : 0
+    }
+    return { top: lastAbove(preview.scrollTop + 4), bottom: lastAbove(preview.scrollTop + preview.clientHeight) }
+  }, [measureOffsets])
+
+  const switchMode = useCallback(
+    (next: ViewMode | 'cycle') => {
+      if (modeRef.current === 'read') readingAt.current = previewLines()
+      setMode((m) => nextView(m, next))
+    },
+    [previewLines],
+  )
+
+  const shownMode = useRef(mode)
+  useLayoutEffect(() => {
+    const from = shownMode.current
+    shownMode.current = mode
+    const view = viewRef.current
+    if (!view || from === mode) return
+    view.dispatch({ effects: access.reconfigure(mode === 'read' ? READ_ONLY : []) })
+    if (mode === 'read') {
+      if (view.hasFocus) previewRef.current?.focus({ preventScroll: true })
+      if (from === 'write') syncPreviewToSource()
+      return
+    }
+    // From Read, open the source where the reader was, with the cursor there unless it already is.
+    const at = from === 'read' ? readingAt.current : null
+    readingAt.current = null
+    if (!at) return
+    const { doc, selection } = view.state
+    const top = doc.line(Math.min(at.top + 1, doc.lines)).from
+    const head = doc.lineAt(selection.main.head).number - 1
+    const keep = head >= at.top && head <= at.bottom
+    view.dispatch({
+      selection: keep ? undefined : { anchor: top },
+      effects: EditorView.scrollIntoView(top, { y: 'start', yMargin: 24 }),
+    })
+  }, [mode, access, syncPreviewToSource])
 
   // Track layout changes and scroll position on the preview to keep cached offsets & outline highlight fresh.
   useEffect(() => {
@@ -657,7 +726,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
     const raw = img?.dataset.writanSrc ?? img?.getAttribute('src') ?? ''
     const embedded = /^data:image\/[\w.+-]+;base64,/i.exec(raw)
     const view = viewRef.current
-    if (embedded && img && view) {
+    // Editing a picture written into the text changes the note, which Read mode never does.
+    if (embedded && img && view && mode !== 'read') {
       e.preventDefault()
       let bytes: Uint8Array
       try {
@@ -764,7 +834,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         markSaved: () => {
           if (viewRef.current) savedDoc.current = viewRef.current.state.doc
         },
-        viewMode: (next) => setMode((m) => nextView(m, next)),
+        viewMode: switchMode,
         preview: async () => (await import('../../lib/previews/draw')).markdownPreview(viewRef.current?.state.doc.sliceString(0, 6000) ?? initial),
         find: () => {
           if (mode === 'write' && viewRef.current) openSearchPanel(viewRef.current)
@@ -774,7 +844,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         replace: () => {
           const view = viewRef.current
           if (!view) return
-          if (mode === 'read') setMode('split')
+          if (mode === 'read') switchMode('split')
           setFindOpen(false)
           requestAnimationFrame(() => focusReplace(view))
         },
@@ -845,7 +915,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           await job
         },
       }),
-    [tab.id, mode, file, initial],
+    [tab.id, mode, file, initial, switchMode],
   )
 
   const headings = outlineState.headings
@@ -891,8 +961,8 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   return (
     <Workbench tab={tab} left={outline} right={inspector}>
       <div className={`md-split mode-${mode}`}>
-        <div className="md-source" ref={sourceHost} />
-        <div className="md-preview" ref={previewRef} onClick={onPreviewClick} onDoubleClick={onPreviewDoubleClick}>
+        <div className="md-source" ref={sourceHost} inert={mode === 'read'} />
+        <div className="md-preview" ref={previewRef} tabIndex={-1} onClick={onPreviewClick} onDoubleClick={onPreviewDoubleClick}>
           <article className="md-body" ref={articleRef} />
         </div>
       </div>
@@ -906,7 +976,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
         current={findState?.current ?? null}
       />
       <CanvasBar>
-        <ViewSwitch mode={mode} setMode={setMode} />
+        <ViewSwitch mode={mode} setMode={switchMode} />
       </CanvasBar>
     </Workbench>
   )
