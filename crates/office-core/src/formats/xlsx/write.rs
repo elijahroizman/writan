@@ -736,6 +736,7 @@ fn write_rows(sheet: &Sheet, strings: &mut Strings, scope: &[Attr], rows: &mut S
     let default_x = scope.iter().rev().find(|a| a.prefix.is_none() && a.local == "xmlns").is_some_and(|a| a.value == ns::X);
     // Whether `Element::to_xml_string_in` would write names in Strict namespaces here.
     let strict = scope.iter().any(|a| a.is_ns_decl() && ns::canonical(&a.value) != a.value);
+    let prefixes = prefixes(scope);
     for row in &sheet.rows {
         let row_1 = u64::from(row.index) + 1;
         if default_x && row.origin.get().is_none() {
@@ -749,17 +750,13 @@ fn write_rows(sheet: &Sheet, strings: &mut Strings, scope: &[Attr], rows: &mut S
             } else {
                 rows.push_str("\">");
                 for cell in &row.cells {
-                    if cell.origin.get().is_none() && !matches!(cell.value, Value::Rich(_)) {
-                        write_plain_cell(cell, row_1, strings, rows);
-                    } else {
-                        rows.push_str(&write_cell(cell, CellRef::new(row.index, cell.col), strings).to_xml_string_in(scope));
-                    }
+                    write_any_cell(cell, row.index, row_1, !strict, strings, scope, rows);
                 }
                 rows.push_str("</row>");
             }
             continue;
         }
-        if default_x && !strict && row.origin.get().is_some_and(|o| write_row_streamed(o, row, strings, scope, rows)) {
+        if default_x && !strict && row.origin.get().is_some_and(|o| write_row_streamed(o, row, strings, scope, &prefixes, rows)) {
             continue;
         }
         let mut r = origin_as(&row.origin, ns::X, "row").unwrap_or_else(|| Element::new(ns::X, "row"));
@@ -784,27 +781,38 @@ fn write_rows(sheet: &Sheet, strings: &mut Strings, scope: &[Attr], rows: &mut S
     }
 }
 
+/// Each prefix and the namespace `scope` binds it to (the last declaration wins), for the rows'
+/// attributes.
+fn prefixes(scope: &[Attr]) -> Vec<(&str, &str)> {
+    let mut prefixes: Vec<(&str, &str)> = vec![("xml", ns::XML)];
+    for a in scope.iter().filter(|a| a.prefix.as_deref() == Some("xmlns")) {
+        match prefixes.iter_mut().find(|(p, _)| *p == &*a.local) {
+            Some(bound) => bound.1 = &a.value,
+            None => prefixes.push((&a.local, &a.value)),
+        }
+    }
+    prefixes
+}
+
 /// Writes a row whose origin keeps markup (Excel's `x14ac:dyDescent`, a height, a style, an
 /// extension) as the element writer would, without building it as elements: the start tag from
 /// the origin's attributes, plain cells straight from the model, other cells and the origin's
 /// other children as elements. Returns `false`, having written nothing, when the element writer
 /// would declare or rename something on the row.
-fn write_row_streamed(origin: &Element, row: &SheetRow, strings: &mut Strings, scope: &[Attr], out: &mut String) -> bool {
+#[inline(never)]
+fn write_row_streamed(
+    origin: &Element,
+    row: &SheetRow,
+    strings: &mut Strings,
+    scope: &[Attr],
+    prefixes: &[(&str, &str)],
+    out: &mut String,
+) -> bool {
     if origin.prefix.is_some() || origin.ns.as_deref() != Some(ns::X) || origin.local != "row" {
         return false;
     }
     // A namespaced attribute keeps its prefix where the sheet binds that prefix to its namespace.
-    let bound = |prefix: &str| {
-        if prefix == "xml" {
-            return Some(ns::XML);
-        }
-        scope
-            .iter()
-            .rev()
-            .find(|a| a.prefix.as_deref() == Some("xmlns") && a.local == prefix)
-            .map(|a| a.value.as_str())
-            .filter(|u| !u.is_empty())
-    };
+    let bound = |prefix: &str| prefixes.iter().find(|(p, _)| *p == prefix).map(|(_, uri)| *uri).filter(|u| !u.is_empty());
     for a in &origin.attrs {
         let kept = match a.ns.as_deref() {
             _ if a.is_ns_decl() => false,
@@ -877,16 +885,117 @@ fn write_row_streamed(origin: &Element, row: &SheetRow, strings: &mut Strings, s
     }
     out.push('>');
     for cell in &row.cells {
-        if cell.origin.get().is_none() && !matches!(cell.value, Value::Rich(_)) {
-            write_plain_cell(cell, row_1, strings, out);
-        } else {
-            out.push_str(&write_cell(cell, CellRef::new(row.index, cell.col), strings).to_xml_string_in(scope));
-        }
+        write_any_cell(cell, row.index, row_1, true, strings, scope, out);
     }
     if let Some(others) = others {
         out.push_str(&others);
     }
     out.push_str("</row>");
+    true
+}
+
+/// Writes a cell in a row of the sheet's default SpreadsheetML namespace: a plain cell or (when
+/// the writer isn't using Strict names) a shared formula's other cell straight out, any other
+/// as elements.
+#[inline]
+fn write_any_cell(cell: &SheetCell, row: u32, row_1: &str, followers: bool, strings: &mut Strings, scope: &[Attr], out: &mut String) {
+    match cell.origin.get() {
+        None if !matches!(cell.value, Value::Rich(_)) => write_plain_cell(cell, row_1, strings, out),
+        Some(origin) if followers && write_follower(cell, origin, row_1, out) => {}
+        _ => out.push_str(&write_cell(cell, CellRef::new(row, cell.col), strings).to_xml_string_in(scope)),
+    }
+}
+
+/// Writes a shared formula's other cell (`<c r s t><f t="shared" si/><v/></c>`, whose formula
+/// is its first cell's) as `write_cell` and the element writer would, without building it.
+/// `false`, having written nothing, for any cell with more markup or a formula of its own.
+#[inline(never)]
+fn write_follower(cell: &SheetCell, origin: &Element, row_1: &str, out: &mut String) -> bool {
+    let x = |e: &Element, local: &str| e.prefix.is_none() && e.ns.as_deref() == Some(ns::X) && e.local == local;
+    let plain_attrs =
+        |e: &Element, locals: &[&str]| e.attrs.iter().all(|a| a.prefix.is_none() && a.ns.is_none() && locals.contains(&&*a.local));
+    if cell.formula.is_some() || matches!(cell.value, Value::Rich(_)) || !x(origin, "c") || !plain_attrs(origin, &["r", "s", "t"]) {
+        return false;
+    }
+    let (f, v) = match origin.children.as_slice() {
+        [Node::Element(f)] => (f, None),
+        [Node::Element(f), Node::Element(v)] => (f, Some(v)),
+        _ => return false,
+    };
+    // `write_cell` keeps an `f` without text, and only `f` and `v`.
+    if !x(f, "f") || !f.children.is_empty() || f.attrs.iter().any(|a| a.prefix.is_some() || a.ns.is_some()) || v.is_some_and(|v| !x(v, "v"))
+    {
+        return false;
+    }
+    let empty_v = v.is_some_and(|v| v.text().is_empty());
+    // The type as `write_cell` gives a formula's result.
+    let t = match &cell.value {
+        // A formula's empty text result, which an empty `v` without the type would not say.
+        Value::Empty => (empty_v && origin.attr("t") == Some("str")).then_some("str"),
+        Value::Number(_) => None,
+        Value::Bool(_) => Some("b"),
+        Value::Error(_) => Some("e"),
+        Value::Text(_) => Some("str"),
+        Value::Rich(_) => return false,
+    };
+    // The cell's attributes as `write_cell` changes them: `r` and `s` set or removed in place
+    // or added at the end, then `t` if it differs.
+    let mut attrs: Vec<(&str, std::borrow::Cow<str>)> = origin.attrs.iter().map(|a| (&*a.local, a.value.as_str().into())).collect();
+    let set = |attrs: &mut Vec<(&str, std::borrow::Cow<str>)>, local: &'static str, value: Option<String>| {
+        let at = attrs.iter().position(|(l, _)| *l == local);
+        match (at, value) {
+            (Some(i), Some(v)) => attrs[i].1 = v.into(),
+            (None, Some(v)) => attrs.push((local, v.into())),
+            (Some(i), None) => {
+                attrs.remove(i);
+            }
+            (None, None) => {}
+        }
+    };
+    let mut address = String::with_capacity(8);
+    CellRef::write_column_name(cell.col, &mut address);
+    address.push_str(row_1);
+    set(&mut attrs, "r", Some(address));
+    set(&mut attrs, "s", cell.style.map(|s| s.to_string()));
+    if t != origin.attr("t").filter(|t| *t != "n") {
+        set(&mut attrs, "t", t.map(str::to_string));
+    }
+    let write_attrs = |attrs: &mut dyn Iterator<Item = (&str, &str)>, out: &mut String| {
+        for (local, value) in attrs {
+            out.push(' ');
+            out.push_str(local);
+            out.push_str("=\"");
+            crate::xml::write::escape_attr(value, out);
+            out.push('"');
+        }
+    };
+    out.push_str("<c");
+    write_attrs(&mut attrs.iter().map(|(l, v)| (*l, &**v)), out);
+    out.push_str("><f");
+    write_attrs(&mut f.attrs.iter().map(|a| (&*a.local, a.value.as_str())), out);
+    out.push_str("/>");
+    match &cell.value {
+        Value::Empty if empty_v => out.push_str("<v/>"),
+        Value::Empty => {}
+        Value::Number(n) => {
+            out.push_str("<v>");
+            write_xlsx_number(*n, out);
+            out.push_str("</v>");
+        }
+        Value::Bool(b) => out.push_str(if *b { "<v>1</v>" } else { "<v>0</v>" }),
+        Value::Error(e) => {
+            out.push_str("<v>");
+            crate::xml::write::escape_text(e, out);
+            out.push_str("</v>");
+        }
+        Value::Text(s) => {
+            out.push_str("<v>");
+            crate::xml::write::escape_text(&escape(s), out);
+            out.push_str("</v>");
+        }
+        Value::Rich(_) => unreachable!(),
+    }
+    out.push_str("</c>");
     true
 }
 
@@ -1215,8 +1324,46 @@ mod tests {
                 // A duplicate shared string keeps its own entry.
                 SheetCell { origin: from(r#"<c r="C1" t="s"><v>2</v></c>"#), ..cell(2, Value::Text("a".into())) },
                 cell(3, rich.clone()),
-                SheetCell { origin: from(r#"<c r="E1" t="inlineStr" cm="1"><is><r><t>rich</t></r></is></c>"#), ..cell(4, rich) },
+                SheetCell { origin: from(r#"<c r="E1" t="inlineStr" cm="1"><is><r><t>rich</t></r></is></c>"#), ..cell(4, rich.clone()) },
                 cell(30, Value::Text("b".into())),
+            ],
+            // A shared formula's other cells: most are written straight out, some can't be.
+            vec![
+                SheetCell {
+                    origin: from(r#"<c r="B1" s="3"><f t="shared" si="0"/><v>2</v></c>"#),
+                    style: Some(3),
+                    ..cell(1, Value::Number(2.5))
+                },
+                SheetCell { origin: from(r#"<c r="C1" s="3"><f t="shared" si="0"/><v>2</v></c>"#), ..cell(2, Value::Number(1e20)) },
+                SheetCell {
+                    origin: from(r#"<c r="D1"><f si="1" t="shared"/><v>x</v></c>"#),
+                    ..cell(3, Value::Text(" a&<b>_x000D_".into()))
+                },
+                SheetCell { origin: from(r#"<c r="E1" t="str"><f t="shared" si="0"/><v></v></c>"#), ..cell(4, Value::Empty) },
+                SheetCell { origin: from(r#"<c r="F1" t="n"><f t="shared" si="0"/><v/></c>"#), ..cell(5, Value::Empty) },
+                SheetCell { origin: from(r#"<c r="G1" t="b"><f t="shared" si="0"/></c>"#), ..cell(6, Value::Empty) },
+                SheetCell {
+                    origin: from(r#"<c r="H1" t="e" s="2"><f t="shared" si="0"/><v>#N/A</v></c>"#),
+                    style: Some(7),
+                    ..cell(7, Value::Error("#DIV/0!".into()))
+                },
+                SheetCell { origin: from(r#"<c r="I1"><f t="shared" si="0"/><v>1</v></c>"#), ..cell(8, Value::Bool(false)) },
+                SheetCell { origin: from(r#"<c r="J1" t="n"><f t="shared" si="0"/><v>1</v></c>"#), ..cell(9, Value::Text("t".into())) },
+                SheetCell {
+                    origin: from(r#"<c s="1" r="K1"><f t="shared" si="0" ref="K1:K2"/><v>1</v></c>"#),
+                    ..cell(10, Value::Bool(true))
+                },
+                SheetCell {
+                    origin: from(r#"<c r="L1"><f t="shared" si="0"/><v>1</v></c>"#),
+                    formula: Some(Box::new("A1".into())),
+                    ..cell(11, Value::Number(1.0))
+                },
+                SheetCell { origin: from(r#"<c r="M1" cm="1"><f t="shared" si="0"/><v>1</v></c>"#), ..cell(12, Value::Number(1.0)) },
+                SheetCell { origin: from(r#"<c r="N1"><v>1</v><f t="shared" si="0"/></c>"#), ..cell(13, Value::Number(1.0)) },
+                SheetCell { origin: from(r#"<c r="O1"><f t="shared" si="0">A1</f><v>1</v></c>"#), ..cell(14, Value::Number(1.0)) },
+                SheetCell { origin: from(r#"<c r="P1"><f t="shared" si="0"/><v>1</v><extLst/></c>"#), ..cell(15, Value::Number(1.0)) },
+                SheetCell { origin: from(r#"<c r="Q1" t="s"><f t="shared" si="0"/><v>0</v></c>"#), ..cell(16, Value::Text("a".into())) },
+                SheetCell { origin: from(r#"<c r="R1"><f t="shared" si="0"/><v>1</v></c>"#), ..cell(17, rich.clone()) },
             ],
         ];
         for (i, row) in rows.iter_mut().enumerate() {
@@ -1241,9 +1388,12 @@ mod tests {
                 origin.children.retain(|n| !matches!(n, Node::Text(t) if t.trim().is_empty()));
                 rows.push(SheetRow { index: i as u32 * 3, cells: Vec::new(), origin: Origin::new(origin) });
             }
+            // Rows without markup of their own.
+            rows.push(SheetRow { index: 100, cells: Vec::new(), origin: Origin::default() });
+            rows.push(SheetRow { index: 101, cells: Vec::new(), origin: Origin::default() });
             // Every row with each set of cells.
             let mut all = Vec::new();
-            for shift in 0..4 {
+            for shift in 0..5 {
                 let mut set = rows.clone();
                 cells(&mut set, &scope);
                 set.rotate_left(shift);
@@ -1251,8 +1401,11 @@ mod tests {
             }
             // Only the rows that declare a namespace or aren't SpreadsheetML rows need the element
             // writer. (Where Strict names are written, `write_rows` streams none.)
-            let streamed =
-                rows.iter().filter(|r| write_row_streamed(r.origin.get().unwrap(), r, &mut table(), &scope, &mut String::new())).count();
+            let bound = prefixes(&scope);
+            let streamed = rows
+                .iter()
+                .filter(|r| r.origin.get().is_some_and(|o| write_row_streamed(o, r, &mut table(), &scope, &bound, &mut String::new())))
+                .count();
             assert_eq!(streamed, [9, 9, 7][case], "case {case}");
             let sheet = Sheet { rows: all, ..Sheet::new("S") };
             let (mut old, mut new) = (table(), table());
@@ -1262,6 +1415,18 @@ mod tests {
             assert_eq!(actual, expected);
             assert_eq!((new.values, new.uses), (old.values, old.uses));
         }
+    }
+
+    #[test]
+    fn a_shared_formulas_plain_cells_are_streamed() {
+        let scope = vec![decl(None, ns::X)];
+        let mut rows = vec![SheetRow::default(); 5];
+        cells(&mut rows, &scope);
+        let streamed: Vec<bool> =
+            rows[4].cells.iter().map(|c| write_follower(c, c.origin.get().unwrap(), "1", &mut String::new())).collect();
+        let mut expected = vec![true; 10];
+        expected.extend([false, false, false, false, false, true, false]);
+        assert_eq!(streamed, expected);
     }
 
     #[test]
@@ -1278,7 +1443,7 @@ mod tests {
         };
         let row = SheetRow { index: 4, cells: vec![cell], origin: Origin::new(origin) };
         let mut out = String::new();
-        assert!(write_row_streamed(row.origin.get().unwrap(), &row, &mut Strings::default(), &scope, &mut out));
+        assert!(write_row_streamed(row.origin.get().unwrap(), &row, &mut Strings::default(), &scope, &prefixes(&scope), &mut out));
         assert_eq!(out, r#"<row r="5" spans="2:2" ht="20" customHeight="1" x14ac:dyDescent="0.25"><c r="B5" s="1"><v>2</v></c></row>"#);
     }
 
