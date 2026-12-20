@@ -334,12 +334,21 @@ function joinSegments(segs: Segment[]): Segment[] {
     }
     group.sort((a, b) => a.f.u0 - b.f.u0)
     const first = group[0]
+    const f = { ...first.f }
+    let h = first.h
+    for (const part of group) {
+      f.u0 = Math.min(f.u0, part.f.u0)
+      f.u1 = Math.max(f.u1, part.f.u1)
+      f.v0 = Math.min(f.v0, part.f.v0)
+      f.v1 = Math.max(f.v1, part.f.v1)
+      h = Math.max(h, part.h)
+    }
     out.push({
       dir: first.dir,
       stacked: first.stacked,
       glyphs: group.flatMap((s) => s.glyphs),
-      f: { u0: Math.min(...group.map((s) => s.f.u0)), u1: Math.max(...group.map((s) => s.f.u1)), v0: Math.min(...group.map((s) => s.f.v0)), v1: Math.max(...group.map((s) => s.f.v1)) },
-      h: Math.max(...group.map((s) => s.h)),
+      f,
+      h,
       base: first.base,
     })
   }
@@ -348,8 +357,8 @@ function joinSegments(segs: Segment[]): Segment[] {
 
 const median = (values: number[]) => {
   if (!values.length) return 0
-  const s = values.slice().sort((a, b) => a - b)
-  return s[s.length >> 1]
+  values.sort((a, b) => a - b)
+  return values[values.length >> 1]
 }
 
 /** A line while the page is being built: its glyphs in order, and its middle band across the text. */
@@ -381,10 +390,10 @@ function draft(seg: Segment, mainDir: number, index: number): Draft {
   // be trusted for mixed directions: it turns English words round in a right-to-left paragraph.
   let frames = seg.glyphs.map((g) => glyphFrame(g, seg.dir))
   let glyphs = seg.glyphs
-  const order = Array.from({ length: glyphs.length }, (_, i) => i)
   let sorted = true
   for (let i = 1; i < frames.length && sorted; i++) sorted = frames[i].u0 + frames[i].u1 >= frames[i - 1].u0 + frames[i - 1].u1
   if (!sorted) {
+    const order = Array.from({ length: glyphs.length }, (_, i) => i)
     order.sort((a, b) => frames[a].u0 + frames[a].u1 - frames[b].u0 - frames[b].u1 || a - b)
     glyphs = order.map((i) => seg.glyphs[i])
     frames = order.map((i) => frames[i])
@@ -398,7 +407,8 @@ function draft(seg: Segment, mainDir: number, index: number): Draft {
     if (prev !== -1) {
       const a = glyphs[prev]
       const gap = frames[k].u0 - frames[prev].u1
-      const drawn = glyphs.slice(prev + 1, k).find((s) => s.code === SPACE)
+      // Only spaces were skipped since prev.
+      const drawn = k > prev + 1 ? glyphs[prev + 1] : null
       // A space the PDF has between these two glyphs, in either order (right-to-left text).
       const shared = a.spaceAfter !== -1 && a.spaceAfter === g.spaceBefore ? a.spaceAfter : g.spaceAfter !== -1 && g.spaceAfter === a.spaceBefore ? g.spaceAfter : -1
       const id = drawn ? drawn.id : shared
@@ -452,14 +462,26 @@ function readingOrder(visual: Glyph[], rtl: boolean): Glyph[] {
     const letters = run.glyphs.filter((g) => isRtlCode(g.code) || isLtrCode(g.code))
     return !letters.length ? 'none' : letters.filter((g) => isRtlCode(g.code)).length * 2 > letters.length ? 'rtl' : 'ltr'
   }
-  for (let i = runs.length - 1; i > 0; i--) {
+  // Merging runs of the same direction preserves that direction. Append each run once
+  // instead of copying a growing suffix for every piece of a word.
+  let last = 0
+  let direction = way(runs[0])
+  for (let i = 1; i < runs.length; i++) {
     const w = way(runs[i])
-    if (w === 'none' || w !== way(runs[i - 1])) continue
     const gap = gapAfter[i - 1]
-    runs[i - 1] = { glyphs: [...runs[i - 1].glyphs, ...(gap ? [gap] : []), ...runs[i].glyphs], obj: Math.min(runs[i - 1].obj, runs[i].obj) }
-    runs.splice(i, 1)
-    gapAfter.splice(i - 1, 1)
+    if (w !== 'none' && w === direction) {
+      const prev = runs[last]
+      if (gap) prev.glyphs.push(gap)
+      for (const g of runs[i].glyphs) prev.glyphs.push(g)
+      prev.obj = Math.min(prev.obj, runs[i].obj)
+    } else {
+      gapAfter[last] = gap
+      runs[++last] = runs[i]
+      direction = w
+    }
   }
+  runs.length = last + 1
+  gapAfter.length = last
   if (runs.length < 2) return logical(visual, rtl)
   const order = runs.map((_, i) => i).sort((a, b) => runs[a].obj - runs[b].obj || a - b)
   const out: Glyph[] = []
@@ -471,7 +493,8 @@ function readingOrder(visual: Glyph[], rtl: boolean): Glyph[] {
     }
     const glyphs = runs[ri].glyphs
     const letters = glyphs.filter((g) => g.code !== SPACE)
-    out.push(...logical(glyphs, letters.filter((g) => isRtlCode(g.code)).length * 2 > letters.length))
+    const rtl = letters.filter((g) => isRtlCode(g.code)).length * 2 > letters.length
+    for (const g of logical(glyphs, rtl)) out.push(g)
   })
   return out
 }
@@ -498,13 +521,18 @@ export function logical<T extends { code: number }>(visual: T[], rtl: boolean): 
   }
   const base = rtl ? R : L
   // A number goes with right-to-left letters on either side of it (across spaces and other numbers).
-  const strongAround = (i: number, step: number) => {
-    for (let j = i + step; j >= 0 && j < kind.length; j += step) if (kind[j] === R || kind[j] === L) return kind[j]
-    return base
+  // Resolve each stretch between strong letters once, even for a long string of digits.
+  const dir = kind.slice()
+  for (let i = 0; i < kind.length; ) {
+    if (kind[i] === R || kind[i] === L) {
+      i++
+      continue
+    }
+    let j = i
+    while (j < kind.length && kind[j] !== R && kind[j] !== L) j++
+    const numberDir = rtl || kind[i - 1] === R || kind[j] === R ? R : L
+    for (; i < j; i++) if (kind[i] === EN) dir[i] = numberDir
   }
-  const numberRtl = kind.map((k, i) => k === EN && (rtl || strongAround(i, -1) === R || strongAround(i, 1) === R))
-  // Each glyph's direction for neutrals: numbers count as right-to-left letters there.
-  const dir = kind.map((k, i) => (k === EN ? (numberRtl[i] ? R : L) : k))
   for (let i = 0; i < dir.length; ) {
     if (dir[i] !== N) {
       i++
@@ -518,12 +546,12 @@ export function logical<T extends { code: number }>(visual: T[], rtl: boolean): 
     i = j
   }
   const level = dir.map((d, i) => {
-    if (kind[i] === EN && numberRtl[i]) return 2
+    if (kind[i] === EN && d === R) return 2
     if (rtl) return d === R ? 1 : 2
     return d === R ? 1 : 0
   })
   let items = visual.map((g, i) => ({ g, level: level[i] }))
-  const top = Math.max(0, ...level)
+  const top = level.includes(2) ? 2 : level.includes(1) ? 1 : 0
   for (let at = 1; at <= top; at++) {
     const next: typeof items = []
     for (let i = 0; i < items.length; ) {
@@ -559,48 +587,63 @@ function coreIn(d: Draft, mainDir: number) {
 
 /** Columns and bands of lines, as they're read. */
 function cut(lines: Draft[], mainDir: number, unit: number): Node {
-  const bounds = {
-    lo: Math.min(...lines.map((l) => l.m.u0)),
-    hi: Math.max(...lines.map((l) => l.m.u1)),
-    lo2: Math.min(...lines.map((l) => l.m.v0)),
-    hi2: Math.max(...lines.map((l) => l.m.v1)),
+  const bounds = { lo: Infinity, hi: -Infinity, lo2: Infinity, hi2: -Infinity }
+  const wide = unit * 5
+  let totalWide = 0
+  let rtl = 0
+  for (const l of lines) {
+    const { u0, u1, v0, v1 } = l.m
+    bounds.lo = Math.min(bounds.lo, u0)
+    bounds.hi = Math.max(bounds.hi, u1)
+    bounds.lo2 = Math.min(bounds.lo2, v0)
+    bounds.hi2 = Math.max(bounds.hi2, v1)
+    if (u1 - u0 >= wide) totalWide++
+    if (l.rtl) rtl++
   }
-  if (lines.length > 1) {
-    // Columns: a gap down the whole region, with lines of running text on both sides of it. A
-    // table's columns of short cells are read row by row instead.
+  // median uses the upper middle width. Each column needs at least two lines, at
+  // least half of them wide. A table of short cells can skip the column search.
+  if (lines.length >= 4 && totalWide * 2 >= lines.length) {
     const byU = lines.slice().sort((a, b) => a.m.u0 - b.m.u0)
     let best: { at: number; width: number } | null = null
-    let reach = byU[0].m.u1
+    let reach = -Infinity
+    let leftWide = 0
     for (let i = 1; i < byU.length; i++) {
+      const { u0, u1 } = byU[i - 1].m
+      reach = Math.max(reach, u1)
+      if (u1 - u0 >= wide) leftWide++
+      // At a positive gap all earlier lines end at or before reach, and every
+      // remaining line starts after it. Count the two medians without sorting.
       const gap = byU[i].m.u0 - reach
-      if (gap >= unit * 0.8) {
-        const at = reach
-        const left = lines.filter((l) => l.m.u1 <= at)
-        const right = lines.filter((l) => l.m.u0 > at)
-        const wide = (side: Draft[]) => side.length >= 2 && median(side.map((l) => l.m.u1 - l.m.u0)) >= unit * 5
-        if (wide(left) && wide(right) && (!best || gap > best.width)) best = { at, width: gap }
-      }
-      reach = Math.max(reach, byU[i].m.u1)
+      const right = byU.length - i
+      if (i < 2 || right < 2 || leftWide * 2 < i || (totalWide - leftWide) * 2 < right) continue
+      if (gap >= unit * 0.8 && (!best || gap > best.width)) best = { at: reach, width: gap }
     }
     if (best) {
-      const at = best.at
-      const sides = [cut(lines.filter((l) => l.m.u1 <= at), mainDir, unit), cut(lines.filter((l) => l.m.u1 > at), mainDir, unit)]
-      // Right-to-left text reads its right column first.
-      if (lines.filter((l) => l.rtl).length * 2 > lines.length) sides.reverse()
+      // Keep the original order for ties when sorting bands and rows.
+      const left: Draft[] = []
+      const right: Draft[] = []
+      for (const l of lines) (l.m.u1 <= best.at ? left : right).push(l)
+      const sides = [cut(left, mainDir, unit), cut(right, mainDir, unit)]
+      if (rtl * 2 > lines.length) sides.reverse()
       return { kind: 'columns', children: sides, ...bounds }
     }
+  }
+  if (lines.length > 1) {
     // Bands: gaps across the whole region, at the widest of them (and any nearly as wide), so a
     // title over two columns comes off before the columns are told apart.
     const byV = lines.slice().sort((a, b) => coreIn(a, mainDir).v0 - coreIn(b, mainDir).v0)
     const gaps: { after: number; size: number }[] = []
+    let widest = 0
     let bottom = coreIn(byV[0], mainDir).v1
     for (let i = 1; i < byV.length; i++) {
       const c = coreIn(byV[i], mainDir)
-      if (c.v0 > bottom) gaps.push({ after: i, size: c.v0 - bottom })
+      if (c.v0 > bottom) {
+        widest = Math.max(widest, c.v0 - bottom)
+        gaps.push({ after: i, size: c.v0 - bottom })
+      }
       bottom = Math.max(bottom, c.v1)
     }
     if (gaps.length) {
-      const widest = Math.max(...gaps.map((g) => g.size))
       const cuts = gaps.filter((g) => g.size >= widest * 0.85 - 0.01).map((g) => g.after)
       const children: Node[] = []
       let from = 0
@@ -633,7 +676,7 @@ function cut(lines: Draft[], mainDir: number, unit: number): Node {
 }
 
 function flatten(node: Node, out: number[]) {
-  if (node.kind === 'rows') for (const row of node.rows) out.push(...row)
+  if (node.kind === 'rows') for (const row of node.rows) for (const line of row) out.push(line)
   else for (const child of node.children) flatten(child, out)
 }
 

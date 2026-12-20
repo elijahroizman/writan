@@ -85,20 +85,62 @@ export interface JpegStream {
 export function jpegStreams(file: Uint8Array): JpegStream[] {
   const streams: JpegStream[] = []
   const latin1 = new TextDecoder('latin1')
+  const header = /\d+\s+\d+\s+obj\b/g
+  function dictionaryBefore(end: number, limit: number) {
+    const text = latin1.decode(file.subarray(Math.max(0, end - limit), end))
+    let start = -1
+    while (header.test(text)) start = header.lastIndex
+    return start < 0 ? null : text.slice(start)
+  }
   // Each `stream` keyword (not `endstream`) and its end of line.
   for (let i = file.indexOf(0x73); i !== -1; i = file.indexOf(0x73, i + 1)) {
     if (file[i + 1] !== 0x74 || file[i + 2] !== 0x72 || file[i + 3] !== 0x65 || file[i + 4] !== 0x61 || file[i + 5] !== 0x6d || file[i - 1] === 0x64) continue
     let start = i + 6
     if (file[start] === 0x0d) start++
     if (file[start] !== 0x0a) continue
-    // The dictionary, back to `N G obj`. A picture's is short.
-    const text = latin1.decode(file.subarray(Math.max(0, i - 4096), i))
-    const last = [...text.matchAll(/\d+\s+\d+\s+obj\b/g)].at(-1)
-    if (!last) continue
-    const dictionary = text.slice(last.index + last[0].length)
-    if (dictionary.includes('/DCTDecode')) streams.push({ start: start + 1, plain: !DRAWN_DIFFERENTLY.test(dictionary) })
+    // Most dictionaries fit in 256 bytes. Look back the full 4 KiB only if the
+    // short window contains no object header. Both searches take the last header.
+    const dictionary = dictionaryBefore(i, 256) ?? dictionaryBefore(i, 4096)
+    if (dictionary?.includes('/DCTDecode')) streams.push({ start: start + 1, plain: !DRAWN_DIFFERENTLY.test(dictionary) })
   }
   return streams
+}
+
+// PDFium returns the raw bytes, but the dictionary may give the length indirectly.
+// Sample only within a prefix the query supplies, including bytes past common JPEG
+// headers. A collision only costs a byte comparison.
+function fingerprint(bytes: DataView, start: number, span: number) {
+  let hash = 0
+  for (let i = start + span / 16; i <= start + span; i += span / 16) {
+    hash = Math.imul(hash ^ bytes.getUint32(i - 4), 16777619)
+  }
+  return hash
+}
+
+type StreamIndex = Map<number, JpegStream[]>
+// At most two indexes per document, each with one entry per stream. The worker
+// drops the stream list on close and may create a fresh view of the same file.
+const longStreams = new WeakMap<JpegStream[], StreamIndex>()
+const shortStreams = new WeakMap<JpegStream[], StreamIndex>()
+
+function candidates(file: Uint8Array, streams: JpegStream[], jpeg: Uint8Array) {
+  if (streams.length < 2 || jpeg.length < 64) return streams
+  const span = jpeg.length >= 1024 ? 1024 : 64
+  const indexes = span === 1024 ? longStreams : shortStreams
+  let index = indexes.get(streams)
+  if (!index) {
+    const view = new DataView(file.buffer, file.byteOffset, file.length)
+    index = new Map()
+    for (const stream of streams) {
+      if (stream.start < 0 || stream.start + span > file.length) continue
+      const key = fingerprint(view, stream.start, span)
+      const bucket = index.get(key)
+      if (bucket) bucket.push(stream)
+      else index.set(key, [stream])
+    }
+    indexes.set(streams, index)
+  }
+  return index.get(fingerprint(new DataView(jpeg.buffer, jpeg.byteOffset, span), 0, span)) ?? []
 }
 
 /**
@@ -108,7 +150,7 @@ export function jpegStreams(file: Uint8Array): JpegStream[] {
  */
 export function plainImageStream(file: Uint8Array, streams: JpegStream[], jpeg: Uint8Array): boolean {
   let plain: boolean | null = null
-  for (const stream of streams) {
+  for (const stream of candidates(file, streams, jpeg)) {
     if (!sameAt(file, stream.start, jpeg)) continue
     if (plain !== null) return false
     plain = stream.plain
@@ -118,7 +160,12 @@ export function plainImageStream(file: Uint8Array, streams: JpegStream[], jpeg: 
 
 function sameAt(haystack: Uint8Array, at: number, bytes: Uint8Array) {
   if (at < 0 || at + bytes.length > haystack.length) return false
-  for (let i = 0; i < bytes.length; i++) if (haystack[at + i] !== bytes[i]) return false
+  // Stream offsets need not be aligned. DataView compares four bytes at a time.
+  const a = new DataView(haystack.buffer, haystack.byteOffset + at, bytes.length)
+  const b = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+  let i = 0
+  for (; i + 4 <= bytes.length; i += 4) if (a.getUint32(i) !== b.getUint32(i)) return false
+  for (; i < bytes.length; i++) if (haystack[at + i] !== bytes[i]) return false
   return true
 }
 
