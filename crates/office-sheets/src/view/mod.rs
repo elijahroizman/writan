@@ -266,6 +266,16 @@ impl SheetsView {
 
     /// Opens a workbook whose bytes are already shared, without copying its zip again.
     pub fn open_with_now_arc(bytes: std::sync::Arc<[u8]>, name: &str, now: Option<f64>) -> office_core::Result<SheetsView> {
+        Self::open_with_locale_arc(bytes, name, now, None)
+    }
+
+    /// Set the locale before evaluating uncached formulas. Workbook date formats take precedence.
+    pub fn open_with_locale_arc(
+        bytes: std::sync::Arc<[u8]>,
+        name: &str,
+        now: Option<f64>,
+        order: Option<crate::eval::DateOrder>,
+    ) -> office_core::Result<SheetsView> {
         // Only a workbook (a zip) or CSV (text): a zip that's another kind of document fails
         // with what it is.
         let compiler = Compiler::new().with_layer(Sheets);
@@ -275,9 +285,9 @@ impl SheetsView {
             compiler.read_arc_as::<Csv>(bytes, Some(name))?
         };
         let kind = doc.kind;
-        if kind == Kind::Csv {
-            // A CSV file is edited as a workbook of one sheet, and saved back as CSV.
-            crate::excel_mut(&mut doc);
+        // A CSV file is edited as a workbook of one sheet, and saved back as CSV.
+        if kind == Kind::Csv || order.is_some() {
+            crate::excel_mut(&mut doc).locale_date_order = order;
         }
         Ok(SheetsView::from_document_with_now(doc, kind, now))
     }
@@ -438,6 +448,12 @@ impl SheetsView {
         self.grid_revision
     }
 
+    /// The order this computer writes dates in, for reading text such as `20/09/2026` as a
+    /// date in formulas, when the workbook's own date formats don't say.
+    pub fn set_date_order(&mut self, order: crate::eval::DateOrder) {
+        crate::excel_mut(&mut self.doc).locale_date_order = Some(order);
+    }
+
     /// Sets what NOW() and TODAY() give, and works out the formulas that have no result yet.
     /// Opening a file must keep its cached results: our evaluator cannot reproduce every
     /// formula Excel supports.
@@ -462,12 +478,9 @@ impl SheetsView {
             self.calc = Some(engine);
         }
         let calc = self.calc.as_ref().unwrap();
-        self.circular = if calc.may_have_cycles() {
-            let mut all_keys: Vec<crate::CellKey> = calc.parsed.keys().copied().collect();
-            all_keys.sort_unstable();
-            crate::evaluate_parsed(&self.doc, self.now, &calc.parsed, &all_keys, Some(&calc.tables))
-        } else {
-            Vec::new()
+        self.circular = match calc.cycle_keys() {
+            Some(keys) => crate::evaluate_parsed(&self.doc, self.now, &calc.parsed, keys, Some(&calc.tables)),
+            None => Vec::new(),
         };
         let mut zeroed = false;
         if let Body::Workbook { sheets } = &mut self.doc.body {

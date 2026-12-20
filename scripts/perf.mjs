@@ -17,7 +17,7 @@ if (args.includes('--desktop')) {
   process.exit(res.status ?? 1)
 }
 
-const CORE_SUITES = ['startup', 'docx', 'xlsx', 'formula-xlsx', 'pptx', 'pdf', 'pdf-select']
+const CORE_SUITES = ['startup', 'docx', 'xlsx', 'formula-xlsx', 'model-xlsx', 'pptx', 'pdf', 'pdf-select']
 const EXTENDED_SUITES = ['markdown', 'pdf-export', 'convert', 'media-pictures']
 const ALL_SUITES = [...CORE_SUITES, ...EXTENDED_SUITES]
 
@@ -88,6 +88,7 @@ function printSummary(results) {
     else if (r.type === 'docx') primary = `paint ${fmt(r.firstPaintMs)}, key p50/p99 ${fmt(r.medianKeyMs)}/${fmt(r.p99KeyMs)}, paste ${fmt(r.pasteMs)}, save ${fmt(r.saveMs)}`
     else if (r.type === 'xlsx') primary = `paint ${fmt(r.firstPaintMs)}, key p50/p99 ${fmt(r.medianKeyMs)}/${fmt(r.p99KeyMs)}, save ${fmt(r.saveMs)}`
     else if (r.type === 'formula-xlsx') primary = `paint ${fmt(r.firstPaintMs)}, cascade ${fmt(r.globalEditMedianMs)} (max ${fmt(r.globalEditMaxMs)}), save ${fmt(r.saveMs)}`
+    else if (r.type === 'model-xlsx') primary = `paint ${fmt(r.firstPaintMs)}, edit note/input/data ${fmt(r.unrelatedEditMedianMs)}/${fmt(r.inputEditMedianMs)}/${fmt(r.dataEditMedianMs)}, save ${fmt(r.saveMs)}`
     else if (r.type === 'pptx') primary = `paint ${fmt(r.firstPaintMs)}, switch ${fmt(r.switchMedianMs)}, save ${fmt(r.saveMs)}`
     else if (r.type === 'pdf') primary = `paint ${fmt(r.firstPaintMs)}, search ${fmt(r.searchMs)}, repeat ${fmt(r.repeatSearchMs)}`
     else if (r.type === 'markdown') primary = `paint ${fmt(r.firstPaintMs)}, key p50/p99 ${fmt(r.medianKeyMs)}/${fmt(r.p99KeyMs)}, scroll p99 ${fmt(r.scrollP99Ms)}`

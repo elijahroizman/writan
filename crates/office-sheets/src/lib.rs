@@ -30,8 +30,10 @@ pub mod check;
 pub mod conditional;
 pub use office_core::formats::xlsx::{dates, numfmt};
 pub mod eval;
+mod finance;
 pub mod formula;
 pub mod rules;
+mod stats;
 pub mod styles;
 mod tables;
 pub mod validation;
@@ -69,6 +71,65 @@ pub struct Excel {
     /// Some formulas keep the result the file had because Writan can't work them out: saving
     /// tells Excel to work out every formula again when it opens the file (`fullCalcOnLoad`).
     pub recalc_on_open: bool,
+    /// The order dates are written in, from the workbook's own date formats (`dd/mm/yy` is day
+    /// first), for reading text as a date in formulas.
+    pub date_order: Option<eval::DateOrder>,
+    /// The computer's order, for a workbook whose formats don't say.
+    pub locale_date_order: Option<eval::DateOrder>,
+}
+
+impl Excel {
+    /// The order text dates are read in: the workbook's, else the computer's, else month first.
+    pub fn text_date_order(&self) -> eval::DateOrder {
+        self.date_order.or(self.locale_date_order).unwrap_or_default()
+    }
+}
+
+/// The order a workbook's own date formats give a date's parts in, if they agree: the most
+/// common order among its numeric date formats (`dd/mm/yy`, `m/d/yyyy`, `yyyy-mm-dd`).
+fn date_order_of(styles: &StyleSheet) -> Option<eval::DateOrder> {
+    let mut votes = [0usize; 3];
+    for code in styles.custom_number_formats() {
+        let section = code.split(';').next().unwrap_or("");
+        if !numfmt::is_date_format(section) {
+            continue;
+        }
+        // Letters outside quotes and brackets, in order: `d`, `m` (not minutes after `h`), `y`.
+        let mut letters = Vec::new();
+        let (mut quoted, mut bracket, mut prev) = (false, false, ' ');
+        for c in section.chars() {
+            match c {
+                '"' => quoted = !quoted,
+                '[' if !quoted => bracket = true,
+                ']' if !quoted => bracket = false,
+                _ if quoted || bracket => {}
+                'd' | 'D' | 'm' | 'M' | 'y' | 'Y' | 'h' | 'H' => {
+                    let c = c.to_ascii_lowercase();
+                    if c != prev {
+                        letters.push(c);
+                    }
+                    prev = c;
+                    continue;
+                }
+                _ => {}
+            }
+            prev = ' ';
+        }
+        if letters.contains(&'h') {
+            continue;
+        }
+        let pos = |c| letters.iter().position(|&x| x == c);
+        // Only a numeric day and month together say which comes first (`mmm-yyyy` doesn't).
+        let (Some(d), Some(m)) = (pos('d'), pos('m')) else { continue };
+        let order = match pos('y') {
+            Some(y) if y < m && y < d => eval::DateOrder::Ymd,
+            _ if d < m => eval::DateOrder::Dmy,
+            _ => eval::DateOrder::Mdy,
+        };
+        votes[order as usize] += 1;
+    }
+    let best = (0..3).max_by_key(|&i| votes[i])?;
+    (votes[best] > 0).then_some([eval::DateOrder::Mdy, eval::DateOrder::Dmy, eval::DateOrder::Ymd][best])
 }
 
 /// A defined name: `TaxRate` for `Settings!$B$2`.
@@ -84,7 +145,14 @@ pub struct DefinedName {
 
 impl Default for Excel {
     fn default() -> Excel {
-        Excel { styles: StyleSheet::new_default(), date_system: DateSystem::default(), names: Vec::new(), recalc_on_open: false }
+        Excel {
+            styles: StyleSheet::new_default(),
+            date_system: DateSystem::default(),
+            names: Vec::new(),
+            recalc_on_open: false,
+            date_order: None,
+            locale_date_order: None,
+        }
     }
 }
 
@@ -128,7 +196,9 @@ impl Layer for Sheets {
                 }
             }
         }
-        doc.extensions.insert(Excel { styles: styles.unwrap_or_else(StyleSheet::new_default), date_system, names, recalc_on_open: false });
+        let styles = styles.unwrap_or_else(StyleSheet::new_default);
+        let date_order = date_order_of(&styles);
+        doc.extensions.insert(Excel { styles, date_system, names, recalc_on_open: false, date_order, locale_date_order: None });
         if doc.kind == Kind::Csv {
             format_csv_fields(doc);
         }
@@ -574,7 +644,8 @@ pub(crate) enum LookupKey {
 impl LookupKey {
     pub(crate) fn from_v(v: &V) -> Option<Self> {
         Some(match v {
-            V::Num(n) => Self::Num(if *n == 0.0 { 0.0f64.to_bits() } else { n.to_bits() }),
+            V::Num(n) if n.is_finite() => Self::Num(eval::comparison_number(*n).to_bits()),
+            V::Num(_) => return None,
             V::Bool(b) => Self::Bool(*b),
             V::Text(t) => Self::TextLower(t.to_lowercase()),
             V::Empty => Self::Empty,
@@ -642,12 +713,9 @@ pub(crate) fn open_evaluate_with_engine(doc: &mut Document, now: Option<f64>) ->
     if engine.formula_count() == 0 {
         return (false, Vec::new(), None);
     }
-    let circular = if engine.may_have_cycles() {
-        let mut all_keys: Vec<CellKey> = engine.parsed.keys().copied().collect();
-        all_keys.sort_unstable();
-        evaluate_parsed(doc, now, &engine.parsed, &all_keys, Some(&engine.tables))
-    } else {
-        Vec::new()
+    let circular = match engine.cycle_keys() {
+        Some(keys) => evaluate_parsed(doc, now, &engine.parsed, keys, Some(&engine.tables)),
+        None => Vec::new(),
     };
     if now.is_some() {
         if !circular.is_empty() {
@@ -675,12 +743,14 @@ pub(crate) fn open_evaluate_with_engine(doc: &mut Document, now: Option<f64>) ->
 fn evaluate(doc: &Document, now: Option<f64>, keep_stored: bool, include: impl Fn(&SheetCell) -> bool) -> (usize, SubsetEval) {
     let Body::Workbook { sheets } = &doc.body else { return (0, SubsetEval::default()) };
     let mut formulas: FxHashMap<CellKey, Rc<Expr>> = FxHashMap::default();
+    let mut arrays = Arrays::default();
     for (si, s) in sheets.iter().enumerate() {
         let mut reader = SheetFormulas::new(s);
         for row in &s.rows {
             for c in row.cells.iter().filter(|c| include(c)) {
                 if let Some(text) = reader.read_cow(CellRef::new(row.index, c.col), c) {
                     formulas.insert((si, row.index, c.col), Rc::new(parse_formula(&text)));
+                    arrays.note((si, row.index, c.col), c);
                 }
             }
         }
@@ -690,7 +760,7 @@ fn evaluate(doc: &Document, now: Option<f64>, keep_stored: bool, include: impl F
     }
     let mut keys: Vec<CellKey> = formulas.keys().copied().collect();
     keys.sort_unstable();
-    let known = Known { keep_stored, ..Known::default() };
+    let known = Known { keep_stored, arrays: Some(&arrays), ..Known::default() };
     (keys.len(), evaluate_subset(doc, now, &formulas, &keys, known))
 }
 
@@ -699,25 +769,66 @@ pub(crate) struct SubsetEval {
     /// Each formula's result, for the cell. A formula that keeps its stored result has none.
     pub(crate) results: Vec<(CellKey, Value)>,
     pub(crate) circular: Vec<(usize, CellRef)>,
-    pub(crate) saw_cycle: bool,
-    pub(crate) empties: Vec<CellKey>,
-    pub(crate) resolved_zeros: Vec<(CellKey, bool)>,
     /// The formulas worked out that use something Writan can't work out, or read a formula
     /// that does, in key order. Their cells keep the result stored in the file.
     pub(crate) kept: Vec<CellKey>,
 }
 
+/// Bound both the computed array and the cells a workbook asks it to fill.
+const MAX_ARRAY_CELLS: usize = 1_000_000;
+
+fn array_fits(rows: usize, cols: usize) -> bool {
+    rows.checked_mul(cols).is_some_and(|cells| cells <= MAX_ARRAY_CELLS)
+}
+
+/// The workbook's array formulas: each one's range (a dynamic array's spill, or the cells a
+/// Ctrl+Shift+Enter formula fills), and the other cells of those ranges, by the formula that
+/// fills them.
+#[derive(Clone, Default)]
+pub(crate) struct Arrays {
+    /// Array formula -> (first row, last row, first column, last column), and whether it's a
+    /// dynamic array (Excel 365's `cm` attribute), which leaves cells it no longer reaches blank
+    /// where a Ctrl+Shift+Enter one shows #N/A.
+    pub(crate) anchors: FxHashMap<CellKey, (calc::Rect, bool)>,
+    /// A cell an array formula fills, other than the formula's own -> the formula.
+    pub(crate) children: FxHashMap<CellKey, CellKey>,
+}
+
+impl Arrays {
+    /// Notes the formula at `key` if it's an array formula.
+    pub(crate) fn note(&mut self, key: CellKey, cell: &SheetCell) {
+        let Some(f) = cell.origin.get().and_then(|c| c.child(ns::X, "f")) else { return };
+        if f.attr("t") != Some("array") {
+            return;
+        }
+        let (s, row, col) = key;
+        // Keep only the anchor for malformed or oversized spills.
+        let range = f
+            .attr("ref")
+            .and_then(office_core::model::Range::parse)
+            .filter(|r| r.start == CellRef::new(row, col) && array_fits(r.rows() as usize, r.cols() as usize))
+            .map_or((row, row, col, col), |r| (row, r.end.row, col, r.end.col));
+        let dynamic = cell.origin.get().is_some_and(|c| c.attr("cm").is_some());
+        self.anchors.insert(key, (range, dynamic));
+        for r in range.0..=range.1 {
+            for c in range.2..=range.3 {
+                if (r, c) != (row, col) {
+                    self.children.insert((s, r, c), key);
+                }
+            }
+        }
+    }
+}
+
 /// What a pass knows of the formulas it doesn't work out, and how it treats their results.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Known<'a> {
-    /// When set, only these formulas are worked out; every other formula reads its stored
-    /// result (`V::Empty` if in `empty_results`, or worked out if in `unverified_zeros`).
+    /// When set, only these formulas are worked out; every other formula reads its stored result.
     pub(crate) active_subset: Option<&'a FxHashSet<CellKey>>,
-    pub(crate) empty_results: Option<&'a FxHashSet<CellKey>>,
-    pub(crate) unverified_zeros: Option<&'a FxHashSet<CellKey>>,
     /// Formulas outside the pass that kept a stored result: reading one keeps the reader's too.
     pub(crate) kept: Option<&'a FxHashSet<CellKey>>,
     pub(crate) tables: Option<&'a [Table]>,
+    pub(crate) arrays: Option<&'a Arrays>,
     /// Whether a formula Writan can't work out keeps its stored result rather than the guess.
     pub(crate) keep_stored: bool,
 }
@@ -741,7 +852,9 @@ pub(crate) fn evaluate_subset(
     keys: &[CellKey],
     known: Known<'_>,
 ) -> SubsetEval {
-    let Known { active_subset, empty_results, unverified_zeros, kept: kept_before, tables: tables_cached, keep_stored } = known;
+    let Known { active_subset, kept: kept_before, tables: tables_cached, arrays, keep_stored } = known;
+    let no_arrays = Arrays::default();
+    let arrays = arrays.unwrap_or(&no_arrays);
     let Body::Workbook { sheets } = &doc.body else { return SubsetEval::default() };
     if keys.is_empty() {
         return SubsetEval::default();
@@ -771,11 +884,12 @@ pub(crate) fn evaluate_subset(
         now,
         formulas,
         active_subset,
-        empty_results,
-        unverified_zeros,
         kept_before,
         kept: FxHashSet::default(),
         keep_stored,
+        arrays,
+        spilled: FxHashMap::default(),
+        date_order: x.map(Excel::text_date_order).unwrap_or_default(),
         done: FxHashMap::with_capacity_and_hasher(keys.len(), FxBuildHasher),
         working: FxHashSet::default(),
         path: Vec::new(),
@@ -799,6 +913,7 @@ pub(crate) fn evaluate_subset(
     let mut circular: FxHashSet<CellKey> = FxHashSet::default();
     if saw_cycle {
         book.done.clear();
+        book.spilled.clear();
         book.kept.clear();
         book.reads.clear();
         book.lookup_caches.clear();
@@ -815,6 +930,7 @@ pub(crate) fn evaluate_subset(
             }
             circular.extend(found);
             book.done = circular.iter().map(|&k| (k, V::Num(0.0))).collect();
+            book.spilled.clear();
             book.kept.clear();
             book.reads.clear();
             book.lookup_caches.clear();
@@ -825,7 +941,6 @@ pub(crate) fn evaluate_subset(
             book.work_out_keys(keys);
         }
     }
-    let mut empties = Vec::new();
     let mut kept = Vec::new();
     let results = keys
         .iter()
@@ -837,35 +952,30 @@ pub(crate) fn evaluate_subset(
                     return None;
                 }
             }
-            let val = match book.done.get(k) {
-                Some(V::Empty) => {
-                    empties.push(*k);
-                    Value::Number(0.0)
-                }
-                Some(v) => v.to_value(),
-                None => Value::Number(0.0),
-            };
-            Some((*k, val))
+            Some((*k, book.done.get(k).map_or(Value::Number(0.0), V::to_value)))
         })
-        .collect();
-    let mut resolved_zeros = Vec::new();
-    if let Some(uz) = unverified_zeros {
-        for (&k, v) in &book.done {
-            if uz.contains(&k) {
-                resolved_zeros.push((k, matches!(v, V::Empty)));
+        .collect::<Vec<_>>();
+    // An array formula's other cells get the rest of its result.
+    let mut results = results;
+    if !arrays.children.is_empty() {
+        for k in keys {
+            let Some(&((r0, r1, c0, c1), dynamic)) = arrays.anchors.get(k) else { continue };
+            if (r0, c0) == (r1, c1) || (book.kept.contains(k) && book.keeps_stored(k)) || circular.contains(k) {
+                continue;
+            }
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    if (r, c) != (k.1, k.2) {
+                        let v = book.spilled_value(*k, (r - r0) as usize, (c - c0) as usize, dynamic);
+                        results.push(((k.0, r, c), if matches!(v, V::Empty) { Value::Empty } else { v.to_value() }));
+                    }
+                }
             }
         }
     }
     let mut circular: Vec<CellKey> = circular.into_iter().collect();
     circular.sort_unstable();
-    SubsetEval {
-        results,
-        circular: circular.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect(),
-        saw_cycle,
-        empties,
-        resolved_zeros,
-        kept,
-    }
+    SubsetEval { results, circular: circular.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect(), kept }
 }
 
 /// The formulas that, through the formulas they read, come back to themselves: every
@@ -949,6 +1059,7 @@ impl Workbook<'_> {
                 match self.deep.take() {
                     // A loop that long: it's found in `reads` all the same.
                     Some(d) if stack.contains(&d) => {
+                        self.saw_cycle = true;
                         self.done.insert(d, V::Num(0.0));
                     }
                     Some(d) => stack.push(d),
@@ -975,11 +1086,6 @@ struct Workbook<'a> {
     formulas: &'a FxHashMap<CellKey, Rc<Expr>>,
     /// When set, only formulas in this subset are evaluated; all other cells read their cached value.
     active_subset: Option<&'a FxHashSet<CellKey>>,
-    /// Cached formula cells whose last evaluated `V` was `V::Empty` (stored as `0.0` in `SheetCell::value`).
-    empty_results: Option<&'a FxHashSet<CellKey>>,
-    /// Reopened formula cells with stored `0.0` whose true `V::Empty` vs `V::Num(0.0)` type hasn't
-    /// been verified yet; evaluated on demand when read by an active formula.
-    unverified_zeros: Option<&'a FxHashSet<CellKey>>,
     /// Formulas outside this pass that kept their stored result.
     kept_before: Option<&'a FxHashSet<CellKey>>,
     /// Formulas in this pass that use something Writan can't work out, or read a formula that
@@ -987,6 +1093,10 @@ struct Workbook<'a> {
     kept: FxHashSet<CellKey>,
     /// Whether a formula in `kept` gives its stored result (when it has one) rather than the guess.
     keep_stored: bool,
+    arrays: &'a Arrays,
+    /// The whole result of each array formula worked out that fills more than its own cell.
+    spilled: FxHashMap<CellKey, Rc<Vec<Vec<V>>>>,
+    date_order: eval::DateOrder,
     done: FxHashMap<CellKey, V>,
     working: FxHashSet<CellKey>,
     /// The formulas being worked out, outermost first.
@@ -1037,12 +1147,72 @@ impl Workbook<'_> {
 
     #[inline]
     fn is_active_formula(&self, key: &CellKey) -> bool {
-        self.formulas.contains_key(key)
-            && self.active_subset.is_none_or(|sub| sub.contains(key) || self.unverified_zeros.is_some_and(|uz| uz.contains(key)))
+        let key = match self.spill_anchor(key) {
+            Some(anchor) => anchor,
+            None => key,
+        };
+        self.formulas.contains_key(key) && self.active_subset.is_none_or(|sub| sub.contains(key))
     }
 
-    /// Marks the formula being worked out as keeping its stored result.
+    /// The array formula that fills the cell at `key`, if one does (and it isn't the formula's own).
+    #[inline]
+    fn spill_anchor(&self, key: &CellKey) -> Option<&CellKey> {
+        if self.arrays.children.is_empty() {
+            None
+        } else {
+            self.arrays.children.get(key)
+        }
+    }
+
+    /// The value at (dr, dc) of the array formula at `anchor`, already worked out: the element of
+    /// its result, its one value repeated for a Ctrl+Shift+Enter formula that comes to one, or
+    /// past the result's end blank (a dynamic array) or #N/A.
+    fn spilled_value(&self, anchor: CellKey, dr: usize, dc: usize, dynamic: bool) -> V {
+        match self.spilled.get(&anchor) {
+            Some(rows) => {
+                // A single row or column is repeated along the other way, as Excel spreads it.
+                let (r, c) = (if rows.len() == 1 { 0 } else { dr }, if rows.first().map_or(0, Vec::len) == 1 { 0 } else { dc });
+                match rows.get(r).and_then(|row| row.get(c)) {
+                    Some(v) => v.clone(),
+                    None if dynamic => V::Empty,
+                    None => V::Err("#N/A"),
+                }
+            }
+            None if dynamic => V::Empty,
+            None => self.done.get(&anchor).cloned().unwrap_or(V::Empty),
+        }
+    }
+
+    /// A cell an array formula fills: the formula's result there, worked out if it's in the pass.
+    fn spill_cell(&mut self, key: CellKey, anchor: CellKey) -> V {
+        let (s, r, c) = key;
+        if !self.is_active_formula(&anchor) {
+            if self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(&anchor)) {
+                self.keep_reader();
+            }
+            return self.stored_v(s, r, c);
+        }
+        self.value(anchor.0, anchor.1, anchor.2);
+        if self.deep.is_some() {
+            return V::Empty;
+        }
+        if self.kept.contains(&anchor) && self.keeps_stored(&anchor) {
+            return self.stored_v(s, r, c);
+        }
+        let Some(&((r0, _, c0, _), dynamic)) = self.arrays.anchors.get(&anchor) else { return self.stored_v(s, r, c) };
+        match self.spilled_value(anchor, (r - r0) as usize, (c - c0) as usize, dynamic) {
+            // A cell an array leaves blank reads as blank, like any empty cell.
+            V::Empty => V::Empty,
+            v => v,
+        }
+    }
+
+    /// Marks the formula being worked out as keeping its stored result. Not while a chain that
+    /// went too deep is cut short: what's read then isn't what the formula reads.
     fn keep_reader(&mut self) {
+        if self.deep.is_some() {
+            return;
+        }
         if let Some(&from) = self.path.last() {
             self.kept.insert(from);
         }
@@ -1061,18 +1231,15 @@ impl Workbook<'_> {
 
     #[inline]
     fn stored_v(&self, s: usize, r: u32, c: u32) -> V {
-        if self.empty_results.is_some_and(|e| e.contains(&(s, r, c))) {
-            V::Empty
-        } else {
-            V::from_value(self.sheets[s].value(CellRef::new(r, c)))
-        }
+        V::from_value(self.sheets[s].value(CellRef::new(r, c)))
     }
 
     fn value(&mut self, s: usize, r: u32, c: u32) -> V {
         let key = (s, r, c);
-        let is_unverified_zero =
-            self.active_subset.is_some_and(|sub| !sub.contains(&key)) && self.unverified_zeros.is_some_and(|uz| uz.contains(&key));
-        if self.active_subset.is_some_and(|sub| !sub.contains(&key)) && !is_unverified_zero {
+        if let Some(&anchor) = self.spill_anchor(&key) {
+            return self.spill_cell(key, anchor);
+        }
+        if self.active_subset.is_some_and(|sub| !sub.contains(&key)) {
             if self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(&key)) {
                 self.keep_reader();
             }
@@ -1081,7 +1248,9 @@ impl Workbook<'_> {
         let Some(expr) = self.formulas.get(&key) else {
             return self.stored_v(s, r, c);
         };
-        if self.record_reads {
+        // A read made after a chain went too deep isn't a read: every cell answers Empty until
+        // the formula is worked out again, which can take a branch it never really takes.
+        if self.record_reads && self.deep.is_none() {
             if let Some(&from) = self.path.last() {
                 self.reads.entry(from).or_default().insert(key);
             }
@@ -1102,9 +1271,9 @@ impl Workbook<'_> {
             return V::Num(0.0);
         }
         if self.working.len() > MAX_DEPTH || eval::depth() >= 64 {
+            // Not a loop by itself: `work_out_keys` notes one if the chain comes back here.
             self.working.remove(&key);
             self.deep = Some(key);
-            self.saw_cycle = true;
             return V::Empty;
         }
         let expr = Rc::clone(expr);
@@ -1117,22 +1286,20 @@ impl Workbook<'_> {
         if self.deep.is_some() {
             return V::Empty;
         }
-        // A formula's result is a single value; an array formula shows its first.
+        // A formula's result is a single value; an array formula shows its first, and keeps the
+        // rest for the other cells it fills. A formula is never blank: one that comes to a blank
+        // cell is 0, as in Excel.
         let v = match v {
-            V::Range(rows) => rows.into_iter().next().and_then(|r| r.into_iter().next()).unwrap_or(V::Empty),
+            V::Range(rows) => {
+                let first = rows.first().and_then(|r| r.first()).cloned().unwrap_or(V::Empty);
+                if self.arrays.anchors.get(&key).is_some_and(|&((r0, r1, c0, c1), _)| (r0, c0) != (r1, c1)) {
+                    self.spilled.insert(key, Rc::new(rows));
+                }
+                first
+            }
             v => v,
         };
-        // For reopened cached 0.0 formulas outside the active dirty subset, only disambiguate
-        // `V::Empty` vs numeric `0.0` so non-empty stale cached values stay order-independent.
-        let v = if is_unverified_zero {
-            if matches!(v, V::Empty) {
-                V::Empty
-            } else {
-                V::Num(0.0)
-            }
-        } else {
-            v
-        };
+        let v = if matches!(v, V::Empty) { V::Num(0.0) } else { v };
         // A formula Writan can't work out gives what the file says it came to, and so does
         // every formula that reads it: a guess would spread.
         let v = if !self.kept.is_empty() && self.kept.contains(&key) {
@@ -1192,6 +1359,60 @@ impl Book for Workbook<'_> {
         self.keep_reader();
     }
 
+    fn here(&self) -> Option<(u32, u32)> {
+        self.path.last().map(|&(_, r, c)| (r, c))
+    }
+
+    fn array_formula(&self) -> bool {
+        self.path.last().is_some_and(|k| self.arrays.anchors.contains_key(k))
+    }
+
+    fn spill(&self, sheet: Option<&str>, row: u32, col: u32) -> Option<(u32, u32, u32, u32)> {
+        let s = self.sheet_index(sheet)?;
+        self.arrays.anchors.get(&(s, row, col)).map(|&(range, _)| range)
+    }
+
+    fn date_order(&self) -> eval::DateOrder {
+        self.date_order
+    }
+
+    fn block(&mut self, sheet: Option<&str>, r0: u32, r1: u32, c0: u32, c1: u32) -> Option<Vec<Vec<V>>> {
+        // A range inside one array formula's result reads from the result.
+        if self.arrays.children.is_empty() || self.deep.is_some() {
+            return None;
+        }
+        let s = self.sheet_index(sheet)?;
+        let first = (s, r0, c0);
+        let anchor = match self.spill_anchor(&first) {
+            Some(&a) => a,
+            None if self.arrays.anchors.contains_key(&first) => first,
+            None => return None,
+        };
+        let &((ar0, ar1, ac0, ac1), dynamic) = self.arrays.anchors.get(&anchor)?;
+        if r1 > ar1 || c1 > ac1 || !self.is_active_formula(&anchor) {
+            return None;
+        }
+        let own = self.value(anchor.0, anchor.1, anchor.2);
+        if self.deep.is_some() || (self.kept.contains(&anchor) && self.keeps_stored(&anchor)) {
+            return None;
+        }
+        Some(
+            (r0..=r1)
+                .map(|r| {
+                    (c0..=c1)
+                        .map(|c| {
+                            if (r, c) == (anchor.1, anchor.2) {
+                                own.clone()
+                            } else {
+                                self.spilled_value(anchor, (r - ar0) as usize, (c - ac0) as usize, dynamic)
+                            }
+                        })
+                        .collect()
+                })
+                .collect(),
+        )
+    }
+
     fn visit_range(
         &mut self,
         sheet: Option<&str>,
@@ -1227,11 +1448,7 @@ impl Book for Workbook<'_> {
                     if self.kept_before.is_some_and(|k| !k.is_empty() && k.contains(&(si, r_idx, col))) {
                         self.keep_reader();
                     }
-                    if self.empty_results.is_some_and(|e| e.contains(&(si, r_idx, col))) {
-                        V::Empty
-                    } else {
-                        V::from_value(&self.sheets[si].rows[ri].cells[ci].value)
-                    }
+                    V::from_value(&self.sheets[si].rows[ri].cells[ci].value)
                 };
                 visited += 1;
                 if let Err(e) = visit(r_idx, col, v) {
@@ -1376,7 +1593,7 @@ impl Book for Workbook<'_> {
             // A cell still being worked out, or one past the depth limit (answered Empty for now,
             // worked out properly on the retry), would leave a wrong index behind: use it once.
             if hit_working || self.deep.is_some() {
-                self.saw_cycle = true;
+                self.saw_cycle |= hit_working;
                 return Some(answer(&map, first_err));
             }
             let entries = map.len() + deps.len();
@@ -1396,7 +1613,7 @@ impl Book for Workbook<'_> {
             self.keep_reader();
         }
         let index = &self.lookup_caches[&cache_key];
-        if self.record_reads && !index.deps.is_empty() {
+        if self.record_reads && self.deep.is_none() && !index.deps.is_empty() {
             if let Some(&from) = self.path.last() {
                 self.reads.entry(from).or_default().extend(index.deps.iter().copied());
             }
@@ -1492,7 +1709,7 @@ impl Book for Workbook<'_> {
                 ri += 1;
             }
             if hit_working || self.deep.is_some() {
-                self.saw_cycle = true;
+                self.saw_cycle |= hit_working;
                 return Some(Ok(self.sum_matching_offsets(positions.get(&lk), resolved_sum)));
             }
             let entries = stored_offsets + positions.len() + deps.len();
@@ -1507,7 +1724,7 @@ impl Book for Workbook<'_> {
         if self.eq_agg_caches[&cache_key].kept {
             self.keep_reader();
         }
-        if self.record_reads {
+        if self.record_reads && self.deep.is_none() {
             if let Some(&from) = self.path.last() {
                 if !self.eq_agg_caches[&cache_key].deps.is_empty() {
                     let deps = self.eq_agg_caches[&cache_key].deps.clone();
@@ -1528,7 +1745,7 @@ impl Book for Workbook<'_> {
                 let memo_key = (sum_key, lk.clone());
                 if let Some(memo) = self.eq_agg_caches[&cache_key].sum_memo.get(&memo_key) {
                     let (result, kept) = (memo.result, memo.kept);
-                    if self.record_reads && !memo.deps.is_empty() {
+                    if self.record_reads && self.deep.is_none() && !memo.deps.is_empty() {
                         if let Some(&from) = self.path.last() {
                             let deps = memo.deps.clone();
                             self.reads.entry(from).or_default().extend(deps);

@@ -205,7 +205,7 @@ pub fn may_need_file_text(src: &str) -> bool {
                 start -= 1;
             }
             let name = &src[start..end];
-            if (3..=12).contains(&name.len()) && is_xlfn_function(name) {
+            if (3..=15).contains(&name.len()) && file_prefix(name).is_some() {
                 return true;
             }
         }
@@ -214,7 +214,8 @@ pub fn may_need_file_text(src: &str) -> bool {
     false
 }
 
-fn is_xlfn_function(name: &str) -> bool {
+/// The marker a function newer than Excel 2007 has in the file (MS-XLSX 2.2.3), by its name.
+fn file_prefix(name: &str) -> Option<&'static str> {
     const XLFN: &[&str] = &[
         "XLOOKUP",
         "XMATCH",
@@ -238,8 +239,21 @@ fn is_xlfn_function(name: &str) -> bool {
         "IFNA",
         "XOR",
         "NUMBERVALUE",
+        "PERCENTILE.INC",
+        "PERCENTILE.EXC",
+        "QUARTILE.INC",
+        "QUARTILE.EXC",
+        "FORECAST.LINEAR",
+        "ANCHORARRAY",
     ];
-    XLFN.iter().any(|f| name.eq_ignore_ascii_case(f))
+    if XLFN.iter().any(|f| name.eq_ignore_ascii_case(f)) {
+        Some("_xlfn.")
+    } else if name.eq_ignore_ascii_case("SORT") {
+        // A worksheet function of the dynamic-array set.
+        Some("_xlfn._xlws.")
+    } else {
+        None
+    }
 }
 
 /// The formula bar uses Excel's visible names; the model retains the file's text.
@@ -260,34 +274,10 @@ fn rewrite_function_names(src: &str, for_file: bool) -> String {
         let visible = upper.strip_prefix("_XLFN.").unwrap_or(&upper);
         let visible = visible.strip_prefix("_XLWS.").unwrap_or(visible);
         if for_file {
-            if upper == visible
-                && matches!(
-                    visible,
-                    "XLOOKUP"
-                        | "XMATCH"
-                        | "IFS"
-                        | "SWITCH"
-                        | "MAXIFS"
-                        | "MINIFS"
-                        | "STDEV.S"
-                        | "STDEV.P"
-                        | "VAR.S"
-                        | "VAR.P"
-                        | "MODE.SNGL"
-                        | "RANK.EQ"
-                        | "CEILING.MATH"
-                        | "FLOOR.MATH"
-                        | "DAYS"
-                        | "TEXTBEFORE"
-                        | "TEXTAFTER"
-                        | "CONCAT"
-                        | "TEXTJOIN"
-                        | "IFNA"
-                        | "XOR"
-                        | "NUMBERVALUE"
-                )
-            {
-                out.insert_str(span.start, "_xlfn.");
+            if upper == visible {
+                if let Some(prefix) = file_prefix(visible) {
+                    out.insert_str(span.start, prefix);
+                }
             }
         } else if visible.len() != upper.len() {
             out.replace_range(span.start..span.start + upper.len() - visible.len(), "");
@@ -591,9 +581,15 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
                 if b.get(j + 1) != Some(&b'!') {
                     return Err("a quoted name that isn't a sheet".into());
                 }
-                let (r, len) = reference(src, j + 2, Some(name)).ok_or("no reference after the sheet name")?;
-                i = j + 2 + len;
-                Tok::Ref(r)
+                // A reference to cells that were deleted: Excel writes `'Sheet 1'!#REF!`.
+                if src[j + 2..].starts_with("#REF!") {
+                    i = j + 2 + "#REF!".len();
+                    Tok::Error("#REF!".into())
+                } else {
+                    let (r, len) = reference(src, j + 2, Some(name)).ok_or("no reference after the sheet name")?;
+                    i = j + 2 + len;
+                    Tok::Ref(r)
+                }
             }
             c if c == '$' || c == '_' || c == '\\' || c.is_alphabetic() => {
                 let mut j = i;
@@ -619,6 +615,9 @@ fn lex(src: &str) -> Result<Vec<(Tok, std::ops::Range<usize>)>, String> {
                     let (r, len) = table_reference(&src[j..], Some(src[i..j].to_string()))?;
                     i = j + len;
                     Tok::Table(Box::new(r))
+                } else if b.get(j) == Some(&b'!') && src[j + 1..].starts_with("#REF!") {
+                    i = j + 1 + "#REF!".len();
+                    Tok::Error("#REF!".into())
                 } else if b.get(j) == Some(&b'!') {
                     let (r, len) = reference(src, j + 1, Some(src[i..j].to_string())).ok_or("no reference after the sheet name")?;
                     i = j + 1 + len;
@@ -678,8 +677,9 @@ pub(crate) fn ref_part(s: &[u8], mut i: usize) -> Option<(RefPart, usize)> {
     } else {
         return None;
     };
-    let row_abs = s.get(i) == Some(&b'$');
-    let ri = if row_abs { i + 1 } else { i };
+    // In a whole row (`$2`), the only `$` is the row's.
+    let row_abs = s.get(i) == Some(&b'$') || (col_abs && col.is_none());
+    let ri = if s.get(i) == Some(&b'$') { i + 1 } else { i };
     let mut j = ri;
     while j < s.len() && s[j].is_ascii_digit() {
         j += 1;
@@ -1347,6 +1347,11 @@ mod tests {
         assert_eq!(file_text(stored), stored);
         assert_eq!(file_text("SUMIFS(A1:A2,B1:B2,1)"), "SUMIFS(A1:A2,B1:B2,1)");
         assert_eq!(file_text("stdev.s(A1:A2)+CEILING.MATH(2.2)"), "_xlfn.stdev.s(A1:A2)+_xlfn.CEILING.MATH(2.2)");
+        assert_eq!(
+            file_text("PERCENTILE.EXC(A1:A9,0.25)+SUM(SORT(A1:A9))"),
+            "_xlfn.PERCENTILE.EXC(A1:A9,0.25)+SUM(_xlfn._xlws.SORT(A1:A9))"
+        );
+        assert_eq!(display_text("_xlfn._xlws.SORT(A1:A9)"), "SORT(A1:A9)");
         assert_eq!(display_text("_XLFN._XLWS.FILTER(A1:A2,TRUE)"), "FILTER(A1:A2,TRUE)");
         assert_eq!(parse("_xlfn.STDEV.S(1,3)").unwrap(), parse("STDEV.S(1,3)").unwrap());
         assert_eq!(shift("_xlfn.XLOOKUP(A1,B1:B3,C1:C3)", 1, 0).unwrap(), "_xlfn.XLOOKUP(A2,B2:B4,C2:C4)");
@@ -1481,5 +1486,17 @@ mod tests {
             expr = Expr::Binary(Op::Add, Box::new(expr), Box::new(Expr::Number(1.0)));
         }
         drop(expr);
+    }
+}
+
+#[cfg(test)]
+mod whole_row_shift {
+    /// The PBO budget's DataQ sheet fills `SUMIFS(110:110,$2:$2,LV$1)` down: the criteria row
+    /// stays row 2.
+    #[test]
+    fn an_absolute_whole_row_stays_put_when_copied() {
+        assert_eq!(super::shift("SUMIFS(110:110,$2:$2,LV$1)", 1, 0).unwrap(), "SUMIFS(111:111,$2:$2,LV$1)");
+        assert_eq!(super::shift("SUM($2:3)", 2, 0).unwrap(), "SUM($2:5)");
+        assert_eq!(super::shift("SUM($A:B)", 0, 1).unwrap(), "SUM($A:C)");
     }
 }

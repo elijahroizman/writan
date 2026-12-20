@@ -4,17 +4,21 @@
 //! roots across edits on [`crate::view::SheetsView`] so editing a cell only re-evaluates the
 //! formulas that transitively depend on it (plus volatiles/dynamic formulas).
 //!
-//! Also provides a sound static cycle pre-check at open time: if the static reference graph
-//! of a workbook has no strongly connected components and no dynamic references (defined names,
-//! tables, INDIRECT/OFFSET, or dynamic range operators), no runtime circular reference can
-//! exist, allowing cached workbooks to open without evaluating every formula.
+//! Defined names count as the ranges they refer to, and whole rows and columns as the range of
+//! the sheet they cover, so a formula that uses them is worked out again only when a cell it
+//! can read changes.
+//!
+//! Also finds, at open time, the only formulas that can be in a circular reference: those in a
+//! cycle of the static reference graph, and those with dynamic references (tables,
+//! INDIRECT/OFFSET, or range operators on worked-out references). Checking just those, and
+//! what they read, finds every circular reference without evaluating the whole workbook.
 
 use std::rc::Rc;
 
 use office_core::model::{Body, CellRef, Document, SheetCell};
 use office_engine::{FxBuildHasher, FxHashMap};
 
-use crate::formula::{Expr, Op};
+use crate::formula::{self, Expr, Op};
 use crate::tables::Table;
 use crate::{cell_has_formula, CellKey, FxHashSet, SheetFormulas};
 
@@ -26,13 +30,92 @@ pub(crate) type Rect = (u32, u32, u32, u32);
 struct StaticDeps {
     cells: Vec<CellKey>,
     ranges: Vec<(usize, Rect)>,
-    /// True if this formula must always re-evaluate on every recalc (volatiles, whole-row/col
-    /// refs whose extent can shift, unresolvable sheet names, or dynamic refs).
+    /// True if this formula must always re-evaluate on every recalc (volatiles, unresolvable
+    /// sheet names, or dynamic refs).
     always_dirty: bool,
-    /// True if this formula can reach cells outside `cells`/`ranges` (defined names, tables,
-    /// dynamic range operators, INDIRECT/OFFSET), preventing static-only cycle proofs.
+    /// True if this formula can reach cells outside `cells`/`ranges` (tables, dynamic range
+    /// operators, INDIRECT/OFFSET), preventing static-only cycle proofs.
     dynamic_ref: bool,
 }
+
+/// The ranges formulas read on one sheet, with the formulas reading each, and the ranges
+/// indexed so a changed cell finds the ones it's in without testing every range on the sheet.
+#[derive(Clone, Default)]
+struct SheetRanges {
+    deps: FxHashMap<Rect, Vec<CellKey>>,
+    /// Ranges at most [`NARROW`] columns wide, under each column they cover.
+    by_col: FxHashMap<u32, Vec<Rect>>,
+    /// Other ranges at most [`NARROW`] rows tall (whole rows among them), under each row.
+    by_row: FxHashMap<u32, Vec<Rect>>,
+    /// The rest.
+    wide: Vec<Rect>,
+}
+
+/// How many columns (or rows) a range may span and still be indexed by column (or row).
+const NARROW: u32 = 16;
+
+impl SheetRanges {
+    fn add(&mut self, rect: Rect, key: CellKey) {
+        let list = self.deps.entry(rect).or_default();
+        if list.is_empty() {
+            let (r0, r1, c0, c1) = rect;
+            if c1 - c0 < NARROW {
+                (c0..=c1).for_each(|c| self.by_col.entry(c).or_default().push(rect));
+            } else if r1 - r0 < NARROW {
+                (r0..=r1).for_each(|r| self.by_row.entry(r).or_default().push(rect));
+            } else {
+                self.wide.push(rect);
+            }
+        }
+        list.push(key);
+    }
+
+    fn remove(&mut self, rect: Rect, key: CellKey) {
+        let Some(list) = self.deps.get_mut(&rect) else { return };
+        list.retain(|&k| k != key);
+        if !list.is_empty() {
+            return;
+        }
+        self.deps.remove(&rect);
+        let (r0, r1, c0, c1) = rect;
+        let drop = |index: &mut FxHashMap<u32, Vec<Rect>>, at: u32| {
+            if let Some(v) = index.get_mut(&at) {
+                v.retain(|&x| x != rect);
+                if v.is_empty() {
+                    index.remove(&at);
+                }
+            }
+        };
+        if c1 - c0 < NARROW {
+            (c0..=c1).for_each(|c| drop(&mut self.by_col, c));
+        } else if r1 - r0 < NARROW {
+            (r0..=r1).for_each(|r| drop(&mut self.by_row, r));
+        } else {
+            self.wide.retain(|&x| x != rect);
+        }
+    }
+
+    /// The ranges that hold the cell at `(r, c)`.
+    fn holding(&self, r: u32, c: u32) -> impl Iterator<Item = Rect> + '_ {
+        let col = self.by_col.get(&c).into_iter().flatten();
+        let row = self.by_row.get(&r).into_iter().flatten();
+        col.chain(row).chain(&self.wide).copied().filter(move |&(r0, r1, c0, c1)| r >= r0 && r <= r1 && c >= c0 && c <= c1)
+    }
+}
+
+/// A sheet's formulas by column: their rows, sorted, and skip pointers past finished ones.
+type ColumnFormulas = FxHashMap<u32, (Vec<u32>, Vec<usize>)>;
+
+/// A defined name as the dependency graph reads it: its scope and parsed formula.
+struct GraphName {
+    name: String,
+    sheet: Option<usize>,
+    expr: Option<Expr>,
+}
+
+/// How many defined names one formula's dependencies are followed through. Past it, the
+/// formula is treated as reading anything (a name that names itself, or a very deep chain).
+const MAX_NAME_EXPANSIONS: usize = 256;
 
 /// Persistent calculation state cached on `SheetsView`.
 pub(crate) struct CalcEngine {
@@ -43,27 +126,25 @@ pub(crate) struct CalcEngine {
     /// Reverse point dependencies: precedent cell -> dependent formula cells.
     cell_deps: FxHashMap<CellKey, Vec<CellKey>>,
     /// Reverse range dependencies per sheet, deduplicated by exact rectangle `(r0, r1, c0, c1)`.
-    range_deps: Vec<FxHashMap<Rect, Vec<CellKey>>>,
+    range_deps: Vec<SheetRanges>,
     /// Formula cells that always recalculate on edits (volatiles, dynamic refs, open refs).
     always_dirty: FxHashSet<CellKey>,
-    /// Count of formulas with `dynamic_ref == true`.
-    dynamic_count: usize,
+    /// Formulas with `dynamic_ref == true`.
+    dynamic: FxHashSet<CellKey>,
+    /// Defined names, parsed once, to follow formulas' references through them.
+    names: Vec<GraphName>,
+    /// Formulas that could be in a circular reference (see the module docs), sorted; `None`
+    /// when none can.
+    cycle_keys: Option<Vec<CellKey>>,
     /// Lowercased sheet name -> sheet index snapshot for this graph.
     sheet_names: FxHashMap<String, usize>,
     /// Cached Excel tables (avoids re-scanning the zip package on every recalc).
     pub(crate) tables: Vec<Table>,
-    /// Formula cells whose last evaluated `V` was `V::Empty` (stored as `0.0` in `SheetCell::value`,
-    /// but visible as `V::Empty` to `COUNTA`/`ISBLANK` etc. during full recalculation).
-    empty_results: FxHashSet<CellKey>,
-    /// Reopened formula cells whose stored XML value is `0.0`, which could represent either a
-    /// numeric `0` or a blank `V::Empty`. Resolved lazily if a dirty formula ever reads them.
-    unverified_zeros: FxHashSet<CellKey>,
-    /// Whether the static reference graph had any strongly connected component at build/update
-    /// time (or `dynamic_count > 0`), meaning open/set_now must run dynamic cycle detection.
-    may_have_cycles: bool,
     /// Formulas that were due to be worked out again but kept the result stored in the file,
     /// because they use something Writan can't work out or read a formula that does.
     pub(crate) kept: FxHashSet<CellKey>,
+    /// Array formulas, and the cells they fill.
+    arrays: crate::Arrays,
 }
 
 impl CalcEngine {
@@ -78,6 +159,14 @@ impl CalcEngine {
             sheet_names.entry(s.name.to_ascii_lowercase()).or_insert(i);
         }
         let tables = doc.package.as_ref().map(|pkg| Table::read(pkg, sheets)).unwrap_or_default();
+        let names = crate::excel(doc)
+            .map(|x| {
+                x.names
+                    .iter()
+                    .map(|n| GraphName { name: n.name.to_ascii_lowercase(), sheet: n.sheet, expr: formula::parse(&n.formula).ok() })
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let est_formulas: usize =
             sheets.iter().map(|s| s.rows.iter().map(|r| r.cells.iter().filter(|c| cell_has_formula(c)).count()).sum::<usize>()).sum();
@@ -86,15 +175,15 @@ impl CalcEngine {
             parsed: FxHashMap::with_capacity_and_hasher(est_formulas, FxBuildHasher),
             forward: FxHashMap::with_capacity_and_hasher(est_formulas, FxBuildHasher),
             cell_deps: FxHashMap::with_capacity_and_hasher(est_formulas, FxBuildHasher),
-            range_deps: vec![FxHashMap::default(); sheets.len()],
+            range_deps: vec![SheetRanges::default(); sheets.len()],
             always_dirty: FxHashSet::default(),
-            dynamic_count: 0,
+            dynamic: FxHashSet::default(),
+            names,
+            cycle_keys: None,
             sheet_names,
             tables,
-            empty_results: FxHashSet::default(),
-            unverified_zeros: FxHashSet::default(),
-            may_have_cycles: false,
             kept: FxHashSet::default(),
+            arrays: crate::Arrays::default(),
         };
         let mut uncached = Vec::new();
         let mut sheet_formulas: Vec<Vec<(u32, u32)>> = vec![Vec::new(); sheets.len()];
@@ -122,18 +211,20 @@ impl CalcEngine {
                             parsed
                         };
                         engine.insert_formula(key, expr);
+                        engine.arrays.note(key, c);
                         sheet_formulas[si].push((row.index, c.col));
                         if c.value.is_empty() {
                             uncached.push(key);
-                        } else if c.value == office_core::model::Value::Number(0.0) {
-                            engine.unverified_zeros.insert(key);
                         }
                     }
                 }
             }
         }
 
-        engine.may_have_cycles = engine.dynamic_count > 0 || engine.has_static_cycle(&sheet_formulas);
+        // Most workbooks are proven acyclic by the quick check; the rest list their candidates.
+        if !engine.dynamic.is_empty() || engine.has_static_cycle(&sheet_formulas) {
+            engine.cycle_keys = engine.cycle_candidates(&sheet_formulas);
+        }
         (engine, uncached)
     }
 
@@ -144,13 +235,13 @@ impl CalcEngine {
             cell_deps: FxHashMap::default(),
             range_deps: Vec::new(),
             always_dirty: FxHashSet::default(),
-            dynamic_count: 0,
+            dynamic: FxHashSet::default(),
+            names: Vec::new(),
+            cycle_keys: None,
             sheet_names: FxHashMap::default(),
             tables: Vec::new(),
-            empty_results: FxHashSet::default(),
-            unverified_zeros: FxHashSet::default(),
-            may_have_cycles: false,
             kept: FxHashSet::default(),
+            arrays: crate::Arrays::default(),
         }
     }
 
@@ -158,8 +249,9 @@ impl CalcEngine {
         self.parsed.len()
     }
 
-    pub(crate) fn may_have_cycles(&self) -> bool {
-        self.may_have_cycles
+    /// The formulas to work out to find every circular reference, or `None` when there can't be one.
+    pub(crate) fn cycle_keys(&self) -> Option<&[CellKey]> {
+        self.cycle_keys.as_deref()
     }
 
     /// Inserts or replaces a formula's AST and dependency edges.
@@ -167,20 +259,20 @@ impl CalcEngine {
         if self.parsed.contains_key(&key) {
             self.remove_formula(key);
         }
-        let deps = extract_deps(&expr, key.0, &self.sheet_names);
+        let deps = extract_deps(&expr, key.0, &self.sheet_names, &self.names);
         for &prec in &deps.cells {
             self.cell_deps.entry(prec).or_default().push(key);
         }
         for &(s, rect) in &deps.ranges {
-            if let Some(map) = self.range_deps.get_mut(s) {
-                map.entry(rect).or_default().push(key);
+            if let Some(ranges) = self.range_deps.get_mut(s) {
+                ranges.add(rect, key);
             }
         }
         if deps.always_dirty {
             self.always_dirty.insert(key);
         }
         if deps.dynamic_ref {
-            self.dynamic_count += 1;
+            self.dynamic.insert(key);
         }
         self.parsed.insert(key, expr);
         self.forward.insert(key, deps);
@@ -190,12 +282,15 @@ impl CalcEngine {
     pub(crate) fn remove_formula(&mut self, key: CellKey) {
         self.parsed.remove(&key);
         self.always_dirty.remove(&key);
-        self.empty_results.remove(&key);
-        self.unverified_zeros.remove(&key);
         self.kept.remove(&key);
+        if let Some(keys) = &mut self.cycle_keys {
+            if let Ok(i) = keys.binary_search(&key) {
+                keys.remove(i);
+            }
+        }
         if let Some(old) = self.forward.remove(&key) {
             if old.dynamic_ref {
-                self.dynamic_count = self.dynamic_count.saturating_sub(1);
+                self.dynamic.remove(&key);
             }
             for prec in old.cells {
                 if let Some(list) = self.cell_deps.get_mut(&prec) {
@@ -206,13 +301,8 @@ impl CalcEngine {
                 }
             }
             for (s, rect) in old.ranges {
-                if let Some(map) = self.range_deps.get_mut(s) {
-                    if let Some(list) = map.get_mut(&rect) {
-                        list.retain(|&k| k != key);
-                        if list.is_empty() {
-                            map.remove(&rect);
-                        }
-                    }
+                if let Some(ranges) = self.range_deps.get_mut(s) {
+                    ranges.remove(rect, key);
                 }
             }
         }
@@ -230,7 +320,10 @@ impl CalcEngine {
             // relationships stay exact.
             let old_shared = old.as_ref().is_some_and(is_shared_cell);
             let new_shared = new.as_ref().is_some_and(is_shared_cell);
-            if old_shared || new_shared {
+            // An array formula's range, or a cell in one: rebuild, as the cells it fills change.
+            let key = (sheet, at.row, at.col);
+            let array = self.arrays.anchors.contains_key(&key) || self.arrays.children.contains_key(&key);
+            if old_shared || new_shared || array || new.as_ref().is_some_and(is_array_cell) {
                 return false;
             }
             let old_f = old.as_ref().and_then(|c| c.formula.as_deref());
@@ -243,8 +336,11 @@ impl CalcEngine {
                 Some(text) => {
                     let expr = Rc::new(crate::parse_formula(text));
                     self.insert_formula(key, expr);
-                    // Newly added/modified formula could introduce a cycle; conservative flag for set_now.
-                    self.may_have_cycles = true;
+                    // A cycle the new formula makes goes through it.
+                    let keys = self.cycle_keys.get_or_insert_with(Vec::new);
+                    if let Err(i) = keys.binary_search(&key) {
+                        keys.insert(i, key);
+                    }
                 }
                 None => {
                     self.remove_formula(key);
@@ -284,16 +380,24 @@ impl CalcEngine {
                     }
                 }
             }
+            // An array formula changes the other cells it fills, and what reads them.
+            if let Some(&((r0, r1, c0, c1), _)) = self.arrays.anchors.get(&cur) {
+                for r in r0..=r1 {
+                    for c in c0..=c1 {
+                        let child = (cur.0, r, c);
+                        if child != cur && visited.insert(child) {
+                            queue.push(child);
+                        }
+                    }
+                }
+            }
             if let Some(sheet_ranges) = self.range_deps.get(cur.0) {
-                if !sheet_ranges.is_empty() {
-                    let (s, r, c) = cur;
-                    for (&rect, deps) in sheet_ranges {
-                        let (r0, r1, c0, c1) = rect;
-                        if r >= r0 && r <= r1 && c >= c0 && c <= c1 && visited_rects.insert((s, rect)) {
-                            for &dep in deps {
-                                if visited.insert(dep) {
-                                    queue.push(dep);
-                                }
+                let (s, r, c) = cur;
+                for rect in sheet_ranges.holding(r, c) {
+                    if visited_rects.insert((s, rect)) {
+                        for &dep in &sheet_ranges.deps[&rect] {
+                            if visited.insert(dep) {
+                                queue.push(dep);
                             }
                         }
                     }
@@ -301,20 +405,17 @@ impl CalcEngine {
             }
         }
 
-        // Reverse edges only lead to formulas. Drop any non-formula roots after following
-        // their edges, then reuse the queue and visited set as the evaluator's inputs.
-        for i in (0..roots).rev() {
-            if !self.parsed.contains_key(&queue[i]) {
-                visited.remove(&queue.swap_remove(i));
-            }
-        }
+        // Keep only formulas: the changed cells, and the cells array formulas fill, were
+        // followed for what reads them. Reuse the queue and visited set as the evaluator's inputs.
+        let _ = roots;
+        queue.retain(|k| self.parsed.contains_key(k) || !visited.remove(k));
         queue.sort_unstable();
         (queue, visited)
     }
 
-    /// Evaluates only `dirty_keys`, reading cached cell values from `doc` for all non-dirty cells.
-    /// If a cycle is encountered or `previous_circular` is non-empty, runs full cycle resolution
-    /// over cached ASTs to guarantee exact circular-reference reporting.
+    /// Evaluates only the formulas `changed_cells` can reach (and volatiles, and the formulas
+    /// that were circular), reading stored values for every other cell. A circular reference
+    /// goes through a changed cell or a formula that was circular, so the pass finds them all.
     pub(crate) fn evaluate_incremental(
         &mut self,
         doc: &mut Document,
@@ -332,39 +433,17 @@ impl CalcEngine {
 
         let known = crate::Known {
             active_subset: Some(&dirty_set),
-            empty_results: Some(&self.empty_results),
-            unverified_zeros: Some(&self.unverified_zeros),
             kept: Some(&self.kept),
             tables: Some(&self.tables),
+            arrays: Some(&self.arrays),
             keep_stored: true,
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &dirty, known);
 
-        // If any cycle was hit or previously circular cells may have changed topology,
-        // verify with a full cached-AST pass so circular zeroing & reporting match 100%.
-        if ev.saw_cycle || !previous_circular.is_empty() {
-            return self.evaluate_all(doc, now);
-        }
-
-        let kept: FxHashSet<CellKey> = ev.kept.iter().copied().collect();
         for k in &dirty {
             self.kept.remove(k);
-            // A kept formula's stored result is unchanged, and so is what it stands for.
-            if !kept.contains(k) {
-                self.empty_results.remove(k);
-            }
-            self.unverified_zeros.remove(k);
         }
-        self.kept.extend(kept);
-        for (k, is_empty) in ev.resolved_zeros {
-            self.unverified_zeros.remove(&k);
-            if is_empty {
-                self.empty_results.insert(k);
-            } else {
-                self.empty_results.remove(&k);
-            }
-        }
-        self.empty_results.extend(ev.empties);
+        self.kept.extend(ev.kept.iter().copied());
         apply_results(doc, ev.results);
         ev.circular
     }
@@ -376,14 +455,9 @@ impl CalcEngine {
         }
         let mut all_keys: Vec<CellKey> = self.parsed.keys().copied().collect();
         all_keys.sort_unstable();
-        let known = crate::Known { tables: Some(&self.tables), keep_stored: true, ..crate::Known::default() };
+        let known = crate::Known { tables: Some(&self.tables), arrays: Some(&self.arrays), keep_stored: true, ..crate::Known::default() };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &all_keys, known);
-        let kept: FxHashSet<CellKey> = ev.kept.iter().copied().collect();
-        // A kept formula's stored result is unchanged, and so is what it stands for.
-        self.empty_results.retain(|k| kept.contains(k));
-        self.unverified_zeros.clear();
-        self.kept = kept;
-        self.empty_results.extend(ev.empties);
+        self.kept = ev.kept.iter().copied().collect();
         apply_results(doc, ev.results);
         ev.circular
     }
@@ -396,27 +470,13 @@ impl CalcEngine {
         let subset: FxHashSet<CellKey> = keys.iter().copied().collect();
         let known = crate::Known {
             active_subset: Some(&subset),
-            empty_results: Some(&self.empty_results),
-            unverified_zeros: Some(&self.unverified_zeros),
             kept: Some(&self.kept),
             tables: Some(&self.tables),
+            arrays: Some(&self.arrays),
             keep_stored: true,
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, keys, known);
         self.kept.extend(ev.kept.iter().copied());
-        for k in keys {
-            self.empty_results.remove(k);
-            self.unverified_zeros.remove(k);
-        }
-        for (k, is_empty) in ev.resolved_zeros {
-            self.unverified_zeros.remove(&k);
-            if is_empty {
-                self.empty_results.insert(k);
-            } else {
-                self.empty_results.remove(&k);
-            }
-        }
-        self.empty_results.extend(ev.empties);
         let count = ev.results.len();
         apply_results(doc, ev.results);
         count
@@ -458,8 +518,8 @@ impl CalcEngine {
             next_live: Vec<usize>,
         }
         // Only build per-column / multi-column DSU skip tables if corresponding range deps exist.
-        let has_single_col_range = self.range_deps.iter().any(|m| m.keys().any(|&(_, _, c0, c1)| c0 == c1));
-        let has_multi_col_range = self.range_deps.iter().any(|m| m.keys().any(|&(_, _, c0, c1)| c0 < c1));
+        let has_single_col_range = self.range_deps.iter().any(|m| m.deps.keys().any(|&(_, _, c0, c1)| c0 == c1));
+        let has_multi_col_range = self.range_deps.iter().any(|m| m.deps.keys().any(|&(_, _, c0, c1)| c0 < c1));
         let mut by_col: Vec<FxHashMap<u32, ColIndex>> = if has_single_col_range {
             sheet_formulas
                 .iter()
@@ -483,7 +543,7 @@ impl CalcEngine {
             if has_multi_col_range { sheet_formulas.iter().map(|sf| (0..sf.len()).collect()).collect() } else { Vec::new() };
 
         // 0 = unvisited, 1 = on current DFS stack, 2 = finished (proven acyclic)
-        let unique_ranges: usize = self.range_deps.iter().map(FxHashMap::len).sum();
+        let unique_ranges: usize = self.range_deps.iter().map(|m| m.deps.len()).sum();
         let mut state: FxHashMap<DfsNode, u8> = FxHashMap::with_capacity_and_hasher(self.parsed.len() + unique_ranges, FxBuildHasher);
         let mut stack: Vec<Frame> = Vec::new();
         let mut steps = 0usize;
@@ -620,6 +680,207 @@ impl CalcEngine {
         }
         false
     }
+    /// The formulas that could be in a circular reference, sorted, or `None` if none can: every
+    /// formula in a strongly connected component of the static graph (formulas and the ranges
+    /// they read, Tarjan's algorithm without recursion), and every formula with a dynamic
+    /// reference. A cycle of actual reads either stays in the static graph, so it lies in one
+    /// component, or goes through a dynamic reference's formula. Each unique range lists its
+    /// formulas once; past a step budget, every formula is a candidate.
+    fn cycle_candidates(&self, sheet_formulas: &[Vec<(u32, u32)>]) -> Option<Vec<CellKey>> {
+        const MAX_STEPS: usize = 20_000_000;
+        let all = || {
+            let mut keys: Vec<CellKey> = self.parsed.keys().copied().collect();
+            keys.sort_unstable();
+            Some(keys)
+        };
+        // Formulas by sheet and column (rows sorted), for single-column ranges. Each list has
+        // skip pointers past formulas whose component is finished: an edge to one can't close a
+        // cycle, so a range scanned later passes over them (running sums stay linear).
+        let mut by_col: Vec<ColumnFormulas> = vec![FxHashMap::default(); sheet_formulas.len()];
+        for (s, list) in sheet_formulas.iter().enumerate() {
+            for &(r, c) in list {
+                by_col[s].entry(c).or_default().0.push(r);
+            }
+            for (rows, live) in by_col[s].values_mut() {
+                *live = (0..rows.len()).collect();
+            }
+        }
+        let mut sheet_live: Vec<Vec<usize>> = sheet_formulas.iter().map(|l| (0..l.len()).collect()).collect();
+        fn find_live(live: &mut [usize], mut i: usize) -> usize {
+            let mut root = i;
+            while root < live.len() && live[root] != root {
+                root = live[root];
+            }
+            while i < live.len() && live[i] != root {
+                let next = live[i];
+                live[i] = root;
+                i = next;
+            }
+            root
+        }
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        enum Node {
+            Cell(CellKey),
+            Range(usize, Rect),
+        }
+        /// A node being searched, with how far through its successors it is.
+        struct Frame {
+            node: Node,
+            /// Cells: index into deps.cells, then deps.ranges. Ranges: index into the list scanned.
+            at: usize,
+            ranges_from: bool,
+        }
+        let mut index: FxHashMap<Node, (u32, u32)> = FxHashMap::with_capacity_and_hasher(self.parsed.len(), FxBuildHasher);
+        let mut on_stack: FxHashSet<Node> = FxHashSet::default();
+        let mut stack: Vec<Node> = Vec::new();
+        let mut frames: Vec<Frame> = Vec::new();
+        let mut found: Vec<CellKey> = self.dynamic.iter().copied().collect();
+        let mut steps = 0usize;
+        let mut roots: Vec<CellKey> = self.parsed.keys().copied().collect();
+        roots.sort_unstable();
+
+        // The next successor of the frame on top, advancing its cursor.
+        let next =
+            |frame: &mut Frame, steps: &mut usize, by_col: &mut Vec<ColumnFormulas>, sheet_live: &mut Vec<Vec<usize>>| -> Option<Node> {
+                match frame.node {
+                    Node::Cell(key) => {
+                        let deps = self.forward.get(&key)?;
+                        if !frame.ranges_from {
+                            while frame.at < deps.cells.len() {
+                                let cell = deps.cells[frame.at];
+                                frame.at += 1;
+                                *steps += 1;
+                                if self.parsed.contains_key(&cell) {
+                                    return Some(Node::Cell(cell));
+                                }
+                            }
+                            frame.ranges_from = true;
+                            frame.at = 0;
+                        }
+                        let &(s, rect) = deps.ranges.get(frame.at)?;
+                        frame.at += 1;
+                        *steps += 1;
+                        Some(Node::Range(s, rect))
+                    }
+                    Node::Range(s, (r0, r1, c0, c1)) => {
+                        if c0 == c1 {
+                            let (rows, live) = by_col.get_mut(s)?.get_mut(&c0)?;
+                            if !frame.ranges_from {
+                                frame.ranges_from = true;
+                                frame.at = rows.partition_point(|&r| r < r0);
+                            }
+                            frame.at = find_live(live, frame.at);
+                            let &r = rows.get(frame.at)?;
+                            *steps += 1;
+                            if r > r1 {
+                                return None;
+                            }
+                            frame.at += 1;
+                            Some(Node::Cell((s, r, c0)))
+                        } else {
+                            let list = sheet_formulas.get(s)?;
+                            let live = sheet_live.get_mut(s)?;
+                            if !frame.ranges_from {
+                                frame.ranges_from = true;
+                                frame.at = list.partition_point(|&(r, _)| r < r0);
+                            }
+                            loop {
+                                frame.at = find_live(live, frame.at);
+                                let &(r, c) = list.get(frame.at)?;
+                                *steps += 1;
+                                if r > r1 {
+                                    return None;
+                                }
+                                frame.at += 1;
+                                if c >= c0 && c <= c1 {
+                                    return Some(Node::Cell((s, r, c)));
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+
+        for root in roots {
+            if index.contains_key(&Node::Cell(root)) {
+                continue;
+            }
+            let visit = |node: Node,
+                         index: &mut FxHashMap<Node, (u32, u32)>,
+                         stack: &mut Vec<Node>,
+                         on_stack: &mut FxHashSet<Node>,
+                         frames: &mut Vec<Frame>| {
+                let n = index.len() as u32;
+                index.insert(node, (n, n));
+                stack.push(node);
+                on_stack.insert(node);
+                frames.push(Frame { node, at: 0, ranges_from: false });
+            };
+            visit(Node::Cell(root), &mut index, &mut stack, &mut on_stack, &mut frames);
+            while let Some(frame) = frames.last_mut() {
+                let node = frame.node;
+                if let Some(succ) = next(frame, &mut steps, &mut by_col, &mut sheet_live) {
+                    if steps > MAX_STEPS {
+                        return all();
+                    }
+                    match index.get(&succ) {
+                        None => visit(succ, &mut index, &mut stack, &mut on_stack, &mut frames),
+                        Some(&(si, _)) if on_stack.contains(&succ) => {
+                            let e = index.get_mut(&node).unwrap();
+                            e.1 = e.1.min(si);
+                        }
+                        Some(_) => {}
+                    }
+                    continue;
+                }
+                frames.pop();
+                let (ni, nl) = index[&node];
+                if let Some(parent) = frames.last() {
+                    let e = index.get_mut(&parent.node).unwrap();
+                    e.1 = e.1.min(nl);
+                }
+                if ni == nl {
+                    let mut component = Vec::new();
+                    while let Some(m) = stack.pop() {
+                        on_stack.remove(&m);
+                        component.push(m);
+                        // Finished: later range scans skip it.
+                        if let Node::Cell((s, r, c)) = m {
+                            if let Some((rows, live)) = by_col.get_mut(s).and_then(|m| m.get_mut(&c)) {
+                                if let Ok(i) = rows.binary_search(&r) {
+                                    live[i] = i + 1;
+                                }
+                            }
+                            if let (Some(list), Some(live)) = (sheet_formulas.get(s), sheet_live.get_mut(s)) {
+                                if let Ok(i) = list.binary_search(&(r, c)) {
+                                    live[i] = i + 1;
+                                }
+                            }
+                        }
+                        if m == node {
+                            break;
+                        }
+                    }
+                    let self_loop = match node {
+                        Node::Cell(k) => self.forward.get(&k).is_some_and(|d| d.cells.contains(&k)),
+                        Node::Range(..) => false,
+                    };
+                    if component.len() > 1 || self_loop {
+                        found.extend(component.into_iter().filter_map(|m| match m {
+                            Node::Cell(k) => Some(k),
+                            Node::Range(..) => None,
+                        }));
+                    }
+                }
+            }
+        }
+        if found.is_empty() {
+            return None;
+        }
+        found.sort_unstable();
+        found.dedup();
+        Some(found)
+    }
 }
 
 fn apply_results(doc: &mut Document, results: Vec<(CellKey, office_core::model::Value)>) {
@@ -633,70 +894,109 @@ fn apply_results(doc: &mut Document, results: Vec<(CellKey, office_core::model::
     }
 }
 
+fn is_array_cell(c: &SheetCell) -> bool {
+    c.origin.get().and_then(|o| o.child(office_core::xml::ns::X, "f")).is_some_and(|f| f.attr("t") == Some("array"))
+}
+
 fn is_shared_cell(c: &SheetCell) -> bool {
     c.origin.get().and_then(|o| o.child(office_core::xml::ns::X, "f")).is_some_and(|f| f.attr("t") == Some("shared"))
 }
 
-/// Iteratively extracts all static cell/range precedents and volatility/dynamic flags from `expr`.
+/// The rectangle a plain reference covers on `current_sheet`'s workbook: its sheet, rows and
+/// columns, with a whole row or column running to the sheet's edge. `None` for another
+/// workbook or a sheet that doesn't exist.
+fn ref_rect(r: &formula::Reference, current_sheet: usize, sheet_names: &FxHashMap<String, usize>) -> Option<(usize, Rect)> {
+    let s = match r.sheet.as_deref() {
+        None => current_sheet,
+        Some(name) => *sheet_names.get(&name.to_ascii_lowercase())?,
+    };
+    let end = r.end.unwrap_or(r.start);
+    let span = |a: Option<u32>, b: Option<u32>| match (a, b) {
+        (Some(a), Some(b)) => (a.min(b), a.max(b)),
+        _ => (0, u32::MAX),
+    };
+    let (r0, r1) = span(r.start.row, end.row);
+    let (c0, c1) = span(r.start.col, end.col);
+    Some((s, (r0, r1, c0, c1)))
+}
+
+/// Iteratively extracts all static cell/range precedents and volatility/dynamic flags from `expr`,
+/// following defined names to what they refer to.
 /// Iterative (explicit stack) so 100k-term flat chains never overflow the stack.
-fn extract_deps(expr: &Expr, current_sheet: usize, sheet_names: &FxHashMap<String, usize>) -> StaticDeps {
+fn extract_deps(expr: &Expr, current_sheet: usize, sheet_names: &FxHashMap<String, usize>, names: &[GraphName]) -> StaticDeps {
     let mut out = StaticDeps::default();
     let mut stack: Vec<&Expr> = vec![expr];
+    let mut expansions = 0usize;
+    let dynamic = |out: &mut StaticDeps| {
+        out.always_dirty = true;
+        out.dynamic_ref = true;
+    };
 
     while let Some(node) = stack.pop() {
         match node {
             Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => {}
             Expr::Ref(r) => {
-                let target_sheet = match r.sheet.as_deref() {
-                    None => Some(current_sheet),
-                    Some(name) => sheet_names.get(&name.to_ascii_lowercase()).copied(),
-                };
-                let Some(ts) = target_sheet else {
+                if r.sheet.as_deref().is_some_and(|s| s.starts_with('[')) {
+                    // Another workbook: nothing here changes it.
+                    continue;
+                }
+                let Some((ts, rect)) = ref_rect(r, current_sheet, sheet_names) else {
                     // Sheet name doesn't exist yet; adding a sheet later could resolve it.
                     out.always_dirty = true;
                     continue;
                 };
-                match r.end {
-                    None => match (r.start.row, r.start.col) {
-                        (Some(row), Some(col)) => out.cells.push((ts, row, col)),
-                        _ => out.always_dirty = true,
-                    },
-                    Some(end) => match (r.start.row, r.start.col, end.row, end.col) {
-                        (Some(r0), Some(c0), Some(r1), Some(c1)) => {
-                            let (r0, r1) = (r0.min(r1), r0.max(r1));
-                            let (c0, c1) = (c0.min(c1), c0.max(c1));
-                            if r0 == r1 && c0 == c1 {
-                                out.cells.push((ts, r0, c0));
-                            } else {
-                                out.ranges.push((ts, (r0, r1, c0, c1)));
-                            }
-                        }
-                        // Whole-column or whole-row reference depends on sheet extent;
-                        // also add full-span rect for static cycle detection.
-                        (r0, c0, r1, c1) => {
-                            let (ra, rb) = match (r0, r1) {
-                                (Some(a), Some(b)) => (a.min(b), a.max(b)),
-                                _ => (0, u32::MAX),
-                            };
-                            let (ca, cb) = match (c0, c1) {
-                                (Some(a), Some(b)) => (a.min(b), a.max(b)),
-                                _ => (0, u32::MAX),
-                            };
-                            out.ranges.push((ts, (ra, rb, ca, cb)));
-                            out.always_dirty = true;
-                        }
-                    },
+                let (r0, r1, c0, c1) = rect;
+                if r.end.is_none() && (r.start.row.is_none() || r.start.col.is_none()) {
+                    out.always_dirty = true;
+                } else if r0 == r1 && c0 == c1 {
+                    out.cells.push((ts, r0, c0));
+                } else {
+                    out.ranges.push((ts, rect));
                 }
             }
-            Expr::Name(_) | Expr::Table(_) => {
-                out.always_dirty = true;
-                out.dynamic_ref = true;
+            Expr::Name(n) => {
+                // As the evaluator finds it: the formula's sheet's own name first.
+                let found = names
+                    .iter()
+                    .find(|g| g.sheet == Some(current_sheet) && g.name.eq_ignore_ascii_case(n))
+                    .or_else(|| names.iter().find(|g| g.sheet.is_none() && g.name.eq_ignore_ascii_case(n)));
+                match found.and_then(|g| g.expr.as_ref()) {
+                    Some(e) if expansions < MAX_NAME_EXPANSIONS => {
+                        expansions += 1;
+                        stack.push(e);
+                    }
+                    // A table's name, a name that doesn't parse, or one that names itself.
+                    _ => dynamic(&mut out),
+                }
             }
+            Expr::Table(_) => dynamic(&mut out),
             Expr::Neg(e) | Expr::Percent(e) => stack.push(e),
             Expr::Binary(op, a, b) => {
-                if matches!(op, Op::Range | Op::Intersect | Op::Union) {
-                    out.always_dirty = true;
-                    out.dynamic_ref = true;
+                match op {
+                    // `A1:B5` between two cells on one sheet reads the box they span.
+                    Op::Range => match (a.as_ref(), b.as_ref()) {
+                        (Expr::Ref(x), Expr::Ref(y)) => {
+                            match (ref_rect(x, current_sheet, sheet_names), ref_rect(y, current_sheet, sheet_names)) {
+                                (Some((xs, (xr0, xr1, xc0, xc1))), Some((ys, (yr0, yr1, yc0, yc1)))) if xs == ys => {
+                                    out.ranges.push((xs, (xr0.min(yr0), xr1.max(yr1), xc0.min(yc0), xc1.max(yc1))));
+                                    continue;
+                                }
+                                _ => dynamic(&mut out),
+                            }
+                        }
+                        _ => dynamic(&mut out),
+                    },
+                    // An intersection reads part of each side, a union both: their references
+                    // cover it, unless a side is worked out.
+                    Op::Intersect | Op::Union => {
+                        let plain = |e: &Expr| {
+                            matches!(e, Expr::Ref(_) | Expr::Name(_) | Expr::Binary(Op::Range | Op::Intersect | Op::Union, _, _))
+                        };
+                        if !plain(a) || !plain(b) {
+                            dynamic(&mut out);
+                        }
+                    }
+                    _ => {}
                 }
                 stack.push(a);
                 stack.push(b);
@@ -713,8 +1013,7 @@ fn extract_deps(expr: &Expr, current_sheet: usize, sheet_names: &FxHashMap<Strin
                 if matches!(name.as_str(), "NOW" | "TODAY" | "RAND" | "RANDBETWEEN" | crate::UNREADABLE) {
                     out.always_dirty = true;
                 } else if matches!(name.as_str(), "INDIRECT" | "OFFSET") {
-                    out.always_dirty = true;
-                    out.dynamic_ref = true;
+                    dynamic(&mut out);
                 }
                 for arg in args {
                     stack.push(arg);

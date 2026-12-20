@@ -144,9 +144,11 @@ fn excel_union_operator() {
 
 #[test]
 fn excel_sum_overflow_is_error() {
-    for f in ["SUM(9E307,9E307)", "PRODUCT(9E307,2)", "AVERAGE(9E307,9E307)", "1E999", "VALUE(\"inf\")"] {
+    for f in ["SUM(9E307,9E307)", "PRODUCT(9E307,2)", "AVERAGE(9E307,9E307)", "1E999"] {
         assert_eq!(eval::eval(&formula::parse(f).unwrap(), &mut Values::default()), V::Err("#NUM!"));
     }
+    // Text that only Rust reads as a number isn't one to Excel.
+    assert_eq!(eval::eval(&formula::parse("VALUE(\"inf\")").unwrap(), &mut Values::default()), V::Err("#VALUE!"));
     for n in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
         assert_eq!(numfmt::general(n), "#NUM!");
         assert_eq!(numfmt::format(&Value::Number(n), "0.00", DateSystem::From1900).text, "#NUM!");
