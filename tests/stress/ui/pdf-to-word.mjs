@@ -124,23 +124,12 @@ try {
     '5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >> endobj',
     `6 0 obj << /Length ${Buffer.byteLength(richStream, 'latin1')} >> stream\n${richStream}\nendstream endobj`,
   ]
-  let richPdfStr = '%PDF-1.4\n'
-  const offsets = [0]
-  for (const obj of richObjs) {
-    offsets.push(Buffer.byteLength(richPdfStr, 'latin1'))
-    richPdfStr += `${obj}\n`
-  }
-  const xref = Buffer.byteLength(richPdfStr, 'latin1')
-  richPdfStr += `xref\n0 ${richObjs.length + 1}\n0000000000 65535 f \n`
-  for (let i = 1; i <= richObjs.length; i++) richPdfStr += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
-  richPdfStr += `trailer << /Size ${richObjs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
-
   const richBytes = await page.evaluate(async (b64) => {
     const api = await window.__loadPdfOcrTestApi()
     const pdfBytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
     const out = await api.pdfToDocx.pdfToDocx({ pdfBytes, title: 'Rich layout' })
     return Array.from(out)
-  }, Buffer.from(richPdfStr, 'latin1').toString('base64'))
+  }, makePdf(richObjs))
 
   const richZip = await JSZip.loadAsync(Buffer.from(richBytes))
   const richXml = await richZip.file('word/document.xml').async('string')
@@ -153,6 +142,117 @@ try {
   assert.ok(text(richXml).includes('First line of column one') && text(richXml).includes('First line of column two'), 'Multi-column wrapped cells stay joined')
   assert.ok(text(richXml).includes('INTERNAL REVIEW'), 'Standalone rotated margin text is preserved')
   assert.ok(richMedia.length >= 2, `Expected standalone vector badge and bar chart images, got ${richMedia.length}`)
+
+  // Legacy TeX fonts can report an ordinary Latin letter for a symbol. Keep its
+  // ink, without leaving a second copy of the prose behind the editable runs.
+  const mathStream = [
+    '0.7 0.8 0.9 rg 45 683 300 40 re f',
+    '0 0 0 rg BT /F1 14 Tf 60 700 Td (Change this) Tj /F2 14 Tf 95 0 Td (D) Tj /F1 14 Tf 30 0 Td (afterwards) Tj ET',
+    '0 0 0 RG 2 w 45 679 m 345 679 l S',
+  ].join('\n')
+  const mathPdf = makePdf([
+    richObjs[0],
+    '2 0 obj << /Type /Pages /Kids [3 0 R 7 0 R 8 0 R] /Count 3 >> endobj',
+    richObjs[2],
+    richObjs[3],
+    '5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+MT2SYT /Encoding /WinAnsiEncoding >> endobj',
+    `6 0 obj << /Length ${mathStream.length} >> stream\n${mathStream}\nendstream endobj`,
+    '7 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj',
+    richObjs[2].replace('3 0 obj', '8 0 obj').replace('612 792', '792 800'),
+  ])
+  const { sizes, ...math } = await page.evaluate(async (b64) => {
+    const api = await window.__loadPdfOcrTestApi()
+    const pdfBytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+    const bytes = await api.pdfToDocx.pdfToDocx({ pdfBytes })
+    const doc = await api.WordEngine.open(bytes)
+    const find = (query) => ({ cmd: 'find', query, matchCase: true, wholeWord: true })
+    try {
+      if (doc.run(find('Change')).count !== 2) throw Error('Missing editable text before the symbol')
+      doc.run({ cmd: 'replaceMatch', index: 0, text: 'Edited' })
+      const reopened = await api.WordEngine.open(doc.save())
+      try {
+        const p = reopened.paint(0, true)
+        const art = p.items.filter((i) => i.t === 'image')
+        const canvas = await api.draw({ ...p, items: art, styles: reopened.styles, media: reopened.media }, 1.5)
+        const hasInk = (x, y, w, h) => canvas.getContext('2d').getImageData(x * 2, y * 2, w * 2, h * 2).data.some((c, i) => i % 4 === 0 && c < 80)
+        return {
+          sizes: reopened.sizes,
+          edited: reopened.run(find('Edited')).count,
+          after: reopened.run(find('afterwards')).count,
+          stray: reopened.run(find('D')).count,
+          behind: p.items[0]?.t === 'image',
+          symbol: hasInk(154, 78, 15, 16),
+          rule: hasInk(46, 111, 295, 4),
+          ghost: hasInk(56, 78, 90, 16),
+        }
+      } finally {
+        reopened.dispose()
+      }
+    } finally {
+      doc.dispose()
+    }
+  }, mathPdf)
+  assert.deepEqual(sizes.map((size) => size.map(Math.round)), [[816, 1056], [816, 1056], [1056, 1067]])
+  assert.deepEqual(math, {
+    edited: 1, after: 2, stray: 0, behind: true, symbol: true, rule: true, ghost: false,
+  })
+
+  // A form can require the same layout even without any math fonts.
+  const label = 'BT /F1 12 Tf 60 700 Td (Applicant name) Tj ET'
+  const value = 'BT /F1 12 Tf 2 5 Td (Sample) Tj ET'
+  const formObjects = [
+    '1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >> endobj',
+    richObjs[1],
+    '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 6 0 R /Annots [5 0 R] >> endobj',
+    richObjs[3],
+    '5 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Sample) /P 3 0 R /Rect [60 660 190 680] /AP << /N 7 0 R >> >> endobj',
+    `6 0 obj << /Length ${label.length} >> stream\n${label}\nendstream endobj`,
+    `7 0 obj << /Type /XObject /Subtype /Form /Resources << /Font << /F1 4 0 R >> >> /BBox [0 0 130 20] /Length ${value.length} >> stream\n${value}\nendstream endobj`,
+  ]
+  const field = await page.evaluate(async (b64) => {
+    const api = await window.__loadPdfOcrTestApi()
+    const pdfBytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+    const doc = await api.WordEngine.open(await api.pdfToDocx.pdfToDocx({ pdfBytes }))
+    try {
+      const p = doc.paint(0, true)
+      const canvas = await api.draw({ ...p, styles: doc.styles, media: doc.media }, 1.5)
+      return {
+        label: doc.run({ cmd: 'find', query: 'Applicant name', matchCase: true, wholeWord: true }).count,
+        value: canvas.getContext('2d').getImageData(120, 224, 100, 40).data.some((c) => c < 80),
+      }
+    } finally {
+      doc.dispose()
+    }
+  }, makePdf(formObjects))
+  assert.deepEqual(field, { label: 1, value: true })
+
+  // The fields on the first page must not turn an OCR layer on the next
+  // page into a picture. This scan already has enough text to skip OCR.
+  const scan = [
+    'q 612 0 0 792 0 0 cm /Scan Do Q',
+    'BT /F1 14 Tf 3 Tr 54 700 Td 18 TL',
+    ...Array.from({ length: 30 }, (_, i) => `(Recognized line ${i} on the second page of this document.) Tj T*`),
+    'ET',
+  ].join('\n')
+  const mixed = makePdf([
+    formObjects[0],
+    '2 0 obj << /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 >> endobj',
+    ...formObjects.slice(2),
+    '8 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> /XObject << /Scan 9 0 R >> >> /Contents 10 0 R >> endobj',
+    '9 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >> stream\nX\nendstream endobj',
+    `10 0 obj << /Length ${scan.length} >> stream\n${scan}\nendstream endobj`,
+  ])
+  const recognized = await page.evaluate(async (b64) => {
+    const api = await window.__loadPdfOcrTestApi()
+    const pdfBytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+    const doc = await api.WordEngine.open(await api.pdfToDocx.pdfToDocx({ pdfBytes }))
+    try {
+      return doc.run({ cmd: 'find', query: 'Recognized', matchCase: true, wholeWord: true }).count
+    } finally {
+      doc.dispose()
+    }
+  }, mixed)
+  assert.equal(recognized, 30)
 
   // A note with front matter, a picture, a code block, a rule and tasks exports on one page:
   // no blank page or page of front matter, the code drawn at its size, and the picture in it.
@@ -186,4 +286,18 @@ try {
   console.log('PASS PDF opens as an editable Word document, and a note exports to PDF and Word')
 } finally {
   await browser.close()
+}
+
+function makePdf(objects) {
+  let pdf = '%PDF-1.4\n'
+  const offsets = [0]
+  for (const obj of objects) {
+    offsets.push(Buffer.byteLength(pdf, 'latin1'))
+    pdf += `${obj}\n`
+  }
+  const xref = Buffer.byteLength(pdf, 'latin1')
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  for (let i = 1; i <= objects.length; i++) pdf += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`
+  pdf += `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return Buffer.from(pdf, 'latin1').toString('base64')
 }

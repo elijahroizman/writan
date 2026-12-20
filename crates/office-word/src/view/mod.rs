@@ -1218,6 +1218,8 @@ impl WordView {
         let links = |path: &Path, offset: u32| link_at(blocks, path, offset);
         let mut objects = PageObjects { doc: &self.doc, story: StoryId::Body };
         let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
+        let mut foreground = Vec::new();
+        paint_floating(&mut ctx, &self.doc, &p, blocks, &sf.flow, &mut items, &mut foreground);
         display::paint_flow(
             &mut ctx,
             &sf.flow,
@@ -1230,7 +1232,7 @@ impl WordView {
             // Word's change bars: a line in the margin beside each line with a tracked change.
             change_bars(blocks, &sf.flow, p.body_x - 12.0, p.body_y - p.top, (p.top, p.bottom), &mut items);
         }
-        paint_floating(&mut ctx, &self.doc, &p, blocks, &sf.flow, &mut items);
+        items.extend(foreground);
         self.paint_footnotes(host, &p, &mut items);
         self.paint_notes(host, &p, &p.endnotes, p.endnotes_y, &mut items);
         PagePaint { width: display::r(p.width), height: display::r(p.height), items }
@@ -1946,9 +1948,17 @@ pub fn image_crop(img: &office_core::model::Image) -> Option<[f64; 4]> {
 }
 
 /// Pictures and SmartArt diagrams anchored to the page rather than sitting in the text
-/// (`wp:anchor`), drawn where they say, over the text: the layer reads their position; wrapping
-/// text around them is not done.
-fn paint_floating(ctx: &mut Ctx, doc: &Document, page: &Page, blocks: &[Block], flow: &FlowLayout, out: &mut Vec<Item>) {
+/// (`wp:anchor`). Word places drawings marked behindDoc under the text. The other
+/// drawings go over it. Text does not wrap around either kind here.
+fn paint_floating(
+    ctx: &mut Ctx,
+    doc: &Document,
+    page: &Page,
+    blocks: &[Block],
+    flow: &FlowLayout,
+    background: &mut Vec<Item>,
+    foreground: &mut Vec<Item>,
+) {
     let Some(pkg) = &doc.package else { return };
     let Ok(main) = pkg.main_part() else { return };
     let Ok(rels) = pkg.rels(&main) else { return };
@@ -2002,6 +2012,10 @@ fn paint_floating(ctx: &mut Ctx, doc: &Document, page: &Page, blocks: &[Block], 
                 }
             };
             let (x, y) = (display::r(offset("positionH")), display::r(offset("positionV")));
+            let out = match anchor.attr("behindDoc") {
+                Some("1" | "true" | "on") => &mut *background,
+                _ => &mut *foreground,
+            };
             if let Some(data) = diagram {
                 let emu = |k: &str| office_core::units::Emu(extent.and_then(|e| e.attr(k)).and_then(|v| v.parse().ok()).unwrap_or(0));
                 out.push(diagram_item(office_slides::view::paint_diagram(doc, ctx, &main, data, (emu("cx"), emu("cy")), w, h), x, y, w, h));
