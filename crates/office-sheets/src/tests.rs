@@ -254,6 +254,69 @@ fn long_chains_of_formulas() {
     }
 }
 
+fn lookup_book<'a>(
+    sheets: &'a [Sheet],
+    sheet_names: &'a FxHashMap<String, usize>,
+    formulas: &'a FxHashMap<CellKey, Rc<Expr>>,
+    arrays: &'a Arrays,
+) -> Workbook<'a> {
+    Workbook {
+        sheets,
+        sheet_names,
+        tables: &[],
+        names: &[],
+        parsed_names: &[],
+        date_system: DateSystem::default(),
+        now: None,
+        formulas,
+        active_subset: None,
+        kept_before: None,
+        kept: FxHashSet::default(),
+        keep_stored: true,
+        arrays,
+        spilled: FxHashMap::default(),
+        date_order: crate::eval::DateOrder::Mdy,
+        done: FxHashMap::default(),
+        working: FxHashSet::default(),
+        path: Vec::new(),
+        reads: FxHashMap::default(),
+        record_reads: false,
+        saw_cycle: false,
+        current: vec![0],
+        deep: None,
+        extents: vec![Default::default(); sheets.len()],
+        lookup_caches: FxHashMap::default(),
+        lookup_seen: FxHashSet::default(),
+        eq_agg_caches: FxHashMap::default(),
+        eq_agg_seen: FxHashSet::default(),
+        lookup_entries: 0,
+    }
+}
+
+#[test]
+fn cached_criteria_record_reads_only_outside_a_cut_short_chain() {
+    let mut sheet = Sheet::new("S");
+    sheet.set(at("A1"), Value::Number(0.3));
+    let sheets = [sheet];
+    let names = FxHashMap::default();
+    let arrays = Arrays::default();
+    let mut formulas = FxHashMap::default();
+    let source = (0, 0, 0);
+    let reader = (0, 0, 2);
+    formulas.insert(source, Rc::new(formula::parse("0.1+0.2").unwrap()));
+    let mut book = lookup_book(&sheets, &names, &formulas, &arrays);
+    let range = (None, 0, 1, 0, 0);
+    assert_eq!(book.eq_offsets(range, &V::Num(0.3), &[]), Some(vec![(0, 0)]));
+    book.record_reads = true;
+    book.path.push(reader);
+    book.deep = Some((0, 3, 0));
+    book.eq_offsets(range, &V::Num(0.3), &[]);
+    assert!(book.reads.is_empty());
+    book.deep = None;
+    assert_eq!(book.eq_offsets(range, &V::Num(0.3), &[]), Some(vec![(0, 0)]));
+    assert!(book.reads[&reader].contains(&source));
+}
+
 #[test]
 fn exact_lookup_scans_sparsely_and_indexes_only_ranges_worth_keeping() {
     let mut dense = office_core::model::Sheet::new("Dense");
@@ -281,40 +344,8 @@ fn exact_lookup_scans_sparsely_and_indexes_only_ranges_worth_keeping() {
         sheet_names.insert(s.name.to_ascii_lowercase(), i);
     }
     let formulas = FxHashMap::default();
-    let tables = Vec::new();
-    let no_arrays = crate::Arrays::default();
-    let mut book = Workbook {
-        sheets: &sheets,
-        sheet_names: &sheet_names,
-        tables: &tables,
-        names: &[],
-        parsed_names: &[],
-        date_system: DateSystem::default(),
-        now: None,
-        formulas: &formulas,
-        active_subset: None,
-        kept_before: None,
-        kept: FxHashSet::default(),
-        keep_stored: true,
-        arrays: &no_arrays,
-        spilled: FxHashMap::default(),
-        date_order: crate::eval::DateOrder::Mdy,
-        done: FxHashMap::default(),
-        working: FxHashSet::default(),
-        path: Vec::new(),
-        reads: FxHashMap::default(),
-        record_reads: false,
-        saw_cycle: false,
-        current: vec![0],
-        deep: None,
-        extents: vec![Default::default(); 2],
-        lookup_caches: FxHashMap::default(),
-        lookup_seen: FxHashSet::default(),
-        eq_agg_caches: FxHashMap::default(),
-        eq_agg_seen: FxHashSet::default(),
-        lookup_entries: 0,
-    };
-
+    let arrays = Arrays::default();
+    let mut book = lookup_book(&sheets, &sheet_names, &formulas, &arrays);
     let key = V::Num(4999.0);
     assert_eq!(book.exact_lookup(None, 0, 4999, 0, 0, false, &key, true, false), Some(Ok(Some(4999))));
     assert_eq!(book.lookup_caches.len(), 0, "a large range is not indexed on its first use");
@@ -346,39 +377,8 @@ fn an_untouched_blank_before_a_stored_one_is_the_first_blank() {
     let mut sheet_names = FxHashMap::default();
     sheet_names.insert("s".into(), 0);
     let formulas = FxHashMap::default();
-    let tables = Vec::new();
-    let no_arrays = crate::Arrays::default();
-    let mut book = Workbook {
-        sheets: &sheets,
-        sheet_names: &sheet_names,
-        tables: &tables,
-        names: &[],
-        parsed_names: &[],
-        date_system: DateSystem::default(),
-        now: None,
-        formulas: &formulas,
-        active_subset: None,
-        kept_before: None,
-        kept: FxHashSet::default(),
-        keep_stored: true,
-        arrays: &no_arrays,
-        spilled: FxHashMap::default(),
-        date_order: crate::eval::DateOrder::Mdy,
-        done: FxHashMap::default(),
-        working: FxHashSet::default(),
-        path: Vec::new(),
-        reads: FxHashMap::default(),
-        record_reads: false,
-        saw_cycle: false,
-        current: vec![0],
-        deep: None,
-        extents: vec![Default::default(); 1],
-        lookup_caches: FxHashMap::default(),
-        lookup_seen: FxHashSet::default(),
-        eq_agg_caches: FxHashMap::default(),
-        eq_agg_seen: FxHashSet::default(),
-        lookup_entries: 0,
-    };
+    let arrays = Arrays::default();
+    let mut book = lookup_book(&sheets, &sheet_names, &formulas, &arrays);
     // Down B1:B2, the untouched B1 is the first blank.
     assert_eq!(book.exact_lookup(None, 0, 1, 1, 1, false, &V::Empty, true, false), Some(Ok(Some(0))));
     // Across A2:B2, the untouched A2 is.
