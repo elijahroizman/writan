@@ -78,6 +78,7 @@ const all = [
   'tests/stress/ui/row-header-menu.mjs',
   'tests/stress/ui/slides-clipboard.mjs',
   'tests/stress/ui/word-spelling.mjs',
+  'tests/stress/ui/word-page-size.mjs',
   'tests/stress/ui/spelling-everywhere.mjs',
   'tests/stress/ui/editor-subscriptions.mjs',
   'tests/stress/ui/markdown-preview.mjs',

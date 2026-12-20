@@ -440,12 +440,20 @@ impl WordView {
         Ok(WordView::from_document(doc))
     }
 
-    /// A new, empty document on A4 paper.
-    pub fn blank() -> WordView {
+    /// A new, empty document on A4 paper, or on US Letter for `letter`, with Word's one-inch
+    /// margins.
+    pub fn blank(letter: bool) -> WordView {
         let mut doc = Document::new(office_core::Kind::Word);
         doc.body = Body::Flow { blocks: vec![Block::Paragraph(Paragraph::default())] };
         let bytes = Compiler::new().with_layer(Words).write_as::<Docx>(&doc).expect("a blank document writes");
-        WordView::open(&bytes).expect("a blank document reads")
+        let mut doc =
+            Compiler::new().with_layer(Words).read_arc_as::<Docx>(bytes.into(), Some("document.docx")).expect("a blank document reads");
+        if letter {
+            let inch = office_core::units::Emu::from_inches;
+            let section = Section { page_width: inch(8.5), page_height: inch(11.0), ..crate::sections(&doc).remove(0) };
+            crate::set_section(&mut doc, 0, &section);
+        }
+        WordView::from_document(doc)
     }
 
     pub fn from_document(mut doc: Document) -> WordView {

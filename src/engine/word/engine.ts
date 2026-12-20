@@ -8,6 +8,7 @@ import { expectKind, loadEngine, timer } from '../load'
 import { BASE_FONTS } from '../preload'
 import { darkHtml } from '../pageColors'
 import { giveMathFont, sendMathFontIfWanted } from '../../math/mathFont'
+import { letterPaper } from '../../lib/region'
 import type { WordDoc } from '../wasm/office_word_wasm'
 
 export interface WordState {
@@ -154,17 +155,19 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   }
 
   /**
-   * Opens a Word file, or a new document for `null`. `progressive`, for the editor only: a large
-   * document lays out its first blocks, paints them, and completes shortly after (see
-   * finishProgressive). Everyone else (export, version preview, agents) gets the whole layout.
+   * Opens a Word file, or a new document for `null`: on US Letter in the Letter countries, else
+   * on A4. `progressive`, for the editor only: a large document lays out its first blocks, paints
+   * them, and completes shortly after (see finishProgressive). Everyone else (export, version preview, agents) gets the whole layout.
    */
   static open(bytes: Uint8Array | null, { progressive = false } = {}): Promise<WordEngine> {
     return openHeldEngine<WordEngine>('word', async (release, track, trackDoc) => {
       const t = timer()
       expectKind(bytes, 'word')
-      const [engine] = await Promise.all([loadEngine('word'), preloadFonts(BASE_FONTS)])
+      // A new document takes the paper of where the computer is, as Word's do.
+      const blank = !bytes?.length
+      const [engine, , letter] = await Promise.all([loadEngine('word'), preloadFonts(BASE_FONTS), blank ? letterPaper() : false])
       t('engine+fonts')
-      const doc = trackDoc(new engine.WordDoc(bytes ?? new Uint8Array(), host))
+      const doc = trackDoc(new engine.WordDoc(bytes ?? new Uint8Array(), host, letter))
       t('read')
       const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)
       // Equations lay out with the math font, so a document with any gets it before its first

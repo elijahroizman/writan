@@ -154,7 +154,7 @@ fn opens_lays_out_and_paints() {
 #[test]
 fn paragraph_styles_render_without_reopening() {
     let mut host = FixedMeasurer::default();
-    let mut v = WordView::blank();
+    let mut v = WordView::blank(false);
     v.insert_text("Title");
     v.enter();
     v.insert_text("Body");
@@ -186,7 +186,7 @@ fn paragraph_styles_render_without_reopening() {
 #[test]
 fn paragraph_styles_on_empty_paragraphs_and_unknown_styles() {
     let mut host = FixedMeasurer::default();
-    let mut v = WordView::blank();
+    let mut v = WordView::blank(false);
     v.layout(&mut host);
     v.set_style("Heading1");
     v.layout(&mut host);
@@ -210,12 +210,12 @@ fn paragraph_styles_on_empty_paragraphs_and_unknown_styles() {
 
 #[test]
 fn style_nexts_cover_offered_and_unlisted_styles() {
-    let v = WordView::blank();
+    let v = WordView::blank(false);
     let nexts = v.style_nexts();
     assert_eq!(nexts.get("Heading1").map(String::as_str), Some("Normal"));
     assert_eq!(nexts.get("Quote").map(String::as_str), Some("Normal"));
     // A style that isn't a quick style still chains, as Enter would.
-    let mut v = WordView::blank();
+    let mut v = WordView::blank(false);
     let w = crate::word_mut(&mut v.doc);
     let mut body = w.styles.styles.iter().find(|s| s.kind == crate::StyleKind::Paragraph && s.default).unwrap().clone();
     body.id = "HeadingBody".into();
@@ -2087,4 +2087,20 @@ fn an_empty_font_or_zero_size_takes_the_direct_one_away() {
     let look = &v.direct_looks()[0];
     assert_eq!(look.fonts, vec![(None, 8)]);
     assert_eq!(look.sizes, vec![(None, 8)]);
+}
+
+#[test]
+fn blank_documents_start_on_a4_or_letter() {
+    let mut host = FixedMeasurer::default();
+    for (letter, size) in [(false, (11_906, 16_838)), (true, (12_240, 15_840))] {
+        let mut v = WordView::blank(letter);
+        v.layout(&mut host);
+        let s = v.page_setup_state();
+        assert_eq!((s.page_width_twips, s.page_height_twips), size);
+        assert_eq!((s.margins_twips.top, s.margins_twips.left), (1440, 1440));
+        assert!(!v.can_undo(), "the paper is part of the new document, not an edit");
+        let saved = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let xml = String::from_utf8(saved.part("word/document.xml").unwrap().to_vec()).unwrap();
+        assert!(xml.contains(&format!(r#"<w:pgSz w:w="{}" w:h="{}"/>"#, size.0, size.1)), "{xml}");
+    }
 }
