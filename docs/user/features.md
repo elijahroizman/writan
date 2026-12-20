@@ -101,6 +101,8 @@ To mark up, crop or turn a picture in a Word document, a slide or a Markdown fil
 
 Word documents, presentations, workbooks and Markdown notes export as vector PDFs. Their text can be selected and searched, their fonts are embedded (the document's own font where the computer has it, see [Fonts](#fonts)), equations and charts stay sharp at any zoom, and web and `mailto:` links work.
 
+A Markdown note goes through Word first, for **Export as PDF** and for **Convert File… › Word**. Its front matter becomes a table of its properties at the top, as the Read view shows it. `---` becomes a thin rule, a code block a shaded box in a monospace font, and a task a checkbox. Pictures in the note's folder and `data:` pictures are put in at their size, no wider than the page.
+
 Scanned PDFs work like any other PDF. When a page is a picture of text, Writan reads it in the background, on your computer, starting with the page you're on. Then **Find** (⌘F, or Ctrl+F on Windows and Linux) finds its words, and you can select, copy and highlight them. While it reads, the bottom of the page list says how far it has got. The file isn't changed. A scan with a line or two of real text, like a page number or a "downloaded from" footer, is still read.
 
 English is built in. If your scans are in other languages, choose them in **Settings › Scanned PDFs**. Each one downloads once, from a pinned release checked with SHA-256, the first time you choose it. Your documents are never sent anywhere.

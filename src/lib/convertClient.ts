@@ -1,4 +1,5 @@
 import type { ConvertWorkerRequest, ConvertWorkerResponse } from './convertWorker'
+import type { NotePicture } from './markdownPictures'
 import { createWorkerRpc, toTransferCopy, toTransferOwned } from './workerRpc'
 
 const rpc = createWorkerRpc<ConvertWorkerRequest, ConvertWorkerResponse>({
@@ -20,6 +21,19 @@ export async function convertDocumentOffThread(bytes: Uint8Array, name: string, 
   const res = await rpc.call({ kind: 'convertDocument', bytes: copy, name, target }, [copy.buffer], signal)
   if (res.kind !== 'bytes') throw new Error('The Office conversion worker gave an unexpected answer.')
   return res.bytes
+}
+
+/** A Markdown or text note (`name` says which) as a Word document, with the pictures it shows, in a worker. */
+export function notesToDocxOffThread(bytes: Uint8Array, name: string, pictures: NotePicture[], signal?: AbortSignal): Promise<Uint8Array> {
+  const media = new Uint8Array(pictures.reduce((n, p) => n + p.bytes.length, 0))
+  let offset = 0
+  const list = pictures.map(({ src, type, width, height, bytes: b }) => {
+    media.set(b, offset)
+    offset += b.length
+    return { src, type, width, height, offset: offset - b.length, length: b.length }
+  })
+  const copy = toTransferCopy(bytes)
+  return bytesReply(rpc.call({ kind: 'notesToDocx', bytes: copy, name, json: JSON.stringify(list), media }, [copy.buffer, media.buffer], signal))
 }
 
 /** Office-to-Markdown extraction in a worker, so a large document does not freeze the editor shell. */
