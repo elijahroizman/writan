@@ -143,11 +143,12 @@ const ALL_SCENARIOS = [
   { name: 'long PDF, highlight, save and flatten', type: 'pdf-edit', file: 'large-document.pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ...(webkit ? [] : [ms('searchMs', 30), ms('repeatSearchMs', 15)]), ms('editMs', 20), ms('saveMs', 15), ms('exportMs', 25), ...mt, ...mem] },
   { name: 'photo-heavy PDF scrolling', type: 'photo-pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ms('scrollMedianMs', 25, 1.35), ms('scrollMaxMs', 35, 1.35), ...mt, ...mem] },
 
-  // Cross-format exports, conversions, media decoding, image gallery, and multi-tab close cleanup
+  // Cross-format exports, conversions, media decoding, image gallery, multi-tab fonts, and multi-tab close cleanup
   { name: 'PDF export', type: 'pdf-export', weight: 3, metrics: [ms('wordNormal.ms', 20), ms('wordRepeat.ms', 12), ms('wordImageHeavy.ms', 30), ms('slidesLarge.ms', 30), ms('imagesBatch12.ms', 20), ...mt, ...mem] },
   { name: 'conversion', type: 'convert', weight: 3, metrics: [ms('docxToMd.ms', 20), ms('xlsxToMd.ms', 20), ms('mdToDocx.ms', 20), ms('pdfToDocx.ms', 30), ...mt, ...mem] },
   { name: 'TIFF and metafile pictures', type: 'media-pictures', weight: 3, metrics: [ms('docxPicturesMs', 25), ms('pptxPicturesMs', 25), ...mt, ...mem] },
   { name: 'image set gallery', type: 'image-set', weight: 3, metrics: [ms('firstPaintMs', 20), ms('allThumbsMs', 30), ms('switchMedianMs', 15, 1.35), ms('closeMs', 20), ...mt, ...mem] },
+  { name: 'Word documents in several fonts and sizes across tabs', type: 'font-tabs', weight: 2, metrics: [ms('openMs', 20), ms('fontsMs', 20), ms('secondOpenMs', 20), ...mt, ...mem] },
   { name: 'multi-tab switch and close memory', type: 'tab-lifecycle', weight: 3, metrics: [ms('openAllMs', 35), ms('switchMedianMs', 15, 1.35), ms('closeAllMs', 25), ...mt, ...mem] },
 ]
 

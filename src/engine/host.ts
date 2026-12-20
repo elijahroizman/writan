@@ -90,13 +90,21 @@ function fontInfo(font: string) {
 }
 let probe: HTMLSpanElement | null = null
 
-/** A font's normal line height, from a line box: the ascent and descent plus the line gap. */
+/**
+ * A font's normal line height, from a line box: the ascent and descent plus the line gap. Browsers
+ * round all three to whole pixels at each size, so this is measured per size, not scaled from
+ * 100px. The probe sits in a strictly contained empty box, so a new font lays out only that box.
+ */
 function normalLineHeight(font: string) {
   if (!probe) {
+    const box = document.createElement('div')
+    box.dataset.fontProbe = ''
+    box.style.cssText = 'position:fixed;left:-9999px;top:0;width:0;height:0;overflow:hidden;visibility:hidden;contain:strict;pointer-events:none'
     probe = document.createElement('span')
-    probe.style.cssText = 'position:absolute;visibility:hidden;left:-9999px;top:0;line-height:normal;white-space:pre'
+    probe.style.cssText = 'position:absolute;left:0;top:0;line-height:normal;white-space:pre'
     probe.textContent = 'Hg'
-    document.body.appendChild(probe)
+    box.appendChild(probe)
+    document.body.appendChild(box)
   }
   probe.style.font = font
   probe.style.lineHeight = 'normal'
@@ -252,7 +260,7 @@ export function onFontsChanged(f: () => void) {
 
 /** Loads the regular and bold faces of `families` (CSS family lists) before the first layout. */
 export async function preloadFonts(families: string[]) {
-  const loads: Promise<unknown>[] = []
+  const loads: Promise<FontFace[]>[] = []
   for (const family of new Set(families)) {
     // Regular and bold are worth waiting for: most body text uses one of them. Italic faces stay
     // lazy, because preloading them here would swallow the font-change invalidation that actual
@@ -263,6 +271,37 @@ export async function preloadFonts(families: string[]) {
       loads.push(requestFont(font))
     }
   }
-  await Promise.all(loads)
-  metricsCache.clear()
+  const faces = (await Promise.all(loads)).flat()
+  if (faces.length) forgetMetrics(faces)
+}
+
+const unquote = (name: string) => name.trim().replace(/^(["'])(.*)\1$/, '$2')
+const isBold = (face: FontFace) => face.weight === 'bold' || parseInt(face.weight) >= 600
+const isItalic = (face: FontFace) => face.style !== 'normal'
+
+/**
+ * Forgets the metrics of the fonts that `faces`, which just loaded, draw: those may be the
+ * fallback's. Other fonts keep theirs, so opening a document doesn't measure the open ones' fonts
+ * again. WebKit unloads faces no page draws with, and loads them again here.
+ */
+function forgetMetrics(faces: FontFace[]) {
+  const families = new Set(faces.map((face) => unquote(face.family)))
+  for (const font of metricsCache.keys()) {
+    const m = FONT_RE.exec(font)
+    if (!m) {
+      metricsCache.delete(font)
+      continue
+    }
+    const named = m[4].split(',').map(unquote).filter((name) => families.has(name))
+    if (!named.length) continue
+    const bold = !!m[2]
+    const italic = !!m[1]
+    const fits = (face: FontFace) => isBold(face) === bold && isItalic(face) === italic
+    const drawn = named.some((name) => {
+      if (faces.some((face) => unquote(face.family) === name && fits(face))) return true
+      // No face of its own: the browser makes this style from another face of the family.
+      return ![...document.fonts].some((face) => unquote(face.family) === name && fits(face))
+    })
+    if (drawn) metricsCache.delete(font)
+  }
 }

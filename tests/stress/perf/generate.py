@@ -83,6 +83,30 @@ with open(os.path.join(out, "large-document.docx"), "wb") as f:
 with open(os.path.join(out, "normal-document.docx"), "wb") as f:
     f.write(docx("".join(pages[: 6 * 8])))
 
+# A normal-sized document set in the five Office fonts at the sizes of footnotes, captions, body
+# text and headings, in bold and italic too: each face and size is measured once when it opens,
+# and the italic faces load late, so every open tab measures its styles again.
+fonts = ["Calibri", "Cambria", "Arial", "Times New Roman", "Courier New"]
+sizes = [16, 18, 20, 21, 22, 24, 28, 32, 36, 48]
+
+
+def run(text, font, size, bold=False, italic=False):
+    props = f'<w:rFonts w:ascii="{font}" w:hAnsi="{font}"/>' + ("<w:b/>" if bold else "") + ("<w:i/>" if italic else "") + f'<w:sz w:val="{size}"/>'
+    return f'<w:r><w:rPr>{props}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+
+styled = []
+for i, text in enumerate(pages[: 6 * 8]):
+    words = text.split("<w:t xml:space=\"preserve\">")[1].split("</w:t>")[0].split(" ")
+    font = fonts[i % len(fonts)]
+    runs = [run(" ".join(words[:4]) + " ", font, sizes[(i * 3) % len(sizes)], bold=True)]
+    runs.append(run(" ".join(words[4:10]) + " ", font, sizes[i % len(sizes)], italic=i % 2 == 0))
+    runs.append(run(" ".join(words[10:]), fonts[(i + 2) % len(fonts)], sizes[(i + 4) % len(sizes)], bold=i % 3 == 0, italic=i % 4 == 1))
+    br = '<w:r><w:br w:type="page"/></w:r>' if i % 8 == 7 and i < 6 * 8 - 1 else ""
+    styled.append(f"<w:p>{''.join(runs)}{br}</w:p>")
+with open(os.path.join(out, "fonts-document.docx"), "wb") as f:
+    f.write(docx("".join(styled)))
+
 # A normal-sized document with equations: the same 6 pages, with a display equation after every
 # few paragraphs and an inline one in others. Half are Word's own Office Math, half Writan's LaTeX
 # equations (a content control tagged with the LaTeX), so both ways of drawing them are measured.
