@@ -155,6 +155,30 @@ for r in range(2, 20001):
 with open(os.path.join(out, "cached-formulas.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows)))
 
+# A multi-page table document (1,000 rows x 6 columns = 6,000 cells, exceeding flow::Cache's
+# 4,096-entry cap, with periodic vertical merges) to exercise incremental single-cell relayout,
+# pagination preservation, row-indexed paint/hit-test, and numbering shortcuts in documents
+# containing large tables.
+big_grid = '<w:gridCol w:w="1550"/>' * 6
+big_rows = []
+for r in range(1000):
+    cells = []
+    for c in range(6):
+        if c == 0 and r % 60 == 25:
+            tc_pr = '<w:tcPr><w:vMerge w:val="restart"/></w:tcPr>'
+            txt = f'Group {r // 60 + 1}'
+        elif c == 0 and r % 60 in (26, 27):
+            tc_pr = '<w:tcPr><w:vMerge/></w:tcPr>'
+            txt = ''
+        else:
+            tc_pr = ''
+            txt = f'Row {r + 1:03d} Column {c + 1}' if c == 0 else f'Amount {r * 7 + c}'
+        cells.append(f'<w:tc>{tc_pr}{para(txt)}</w:tc>')
+    big_rows.append('<w:tr>' + ''.join(cells) + '</w:tr>')
+big_table = f'<w:tbl><w:tblPr><w:tblBorders>{borders}</w:tblBorders></w:tblPr><w:tblGrid>{big_grid}</w:tblGrid>{"".join(big_rows)}</w:tbl>'
+with open(os.path.join(out, "large-table-document.docx"), "wb") as f:
+    f.write(docx(para('Annual Ledger') + big_table + para('End of ledger')))
+
 # A large numeric/text grid for the spreadsheet viewport and input path.
 rows = []
 for r in range(1, 20_001):
