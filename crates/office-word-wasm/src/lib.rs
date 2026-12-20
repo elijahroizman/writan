@@ -278,11 +278,12 @@ fn resolve_marks(blocks: &[office_core::model::Block], marks: Vec<(String, Vec<u
 
 #[wasm_bindgen]
 impl WordDoc {
-    /// Opens a Word file, or makes a new A4 document when `bytes` is empty.
+    /// Opens a Word file, or makes a new document when `bytes` is empty: on US Letter for
+    /// `letter`, else on A4.
     #[wasm_bindgen(constructor)]
-    pub fn new(bytes: js_sys::Uint8Array, host: Host) -> Result<WordDoc, JsError> {
+    pub fn new(bytes: js_sys::Uint8Array, host: Host, letter: Option<bool>) -> Result<WordDoc, JsError> {
         let bytes = shared_bytes(&bytes);
-        let view = if bytes.is_empty() { WordView::blank() } else { WordView::open_arc(bytes).map_err(err)? };
+        let view = if bytes.is_empty() { WordView::blank(letter.unwrap_or(false)) } else { WordView::open_arc(bytes).map_err(err)? };
         Ok(WordDoc { view, host, matches: Vec::new(), drawn: Default::default(), progressive: false })
     }
 
@@ -848,15 +849,7 @@ impl WordDoc {
             Cmd::PageSetup { width_twips, height_twips, landscape, top, bottom, left, right } => {
                 use office_core::units::Emu;
                 v.set_page_setup(&move |s| {
-                    if let Some(w) = width_twips {
-                        s.page_width = Emu::from_twips(w);
-                    }
-                    if let Some(h) = height_twips {
-                        s.page_height = Emu::from_twips(h);
-                    }
-                    if let Some(l) = landscape {
-                        s.landscape = l;
-                    }
+                    s.set_paper(width_twips.map(Emu::from_twips), height_twips.map(Emu::from_twips), landscape);
                     if let Some(t) = top {
                         s.margin_top = Emu::from_twips(t);
                     }

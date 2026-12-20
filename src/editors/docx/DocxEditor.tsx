@@ -1227,16 +1227,13 @@ function PageSection() {
             { value: 'legal', label: 'US Legal' },
             { value: 'a5', label: 'A5' },
           ]}
-          onChange={(v) => {
-            const [w, h] = PAPER[v]
-            const landscape = pageSetup.orientation === 'landscape'
-            apply({ pageWidthTwips: landscape ? h : w, pageHeightTwips: landscape ? w : h, scope: 'document' })
-          }}
+          // Each section keeps its orientation (crates/office-word/src/sections.rs set_paper).
+          onChange={(v) => apply({ pageWidthTwips: PAPER[v][0], pageHeightTwips: PAPER[v][1], scope: 'document' })}
         />
         <Segmented
           value={pageSetup.orientation}
           disabled={!isEnabled}
-          onChange={(o) => apply({ orientation: o, pageWidthTwips: pageSetup.pageHeightTwips, pageHeightTwips: pageSetup.pageWidthTwips, scope: 'document' })}
+          onChange={(o) => o !== pageSetup.orientation && apply({ orientation: o, scope: 'document' })}
           options={[
             { value: 'portrait', label: 'Portrait' },
             { value: 'landscape', label: 'Landscape' },
