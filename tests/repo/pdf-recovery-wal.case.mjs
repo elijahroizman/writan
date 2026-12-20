@@ -233,3 +233,49 @@ test('replayPdfWal replays page, annotation, and form ops sequentially and handl
     console.warn = warnOrig
   }
 })
+
+test('ambiguous file annotations cannot be remapped or removed', async () => {
+  const box = { x: 10, y: 20, w: 30, h: 40 }
+  const annot = (id, x = box.x) => ({ id, type: 3, box: { ...box, x }, raw: { id, type: 3, contents: 'same' } })
+  const target = locatorForAnnot(annot('old-second'))
+  for (const x of [10, 10.25]) {
+    const list = [annot('fresh-first'), annot('fresh-second', x)]
+    const ids = new Map()
+    assert.equal(resolveAnnotLocator(list, target, ids), null)
+    assert.equal(ids.size, 0)
+    assert.equal(resolveAnnotLocator(list, { ...target, id: 'fresh-second' }, ids), list[1])
+    const calls = []
+    const engine = { async call(method) { calls.push(method); return list } }
+    const result = await replayPdfWal(engine, [{ key: 1 }], [JSON.stringify({ v: 1, ops: [{ t: 'removeAnnot', page: 0, target }] })])
+    assert.equal(result.failed, true)
+    assert.equal(result.applied, 0)
+    assert.deepEqual(calls, ['annotations'])
+  }
+})
+
+test('invalid operations stop replay without throwing or applying later edits', async () => {
+  const rotate = { t: 'rotate', pages: [0], turns: 1 }
+  const pages = [{ key: 1 }]
+  for (const op of [null, false, 1, 'rotate', [], {}, { t: 'unknown' }, { ...rotate, turns: null },
+    { t: 'removeAnnot', page: 0, target: {} }, { t: 'createAnnot', page: 0, annot: null },
+    { t: 'insertBlank', at: 1, width: 10 }, { t: 'deletePages', indices: [0, 0] }]) {
+    const calls = []
+    const engine = { async call(method) { calls.push(method); return pages } }
+    const result = await replayPdfWal(engine, pages, [JSON.stringify({ v: 1, ops: [rotate, op, rotate] })])
+    assert.deepEqual(result, { pages, applied: 1, failed: true })
+    assert.deepEqual(calls, ['rotate'])
+  }
+  const failed = await replayPdfWal({}, pages, ['{"v":1,"ops":[null]}'])
+  assert.deepEqual(failed, { pages, applied: 0, failed: true })
+})
+
+test('session annotation identity survives a journal drain but never crosses pages or files', () => {
+  const journal = new PdfRecoveryJournal()
+  assert.equal(journal.createdHere(10, 'file-note'), false)
+  journal.rememberCreated(10, 'note')
+  journal.reset()
+  assert.equal(journal.createdHere(10, 'note'), true)
+  assert.equal(journal.createdHere(11, 'note'), false)
+  journal.clearCache()
+  assert.equal(journal.createdHere(10, 'note'), false)
+})
