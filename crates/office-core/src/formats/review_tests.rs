@@ -108,70 +108,6 @@ fn omitted_word_grid_cells_do_not_shift_vertical_merges() {
     }
 }
 #[test]
-fn page_break_within_paragraph_splits_the_text_at_the_break() {
-    let mut d = Document::new(Kind::Word);
-    d.body = Body::Flow {
-        blocks: vec![Block::Paragraph(Paragraph {
-            content: vec![
-                Inline::Text(Run::new("before")),
-                Inline::Break { kind: BreakKind::Page, origin: Default::default() },
-                Inline::Text(Run::new("after")),
-            ],
-            ..Default::default()
-        })],
-    };
-    let out = crate::convert::to_kind(&d, Kind::Slides).unwrap();
-    if let Body::Slides { slides, .. } = &out.body {
-        assert_eq!(slides.len(), 2, "text on both sides of the break was placed together");
-        let text = |slide: &Slide| {
-            slide
-                .frames
-                .iter()
-                .filter_map(|f| {
-                    if let FrameContent::Shape { text: Some(body), .. } = &f.content {
-                        Some(body.paragraphs.iter().map(Paragraph::plain_text).collect::<Vec<_>>().join("\n"))
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
-        assert_eq!(text(&slides[0]), "before");
-        assert_eq!(text(&slides[1]), "after");
-    }
-}
-#[test]
-fn single_long_paragraph_gets_multiple_slides() {
-    let mut d = Document::new(Kind::Word);
-    d.body = Body::Flow {
-        blocks: vec![Block::Paragraph(Paragraph::text((0..100).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n")))],
-    };
-    let out = crate::convert::to_kind(&d, Kind::Slides).unwrap();
-    if let Body::Slides { slides, .. } = &out.body {
-        assert!(slides.len() > 1, "100 lines are clipped into one slide");
-        let mut lines = Vec::new();
-        for slide in slides {
-            for frame in &slide.frames {
-                if let FrameContent::Shape { text: Some(body), .. } = &frame.content {
-                    let height = frame.shape.xfrm.as_ref().unwrap().height.0;
-                    let needed = 2 * 91_440
-                        + body
-                            .paragraphs
-                            .iter()
-                            .map(|p| Emu::from_points(18.0 * 1.2 * (1 + p.plain_text().matches('\n').count()) as f64).0)
-                            .sum::<i64>();
-                    assert!(needed <= height, "text overflows its capped frame");
-                    for p in &body.paragraphs {
-                        lines.extend(p.plain_text().lines().map(str::to_string));
-                    }
-                }
-            }
-        }
-        assert_eq!(lines, (0..100).map(|i| format!("line {i}")).collect::<Vec<_>>());
-    }
-}
-#[test]
 fn tsv_hint_wins_when_data_contains_commas() {
     let d = crate::formats::csv::read(b"a,b\tc,d\ne,f\tg,h\n", "s", true).unwrap();
     assert_eq!(d.sheet_value(CellRef::new(0, 0)), Some(&Value::Text("a,b".into())), "TSV fields were split on commas");
@@ -249,23 +185,6 @@ fn iso_date_can_be_replaced_with_ordinary_text() {
     let out = save(&d, Kind::Sheets);
     let ws = out.xml("xl/worksheets/sheet1.xml").unwrap();
     assert_ne!(ws.root.descendant(ns::X, "c").unwrap().attr("t"), Some("d"), "ordinary text has been written as an invalid ISO date");
-}
-#[test]
-fn table_sheet_roundtrip_keeps_merged_extent() {
-    let mut t = Table::from_text(&[vec!["a".into(), "".into()], vec!["".into(), "".into()]], Emu(1000000));
-    t.rows[0].cells[0].col_span = 2;
-    t.rows[0].cells[0].row_span = 2;
-    for (r, c) in [(0, 1), (1, 0), (1, 1)] {
-        t.rows[r].cells[c].covered = true;
-    }
-    let s = crate::convert::table_to_sheet(&t, "Data");
-    let back = crate::convert::sheet_to_table(&s, Emu(1000000)).unwrap();
-    assert_eq!(back.columns.iter().map(|w| w.0).sum::<i64>(), 1000000);
-    assert_eq!(
-        (back.rows.len(), back.columns.len(), back.rows[0].cells[0].row_span, back.rows[0].cells[0].col_span),
-        (2, 2, 2, 2),
-        "merged extent clipped to nonempty cell bounds"
-    );
 }
 #[test]
 fn csv_filename_produces_a_legal_excel_sheet_name() {
@@ -467,16 +386,6 @@ fn new_word_picture_gets_a_free_id_beside_the_maximum() {
     used.sort_unstable();
     used.dedup();
     assert_eq!(used.len(), count);
-}
-
-#[test]
-fn sheet_to_table_includes_every_merge_even_without_values() {
-    let mut s = Sheet::new("S");
-    s.merges = vec![Range::parse("B2:C3").unwrap(), Range::parse("D4:F6").unwrap()];
-    let t = crate::convert::sheet_to_table(&s, Emu(6000)).unwrap();
-    assert_eq!((t.rows.len(), t.columns.len()), (6, 6));
-    assert_eq!((t.rows[3].cells[3].row_span, t.rows[3].cells[3].col_span), (3, 3));
-    assert_eq!(t.owner(5, 5), Some((3, 3)));
 }
 
 #[test]

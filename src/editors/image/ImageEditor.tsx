@@ -36,6 +36,8 @@ export default function ImageEditor({ tab, active }: EditorProps) {
     instance.current = viewer
     const unregister = registerEditor(tab.id, {
       getBytes: () => viewer.getBytes(),
+      pictureTarget: () => viewer.pictureTarget(),
+      encodePicture: (format) => viewer.encodePicture(format),
       find: () => {
         setFindFocus((n) => n + 1)
         if (findOpenNow.current) return

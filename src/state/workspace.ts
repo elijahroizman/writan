@@ -116,14 +116,16 @@ export interface EditorHandle {
   getBytes(): Promise<Uint8Array>
   /** CSV export from live values; `undefined` defers to the conversion worker. */
   exportCsv?(): Uint8Array | undefined
-  /** Markdown export from live values; `undefined` defers to the conversion worker. */
+  /** Markdown from live values, for Copy as Markdown; `undefined` defers to the conversion worker. */
   exportMarkdown?(): Uint8Array | undefined
   /** PDF export from the live document; `undefined` defers to the save-and-convert path. */
   exportSheetPdf?(name: string, signal?: AbortSignal): Promise<Uint8Array | undefined>
   /** Password used to unlock an encrypted PDF, if any. */
   getPassword?: () => string
-  /** UTF-8 text from the live document, without an Office save and re-open. */
-  plainText?(): Uint8Array | undefined
+  /** What a picture converts to: JPG, or PNG when it has see-through parts. Null when it's that already. */
+  pictureTarget?(): 'jpg' | 'png' | null
+  /** The picture, with its edits, as `format`. */
+  encodePicture?(format: 'jpg' | 'png'): Promise<Uint8Array>
   /** Print-layout snapshot for PDF export; other views use the saved document. */
   wordPdfSnapshot?(): WordPdfSnapshot | undefined
   /** Commit pending input before taking the save snapshot. */

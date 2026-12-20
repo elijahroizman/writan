@@ -21,7 +21,7 @@ import { Home } from './components/Home'
 import { recentItems } from './components/paletteItems'
 import { canShare } from './components/ShareButton'
 import { startFolderPalette } from './lib/folderFiles'
-import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind, usesOcr } from './lib/convertMeta'
+import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind } from './lib/convertMeta'
 import { Dialogs } from './components/Dialogs'
 import { FloatingMenuHost } from './components/FloatingMenu'
 import { TitleBar } from './components/TitleBar'
@@ -442,16 +442,6 @@ export async function runCommand(id: string) {
       }
       break
     }
-    case 'export-markdown': {
-      // A picture's Markdown needs OCR, which runs in the Convert dialog where it can be cancelled.
-      const active = ws.tabs.find((t) => t.id === ws.activeId)
-      if (active && usesOcr(active.kind, 'md')) useConvertDialog.getState().openConvert(active.id, 'md')
-      else {
-        const { convertAndDeliver } = await import('./lib/convert')
-        await convertAndDeliver(undefined, 'md', 'open')
-      }
-      break
-    }
     case 'export-pdf': {
       // Pictures opened together export as one PDF, a page each.
       const group = ws.tabs.find((t) => t.id === ws.activeId)?.group
@@ -719,9 +709,6 @@ export function commandAvailable(command: string) {
       return tab?.kind === 'pdf' || tab?.kind === 'image'
     case 'copy-markdown':
       return !!tab && canExportMarkdown(tab.kind)
-    case 'export-markdown':
-      // A picture's Markdown needs OCR, which runs from the Convert dialog where it can be cancelled.
-      return !!tab && !usesOcr(tab.kind, 'md') && targetsForKind(tab.kind).some((t) => t.format === 'md')
     case 'export-pdf':
       return !!tab && targetsForKind(tab.kind).some((t) => t.format === 'pdf')
     case 'bundle-pdf':

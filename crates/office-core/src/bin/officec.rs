@@ -2,7 +2,7 @@
 //!
 //!     officec inspect report.docx         the model as JSON
 //!     officec text deck.pptx              the document's text
-//!     officec convert data.xlsx data.csv  write it as another kind (by extension)
+//!     officec convert data.xlsx data.csv  a workbook as CSV, or CSV as a workbook (by extension)
 //!     officec save report.docx [out.docx] read and write it back, and say which parts changed
 //!     officec diff a.docx b.docx          which parts of two packages differ, and where
 //!

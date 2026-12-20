@@ -100,7 +100,7 @@ const ALL_SCENARIOS = [
   { name: 'Home Join click to focused code field', type: 'join', weight: 1, metrics: [ms('appMs', 20), ms('focusMs', 20), ...mem] },
   { name: 'first workspace commands after restore', type: 'restored-commands', weight: 2, metrics: [ms('historyMs', 20), ms('convertMs', 20), ms('focusMs', 20), ...mem] },
 
-  // Word: normal, equations, table typing, long, large paste, PDF & text exports
+  // Word: normal, equations, table typing, long, large paste, PDF export
   { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word document with equations', type: 'docx', file: 'equations-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word typing above a table', type: 'docx-typing', weight: 2, metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), ...mem] },
@@ -108,30 +108,27 @@ const ALL_SCENARIOS = [
   { name: 'long Word document, large paste', type: 'big-paste', weight: 2, metrics: [ms('pasteMs', 15), ...mt, ...mem] },
   { name: 'normal Word document to PDF', type: 'docx-pdf', file: 'normal-document.docx', weight: 1, metrics: [ms('exportMs', 20), ...mt, ...mem] },
   { name: 'edited Word document to PDF', type: 'docx-pdf', weight: 2, metrics: [ms('exportMs', 25), ...mt, ...mem] },
-  { name: 'edited Word document to text', type: 'office-text', weight: 1, metrics: [ms('exportMs', 12), ...mt, ...mem] },
 
   // Markdown: normal, equations, and long (open, live typing, preview, scroll, save, DOCX export)
   { name: 'short note', type: 'markdown', file: 'normal-notes.md', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 3, 1.35), ms('p99KeyMs', 8, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 8), ms('exportMs', 15), ...mt, ...mem] },
   { name: 'note with equations', type: 'markdown', file: 'equations-notes.md', weight: 2, metrics: [ms('firstPaintMs', 18), ms('mathPaintMs', 20), ms('medianKeyMs', 3, 1.35), ms('p99KeyMs', 8, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 8), ms('exportMs', 15), ...mt, ...mem] },
   { name: 'long note', type: 'markdown', weight: 3, metrics: [ms('firstPaintMs', 25), ms('medianKeyMs', 6, 1.35), ms('p99KeyMs', 12, 1.5), ms('medianPreviewMs', 14), ms('scrollMedianMs', 20, 1.35), ms('saveMs', 10), ms('exportMs', 20), ...mt, ...mem] },
 
-  // Spreadsheets: normal, large, formula cascades, PDF, Markdown, and CSV exports
+  // Spreadsheets: normal, large, formula cascades, PDF and CSV exports, and Copy as Markdown
   { name: 'normal workbook', type: 'xlsx', file: 'normal-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'large sheet', type: 'xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },
   { name: 'formula workbook', type: 'formula-xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 2), ms('localEditMedianMs', 2), ms('localEditP90Ms', 4, 1.35), ms('globalEditMedianMs', 6), ms('globalEditMaxMs', 12, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'edited workbook to PDF', type: 'xlsx-pdf', weight: 2, metrics: [ms('exportMs', 20), ...mt, ...mem] },
   { name: '2,000-row workbook to PDF', type: 'xlsx-pdf', file: 'print-sheet.xlsx', weight: 3, metrics: [ms('exportMs', 30), ...mt, ...mem] },
-  { name: 'edited workbook to Markdown', type: 'xlsx-markdown', weight: 1, metrics: [ms('exportMs', 12), ms('copyMs', 12), ...mt, ...mem] },
-  { name: 'large edited workbook to Markdown', type: 'xlsx-markdown', file: 'large-sheet.xlsx', weight: 2, metrics: [ms('exportMs', 20), ms('copyMs', 20), ...mt, ...mem] },
+  { name: 'edited workbook copied as Markdown', type: 'xlsx-markdown', weight: 1, metrics: [ms('copyMs', 12), ...mt, ...mem] },
+  { name: 'large edited workbook copied as Markdown', type: 'xlsx-markdown', file: 'large-sheet.xlsx', weight: 2, metrics: [ms('copyMs', 20), ...mt, ...mem] },
   { name: 'edited workbook to CSV', type: 'xlsx-csv', weight: 1, metrics: [ms('csvMs', 12), ...mt, ...mem] },
   { name: 'large edited workbook to CSV', type: 'xlsx-csv', file: 'large-sheet.xlsx', weight: 2, metrics: [ms('csvMs', 20), ...mt, ...mem] },
 
-  // Slides: normal, large, filmstrip jumps, and plain text exports
+  // Slides: normal, large, and filmstrip jumps
   { name: 'normal deck', type: 'pptx', file: 'normal-deck.pptx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'large deck', type: 'pptx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'jump to first and last slides', type: 'pptx-navigation', weight: 2, metrics: [ms('jumpMedianMs', 6), ...mem] },
-  { name: 'normal deck to text', type: 'office-text', file: 'normal-deck.pptx', weight: 1, metrics: [ms('exportMs', 12), ...mt, ...mem] },
-  { name: 'edited deck to text', type: 'office-text', file: 'large-deck.pptx', weight: 1, metrics: [ms('exportMs', 15), ...mt, ...mem] },
 
   // PDF viewer: open, search, scroll, copy, select, zoom, highlight/save/flatten, photo cache
   // In WebKit a search races the text the viewer reads in the background, so its time varies up

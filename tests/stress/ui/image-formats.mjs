@@ -274,16 +274,16 @@ try {
 
   // ── The Images viewer
   const expected = {
-    'gif.gif': ['GIF', 'Edit a PNG copy'],
-    'bmp.bmp': ['BMP', 'Edit a PNG copy'],
-    'icon.ico': ['ICO', 'Edit a PNG copy'],
-    'tiff.tif': ['TIFF', 'Edit a PNG copy'],
-    'avif.avif': ['AVIF', 'Edit a JPEG copy'],
-    'heic.heic': ['HEIC', 'Edit a JPEG copy'],
-    'svg.svg': ['SVG', 'Edit a PNG copy'],
-    'comment.svg': ['SVG', 'Edit a PNG copy'],
-    'emf.emf': ['EMF', 'Edit a PNG copy'],
-    'wmf.wmf': ['WMF', 'Edit a PNG copy'],
+    'gif.gif': ['GIF', 'Convert to JPG'],
+    'bmp.bmp': ['BMP', 'Convert to JPG'],
+    'icon.ico': ['ICO', 'Convert to JPG'],
+    'tiff.tif': ['TIFF', 'Convert to JPG'],
+    'avif.avif': ['AVIF', 'Convert to JPG'],
+    'heic.heic': ['HEIC', 'Convert to JPG'],
+    'svg.svg': ['SVG', 'Convert to JPG'],
+    'comment.svg': ['SVG', 'Convert to JPG'],
+    'emf.emf': ['EMF', 'Convert to PNG'],
+    'wmf.wmf': ['WMF', 'Convert to JPG'],
   }
   for (const [name, [label, edit]] of Object.entries(expected)) {
     await open(page, paths[name])
@@ -299,7 +299,11 @@ try {
     check(`${name}: the status names its format`, status.includes(`· ${label} ·`), status)
     check(`${name}: left half is red`, near(await colorOf(page, canvas, 0.2, 0.5), RED), JSON.stringify(await colorOf(page, canvas, 0.2, 0.5)))
     check(`${name}: right half is blue`, near(await colorOf(page, canvas, 0.8, 0.5), BLUE), JSON.stringify(await colorOf(page, canvas, 0.8, 0.5)))
-    const button = await page.locator(`${view} .img-text-btn`).textContent().catch(() => null)
+    // Labelled once the picture has been checked for see-through parts.
+    const button = await page
+      .waitForFunction(([sel, want]) => document.querySelector(sel)?.textContent === want, [`${view} .img-text-btn`, edit], { timeout: 5000 })
+      .then(() => edit)
+      .catch(() => page.locator(`${view} .img-text-btn`).textContent().catch(() => null))
     check(`${name}: opens for viewing, with "${edit}"`, button === edit, String(button))
     if (name === 'emf.emf') await shot(page, join(dir, 'viewer-emf.png'), `${view} .img-viewer`)
   }
@@ -309,15 +313,24 @@ try {
   })
   check('every picture opened as an image tab', drawn === Object.keys(expected).length, String(drawn))
 
-  // ── A photo with see-through parts is copied as a PNG. It's checked once the photo is shown.
+  // ── A picture with see-through parts converts to PNG, as JPG has none. It's checked once the picture is shown.
   const view = '.view[data-active="true"]'
   await open(page, paths['see-through.webp'])
   await page.waitForSelector(`${view} .img-picture`, { timeout: 20000 })
   const seeThrough = await page
-    .waitForFunction((sel) => document.querySelector(sel)?.textContent === 'Edit a PNG copy', `${view} .img-text-btn`, { timeout: 5000 })
-    .then(() => 'Edit a PNG copy')
+    .waitForFunction((sel) => document.querySelector(sel)?.textContent === 'Convert to PNG', `${view} .img-text-btn`, { timeout: 5000 })
+    .then(() => 'Convert to PNG')
     .catch(() => page.locator(`${view} .img-text-btn`).textContent())
-  check('a see-through WebP opens with "Edit a PNG copy"', seeThrough === 'Edit a PNG copy', String(seeThrough))
+  check('a see-through WebP opens with "Convert to PNG"', seeThrough === 'Convert to PNG', String(seeThrough))
+  const tabCount = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.length)
+  await page.locator(`${view} .img-text-btn`).click()
+  await page.waitForFunction((n) => window.__workspace.useWorkspace.getState().tabs.length > n, tabCount, { timeout: 10000 })
+  const copy = await page.evaluate(async () => {
+    const tab = window.__workspace.useWorkspace.getState().tabs.at(-1)
+    const bytes = tab.bytes ?? (await window.__workspace.getEditor(tab.id)?.getBytes())
+    return { name: tab.title, path: tab.path, png: !!bytes && bytes[0] === 0x89 && bytes[1] === 0x50 }
+  })
+  check('Convert to PNG opens an unsaved PNG copy', !copy.path?.includes('see-through.webp') && copy.png, JSON.stringify(copy))
 
   // ── A mark drawn on a PNG, undone and done again: undo shows the picture as it was underneath
   await open(page, paths['png.png'])

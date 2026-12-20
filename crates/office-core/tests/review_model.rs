@@ -13,14 +13,14 @@ fn word(xml: &str) -> Document {
 }
 
 #[test]
-fn empty_formatted_rows_convert_to_word_and_text() {
+fn empty_formatted_rows_convert_to_csv_and_text() {
     let mut doc = Document::new(Kind::Sheets);
     let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
     sheets[0].set(CellRef::new(0, 0), Value::Text("A".into()));
     sheets[0].rows.push(SheetRow { index: 9, ..Default::default() });
     let bytes = office_core::write(&doc, Kind::Sheets).unwrap();
     let parsed = office_core::read(&bytes, Some("test.xlsx")).unwrap();
-    office_core::write(&parsed, Kind::Word).unwrap();
+    assert!(office_core::write(&parsed, Kind::Word).is_err(), "a workbook doesn't become a Word document");
     office_core::write(&parsed, Kind::Csv).unwrap();
     let Body::Workbook { sheets } = &parsed.body else { unreachable!() };
     assert_eq!(sheets[0].to_text_rows().unwrap(), vec![vec!["A"]]);
