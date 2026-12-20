@@ -14,7 +14,7 @@ use std::rc::Rc;
 use office_core::model::{Body, CellRef, Document, SheetCell};
 use office_engine::{FxBuildHasher, FxHashMap};
 
-use crate::formula::{self, Expr, Op};
+use crate::formula::{Expr, Op};
 use crate::tables::Table;
 use crate::{cell_has_formula, CellKey, FxHashSet, SheetFormulas};
 
@@ -61,6 +61,9 @@ pub(crate) struct CalcEngine {
     /// Whether the static reference graph had any strongly connected component at build/update
     /// time (or `dynamic_count > 0`), meaning open/set_now must run dynamic cycle detection.
     may_have_cycles: bool,
+    /// Formulas that were due to be worked out again but kept the result stored in the file,
+    /// because they use something Writan can't work out or read a formula that does.
+    pub(crate) kept: FxHashSet<CellKey>,
 }
 
 impl CalcEngine {
@@ -91,6 +94,7 @@ impl CalcEngine {
             empty_results: FxHashSet::default(),
             unverified_zeros: FxHashSet::default(),
             may_have_cycles: false,
+            kept: FxHashSet::default(),
         };
         let mut uncached = Vec::new();
         let mut sheet_formulas: Vec<Vec<(u32, u32)>> = vec![Vec::new(); sheets.len()];
@@ -111,7 +115,7 @@ impl CalcEngine {
                         let expr = if let Some(cached) = parse_cache.get(text.as_ref()) {
                             Rc::clone(cached)
                         } else {
-                            let parsed = Rc::new(formula::parse(&text).unwrap_or_else(|_| Expr::Error("#NAME?".into())));
+                            let parsed = Rc::new(crate::parse_formula(&text));
                             if parse_cache.len() < 16_384 {
                                 parse_cache.insert(text.into_owned(), Rc::clone(&parsed));
                             }
@@ -146,6 +150,7 @@ impl CalcEngine {
             empty_results: FxHashSet::default(),
             unverified_zeros: FxHashSet::default(),
             may_have_cycles: false,
+            kept: FxHashSet::default(),
         }
     }
 
@@ -187,6 +192,7 @@ impl CalcEngine {
         self.always_dirty.remove(&key);
         self.empty_results.remove(&key);
         self.unverified_zeros.remove(&key);
+        self.kept.remove(&key);
         if let Some(old) = self.forward.remove(&key) {
             if old.dynamic_ref {
                 self.dynamic_count = self.dynamic_count.saturating_sub(1);
@@ -235,7 +241,7 @@ impl CalcEngine {
             let key = (sheet, at.row, at.col);
             match new_f {
                 Some(text) => {
-                    let expr = Rc::new(formula::parse(text).unwrap_or_else(|_| Expr::Error("#NAME?".into())));
+                    let expr = Rc::new(crate::parse_formula(text));
                     self.insert_formula(key, expr);
                     // Newly added/modified formula could introduce a cycle; conservative flag for set_now.
                     self.may_have_cycles = true;
@@ -324,16 +330,15 @@ impl CalcEngine {
             return Vec::new();
         }
 
-        let ev = crate::evaluate_subset(
-            doc,
-            now,
-            &self.parsed,
-            &dirty,
-            Some(&dirty_set),
-            Some(&self.empty_results),
-            Some(&self.unverified_zeros),
-            Some(&self.tables),
-        );
+        let known = crate::Known {
+            active_subset: Some(&dirty_set),
+            empty_results: Some(&self.empty_results),
+            unverified_zeros: Some(&self.unverified_zeros),
+            kept: Some(&self.kept),
+            tables: Some(&self.tables),
+            keep_stored: true,
+        };
+        let ev = crate::evaluate_subset(doc, now, &self.parsed, &dirty, known);
 
         // If any cycle was hit or previously circular cells may have changed topology,
         // verify with a full cached-AST pass so circular zeroing & reporting match 100%.
@@ -341,10 +346,16 @@ impl CalcEngine {
             return self.evaluate_all(doc, now);
         }
 
+        let kept: FxHashSet<CellKey> = ev.kept.iter().copied().collect();
         for k in &dirty {
-            self.empty_results.remove(k);
+            self.kept.remove(k);
+            // A kept formula's stored result is unchanged, and so is what it stands for.
+            if !kept.contains(k) {
+                self.empty_results.remove(k);
+            }
             self.unverified_zeros.remove(k);
         }
+        self.kept.extend(kept);
         for (k, is_empty) in ev.resolved_zeros {
             self.unverified_zeros.remove(&k);
             if is_empty {
@@ -365,9 +376,13 @@ impl CalcEngine {
         }
         let mut all_keys: Vec<CellKey> = self.parsed.keys().copied().collect();
         all_keys.sort_unstable();
-        let ev = crate::evaluate_subset(doc, now, &self.parsed, &all_keys, None, None, None, Some(&self.tables));
-        self.empty_results.clear();
+        let known = crate::Known { tables: Some(&self.tables), keep_stored: true, ..crate::Known::default() };
+        let ev = crate::evaluate_subset(doc, now, &self.parsed, &all_keys, known);
+        let kept: FxHashSet<CellKey> = ev.kept.iter().copied().collect();
+        // A kept formula's stored result is unchanged, and so is what it stands for.
+        self.empty_results.retain(|k| kept.contains(k));
         self.unverified_zeros.clear();
+        self.kept = kept;
         self.empty_results.extend(ev.empties);
         apply_results(doc, ev.results);
         ev.circular
@@ -379,16 +394,16 @@ impl CalcEngine {
             return 0;
         }
         let subset: FxHashSet<CellKey> = keys.iter().copied().collect();
-        let ev = crate::evaluate_subset(
-            doc,
-            now,
-            &self.parsed,
-            keys,
-            Some(&subset),
-            Some(&self.empty_results),
-            Some(&self.unverified_zeros),
-            Some(&self.tables),
-        );
+        let known = crate::Known {
+            active_subset: Some(&subset),
+            empty_results: Some(&self.empty_results),
+            unverified_zeros: Some(&self.unverified_zeros),
+            kept: Some(&self.kept),
+            tables: Some(&self.tables),
+            keep_stored: true,
+        };
+        let ev = crate::evaluate_subset(doc, now, &self.parsed, keys, known);
+        self.kept.extend(ev.kept.iter().copied());
         for k in keys {
             self.empty_results.remove(k);
             self.unverified_zeros.remove(k);
@@ -694,7 +709,8 @@ fn extract_deps(expr: &Expr, current_sheet: usize, sheet_names: &FxHashMap<Strin
                 }
             }
             Expr::Call(name, args) => {
-                if matches!(name.as_str(), "NOW" | "TODAY" | "RAND" | "RANDBETWEEN") {
+                // What a formula Writan can't read reads is unknown: it is worked out every time.
+                if matches!(name.as_str(), "NOW" | "TODAY" | "RAND" | "RANDBETWEEN" | crate::UNREADABLE) {
                     out.always_dirty = true;
                 } else if matches!(name.as_str(), "INDIRECT" | "OFFSET") {
                     out.always_dirty = true;

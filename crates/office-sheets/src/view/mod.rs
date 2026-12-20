@@ -240,7 +240,14 @@ pub struct CellInfo {
     /// The table the cell is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub table: Option<TableView>,
+    /// Its formula wasn't worked out again: it shows the result stored in the file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
 }
+
+/// The corner mark on a formula that kept the file's result: quiet, and readable on light and
+/// dark fills.
+const KEPT_MARK: &str = "#8a8f98";
 
 /// Excel's default font and size, when the style sheet says nothing.
 const DEFAULT_FONT: &str = "Calibri";
@@ -292,7 +299,7 @@ impl SheetsView {
         // With the clock known at open (see set_now), the static cycle pre-check and uncached
         // formula pass share one parsed AST graph, and formula-free workbooks skip evaluation.
         let (has_formulas, circular, calc) = crate::open_evaluate_with_engine(&mut doc, now);
-        SheetsView {
+        let mut view = SheetsView {
             doc,
             kind,
             measure: Measure::new(),
@@ -316,7 +323,9 @@ impl SheetsView {
             others_changed: false,
             replica: None,
             journal: None,
-        }
+        };
+        view.note_kept();
+        view
     }
 
     /// Whether the current values can be exported as they are: a Sheets workbook with no
@@ -456,7 +465,7 @@ impl SheetsView {
         self.circular = if calc.may_have_cycles() {
             let mut all_keys: Vec<crate::CellKey> = calc.parsed.keys().copied().collect();
             all_keys.sort_unstable();
-            crate::evaluate_parsed(&self.doc, self.now, &calc.parsed, &all_keys, Some(&calc.tables)).1
+            crate::evaluate_parsed(&self.doc, self.now, &calc.parsed, &all_keys, Some(&calc.tables))
         } else {
             Vec::new()
         };
@@ -486,6 +495,7 @@ impl SheetsView {
             let mut calc = self.calc.take().unwrap();
             let count = calc.evaluate_only(&mut self.doc, self.now, &uncached);
             self.calc = Some(calc);
+            self.note_kept();
             count > 0
         };
         if worked_out || zeroed {
@@ -571,6 +581,7 @@ impl SheetsView {
         self.has_formulas = calc.formula_count() > 0;
         self.circular = circular;
         self.calc = if self.has_formulas { Some(calc) } else { None };
+        self.note_kept();
     }
 
     /// Incrementally recalculates only formulas affected by `changed_cells` (plus volatiles/dynamic
@@ -592,6 +603,7 @@ impl SheetsView {
         self.has_formulas = calc.formula_count() > 0;
         self.circular = circular;
         self.calc = if self.has_formulas { Some(calc) } else { None };
+        self.note_kept();
     }
 
     pub fn doc(&self) -> &Document {
@@ -779,7 +791,8 @@ impl SheetsView {
             let r = crate::conditional::Rules::read(&self.doc, sheet, self.now);
             self.cf_cache.insert(sheet, r);
         }
-        let SheetsView { doc, measure, styles, cache, grids, cf_cache, .. } = self;
+        let SheetsView { doc, measure, styles, cache, grids, cf_cache, calc, .. } = self;
+        let kept = calc.as_ref().map(|c| &c.kept).filter(|k| !k.is_empty());
         let doc: &Document = doc;
         let rules = &cf_cache[&sheet];
         let grid = &grids[&sheet];
@@ -904,6 +917,20 @@ impl SheetsView {
                 items.push(Item::Rect { x: r(cx), y: r(cy), w: r(cw), h: r(ch), fill: Some(fill) });
             }
             borders_of(doc, f, cx, cy, cw, ch, &mut borders);
+            // A formula that kept the file's result: a small mark in the top-left corner.
+            if kept.is_some_and(|k| k.contains(&(sheet, at.row, at.col))) {
+                let size = 6.0f64.min(cw / 2.0).min(ch / 2.0);
+                items.push(Item::Path {
+                    x: r(cx),
+                    y: r(cy),
+                    d: format!("M0 0H{0}L0 {0}Z", r(size)),
+                    fill: Some(KEPT_MARK.into()),
+                    stroke: None,
+                    sw: 0.0,
+                    dash: "solid",
+                    ink: false,
+                });
+            }
             static EMPTY_VAL: Value = Value::Empty;
             let value = cell_ref.map(|c| &c.value).unwrap_or(&EMPTY_VAL);
             if value.is_empty() {
@@ -1256,6 +1283,21 @@ impl SheetsView {
             validation: rule.as_ref().map(|v| v.info(&self.doc, sheet, at, self.now)),
             validation_rule: rule.map(|v| v.spec(crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default())),
             table: self.table_at(sheet, at),
+            kept: self.kept(sheet, at),
+        }
+    }
+
+    /// Whether the formula at `at` was due to be worked out again but kept the result stored in
+    /// the file, because it uses something Writan can't work out or reads a formula that does.
+    pub fn kept(&self, sheet: usize, at: CellRef) -> bool {
+        self.calc.as_ref().is_some_and(|c| c.kept.contains(&(sheet, at.row, at.col)))
+    }
+
+    /// After a pass: a workbook with kept results asks Excel to work everything out on open. It
+    /// stays asked, as the results that were kept are in the file's history of this session.
+    fn note_kept(&mut self) {
+        if self.calc.as_ref().is_some_and(|c| !c.kept.is_empty()) && self.kind == Kind::Sheets {
+            crate::excel_mut(&mut self.doc).recalc_on_open = true;
         }
     }
 
