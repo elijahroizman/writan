@@ -743,9 +743,14 @@ impl<'a> Fonts<'a> {
             let FontSlot::Loaded(font) = &self.slots[cluster.font] else {
                 return false;
             };
+            // Read the TrueType bounds directly. Tracing each outline here dominates
+            // the cost of exporting long sheets with repeated letters and digits.
+            let Some(glyf) = font.face.tables().glyf else {
+                return false;
+            };
             let unit = cluster.size / f64::from(font.face.units_per_em());
             shaped.glyphs[cluster.glyphs.clone()].iter().all(|glyph| {
-                let Some(bounds) = font.face.glyph_bounding_box(glyph.gid) else {
+                let Some(bounds) = glyf.bbox(glyph.gid) else {
                     return false;
                 };
                 let gx = x + glyph.x * sx;
