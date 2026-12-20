@@ -14,6 +14,11 @@ const sections = ['# Notes\n\nThe first paragraph.\n']
 for (let i = 1; i <= 40; i++) sections.push(`## Section ${i}\n\nParagraph ${i} has some words to read.\n`)
 const original = sections.join('\n')
 writeFileSync(mdPath, original, 'utf8')
+// Over 5,000 words: past the main thread's limit, so its preview renders in the worker.
+const longPath = join(dir, 'long.md')
+const words = 'the quick brown fox jumps over a lazy dog while reading notes '.repeat(8).trim()
+const long = Array.from({ length: 60 }, (_, i) => `## Part ${i + 1}\n\n${words}.\n`).join('\n')
+writeFileSync(longPath, long, 'utf8')
 
 const { browser, context, page, logs } = await launch({
   // Autosave after 1 second, so a change typed in Read mode would reach the disk within the test.
@@ -34,6 +39,25 @@ const state = () =>
       focusInSource: !!active?.closest('.md-source'),
     }
   }, mdPath)
+
+/** Scrolls the active Edit source view so the line `text` sits near its top. */
+async function scrollSourceTo(text) {
+  // CodeMirror draws only the lines near the view, so scroll until the line is drawn.
+  await page.evaluate(async (text) => {
+    const scroller = document.querySelector('.view[data-active=true] .md-source .cm-scroller')
+    const find = () => [...scroller.querySelectorAll('.cm-line')].find((l) => l.textContent === text)
+    const lines = () => [...scroller.querySelectorAll('.cm-line')].map((l) => l.textContent)
+    for (let i = 0; i < 200 && !find(); i++) {
+      // Part numbers past the last one drawn are further down.
+      const shown = lines().map((t) => Number(/(\d+)$/.exec(t)?.[1])).filter((n) => n)
+      const want = Number(/(\d+)$/.exec(text)[1])
+      scroller.scrollTop += shown.length && Math.max(...shown) < want ? 400 : -400
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    }
+    scroller.scrollTop += find().getBoundingClientRect().top - scroller.getBoundingClientRect().top - 40
+  }, text)
+  await page.waitForTimeout(300)
+}
 
 const mode = () => page.evaluate(() => document.querySelector('.view[data-active=true] .md-split')?.className.match(/mode-(\w+)/)?.[1])
 const preview = '.view[data-active=true] .md-preview'
@@ -153,26 +177,16 @@ try {
 
   // ── 5. Edit views still edit and save, so the checks above could see a save.
   await page.keyboard.type('Typed. ')
-  await page.waitForTimeout(1800)
+  await page.waitForFunction((path) => window.__fake.writes.some((w) => w.path === path), mdPath, { timeout: 8000 }).catch(() => {})
   s = await state()
   check('typing in Edit with preview changes the note', s.text !== original && s.text.includes('Typed. '), JSON.stringify(s.text.slice(0, 60)))
   check('and autosaves it', s.writes > 0, JSON.stringify(s))
-  check('the cursor starts at the place you were reading', /Typed\. (## )?Section (29|30)|Section (29|30)[\s\S]{0,60}Typed\./.test(s.text) || s.text.indexOf('Typed. ') > s.text.indexOf('## Section 28'), JSON.stringify(s.text.slice(s.text.indexOf('Typed. ') - 30, s.text.indexOf('Typed. ') + 30)))
+  check('the cursor starts at the place you were reading', /Typed\. ## Section (29|30)\n/.test(s.text), JSON.stringify(s.text.slice(s.text.indexOf('Typed. ') - 30, s.text.indexOf('Typed. ') + 30)))
 
   // ── 6. Edit source to Read keeps the place too.
   await page.keyboard.press(`${mod}+Alt+3`)
   await page.waitForFunction(() => document.querySelector('.view[data-active=true] .md-split.mode-write'))
-  // CodeMirror draws only the lines near the view, so scroll up until Section 12 is drawn.
-  await page.evaluate(async () => {
-    const scroller = document.querySelector('.view[data-active=true] .md-source .cm-scroller')
-    const find = () => [...scroller.querySelectorAll('.cm-line')].find((l) => l.textContent === '## Section 12')
-    for (let i = 0; i < 40 && !find(); i++) {
-      scroller.scrollTop -= 300
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-    }
-    scroller.scrollTop += find().getBoundingClientRect().top - scroller.getBoundingClientRect().top - 40
-  })
-  await page.waitForTimeout(300)
+  await scrollSourceTo('## Section 12')
   await page.keyboard.press(`${mod}+Alt+1`)
   await page.waitForFunction(() => document.querySelector('.view[data-active=true] .md-split.mode-read'))
   await page.waitForTimeout(600)
@@ -180,6 +194,46 @@ try {
   check('Read opens the preview where the source was', back > -60 && back < 200, String(back))
   s = await state()
   check('and takes no typing again', !s.focusInSource, JSON.stringify(s.focusInSource))
+
+  // ── 7. The same on a long note whose preview renders in the worker, after an edit that moves
+  // everything down: the preview lands where the source is once the new render arrives.
+  await open(page, longPath)
+  // Writan's web view on macOS and Linux is WebKit, which doesn't keep the view in place when
+  // content grows above it. Chromium does, which would hide a late render, so turn that off.
+  await page.addStyleTag({ content: '.md-preview { overflow-anchor: none; }' })
+  await page.waitForSelector(`${preview} h2#part-60`)
+  // With the outline closed, Edit source doesn't render the preview, so Read renders it anew.
+  await page.evaluate(() => {
+    const ws = window.__workspace.useWorkspace.getState()
+    if (ws.leftOpen.md) ws.toggleLeft('md')
+  })
+  await page.keyboard.press(`${mod}+Alt+3`)
+  await page.waitForFunction(() => document.querySelector('.view[data-active=true] .md-split.mode-write'))
+  await page.waitForFunction(() => document.activeElement?.closest('.md-source'))
+  await page.keyboard.press(`${mod}+Home`)
+  await page.keyboard.insertText(Array.from({ length: 150 }, (_, i) => `Inserted line ${i + 1}.\n\n`).join(''))
+  await scrollSourceTo('## Part 40')
+  // A slow computer: the worker's render arrives a few frames after Read shows.
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage
+    let sent = 0
+    window.__restoreWorker = () => {
+      Worker.prototype.postMessage = post
+      return sent
+    }
+    Worker.prototype.postMessage = function (...args) {
+      sent++
+      setTimeout(() => post.apply(this, args), 300)
+    }
+  })
+  await page.keyboard.press(`${mod}+Alt+1`)
+  await page.waitForFunction(() => document.querySelector('.view[data-active=true] .md-split.mode-read'))
+  await page.waitForFunction(() => document.querySelector('.view[data-active=true] .md-preview')?.textContent.includes('Inserted line 150.'), null, { timeout: 15000 })
+  await page.waitForTimeout(800)
+  const renders = await page.evaluate(() => window.__restoreWorker())
+  const longBack = await page.$eval(`${preview} h2#part-40`, (h) => h.getBoundingClientRect().top - h.closest('.md-preview').getBoundingClientRect().top)
+  check('Read renders the long note in the worker', renders > 0, String(renders))
+  check('a long note opens in Read where the source was, after the worker renders', longBack > -60 && longBack < 200, String(longBack))
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }
