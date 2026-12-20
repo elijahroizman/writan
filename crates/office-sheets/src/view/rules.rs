@@ -93,13 +93,19 @@ impl SheetsView {
     fn change_rules(&mut self, sheet: usize, f: impl FnOnce(&mut Element) -> Result<(), &'static str>) -> Result<(), String> {
         self.editable_rules()?;
         let Some(s) = self.sheets().get(sheet) else { return Err("That sheet is gone".into()) };
-        let old = s.origin.get().cloned();
-        let mut root = old.clone().unwrap_or_else(new_worksheet);
+        let before_origin = s.origin.clone();
+        let size = s.size;
+        let old = before_origin.get();
+        let mut root = old.cloned().unwrap_or_else(new_worksheet);
         f(&mut root)?;
-        if old.as_ref() == Some(&root) {
+        if old == Some(&root) {
             return Ok(());
         }
-        self.change_sheet(sheet, |v| v.sheets_mut()[sheet].origin = Origin::new(root));
+        let before_sel = self.sel;
+        let after_origin = Origin::new(root);
+        self.sheets_mut()[sheet].origin = after_origin.clone();
+        self.changed(Some(sheet));
+        self.record(vec![CStep::SheetMeta { sheet, before_origin, after_origin, before_size: size, after_size: size }], before_sel);
         Ok(())
     }
 
