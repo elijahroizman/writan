@@ -121,6 +121,10 @@ export interface Match {
 export const matchIds = (m: Match): number[] => m.ids ?? Array.from({ length: m.count }, (_, i) => m.start + i)
 
 export interface PageTextStats {
+  /** The Word converter found a form field or TeX math font in the document. */
+  fixedLayout?: boolean
+  /** A scan that already has invisible, recognized words. */
+  ocrLayer?: boolean
   index: number
   charCount: number
   nonWhitespaceCount: number
@@ -214,13 +218,15 @@ export interface Api {
   pageTextStats(key: number): PageTextStats
   /** Statistics for the first of `keys` and as many after it as fit in a short time, in order: ask again for the rest. */
   pageTextStatsBatch(keys: number[]): PageTextStats[]
-  documentTextStats(): PageTextStats[]
+  documentTextStats(checkLayout?: boolean): PageTextStats[]
   /**
    * The page's text with its formatting, pictures and lines, for converting it to Word. With
    * `pictures`, it draws each picture, which changes what the page shows until it's opened
-   * again: only call it on a document opened for the conversion.
+   * again: only call it on a document opened for the conversion. With
+   * `positioned`, one transparent page drawing holds everything except the
+   * returned editable fragments.
    */
-  layout(key: number, pictures: boolean): PageLayout
+  layout(key: number, pictures: boolean, positioned?: boolean): PageLayout
   annotations(key: number): Annot[]
   createAnnotation(key: number, annot: PdfAnnotationObject, image: ArrayBuffer | null): string
   updateAnnotation(key: number, annot: PdfAnnotationObject): void

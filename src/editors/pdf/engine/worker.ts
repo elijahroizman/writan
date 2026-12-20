@@ -745,7 +745,7 @@ function withPageObjects(pagePtr: number, tp: number, g: PageGlyphs, [ox, oy, ax
   }
 }
 
-function statsForIndex(index: number, searchKey?: number): PageTextStats {
+function statsForIndex(index: number, searchKey?: number, checkLayout = false): PageTextStats {
   const pc = ctx().acquirePage(index)
   try {
     const tp = pc.getTextPage()
@@ -764,7 +764,9 @@ function statsForIndex(index: number, searchKey?: number): PageTextStats {
     // much of the page it takes up, which only matters on a page that is mostly a picture.
     const textCoverage = imageCoverage >= 0.3 && nonWhitespaceCount >= 10 ? textArea(tp, count, pc.pagePtr) : 0
     if (searchKey !== undefined) rememberForSearch(searchKey, pc, tp, count)
-    return { index, charCount: count, nonWhitespaceCount, imageCoverage, textCoverage }
+    const stats: PageTextStats = { index, charCount: count, nonWhitespaceCount, imageCoverage, textCoverage }
+    if (checkLayout) checkWordLayout(pc.pagePtr, stats)
+    return stats
   } finally {
     pc.release()
   }
@@ -857,10 +859,14 @@ function pageTextStatsBatch(keys: number[]): PageTextStats[] {
   return out
 }
 
-function documentTextStats(): PageTextStats[] {
+function documentTextStats(checkLayout = false): PageTextStats[] {
   const count = doc?.pages.length ?? 0
   const stats: PageTextStats[] = []
-  for (let i = 0; i < count; i++) stats.push(statsForIndex(i))
+  for (let i = 0; i < count; i++) {
+    const stat = statsForIndex(i, undefined, checkLayout)
+    stats.push(stat)
+    if (stat.ocrLayer) checkLayout = false
+  }
   return stats
 }
 
@@ -919,7 +925,55 @@ const KNOWN_FONTS: Record<string, string> = {
   lmmono: 'Courier New',
 }
 
+// TeX symbol fonts can return plausible but unrelated letters for operators.
+// Check the PDF name before it is replaced with the font's family or a substitute.
+function mathFont(base: string): boolean {
+  return /^(?:MT2(?:MI|SY|EX)|CM(?:MI|SY|EX|BSY|BMI)\d|MS[AB]M\d|EU(?:FM|RM|SY|EX)\d|LM(?:Math|MI|SY|EX)\d)/i.test(base.replace(/^[A-Z]{6}\+/, ''))
+}
+
+function hasWidget(pagePtr: number): boolean {
+  const count = mod.FPDFPage_GetAnnotCount(pagePtr)
+  for (let i = 0; i < count; i++) {
+    const annot = mod.FPDFPage_GetAnnot(pagePtr, i)
+    if (!annot) continue
+    try {
+      if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET) return true
+    } finally {
+      mod.FPDFPage_CloseAnnot(annot)
+    }
+  }
+  return false
+}
+
+function checkWordLayout(pagePtr: number, stats: PageTextStats) {
+  if (hasForms && hasWidget(pagePtr)) stats.fixedLayout = true
+  const seen = new Set<number>()
+  // A scan with an existing text layer can have enough words to skip OCR.
+  // Keep those words editable instead of drawing only the underlying image.
+  const checkTextLayer = (stats.nonWhitespaceCount >= 1500 ? pictureCoverage(pagePtr) : stats.imageCoverage) >= 0.3
+  const visit = (obj: number, depth: number) => {
+    const type = mod.FPDFPageObj_GetType(obj)
+    if (type === 5 && depth < 4) {
+      const n = mod.FPDFFormObj_CountObjects(obj)
+      for (let i = 0; i < n; i++) visit(mod.FPDFFormObj_GetObject(obj, i), depth + 1)
+    }
+    if (type !== 1) return
+    if (checkTextLayer && mod.FPDFTextObj_GetTextRenderMode(obj) === 3) stats.ocrLayer = true
+    if (stats.fixedLayout) return
+    const font = mod.FPDFTextObj_GetFont(obj)
+    if (!font || seen.has(font)) return
+    seen.add(font)
+    if (mathFont(fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len)))) stats.fixedLayout = true
+  }
+  const n = mod.FPDFPage_CountObjects(pagePtr)
+  for (let i = 0; i < n; i++) {
+    if (stats.ocrLayer || (stats.fixedLayout && !checkTextLayer)) break
+    visit(mod.FPDFPage_GetObject(pagePtr, i), 0)
+  }
+}
+
 interface FontStyle {
+  math?: boolean
   font?: string
   bold: boolean
   italic: boolean
@@ -964,7 +1018,22 @@ function fontName(read: (buf: number, len: number) => number): string {
   return ''
 }
 
-function textStyle(obj: number): FontStyle {
+// TeX also sets isolated operators and their indices in the body font.
+// Keep these small objects with the equation, without swallowing prose in
+// the same font or a paragraph that happens to contain an equals sign.
+function isMathOperator(obj: number, tp: number): boolean {
+  const buf = scratch(64)
+  try {
+    const n = mod.FPDFTextObj_GetText(obj, tp, buf, 64)
+    if (n < 4 || n > 64) return false
+    const text = mod.pdfium.UTF16ToString(buf)
+    return /[=+−×÷¯]/.test(text) && !/\p{L}/u.test(text)
+  } finally {
+    free(buf)
+  }
+}
+
+function textStyle(obj: number, positionedTextPage?: number): FontStyle {
   const mode = obj ? mod.FPDFTextObj_GetTextRenderMode(obj) : 0
   const invisible = mode === 3 || mode === 7
   const font = obj ? mod.FPDFTextObj_GetFont(obj) : 0
@@ -977,12 +1046,14 @@ function textStyle(obj: number): FontStyle {
   const anglePtr = scratch(4)
   const angle = mod.FPDFFont_GetItalicAngle(font, anglePtr) ? mod.pdfium.getValue(anglePtr, 'i32') : 0
   free(anglePtr)
-  const known = cleanFontName(base)
+  const tex = base.replace(/^[A-Z]{6}\+/, '').match(/^(cmr|cmbx|cmti|cmss|cmtt)\d+$/i)?.[1].toLowerCase()
+  const known = (tex && KNOWN_FONTS[tex]) || cleanFontName(base)
   return {
+    math: mathFont(base) || (tex === 'cmr' && positionedTextPage !== undefined && isMathOperator(obj, positionedTextPage)),
     font: (known && Object.values(KNOWN_FONTS).includes(known) ? known : cleanFontName(family)) ?? known,
     // Fill-and-stroke thickens the letters: how PDFs fake bold.
-    bold: weight >= 600 || BOLD_NAME.test(base) || BOLD_NAME.test(family) || (flags & (1 << 18)) !== 0 || mode === 2,
-    italic: ITALIC_NAME.test(base) || ITALIC_NAME.test(family) || (flags & 64) !== 0 || angle !== 0,
+    bold: tex === 'cmbx' || weight >= 600 || BOLD_NAME.test(base) || BOLD_NAME.test(family) || (flags & (1 << 18)) !== 0 || mode === 2,
+    italic: tex === 'cmti' || ITALIC_NAME.test(base) || ITALIC_NAME.test(family) || (flags & 64) !== 0 || angle !== 0,
     invisible,
   }
 }
@@ -1001,10 +1072,12 @@ function displayBox(p: PdfPageObject, l: number, b: number, r: number, t: number
 }
 
 /** A region of the page drawn on a transparent background, as RGBA pixels. */
-function renderRegion(pagePtr: number, r: Box, scale: number): { width: number; height: number; data: ArrayBuffer } {
+function renderRegion(pagePtr: number, r: Box, scale: number, wholePage = false): { width: number; height: number; data: ArrayBuffer } {
   const width = Math.max(1, Math.round(r.w * scale))
   const height = Math.max(1, Math.round(r.h * scale))
   const bitmap = mod.FPDFBitmap_Create(width, height, 1)
+  if (!bitmap) throw new Error('Couldn’t render the PDF artwork.')
+  const form = wholePage && hasForms ? openForm(pagePtr) : null
   const matrix = scratch(24)
   const clip = scratch(16)
   try {
@@ -1012,7 +1085,8 @@ function renderRegion(pagePtr: number, r: Box, scale: number): { width: number; 
     new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([scale, 0, 0, scale, -scale * r.x, -scale * r.y])
     new Float32Array(heap().HEAPF32.buffer, clip, 4).set([0, 0, width, height])
     // FPDF_REVERSE_BYTE_ORDER (RGBA) | FPDF_RENDER_LIMITEDIMAGECACHE
-    mod.FPDF_RenderPageBitmapWithMatrix(bitmap, pagePtr, matrix, clip, 0x10 | 0x200)
+    mod.FPDF_RenderPageBitmapWithMatrix(bitmap, pagePtr, matrix, clip, 0x10 | 0x200 | (wholePage ? 0x01 : 0))
+    if (form) mod.FPDF_FFLDraw(form.handle, bitmap, pagePtr, 0, 0, width, height, 0, 0x01 | 0x10)
     const stride = mod.FPDFBitmap_GetStride(bitmap)
     const src = mod.FPDFBitmap_GetBuffer(bitmap)
     const out = new Uint8Array(width * height * 4)
@@ -1020,6 +1094,7 @@ function renderRegion(pagePtr: number, r: Box, scale: number): { width: number; 
     for (let y = 0; y < height; y++) out.set(bytes.subarray(src + y * stride, src + y * stride + width * 4), y * width * 4)
     return { width, height, data: out.buffer }
   } finally {
+    form?.close()
     mod.FPDFBitmap_Destroy(bitmap)
     free(matrix)
     free(clip)
@@ -1043,7 +1118,7 @@ function isGrid(cells: LayoutFragment[]): boolean {
 /** Most pixels a picture is drawn with: about 24 MB of RGBA. */
 const MAX_PICTURE_PIXELS = 6_000_000
 
-async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
+async function layout(key: number, withPictures: boolean, positioned = false): Promise<PageLayout> {
   const p = page(key)
   const links = (await annotations(key).catch(() => [] as Annot[])).flatMap((a) => (a.link?.url ? [{ box: a.box, url: a.link.url }] : []))
   const pc = ctx().acquirePage(p.index)
@@ -1055,6 +1130,7 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
     const tp = pc.getTextPage()
     const count = mod.FPDFText_CountChars(tp)
     const styles = new Map<number, FontStyle>()
+    const editable = positioned ? new Set<number>() : null
     const fragments: PageLayout['fragments'] = []
     // Text reads upright on screen when it's turned back against the page's own turn (PDFium
     // measures the character's angle the other way round from the page's /Rotate).
@@ -1165,7 +1241,16 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
       if (!(size > 0) || size > thick * 3 || size < thick * 0.4) size = thick / 1.2
       const obj = mod.FPDFText_GetTextObject(tp, i)
       let style = styles.get(obj)
-      if (!style) styles.set(obj, (style = textStyle(obj)))
+      if (!style) styles.set(obj, (style = textStyle(obj, positioned ? tp : undefined)))
+      if (editable) {
+        // A formula can start in the middle of a line. Stop the editable
+        // fragment here so the next one gets its own position after the math.
+        if (!obj || style.math || style.invisible || !isUpright) {
+          flush()
+          continue
+        }
+        editable.add(obj)
+      }
       let color: string | undefined
       if (!style.invisible && mod.FPDFText_GetFillColor(tp, i, rgba, rgba + 4, rgba + 8, rgba + 12)) {
         const [cr, cg, cb] = [0, 4, 8].map((o) => mod.pdfium.getValue(rgba + o, 'i32') & 0xff)
@@ -1261,6 +1346,24 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
       realSpace = false
     }
     flush()
+
+    if (editable) {
+      // Turn off only the text being written as Word runs. Render everything
+      // else together so fractions, rules, diagrams and labels stay aligned.
+      const box = { x: 0, y: 0, w: p.size.width, h: p.size.height }
+      const scale = Math.min(3, 8192 / Math.max(box.w, box.h), Math.sqrt(MAX_PICTURE_PIXELS / Math.max(1, box.w * box.h)))
+      const hidden: number[] = []
+      try {
+        for (const obj of editable) {
+          if (!mod.FPDFPageObj_SetIsActive(obj, false)) throw new Error('Couldn’t separate the PDF text from its artwork.')
+          hidden.push(obj)
+        }
+        const pictures = [{ box, figure: true, ...renderRegion(pc.pagePtr, box, scale, true) }]
+        return { width: box.w, height: box.h, fragments, pictures, rules: [], boxes: [] }
+      } finally {
+        for (const obj of hidden) mod.FPDFPageObj_SetIsActive(obj, true)
+      }
+    }
 
     // Lines, boxes, pictures and drawings.
     const rules: LayoutRule[] = []

@@ -3,8 +3,8 @@
 // scans have their text recognized. The layout comes from PDFium (`layout` in the PDF worker),
 // and the document from the conversion worker (`crates/office-convert-wasm/src/pdf_docx.rs`).
 
-import { missingFont } from '../check/fonts'
-import { preloadFonts } from '../engine/host'
+import { missingFont, replacementFont } from '../check/fonts'
+import { host, preloadFonts } from '../engine/host'
 import { BASE_FONTS } from '../engine/preload'
 import { PdfEngine, Priority } from '../editors/pdf/engine/client'
 import type { LayoutPicture, PageInfo, PageLayout } from '../editors/pdf/engine/protocol'
@@ -54,7 +54,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
     const opened = await engine.call('open', [opts.pdfBytes.slice().buffer, opts.password ?? ''], { signal })
     const pages = opened.pages
     if (!pages.length) throw new Error('This PDF has no pages to convert.')
-    const stats = await engine.call('documentTextStats', [], { signal })
+    const stats = await engine.call('documentTextStats', [true], { signal })
     const scans = pages.map((_, i) => !!stats[i] && isScannedPage(stats[i])).map((scan, i) => (scan ? i : -1)).filter((i) => i >= 0)
 
     // Every page a scan: the recognizer's own reconstruction reads them best.
@@ -66,13 +66,15 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       return await ocrResultsToDocx(results, opts.title, { width: pages[0].width, height: pages[0].height }, signal)
     }
 
+    // Keep one layout throughout the document. Scanned pages need OCR.
+    const positioned = !scans.length && !stats.some((stat) => stat.ocrLayer) && stats.some((stat) => stat.fixedLayout)
     const out: PageOut[] = []
     const media: Uint8Array[] = []
     let offset = 0
     for (let i = 0; i < pages.length; i++) {
       signal?.throwIfAborted()
       onProgress?.(pages.length > 1 ? `Reading page ${i + 1} of ${pages.length}…` : 'Reading the page…')
-      const layout = await engine.call('layout', [pages[i].key, true], { signal, priority: Priority.action })
+      const layout = await engine.call('layout', [pages[i].key, true, positioned], { signal, priority: Priority.action })
       const pictures: PictureOut[] = []
       for (const picture of layout.pictures) {
         const encoded = await encodePicture(picture)
@@ -100,7 +102,8 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
     signal?.throwIfAborted()
 
     onProgress?.('Building Word document…')
-    await calibrateFontWidths(out)
+    if (positioned) await fitLines(out)
+    else await calibrateFontWidths(out)
     const blob = new Uint8Array(offset)
     let at = 0
     for (const bytes of media) {
@@ -108,7 +111,7 @@ export async function pdfToDocx(opts: PdfToDocxOptions): Promise<Uint8Array> {
       at += bytes.length
     }
     // The worker takes `blob`, which nothing here uses again.
-    return await pdfToDocxOffThread(JSON.stringify({ title: opts.title, pages: out }), blob, signal)
+    return await pdfToDocxOffThread(JSON.stringify({ title: opts.title, pages: out, positioned }), blob, signal)
   } finally {
     engine.destroy()
   }
@@ -130,6 +133,43 @@ function cssFamily(name?: string): string {
     return clean ? `"${clean}", "Liberation Serif", serif` : '"Liberation Serif", serif'
   }
   return clean ? `"${clean}", "Carlito", "Liberation Sans", sans-serif` : '"Carlito", "Liberation Sans", sans-serif'
+}
+
+/** Leave the space occupied by the next formula clear even with a substitute font. */
+async function fitLines(pages: PageOut[]) {
+  await preloadFonts(BASE_FONTS)
+  for (const page of pages) {
+    for (const frag of page.fragments) {
+      // Measure in the same units as the Word editor. Rounding a whole line down to
+      // the next half point can leave a conspicuous hole before an inline equation.
+      let width = 0
+      let spaces = 0
+      for (const span of frag.spans) {
+        // Name the substitute we measured. Otherwise another reader can choose
+        // a wider font, run past a tab stop and shift the rest of the page.
+        if (!span.font || missingFont(span.font)) span.font = replacementFont(span.font ?? '')
+        const font = `${span.italic ? 'italic ' : ''}${span.bold ? 'bold ' : ''}100px ${cssFamily(span.font)}`
+        span.size = Math.max(1, Math.round(span.size * 2) / 2)
+        width += host.width(font, span.text) * span.size / 100
+        spaces += (span.text.split(' ').length - 1) * host.width(font, ' ') * span.size / 100
+      }
+      if (!width || !frag.w) continue
+      const scale = frag.w / width
+      const spaceScale = spaces ? 1 + (frag.w - width) / spaces : 0
+      if (Math.abs(width - frag.w) < 0.6) continue
+      if (spaceScale >= 0.55 && spaceScale <= 1.45 && frag.spans.every((s) => !s.link)) {
+        // PDF justification varies the spaces. Keep the letters at the same size
+        // on adjacent lines, and make each adjusted space an ordinary Word run.
+        frag.spans = frag.spans.flatMap((span) =>
+          span.text.split(/( +)/).filter(Boolean).map((text) => ({
+            ...span, text, size: text.startsWith(' ') ? Math.round(span.size * spaceScale * 2) / 2 : span.size,
+          })),
+        )
+      } else {
+        for (const span of frag.spans) span.size = Math.max(1, Math.floor(span.size * Math.min(1.15, scale) * 2) / 2)
+      }
+    }
+  }
 }
 
 /**
@@ -275,6 +315,6 @@ async function encodePicture(picture: LayoutPicture): Promise<{ bytes: Uint8Arra
     canvas.getContext('2d')!.putImageData(image, 0, 0)
     blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.9))
   }
-  if (!blob) return null
+  if (!blob) throw new Error('Couldn’t encode a PDF picture.')
   return { bytes: new Uint8Array(await blob.arrayBuffer()), type: blob.type || type }
 }
