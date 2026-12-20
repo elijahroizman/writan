@@ -43,6 +43,7 @@ import { isCancelled, PdfEngine, Priority } from './engine/client'
 import { matchIds, type Annot, type Box, type DocMeta, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
 import { DocStore, drawBitmap } from './engine/store'
 import { History } from './history'
+import { encodeWalImage, locatorForAnnot, PdfRecoveryJournal, replayPdfWal } from './recoveryWal'
 import type { OcrProgress } from './ocr'
 import { isScannedPage, recognizePages, searchPageText } from './ocr'
 import { Outline, Thumbnails } from './Sidebar'
@@ -228,6 +229,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [, setHistoryVersion] = useState(0)
   const history = useRef(new History())
   const fieldsDirty = useRef(false)
+  const recoveredDirtyRef = useRef(false)
+  const walRef = useRef(new PdfRecoveryJournal())
+  const pdfRevisionRef = useRef(0)
+  const inFlightOpsRef = useRef(0)
+  const recoveryOpsRef = useRef(tab.recoveryOps)
+  recoveryOpsRef.current = tab.recoveryOps
+  const isDocDirty = () => history.current.dirty || fieldsDirty.current || recoveredDirtyRef.current
   /** Features already counted in this tab, so each counts once per document. */
   const counted = useRef(new Set<'pdf_form_fill' | 'pdf_sign' | 'ocr'>())
   const countOnce = (feature: 'pdf_form_fill' | 'pdf_sign' | 'ocr') => {
@@ -307,7 +315,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   }, [store, pageKeys])
 
   const refreshDirty = useCallback(() => {
-    markDirty(tab.id, history.current.dirty || fieldsDirty.current)
+    markDirty(tab.id, isDocDirty())
     setHistoryVersion((v) => v + 1)
   }, [markDirty, tab.id])
 
@@ -320,10 +328,33 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       try {
         const bytes = tab.bytes ?? new Uint8Array()
         const result = await s.engine.call('open', [bytes.slice().buffer, pw])
+        if (storeRef.current !== s) return
         if (result.pages.length === 0) throw new Error('This PDF has no pages.')
         passwordRef.current = pw
         setPassword(null)
-        s.setPages(result.pages)
+        history.current = new History()
+        fieldsDirty.current = false
+        recoveredDirtyRef.current = false
+        cleanBytes.current = null
+        lastWritten.current = null
+        walRef.current.reset()
+        walRef.current.clearCache()
+        pdfRevisionRef.current++
+        let openedPages = result.pages
+        const pendingOps = recoveryOpsRef.current
+        if (pendingOps?.length) {
+          const replay = await replayPdfWal(s.engine, openedPages, pendingOps)
+          if (storeRef.current !== s) return
+          openedPages = replay.pages
+          if (replay.applied > 0) {
+            recoveredDirtyRef.current = true
+            pdfRevisionRef.current++
+          }
+          if (replay.failed) walRef.current.invalidate()
+          else walRef.current.reset()
+          useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId, { keepBytes: true })
+        }
+        s.setPages(openedPages)
         setMeta(result.meta)
         setHasForm(result.hasForm)
         setStore(s)
@@ -337,7 +368,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         else setError(code === 3 || code === 2 ? 'The file is damaged or isn’t a PDF.' : (err as Error).message)
       }
     },
-    [tab.bytes],
+    [tab.id, tab.bytes, tab.loadId],
   )
 
   useEffect(() => {
@@ -353,6 +384,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       cancelled = true
       s?.destroy()
       storeRef.current = null
+      walRef.current.reset()
+      walRef.current.clearCache()
     }
   }, [openWith])
 
@@ -366,6 +399,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const queue = useRef(Promise.resolve())
   const [busy, setBusy] = useState(false)
   const run = useCallback((fn: () => Promise<void>) => {
+    inFlightOpsRef.current++
     const next = queue.current.then(async () => {
       setBusy(true)
       try {
@@ -373,6 +407,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       } catch (err) {
         if (!isCancelled(err)) await platform.showError(err instanceof Error ? err.message : String(err))
       } finally {
+        inFlightOpsRef.current = Math.max(0, inFlightOpsRef.current - 1)
         setBusy(false)
       }
     })
@@ -386,6 +421,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       run(async () => {
         await doIt()
         history.current.push({ undo, redo })
+        pdfRevisionRef.current++
         refreshDirty()
       }),
     [run, refreshDirty],
@@ -396,8 +432,22 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const touch = (key: number, highlight?: Box) => storeRef.current?.touch(indexOfKey(key), highlight)
   const setDocPages = (p: PageInfo[]) => storeRef.current!.setPages(p)
 
-  const undo = useCallback(() => run(async () => void (await history.current.undo(), refreshDirty())), [run, refreshDirty])
-  const redo = useCallback(() => run(async () => void (await history.current.redo(), refreshDirty())), [run, refreshDirty])
+  const undo = useCallback(
+    () =>
+      run(async () => {
+        if (await history.current.undo()) pdfRevisionRef.current++
+        refreshDirty()
+      }),
+    [run, refreshDirty],
+  )
+  const redo = useCallback(
+    () =>
+      run(async () => {
+        if (await history.current.redo()) pdfRevisionRef.current++
+        refreshDirty()
+      }),
+    [run, refreshDirty],
+  )
 
   // ── Page operations: in place in PDFium, so they're instant even on big files.
   const keyAt = (index: number) => storeRef.current!.pages[index].key
@@ -406,9 +456,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const rotatePage = (index: number, turns: number) => {
     const key = keyAt(index)
     const rotate = (t: number) => async () => {
+      const pageIdx = indexOfKey(key)
       const pages = await call((s) => s.engine.call('rotate', [[key], t]))
       viewer.current?.hold(indexOfKey(key))
       setDocPages(pages)
+      if (pageIdx >= 0) walRef.current.record({ t: 'rotate', pages: [pageIdx], turns: t })
+      else walRef.current.invalidate()
     }
     void perform(rotate(turns), rotate(-turns))
   }
@@ -417,29 +470,48 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     if (from === to || to < 0 || to >= pages.length) return
     const key = keyAt(from)
     const move = (at: number) => async () => {
+      const current = indexOfKey(key)
       setDocPages(await call((s) => s.engine.call('move', [key, at])))
+      if (current >= 0) walRef.current.record({ t: 'movePage', from: current, to: at })
+      else walRef.current.invalidate()
       goToKey(key)
     }
     void perform(move(to), move(from))
   }
 
   /** Add pages with `add` (which returns the new page list and where the new pages are); undo deletes them. */
-  const addPages = (add: () => Promise<{ pages: PageInfo[]; at: number; count: number }>) => {
+  const addPages = (add: () => Promise<{ pages: PageInfo[]; at: number; count: number; wal?: () => void }>) => {
     let added: number[] = []
     const doIt = async () => {
       const r = await add()
       setDocPages(r.pages)
       added = r.pages.slice(r.at, r.at + r.count).map((p) => p.key)
+      if (r.wal) r.wal()
+      else walRef.current.invalidate()
       goToKey(added[0])
     }
-    void perform(doIt, async () => setDocPages((await call((s) => s.engine.call('deletePages', [added]))).pages))
+    void perform(doIt, async () => {
+      const indices = added.map(indexOfKey).filter((i) => i >= 0).sort((a, b) => a - b)
+      setDocPages((await call((s) => s.engine.call('deletePages', [added]))).pages)
+      if (indices.length === added.length && indices.length > 0) walRef.current.record({ t: 'deletePages', indices })
+      else walRef.current.invalidate()
+    })
   }
 
   const duplicatePage = (index: number) => {
     const key = keyAt(index)
     addPages(async () => {
+      const pageIdx = indexOfKey(key)
       const p = await call((s) => s.engine.call('duplicate', [key]))
-      return { pages: p, at: p.findIndex((x) => x.key === key) + 1, count: 1 }
+      return {
+        pages: p,
+        at: p.findIndex((x) => x.key === key) + 1,
+        count: 1,
+        wal: () => {
+          if (pageIdx >= 0) walRef.current.record({ t: 'duplicatePage', page: pageIdx })
+          else walRef.current.invalidate()
+        },
+      }
     })
   }
 
@@ -449,7 +521,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       const ref = storeRef.current!.pages.find((p) => p.key === key)!
       const at = indexOfKey(key) + 1
       const [w, h] = ref.rotation % 2 ? [ref.height, ref.width] : [ref.width, ref.height]
-      return { pages: await call((s) => s.engine.call('insertBlank', [at, w, h])), at, count: 1 }
+      return {
+        pages: await call((s) => s.engine.call('insertBlank', [at, w, h])),
+        at,
+        count: 1,
+        wal: () => walRef.current.record({ t: 'insertBlank', at, width: w, height: h }),
+      }
     })
   }
 
@@ -471,13 +548,18 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     let keys = [keyAt(index)]
     let token = 0
     const doIt = async () => {
+      const indices = keys.map(indexOfKey).filter((i) => i >= 0).sort((a, b) => a - b)
       const r = await call((s) => s.engine.call('deletePages', [keys]))
       token = r.token
       setDocPages(r.pages)
+      if (indices.length === keys.length && indices.length > 0) walRef.current.record({ t: 'deletePages', indices })
+      else walRef.current.invalidate()
     }
     void perform(doIt, async () => {
       const restored = await call((s) => s.engine.call('restorePages', [token]))
       setDocPages(restored)
+      // Restored pages come from PDFium's in-memory trashDoc; fall back to full snapshot.
+      walRef.current.invalidate()
       // Restored pages are copies with new keys.
       keys = [restored[index].key]
       goToKey(keys[0])
@@ -526,9 +608,23 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const createAnnot = (key: number, annot: PdfAnnotationObject, image?: ArrayBuffer, select = false) => {
     let id = ''
     let token = 0
+    // Encode image before `engine.call` transfers/detaches the ArrayBuffer.
+    const imageB64 = encodeWalImage(image)
     return perform(
       async () => {
+        const pageIdx = indexOfKey(key)
         id = await call((s) => s.engine.call('createAnnotation', [key, annot, image ?? null], { priority: Priority.action }))
+        if (pageIdx < 0 || imageB64 === null) {
+          walRef.current.invalidate()
+        } else {
+          if (imageB64) walRef.current.rememberStampImage(id, imageB64)
+          walRef.current.record({
+            t: 'createAnnot',
+            page: pageIdx,
+            annot: { ...annot, id, pageIndex: pageIdx },
+            ...(imageB64 ? { imageB64 } : {}),
+          })
+        }
         const { origin, size } = annot.rect
         touch(key, annot.type === PdfAnnotationSubtype.HIGHLIGHT ? { ...origin, w: size.width, h: size.height } : undefined)
         if (select) {
@@ -537,11 +633,27 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         }
       },
       async () => {
-        token = await call((s) => s.engine.call('removeAnnotation', [key, { ...annot, id }]))
+        const pageIdx = indexOfKey(key)
+        const target = { ...annot, id, pageIndex: pageIdx }
+        token = await call((s) => s.engine.call('removeAnnotation', [key, target]))
+        if (pageIdx >= 0) walRef.current.record({ t: 'removeAnnot', page: pageIdx, target: locatorForAnnot(target) })
+        else walRef.current.invalidate()
         touch(key)
       },
       async () => {
+        const pageIdx = indexOfKey(key)
         id = await call((s) => s.engine.call('restoreAnnotation', [token]))
+        if (pageIdx < 0 || imageB64 === null) {
+          walRef.current.invalidate()
+        } else {
+          if (imageB64) walRef.current.rememberStampImage(id, imageB64)
+          walRef.current.record({
+            t: 'createAnnot',
+            page: pageIdx,
+            annot: { ...annot, id, pageIndex: pageIdx },
+            ...(imageB64 ? { imageB64 } : {}),
+          })
+        }
         touch(key)
       },
     )
@@ -557,22 +669,59 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       },
       update: (index, before, after) => {
         const key = keyAt(index)
-        const apply = (a: PdfAnnotationObject) => async () => {
-          await call((s) => s.engine.call('updateAnnotation', [key, a]))
+        const apply = (from: PdfAnnotationObject, to: PdfAnnotationObject) => async () => {
+          const pageIdx = indexOfKey(key)
+          await call((s) => s.engine.call('updateAnnotation', [key, to]))
+          if (pageIdx >= 0) {
+            walRef.current.record({
+              t: 'updateAnnot',
+              page: pageIdx,
+              target: locatorForAnnot(from),
+              annot: { ...to, pageIndex: pageIdx },
+            })
+          } else {
+            walRef.current.invalidate()
+          }
           touch(key)
         }
-        void perform(apply(after), apply(before))
+        void perform(apply(before, after), apply(after, before))
       },
       remove: (index, annot) => {
         const key = keyAt(index)
         let token = 0
+        let currentRaw = annot.raw
         setSelected(null)
         const remove = async () => {
-          token = await call((s) => s.engine.call('removeAnnotation', [key, annot.raw]))
+          const pageIdx = indexOfKey(key)
+          token = await call((s) => s.engine.call('removeAnnotation', [key, currentRaw]))
+          if (pageIdx >= 0) {
+            walRef.current.record({
+              t: 'removeAnnot',
+              page: pageIdx,
+              target: locatorForAnnot(currentRaw === annot.raw ? annot : currentRaw),
+            })
+          } else {
+            walRef.current.invalidate()
+          }
           touch(key)
         }
         void perform(remove, async () => {
-          await call((s) => s.engine.call('restoreAnnotation', [token]))
+          const pageIdx = indexOfKey(key)
+          const restoredId = await call((s) => s.engine.call('restoreAnnotation', [token]))
+          currentRaw = { ...currentRaw, id: restoredId, pageIndex: pageIdx }
+          if (pageIdx < 0) {
+            walRef.current.invalidate()
+          } else if (annot.type === PdfAnnotationSubtype.STAMP) {
+            const imageB64 = walRef.current.getStampImage(annot.id) ?? walRef.current.getStampImage(restoredId)
+            if (imageB64) {
+              walRef.current.rememberStampImage(restoredId, imageB64)
+              walRef.current.record({ t: 'createAnnot', page: pageIdx, annot: currentRaw, imageB64 })
+            } else {
+              walRef.current.invalidate()
+            }
+          } else {
+            walRef.current.record({ t: 'createAnnot', page: pageIdx, annot: currentRaw })
+          }
           touch(key)
         })
       },
@@ -580,7 +729,11 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         const key = keyAt(index)
         countOnce('pdf_form_fill')
         void run(async () => {
+          const pageIdx = indexOfKey(key)
           await call((s) => s.engine.call('setField', [key, annot.raw, value]))
+          if (pageIdx >= 0) walRef.current.record({ t: 'setField', page: pageIdx, target: locatorForAnnot(annot), value })
+          else walRef.current.invalidate()
+          pdfRevisionRef.current++
           fieldsDirty.current = true
           touch(key)
           refreshDirty()
@@ -925,7 +1078,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       commitInk()
       await queue.current
       // Transferring the saved buffer itself would detach the editor's clean copy.
-      const saved = !history.current.dirty && !fieldsDirty.current ? cleanBytes.current : null
+      const saved = !isDocDirty() ? cleanBytes.current : null
       const bytes = new Uint8Array(await call((s) => s.engine.call('flatten', [saved?.slice().buffer], { priority: Priority.action })))
       const path = await platform.pickSavePath(`${tab.title} (flattened)`, 'pdf')
       if (path) await platform.writeFile(path, bytes)
@@ -1172,7 +1325,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const saveBytes = async () => {
     // Rewriting an unchanged PDF breaks digital signatures and can alter unsupported content.
     // The clean bytes also cover repeated saves after an edit and undo back to the saved state.
-    if (!history.current.dirty && !fieldsDirty.current) {
+    if (!isDocDirty()) {
       return cleanBytes.current ?? tab.bytes ?? new Uint8Array()
     }
     return new Uint8Array(await call((s) => s.engine.call('save', [])))
@@ -1180,6 +1333,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   useEffect(
     () =>
       registerEditor(tab.id, {
+        getRevision: () => pdfRevisionRef.current,
+        takeRecoveryDelta: () => walRef.current.takeDelta(),
+        resetRecoveryJournal: () => walRef.current.reset(),
         getBytes: async () => {
           commitInk()
           ;(document.activeElement as HTMLElement | null)?.blur?.()
@@ -1193,7 +1349,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         // saving commits them (getBytes above) and would take the focus away mid-word.
         busy: () => {
           const focus = document.activeElement
-          return !!(inkRef.current && !inkRef.current.committing) || !!draftRef.current || (isEditable(focus) && !!stageRef.current?.contains(focus))
+          return inFlightOpsRef.current > 0 || !!(inkRef.current && !inkRef.current.committing) || !!draftRef.current || (isEditable(focus) && !!stageRef.current?.contains(focus))
         },
         markSaved: () => {
           const written = lastWritten.current
@@ -1201,6 +1357,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           cleanBytes.current = written && written !== tab.bytes ? written : null
           history.current.markSaved()
           fieldsDirty.current = false
+          recoveredDirtyRef.current = false
+          walRef.current.reset()
+          pdfRevisionRef.current++
           refreshDirty()
         },
         find: () => setFindOpen(true),
@@ -1257,7 +1416,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       setAwake(false)
       // With nothing unsaved, stop the engine too; it reopens the file when the tab is shown.
       const s = storeRef.current
-      if (s && store && !history.current.dirty && !fieldsDirty.current) {
+      if (s && store && !isDocDirty()) {
         history.current = new History()
         refreshDirty()
         s.engine.suspend(cleanBytes.current ?? tab.bytes ?? new Uint8Array(), passwordRef.current, (r) => s.reopened(r.pages))

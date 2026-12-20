@@ -187,7 +187,12 @@ const init =
           })
           mounted.observe(document, { childList: true, subtree: true })
         }
-      : () => localStorage.setItem('workspace.engineTiming', '1')
+      : type === 'pdf-recovery'
+        ? () => {
+            localStorage.setItem('workspace.engineTiming', '1')
+            localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 60, kinds: {} } }))
+          }
+        : () => localStorage.setItem('workspace.engineTiming', '1')
 const { browser, page, logs } = await launch({ tauri: true, init })
 if (type === 'restored-commands') {
   await page.addInitScript((paths) => {
@@ -883,6 +888,130 @@ try {
     const { scrollMT, ...rest } = stats
     const mainThread = summarizeMainThread({ open: openMT, scroll: scrollMT })
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, ...rest, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-recovery') {
+    // Performs repeated edits on a PDF and measures background crash-recovery worker stalls,
+    // IndexedDB write time, and bytes written across edits.
+    const file = target ?? `${root}generated/photo-document.pdf`
+    await page.evaluate(() => {
+      const rec = {
+        docsPuts: 0,
+        opsPuts: 0,
+        docsBytes: 0,
+        opsBytes: 0,
+        idbWriteMs: 0,
+        events: [],
+      }
+      window.__pdfRecoveryPerf = rec
+      const origPut = IDBObjectStore.prototype.put
+      IDBObjectStore.prototype.put = function (value, ...rest) {
+        const dbName = this.transaction?.db?.name
+        if (dbName === 'writan-recovery' || dbName === 'writan-recovery-wal') {
+          const started = performance.now()
+          const bytes = dbName === 'writan-recovery' ? (value?.bytes?.byteLength ?? 0) : (value?.op?.length ?? 0)
+          const tx = this.transaction
+          if (!tx.__pdfRecTracked) {
+            tx.__pdfRecTracked = true
+            tx.addEventListener('complete', () => {
+              const dt = performance.now() - started
+              rec.idbWriteMs += dt
+              rec.events.push({ db: dbName, bytes, ms: dt })
+            })
+          }
+          if (dbName === 'writan-recovery') {
+            rec.docsPuts++
+            rec.docsBytes += bytes
+          } else {
+            rec.opsPuts++
+            rec.opsBytes += bytes
+          }
+        }
+        return origPut.call(this, value, ...rest)
+      }
+    })
+
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"][data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+
+    await page.evaluate(() => {
+      const s = window.__workspace.useWorkspace.getState()
+      if (!s.rightOpen.pdf) s.toggleRight('pdf')
+      const eng = [...(window.__pdfEngines ?? [])][0]
+      const perf = window.__pdfRecoveryPerf
+      perf.saveCalls = 0
+      perf.saveWorkerMs = 0
+      if (eng) {
+        const origCall = eng.call.bind(eng)
+        eng.call = async (method, args, opts) => {
+          const t0 = performance.now()
+          const res = await origCall(method, args, opts)
+          if (method === 'save') {
+            perf.saveCalls++
+            perf.saveWorkerMs += performance.now() - t0
+          }
+          return res
+        }
+      }
+    })
+
+    const rotateBtn = page.getByRole('button', { name: 'Rotate right', exact: true })
+    await rotateBtn.waitFor({ state: 'visible', timeout: 10000 })
+    await resetProbe(page)
+
+    // Edit 1: establishes base snapshot (+ WAL op 1 on WAL builds, or full snapshot on main).
+    await rotateBtn.click()
+    await page.waitForFunction(
+      () => window.__pdfRecoveryPerf.docsPuts >= 1 && window.__pdfRecoveryPerf.events.some((e) => e.db === 'writan-recovery'),
+      null,
+      { timeout: 20000 },
+    )
+    await page.waitForTimeout(80)
+
+    const afterEdit1 = await page.evaluate(() => {
+      const p = window.__pdfRecoveryPerf
+      return {
+        puts: p.docsPuts + p.opsPuts,
+        events: p.events.length,
+        saveWorkerMs: p.saveWorkerMs,
+        idbWriteMs: p.idbWriteMs,
+        bytes: p.docsBytes + p.opsBytes,
+      }
+    })
+
+    // Edits 2 & 3: steady-state edits (WAL deltas only vs repeated full PDF serializations).
+    let prevEvents = afterEdit1.events
+    for (let edit = 2; edit <= 3; edit++) {
+      await rotateBtn.click()
+      await page.waitForFunction((n) => window.__pdfRecoveryPerf.events.length > n, prevEvents, { timeout: 20000 })
+      await page.waitForTimeout(80)
+      prevEvents = await page.evaluate(() => window.__pdfRecoveryPerf.events.length)
+    }
+    const recoveryMT = await finishProbe(page)
+
+    const stats = await page.evaluate((e1) => {
+      const p = window.__pdfRecoveryPerf
+      const totalBytes = p.docsBytes + p.opsBytes
+      const recoveryWorkMs = Math.round((p.saveWorkerMs + p.idbWriteMs) * 10) / 10
+      const steadyRecoveryMs = Math.round(((p.saveWorkerMs - e1.saveWorkerMs) + (p.idbWriteMs - e1.idbWriteMs)) * 10) / 10
+      return {
+        saveCalls: p.saveCalls,
+        saveWorkerMs: Math.round(p.saveWorkerMs * 10) / 10,
+        idbWriteMs: Math.round(p.idbWriteMs * 10) / 10,
+        recoveryWorkMs,
+        steadyRecoveryMs,
+        recoveryBytes: totalBytes,
+        steadyRecoveryBytes: totalBytes - e1.bytes,
+        docsPuts: p.docsPuts,
+        opsPuts: p.opsPuts,
+      }
+    }, afterEdit1)
+
+    const mainThread = summarizeMainThread({ open: openMT, recovery: recoveryMT })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, ...stats, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-zoom') {
     // Above the whole-page resolution, zoom stretches the old drawing until sharp tiles arrive.
