@@ -2053,6 +2053,8 @@ fn numeric_equality_agrees_with_cold_and_warm_indexes() {
         ("COUNTIFS(A1:A2,0.3)", Value::Number(1.0)),
         ("SUMIF(A1:A2,0.3,B1:B2)", Value::Number(7.0)),
         ("AVERAGEIF(A1:A2,0.3,B1:B2)", Value::Number(7.0)),
+        ("SUMIFS(B1:B2,A1:A2,0.3)", Value::Number(7.0)),
+        ("AVERAGEIFS(B1:B2,A1:A2,0.3)", Value::Number(7.0)),
         ("MATCH(0.3,A1:A2,0)", Value::Number(1.0)),
         ("VLOOKUP(0.3,A1:B2,2,FALSE)", Value::Number(7.0)),
         ("XLOOKUP(0.3,A1:A2,B1:B2)", Value::Number(7.0)),
