@@ -12,9 +12,11 @@ mod convert;
 mod ocr_docx;
 mod pdf_docx;
 
-pub use convert::{convert_document, to_markdown};
+pub use convert::{convert_document, notes_to_docx, to_markdown};
 #[doc(hidden)]
-pub use convert::{convert_inner, document_to_markdown, markdown_to_word, to_markdown_inner};
+pub use convert::{
+    convert_inner, document_to_markdown, markdown_to_word, markdown_to_word_with, notes_to_docx_inner, to_markdown_inner, MarkdownPicture,
+};
 #[doc(hidden)]
 pub use ocr_docx::ocr_document_to_docx;
 #[doc(hidden)]

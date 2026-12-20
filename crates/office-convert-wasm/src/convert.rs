@@ -5,12 +5,13 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use office_core::convert::to_kind;
+use office_core::drawing::{Color, Rgb};
 use office_core::markdown::{escape_pipe_cell, normalize_markdown, sheets_to_markdown};
 use office_core::model::{
-    Block, Body, BreakKind, Document, Frame, FrameContent, Inline, Kind, Link, ParaProps, Paragraph, Run, RunProps, Slide, Strike, Table,
-    Value,
+    Block, Body, BreakKind, Cell, Document, Frame, FrameContent, Image, Inline, Kind, LineSpacing, Link, Origin, ParaProps, Paragraph, Row,
+    Run, RunProps, Slide, Strike, Table, Value,
 };
-use office_core::units::{Emu, FontSize};
+use office_core::units::{Emu, FontSize, Percent};
 use office_core::xml::{ns, Element};
 use office_core::Compiler;
 use office_sheets::Sheets;
@@ -129,6 +130,36 @@ fn convert_inner_arc(bytes: Arc<[u8]>, name: &str, target: &str) -> office_core:
         return office_sheets::write_csv(&doc);
     }
     compiler().write(&doc, kind)
+}
+
+/// A Markdown or text note (`name` says which) as a Word document, with the pictures it shows.
+pub fn notes_to_docx_inner(bytes: &[u8], name: &str, pictures: &[MarkdownPicture]) -> office_core::Result<Vec<u8>> {
+    let text = String::from_utf8_lossy(bytes);
+    let doc = match ext_lower(name).as_str() {
+        "md" | "markdown" => markdown_to_word_with(&text, pictures),
+        _ => plain_text_to_word(&text),
+    };
+    compiler().write(&doc, Kind::Word)
+}
+
+/// [`notes_to_docx_inner`] for the conversion worker: `json` lists the pictures
+/// ([`MarkdownPicture`]), their bytes in `media` at the offsets it gives.
+#[wasm_bindgen(js_name = notesToDocx)]
+pub fn notes_to_docx(
+    bytes: &js_sys::Uint8Array,
+    name: &str,
+    json: &str,
+    media: &js_sys::Uint8Array,
+) -> Result<js_sys::Uint8Array, JsError> {
+    let mut pictures: Vec<MarkdownPicture> = serde_json::from_str(json).map_err(err)?;
+    let len = media.length() as usize;
+    for pic in &mut pictures {
+        if pic.offset.checked_add(pic.length).is_some_and(|end| end <= len) {
+            pic.bytes = shared_bytes(&media.subarray(pic.offset as u32, (pic.offset + pic.length) as u32));
+        }
+    }
+    let out = notes_to_docx_inner(&bytes.to_vec(), name, &pictures).map_err(err)?;
+    Ok(byte_array(&out))
 }
 
 pub fn to_markdown_inner(bytes: &[u8], name: &str) -> office_core::Result<String> {
@@ -984,16 +1015,72 @@ fn plain_text_to_word(text: &str) -> Document {
     doc
 }
 
+/// A picture a Markdown note shows, read by the app: `src` as the note writes it, the bytes as
+/// PNG, JPEG or GIF, and its size in pixels.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub struct MarkdownPicture {
+    pub src: String,
+    #[serde(rename = "type")]
+    pub content_type: String,
+    pub width: u32,
+    pub height: u32,
+    /// Where its bytes are in the media buffer handed over with the list.
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub length: usize,
+    #[serde(skip)]
+    pub bytes: Arc<[u8]>,
+}
+
+/// The width of an A4 page's text at Word's default margins: 6.27 in.
+const TEXT_WIDTH: Emu = Emu(5_731_510);
+/// One CSS pixel, as a picture is shown at 96 dpi.
+const PIXEL: i64 = 9_525;
+
 /// Converts Markdown text into a structured Word [`Document`] (headings, lists, code blocks,
 /// tables, blockquotes, and inline bold/italic/code/strikethrough/links).
 pub fn markdown_to_word(md: &str) -> Document {
+    markdown_to_word_with(md, &[])
+}
+
+/// As [`markdown_to_word`], with the pictures the note shows. Front matter becomes a table of
+/// its properties, as the note's Read view shows it; `---` a rule across the page; a code block a
+/// shaded box; a task a checkbox.
+pub fn markdown_to_word_with(md: &str, pictures: &[MarkdownPicture]) -> Document {
     let mut doc = Document::new(Kind::Word);
-    // Attach default Word styles so Heading1..Heading6 and lists serialize properly.
+    let mut pics: HashMap<&str, Image> = HashMap::new();
+    for pic in pictures {
+        if pic.bytes.is_empty() || pic.width == 0 || pic.height == 0 || pics.contains_key(pic.src.as_str()) {
+            continue;
+        }
+        let media = doc.add_media(&pic.content_type, pic.bytes.clone());
+        let (mut w, mut h) = (pic.width as i64 * PIXEL, pic.height as i64 * PIXEL);
+        if w > TEXT_WIDTH.0 {
+            h = h * TEXT_WIDTH.0 / w;
+            w = TEXT_WIDTH.0;
+        }
+        let name = format!("Picture {}", pics.len() + 1);
+        pics.insert(
+            &pic.src,
+            Image { media, width: Emu(w), height: Emu(h.max(PIXEL)), name, description: None, origin: Origin::default() },
+        );
+    }
     let mut blocks: Vec<Block> = Vec::new();
     let mut list_items: Vec<(usize, ListKind, u8)> = Vec::new();
 
     let owned_lines: Vec<String> = md.replace("\r\n", "\n").replace('\r', "\n").lines().map(String::from).collect();
     let mut i = 0;
+
+    // Front matter: YAML between `---` lines at the very top.
+    if owned_lines.first().is_some_and(|l| l.trim_start_matches('\u{feff}').trim_end() == "---") {
+        let end = owned_lines.iter().skip(1).position(|l| matches!(l.trim_end(), "---" | "..."));
+        // Otherwise the first line is a rule, and what's under it the note.
+        if let Some((end, rows)) = end.and_then(|end| Some((end, front_matter_rows(&owned_lines[1..=end])?))) {
+            blocks.push(Block::Table(properties_table(&rows)));
+            i = end + 2;
+        }
+    }
 
     while i < owned_lines.len() {
         let line = &owned_lines[i];
@@ -1007,37 +1094,36 @@ pub fn markdown_to_word(md: &str) -> Document {
         // Fenced code block.
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             let fence = if trimmed.starts_with("```") { "```" } else { "~~~" };
+            // Its lines have the fence's indent taken off, as a list item's code has. Only spaces
+            // and tabs, which are a byte each.
+            let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+            let mut code = Vec::new();
             i += 1;
             while i < owned_lines.len() && !owned_lines[i].trim().starts_with(fence) {
-                let run = Run::new(&owned_lines[i]).with_props(RunProps {
-                    font: Some("Consolas".into()),
-                    size: Some(FontSize(20)),
-                    ..Default::default()
-                });
-                blocks.push(Block::Paragraph(Paragraph { content: vec![Inline::Text(run)], ..Default::default() }));
+                let l = &owned_lines[i];
+                let cut = l.len() - l.trim_start_matches([' ', '\t']).len();
+                code.push(l[cut.min(indent)..].to_string());
                 i += 1;
             }
             if i < owned_lines.len() {
                 i += 1;
             }
+            blocks.push(Block::Table(code_box(&code)));
             continue;
         }
 
         // ATX Heading (# .. ######).
         if let Some((lvl, rest)) = parse_heading_line(trimmed) {
-            let mut p = parse_inline_markdown(rest);
+            let mut p = parse_inline_markdown(rest, &pics);
             p.props.style = Some(format!("Heading{lvl}"));
             blocks.push(Block::Paragraph(p));
             i += 1;
             continue;
         }
 
-        // Thematic break (---, ***, ___).
+        // Thematic break (---, ***, ___): a rule across the page.
         if is_thematic_break(trimmed) {
-            blocks.push(Block::Paragraph(Paragraph {
-                content: vec![Inline::Break { kind: BreakKind::Page, origin: Default::default() }],
-                ..Default::default()
-            }));
+            blocks.push(Block::Table(rule()));
             i += 1;
             continue;
         }
@@ -1054,9 +1140,13 @@ pub fn markdown_to_word(md: &str) -> Document {
             for r in &mut table_rows {
                 r.resize(cols, String::new());
             }
-            let mut t = Table::from_text(&table_rows, Emu(5_731_510));
-            if let Some(first) = t.rows.first_mut() {
-                first.header = true;
+            let mut t = Table::from_text(&table_rows, TEXT_WIDTH);
+            for (r, row) in t.rows.iter_mut().enumerate() {
+                row.header = r == 0;
+                // Cells keep their formatting, links and pictures.
+                for (cell, text) in row.cells.iter_mut().zip(&table_rows[r]) {
+                    cell.blocks = vec![Block::Paragraph(parse_inline_markdown(text, &pics))];
+                }
             }
             blocks.push(Block::Table(t));
             continue;
@@ -1064,7 +1154,7 @@ pub fn markdown_to_word(md: &str) -> Document {
 
         // Blockquote.
         if let Some(rest) = trimmed.strip_prefix('>') {
-            let mut p = parse_inline_markdown(rest.trim_start());
+            let mut p = parse_inline_markdown(rest.trim_start(), &pics);
             p.props.style = Some("Quote".into());
             p.props.indent_start = Some(Emu(457_200));
             blocks.push(Block::Paragraph(p));
@@ -1072,12 +1162,23 @@ pub fn markdown_to_word(md: &str) -> Document {
             continue;
         }
 
-        // List item (unordered or ordered).
+        // List item (unordered or ordered). A task is a checkbox instead of a bullet.
         if let Some((kind, level, rest)) = parse_list_line(line) {
-            let idx = blocks.len();
-            let p = parse_inline_markdown(rest);
-            blocks.push(Block::Paragraph(p));
-            list_items.push((idx, kind, level));
+            // ◻ and ⊠: the PDF's bundled fonts draw these, and not ☐ or ☑.
+            let task = match rest.get(..4) {
+                Some("[ ] ") => Some('\u{25FB}'),
+                Some("[x] " | "[X] ") => Some('\u{22A0}'),
+                _ => None,
+            };
+            if let (Some(mark), ListKind::Bullets) = (task, kind) {
+                let mut p = parse_inline_markdown(&format!("{mark} {}", &rest[4..]), &pics);
+                p.props.indent_start = Some(Emu(457_200 * (level as i64 + 1)));
+                p.props.space_after = Some(Emu(0));
+                blocks.push(Block::Paragraph(p));
+            } else {
+                list_items.push((blocks.len(), kind, level));
+                blocks.push(Block::Paragraph(parse_inline_markdown(rest, &pics)));
+            }
             i += 1;
             continue;
         }
@@ -1101,7 +1202,7 @@ pub fn markdown_to_word(md: &str) -> Document {
             para_lines.push(next.to_string());
             i += 1;
         }
-        blocks.push(Block::Paragraph(parse_inline_markdown(&para_lines.join(" "))));
+        blocks.push(Block::Paragraph(parse_inline_markdown(&para_lines.join(" "), &pics)));
     }
 
     if blocks.is_empty() {
@@ -1122,6 +1223,116 @@ pub fn markdown_to_word(md: &str) -> Document {
     }
 
     doc
+}
+
+/// Front matter's `key: value` lines, a list under a key joined with commas. None when a line
+/// isn't YAML of that shape, or there are none: then the `---` above them is a rule.
+fn front_matter_rows(lines: &[String]) -> Option<Vec<(String, String)>> {
+    fn unquote(v: &str) -> String {
+        let v = v.trim();
+        let v = v.strip_prefix('[').and_then(|v| v.strip_suffix(']')).unwrap_or(v);
+        v.split(',')
+            .map(|part| {
+                let part = part.trim();
+                part.strip_prefix('"')
+                    .and_then(|p| p.strip_suffix('"'))
+                    .or_else(|| part.strip_prefix('\'').and_then(|p| p.strip_suffix('\'')))
+                    .unwrap_or(part)
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+    let mut rows: Vec<(String, Vec<String>)> = Vec::new();
+    for line in lines {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let nested = line.starts_with([' ', '\t']) || t.starts_with("- ");
+        if !nested {
+            // A key is a word or a quoted name, as YAML has it.
+            let (key, value) = t.split_once(':')?;
+            let key = key.trim();
+            if key.is_empty() || (key.contains(char::is_whitespace) && !key.starts_with(['"', '\''])) {
+                return None;
+            }
+            let value = value.trim();
+            rows.push((key.to_string(), if value.is_empty() || value == "|" || value == ">" { Vec::new() } else { vec![unquote(value)] }));
+            continue;
+        }
+        rows.last_mut()?.1.push(unquote(t.strip_prefix("- ").unwrap_or(t)));
+    }
+    (!rows.is_empty()).then(|| rows.into_iter().map(|(k, v)| (k, v.join(", "))).collect())
+}
+
+/// A `w:tbl` with a thin border in `color` (hex) on each of `sides`, and none on the others.
+fn table_origin(sides: &[&str], color: &str) -> Origin {
+    let mut borders = Element::new(ns::W, "tblBorders");
+    for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
+        let el = Element::new(ns::W, side);
+        borders.push(if sides.contains(&side) {
+            el.with_attr(ns::W, "val", "single").with_attr(ns::W, "sz", "4").with_attr(ns::W, "space", "0").with_attr(ns::W, "color", color)
+        } else {
+            el.with_attr(ns::W, "val", "nil")
+        });
+    }
+    let pr = Element::new(ns::W, "tblPr")
+        .with_child(Element::new(ns::W, "tblW").with_attr(ns::W, "w", "0").with_attr(ns::W, "type", "auto"))
+        .with_child(borders);
+    Origin::new(Element::new(ns::W, "tbl").with_child(pr))
+}
+
+/// A paragraph with no space around it. `mark` sizes it when it's empty.
+fn tight(content: Vec<Inline>, mark: RunProps) -> Block {
+    let props = ParaProps {
+        space_before: Some(Emu(0)),
+        space_after: Some(Emu(0)),
+        line_spacing: Some(LineSpacing::Multiple(Percent(Percent::WHOLE))),
+        ..Default::default()
+    };
+    Block::Paragraph(Paragraph { props, content, mark: Some(Box::new(mark)), ..Default::default() })
+}
+
+fn one_cell(cell: Cell, origin: Origin) -> Table {
+    Table { columns: vec![TEXT_WIDTH], rows: vec![Row { cells: vec![cell], ..Default::default() }], style: None, origin }
+}
+
+/// A code block: its lines in a monospace font, in a shaded box.
+fn code_box(lines: &[String]) -> Table {
+    let font = RunProps { font: Some("Consolas".into()), size: Some(FontSize::from_points(9.5)), ..Default::default() };
+    let mut blocks: Vec<Block> = lines
+        .iter()
+        .map(|l| tight(if l.is_empty() { Vec::new() } else { vec![Inline::Text(Run::new(l).with_props(font.clone()))] }, font.clone()))
+        .collect();
+    if blocks.is_empty() {
+        blocks.push(tight(Vec::new(), font));
+    }
+    let cell = Cell { blocks, fill: Some(Color::rgb(Rgb(0xF3, 0xF4, 0xF6))), ..Default::default() };
+    one_cell(cell, table_origin(&[], "auto"))
+}
+
+/// `---`: a thin rule across the page.
+fn rule() -> Table {
+    let mark = RunProps { size: Some(FontSize::from_points(2.0)), ..Default::default() };
+    one_cell(Cell { blocks: vec![tight(Vec::new(), mark)], ..Default::default() }, table_origin(&["top"], "BFBFBF"))
+}
+
+/// Front matter as a table: each property's name, then its value.
+fn properties_table(rows: &[(String, String)]) -> Table {
+    let mut t = Table::from_text(&rows.iter().map(|(k, v)| vec![k.clone(), v.clone()]).collect::<Vec<_>>(), TEXT_WIDTH);
+    t.columns = vec![Emu(TEXT_WIDTH.0 * 3 / 10), Emu(TEXT_WIDTH.0 * 7 / 10)];
+    t.origin = table_origin(&["top", "bottom", "insideH"], "D9D9D9");
+    let grey = Color::rgb(Rgb(0x6B, 0x72, 0x80));
+    for row in &mut t.rows {
+        if let Some(Block::Paragraph(p)) = row.cells[0].blocks.first_mut() {
+            for inline in &mut p.content {
+                if let Inline::Text(run) = inline {
+                    run.props.color = Some(grey.clone());
+                }
+            }
+        }
+    }
+    t
 }
 
 fn parse_heading_line(line: &str) -> Option<(u8, &str)> {
@@ -1193,7 +1404,7 @@ fn parse_list_line(line: &str) -> Option<(ListKind, u8, &str)> {
     None
 }
 
-fn parse_inline_markdown(input: &str) -> Paragraph {
+fn parse_inline_markdown(input: &str, pics: &HashMap<&str, Image>) -> Paragraph {
     let mut content: Vec<Inline> = Vec::new();
     let mut plain = String::new();
     let bytes = input.as_bytes();
@@ -1214,6 +1425,32 @@ fn parse_inline_markdown(input: &str) -> Paragraph {
                 content.push(Inline::Text(Run::new(code).with_props(RunProps { font: Some("Consolas".into()), ..Default::default() })));
                 i += end + 2;
                 continue;
+            }
+        }
+        // Picture: ![alt](src "title"). One the app couldn't read shows its alt text.
+        if bytes[i] == b'!' && input[i + 1..].starts_with('[') {
+            if let Some(close_bracket) = input[i + 2..].find("](") {
+                let after_mid = i + 2 + close_bracket + 2;
+                if let Some(close_paren) = input[after_mid..].find(')') {
+                    flush_plain(&mut plain, &mut content);
+                    let alt = &input[i + 2..i + 2 + close_bracket];
+                    let target = input[after_mid..after_mid + close_paren].trim();
+                    let src = target.split_once([' ', '\t']).map_or(target, |(src, _)| src);
+                    let src = src.strip_prefix('<').and_then(|s| s.strip_suffix('>')).unwrap_or(src);
+                    match pics.get(src) {
+                        Some(image) => {
+                            let mut image = image.clone();
+                            image.description = (!alt.is_empty()).then(|| alt.to_string());
+                            content.push(Inline::Image(image));
+                        }
+                        None if !alt.is_empty() => {
+                            content.push(Inline::Text(Run::new(alt).with_props(RunProps { italic: Some(true), ..Default::default() })))
+                        }
+                        None => {}
+                    }
+                    i = after_mid + close_paren + 1;
+                    continue;
+                }
             }
         }
         // Link: [label](url)
@@ -1312,6 +1549,70 @@ mod tests {
         assert!(md_out.contains("- Clean output"), "{md_out}");
         assert!(md_out.contains("| Name | Value |"), "{md_out}");
         assert!(md_out.contains("| Alpha | 1 |"), "{md_out}");
+    }
+
+    #[test]
+    fn a_note_converts_without_page_breaks_and_keeps_its_front_matter_code_tasks_and_pictures() {
+        let md = "---\ntitle: Backups\ntags:\n  - restic\n  - nas\n---\n\n# Backups\n\n![Diagram](a/diagram.png)\n\n```sh\nrestic backup\n\n  --prune\n```\n\n---\n\n- [ ] Rotate keys\n- [x] Install\n- plain\n\n![Missing](gone.png)\n";
+        let png = Arc::<[u8]>::from(vec![1u8; 8]);
+        let pics = [MarkdownPicture {
+            src: "a/diagram.png".into(),
+            content_type: "image/png".into(),
+            width: 1200,
+            height: 600,
+            bytes: png,
+            ..Default::default()
+        }];
+        let doc = markdown_to_word_with(md, &pics);
+        let Body::Flow { blocks } = &doc.body else { panic!() };
+        let paragraphs = || blocks.iter().filter_map(|b| if let Block::Paragraph(p) = b { Some(p) } else { None });
+        // No `---` is a page break, and the front matter isn't text.
+        assert!(paragraphs().all(|p| !p.content.iter().any(|i| matches!(i, Inline::Break { kind: BreakKind::Page, .. }))));
+        assert!(paragraphs().all(|p| !p.plain_text().contains("title")));
+        // The front matter is a table of its properties, a list joined.
+        let Block::Table(props) = &blocks[0] else { panic!("{:?}", blocks[0]) };
+        let cells: Vec<Vec<String>> = props.rows.iter().map(|r| r.cells.iter().map(|c| c.plain_text()).collect()).collect();
+        assert_eq!(cells, [["title", "Backups"], ["tags", "restic, nas"]]);
+        // The picture is in the document, no wider than the page's text.
+        let image = paragraphs().flat_map(|p| &p.content).find_map(|i| if let Inline::Image(i) = i { Some(i) } else { None }).unwrap();
+        assert_eq!(image.width, TEXT_WIDTH);
+        assert_eq!(image.height, Emu(TEXT_WIDTH.0 / 2));
+        assert_eq!(image.description.as_deref(), Some("Diagram"));
+        assert!(doc.media(&image.media).is_some());
+        // A picture that couldn't be read shows its alt text, not "!Missing".
+        let text: Vec<String> = paragraphs().map(Paragraph::plain_text).collect();
+        assert!(text.contains(&"Missing".to_string()), "{text:?}");
+        // The code is a shaded box of 9.5 pt monospace lines, a blank one and indents kept.
+        let code =
+            blocks.iter().find_map(|b| if let Block::Table(t) = b { t.rows[0].cells[0].fill.as_ref().map(|_| t) } else { None }).unwrap();
+        let lines: Vec<String> =
+            code.rows[0].cells[0].blocks.iter().map(|b| if let Block::Paragraph(p) = b { p.plain_text() } else { String::new() }).collect();
+        assert_eq!(lines, ["restic backup", "", "  --prune"]);
+        let Block::Paragraph(first) = &code.rows[0].cells[0].blocks[0] else { panic!() };
+        assert!(first.runs().all(|r| r.props.size == Some(FontSize::from_points(9.5))));
+        // Tasks are checkboxes; a plain item is still a list item.
+        assert!(text.contains(&"\u{25FB} Rotate keys".to_string()) && text.contains(&"\u{22A0} Install".to_string()), "{text:?}");
+        // The written file opens again, and has the picture.
+        let docx = compiler().write(&doc, Kind::Word).unwrap();
+        let pkg = office_core::opc::Package::read(&docx).unwrap();
+        assert!(pkg.part_names().any(|n| n.starts_with("word/media/")));
+        assert!(!String::from_utf8_lossy(pkg.part("word/document.xml").unwrap()).contains(r#"w:sz w:val="0""#));
+    }
+
+    #[test]
+    fn a_rule_at_the_top_is_not_front_matter_and_odd_indents_do_not_panic() {
+        let doc = markdown_to_word("---\n\nIntro paragraph.\n\n---\n\nAfter.\n");
+        let Body::Flow { blocks } = &doc.body else { panic!() };
+        let text: Vec<String> =
+            blocks.iter().filter_map(|b| if let Block::Paragraph(p) = b { Some(p.plain_text()) } else { None }).collect();
+        assert_eq!(text, ["Intro paragraph.", "After."]);
+        assert_eq!(blocks.iter().filter(|b| matches!(b, Block::Table(_))).count(), 2, "two rules");
+        let doc = markdown_to_word(" ```\n\u{3000}x\n\tcode\n ```\n");
+        let Body::Flow { blocks } = &doc.body else { panic!() };
+        let Block::Table(code) = &blocks[0] else { panic!() };
+        let lines: Vec<String> =
+            code.rows[0].cells[0].blocks.iter().map(|b| if let Block::Paragraph(p) = b { p.plain_text() } else { String::new() }).collect();
+        assert_eq!(lines, ["\u{3000}x", "code"]);
     }
 
     #[test]

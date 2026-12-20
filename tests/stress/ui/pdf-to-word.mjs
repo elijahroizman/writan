@@ -154,8 +154,36 @@ try {
   assert.ok(text(richXml).includes('INTERNAL REVIEW'), 'Standalone rotated margin text is preserved')
   assert.ok(richMedia.length >= 2, `Expected standalone vector badge and bar chart images, got ${richMedia.length}`)
 
+  // A note with front matter, a picture, a code block, a rule and tasks exports on one page:
+  // no blank page or page of front matter, the code drawn at its size, and the picture in it.
+  const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC'
+  const note = await page.evaluate(async (md) => {
+    const { convert, PdfEngine, pdfText } = await window.__loadPdfOcrTestApi()
+    const ws = window.__workspace.useWorkspace.getState()
+    ws.openUnsaved(new TextEncoder().encode(md), 'Homelab.md')
+    const tab = window.__workspace.useWorkspace.getState().tabs.find((t) => t.title === 'Homelab')
+    const pdf = (await convert.convertTab(tab, 'pdf')).bytes
+    const docx = (await convert.convertTab(tab, 'docx')).bytes
+    await ws.closeTab(tab.id)
+    const engine = await PdfEngine.create()
+    try {
+      const { pages } = await engine.call('open', [pdf.slice().buffer, ''])
+      const glyphs = await engine.call('glyphs', [pages[0].key])
+      return { pages: pages.length, text: pdfText.textOf(pdfText.buildPageText(glyphs, [], pages[0].width, pages[0].height)), docx: Array.from(docx) }
+    } finally {
+      engine.destroy()
+    }
+  }, `---\ntitle: Homelab backups\ntags:\n  - restic\n---\n\n# Backups\n\n![Diagram](data:image/png;base64,${pixel})\n\n\`\`\`sh\n$ restic backup ~/notes\n\`\`\`\n\n---\n\n- [ ] Rotate the key\n`)
+  assert.equal(note.pages, 1, 'The note is one page, with no page for each ---')
+  assert.match(note.text, /title\s*Homelab backups[\s\S]*Backups[\s\S]*restic backup ~\/notes[\s\S]*Rotate the key/, 'Front matter, heading, code and task are on the page in order')
+  const noteZip = await JSZip.loadAsync(Buffer.from(note.docx))
+  const noteXml = await noteZip.file('word/document.xml').async('string')
+  assert.ok(Object.keys(noteZip.files).some((f) => f.startsWith('word/media/')), 'The picture is in the Word copy')
+  assert.doesNotMatch(noteXml, /<w:sz w:val="0"\/>/, 'No text is set at size 0')
+  assert.doesNotMatch(noteXml, /w:type="page"/, 'No --- is a page break')
+
   assert.ok(!logs.some((line) => line.startsWith('[pageerror]')), logs.join('\n'))
-  console.log('PASS PDF opens as an editable Word document')
+  console.log('PASS PDF opens as an editable Word document, and a note exports to PDF and Word')
 } finally {
   await browser.close()
 }
