@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -20,8 +20,39 @@ use sha2::{Digest, Sha256};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Manager, Runtime};
 
-/// Logs are read, changed and written back under this lock, so two saves can't lose a version.
-static LOCK: Mutex<()> = Mutex::new(());
+// Log edits and GC share this lock. While a writer prepares an object without the lock,
+// only operations on its log (and clearing all history) have to wait.
+static LOCK: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+static WRITE_DONE: Condvar = Condvar::new();
+
+fn lock_log(key: &str) -> MutexGuard<'static, HashSet<String>> {
+    let active = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    WRITE_DONE
+        .wait_while(active, |paths| paths.contains(key))
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+struct PendingWrite<'a>(&'a str);
+
+impl<'a> PendingWrite<'a> {
+    fn begin(key: &'a str, mut active: MutexGuard<'_, HashSet<String>>) -> Self {
+        active.insert(key.to_owned());
+        Self(key)
+    }
+}
+
+impl Drop for PendingWrite<'_> {
+    fn drop(&mut self) {
+        LOCK.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.0);
+        WRITE_DONE.notify_all();
+    }
+}
+
+// Cache at most this many logs, each with at most MAX_VERSIONS entries.
+// Large collections of named versions still participate in every scan.
+const MAX_CACHED_LOGS: usize = 1024;
 
 /// Per-log-file cache of referenced object hashes keyed by `(size, modified)` stamp so GC avoids
 /// re-reading and re-parsing unchanged log files on every save/delete.
@@ -33,12 +64,11 @@ struct CachedLogHashes {
 static LOG_HASH_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedLogHashes>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Reference-counted pins held by queued background `HistoryJob`s that skipped cloning bytes
-/// because the object already existed on disk. GC checks them under the same lock it deletes in.
+/// Queued saves and writers publishing an object before its log entry hold pins.
+/// GC checks them under the same lock it deletes in.
 static PINNED_HASHES: LazyLock<Mutex<HashMap<String, usize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// RAII guard preventing `collect_garbage` from removing an object referenced by a queued job.
 pub struct ObjectPin {
     hash: String,
 }
@@ -56,19 +86,18 @@ impl Drop for ObjectPin {
     }
 }
 
-/// If `hash` is already stored, pins it against GC until dropped.
-///
-/// Runs on every save, so it doesn't take `LOCK` (held while the history thread compresses and
-/// collects garbage). The pin goes in first: `collect_garbage` checks pins and deletes under the
-/// `PINNED_HASHES` lock, so an object that still exists after pinning stays until the pin drops.
-pub fn try_pin_existing_object(root: &Path, hash: &str) -> Option<ObjectPin> {
-    {
-        let mut pins = PINNED_HASHES.lock().unwrap_or_else(|e| e.into_inner());
-        *pins.entry(hash.to_string()).or_insert(0) += 1;
+fn pin_object(hash: &str) -> ObjectPin {
+    let mut pins = PINNED_HASHES.lock().unwrap_or_else(|e| e.into_inner());
+    *pins.entry(hash.to_owned()).or_insert(0) += 1;
+    ObjectPin {
+        hash: hash.to_owned(),
     }
-    let pin = ObjectPin {
-        hash: hash.to_string(),
-    };
+}
+
+/// Pin before checking existence. GC holds PINNED_HASHES through deletion, so an
+/// object that still exists after pinning stays until the pin drops.
+pub fn try_pin_existing_object(root: &Path, hash: &str) -> Option<ObjectPin> {
+    let pin = pin_object(hash);
     object_exists(root, hash).then_some(pin)
 }
 
@@ -132,6 +161,10 @@ fn worth_compressing(sample: &[u8]) -> bool {
 
 /// Whether zstd shrinks `sample` by at least `percent`.
 fn saves_at_least(sample: &[u8], percent: usize) -> bool {
+    #[cfg(test)]
+    if let Some(pause) = tests::ON_PROBE.take() {
+        pause();
+    }
     zstd::stream::encode_all(sample, ZSTD_LEVEL)
         .is_ok_and(|out| out.len() < sample.len().saturating_mul(100 - percent) / 100)
 }
@@ -318,6 +351,11 @@ fn read_log(root: &Path, file: &str) -> Log {
 fn write_log(root: &Path, log: &Log) -> std::io::Result<()> {
     let path = log_path(root, &log.path);
     fs::create_dir_all(path.parent().unwrap())?;
+    // A same-size rewrite can keep the same timestamp on coarse filesystems.
+    LOG_HASH_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&path);
     if log.versions.is_empty() {
         let _ = fs::remove_file(&path);
         return Ok(());
@@ -330,19 +368,28 @@ fn write_log(root: &Path, log: &Log) -> std::io::Result<()> {
     fs::rename(tmp, path)
 }
 
-/// Stores `bytes` under `hash` unless it's there.
+// Two files can produce the same object concurrently. Only publish complete files.
+fn publish_object(tmp: tempfile::NamedTempFile, path: &Path) -> std::io::Result<()> {
+    match tmp.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e.error),
+    }
+}
+
 fn store_object_with_hash(root: &Path, bytes: &[u8], hash: &str) -> std::io::Result<()> {
     let path = object_path(root, hash).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid object hash")
     })?;
-    if !path.exists() {
-        fs::create_dir_all(path.parent().unwrap())?;
-        let tmp = path.with_extension("tmp");
-        let encoded = encode_object(bytes);
-        fs::write(&tmp, encoded.as_deref().unwrap_or(bytes))?;
-        fs::rename(tmp, &path)?;
+    if path.exists() {
+        return Ok(());
     }
-    Ok(())
+    let parent = path.parent().unwrap();
+    fs::create_dir_all(parent)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let encoded = encode_object(bytes);
+    tmp.write_all(encoded.as_deref().unwrap_or(bytes))?;
+    publish_object(tmp, &path)
 }
 
 /// Streams `file` directly into content-addressed storage without buffering the full file in RAM.
@@ -352,7 +399,7 @@ fn store_file_object(
     root: &Path,
     file: &Path,
     min_saving: usize,
-) -> std::io::Result<(String, u64)> {
+) -> std::io::Result<(ObjectPin, u64)> {
     let mut input = fs::File::open(file)?;
     let objects_dir = root.join("objects");
     fs::create_dir_all(&objects_dir)?;
@@ -425,15 +472,12 @@ fn store_file_object(
     let dest = object_path(root, &hash).ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid object hash")
     })?;
+    let pin = pin_object(&hash);
     if !dest.exists() {
         fs::create_dir_all(dest.parent().unwrap())?;
-        if let Err(e) = tmp.persist_noclobber(&dest) {
-            if e.error.kind() != std::io::ErrorKind::AlreadyExists {
-                return Err(e.error);
-            }
-        }
+        publish_object(tmp, &dest)?;
     }
-    Ok((hash, total))
+    Ok((pin, total))
 }
 
 fn now_ms() -> u64 {
@@ -448,59 +492,61 @@ fn new_id(time: u64, hash: &str) -> String {
     format!("{time:x}-{prefix}")
 }
 
-/// Which versions to keep (newest first in, newest first out): see the module comment.
-pub(crate) fn thin(versions: Vec<Version>, now: u64) -> Vec<Version> {
-    let mut kept: Vec<Version> = Vec::new();
+#[cfg(test)]
+pub(crate) fn thin(mut versions: Vec<Version>, now: u64) -> Vec<Version> {
+    thin_in_place(&mut versions, now);
+    versions
+}
+
+/// Thin newest first, returning just the dropped hashes for garbage collection.
+fn thin_in_place(versions: &mut Vec<Version>, now: u64) -> Vec<String> {
+    let mut protected = 0;
     // The bucket of the last kept version, per age band, so each bucket keeps its newest.
     let mut last_bucket: Option<(u8, u64)> = None;
-    for v in versions {
-        let age = now.saturating_sub(v.time);
-        let bucket = if age < HOUR {
-            None
-        } else if age < DAY {
-            Some((1, v.time / (10 * MINUTE)))
-        } else if age < 30 * DAY {
-            Some((2, v.time / DAY))
-        } else {
-            Some((3, v.time / (7 * DAY)))
-        };
-        let keep =
-            v.label.is_some() || v.source != "save" || bucket.is_none() || bucket != last_bucket;
-        if keep {
+    let mut removed: Vec<_> = versions
+        .extract_if(.., |v| {
+            let age = now.saturating_sub(v.time);
+            let bucket = if age < HOUR {
+                None
+            } else if age < DAY {
+                Some((1, v.time / (10 * MINUTE)))
+            } else if age < 30 * DAY {
+                Some((2, v.time / DAY))
+            } else {
+                Some((3, v.time / (7 * DAY)))
+            };
+            let pinned = v.label.is_some() || v.source != "save";
+            if pinned {
+                protected += 1;
+            }
+            let drop_save = !pinned && bucket.is_some() && bucket == last_bucket;
             if bucket.is_some() {
                 last_bucket = bucket;
             }
-            kept.push(v);
-        }
-    }
-    // Over the limit, the oldest unnamed saves go first; then oldest unnamed outside changes
-    // beyond MAX_OUTSIDE_VERSIONS. Originals and user-labeled versions always stay.
-    while kept.len() > MAX_VERSIONS {
-        match kept
-            .iter()
-            .rposition(|v| v.label.is_none() && v.source == "save")
-        {
-            Some(i) => {
-                kept.remove(i);
-            }
-            None => break,
-        }
-    }
-    let mut unnamed_outside = kept
-        .iter()
-        .filter(|v| v.label.is_none() && v.source == "outside")
-        .count();
-    while unnamed_outside > MAX_OUTSIDE_VERSIONS {
-        let Some(i) = kept
-            .iter()
-            .rposition(|v| v.label.is_none() && v.source == "outside")
-        else {
-            break;
-        };
-        kept.remove(i);
-        unnamed_outside -= 1;
-    }
-    kept
+            drop_save
+        })
+        .map(|v| v.hash)
+        .collect();
+    // As before, apply the save limit before capping unnamed outside changes.
+    let save_limit = MAX_VERSIONS.saturating_sub(protected);
+    let mut saves = 0;
+    let mut outside = 0;
+    removed.extend(
+        versions
+            .extract_if(.., |v| match v.source.as_str() {
+                "save" if v.label.is_none() => {
+                    saves += 1;
+                    saves > save_limit
+                }
+                "outside" if v.label.is_none() => {
+                    outside += 1;
+                    outside > MAX_OUTSIDE_VERSIONS
+                }
+                _ => false,
+            })
+            .map(|v| v.hash),
+    );
+    removed
 }
 
 #[derive(Deserialize)]
@@ -519,40 +565,56 @@ fn collect_garbage(root: &Path, candidates: &[String]) {
         return;
     }
     let logs_dir = root.join("logs");
-    let mut used = HashSet::new();
+    let mut remaining: Vec<_> = candidates.iter().map(String::as_str).collect();
     let mut seen_paths = HashSet::new();
     let mut cache = LOG_HASH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Ok(entries) = fs::read_dir(&logs_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+    // If a log can't be checked, keep the candidates. A missing reference could lose data.
+    let Ok(entries) = fs::read_dir(&logs_dir) else {
+        return;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return };
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        if remaining.is_empty() {
+            // Still prune deleted logs, without reading any more hashes.
+            if cache.contains_key(&path) {
+                seen_paths.insert(path);
+            }
+            continue;
+        }
+        let cur_stamp = stamp(&path);
+        if let (Some(st), Some(cached)) = (cur_stamp, cache.get(&path)) {
+            if cached.stamp == st {
+                remaining.retain(|h| !cached.hashes.contains(*h));
+                seen_paths.insert(path);
                 continue;
             }
-            seen_paths.insert(path.clone());
-            let cur_stamp = stamp(&path);
-            if let (Some(st), Some(cached)) = (cur_stamp, cache.get(&path)) {
-                if cached.stamp == st {
-                    used.extend(cached.hashes.iter().cloned());
-                    continue;
-                }
-            }
-            if let Some(parsed) = fs::read(&path)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<LogHashesOnly>(&b).ok())
-            {
-                let hashes: HashSet<String> = parsed.versions.into_iter().map(|v| v.hash).collect();
-                used.extend(hashes.iter().cloned());
-                if let Some(st) = cur_stamp {
-                    cache.insert(path, CachedLogHashes { stamp: st, hashes });
-                }
+        }
+        let Some(parsed) = fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<LogHashesOnly>(&b).ok())
+        else {
+            return;
+        };
+        let cacheable = parsed.versions.len() <= MAX_VERSIONS;
+        let hashes: HashSet<String> = parsed.versions.into_iter().map(|v| v.hash).collect();
+        remaining.retain(|h| !hashes.contains(*h));
+        cache.remove(&path);
+        if let Some(stamp) = cur_stamp {
+            if cacheable && cache.len() < MAX_CACHED_LOGS {
+                cache.insert(path.clone(), CachedLogHashes { stamp, hashes });
+                seen_paths.insert(path);
             }
         }
     }
     cache.retain(|k, _| !k.starts_with(&logs_dir) || seen_paths.contains(k));
     drop(cache);
     let pins = PINNED_HASHES.lock().unwrap_or_else(|e| e.into_inner());
-    for hash in candidates {
-        if !used.contains(hash) && !pins.contains_key(hash) {
+    for hash in remaining {
+        if !pins.contains_key(hash) {
             if let Some(path) = object_path(root, hash) {
                 let _ = fs::remove_file(path);
             }
@@ -560,16 +622,14 @@ fn collect_garbage(root: &Path, candidates: &[String]) {
     }
 }
 
-fn replace_versions(root: &Path, mut log: Log, versions: Vec<Version>) -> std::io::Result<()> {
-    let removed: Vec<String> = log
-        .versions
-        .iter()
-        .filter(|v| !versions.iter().any(|k| k.hash == v.hash))
-        .map(|v| v.hash.clone())
-        .collect();
-    log.versions = versions;
-    write_log(root, &log)?;
-    collect_garbage(root, &removed);
+fn write_versions(root: &Path, log: &Log, mut removed: Vec<String>) -> std::io::Result<()> {
+    write_log(root, log)?;
+    if !removed.is_empty() {
+        // A later save may have reverted to the same bytes.
+        let kept: HashSet<_> = log.versions.iter().map(|v| v.hash.as_str()).collect();
+        removed.retain(|hash| !kept.contains(hash.as_str()));
+        collect_garbage(root, &removed);
+    }
     Ok(())
 }
 
@@ -578,14 +638,15 @@ fn replace_versions(root: &Path, mut log: Log, versions: Vec<Version>) -> std::i
 /// app, a sync service), so that change isn't lost either.
 pub fn remember_original(root: &Path, file: &Path) {
     let key = file.to_string_lossy();
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = lock_log(&key);
     let log = read_log(root, &key);
     if !log.versions.is_empty() && (log.disk.is_none() || log.disk == stamp(file)) {
         return;
     }
     // This runs before a first save, which waits for it: a large original is compressed only when
     // that writes much less (text, CSV), and is otherwise copied as it is.
-    let Ok((hash, size)) = store_file_object(root, file, MIN_SAVING_ON_SAVE) else {
+    let _pending = PendingWrite::begin(&key, guard);
+    let Ok((pin, size)) = store_file_object(root, file, MIN_SAVING_ON_SAVE) else {
         return;
     };
     let source = if log.versions.is_empty() {
@@ -593,7 +654,9 @@ pub fn remember_original(root: &Path, file: &Path) {
     } else {
         "outside"
     };
-    let _ = add_version_hashed(root, log, hash, size, source, None, file);
+    // The reservation kept this log unchanged while we streamed the file.
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = add_version_hashed(root, log, pin.hash.clone(), size, source, None, file);
 }
 
 /// A version just saved using a precomputed SHA-256 digest; `disk` is the stamp right after save.
@@ -608,21 +671,20 @@ pub fn record_with_hash_opt(
     disk: Option<Stamp>,
 ) -> std::io::Result<()> {
     let key = file.to_string_lossy();
-    // Compression stays under `LOCK`: the next save's `remember_original` and the history list
-    // must see this save once they get the lock. The probe keeps it short for files that don't
-    // compress.
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut log = read_log(root, &key);
-    log.disk = disk;
+    let _pending = PendingWrite::begin(&key, lock_log(&key));
+    let _pin = pin_object(&hash);
     if let Some(data) = bytes {
         store_object_with_hash(root, data, &hash)?;
     } else if !object_exists(root, &hash) {
         // Rare race where the object was GC'd between pre-check and worker execution: stream from disk.
-        let (disk_hash, _) = store_file_object(root, file, MIN_SAVING)?;
-        if disk_hash != hash {
+        let (disk_pin, _) = store_file_object(root, file, MIN_SAVING)?;
+        if disk_pin.hash != hash {
             return Ok(());
         }
     }
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut log = read_log(root, &key);
+    log.disk = disk;
     add_version_hashed(root, log, hash, size, "save", label, file)
 }
 
@@ -686,18 +748,21 @@ fn add_version_hashed(
         source: source.into(),
     };
     log.path = file.to_string_lossy().into_owned();
-    let mut versions = log.versions.clone();
-    versions.insert(0, version);
-    let versions = thin(versions, time);
-    replace_versions(root, log, versions)
+    log.versions.insert(0, version);
+    let removed = thin_in_place(&mut log.versions, time);
+    write_versions(root, &log, removed)
+}
+
+fn list_versions(root: &Path, path: &str) -> Vec<Version> {
+    let _guard = lock_log(path);
+    read_log(root, path).versions
 }
 
 /// A file's versions, newest first.
 #[tauri::command(async)]
 pub fn history_list<R: Runtime>(app: AppHandle<R>, path: String) -> Result<Vec<Version>, String> {
     let root = root(&app)?;
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(read_log(&root, &path).versions)
+    Ok(list_versions(&root, &path))
 }
 
 /// One version's bytes, as a raw response.
@@ -709,7 +774,7 @@ pub fn history_read<R: Runtime>(
 ) -> Result<Response, String> {
     let root = root(&app)?;
     let log = {
-        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock_log(&path);
         read_log(&root, &path)
     };
     let version = log
@@ -731,7 +796,7 @@ pub fn history_label<R: Runtime>(
     label: Option<String>,
 ) -> Result<(), String> {
     let root = root(&app)?;
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock_log(&path);
     let mut log = read_log(&root, &path);
     let version = log
         .versions
@@ -751,15 +816,14 @@ pub fn history_delete<R: Runtime>(
     id: String,
 ) -> Result<(), String> {
     let root = root(&app)?;
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let log = read_log(&root, &path);
-    let versions = log
+    let _guard = lock_log(&path);
+    let mut log = read_log(&root, &path);
+    let removed = log
         .versions
-        .iter()
-        .filter(|v| v.id != id)
-        .cloned()
+        .extract_if(.., |v| v.id == id)
+        .map(|v| v.hash)
         .collect();
-    replace_versions(&root, log, versions).map_err(|e| e.to_string())
+    write_versions(&root, &log, removed).map_err(|e| e.to_string())
 }
 
 /// How much space every file's history takes, in bytes.
@@ -785,14 +849,20 @@ pub fn history_usage<R: Runtime>(app: AppHandle<R>) -> Result<u64, String> {
 /// Forget every version of every file.
 #[tauri::command(async)]
 pub fn history_clear_all<R: Runtime>(app: AppHandle<R>) -> Result<(), String> {
-    let root = root(&app)?;
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_history(&root(&app)?)
+}
+
+fn clear_history(root: &Path) -> Result<(), String> {
+    let active = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = WRITE_DONE
+        .wait_while(active, |paths| !paths.is_empty())
+        .unwrap_or_else(|e| e.into_inner());
     let logs_dir = root.join("logs");
     LOG_HASH_CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .retain(|k, _| !k.starts_with(&logs_dir));
-    match fs::remove_dir_all(&root) {
+    match fs::remove_dir_all(root) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
         _ => Ok(()),
     }
@@ -806,6 +876,10 @@ pub fn history_root<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        pub(super) static ON_PROBE: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    }
 
     fn v(time: u64, label: Option<&str>) -> Version {
         Version {
@@ -971,16 +1045,15 @@ mod tests {
             let original = other.join(name);
             fs::write(&original, bytes).unwrap();
             let streamed_root = other.join("history");
-            let (streamed_hash, size) =
-                store_file_object(&streamed_root, &original, MIN_SAVING).unwrap();
+            let (pin, size) = store_file_object(&streamed_root, &original, MIN_SAVING).unwrap();
             assert_eq!(size, bytes.len() as u64);
-            let streamed = fs::read(object_path(&streamed_root, &streamed_hash).unwrap()).unwrap();
+            let streamed = fs::read(object_path(&streamed_root, &pin.hash).unwrap()).unwrap();
             assert_eq!(
                 streamed.starts_with(COMPRESSED_MAGIC),
                 compressed,
                 "{name} streamed"
             );
-            assert_eq!(&read_object(&streamed_root, &streamed_hash).unwrap(), bytes);
+            assert_eq!(&read_object(&streamed_root, &pin.hash).unwrap(), bytes);
         }
         let _ = fs::remove_dir_all(&root);
     }
@@ -1066,6 +1139,326 @@ mod tests {
     }
 
     #[test]
+    fn failed_writes_release_the_log_and_pin_before_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let file = root.join("missing");
+        let hash = sha256_hex(b"retry");
+        remember_original(root, &file);
+        assert!(record_with_hash_opt(root, &file, None, 5, hash.clone(), None, None).is_err());
+        assert!(!LOCK
+            .lock()
+            .unwrap()
+            .contains(file.to_string_lossy().as_ref()));
+        assert!(!PINNED_HASHES.lock().unwrap().contains_key(&hash));
+
+        fs::write(&file, b"retry").unwrap();
+        record_with_hash_opt(root, &file, None, 5, hash.clone(), None, stamp(&file)).unwrap();
+        assert_eq!(list_versions(root, &file.to_string_lossy())[0].hash, hash);
+        assert_eq!(read_object(root, &hash).unwrap(), b"retry");
+    }
+
+    #[test]
+    fn gc_prunes_deleted_logs_and_checks_uncached_logs_at_capacity() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let logs = root.join("logs");
+        fs::create_dir(&logs).unwrap();
+        for i in 0..=MAX_CACHED_LOGS {
+            fs::write(logs.join(format!("{i}.json")), br#"{"versions":[]}"#).unwrap();
+        }
+        let _guard = LOCK.lock().unwrap();
+        let missing = sha256_hex(b"missing");
+        collect_garbage(root, std::slice::from_ref(&missing));
+        let stale = {
+            let cache = LOG_HASH_CACHE.lock().unwrap();
+            assert_eq!(cache.len(), MAX_CACHED_LOGS);
+            cache.keys().find(|p| p.starts_with(&logs)).unwrap().clone()
+        };
+        fs::remove_file(&stale).unwrap();
+
+        let bytes = b"only the oversized log references this";
+        let hash = sha256_hex(bytes);
+        store_object_with_hash(root, bytes, &hash).unwrap();
+        let mut versions: Vec<_> = (0..=MAX_VERSIONS)
+            .map(|i| v(i as u64, Some("named")))
+            .collect();
+        versions[0].hash = hash.clone();
+        let path = log_path(root, "large");
+        write_log(
+            root,
+            &Log {
+                path: "large".into(),
+                versions,
+                disk: None,
+            },
+        )
+        .unwrap();
+        collect_garbage(root, &[hash.clone(), missing]);
+        assert!(object_exists(root, &hash));
+        {
+            let cache = LOG_HASH_CACHE.lock().unwrap();
+            assert!(!cache.contains_key(&stale));
+            assert!(!cache.contains_key(&path));
+            assert!(cache.len() <= MAX_CACHED_LOGS);
+        }
+        fs::remove_dir_all(&logs).unwrap();
+        fs::create_dir(&logs).unwrap();
+        collect_garbage(root, std::slice::from_ref(&hash));
+        assert!(!object_exists(root, &hash));
+        assert!(!LOG_HASH_CACHE
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|p| p.starts_with(&logs)));
+    }
+
+    #[test]
+    fn other_logs_can_be_read_during_compression_and_gc_cannot_delete_pending_objects() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        for original in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let file = root.join("large.csv");
+            let other = root.join("other");
+            record(root, &other, b"other", None, None).unwrap();
+            let bytes = b"invoice,2026,paid\n".repeat(60_000);
+            fs::write(&file, &bytes).unwrap();
+            let hash = sha256_hex(&bytes);
+            let key = file.to_string_lossy();
+            let (started, ready) = mpsc::channel();
+            let (resume, paused) = mpsc::channel();
+            let timeout = Duration::from_secs(10);
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(|| {
+                    ON_PROBE.set(Some(Box::new(move || {
+                        started.send(()).unwrap();
+                        paused.recv_timeout(timeout).unwrap();
+                    })));
+                    if original {
+                        remember_original(root, &file);
+                    } else {
+                        record(root, &file, &bytes, None, stamp(&file)).unwrap();
+                    }
+                });
+                ready.recv_timeout(timeout).unwrap();
+                assert_eq!(list_versions(root, &other.to_string_lossy()).len(), 1);
+                let reader = scope.spawn(|| list_versions(root, &key));
+                // Hold the commit lock to force GC between object publication and log update.
+                let active = LOCK.lock().unwrap();
+                assert!(active.contains(key.as_ref()));
+                resume.send(()).unwrap();
+                let start = Instant::now();
+                while !object_exists(root, &hash) {
+                    assert!(start.elapsed() < timeout);
+                    std::thread::yield_now();
+                }
+                collect_garbage(root, std::slice::from_ref(&hash));
+                assert_eq!(read_object(root, &hash).unwrap(), bytes);
+                drop(active);
+                writer.join().unwrap();
+                let versions = reader.join().unwrap();
+                assert_eq!(versions.len(), 1);
+                assert_eq!(
+                    versions[0].source,
+                    if original { "original" } else { "save" }
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn clearing_history_waits_for_a_writer_in_compression() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("history");
+        let file = dir.path().join("large.csv");
+        record(&root, &file, b"first", None, None).unwrap();
+
+        let timeout = Duration::from_secs(10);
+        let (started, ready) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let (clearing, entered) = mpsc::channel();
+        let (completed, done) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                ON_PROBE.set(Some(Box::new(move || {
+                    started.send(()).unwrap();
+                    paused.recv_timeout(timeout).unwrap();
+                })));
+                let bytes = b"invoice,2026,paid\n".repeat(60_000);
+                record(&root, &file, &bytes, None, None).unwrap();
+            });
+            ready.recv_timeout(timeout).unwrap();
+            scope.spawn(|| {
+                clearing.send(()).unwrap();
+                clear_history(&root).unwrap();
+                completed.send(()).unwrap();
+            });
+            entered.recv_timeout(timeout).unwrap();
+            assert_eq!(
+                done.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            assert!(log_path(&root, &file.to_string_lossy()).exists());
+            resume.send(()).unwrap();
+            writer.join().unwrap();
+            done.recv_timeout(timeout).unwrap();
+        });
+        assert!(!root.exists(), "the writer recreated history after clear");
+        record(&root, &file, b"fresh", None, None).unwrap();
+        let versions = list_versions(&root, &file.to_string_lossy());
+        assert_eq!(versions.len(), 1);
+        assert_eq!(read_object(&root, &versions[0].hash).unwrap(), b"fresh");
+    }
+
+    #[test]
+    fn concurrent_saves_share_complete_objects_and_keep_every_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let files = [root.join("a"), root.join("b")];
+        let data: Vec<_> = (0..12)
+            .map(|i| format!("row,{i},example\n").repeat(24_000))
+            .collect();
+        let hashes: Vec<_> = data.iter().map(|s| sha256_hex(s.as_bytes())).collect();
+        let start = std::sync::Barrier::new(5);
+        for file in &files {
+            fs::write(file, b"initial").unwrap();
+            remember_original(root, file);
+        }
+        std::thread::scope(|scope| {
+            for file in &files {
+                for part in data.chunks(6) {
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        for text in part {
+                            record(root, file, text.as_bytes(), None, None).unwrap();
+                        }
+                    });
+                }
+            }
+            start.wait();
+            for file in files.iter().cycle().take(24) {
+                remember_original(root, file);
+                let versions = list_versions(root, &file.to_string_lossy());
+                let _guard = LOCK.lock().unwrap();
+                collect_garbage(root, &hashes);
+                assert!(versions.iter().all(|v| object_exists(root, &v.hash)));
+            }
+        });
+        for file in &files {
+            let versions = list_versions(root, &file.to_string_lossy());
+            assert_eq!(versions.len(), data.len() + 1);
+            assert_eq!(versions.last().unwrap().source, "original");
+            for (hash, text) in hashes.iter().zip(&data) {
+                assert!(versions.iter().any(|v| v.hash == *hash));
+                assert_eq!(read_object(root, hash).unwrap(), text.as_bytes());
+            }
+        }
+        let objects = fs::read_dir(root.join("objects"))
+            .unwrap()
+            .map(|entry| fs::read_dir(entry.unwrap().path()).unwrap().count())
+            .sum::<usize>();
+        assert_eq!(objects, data.len() + 1);
+    }
+
+    // Run in isolation with --release --ignored --nocapture. Time native history work
+    // after the save path has computed the digest. Include lock waits in each sample.
+    #[test]
+    #[ignore = "native history benchmark"]
+    fn bench_concurrent_history() {
+        use std::sync::Barrier;
+        use std::time::{Duration, Instant};
+
+        fn median(samples: &mut [Duration]) -> Duration {
+            samples.sort_unstable();
+            samples[samples.len() / 2]
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // Only the log metadata is read during collection.
+        for i in 0..500 {
+            let log = Log {
+                path: format!("note-{i}"),
+                versions: (0..50).map(|j| v(i * 50 + j, None)).collect(),
+                disk: None,
+            };
+            write_log(root, &log).unwrap();
+        }
+        let orphan = sha256_hex(b"orphan");
+        collect_garbage(root, std::slice::from_ref(&orphan));
+
+        let mut saves = Vec::new();
+        let mut notes = Vec::new();
+        let mut lists = Vec::new();
+        let mut collections = Vec::new();
+        let mut csv = b"invoice,2026,paid\n".repeat(600_000);
+        let mut note = b"Notes for today\n".repeat(256);
+        for round in 0..51 {
+            note[0] = round;
+            let note_hash = sha256_hex(&note);
+            csv[0] = round;
+            let hash = sha256_hex(&csv);
+            store_object_with_hash(root, b"orphan", &orphan).unwrap();
+            let start = Barrier::new(4);
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(|| {
+                    start.wait();
+                    let t = Instant::now();
+                    record_with_hash(root, Path::new("large.csv"), &csv, hash, None, None).unwrap();
+                    t.elapsed()
+                });
+                let note_writer = scope.spawn(|| {
+                    start.wait();
+                    let t = Instant::now();
+                    record_with_hash(root, Path::new("short.md"), &note, note_hash, None, None)
+                        .unwrap();
+                    t.elapsed()
+                });
+                let gc = scope.spawn(|| {
+                    start.wait();
+                    let t = Instant::now();
+                    let _guard = LOCK.lock().unwrap();
+                    collect_garbage(root, std::slice::from_ref(&orphan));
+                    t.elapsed()
+                });
+                start.wait();
+                let t = Instant::now();
+                let versions = list_versions(root, "note-0");
+                lists.push(t.elapsed());
+                assert_eq!(versions.len(), 50);
+                saves.push(writer.join().unwrap());
+                notes.push(note_writer.join().unwrap());
+                collections.push(gc.join().unwrap());
+            });
+            assert!(!object_exists(root, &orphan));
+        }
+        assert_eq!(list_versions(root, "large.csv").len(), saves.len());
+        assert_eq!(list_versions(root, "short.md").len(), notes.len());
+        println!(
+            "51 concurrent trials, median CSV save {:?}, note save {:?}, list {:?}, GC {:?}",
+            median(&mut saves),
+            median(&mut notes),
+            median(&mut lists),
+            median(&mut collections)
+        );
+    }
+
+    fn delete_all(root: &Path, file: &Path) {
+        let key = file.to_string_lossy();
+        let _guard = lock_log(&key);
+        let mut log = read_log(root, &key);
+        let removed = log.versions.drain(..).map(|v| v.hash).collect();
+        write_versions(root, &log, removed).unwrap();
+    }
+
+    #[test]
     fn garbage_collection_respects_shared_objects_with_cache() {
         let root =
             std::env::temp_dir().join(format!("workspace-history-gc-{}", std::process::id()));
@@ -1085,19 +1478,18 @@ mod tests {
         let only_a_hash = sha256_hex(&only_a);
 
         // Delete all versions of file_a: only_a must be GC'd, shared must survive for file_b.
-        let log_a = read_log(&root, &file_a.to_string_lossy());
-        replace_versions(&root, log_a, Vec::new()).unwrap();
+        delete_all(&root, &file_a);
         assert!(!object_exists(&root, &only_a_hash));
         assert!(object_exists(&root, &shared_hash));
 
         // Pinning keeps an object alive across GC even after the last log drops it.
         let pin = try_pin_existing_object(&root, &shared_hash).expect("shared object should pin");
-        let log_b = read_log(&root, &file_b.to_string_lossy());
-        replace_versions(&root, log_b, Vec::new()).unwrap();
+        delete_all(&root, &file_b);
         assert!(object_exists(&root, &shared_hash));
         drop(pin);
 
         // Once unpinned, a subsequent GC reclaims it.
+        let _guard = LOCK.lock().unwrap();
         collect_garbage(&root, std::slice::from_ref(&shared_hash));
         assert!(!object_exists(&root, &shared_hash));
 
