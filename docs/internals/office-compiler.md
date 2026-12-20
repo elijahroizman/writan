@@ -15,7 +15,7 @@ See `crates/office-core/src/model/mod.rs` for `Document`, `Body`, `Raw` and `Ori
 
 ## Known gaps in the core
 
-- **Big workbooks:** streamed in batches (`xml::stream`), skipping untouched sheets on save; most remaining cost is batch XML tree allocation, which interning element names would reduce.
+- **Big workbooks:** read and written a row at a time (`xml::stream`, `formats/xlsx`), skipping untouched sheets on save. Plain cells, Excel's row attributes and the shared string table's existing entries never become XML trees; a cell the model can't hold whole (a rich inline string, a shared formula) still does.
 - **Excel phonetic guides (`rPh`):** preserved on unchanged strings, dropped when a string's text is edited.
 - **Word runs and hyperlinks:** runs split by a page break write back as separate runs; edited hyperlinks keep their original wrapper, while new ones default to `w:history="1"`.
 - **Characters XML can't hold:** control characters other than tab and line breaks are dropped in Word and PowerPoint text; Excel preserves them with `_xHHHH_`.

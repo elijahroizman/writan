@@ -4,10 +4,10 @@ use std::fmt::Write as _;
 use super::props::escape;
 use crate::drawing::Theme;
 use crate::formats::common::{names_parts, origin_as, put_if_changed, rel_attr, Out, PartCtx};
-use crate::model::{format_number, Baseline, Body, CellRef, Document, Kind, Range, Run, Sheet, SheetCell, Value};
+use crate::model::{format_number, Baseline, Body, CellRef, Document, Kind, Range, Run, Sheet, SheetCell, SheetRow, Value};
 use crate::opc::content_types::types;
 use crate::opc::{rels::kind, Package};
-use crate::xml::{ns, Attr, Element, Node, XmlDoc};
+use crate::xml::{ns, stream, Attr, Element, Node, XmlDoc};
 use crate::{Error, Result};
 
 /// The children of `worksheet`, in schema order.
@@ -56,7 +56,8 @@ const WORKSHEET: &[&[&str]] = &[
 /// The shared string table being built: each distinct string once, in first-use order.
 #[derive(Default)]
 struct Strings {
-    items: Vec<Element>,
+    /// Each string's value: the workbook's own table's, then the new ones.
+    values: Vec<Value>,
     plain: HashMap<std::sync::Arc<str>, usize>,
     rich: HashMap<String, usize>,
     uses: usize,
@@ -74,22 +75,22 @@ pub(super) fn string_key(value: &Value) -> String {
 
 impl Strings {
     /// Starts from the table the workbook has, as it is, so strings keep their numbers and
-    /// cells that didn't change don't either.
-    fn from_table(items: Vec<Element>) -> Strings {
-        let mut s = Strings::default();
-        for si in items {
-            let idx = s.items.len();
-            match super::props::read_string(&si) {
+    /// cells that didn't change don't either. Only the values are kept: the table's markup is
+    /// copied as written when it's saved.
+    fn from_table(values: Vec<Value>) -> Strings {
+        let mut s = Strings { plain: HashMap::with_capacity(values.len()), ..Strings::default() };
+        for (idx, value) in values.iter().enumerate() {
+            match value {
                 Value::Text(t) => {
-                    s.plain.entry(t).or_insert(idx);
+                    s.plain.entry(std::sync::Arc::clone(t)).or_insert(idx);
                 }
                 v => {
-                    s.rich.entry(string_key(&v)).or_insert(idx);
+                    s.rich.entry(string_key(v)).or_insert(idx);
                 }
             }
-            s.items.push(si);
         }
-        s.original = s.items.len();
+        s.original = values.len();
+        s.values = values;
         s
     }
 
@@ -99,8 +100,8 @@ impl Strings {
             if let Some(&i) = self.plain.get(t.as_ref()) {
                 return i;
             }
-            let idx = self.items.len();
-            self.items.push(string_item("si", value));
+            let idx = self.values.len();
+            self.values.push(value.clone());
             self.plain.insert(std::sync::Arc::clone(t), idx);
             return idx;
         }
@@ -108,10 +109,87 @@ impl Strings {
         if let Some(&i) = self.rich.get(&key) {
             return i;
         }
-        let idx = self.items.len();
-        self.items.push(string_item("si", value));
+        let idx = self.values.len();
+        self.values.push(value.clone());
         self.rich.insert(key, idx);
         idx
+    }
+
+    /// The strings this save added, which go after the workbook's own.
+    fn added(&self) -> &[Value] {
+        &self.values[self.original..]
+    }
+}
+
+/// `xl/sharedStrings.xml` with the strings this save added. A workbook's own table (`part`) is
+/// copied as written, rich text, phonetic runs and all, with only the new entries written after
+/// its last `si`; its counts are brought up to date.
+fn shared_strings_part(pkg: &Package, part: Option<&str>, strings: &Strings) -> Result<Vec<u8>> {
+    let count = strings.uses.max(strings.values.len()).to_string();
+    let unique = strings.values.len().to_string();
+    let estimate = |copied: usize| copied + strings.added().iter().map(|v| v.display().len() + 24).sum::<usize>();
+    let Some(part) = part else {
+        let mut sst = Element::new(ns::X, "sst");
+        sst.declare(None, ns::X);
+        sst.set_attr("", "count", count);
+        sst.set_attr("", "uniqueCount", unique);
+        let scope = sst.attrs.clone();
+        return Ok(splice(XmlDoc::new(sst), estimate(0), |out| write_strings(strings.added(), &scope, out)));
+    };
+    let bad = |message: String| Error::Xml { part: part.to_string(), message };
+    let bytes = pkg.xml_bytes_uncached(part)?;
+    let hollow = stream::parse_hollow(&bytes, None).map_err(bad)?;
+    let inner = hollow.inner.as_deref().unwrap_or("");
+    let at = after_last_si(inner).map_err(bad)?;
+    let mut doc = hollow.doc;
+    doc.root.set_attr("", "count", count);
+    doc.root.set_attr("", "uniqueCount", unique);
+    Ok(splice(doc, estimate(inner.len()), |out| {
+        out.push_str(&inner[..at]);
+        write_strings(strings.added(), &hollow.scope, out);
+        out.push_str(&inner[at..]);
+    }))
+}
+
+/// Where new entries go in a shared string table's content: after its last `si`, before what
+/// the schema puts after them (an `extLst`).
+fn after_last_si(inner: &str) -> std::result::Result<usize, String> {
+    let tail = inner.trim_end();
+    if tail.is_empty() || tail.ends_with("</si>") {
+        return Ok(inner.len());
+    }
+    let base = inner.as_ptr() as usize;
+    let mut at = 0;
+    stream::for_each_element(inner, |el| {
+        let name = el[1..].split(|c: char| c.is_whitespace() || matches!(c, '>' | '/')).next().unwrap_or("");
+        if name.rsplit(':').next() == Some("si") {
+            at = el.as_ptr() as usize - base + el.len();
+        }
+        Ok(())
+    })?;
+    Ok(at)
+}
+
+/// Shared string entries where `scope`'s declarations are in force. Plain text is written
+/// straight out when SpreadsheetML is the default namespace there; rich text as elements.
+fn write_strings(values: &[Value], scope: &[Attr], out: &mut String) {
+    // As `Element::to_xml_string_in` writes names: in Strict namespaces where any is declared.
+    let strict = scope.iter().any(|a| a.is_ns_decl() && ns::canonical(&a.value) != a.value);
+    let x = if strict { ns::strict(ns::X) } else { ns::X };
+    let direct = scope.iter().rev().find(|a| a.prefix.is_none() && a.local == "xmlns").is_some_and(|a| a.value == x);
+    for value in values {
+        match value {
+            Value::Text(text) if direct => {
+                out.push_str("<si><t");
+                if text.starts_with(char::is_whitespace) || text.ends_with(char::is_whitespace) {
+                    out.push_str(" xml:space=\"preserve\"");
+                }
+                out.push('>');
+                crate::xml::write::escape_text(&escape(text), out);
+                out.push_str("</t></si>");
+            }
+            value => out.push_str(&string_item("si", value).to_xml_string_in(scope)),
+        }
     }
 }
 
@@ -296,7 +374,7 @@ pub fn write(doc: &Document) -> Result<Package> {
                 Some(s) => s,
                 None => {
                     let loaded = match &sst_part {
-                        Some(p) if same => Strings::from_table(super::read::shared_strings(&out.pkg, p)?),
+                        Some(p) if same => Strings::from_table(super::read::shared_strings_values(&out.pkg, p)?),
                         _ => Strings::default(),
                     };
                     strings.insert(loaded)
@@ -383,14 +461,11 @@ pub fn write(doc: &Document) -> Result<Package> {
     // with nothing new is left alone.
     if let Some(strings) = strings {
         let had_table = sst_part.is_some();
-        let sst_part = sst_part.or_else(|| (!strings.items.is_empty()).then(|| "xl/sharedStrings.xml".to_string()));
-        if let Some(part) = sst_part.filter(|_| !(had_table && strings.items.len() == strings.original) || !same) {
-            let mut sst = Element::new(ns::X, "sst");
-            sst.declare(None, ns::X);
-            sst.set_attr("", "count", strings.uses.max(strings.items.len()).to_string());
-            sst.set_attr("", "uniqueCount", strings.items.len().to_string());
-            let scope = sst.attrs.clone();
-            let xml = splice(sst, 0, |out| out.extend(strings.items.iter().map(|si| si.to_xml_string_in(&scope))));
+        let sst_part = sst_part.or_else(|| (!strings.values.is_empty()).then(|| "xl/sharedStrings.xml".to_string()));
+        if let Some(part) = sst_part.filter(|_| !(had_table && strings.values.len() == strings.original) || !same) {
+            // The workbook's own table, which the strings started from, is copied.
+            let own = (had_table && same).then_some(part.as_str());
+            let xml = shared_strings_part(&out.pkg, own, &strings)?;
             out.pkg.put(&part, xml, types::XLSX_SHARED_STRINGS);
             ctx.relate(kind::SHARED_STRINGS, &part);
         }
@@ -551,12 +626,11 @@ const ROWS: &str = "office-core:rows";
 
 /// Write rows or shared strings directly into the part, between the two sides of the
 /// marker. A second copy of a whole worksheet would grow the editor's WebAssembly memory.
-fn splice(mut root: Element, estimate: usize, write_body: impl FnOnce(&mut String)) -> Vec<u8> {
-    let has_marker = crate::xml::stream::contains_comment(&root, ROWS);
-    if !has_marker {
-        root.children = vec![Node::Comment(ROWS.into())];
+fn splice(mut doc: XmlDoc, estimate: usize, write_body: impl FnOnce(&mut String)) -> Vec<u8> {
+    if !stream::contains_comment(&doc.root, ROWS) {
+        doc.root.children = vec![Node::Comment(ROWS.into())];
     }
-    let text = String::from_utf8(XmlDoc::new(root).to_bytes()).expect("the writer writes UTF-8");
+    let text = String::from_utf8(doc.to_bytes()).expect("the writer writes UTF-8");
     const MARKER: &str = "<!--office-core:rows-->";
     if let Some((before, after)) = text.split_once(MARKER) {
         let mut out = String::with_capacity(before.len() + estimate + after.len());
@@ -660,6 +734,8 @@ fn write_xlsx_number(n: f64, out: &mut String) {
 
 fn write_rows(sheet: &Sheet, strings: &mut Strings, scope: &[Attr], rows: &mut String) {
     let default_x = scope.iter().rev().find(|a| a.prefix.is_none() && a.local == "xmlns").is_some_and(|a| a.value == ns::X);
+    // Whether `Element::to_xml_string_in` would write names in Strict namespaces here.
+    let strict = scope.iter().any(|a| a.is_ns_decl() && ns::canonical(&a.value) != a.value);
     for row in &sheet.rows {
         let row_1 = u64::from(row.index) + 1;
         if default_x && row.origin.get().is_none() {
@@ -683,6 +759,9 @@ fn write_rows(sheet: &Sheet, strings: &mut Strings, scope: &[Attr], rows: &mut S
             }
             continue;
         }
+        if default_x && !strict && row.origin.get().is_some_and(|o| write_row_streamed(o, row, strings, scope, rows)) {
+            continue;
+        }
         let mut r = origin_as(&row.origin, ns::X, "row").unwrap_or_else(|| Element::new(ns::X, "row"));
         r.children.retain(|n| !matches!(n, Node::Element(e) if e.is(ns::X, "c")));
         r.set_attr("", "r", row_1.to_string());
@@ -703,6 +782,112 @@ fn write_rows(sheet: &Sheet, strings: &mut Strings, scope: &[Attr], rows: &mut S
         r.children.extend(others);
         rows.push_str(&r.to_xml_string_in(scope));
     }
+}
+
+/// Writes a row whose origin keeps markup (Excel's `x14ac:dyDescent`, a height, a style, an
+/// extension) as the element writer would, without building it as elements: the start tag from
+/// the origin's attributes, plain cells straight from the model, other cells and the origin's
+/// other children as elements. Returns `false`, having written nothing, when the element writer
+/// would declare or rename something on the row.
+fn write_row_streamed(origin: &Element, row: &SheetRow, strings: &mut Strings, scope: &[Attr], out: &mut String) -> bool {
+    if origin.prefix.is_some() || origin.ns.as_deref() != Some(ns::X) || origin.local != "row" {
+        return false;
+    }
+    // A namespaced attribute keeps its prefix where the sheet binds that prefix to its namespace.
+    let bound = |prefix: &str| {
+        if prefix == "xml" {
+            return Some(ns::XML);
+        }
+        scope
+            .iter()
+            .rev()
+            .find(|a| a.prefix.as_deref() == Some("xmlns") && a.local == prefix)
+            .map(|a| a.value.as_str())
+            .filter(|u| !u.is_empty())
+    };
+    for a in &origin.attrs {
+        let kept = match a.ns.as_deref() {
+            _ if a.is_ns_decl() => false,
+            None => true,
+            Some(uri) => a.prefix.as_deref().is_some_and(|p| bound(p) == Some(uri)),
+        };
+        if !kept {
+            return false;
+        }
+    }
+    // A cell in a Strict namespace makes the element writer switch to Strict names.
+    if row.cells.iter().any(|c| c.origin.get().and_then(|o| o.ns.as_deref()).is_some_and(|uri| ns::canonical(uri) != uri)) {
+        return false;
+    }
+    // The row's children besides cells (an `extLst`), which go after the cells.
+    let mut others = None;
+    if origin.children.iter().any(|n| !matches!(n, Node::Element(e) if e.is(ns::X, "c"))) {
+        let children = origin.children.iter().filter(|n| !matches!(n, Node::Element(e) if e.is(ns::X, "c"))).cloned().collect();
+        let holder = Element { prefix: None, local: origin.local.clone(), ns: origin.ns.clone(), attrs: Vec::new(), children };
+        let xml = holder.to_xml_string_in(scope);
+        match xml.strip_prefix("<row>").and_then(|x| x.strip_suffix("</row>")) {
+            Some(inner) => others = Some(inner.to_string()),
+            None => return false,
+        }
+    }
+
+    let mut digits = itoa::Buffer::new();
+    let row_1 = digits.format(u64::from(row.index) + 1);
+    // `r` and `spans` as `Element::set_attr` and `remove_attr` change them: the first of each.
+    let r_at = origin.attrs.iter().position(|a| a.ns.is_none() && !a.is_ns_decl() && a.local == "r");
+    let spans_at = origin.attrs.iter().position(|a| a.ns.is_none() && !a.is_ns_decl() && a.local == "spans");
+    out.push_str("<row");
+    for (i, a) in origin.attrs.iter().enumerate() {
+        out.push(' ');
+        if Some(i) == r_at {
+            out.push_str("r=\"");
+            out.push_str(row_1);
+            out.push('"');
+            continue;
+        }
+        if Some(i) == spans_at {
+            // `spans` is an optional hint of the row's first and last columns; keep it right.
+            match (row.cells.first(), row.cells.last()) {
+                (Some(f), Some(l)) => {
+                    let _ = write!(out, "spans=\"{}:{}\"", u64::from(f.col) + 1, u64::from(l.col) + 1);
+                }
+                _ => {
+                    out.pop();
+                }
+            }
+            continue;
+        }
+        if let Some(p) = &a.prefix {
+            out.push_str(p);
+            out.push(':');
+        }
+        out.push_str(&a.local);
+        out.push_str("=\"");
+        crate::xml::write::escape_attr(&a.value, out);
+        out.push('"');
+    }
+    if r_at.is_none() {
+        out.push_str(" r=\"");
+        out.push_str(row_1);
+        out.push('"');
+    }
+    if row.cells.is_empty() && others.is_none() {
+        out.push_str("/>");
+        return true;
+    }
+    out.push('>');
+    for cell in &row.cells {
+        if cell.origin.get().is_none() && !matches!(cell.value, Value::Rich(_)) {
+            write_plain_cell(cell, row_1, strings, out);
+        } else {
+            out.push_str(&write_cell(cell, CellRef::new(row.index, cell.col), strings).to_xml_string_in(scope));
+        }
+    }
+    if let Some(others) = others {
+        out.push_str(&others);
+    }
+    out.push_str("</row>");
+    true
 }
 
 /// `drawing`: the sheet's drawing changed, to this relationship id or to none.
@@ -747,7 +932,7 @@ fn write_sheet(sheet: &Sheet, part: &str, strings: &mut Strings, same: bool, dra
         root.place(margins.iter().fold(Element::new(ns::X, "pageMargins"), |el, (k, v)| el.with_attr("", k, *v)), WORKSHEET);
     }
     let est: usize = sheet.rows.iter().map(|r| 24 + r.cells.len() * 32).sum();
-    let xml = splice(root, est, |rows| write_rows(sheet, strings, &scope, rows));
+    let xml = splice(XmlDoc::new(root), est, |rows| write_rows(sheet, strings, &scope, rows));
     out.pkg.put(part, xml, types::XLSX_SHEET);
     Ok(())
 }
@@ -764,7 +949,7 @@ fn write_cell(cell: &SheetCell, at: CellRef, strings: &mut Strings) -> Element {
         .filter(|o| o.attr("t") == Some("s"))
         .and_then(|o| o.child(ns::X, "v"))
         .and_then(|v| v.text().trim().parse::<usize>().ok())
-        .filter(|&i| strings.items.get(i).is_some_and(|si| super::props::read_string(si) == cell.value));
+        .filter(|&i| strings.values.get(i).is_some_and(|v| *v == cell.value));
     let empty_v = origin.as_ref().and_then(|o| o.child(ns::X, "v")).is_some_and(|v| v.text().is_empty());
     // A formula's empty text result, which an empty `v` without the type would not say.
     let empty_text = empty_v && origin.as_ref().and_then(|o| o.attr("t")) == Some("str");
@@ -912,4 +1097,268 @@ fn scaffold(theme: &Theme) -> Result<Package> {
     pkg.put_xml("xl/theme/theme1.xml", &theme.to_xml(), types::THEME);
     pkg.relate(main, kind::THEME, "xl/theme/theme1.xml")?;
     Ok(pkg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{InlineFlag, Origin};
+
+    /// `write_rows` as it was before rows with an origin were streamed: those rows built as
+    /// elements and written in one go.
+    fn write_rows_by_elements(sheet: &Sheet, strings: &mut Strings, scope: &[Attr], rows: &mut String) {
+        let default_x = scope.iter().rev().find(|a| a.prefix.is_none() && a.local == "xmlns").is_some_and(|a| a.value == ns::X);
+        for row in &sheet.rows {
+            let row_1 = u64::from(row.index) + 1;
+            if default_x && row.origin.get().is_none() {
+                let mut digits = itoa::Buffer::new();
+                let row_1 = digits.format(row_1);
+                rows.push_str("<row r=\"");
+                rows.push_str(row_1);
+                if row.cells.is_empty() {
+                    rows.push_str("\"/>");
+                } else {
+                    rows.push_str("\">");
+                    for cell in &row.cells {
+                        if cell.origin.get().is_none() && !matches!(cell.value, Value::Rich(_)) {
+                            write_plain_cell(cell, row_1, strings, rows);
+                        } else {
+                            rows.push_str(&write_cell(cell, CellRef::new(row.index, cell.col), strings).to_xml_string_in(scope));
+                        }
+                    }
+                    rows.push_str("</row>");
+                }
+                continue;
+            }
+            let mut r = origin_as(&row.origin, ns::X, "row").unwrap_or_else(|| Element::new(ns::X, "row"));
+            r.children.retain(|n| !matches!(n, Node::Element(e) if e.is(ns::X, "c")));
+            r.set_attr("", "r", row_1.to_string());
+            if r.attr("spans").is_some() {
+                match (row.cells.first(), row.cells.last()) {
+                    (Some(f), Some(l)) => r.set_attr("", "spans", format!("{}:{}", u64::from(f.col) + 1, u64::from(l.col) + 1)),
+                    _ => {
+                        r.remove_attr("", "spans");
+                    }
+                }
+            }
+            let others = std::mem::take(&mut r.children);
+            for cell in &row.cells {
+                r.push(write_cell(cell, CellRef::new(row.index, cell.col), strings));
+            }
+            r.children.extend(others);
+            rows.push_str(&r.to_xml_string_in(scope));
+        }
+    }
+
+    fn decl(prefix: Option<&str>, uri: &str) -> Attr {
+        match prefix {
+            Some(p) => Attr { prefix: Some("xmlns".into()), local: p.into(), ns: Some(ns::XMLNS.into()), value: uri.into() },
+            None => Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: uri.into() },
+        }
+    }
+
+    fn table() -> Strings {
+        Strings::from_table(vec![Value::Text("a".into()), Value::Text("b".into()), Value::Text("a".into())])
+    }
+
+    const ROWS: &[&str] = &[
+        r#"<row r="1" spans="1:3" x14ac:dyDescent="0.25"/>"#,
+        r#"<row r="2" spans="2:9" s="3" customFormat="1" ht="15.75" customHeight="1" x14ac:dyDescent="0.3"/>"#,
+        r#"<row x14ac:dyDescent="0.25" r="9"/>"#,
+        r#"<row ht="12" x14ac:dyDescent="0.25"/>"#,
+        r#"<row r="4" ht="9" hidden="1" outlineLevel="2" collapsed="1" thickBot="1" thickTop="1" ph="1"/>"#,
+        r#"<row r="5" spans="1:1" ht="9"><extLst><ext uri="{X}" xmlns:x14="urn:x14"><x14:a v="&amp;"/></ext></extLst></row>"#,
+        r#"<row r="6" xml:space="preserve" ht="9"/>"#,
+        r#"<row r="7" q:unbound="1" ht="a&quot;b&#9;c"/>"#,
+        r#"<row r="8" xmlns:y="urn:y" y:z="1"/>"#,
+        r#"<row r="8" xmlns:x14ac="urn:other" x14ac:dyDescent="1"/>"#,
+        r#"<row r="8" spans="1:2" mc:Ignorable="x14ac" x14ac:dyDescent="1"/>"#,
+        r#"<row r="8" xmlns="urn:other" ht="1"/>"#,
+        r#"<x:row r="8" ht="1"/>"#,
+        r#"<row r="3" ht="1"><!-- kept --><x14ac:note/>text</row>"#,
+    ];
+
+    fn cells(rows: &mut [SheetRow], scope: &[Attr]) {
+        let cell = |col: u32, value: Value| SheetCell {
+            col,
+            value,
+            formula: None,
+            style: None,
+            origin: Origin::default(),
+            inline_str: InlineFlag(false),
+        };
+        let from = |xml: &str| Origin::new(stream::parse_in(xml, scope).unwrap());
+        let rich = super::super::props::read_string(
+            &stream::parse_in("<is><r><rPr><b/></rPr><t>bold</t></r><r><t> plain</t></r></is>", scope).unwrap(),
+        );
+        let sets: Vec<Vec<SheetCell>> = vec![
+            vec![],
+            vec![
+                cell(0, Value::Number(1.5)),
+                SheetCell { style: Some(4), ..cell(1, Value::Text("a".into())) },
+                cell(2, Value::Text("new".into())),
+            ],
+            vec![
+                SheetCell { formula: Some(Box::new("A1&\"<x>\"".into())), ..cell(0, Value::Text(" spaced ".into())) },
+                cell(1, Value::Bool(true)),
+                cell(2, Value::Error("#N/A".into())),
+                SheetCell { formula: Some(Box::new("NOW()".into())), ..cell(3, Value::Empty) },
+                SheetCell { inline_str: InlineFlag(true), ..cell(4, Value::Text("inline_x000D_".into())) },
+            ],
+            vec![
+                SheetCell {
+                    origin: from(r#"<c r="A1"><f t="shared" ref="A1:A3" si="0">B1</f><v>1</v></c>"#),
+                    formula: Some(Box::new("B1".into())),
+                    ..cell(0, Value::Number(1.0))
+                },
+                SheetCell { origin: from(r#"<c r="B1"><f t="shared" si="0"/><v>2</v></c>"#), ..cell(1, Value::Number(2.0)) },
+                // A duplicate shared string keeps its own entry.
+                SheetCell { origin: from(r#"<c r="C1" t="s"><v>2</v></c>"#), ..cell(2, Value::Text("a".into())) },
+                cell(3, rich.clone()),
+                SheetCell { origin: from(r#"<c r="E1" t="inlineStr" cm="1"><is><r><t>rich</t></r></is></c>"#), ..cell(4, rich) },
+                cell(30, Value::Text("b".into())),
+            ],
+        ];
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.cells = sets[i % sets.len()].clone();
+        }
+    }
+
+    #[test]
+    fn rows_with_markup_are_written_as_the_element_writer_writes_them() {
+        let base = vec![decl(None, ns::X), decl(Some("r"), ns::R), decl(Some("x14ac"), "urn:x14ac"), decl(Some("mc"), ns::MC)];
+        // Another prefix bound to the same namespace, a prefix the sheet declares twice.
+        let mut twice = base.clone();
+        twice.push(decl(Some("x14ac"), "urn:x14ac-2"));
+        twice.push(decl(Some("q"), "urn:x14ac"));
+        // Where the writer uses Strict names, nothing is streamed.
+        let mut strict = base.clone();
+        strict.push(decl(Some("s"), ns::strict(ns::R)));
+        for (case, scope) in [base, twice, strict].into_iter().enumerate() {
+            let mut rows = Vec::new();
+            for (i, xml) in ROWS.iter().enumerate() {
+                let mut origin = stream::parse_in(xml, &scope).unwrap();
+                origin.children.retain(|n| !matches!(n, Node::Text(t) if t.trim().is_empty()));
+                rows.push(SheetRow { index: i as u32 * 3, cells: Vec::new(), origin: Origin::new(origin) });
+            }
+            // Every row with each set of cells.
+            let mut all = Vec::new();
+            for shift in 0..4 {
+                let mut set = rows.clone();
+                cells(&mut set, &scope);
+                set.rotate_left(shift);
+                all.extend(set);
+            }
+            // Only the rows that declare a namespace or aren't SpreadsheetML rows need the element
+            // writer. (Where Strict names are written, `write_rows` streams none.)
+            let streamed =
+                rows.iter().filter(|r| write_row_streamed(r.origin.get().unwrap(), r, &mut table(), &scope, &mut String::new())).count();
+            assert_eq!(streamed, [9, 9, 7][case], "case {case}");
+            let sheet = Sheet { rows: all, ..Sheet::new("S") };
+            let (mut old, mut new) = (table(), table());
+            let (mut expected, mut actual) = (String::new(), String::new());
+            write_rows_by_elements(&sheet, &mut old, &scope, &mut expected);
+            write_rows(&sheet, &mut new, &scope, &mut actual);
+            assert_eq!(actual, expected);
+            assert_eq!((new.values, new.uses), (old.values, old.uses));
+        }
+    }
+
+    #[test]
+    fn an_excel_row_is_streamed() {
+        let scope = vec![decl(None, ns::X), decl(Some("x14ac"), "urn:x14ac")];
+        let origin = stream::parse_in(r#"<row r="1" spans="1:1" ht="20" customHeight="1" x14ac:dyDescent="0.25"/>"#, &scope).unwrap();
+        let cell = SheetCell {
+            col: 1,
+            value: Value::Number(2.0),
+            formula: None,
+            style: Some(1),
+            origin: Origin::default(),
+            inline_str: InlineFlag(false),
+        };
+        let row = SheetRow { index: 4, cells: vec![cell], origin: Origin::new(origin) };
+        let mut out = String::new();
+        assert!(write_row_streamed(row.origin.get().unwrap(), &row, &mut Strings::default(), &scope, &mut out));
+        assert_eq!(out, r#"<row r="5" spans="2:2" ht="20" customHeight="1" x14ac:dyDescent="0.25"><c r="B5" s="1"><v>2</v></c></row>"#);
+    }
+
+    fn sst(inner: &str) -> Package {
+        let mut pkg = Package::new();
+        pkg.put("xl/sharedStrings.xml", inner.as_bytes().to_vec(), types::XLSX_SHARED_STRINGS);
+        pkg
+    }
+
+    fn saved(pkg: &Package, add: &[Value]) -> String {
+        let values = super::super::read::shared_strings_values(pkg, "xl/sharedStrings.xml").unwrap();
+        let mut strings = Strings::from_table(values);
+        for v in add {
+            strings.add(v);
+        }
+        String::from_utf8(shared_strings_part(pkg, Some("xl/sharedStrings.xml"), &strings).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_shared_string_table_is_copied_and_new_strings_follow_it() {
+        let own = concat!(
+            r#"<si><t>plain</t></si>"#,
+            r#"<si><r><rPr><b/><sz val="11"/></rPr><t xml:space="preserve">bold </t></r><r><t>run</t></r><rPh sb="0" eb="1"><t>ヨミ</t></rPh><phoneticPr fontId="1"/></si>"#,
+            "\n  <si><t xml:space=\"preserve\"> kept </t></si>\n",
+        );
+        let source = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="{}" xmlns:mc="{}" mc:Ignorable="x16" xmlns:x16="urn:x16" count="9" uniqueCount="3">{own}</sst>"#,
+            ns::X,
+            ns::MC
+        );
+        let out = saved(&sst(&source), &[Value::Text("plain".into()), Value::Text("new & <next>".into()), Value::Text(" pad ".into())]);
+        assert_eq!(
+            out,
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<sst xmlns="{}" xmlns:mc="{}" mc:Ignorable="x16" xmlns:x16="urn:x16" count="5" uniqueCount="5">{own}<si><t>new &amp; &lt;next&gt;</t></si><si><t xml:space="preserve"> pad </t></si></sst>"#,
+                ns::X,
+                ns::MC
+            )
+        );
+        // What the reader makes of it: the old strings, then the new.
+        let back = super::super::read::shared_strings_values(&sst(&out), "xl/sharedStrings.xml").unwrap();
+        assert_eq!(back.len(), 5);
+        assert_eq!(back[4], Value::Text(" pad ".into()));
+    }
+
+    #[test]
+    fn new_strings_go_before_the_tables_extensions() {
+        let source = format!(r#"<sst xmlns="{}" count="1" uniqueCount="1"><si><t>a</t></si><extLst><ext uri="u"/></extLst></sst>"#, ns::X);
+        let out = saved(&sst(&source), &[Value::Text("b".into())]);
+        assert!(out.ends_with(r#"<si><t>a</t></si><si><t>b</t></si><extLst><ext uri="u"/></extLst></sst>"#), "{out}");
+        let empty = format!(r#"<sst xmlns="{}" count="0" uniqueCount="0"/>"#, ns::X);
+        let out = saved(&sst(&empty), &[Value::Text("b".into())]);
+        assert!(out.ends_with(r#"count="1" uniqueCount="1"><si><t>b</t></si></sst>"#), "{out}");
+    }
+
+    #[test]
+    fn strict_prefixed_and_utf16_tables_take_their_own_names() {
+        let strict = format!(r#"<sst xmlns="{}" count="1" uniqueCount="1"><si><t>a</t></si></sst>"#, ns::strict(ns::X));
+        let out = saved(&sst(&strict), &[Value::Text("b".into())]);
+        assert!(
+            out.contains(&format!(
+                r#"<sst xmlns="{}" count="2" uniqueCount="2"><si><t>a</t></si><si><t>b</t></si></sst>"#,
+                ns::strict(ns::X)
+            )),
+            "{out}"
+        );
+
+        let prefixed = format!(r#"<x:sst xmlns:x="{}"><x:si><x:t>a</x:t></x:si></x:sst>"#, ns::X);
+        let out = saved(&sst(&prefixed), &[Value::Text("b".into())]);
+        assert!(out.ends_with(r#"<x:si><x:t>a</x:t></x:si><x:si><x:t>b</x:t></x:si></x:sst>"#), "{out}");
+
+        let text = format!(r#"<?xml version="1.0" encoding="UTF-16"?><sst xmlns="{}"><si><t>é</t></si></sst>"#, ns::X);
+        let mut utf16 = vec![0xff, 0xfe];
+        utf16.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        let mut pkg = Package::new();
+        pkg.put("xl/sharedStrings.xml", utf16, types::XLSX_SHARED_STRINGS);
+        let out = saved(&pkg, &[Value::Text("b".into())]);
+        assert!(out.starts_with(r#"<?xml version="1.0" encoding="UTF-8"?>"#), "{out}");
+        assert!(out.ends_with(r#"count="2" uniqueCount="2"><si><t>é</t></si><si><t>b</t></si></sst>"#), "{out}");
+    }
 }
