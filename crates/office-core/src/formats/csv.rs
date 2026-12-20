@@ -75,7 +75,7 @@ impl Default for Dialect {
 /// writes the fields that weren't edited as they were.
 pub fn read(bytes: &[u8], sheet_name: &str, tab_hint: bool) -> Result<Document> {
     let (text, encoding) = decode(bytes)?;
-    let mut text = text.as_str();
+    let mut text: &str = &text;
     let mut sep_line = false;
     let mut delimiter = None;
     // Excel's `sep=;` first line.
@@ -93,50 +93,51 @@ pub fn read(bytes: &[u8], sheet_name: &str, tab_hint: bool) -> Result<Document> 
     let delimiter = delimiter.unwrap_or_else(|| sniff_delimiter(text, tab_hint));
     let trailing_newline = text.ends_with(['\n', '\r']);
 
-    let Parsed { records, quote_all, line_ending, spaces_unquoted } = parse(text, delimiter);
-    let (decimal_comma, day_first) = conventions(&records, delimiter);
+    let (decimal_comma, day_first) = conventions(text, delimiter);
     let mut shapes = Shapes { decimal_comma, day_first, by_key: HashMap::new(), key: String::new(), text: String::new() };
     let mut sheet = Sheet::new(sheet_name);
-    for (r, fields) in records.into_iter().enumerate() {
-        let mut row = SheetRow { index: r as u32, ..Default::default() };
-        let last = fields.len().saturating_sub(1);
-        let blank = fields.len() == 1;
-        for (c, field) in fields.into_iter().enumerate() {
-            // Inner empty fields are implied by the columns around them; a row's last one marks
-            // how long the row is, so `a,b,` keeps its trailing comma.
-            if field.is_empty() && c != last {
-                continue;
-            }
-            let (value, origin) = match typed_field(&field, decimal_comma, day_first) {
+    let mut fields = Fields::new(text, delimiter);
+    // A row's cells gather here and move to a vector of their exact length when it ends.
+    let mut cells = Vec::new();
+    let mut swapped = String::new();
+    let (mut r, mut c) = (0u32, 0u32);
+    while let Some(Field { text: field, last }) = fields.next_field() {
+        // Inner empty fields are implied by the columns around them; a row's last one marks how
+        // long the row is, so `a,b,` keeps its trailing comma. A blank line is one empty field,
+        // and keeps nothing but its row (`,,` is three, and keeps its last).
+        if !field.is_empty() || (last && c > 0) {
+            let (value, origin) = match typed_field(field, decimal_comma, day_first, &mut swapped) {
                 None if field.is_empty() => (Value::Empty, Origin::default()),
                 None => (Value::Text(field.into()), Origin::default()),
-                Some((v, None)) if shapes.plain(&v, &field) => (v, Origin::default()),
+                Some((v, None)) if shapes.plain(&v, field) => (v, Origin::default()),
                 Some((v, show)) => {
                     let origin = shapes.origin(field, &v, show);
                     (v, origin)
                 }
             };
-            row.cells.push(SheetCell { col: c as u32, value, origin, ..Default::default() });
+            cells.push(SheetCell { col: c, value, origin, ..Default::default() });
         }
-        // A blank line is one empty field; there's nothing to keep but the row. (`,,` is three
-        // empty fields, and keeps its last one so it's written back the same.)
-        if blank && row.cells.len() == 1 && row.cells[0].value.is_empty() {
-            row.cells.clear();
+        if last {
+            let mut row = Vec::with_capacity(cells.len());
+            row.append(&mut cells);
+            sheet.rows.push(SheetRow { index: r, cells: row, ..Default::default() });
+            r = r.wrapping_add(1);
+            c = 0;
+        } else {
+            c = c.wrapping_add(1);
         }
-        sheet.rows.push(row);
     }
 
     let mut doc = Document::new(Kind::Csv);
     doc.body = Body::Workbook { sheets: vec![sheet] };
-    let line_ending = line_ending.unwrap_or(LineEnding::Lf);
     doc.extensions.insert(Dialect {
         delimiter,
-        line_ending,
+        line_ending: fields.line_ending.unwrap_or(LineEnding::Lf),
         encoding,
-        quote_all,
+        quote_all: fields.count > 0 && fields.quoted == fields.count,
         trailing_newline,
         sep_line,
-        quote_spaces: !spaces_unquoted,
+        quote_spaces: !fields.spaces_unquoted,
         decimal_comma,
         day_first,
     });
@@ -157,15 +158,6 @@ pub fn write_with(doc: &Document, shown: &mut dyn FnMut(&SheetCell) -> Option<St
     };
     let dialect = doc.extensions.get::<Dialect>().cloned().unwrap_or_default();
     let sheet = sheets.iter().find(|s| !s.hidden).or(sheets.first());
-    let mut out = String::new();
-    let eol = match dialect.line_ending {
-        LineEnding::CrLf => "\r\n",
-        LineEnding::Lf => "\n",
-        LineEnding::Cr => "\r",
-    };
-    if dialect.sep_line {
-        out.push_str(&format!("sep={}{eol}", dialect.delimiter));
-    }
     let rows = sheet.map(|s| s.rows.as_slice()).unwrap_or_default();
     if let Some(last) = rows.last() {
         const MAX_CSV_EMITTED: u64 = 4_000_000;
@@ -182,35 +174,63 @@ pub fn write_with(doc: &Document, shown: &mut dyn FnMut(&SheetCell) -> Option<St
             return Err(Error::Invalid(format!("sheet exceeds CSV export line limit ({line_count} lines > {MAX_CSV_EMITTED})")));
         }
     }
+    match write_rows(rows, &dialect, dialect.encoding, shown) {
+        Ok(bytes) => Ok(bytes),
+        // Text that Windows-1252 can't hold (it was edited) is saved as UTF-8 with a BOM, which
+        // holds any.
+        Err(Unencodable) => Ok(write_rows(rows, &dialect, Encoding::Utf8Bom, shown).unwrap_or_default()),
+    }
+}
+
+/// The rows as a file in `encoding`, encoded as they're written.
+fn write_rows(
+    rows: &[SheetRow],
+    dialect: &Dialect,
+    encoding: Encoding,
+    shown: &mut dyn FnMut(&SheetCell) -> Option<String>,
+) -> std::result::Result<Vec<u8>, Unencodable> {
+    let mut out = Encoder::new(encoding);
+    let eol = match dialect.line_ending {
+        LineEnding::CrLf => "\r\n",
+        LineEnding::Lf => "\n",
+        LineEnding::Cr => "\r",
+    };
+    let mut delimiter = [0; 4];
+    let delimiter = &*dialect.delimiter.encode_utf8(&mut delimiter);
+    if dialect.sep_line {
+        out.push_str("sep=")?;
+        out.push_str(delimiter)?;
+        out.push_str(eol)?;
+    }
     let count = rows.last().map(|r| r.index as usize + 1).unwrap_or(0);
     let mut next = rows.iter().peekable();
     let mut field = String::new();
     for r in 0..count {
         if r > 0 {
-            out.push_str(eol);
+            out.push_str(eol)?;
         }
         let Some(row) = next.next_if(|row| row.index as usize == r) else { continue };
         let width = row.cells.last().map(|c| c.col as usize + 1).unwrap_or(0);
         let mut cells = row.cells.iter().peekable();
         for c in 0..width {
             if c > 0 {
-                out.push(dialect.delimiter);
+                out.push_str(delimiter)?;
             }
             let text = match cells.next_if(|cell| cell.col as usize == c) {
                 Some(cell) => {
                     field.clear();
-                    cell_field(cell, &dialect, shown, &mut field);
+                    cell_field(cell, dialect, shown, &mut field);
                     &field
                 }
                 None => "",
             };
-            write_field(&mut out, text, &dialect);
+            write_field(&mut out, text, dialect)?;
         }
     }
     if dialect.trailing_newline && count > 0 {
-        out.push_str(eol);
+        out.push_str(eol)?;
     }
-    Ok(encode(&out, dialect.encoding))
+    Ok(out.bytes)
 }
 
 /// A cell's field: as the file had it if it was read from one and holds the value it read as,
@@ -234,25 +254,35 @@ fn cell_field(cell: &SheetCell, dialect: &Dialect, shown: &mut dyn FnMut(&SheetC
         Value::Text(t) => out.push_str(t),
         Value::Number(_) if let Some(text) = shown(cell) => out.push_str(&text),
         Value::Number(n) => {
+            // `out` is empty: a field that didn't write the value left nothing.
             crate::model::write_number(*n, out);
             if dialect.decimal_comma {
-                *out = out.replace('.', ",");
+                while let Some(i) = out.find('.') {
+                    out.replace_range(i..=i, ",");
+                }
             }
         }
-        v => out.push_str(&v.display()),
+        Value::Bool(b) => out.push_str(if *b { "TRUE" } else { "FALSE" }),
+        Value::Error(t) => out.push_str(t),
+        Value::Rich(runs) => runs.iter().for_each(|run| out.push_str(&run.text)),
+        Value::Empty => {}
     }
 }
 
-fn write_field(out: &mut String, text: &str, d: &Dialect) {
+fn write_field(out: &mut Encoder, text: &str, d: &Dialect) -> std::result::Result<(), Unencodable> {
     let needs =
         d.quote_all || text.contains([d.delimiter, '"', '\n', '\r']) || (d.quote_spaces && (text.starts_with(' ') || text.ends_with(' ')));
-    if needs {
-        out.push('"');
-        out.push_str(&text.replace('"', "\"\""));
-        out.push('"');
-    } else {
-        out.push_str(text);
+    if !needs {
+        return out.push_str(text);
     }
+    out.push_str("\"")?;
+    for (i, part) in text.split('"').enumerate() {
+        if i > 0 {
+            out.push_str("\"\"")?;
+        }
+        out.push_str(part)?;
+    }
+    out.push_str("\"")
 }
 
 /// The local name of the origins that keep how fields were written.
@@ -288,12 +318,12 @@ impl Shapes {
         }
     }
 
-    fn origin(&mut self, field: String, value: &Value, show: Option<&'static str>) -> Origin {
+    fn origin(&mut self, field: &str, value: &Value, show: Option<&'static str>) -> Origin {
         self.key.clear();
         // The date formats typing gives a cell are the ones with a year.
         let shape = match show.is_some_and(|s| s.contains("yy")) {
-            true => Shape::date_of(&field, self.day_first, &mut self.key),
-            false => Shape::number_of(&field, self.decimal_comma, &mut self.key),
+            true => Shape::date_of(field, self.day_first, &mut self.key),
+            false => Shape::number_of(field, self.decimal_comma, &mut self.key),
         };
         // A shape made from a field writes it back by construction (it has at most 15 digits,
         // which a number keeps exactly), except a percentage, which is stored divided by 100,
@@ -327,7 +357,7 @@ impl Shapes {
         if let Some(show) = show {
             el.set_attr("", "show", show);
         }
-        el.children.push(Node::Text(field));
+        el.children.push(Node::Text(field.to_string()));
         Origin::new(el)
     }
 }
@@ -604,8 +634,8 @@ pub fn typed_origin(text: &str, value: &Value, dialect: &Dialect) -> Origin {
         key: String::new(),
         text: String::new(),
     };
-    match typed_field(text, dialect.decimal_comma, dialect.day_first) {
-        Some((v, show)) if v == *value && !(show.is_none() && shapes.plain(&v, text)) => shapes.origin(text.to_string(), &v, show),
+    match typed_field(text, dialect.decimal_comma, dialect.day_first, &mut String::new()) {
+        Some((v, show)) if v == *value && !(show.is_none() && shapes.plain(&v, text)) => shapes.origin(text, &v, show),
         _ => Origin::default(),
     }
 }
@@ -644,20 +674,20 @@ pub fn shown_format(cell: &SheetCell) -> Option<&str> {
 /// typing it into a cell reads it ([`typed`]). IDs that look like numbers (`02134`, a card
 /// number) stay text.
 pub fn infer(field: &str, decimal_comma: bool, day_first: bool) -> Option<Value> {
-    typed_field(field, decimal_comma, day_first).map(|(v, _)| v)
+    typed_field(field, decimal_comma, day_first, &mut String::new()).map(|(v, _)| v)
 }
 
-/// [`infer`], with the number format typing the field would give its cell.
-fn typed_field(field: &str, decimal_comma: bool, day_first: bool) -> Option<(Value, Option<&'static str>)> {
+/// [`infer`], with the number format typing the field would give its cell. `swapped` is a buffer
+/// kept between fields.
+fn typed_field(field: &str, decimal_comma: bool, day_first: bool, swapped: &mut String) -> Option<(Value, Option<&'static str>)> {
     if field.is_empty() || field.contains(['\n', '\r', '\t']) {
         return None;
     }
     let first = field.trim_start().chars().next()?;
     if first.is_ascii_digit() || matches!(first, '-' | '+' | '.' | ',' | '(' | '$' | '€' | '£') {
-        let swapped;
         let number = if decimal_comma && field.contains([',', '.']) {
-            swapped = swap_separators(field);
-            &swapped
+            swap_separators(field, swapped);
+            swapped.as_str()
         } else {
             field
         };
@@ -676,33 +706,37 @@ fn typed_field(field: &str, decimal_comma: bool, day_first: bool) -> Option<(Val
     None
 }
 
-/// `1.240,50` as `1,240.50`.
-fn swap_separators(field: &str) -> String {
-    field
-        .chars()
-        .map(|c| match c {
-            '.' => ',',
-            ',' => '.',
-            c => c,
-        })
-        .collect()
+/// `1.240,50` as `1,240.50`, put in `out`.
+fn swap_separators(field: &str, out: &mut String) {
+    out.clear();
+    out.extend(field.chars().map(|c| match c {
+        '.' => ',',
+        ',' => '.',
+        c => c,
+    }));
 }
 
 /// How the file writes numbers and dates: whether numbers have a decimal comma (`1.240,50`), and
-/// whether slashed dates put the day first (`31/01/2026`). The fields that only read one way
-/// vote; a comma-separated file never has decimal commas.
-fn conventions(records: &[Vec<String>], delimiter: char) -> (bool, bool) {
+/// whether slashed dates put the day first (`31/01/2026`). The fields of the first 5000 lines that
+/// only read one way vote; a comma-separated file never has decimal commas.
+fn conventions(text: &str, delimiter: char) -> (bool, bool) {
     let (mut comma, mut point, mut day, mut month) = (0usize, 0usize, 0usize, 0usize);
-    for field in records.iter().take(5000).flatten() {
+    let mut fields = Fields::new(text, delimiter);
+    let mut swapped = String::new();
+    let mut lines = 0;
+    while lines < 5000 {
+        let Some(Field { text: field, last }) = fields.next_field() else { break };
+        lines += usize::from(last);
         if delimiter != ',' && field.contains([',', '.']) {
             let us = typed::parse_number(field).is_some();
-            let eu = typed::parse_number(&swap_separators(field)).is_some();
+            swap_separators(field, &mut swapped);
+            let eu = typed::parse_number(&swapped).is_some();
             comma += usize::from(eu && !us);
             point += usize::from(us && !eu);
         }
         if field.contains('/') {
-            let parts: Vec<&str> = field.trim().split('/').collect();
-            if let [a, b, y] = parts.as_slice() {
+            let mut parts = field.trim().split('/');
+            if let (Some(a), Some(b), Some(y), None) = (parts.next(), parts.next(), parts.next(), parts.next()) {
                 if let (Ok(a), Ok(b), 4) = (a.parse::<u32>(), b.parse::<u32>(), y.len()) {
                     day += usize::from(a > 12 && b <= 12);
                     month += usize::from(b > 12 && a <= 12);
@@ -713,91 +747,144 @@ fn conventions(records: &[Vec<String>], delimiter: char) -> (bool, bool) {
     (comma > point, day > month)
 }
 
-/// Splits CSV text into records. Lenient where files are commonly wrong: a quote inside an
-/// unquoted field is just a character, and text after a closing quote joins the field.
-struct Parsed {
-    records: Vec<Vec<String>>,
-    /// Every field was quoted.
-    quote_all: bool,
+/// Splits CSV text into fields, a line at a time. Lenient where files are commonly wrong: a quote
+/// inside an unquoted field is just a character, and text after a closing quote joins the field.
+/// A field borrows the text, unless it has a doubled quote or text after its closing quote.
+struct Fields<'a> {
+    text: &'a str,
+    /// Where the next field starts.
+    pos: usize,
+    /// The delimiter's UTF-8 bytes.
+    delimiter: [u8; 4],
+    delimiter_len: usize,
+    /// A delimiter ended the last field, so another follows, even at the end of the text.
+    more: bool,
+    /// The last field, when it couldn't borrow the text.
+    unquoted: String,
+    /// Fields so far, and how many were quoted.
+    count: usize,
+    quoted: usize,
     /// The first line ending outside quotes (inside them, line breaks are field text).
     line_ending: Option<LineEnding>,
     /// Some unquoted field starts or ends with a space.
     spaces_unquoted: bool,
 }
 
-fn parse(text: &str, delimiter: char) -> Parsed {
-    let mut records = Vec::new();
-    let mut record = Vec::new();
-    let mut field = String::new();
-    let mut quoted_fields = 0usize;
-    let mut fields = 0usize;
-    let mut chars = text.chars().peekable();
-    let mut at_start = true;
-    let mut in_quotes = false;
-    let mut was_quoted = false;
-    let mut line_ending = None;
-    let mut spaces_unquoted = false;
-    let mut end_field = |record: &mut Vec<String>, field: &mut String, was_quoted: &mut bool, fields: &mut usize, quoted: &mut usize| {
-        if !*was_quoted && (field.starts_with(' ') || field.ends_with(' ')) {
-            spaces_unquoted = true;
+struct Field<'f> {
+    text: &'f str,
+    /// The field ends its line.
+    last: bool,
+}
+
+impl<'a> Fields<'a> {
+    fn new(text: &'a str, delimiter: char) -> Fields<'a> {
+        let mut bytes = [0; 4];
+        let delimiter_len = delimiter.encode_utf8(&mut bytes).len();
+        Fields {
+            text,
+            pos: 0,
+            delimiter: bytes,
+            delimiter_len,
+            more: false,
+            unquoted: String::new(),
+            count: 0,
+            quoted: 0,
+            line_ending: None,
+            spaces_unquoted: false,
         }
-        record.push(std::mem::take(field));
-        *fields += 1;
-        if *was_quoted {
-            *quoted += 1;
+    }
+
+    /// Where unquoted text from `from` ends: at a delimiter, a line break or the end of the text.
+    fn unquoted_end(&self, from: usize) -> usize {
+        let bytes = self.text.as_bytes();
+        let delimiter = &self.delimiter[..self.delimiter_len];
+        // Neither a line break nor the first byte of a character is ever inside another character.
+        bytes[from..]
+            .iter()
+            .enumerate()
+            .find(|&(i, &b)| b == b'\n' || b == b'\r' || (b == delimiter[0] && bytes[from + i..].starts_with(delimiter)))
+            .map_or(bytes.len(), |(i, _)| from + i)
+    }
+
+    fn next_field(&mut self) -> Option<Field<'_>> {
+        let bytes = self.text.as_bytes();
+        let start = self.pos;
+        if start == bytes.len() && !self.more {
+            return None;
         }
-        *was_quoted = false;
-    };
-    while let Some(c) = chars.next() {
-        if in_quotes {
-            if c == '"' {
-                if chars.peek() == Some(&'"') {
-                    chars.next();
-                    field.push('"');
-                } else {
-                    in_quotes = false;
-                }
-            } else {
-                field.push(c);
-            }
-            continue;
-        }
-        match c {
-            '"' if at_start => {
-                in_quotes = true;
-                was_quoted = true;
-                at_start = false;
-            }
-            c if c == delimiter => {
-                end_field(&mut record, &mut field, &mut was_quoted, &mut fields, &mut quoted_fields);
-                at_start = true;
-            }
-            '\r' | '\n' => {
-                let ending = if c == '\n' {
-                    LineEnding::Lf
-                } else if chars.next_if_eq(&'\n').is_some() {
-                    LineEnding::CrLf
-                } else {
-                    LineEnding::Cr
+        self.count += 1;
+        // The field is `text[from..to]`, or `unquoted` when `owned`.
+        let (mut from, mut to, end);
+        let mut owned = false;
+        if bytes.get(start) == Some(&b'"') {
+            self.quoted += 1;
+            from = start + 1;
+            let mut at = from;
+            loop {
+                let Some(q) = bytes[at..].iter().position(|&b| b == b'"').map(|i| at + i) else {
+                    // No closing quote: the rest of the text.
+                    (to, end) = (bytes.len(), bytes.len());
+                    break;
                 };
-                line_ending.get_or_insert(ending);
-                end_field(&mut record, &mut field, &mut was_quoted, &mut fields, &mut quoted_fields);
-                records.push(std::mem::take(&mut record));
-                at_start = true;
+                if bytes.get(q + 1) == Some(&b'"') {
+                    if !owned {
+                        self.unquoted.clear();
+                        owned = true;
+                    }
+                    self.unquoted.push_str(&self.text[from..=q]);
+                    (from, at) = (q + 2, q + 2);
+                    continue;
+                }
+                to = q;
+                end = self.unquoted_end(q + 1);
+                if end > q + 1 && !owned {
+                    self.unquoted.clear();
+                    owned = true;
+                }
+                if owned {
+                    self.unquoted.push_str(&self.text[from..to]);
+                    (from, to) = (q + 1, end);
+                }
+                break;
             }
-            c => {
-                field.push(c);
-                at_start = false;
+            if owned {
+                self.unquoted.push_str(&self.text[from..to]);
             }
+        } else {
+            end = self.unquoted_end(start);
+            (from, to) = (start, end);
+            let field = &self.text[from..to];
+            self.spaces_unquoted |= field.starts_with(' ') || field.ends_with(' ');
         }
+        let ending = match bytes.get(end) {
+            None => {
+                self.pos = end;
+                None
+            }
+            Some(b'\n') => {
+                self.pos = end + 1;
+                Some(LineEnding::Lf)
+            }
+            Some(b'\r') if bytes.get(end + 1) == Some(&b'\n') => {
+                self.pos = end + 2;
+                Some(LineEnding::CrLf)
+            }
+            Some(b'\r') => {
+                self.pos = end + 1;
+                Some(LineEnding::Cr)
+            }
+            Some(_) => {
+                self.pos = end + self.delimiter_len;
+                self.more = true;
+                return Some(Field { text: if owned { &self.unquoted } else { &self.text[from..to] }, last: false });
+            }
+        };
+        if let Some(ending) = ending {
+            self.line_ending.get_or_insert(ending);
+        }
+        self.more = false;
+        Some(Field { text: if owned { &self.unquoted } else { &self.text[from..to] }, last: true })
     }
-    // The last line, unless the file ended with a line ending.
-    if !at_start || !record.is_empty() || in_quotes || !field.is_empty() {
-        end_field(&mut record, &mut field, &mut was_quoted, &mut fields, &mut quoted_fields);
-        records.push(record);
-    }
-    let quote_all = fields > 0 && quoted_fields == fields;
-    Parsed { records, quote_all, line_ending, spaces_unquoted }
 }
 
 /// The delimiter that splits the first lines into the same number of fields most often:
@@ -806,11 +893,25 @@ fn sniff_delimiter(text: &str, tab_hint: bool) -> char {
     if tab_hint {
         return '\t';
     }
-    let sample: String = text.chars().take(64 * 1024).collect();
-    let mut best = (if tab_hint { '\t' } else { ',' }, 0usize, 0usize);
+    let sample = &text[..text.char_indices().nth(64 * 1024).map_or(text.len(), |(i, _)| i)];
+    let mut best = (',', 0usize, 0usize);
+    let mut lines: Vec<usize> = Vec::with_capacity(50);
     for d in [',', ';', '\t', '|'] {
-        let records = parse(&sample, d).records;
-        let lines: Vec<usize> = records.iter().take(50).filter(|r| !(r.len() == 1 && r[0].is_empty())).map(Vec::len).collect();
+        // How many fields each of the first 50 lines has, leaving out blank ones.
+        lines.clear();
+        let mut fields = Fields::new(sample, d);
+        let (mut seen, mut n) = (0, 0);
+        while seen < 50 {
+            let Some(Field { text, last }) = fields.next_field() else { break };
+            n += 1;
+            if last {
+                if !(n == 1 && text.is_empty()) {
+                    lines.push(n);
+                }
+                seen += 1;
+                n = 0;
+            }
+        }
         let Some(&first) = lines.first() else { continue };
         if first < 2 {
             continue;
@@ -824,36 +925,69 @@ fn sniff_delimiter(text: &str, tab_hint: bool) -> char {
     best.0
 }
 
-fn decode(bytes: &[u8]) -> Result<(String, Encoding)> {
-    let utf16 = |b: &[u8], f: fn([u8; 2]) -> u16| -> Result<String> {
+/// The file's text, borrowed when it's UTF-8, and its encoding.
+fn decode(bytes: &[u8]) -> Result<(Cow<'_, str>, Encoding)> {
+    let utf16 = |b: &[u8], f: fn([u8; 2]) -> u16| -> Result<Cow<'_, str>> {
         if !b.len().is_multiple_of(2) {
             return Err(Error::Invalid("truncated UTF-16 text".into()));
         }
-        let units: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| f(*c)).collect();
-        String::from_utf16(&units).map_err(|e| Error::Invalid(format!("not valid UTF-16 text: {e}")))
+        let mut text = String::with_capacity(b.len() / 2);
+        for c in char::decode_utf16(b.as_chunks::<2>().0.iter().map(|c| f(*c))) {
+            match c {
+                Ok(c) => text.push(c),
+                Err(e) => {
+                    let e = String::from_utf16(&[e.unpaired_surrogate()]).err().map(|e| e.to_string()).unwrap_or_default();
+                    return Err(Error::Invalid(format!("not valid UTF-16 text: {e}")));
+                }
+            }
+        }
+        Ok(Cow::Owned(text))
     };
     Ok(match bytes {
-        [0xEF, 0xBB, 0xBF, rest @ ..] => (String::from_utf8_lossy(rest).into_owned(), Encoding::Utf8Bom),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => (String::from_utf8_lossy(rest), Encoding::Utf8Bom),
         [0xFF, 0xFE, rest @ ..] => (utf16(rest, u16::from_le_bytes)?, Encoding::Utf16Le),
         [0xFE, 0xFF, rest @ ..] => (utf16(rest, u16::from_be_bytes)?, Encoding::Utf16Be),
         _ => match std::str::from_utf8(bytes) {
-            Ok(s) => (s.to_string(), Encoding::Utf8),
-            Err(_) => (bytes.iter().map(|&b| windows_1252(b)).collect(), Encoding::Windows1252),
+            Ok(s) => (Cow::Borrowed(s), Encoding::Utf8),
+            Err(_) => (Cow::Owned(bytes.iter().map(|&b| windows_1252(b)).collect()), Encoding::Windows1252),
         },
     })
 }
 
-fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
-    match encoding {
-        Encoding::Utf8 => text.as_bytes().to_vec(),
-        Encoding::Utf8Bom => [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat(),
-        Encoding::Utf16Le => [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect(),
-        Encoding::Utf16Be => [0xFE, 0xFF].into_iter().chain(text.encode_utf16().flat_map(u16::to_be_bytes)).collect(),
-        Encoding::Windows1252 => {
-            let bytes: Option<Vec<u8>> = text.chars().map(to_windows_1252).collect();
-            // Text that Windows-1252 can't hold (it was edited) is saved as UTF-8 with a BOM.
-            bytes.unwrap_or_else(|| encode(text, Encoding::Utf8Bom))
+/// Text that the file's encoding can't hold.
+struct Unencodable;
+
+/// A file's bytes, encoded as its text is written.
+struct Encoder {
+    bytes: Vec<u8>,
+    encoding: Encoding,
+}
+
+impl Encoder {
+    /// An empty file in `encoding`, with its byte order mark if it has one.
+    fn new(encoding: Encoding) -> Encoder {
+        let bom: &[u8] = match encoding {
+            Encoding::Utf8Bom => &[0xEF, 0xBB, 0xBF],
+            Encoding::Utf16Le => &[0xFF, 0xFE],
+            Encoding::Utf16Be => &[0xFE, 0xFF],
+            Encoding::Utf8 | Encoding::Windows1252 => &[],
+        };
+        Encoder { bytes: bom.to_vec(), encoding }
+    }
+
+    fn push_str(&mut self, text: &str) -> std::result::Result<(), Unencodable> {
+        match self.encoding {
+            Encoding::Utf8 | Encoding::Utf8Bom => self.bytes.extend_from_slice(text.as_bytes()),
+            Encoding::Windows1252 if text.is_ascii() => self.bytes.extend_from_slice(text.as_bytes()),
+            Encoding::Windows1252 => {
+                for c in text.chars() {
+                    self.bytes.push(to_windows_1252(c).ok_or(Unencodable)?);
+                }
+            }
+            Encoding::Utf16Le => text.encode_utf16().for_each(|u| self.bytes.extend_from_slice(&u.to_le_bytes())),
+            Encoding::Utf16Be => text.encode_utf16().for_each(|u| self.bytes.extend_from_slice(&u.to_be_bytes())),
         }
+        Ok(())
     }
 }
 
@@ -1019,11 +1153,11 @@ mod tests {
                     .collect();
                 for (decimal_comma, day_first) in [(false, false), (true, true)] {
                     let mut shapes = Shapes { decimal_comma, day_first, by_key: HashMap::new(), key: String::new(), text: String::new() };
-                    let Some((value, show)) = typed_field(&field, decimal_comma, day_first) else { continue };
+                    let Some((value, show)) = typed_field(&field, decimal_comma, day_first, &mut String::new()) else { continue };
                     if show.is_none() && shapes.plain(&value, &field) {
                         continue;
                     }
-                    let origin = shapes.origin(field.clone(), &value, show);
+                    let origin = shapes.origin(&field, &value, show);
                     let cell = SheetCell { value, origin, ..Default::default() };
                     assert_eq!(field_text(&cell).as_deref(), Some(field.as_str()), "{field:?} {decimal_comma}");
                 }
@@ -1223,5 +1357,155 @@ mod tests {
     fn empty_input() {
         let doc = read(b"", "Sheet1", false).unwrap();
         assert_eq!(write(&doc).unwrap(), b"");
+    }
+
+    /// The parser [`Fields`] replaced, which built every field as a `String`: the fields, whether
+    /// all were quoted, the first line ending and whether an unquoted field had outer spaces.
+    fn parse_into_strings(text: &str, delimiter: char) -> (Vec<Vec<String>>, bool, Option<LineEnding>, bool) {
+        let (mut records, mut record, mut field) = (Vec::new(), Vec::new(), String::new());
+        let (mut fields, mut quoted, mut line_ending, mut spaces) = (0, 0, None, false);
+        let (mut at_start, mut in_quotes, mut was_quoted) = (true, false, false);
+        let mut chars = text.chars().peekable();
+        let mut end_field = |record: &mut Vec<String>, field: &mut String, was_quoted: &mut bool| {
+            spaces |= !*was_quoted && (field.starts_with(' ') || field.ends_with(' '));
+            record.push(std::mem::take(field));
+            fields += 1;
+            quoted += usize::from(*was_quoted);
+            *was_quoted = false;
+        };
+        while let Some(c) = chars.next() {
+            if in_quotes {
+                match c {
+                    '"' if chars.next_if_eq(&'"').is_some() => field.push('"'),
+                    '"' => in_quotes = false,
+                    c => field.push(c),
+                }
+                continue;
+            }
+            match c {
+                '"' if at_start => (in_quotes, was_quoted, at_start) = (true, true, false),
+                c if c == delimiter => {
+                    end_field(&mut record, &mut field, &mut was_quoted);
+                    at_start = true;
+                }
+                '\r' | '\n' => {
+                    let ending = match c {
+                        '\n' => LineEnding::Lf,
+                        _ if chars.next_if_eq(&'\n').is_some() => LineEnding::CrLf,
+                        _ => LineEnding::Cr,
+                    };
+                    line_ending.get_or_insert(ending);
+                    end_field(&mut record, &mut field, &mut was_quoted);
+                    records.push(std::mem::take(&mut record));
+                    at_start = true;
+                }
+                c => {
+                    field.push(c);
+                    at_start = false;
+                }
+            }
+        }
+        if !at_start || !record.is_empty() || in_quotes || !field.is_empty() {
+            end_field(&mut record, &mut field, &mut was_quoted);
+            records.push(record);
+        }
+        (records, fields > 0 && quoted == fields, line_ending, spaces)
+    }
+
+    fn split(text: &str, delimiter: char) -> (Vec<Vec<String>>, bool, Option<LineEnding>, bool) {
+        let mut fields = Fields::new(text, delimiter);
+        let (mut records, mut record) = (Vec::new(), Vec::new());
+        while let Some(Field { text, last }) = fields.next_field() {
+            record.push(text.to_string());
+            if last {
+                records.push(std::mem::take(&mut record));
+            }
+        }
+        (records, fields.count > 0 && fields.quoted == fields.count, fields.line_ending, fields.spaces_unquoted)
+    }
+
+    #[test]
+    fn fields_split_like_strings_did() {
+        let pieces =
+            ["a", "1", " ", ",", ";", "\t", "|", "€", "\"", "\"\"", "\r", "\n", "\r\n", "é", "x\"y", "\"q\"", "1.240,50", "31/01/2026"];
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let mut texts: Vec<String> =
+            ["", "\n", "\r", "\r\n\r\n", ",", "\"", "\"\"\"\"", "\"a\"b,c", "\"a\"\"b\"x\r\n", "\"open", "a,\"b\nc\"\rd"]
+                .map(String::from)
+                .to_vec();
+        for _ in 0..20_000 {
+            texts.push((0..next(24)).map(|_| pieces[next(pieces.len())]).collect());
+        }
+        for text in &texts {
+            for delimiter in [',', ';', '\t', '|', '€'] {
+                assert_eq!(split(text, delimiter), parse_into_strings(text, delimiter), "{text:?} split at {delimiter:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn utf8_text_is_borrowed() {
+        assert!(matches!(decode(b"a,b\n").unwrap(), (Cow::Borrowed("a,b\n"), Encoding::Utf8)));
+        assert!(matches!(decode(b"\xEF\xBB\xBFa\n").unwrap(), (Cow::Borrowed("a\n"), Encoding::Utf8Bom)));
+        assert!(matches!(decode(b"caf\xe9\n").unwrap(), (Cow::Owned(t), Encoding::Windows1252) if t == "café\n"));
+        assert!(matches!(decode(b"\xFF\xFEa\x00").unwrap(), (Cow::Owned(t), Encoding::Utf16Le) if t == "a"));
+        assert!(matches!(decode(b"\xFE\xFF\x00a").unwrap(), (Cow::Owned(t), Encoding::Utf16Be) if t == "a"));
+        let lone = decode(b"\xFF\xFE\x00\xD8").unwrap_err().to_string();
+        assert!(lone.contains("not valid UTF-16 text: invalid utf-16"), "{lone}");
+    }
+
+    #[test]
+    fn every_encoding_writes_the_text_it_would_hold() {
+        let mut doc = Document::new(Kind::Csv);
+        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+        for (c, text) in ["plain", "a, b", "say \"hi\"", "two\nlines", " pad ", "café €5", ""].into_iter().enumerate() {
+            sheets[0].set(CellRef::new(0, c as u32), Value::Text(text.into()));
+        }
+        sheets[0].set(CellRef::new(2, 1), Value::Number(-1.5));
+        let text = "plain,\"a, b\",\"say \"\"hi\"\"\",\"two\nlines\",\" pad \",café €5,\r\n\r\n,-1.5\r\n";
+        let utf16 = |bom: [u8; 2], f: fn(u16) -> [u8; 2]| bom.into_iter().chain(text.encode_utf16().flat_map(f)).collect::<Vec<u8>>();
+        for (encoding, bytes) in [
+            (Encoding::Utf8, text.as_bytes().to_vec()),
+            (Encoding::Utf8Bom, [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat()),
+            (Encoding::Utf16Le, utf16([0xFF, 0xFE], u16::to_le_bytes)),
+            (Encoding::Utf16Be, utf16([0xFE, 0xFF], u16::to_be_bytes)),
+            (Encoding::Windows1252, text.chars().map(|c| to_windows_1252(c).unwrap()).collect()),
+        ] {
+            doc.extensions.insert(Dialect { encoding, ..Dialect::default() });
+            assert_eq!(write(&doc).unwrap(), bytes, "{encoding:?}");
+        }
+        // Text Windows-1252 can't hold is saved as UTF-8 with a BOM.
+        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+        sheets[0].set(CellRef::new(0, 5), Value::Text("Ω".into()));
+        assert_eq!(write(&doc).unwrap(), [&[0xEF, 0xBB, 0xBF][..], text.replace("café €5", "Ω").as_bytes()].concat());
+    }
+
+    #[test]
+    fn tricky_files_write_back_byte_for_byte() {
+        let utf16 = |text: &str, be: bool| {
+            let bom = if be { [0xFE, 0xFF] } else { [0xFF, 0xFE] };
+            bom.into_iter()
+                .chain(text.encode_utf16().flat_map(move |u| if be { u.to_be_bytes() } else { u.to_le_bytes() }))
+                .collect::<Vec<u8>>()
+        };
+        let files: Vec<(Vec<u8>, char, LineEnding, Encoding)> = vec![
+            (b"a,\"b\"\"c\",\"d\r\ne\"\r\n,,\r\nf\r\n\r\n".to_vec(), ',', LineEnding::CrLf, Encoding::Utf8),
+            ("\u{feff}x;1,5;31/01/2026\n;;\ny;2.500,00;01/02/2026\n\n\n".as_bytes().to_vec(), ';', LineEnding::Lf, Encoding::Utf8Bom),
+            (b"caf\xe9\t\x80 5\t\"q\"\"\"\rb\r".to_vec(), '\t', LineEnding::Cr, Encoding::Windows1252),
+            (utf16("na\u{ef}ve|\"x\ny\"|3\r\nz||\r\n", false), '|', LineEnding::CrLf, Encoding::Utf16Le),
+            (utf16("sep=;\na;\"b;c\"\n1;2", true), ';', LineEnding::Lf, Encoding::Utf16Be),
+            (b"a,b,c\n1\n2,3\n,,,,\n".to_vec(), ',', LineEnding::Lf, Encoding::Utf8),
+        ];
+        for (src, delimiter, line_ending, encoding) in files {
+            let doc = round_trip(&src);
+            let d = doc.extensions.get::<Dialect>().unwrap();
+            assert_eq!((d.delimiter, d.line_ending, d.encoding), (delimiter, line_ending, encoding), "{:?}", String::from_utf8_lossy(&src));
+        }
     }
 }

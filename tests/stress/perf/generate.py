@@ -171,6 +171,23 @@ for i in range(2000):
     lines.append(f'{month:02}/{day - start:02}/2026,PAYEE {i % 97},{amount:.2f},"{balance:,.2f}"')
 with open(os.path.join(out, "bank-export.csv"), "w", newline="") as f:
     f.write("\r\n".join(lines) + "\r\n")
+# Ten years of a business account, 50,000 rows by 10 columns: the same kinds of fields, plus quoted
+# text with commas and doubled quotes, percentages, TRUE and FALSE, and IDs that stay text.
+lines = ["ID,Posting Date,Description,Category,Amount,Balance,Rate,Cleared,Reference,Note"]
+balance = 5000.0
+payees = ["PAYEE {}", "Grocery Store {}", '"Coffee, Inc {}"', "Rent {}", '"Said ""hi"" {}"']
+for i in range(50000):
+    amount = 4250.0 if i % 40 == 0 else -((i * 37) % 9000) / 100 - 1
+    balance += amount
+    month, day = 1 + i * 7 % 12, 1 + i * 11 % 28
+    payee = payees[i % len(payees)].format(i % 97)
+    cleared = "TRUE" if i % 3 else "FALSE"
+    note = "" if i % 5 == 0 else "ok"
+    lines.append(
+        f'{100000 + i},{month:02}/{day:02}/2026,{payee},Cat{i % 20},{amount:.2f},"{balance:,.2f}",{i % 20}.5%,{cleared},{i * 7919 % 10**8:08},{note}'
+    )
+with open(os.path.join(out, "large-export.csv"), "w", newline="") as f:
+    f.write("\r\n".join(lines) + "\r\n")
 # Enough pages to exercise PDF pagination without exporting the entire 400,000-cell stress grid in CI.
 with open(os.path.join(out, "print-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows[:2000])))
