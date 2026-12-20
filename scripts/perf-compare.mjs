@@ -146,6 +146,10 @@ const ALL_SCENARIOS = [
   // Cross-format exports, conversions, media decoding, image gallery, and multi-tab close cleanup
   { name: 'PDF export', type: 'pdf-export', weight: 3, metrics: [ms('wordNormal.ms', 20), ms('wordRepeat.ms', 12), ms('wordImageHeavy.ms', 30), ms('slidesLarge.ms', 30), ms('imagesBatch12.ms', 20), ...mt, ...mem] },
   { name: 'conversion', type: 'convert', weight: 3, metrics: [ms('docxToMd.ms', 20), ms('xlsxToMd.ms', 20), ms('mdToDocx.ms', 20), ms('pdfToDocx.ms', 30), ...mt, ...mem] },
+  ...[['1-bit', 'bilevel.tif'], ['8-bit grayscale', 'gray.tif'], ['RGB', 'rgb.tif']].map(([format, file]) => ({
+    name: `Paste ${format} TIFF into Word`, type: 'tiff-png', file, weight: 1,
+    metrics: [ms('ms', 12), bytes('outputBytes', 1024), ...mt, ...mem],
+  })),
   { name: 'TIFF and metafile pictures', type: 'media-pictures', weight: 3, metrics: [ms('docxPicturesMs', 25), ms('pptxPicturesMs', 25), ...mt, ...mem] },
   { name: 'image set gallery', type: 'image-set', weight: 3, metrics: [ms('firstPaintMs', 20), ms('allThumbsMs', 30), ms('switchMedianMs', 15, 1.35), ms('closeMs', 20), ...mt, ...mem] },
   { name: 'multi-tab switch and close memory', type: 'tab-lifecycle', weight: 3, metrics: [ms('openAllMs', 35), ms('switchMedianMs', 15, 1.35), ms('closeAllMs', 25), ...mt, ...mem] },

@@ -1,7 +1,8 @@
 // Pictures in every format Writan knows. Each opens in the Images viewer and shows its pixels:
 // natively (GIF, BMP, icon, AVIF, SVG) or through Writan's own readers (TIFF, HEIC, EMF, WMF).
 // A Word document shows its EMF, WMF, TIFF and HEIC pictures, exports them to PDF, and takes a
-// HEIC pasted into it as a JPEG. Every test picture is 48 × 32: red on the left, blue on the right.
+// HEIC pasted into it as a JPEG. The color pictures are 48 × 32, red on the left and blue on the right.
+// Two odd-width TIFF scans check that Word saves grayscale PNGs at their original bit depth.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { crc32, deflateSync, inflateSync } from 'node:zlib'
@@ -78,13 +79,16 @@ function bmp() {
   return out
 }
 
-/** Uncompressed RGB, which no web view but Safari's reads, so UTIF.js has to. */
-function tiff() {
+/** One uncompressed strip of RGB or WhiteIsZero grayscale pixels. */
+function tiff(grayBits = 0) {
+  const width = grayBits ? W - 1 : W
+  const samples = grayBits ? 1 : 3
+  const stride = Math.ceil(width * (grayBits || 24) / 8)
   const entries = [
-    [256, 3, 1, W], [257, 3, 1, H], [258, 3, 3, 134], [259, 3, 1, 1], [262, 3, 1, 2],
-    [273, 4, 1, 140], [277, 3, 1, 3], [278, 3, 1, H], [279, 4, 1, W * H * 3], [284, 3, 1, 1],
+    [256, 3, 1, width], [257, 3, 1, H], [258, 3, samples, grayBits || 134], [259, 3, 1, 1], [262, 3, 1, grayBits ? 0 : 2],
+    [273, 4, 1, 140], [277, 3, 1, samples], [278, 3, 1, H], [279, 4, 1, stride * H], [284, 3, 1, 1],
   ]
-  const out = Buffer.alloc(140 + W * H * 3)
+  const out = Buffer.alloc(140 + stride * H)
   out.write('II', 0, 'ascii')
   out.writeUInt16LE(42, 2)
   out.writeUInt32LE(8, 4)
@@ -97,6 +101,14 @@ function tiff() {
     if (type === 3 && count === 1) out.writeUInt16LE(value, at + 8)
     else out.writeUInt32LE(value, at + 8)
   })
+  if (grayBits) {
+    // WhiteIsZero. The first 24 pixels are black or dark gray.
+    for (let y = 0; y < H; y++) {
+      const start = 140 + y * stride
+      out.fill(grayBits === 1 ? 255 : 192, start, start + (24 * grayBits) / 8)
+    }
+    return out
+  }
   for (let i = 0; i < 3; i++) out.writeUInt16LE(8, 134 + i * 2)
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) Buffer.from(colorAt(x)).copy(out, 140 + (y * W + x) * 3)
   return out
@@ -424,22 +436,38 @@ try {
     const tab = window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === path)
     return (await window.__workspace.getEditor(tab.id).getBytes()).length
   }, docx)
-  await page.evaluate(async (b64) => {
+  const paste = (buffer, name, type) => page.evaluate(([b64, name, type]) => {
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
     const data = new DataTransfer()
-    data.items.add(new File([bytes], 'photo.heic', { type: 'image/heic' }))
+    data.items.add(new File([bytes], name, { type }))
     const input = document.querySelector('.view[data-active="true"] textarea.wp-input')
     input.focus()
     input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
-  }, HEIC.toString('base64'))
+  }, [buffer.toString('base64'), name, type])
+  await paste(HEIC, 'photo.heic', 'image/heic')
   await page.waitForFunction((sel) => [...document.querySelectorAll(sel)].filter((i) => i.complete && i.naturalWidth > 0).length === 5, images, { timeout: 20000 }).catch(() => {})
-  const saved = await page.evaluate(async (path) => {
+  const getBytes = () => page.evaluate(async (path) => {
     const tab = window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === path)
     return [...(await window.__workspace.getEditor(tab.id).getBytes())]
   }, docx)
+  const saved = await getBytes()
   const media = Object.keys((await JSZip.loadAsync(Buffer.from(saved))).files).filter((n) => n.startsWith('word/media/'))
   check('the pasted HEIC is in the document', saved.length !== before && media.length === 5, media.join(', '))
   check('it went in as a JPEG', media.some((n) => /\.jpe?g$/.test(n)) && media.filter((n) => n.endsWith('.heic')).length === 1, media.join(', '))
+
+  for (const [i, depth] of [1, 8].entries()) {
+    await paste(tiff(depth), 'scan.tif', 'image/tiff')
+    await page.waitForFunction(
+      ([sel, count, width]) => [...document.querySelectorAll(sel)].filter((img) => img.complete && img.naturalWidth === width).length === count,
+      [images, i + 1, W - 1],
+    )
+  }
+  const doc = await JSZip.loadAsync(Buffer.from(await getBytes()))
+  const scans = await Promise.all(doc.file(/^word\/media\/.*\.png$/i).map((file) => file.async('nodebuffer')))
+  for (const depth of [1, 8]) {
+    const scan = scans.find((png) => png[24] === depth && png[25] === 0)
+    check(`Word stores the ${depth}-bit scan as a grayscale PNG`, scan?.readUInt32BE(16) === W - 1 && scan.readUInt32BE(20) === H)
+  }
 } finally {
   await done(browser, logs)
 }
