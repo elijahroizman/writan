@@ -7,13 +7,16 @@
 //
 // Pages inserted into a document also join its form. Fields with the same full name are one
 // field in a PDF, so an inserted top field whose name the document already uses gets a new one
-// (prepareImport), and the form's font settings come along on the field. PDFium can't edit the
-// document's /AcroForm, so each save adds the inserted fields to it (joinFields).
+// (prepareImport), and the form's font settings come along on the field, marked with JOIN.
+// PDFium can't edit the document's /AcroForm, so each save adds the marked fields to it
+// (joinFields).
 
 /** The key a field's /Parent travels under during an import. */
 export const ALIAS = 'WritanParent'
-/** The key the source form's /DR travels under on an inserted top field, until a save merges it. */
-const CARRY = 'WritanDR'
+/** The key that marks an inserted top field until a save adds it to the form. Its value is the
+ *  source form's /DR, for the save to merge, or true. */
+const JOIN = 'WritanJoin'
+const EMPTY: Text = { text: '<<>>', mask: '<<>>' }
 
 const PAGE_NODE = /\/Type\s*\/Pages?(?![^\s/<>[\](){}%])/
 const PAGES_NODE = /\/Type\s*\/Pages(?![^\s/<>[\](){}%])/
@@ -226,8 +229,19 @@ export function decodeString(text: string): string | null {
     return s
   }
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder().decode(new Uint8Array(bytes.slice(3)))
-  return String.fromCharCode(...bytes)
+  return bytes.map((b) => PDF_DOC[b] ?? String.fromCharCode(b)).join('')
 }
+
+/** PDFDocEncoding, where it differs from Latin-1. */
+const PDF_DOC: Record<number, string> = Object.fromEntries(
+  [
+    [0x18, 0x2d8], [0x19, 0x2c7], [0x1a, 0x2c6], [0x1b, 0x2d9], [0x1c, 0x2dd], [0x1d, 0x2db], [0x1e, 0x2da], [0x1f, 0x2dc],
+    [0x80, 0x2022], [0x81, 0x2020], [0x82, 0x2021], [0x83, 0x2026], [0x84, 0x2014], [0x85, 0x2013], [0x86, 0x192], [0x87, 0x2044],
+    [0x88, 0x2039], [0x89, 0x203a], [0x8a, 0x2212], [0x8b, 0x2030], [0x8c, 0x201e], [0x8d, 0x201c], [0x8e, 0x201d], [0x8f, 0x2018],
+    [0x90, 0x2019], [0x91, 0x201a], [0x92, 0x2122], [0x93, 0xfb01], [0x94, 0xfb02], [0x95, 0x141], [0x96, 0x152], [0x97, 0x160],
+    [0x98, 0x178], [0x99, 0x17d], [0x9a, 0x131], [0x9b, 0x142], [0x9c, 0x153], [0x9d, 0x161], [0x9e, 0x17e], [0xa0, 0x20ac],
+  ].map(([b, c]) => [b, String.fromCharCode(c)]),
+)
 
 /** Text as a PDF string: literal when it's plain ASCII, else UTF-16 in hex. */
 export function encodeString(s: string): Text {
@@ -308,7 +322,16 @@ function parse(bytes: Uint8Array) {
     }
     return [...tops]
   }
-  return { objects, byNum, xrefAt, table, trailerAt, trailer, dictOf, resolve, listOf, catalog, pages, topFields, encrypted: !!get(trailer, 'Encrypt') }
+  /** A value, or the object it refers to, as text. */
+  const direct = (v: Text | undefined) => {
+    const o = refOf(v) ? byNum.get(refOf(v)) : undefined
+    return o ? latin1(bytes.subarray(o.start, o.end)).replace(/^\s*\d+\s+\d+\s+obj\s*/, '').replace(/\s*endobj[\s\S]*$/, '') : v?.text
+  }
+  /** A field's partial name, or null when it has none. */
+  const nameOf = (num: number) => decodeString(direct(get(dictOf(num) ?? EMPTY, 'T')) ?? '')
+  /** The /BaseFont of a font in a /DR, or '' when it has none. */
+  const baseFont = (v: Text) => (get(resolve(v) ?? EMPTY, 'BaseFont')?.mask ?? '').trim()
+  return { objects, byNum, xrefAt, table, trailerAt, trailer, dictOf, resolve, listOf, catalog, pages, topFields, nameOf, baseFont, encrypted: !!get(trailer, 'Encrypt') }
 }
 
 /**
@@ -316,13 +339,19 @@ function parse(bytes: Uint8Array) {
  * the page tree to ALIAS, and mark each parent that has no /Type as an annotation, so the worker
  * can reach it through the annotation API. With `pages` (the object numbers of the pages being
  * copied), a parent field keeps only the kids on those pages, so the copy doesn't bring the rest
- * of the form along. With `names` (the full names of the fields already in the document the pages
- * go into), the pages' fields join that document's form: a top field whose name is taken gets a
- * new one, and it carries the source form's /DA and /DR. Returns null when there is nothing to
- * change, and throws when the file isn't laid out that way, since copying its pages would break
- * their fields. `joined` says whether any fields came along to join the form.
+ * of the form along. With `join`, the pages' fields join the form of the document they go into:
+ * a top field whose name the document uses gets a new one, and it carries the source form's /DA
+ * and /DR, with a font that has another font's name in the document renamed. `join` gives the
+ * document as PDFium saves it, without its encryption. Returns null
+ * when there is nothing to change, and throws when the file isn't laid out that way, since
+ * copying its pages would break their fields. `joined` says whether any fields came along to
+ * join the form.
  */
-export function prepareImport(bytes: Uint8Array, pages?: ReadonlySet<number>, names?: () => string[]): { bytes: Uint8Array; joined: boolean } | null {
+export function prepareImport(
+  bytes: Uint8Array,
+  pages?: ReadonlySet<number>,
+  join?: () => Uint8Array,
+): { bytes: Uint8Array; joined: boolean } | null {
   const p = parse(bytes)
   const { objects, dictOf, listOf } = p
 
@@ -336,37 +365,119 @@ export function prepareImport(bytes: Uint8Array, pages?: ReadonlySet<number>, na
 
   let changed = false
   let joined = false
-  // A field that came in with earlier inserted pages may still carry a form's /DR.
+  // A field that came in with earlier inserted pages may still be marked.
   for (const o of objects) {
     const d = dictOf(o.num)
-    if (d?.mask.includes(`/${CARRY}`)) {
-      drop(d, CARRY)
+    if (d?.mask.includes(`/${JOIN}`)) {
+      drop(d, JOIN)
       changed = true
     }
   }
-  if (names) {
+  if (join) {
     const tops = p.topFields(p.pages())
     joined = tops.length > 0
     // A string can't be moved into another object of an encrypted file; the worker decrypts first.
     if (joined && !p.encrypted) {
-      const form = p.resolve(p.catalog ? get(p.catalog, 'AcroForm') : undefined)
-      const da = form && get(form, 'DA')
-      const dr = form && get(form, 'DR')
-      const existing = names()
-      const taken = (name: string) => existing.some((n) => n === name || n.startsWith(name + '.'))
-      const own = new Set(tops.map((num) => decodeString(get(dictOf(num)!, 'T')?.text ?? '')))
+      // The document's top field names, on its pages and in its /AcroForm (a deleted page's field
+      // stays there), and the fonts its form has or will have once a save merges what earlier
+      // inserts carry.
+      const listed = new Set<string>()
+      const fonts = new Map<string, string>()
+      let known = true
+      try {
+        const q = parse(join())
+        if (q.encrypted) throw new Error('The strings can’t be read.')
+        const addFonts = (dr: Text | undefined) => {
+          const font = q.resolve(get(q.resolve(dr) ?? EMPTY, 'Font'))
+          if (!font) return
+          for (const [name, [, at, end]] of entries(font)) {
+            if (!fonts.has(name)) fonts.set(name, q.baseFont({ text: font.text.slice(at, end), mask: font.mask.slice(at, end) }))
+          }
+        }
+        const form = q.resolve(q.catalog ? get(q.catalog, 'AcroForm') : undefined)
+        addFonts(form && get(form, 'DR'))
+        for (const num of [...q.listOf(form && get(form, 'Fields')), ...q.topFields(q.pages())]) {
+          const name = q.nameOf(num)
+          if (name !== null) listed.add(name)
+          addFonts(get(q.dictOf(num) ?? EMPTY, JOIN))
+        }
+      } catch {
+        known = false
+      }
+      // A document that can't be read might use any name. A name with a dot in it is a full name
+      // that can clash with fields under another top field.
+      const taken = (name: string) => !known || listed.has(name) || [...listed].some((n) => n.startsWith(name + '.') || name.startsWith(n + '.'))
+      // Top fields of one name in the source are one field there, so they get one new name.
+      const own = new Set(tops.map(p.nameOf))
+      const newNames = new Map<string, string>()
       for (const num of tops) {
-        const d = dictOf(num)!
-        const name = decodeString(get(d, 'T')?.text ?? '')
-        if (name !== null && taken(name)) {
+        const name = p.nameOf(num)
+        if (name === null || !taken(name)) continue
+        let to = newNames.get(name)
+        if (to === undefined) {
           let k = 2
           while (taken(`${name}_${k}`) || own.has(`${name}_${k}`)) k++
-          own.add(`${name}_${k}`)
-          put(d, 'T', encodeString(`${name}_${k}`))
+          to = `${name}_${k}`
+          own.add(to)
+          newNames.set(name, to)
         }
+        put(dictOf(num)!, 'T', encodeString(to))
+      }
+
+      // The /DR the fields carry. A font whose name the document gives another font gets a new
+      // name, in the /DR and in every /DA that uses it.
+      const form = p.resolve(p.catalog ? get(p.catalog, 'AcroForm') : undefined)
+      const dr = p.resolve(form && get(form, 'DR'))
+      const renamed = new Map<string, string>()
+      let carried: Text | undefined
+      if (dr) {
+        carried = { ...EMPTY }
+        for (const [kind, [, at, end]] of entries(dr)) {
+          const v = { text: dr.text.slice(at, end), mask: dr.mask.slice(at, end) }
+          const font = kind === 'Font' ? p.resolve(v) : undefined
+          if (!font) {
+            put(carried, kind, v)
+            continue
+          }
+          const names = entries(font)
+          const out = { ...EMPTY }
+          for (const [name, [, fAt, fEnd]] of names) {
+            const f = { text: font.text.slice(fAt, fEnd), mask: font.mask.slice(fAt, fEnd) }
+            const base = p.baseFont(f)
+            let to = name
+            if (fonts.has(name) && !(base && fonts.get(name) === base)) {
+              let k = 2
+              while (fonts.has(`${name}_${k}`) || names.has(`${name}_${k}`)) k++
+              to = `${name}_${k}`
+              renamed.set(name, to)
+            }
+            put(out, to, f)
+          }
+          put(carried, kind, out)
+        }
+      }
+      const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const fontName = new RegExp(`/(${[...renamed.keys()].map(escape).join('|')})(?=[\\s/()<>[\\]{}%]|$)`, 'g')
+      /** A /DA with the renamed fonts' new names, in one pass, so a new name isn't renamed again. */
+      const fixDa = (v: Text): Text => {
+        if (!renamed.size || !v.text.startsWith('(')) return v
+        const text = v.text.replace(fontName, (_, from: string) => `/${renamed.get(from)}`)
+        return { text, mask: '(' + ' '.repeat(text.length - 2) + ')' }
+      }
+      // Before the form's own /DA changes below.
+      const da = form && get(form, 'DA')
+      if (renamed.size) {
+        for (const o of objects) {
+          const d = dictOf(o.num)
+          const v = d?.mask.includes('/DA') ? get(d, 'DA') : undefined
+          if (d && v) put(d, 'DA', fixDa(v))
+        }
+      }
+      for (const num of tops) {
+        const d = dictOf(num)!
         // Both are inherited, so on the top field they reach every field below it.
-        if (da && !get(d, 'DA')) put(d, 'DA', da)
-        if (dr) put(d, CARRY, dr)
+        if (da && !get(d, 'DA')) put(d, 'DA', fixDa(da))
+        put(d, JOIN, carried ?? { text: 'true', mask: 'true' })
       }
       changed = true
     }
@@ -407,7 +518,8 @@ function rewrite(bytes: Uint8Array, p: ReturnType<typeof parse>, textOf: (o: Ret
       length += part.length
     }
   }
-  const size = Math.max(...offsets.keys()) + 1
+  let size = 0
+  for (const n of offsets.keys()) size = Math.max(size, n + 1)
   let xref = `xref\r\n0 ${size}\r\n`
   for (let n = 0; n < size; n++) {
     const at = offsets.get(n)
@@ -429,18 +541,20 @@ function concat(parts: Uint8Array[]) {
 }
 
 /**
- * In a file PDFium saved, add the top field of every widget on the pages to the /AcroForm's
- * /Fields (making the /AcroForm when there is none), merge the /DR each inserted field carries
- * into the form's, and drop the form's /XFA, which doesn't describe the inserted fields. Returns
- * the file unchanged when there's nothing to add or it can't be read.
+ * In a file PDFium saved, add the inserted top fields on the pages (the ones marked with JOIN) to
+ * the /AcroForm's /Fields, making the /AcroForm when there is none, merge the /DR each carries
+ * into the form's, and drop the form's /XFA, which doesn't describe them. Returns the file itself
+ * when there's nothing to add or it can't be read.
  */
 export function joinFields(bytes: Uint8Array): Uint8Array {
-  let p: ReturnType<typeof parse>
   try {
-    p = parse(bytes)
+    return joinParsed(bytes, parse(bytes))
   } catch {
     return bytes
   }
+}
+
+function joinParsed(bytes: Uint8Array, p: ReturnType<typeof parse>): Uint8Array {
   const { dictOf, resolve, listOf, catalog } = p
   if (!catalog) return bytes
   const root = refOf(get(p.trailer, 'Root'))
@@ -450,9 +564,9 @@ export function joinFields(bytes: Uint8Array): Uint8Array {
   const form: Text | undefined = formNum ? dictOf(formNum) ?? undefined : formValue?.mask.startsWith('<<') ? formValue : undefined
   if (formNum && !form) return bytes
   const listed = new Set(form ? listOf(get(form, 'Fields')) : [])
-  const added = tops.filter((num) => !listed.has(num))
-  const carriers = tops.filter((num) => get(dictOf(num)!, CARRY))
-  if (!added.length && !carriers.length) return bytes
+  const carriers = tops.filter((num) => get(dictOf(num)!, JOIN))
+  const added = carriers.filter((num) => !listed.has(num))
+  if (!carriers.length) return bytes
 
   /** The dictionaries that change, by object number. Each keeps its number, so the strings of an
    *  encrypted file stay readable. */
@@ -460,7 +574,7 @@ export function joinFields(bytes: Uint8Array): Uint8Array {
   const copy = (t: Text): Text => ({ text: t.text, mask: t.mask })
   const newForm = copy(form ?? { text: '<<>>', mask: '<<>>' })
   if (added.length) {
-    const fields = [...listed, ...added].map((n) => `${n} 0 R`).join(' ')
+    const fields = [...listed, ...added].map((n) => `${n} ${p.byNum.get(n)?.gen ?? 0} R`).join(' ')
     put(newForm, 'Fields', { text: `[${fields}]`, mask: `[${fields}]` })
     drop(newForm, 'XFA')
   }
@@ -468,8 +582,8 @@ export function joinFields(bytes: Uint8Array): Uint8Array {
   // Merge each carried /DR into the form's, without replacing a resource the form already has.
   for (const num of carriers) {
     const field = copy(dictOf(num)!)
-    const carried = resolve(get(field, CARRY))
-    drop(field, CARRY)
+    const carried = resolve(get(field, JOIN))
+    drop(field, JOIN)
     updates.set(num, field)
     if (!carried) continue
     /** A dictionary entry of `parent` to edit, and how to write it back. */
