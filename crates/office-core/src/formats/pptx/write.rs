@@ -580,6 +580,17 @@ fn write_picture(frame: &Frame, image: &Image, id: u32, ctx: &mut PartCtx, out: 
     Ok(el)
 }
 
+/// Whether `el` holds a `p:pic` whose children aren't in schema order.
+pub(crate) fn pictures_out_of_order(el: &Element) -> bool {
+    if el.is(ns::P, "pic") {
+        let nv = el.child(ns::P, "nvPicPr");
+        return !el.children_in_order(PIC)
+            || nv.is_none_or(|nv| nv.child(ns::P, "cNvPicPr").is_none() || !nv.children_in_order(NV_PIC_PR))
+            || el.child(ns::P, "blipFill").is_some_and(|f| !f.children_in_order(crate::formats::dml::BLIP_FILL));
+    }
+    el.elements().any(pictures_out_of_order)
+}
+
 fn write_table(table: &Table, ctx: &mut PartCtx) -> Element {
     let mut tbl = origin_as(&table.origin, ns::A, "tbl").unwrap_or_else(|| {
         let mut pr = Element::new(ns::A, "tblPr");
