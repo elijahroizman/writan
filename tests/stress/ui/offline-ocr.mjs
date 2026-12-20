@@ -732,7 +732,7 @@ async function verifyImageFind(page, real) {
       return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + 4))
     }, selector)
     await page.getByRole('button', { name: 'More' }).click()
-    assert(await onTop('.img-menu-item'), 'The menu is over Find')
+    assert(await onTop('.img-menu-item:not([hidden])'), 'The menu is over Find')
     await page.getByRole('button', { name: 'Show Recognized Text' }).click()
     await page.locator('.img-ocr-panel textarea').waitFor({ timeout: 60_000 })
     assert(await onTop('.img-ocr-panel h3'), 'The panel is over Find')
