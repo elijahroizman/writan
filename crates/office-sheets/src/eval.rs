@@ -1,6 +1,7 @@
 //! Working formulas out: Excel's values and how they turn into one another, references
 //! through a [`Book`], and the functions people use most.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -66,6 +67,8 @@ pub enum DateOrder {
     /// Year, month, day, as in China and Japan.
     Ymd,
 }
+
+pub type Bounds<'a> = (Option<&'a str>, u32, u32, u32, u32);
 
 /// What formulas can reach.
 pub trait Book {
@@ -139,6 +142,12 @@ pub trait Book {
         _allow_wildcards: bool,
         _propagate_err: bool,
     ) -> Option<Result<Option<usize>, &'static str>> {
+        None
+    }
+    /// Row-major offsets matching a plain equality that excludes empty cells.
+    /// If this would move an equality ahead of other criteria, preserve formula
+    /// reads in both the skipped ranges and the indexed one.
+    fn eq_offsets(&mut self, _range: Bounds<'_>, _key: &V, _earlier: &[Bounds<'_>]) -> Option<Vec<(u32, u32)>> {
         None
     }
     /// Indexed equality aggregation `(count, sum, num_count)` for `COUNTIF`/`SUMIF`/`AVERAGEIF`
@@ -232,6 +241,9 @@ impl Book for Context<'_> {
         propagate_err: bool,
     ) -> Option<Result<Option<usize>, &'static str>> {
         self.book.exact_lookup(sheet, r0, r1, c0, c1, horizontal, key, allow_wildcards, propagate_err)
+    }
+    fn eq_offsets(&mut self, range: Bounds<'_>, key: &V, earlier: &[Bounds<'_>]) -> Option<Vec<(u32, u32)>> {
+        self.book.eq_offsets(range, key, earlier)
     }
     fn eq_aggregate(
         &mut self,
@@ -541,7 +553,7 @@ fn external(r: &Reference, book: &mut Context<'_>) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn ref_bounds<'a>(r: &'a Reference, book: &mut Context<'_>) -> Result<(Option<&'a str>, u32, u32, u32, u32), &'static str> {
+fn ref_bounds<'a>(r: &'a Reference, book: &mut Context<'_>) -> Result<Bounds<'a>, &'static str> {
     external(r, book)?;
     let sheet = r.sheet.as_deref();
     let end = r.end.ok_or("#VALUE!")?;
@@ -1047,6 +1059,22 @@ fn references(expr: &Expr, book: &mut Context<'_>) -> Result<Vec<Reference>, &'s
     }
 }
 
+/// Borrow literal references. Leave unions, non-reference names and errors to normal evaluation.
+fn single_ref<'a>(expr: &'a Expr, book: &mut Context<'_>) -> Option<Cow<'a, Reference>> {
+    match expr {
+        Expr::Ref(r) => Some(Cow::Borrowed(r)),
+        Expr::Table(_) | Expr::Name(_) => {
+            let mut areas = references(expr, book).ok()?;
+            if areas.len() == 1 {
+                areas.pop().map(Cow::Owned)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Every value in the arguments, ranges flattened, with whether each came from a range (range
 /// cells and direct arguments count differently in SUM, COUNT and the like).
 fn flatten(args: &[Expr], book: &mut Context<'_>) -> Result<Vec<(V, bool)>, &'static str> {
@@ -1081,7 +1109,7 @@ fn stream_range_values(
 /// Streams numbers from arguments without allocating 2D range grids for sparse cell references.
 fn visit_numbers(args: &[Expr], book: &mut Context<'_>, mut f: impl FnMut(f64) -> Result<(), &'static str>) -> Result<(), &'static str> {
     for a in args {
-        if let Expr::Ref(r) = a {
+        if let Some(r) = single_ref(a, book).as_deref() {
             if r.end.is_some() {
                 stream_range_values(book, r, |_, _, v| match v {
                     V::Err(e) => Err(e),
@@ -1684,12 +1712,13 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             if ![-1.0, 0.0, 1.0, 2.0].contains(&mode) || ![-1.0, 1.0].contains(&search) {
                 return Err("#VALUE!");
             }
-            // Fast path: indexed exact lookup on Ref ranges without materializing full grids.
+            let return_range = if name == "XLOOKUP" { single_ref(&args[2], book) } else { None };
+            // Indexed exact lookup without materializing either range.
             let empty_like_key = matches!(&key, V::Empty | V::Bool(false))
                 || matches!(&key, V::Num(n) if *n == 0.0)
                 || matches!(&key, V::Text(s) if s.is_empty());
             if mode == 0.0 && search == 1.0 && !empty_like_key {
-                if let Expr::Ref(r) = &args[1] {
+                if let Some(r) = single_ref(&args[1], book).as_deref() {
                     if r.end.is_some() {
                         let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
                         let rows = (r1 - r0 + 1) as usize;
@@ -1699,7 +1728,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                         }
                         let horizontal = rows == 1 && cols > 1;
                         let ret_ref = if name == "XLOOKUP" {
-                            if let Expr::Ref(rr) = &args[2] {
+                            if let Some(rr) = return_range.as_deref() {
                                 if rr.end.is_some() {
                                     let (rs, rr0, rr1, rc0, rc1) = ref_bounds(rr, book)?;
                                     let rrows = (rr1 - rr0 + 1) as usize;
@@ -1743,8 +1772,8 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             }
             let list: Vec<V> = lookup.iter().flatten().cloned().collect();
             let (ret_ref, returns) = if name == "XLOOKUP" {
-                match &args[2] {
-                    Expr::Ref(rr) if rr.end.is_some() => {
+                match return_range.as_deref() {
+                    Some(rr) if rr.end.is_some() => {
                         let (rs, rr0, rr1, rc0, rc1) = ref_bounds(rr, book)?;
                         let rrows = (rr1 - rr0 + 1) as usize;
                         let rcols = (rc1 - rc0 + 1) as usize;
@@ -2257,7 +2286,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         "COUNT" => {
             let mut count = 0u64;
             for a in args {
-                if let Expr::Ref(r) = a {
+                if let Some(r) = single_ref(a, book).as_deref() {
                     if r.end.is_some() {
                         stream_range_values(book, r, |_, _, v| {
                             if matches!(v, V::Num(_)) {
@@ -2289,7 +2318,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         "COUNTA" => {
             let mut count = 0u64;
             for a in args {
-                if let Expr::Ref(r) = a {
+                if let Some(r) = single_ref(a, book).as_deref() {
                     if r.end.is_some() {
                         stream_range_values(book, r, |_, _, v| {
                             if !matches!(v, V::Empty) {
@@ -2311,7 +2340,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         "COUNTBLANK" => {
             let mut count = 0u64;
             for a in args {
-                if let Expr::Ref(r) = a {
+                if let Some(r) = single_ref(a, book).as_deref() {
                     if r.end.is_some() {
                         // A whole column has a sheet's height of cells, not only its used rows.
                         external(r, book)?;
@@ -2410,12 +2439,13 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             let first = args.first().ok_or("#VALUE!")?;
             let criterion = CompiledCriterion::parse(&arg(1, book)?);
             let sum_arg = (args.len() > 2 && name != "COUNTIF").then(|| &args[2]);
-            if let Expr::Ref(r) = first {
+            let sum_range = sum_arg.and_then(|a| single_ref(a, book));
+            if let Some(r) = single_ref(first, book).as_deref() {
                 if r.end.is_some() {
                     if let Some(eq_key) = criterion.plain_eq_key() {
-                        let sum_bounds = match sum_arg {
-                            None => Some(None),
-                            Some(Expr::Ref(vr)) if vr.end.is_some() => Some(Some(ref_bounds(vr, book)?)),
+                        let sum_bounds = match sum_range.as_deref() {
+                            None if sum_arg.is_none() => Some(None),
+                            Some(vr) if vr.end.is_some() => Some(Some(ref_bounds(vr, book)?)),
                             _ => None,
                         };
                         if let Some(sb) = sum_bounds {
@@ -2431,7 +2461,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                             }
                         }
                     }
-                    if let Some(Expr::Ref(vr)) = sum_arg {
+                    if let Some(vr) = sum_range.as_deref() {
                         if vr.end.is_some() && !criterion.matches(&V::Empty) {
                             let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
                             let (vs, vr0, vr1, vc0, vc1) = ref_bounds(vr, book)?;
@@ -2493,10 +2523,10 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 }
             }
             let range = grid(first, book)?;
-            let (sum_ref, values) = match sum_arg {
-                Some(Expr::Ref(sr)) if sr.end.is_some() => (Some(ref_bounds(sr, book)?), None),
-                Some(sa) => (None, Some(grid(sa, book)?)),
-                None => (None, None),
+            let (sum_ref, values) = match (sum_arg, sum_range.as_deref()) {
+                (_, Some(sr)) if sr.end.is_some() => (Some(ref_bounds(sr, book)?), None),
+                (Some(sa), _) => (None, Some(grid(sa, book)?)),
+                _ => (None, None),
             };
             let mut count = 0usize;
             let mut sum = 0.0;
@@ -2698,7 +2728,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
             if matches!(key, V::Empty) && args.get(3).is_some_and(|a| !matches!(a, Expr::Missing)) && !truthy(&arg(3, book)?)? {
                 return Err("#N/A");
             }
-            if let Expr::Ref(r) = &args[1] {
+            if let Some(r) = single_ref(&args[1], book).as_deref() {
                 if r.end.is_some() {
                     let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
                     let index = n_arg(2, book)? as usize;
@@ -2752,7 +2782,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 return Err("#N/A");
             }
             let r_expr = args.get(1).ok_or("#N/A")?;
-            if let Expr::Ref(r) = r_expr {
+            if let Some(r) = single_ref(r_expr, book).as_deref() {
                 if r.end.is_some() {
                     let (sheet, r0, r1, c0, c1) = ref_bounds(r, book)?;
                     let horizontal = r0 == r1 && c1 > c0;
@@ -3091,115 +3121,116 @@ fn conditional_aggregate(name: &str, args: &[Expr], book: &mut Context<'_>) -> R
     if args.len() < offset + 2 || !(args.len() - offset).is_multiple_of(2) || args.len() > offset + 254 {
         return Err("#VALUE!");
     }
-    // Fast sparse path when all range arguments are direct Ref ranges and at least one criterion
-    // excludes Empty cells: avoids materializing full Vec<Vec<V>> grids for every range.
-    if let Expr::Ref(val_ref) = &args[0] {
-        if val_ref.end.is_some() && args[offset..].as_chunks::<2>().0.iter().all(|pair| matches!(&pair[0], Expr::Ref(r) if r.end.is_some()))
-        {
-            let (vs, vr0, vr1, vc0, vc1) = ref_bounds(val_ref, book)?;
-            let shape = (vr1 - vr0 + 1, vc1 - vc0 + 1);
-            let mut cond_refs = Vec::with_capacity((args.len() - offset) / 2);
-            let mut driver = None;
-            let mut shape_ok = true;
-            for (idx, pair) in args[offset..].as_chunks::<2>().0.iter().enumerate() {
-                let Expr::Ref(cr) = &pair[0] else { unreachable!() };
-                let (cs, cr0, cr1, cc0, cc1) = ref_bounds(cr, book)?;
-                if (cr1 - cr0 + 1, cc1 - cc0 + 1) != shape {
-                    shape_ok = false;
-                    break;
-                }
-                let criterion = scalar(eval_inner(&pair[1], book)?);
-                if let V::Err(e) = criterion {
-                    return Err(e);
-                }
-                let compiled = CompiledCriterion::parse(&criterion);
-                if driver.is_none() && !compiled.matches(&V::Empty) {
-                    driver = Some(idx);
-                }
-                cond_refs.push((cs, cr0, cr1, cc0, cc1, compiled));
-            }
-            if !shape_ok {
+    let pairs = args[offset..].as_chunks::<2>().0;
+    let ranges = args[..offset]
+        .iter()
+        .chain(pairs.iter().map(|pair| &pair[0]))
+        .map(|a| single_ref(a, book).filter(|r| r.end.is_some()))
+        .collect::<Option<Vec<_>>>();
+    if let Some(ranges) = ranges {
+        let (vs, vr0, vr1, vc0, vc1) = ref_bounds(&ranges[0], book)?;
+        let shape = (vr1 - vr0, vc1 - vc0);
+        let mut cond_refs = Vec::with_capacity(pairs.len());
+        let mut criteria = Vec::with_capacity(pairs.len());
+        for (cr, pair) in ranges[offset..].iter().zip(pairs) {
+            let bounds @ (_, cr0, cr1, cc0, cc1) = ref_bounds(cr, book)?;
+            if (cr1 - cr0, cc1 - cc0) != shape {
                 return Err("#VALUE!");
             }
-            if let Some(d_idx) = driver {
-                let (ds, dr0, dr1, dc0, dc1, _) = &cond_refs[d_idx];
-                let (ds, dr0, dr1, dc0, dc1) = (*ds, *dr0, *dr1, *dc0, *dc1);
-                let mut hits: Vec<(u32, u32)> = Vec::new();
-                if let Some(res) = book.visit_range(ds, dr0, dr1, dc0, dc1, &mut |r, c, v| {
-                    if cond_refs[d_idx].5.matches(&v) {
-                        hits.push((r - dr0, c - dc0));
+            let criterion = scalar(eval_inner(&pair[1], book)?);
+            if let V::Err(e) = criterion {
+                return Err(e);
+            }
+            cond_refs.push(bounds);
+            criteria.push(CompiledCriterion::parse(&criterion));
+        }
+        if let Some(first) = criteria.iter().position(|c| !c.matches(&V::Empty)) {
+            // A wildcard or inequality can precede the indexed equality. If no index
+            // is available, scan the first range that excludes empty cells as usual.
+            let indexed = criteria.iter().enumerate().find_map(|(i, criterion)| {
+                let earlier = if i == first { &[][..] } else { &cond_refs[..i] };
+                let hits = book.eq_offsets(cond_refs[i], criterion.plain_eq_key()?, earlier)?;
+                Some((i, hits))
+            });
+            let matches = indexed.or_else(|| {
+                let (sheet, r0, r1, c0, c1) = cond_refs[first];
+                let mut hits = Vec::new();
+                book.visit_range(sheet, r0, r1, c0, c1, &mut |r, c, v| {
+                    if criteria[first].matches(&v) {
+                        hits.push((r - r0, c - c0));
                     }
                     Ok(())
-                }) {
-                    if res.is_ok() {
-                        let mut count = 0usize;
-                        let mut sum = 0.0f64;
-                        let mut num_count = 0usize;
-                        let mut min_v = f64::INFINITY;
-                        let mut max_v = f64::NEG_INFINITY;
-                        for (dr, dc) in hits {
-                            let mut all_match = true;
-                            for (idx, (cs, cr0, _, cc0, _, crit)) in cond_refs.iter().enumerate() {
-                                if idx == d_idx {
-                                    continue;
-                                }
-                                let cv = book.cell(*cs, cr0 + dr, cc0 + dc);
-                                if !crit.matches(&cv) {
-                                    all_match = false;
-                                    break;
-                                }
-                            }
-                            if all_match {
-                                count += 1;
-                                if name != "COUNTIFS" {
-                                    match book.cell(vs, vr0 + dr, vc0 + dc) {
-                                        V::Err(e) => return Err(e),
-                                        V::Num(n) => {
-                                            sum += n;
-                                            num_count += 1;
-                                            if n < min_v {
-                                                min_v = n;
-                                            }
-                                            if n > max_v {
-                                                max_v = n;
-                                            }
-                                        }
-                                        V::Empty if name == "MINIFS" || name == "MAXIFS" => {
-                                            num_count += 1;
-                                            if 0.0 < min_v {
-                                                min_v = 0.0;
-                                            }
-                                            if 0.0 > max_v {
-                                                max_v = 0.0;
-                                            }
-                                        }
-                                        _ => {}
+                })?
+                .ok()?;
+                Some((first, hits))
+            });
+            if let Some((d_idx, hits)) = matches {
+                let mut count = 0usize;
+                let mut sum = 0.0f64;
+                let mut num_count = 0usize;
+                let mut min_v = f64::INFINITY;
+                let mut max_v = f64::NEG_INFINITY;
+                for (dr, dc) in hits {
+                    let mut all_match = true;
+                    for (idx, ((cs, cr0, _, cc0, _), crit)) in cond_refs.iter().zip(&criteria).enumerate() {
+                        if idx == d_idx {
+                            continue;
+                        }
+                        let cv = book.cell(*cs, cr0 + dr, cc0 + dc);
+                        if !crit.matches(&cv) {
+                            all_match = false;
+                            break;
+                        }
+                    }
+                    if all_match {
+                        count += 1;
+                        if name != "COUNTIFS" {
+                            match book.cell(vs, vr0 + dr, vc0 + dc) {
+                                V::Err(e) => return Err(e),
+                                V::Num(n) => {
+                                    sum += n;
+                                    num_count += 1;
+                                    if n < min_v {
+                                        min_v = n;
+                                    }
+                                    if n > max_v {
+                                        max_v = n;
                                     }
                                 }
+                                V::Empty if name == "MINIFS" || name == "MAXIFS" => {
+                                    num_count += 1;
+                                    if 0.0 < min_v {
+                                        min_v = 0.0;
+                                    }
+                                    if 0.0 > max_v {
+                                        max_v = 0.0;
+                                    }
+                                }
+                                _ => {}
                             }
                         }
-                        return Ok(V::Num(match name {
-                            "COUNTIFS" => count as f64,
-                            "SUMIFS" => sum,
-                            "MAXIFS" => {
-                                if num_count == 0 {
-                                    0.0
-                                } else {
-                                    max_v
-                                }
-                            }
-                            "MINIFS" => {
-                                if num_count == 0 {
-                                    0.0
-                                } else {
-                                    min_v
-                                }
-                            }
-                            _ if num_count == 0 => return Err("#DIV/0!"),
-                            _ => sum / num_count as f64,
-                        }));
                     }
                 }
+                return Ok(V::Num(match name {
+                    "COUNTIFS" => count as f64,
+                    "SUMIFS" => sum,
+                    "MAXIFS" => {
+                        if num_count == 0 {
+                            0.0
+                        } else {
+                            max_v
+                        }
+                    }
+                    "MINIFS" => {
+                        if num_count == 0 {
+                            0.0
+                        } else {
+                            min_v
+                        }
+                    }
+                    _ if num_count == 0 => return Err("#DIV/0!"),
+                    _ => sum / num_count as f64,
+                }));
             }
         }
     }

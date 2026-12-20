@@ -361,6 +361,42 @@ with open(os.path.join(out, "print-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows[:2000])))
 
 
+# A summary for each of 100 products over the same 2,000 sales.
+def sales_workbook():
+    rows = ['<row r="1"><c r="A1" t="inlineStr"><is><t>Product</t></is></c>'
+            '<c r="B1" t="inlineStr"><is><t>Amount</t></is></c></row>']
+    for r in range(2, 2002):
+        product = (r - 2) % 100 + 1
+        summary = ""
+        if r <= 101:
+            summary = (
+                f'<c r="D{r}"><v>{product}</v></c>'
+                f'<c r="E{r}"><f>SUMIFS(Sales[Amount],Sales[Amount],"&gt;0",Sales[Product],D{r})</f></c>'
+                f'<c r="F{r}"><f>_xlfn.XLOOKUP(D{r},Products,Sales[Amount])</f></c>'
+            )
+        rows.append(f'<row r="{r}"><c r="A{r}"><v>{product}</v></c><c r="B{r}"><v>1</v></c>{summary}</row>')
+    return zipped([
+        ("[Content_Types].xml", types([
+            ("/xl/workbook.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"),
+            ("/xl/worksheets/sheet1.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"),
+            ("/xl/tables/table1.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"),
+        ])),
+        ("_rels/.rels", rels([("rId1", OD, "xl/workbook.xml")])),
+        ("xl/workbook.xml", f'{DECL}<workbook xmlns="{X}" xmlns:r="{R}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>'
+                            '<definedNames><definedName name="Products">Sheet1!$A$2:$A$2001</definedName></definedNames></workbook>'),
+        ("xl/_rels/workbook.xml.rels", rels([("rId1", f"{R}/worksheet", "worksheets/sheet1.xml")])),
+        ("xl/worksheets/sheet1.xml", f'{DECL}<worksheet xmlns="{X}" xmlns:r="{R}"><sheetData>{"".join(rows)}</sheetData>'
+                                     '<tableParts count="1"><tablePart r:id="rId1"/></tableParts></worksheet>'),
+        ("xl/worksheets/_rels/sheet1.xml.rels", rels([("rId1", f"{R}/table", "../tables/table1.xml")])),
+        ("xl/tables/table1.xml", f'{DECL}<table xmlns="{X}" id="1" name="Sales" displayName="Sales" ref="A1:B2001" totalsRowShown="0">'
+                                 '<tableColumns count="2"><tableColumn id="1" name="Product"/><tableColumn id="2" name="Amount"/></tableColumns></table>'),
+    ])
+
+
+with open(os.path.join(out, "sales.xlsx"), "wb") as f:
+    f.write(sales_workbook())
+
+
 def rgb_pixels(width, height, seed, *, png=False):
     """Generate the same gradient for PNG and TIFF, one scanline at a time."""
     # Red depends only on x, green only on y, and blue on x + y.

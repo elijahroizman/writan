@@ -70,6 +70,33 @@ fn shared_formulas_and_recalculation() {
 }
 
 #[test]
+fn indexed_summaries_keep_excels_results_only_when_reading_kept_cells() {
+    // B1 keeps Excel's result. D1 builds the criterion index, E1 reuses it via
+    // a name, and F1 reads B1 as a matching result. G1 excludes B1.
+    let rows = r#"<row r="1">
+        <c r="A1"><v>1</v></c><c r="B1"><f>NOPE(A1)</f><v>42</v></c><c r="C1"><v>10</v></c>
+        <c r="D1"><f>SUMIFS(C1:C2,B1:B2,42)</f><v>101</v></c>
+        <c r="E1"><f>SUMIFS(C1:C2,Products,7)</f><v>102</v></c>
+        <c r="F1"><f>SUMIFS(B1:B2,A1:A2,1)</f><v>103</v></c>
+        <c r="G1"><f>SUMIFS(B1:B2,A1:A2,2)</f><v>104</v></c>
+        <c r="H1"><f>SUMIFS(C1:C2,B1:B2,"&gt;0",A1:A2,2)</f><v>105</v></c>
+        <c r="I1"><f>SUMIFS(C1:C2,A1:A2,"&gt;1",B1:B2,7)</f><v>106</v></c>
+    </row><row r="2"><c r="A2"><v>2</v></c><c r="B2"><v>7</v></c><c r="C2"><v>20</v></c></row>"#;
+    let mut doc = workbook_with(|part, text| {
+        if part == "xl/workbook.xml" {
+            text.replace("</sheets>", r#"</sheets><definedNames><definedName name="Products">Data!$B$1:$B$2</definedName></definedNames>"#)
+        } else {
+            cell_xml(rows)(part, text)
+        }
+    });
+    let report = recalculate_with_report(&mut doc, None);
+    for (cell, expected) in [("D1", 101.), ("E1", 102.), ("F1", 103.), ("G1", 7.), ("H1", 105.), ("I1", 20.)] {
+        assert_eq!(value(&doc, 0, cell), Value::Number(expected), "{cell}");
+    }
+    assert_eq!(report.kept, ["B1", "D1", "E1", "F1", "H1"].map(|cell| (0, at(cell))));
+}
+
+#[test]
 fn circular_references_and_errors() {
     let rows = r#"<row r="1"><c r="A1"><f>B1+1</f></c><c r="B1"><f>A1+1</f></c><c r="C1"><f>1/0</f></c><c r="D1"><f>"x"&amp;C1</f></c><c r="E1"><f>NOPE(</f></c></row>"#;
     let mut doc = workbook_with(cell_xml(rows));
