@@ -825,6 +825,10 @@ fn round_to(n: f64, digits: i32, how: Rounding) -> f64 {
         Rounding::Up if r > 0 => q + 1,
         _ => q,
     };
+    // Zero has no sign: ROUND(-0.4,0) is 0, not -0.
+    if q == 0 {
+        return 0.0;
+    }
     n.signum() * scaled(q, digits)
 }
 
@@ -2949,6 +2953,9 @@ mod tests {
             assert_eq!(ev(formula), V::Num(want), "{formula}");
         }
         assert_eq!(ev("ROUNDUP(5,-400)"), V::Err("#NUM!"));
+        for formula in ["ROUND(-0.4,0)", "ROUNDDOWN(-0.5,0)", "TRUNC(-0.9)", "ROUND(-4,-20)"] {
+            assert!(matches!(ev(formula), V::Num(n) if n == 0.0 && n.is_sign_positive()), "{formula}");
+        }
         assert_eq!(ev("FIXED(87910.15/1.52,2)"), V::Text("57,835.63".into()));
     }
 
