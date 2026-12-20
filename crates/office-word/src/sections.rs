@@ -162,6 +162,24 @@ impl Section {
         }
     }
 
+    /// Whether the page is wider than it is tall, or says it's landscape.
+    pub fn is_landscape(&self) -> bool {
+        self.landscape || self.page_width > self.page_height
+    }
+
+    /// Changes the paper, the orientation, or both. A paper's two sides go across or down as the
+    /// section's orientation says, so one paper fits portrait and landscape sections alike.
+    pub fn set_paper(&mut self, width: Option<Emu>, height: Option<Emu>, landscape: Option<bool>) {
+        if width.is_none() && height.is_none() && landscape.is_none() {
+            return;
+        }
+        let (w, h) = (width.unwrap_or(self.page_width), height.unwrap_or(self.page_height));
+        let (short, long) = (w.min(h), w.max(h));
+        let wide = landscape.unwrap_or_else(|| self.is_landscape());
+        (self.page_width, self.page_height) = if wide { (long, short) } else { (short, long) };
+        self.landscape = wide;
+    }
+
     /// The width text has between the margins.
     pub fn text_width(&self) -> Emu {
         Emu(self.page_width.0 - self.margin_left.0 - self.margin_right.0)
@@ -195,5 +213,26 @@ mod tests {
         assert_eq!(Section::parse(&sect), landscape);
         let names: Vec<&str> = sect.elements().map(|e| e.local.as_str()).collect();
         assert_eq!(names, ["headerReference", "pgSz", "pgMar", "cols", "titlePg", "docGrid"]);
+    }
+
+    #[test]
+    fn paper_keeps_each_sections_orientation() {
+        let letter = (Some(Emu::from_twips(12_240)), Some(Emu::from_twips(15_840)));
+        let a5 = (Some(Emu::from_twips(8_391)), Some(Emu::from_twips(11_906)));
+        let portrait = Section { page_width: letter.0.unwrap(), page_height: letter.1.unwrap(), ..Section::default() };
+        let mut wide = Section { page_width: letter.1.unwrap(), page_height: letter.0.unwrap(), landscape: true, ..Section::default() };
+        let mut tall = portrait.clone();
+        tall.set_paper(a5.0, a5.1, None);
+        wide.set_paper(a5.0, a5.1, None);
+        assert_eq!((tall.page_width.twips(), tall.page_height.twips(), tall.landscape), (8_391, 11_906, false));
+        assert_eq!((wide.page_width.twips(), wide.page_height.twips(), wide.landscape), (11_906, 8_391, true));
+
+        let mut same = portrait.clone();
+        same.set_paper(None, None, Some(false));
+        assert_eq!(same, portrait, "choosing the orientation a page has changes nothing");
+        same.set_paper(None, None, Some(true));
+        assert_eq!((same.page_width.twips(), same.page_height.twips(), same.landscape), (15_840, 12_240, true));
+        same.set_paper(None, None, None);
+        assert!(same.landscape);
     }
 }

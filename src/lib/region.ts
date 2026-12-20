@@ -35,16 +35,37 @@ export const languages = (): readonly string[] =>
 /** Where US Letter is the usual paper, from Unicode CLDR's paper size data. A4 is usual elsewhere. */
 const LETTER = new Set(['US', 'CA', 'MX', 'PH', 'BZ', 'CL', 'CO', 'CR', 'GT', 'NI', 'PA', 'PR', 'SV', 'VE'])
 
+/**
+ * Zone names only Letter countries use. A browser can report one that its country lists give
+ * under an older name: WebKit says America/Indiana/Indianapolis and lists America/Indianapolis.
+ */
+const LETTER_PREFIXES = ['US/', 'Canada/', 'Mexico/', 'America/Indiana/', 'America/Kentucky/', 'America/North_Dakota/']
+
+/** A zone's name as this browser gives it, so an old name like America/Indianapolis matches. */
+function canonicalZone(zone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone ?? zone
+  } catch {
+    return zone
+  }
+}
+
+let letterZoneCache: Set<string> | null | undefined
+
 /** The time zones of the Letter countries, or null when this browser can't list a country's zones. */
 function letterZones(): Set<string> | null {
+  if (letterZoneCache !== undefined) return letterZoneCache
   const zones = new Set<string>()
   for (const country of LETTER) {
     const locale = new Intl.Locale(`und-${country}`) as Intl.Locale & { getTimeZones?: () => string[]; timeZones?: string[] }
     const list = locale.getTimeZones?.() ?? locale.timeZones
-    if (!list) return null
-    for (const zone of list) zones.add(zone)
+    if (!list) return (letterZoneCache = null)
+    for (const zone of list) {
+      zones.add(zone)
+      zones.add(canonicalZone(zone))
+    }
   }
-  return zones
+  return (letterZoneCache = zones)
 }
 
 /** Whether `region`, or else this computer's time zone or languages, is a Letter country. */
@@ -52,7 +73,7 @@ export function usesLetter(region: string | null): boolean {
   if (region) return LETTER.has(region.toUpperCase())
   const zone = timeZone()
   const zones = placeless(zone) ? null : letterZones()
-  if (zones) return zones.has(zone) || zone.startsWith('US/') || zone.startsWith('Canada/')
+  if (zones) return zones.has(zone) || zones.has(canonicalZone(zone)) || LETTER_PREFIXES.some((p) => zone.startsWith(p))
   for (const tag of languages()) {
     const r = tag ? regionOf(tag) : null
     if (r) return LETTER.has(r)
@@ -60,15 +81,13 @@ export function usesLetter(region: string | null): boolean {
   return false
 }
 
-let letter: Promise<boolean> | null = null
-
 /**
- * Whether new documents start on US Letter, as Word's do in the US, Canada, Mexico, the
+ * Whether a new document starts on US Letter, as Word's do in the US, Canada, Mexico, the
  * Philippines and the other Letter countries. The app goes by the system's region setting (see
- * src-tauri/src/region.rs). The web build, or a system that doesn't say, goes by the time zone,
- * then the languages.
+ * src-tauri/src/region.rs), read again for each new document so a change applies at once. The
+ * web build, or a system that doesn't say, goes by the time zone, then the languages.
  */
-export function letterPaper(): Promise<boolean> {
-  letter ??= (isTauri ? invoke<string | null>('system_region').catch(() => null) : Promise.resolve(null)).then(usesLetter)
-  return letter
+export async function letterPaper(): Promise<boolean> {
+  const region = isTauri ? await invoke<string | null>('system_region').catch(() => null) : null
+  return usesLetter(region)
 }

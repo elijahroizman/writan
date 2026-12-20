@@ -8,11 +8,26 @@ import { BASE, check, done, launch } from './harness.mjs'
 const LETTER = [12240, 15840]
 const A4 = [11906, 16838]
 
-/** Stands in for the app's `system_region` command. */
+/**
+ * Stands in for the app's `system_region` command. Init scripts run in no set order, so this
+ * wraps the harness's fake bridge whether it's there already or comes later.
+ */
 function region(code) {
-  const tauri = window.__TAURI_INTERNALS__
-  const invoke = tauri.invoke
-  tauri.invoke = (cmd, args, opts) => (cmd === 'system_region' ? Promise.resolve(code) : invoke(cmd, args, opts))
+  const wrap = (tauri) => {
+    if (!tauri || tauri.regionWrapped) return tauri
+    const invoke = tauri.invoke
+    tauri.invoke = (cmd, args, opts) => (cmd === 'system_region' ? Promise.resolve(code) : invoke(cmd, args, opts))
+    tauri.regionWrapped = true
+    return tauri
+  }
+  let bridge = wrap(window.__TAURI_INTERNALS__)
+  Object.defineProperty(window, '__TAURI_INTERNALS__', {
+    configurable: true,
+    get: () => bridge,
+    set: (value) => {
+      bridge = wrap(value)
+    },
+  })
 }
 
 async function newDocument(page) {
@@ -40,6 +55,7 @@ const cases = [
   { name: 'a US time zone gives Letter', timezoneId: 'America/Chicago', locale: 'en-GB', want: LETTER },
   { name: 'a Philippine time zone gives Letter', timezoneId: 'Asia/Manila', locale: 'en-US', want: LETTER },
   { name: 'a German time zone gives A4, whatever the language', timezoneId: 'Europe/Berlin', locale: 'en-US', want: A4 },
+  { name: 'an old name for a US time zone gives Letter', timezoneId: 'America/Indiana/Indianapolis', locale: 'en-GB', want: LETTER },
   { name: 'Brazil gives A4', timezoneId: 'America/Sao_Paulo', locale: 'pt-BR', want: A4 },
   { name: 'no time zone goes by the language', timezoneId: 'Etc/UTC', locale: 'en-CA', want: LETTER },
   { name: 'the system region wins over the time zone', timezoneId: 'Europe/London', locale: 'en-GB', region: 'US', want: LETTER },
@@ -66,6 +82,9 @@ try {
   check('the paper list is on', await paper.isEnabled())
   check('the paper list shows US Letter', (await paper.locator('option:checked').textContent()) === 'US Letter')
   const before = await page.evaluate(() => window.__docxEditor.sizes[0])
+  await section.getByRole('radio', { name: 'Portrait' }).click()
+  const still = await page.evaluate(() => ({ setup: JSON.parse(window.__docxEditor.doc.pageSetup()), undo: window.__docxEditor.state.canUndo }))
+  check('clicking the orientation the page has changes nothing', still.setup.orientation === 'portrait' && same(size(still.setup), LETTER) && !still.undo, JSON.stringify(still))
 
   await paper.selectOption('a4')
   await page.waitForFunction((w) => window.__docxEditor.sizes[0][0] !== w, before[0])
