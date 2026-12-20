@@ -128,6 +128,11 @@
   scroll-padding-top: 20px;
 }
 
+/* Read mode focuses the preview so the keyboard scrolls it; the note itself shows where you are. */
+.md-preview:focus {
+  outline: none;
+}
+
 /* ───────── Rendered Markdown ───────── */
 
 .md-body {
