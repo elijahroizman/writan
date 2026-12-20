@@ -119,6 +119,7 @@ export const notInCI = [
   ['tests/stress/ui/web-guest.mjs', 'needs standalone collab_relay and a separate VITE_WEB=1 preview'],
   ['tests/stress/ui/web-p2p.mjs', 'needs internet access, collab_relay --p2p and a separate VITE_WEB=1 preview'],
   ['tests/stress/native/pdf-rotate-note.mjs', 'not yet triaged'],
+  ['tests/stress/native/pdf-insert-irs-forms.mjs', 'needs the IRS W-9 and 1040 from corpus/manifest.tsv'],
   ['tests/stress/native/pdf-unchanged.mjs', 'needs external signed GPO PDF from corpus/manifest.tsv'],
 ]
 

@@ -11,7 +11,7 @@ import { mergeBoxes, overlaps, unionBox } from './boxes'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
-import { ALIAS, relinkParents } from './relink'
+import { ALIAS, joinFields, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response } from './protocol'
@@ -2084,11 +2084,28 @@ function restoreParents(docPtr: number, from: number, count: number) {
   }
 }
 
+/** The open document as PDFium saves it, without its encryption, so its strings can be read. */
+function plainCopy(docPtr: number): Uint8Array {
+  const bytes = saveDocument(docPtr)
+  if (!mod.EPDF_IsEncrypted(docPtr)) return bytes
+  const copy = openSource(bytes, openPassword)
+  try {
+    mod.EPDF_RemoveEncryption(copy.docPtr)
+    return saveDocument(copy.docPtr)
+  } finally {
+    copy.close()
+  }
+}
+
+/** Whether pages inserted into the open document brought form fields: each save adds the ones still on its pages to its form (joinFields). */
+let joinOnSave = false
+
 /**
  * Copy pages (all, or `indices`) of the PDF in `bytes` into `destPtr` at `at`; returns how many.
- * `saved`: the bytes are PDFium's own output already.
+ * `saved`: the bytes are PDFium's own output already. `join`: the fields join the form of
+ * `destPtr`, which is the open document, under names it doesn't use yet.
  */
-function importPages(destPtr: number, bytes: Uint8Array, password: string, at: number, indices?: number[], saved = false) {
+function importPages(destPtr: number, bytes: Uint8Array, password: string, at: number, { indices, saved = false, join = false }: { indices?: number[]; saved?: boolean; join?: boolean } = {}) {
   let src = openSource(bytes, password)
   try {
     const all = mod.FPDF_GetPageCount(src.docPtr)
@@ -2099,12 +2116,15 @@ function importPages(destPtr: number, bytes: Uint8Array, password: string, at: n
       // Some of the pages: their numbers in `bytes`, so parent fields keep only kids on them.
       const docPtr = src.docPtr
       const pages = saved && picked.length < all ? new Set(picked.map((i) => mod.EPDFDoc_GetPageObjectNumberByIndex(docPtr, i))) : undefined
-      const fixed = relinkParents(saved ? bytes : saveDocument(src.docPtr), pages)
+      // Renamed fields get new strings, which an encrypted copy would need to encrypt.
+      if (join && mod.EPDF_IsEncrypted(docPtr)) mod.EPDF_RemoveEncryption(docPtr)
+      const fixed = prepareImport(saved ? bytes : saveDocument(docPtr), pages, join ? () => plainCopy(destPtr) : undefined)
       if (fixed) {
-        const relinkedSrc = openSource(fixed, password)
+        const relinkedSrc = openSource(fixed.bytes, password)
         src.close()
         src = relinkedSrc
         relinked = true
+        if (fixed.joined) joinOnSave = true
       }
     }
     if (!withIndices(picked, (ptr) => mod.FPDF_ImportPagesByIndex(destPtr, src.docPtr, ptr, picked.length, at))) throw new Error('Couldn’t insert the pages')
@@ -2116,7 +2136,7 @@ function importPages(destPtr: number, bytes: Uint8Array, password: string, at: n
 }
 
 function insertPdf(at: number, bytes: ArrayBuffer, password = '') {
-  const count = importPages(ctx().docPtr, new Uint8Array(bytes), password, at)
+  const count = importPages(ctx().docPtr, new Uint8Array(bytes), password, at, { join: true })
   return { pages: readPages(), count }
 }
 
@@ -2137,7 +2157,7 @@ function insertPdfs(at: number, files: { name: string; bytes: ArrayBuffer }[]) {
   const before = mod.FPDF_GetPageCount(docPtr)
   const added = () => mod.FPDF_GetPageCount(docPtr) - before
   try {
-    for (const f of files) importPages(docPtr, new Uint8Array(f.bytes), '', at + added())
+    for (const f of files) importPages(docPtr, new Uint8Array(f.bytes), '', at + added(), { join: true })
   } catch (err) {
     // By the page count, so pages a failing copy did add come out too.
     for (let i = added() - 1; i >= 0; i--) mod.FPDFPage_Delete(docPtr, at + i)
@@ -2178,7 +2198,7 @@ async function extract(keys: number[]) {
   // Pages with form fields or popups go through importPages, so their links come along.
   const out = mod.FPDF_CreateNewDocument()
   try {
-    importPages(out, saveDocument(docPtr), openPassword, 0, indices, true)
+    importPages(out, saveDocument(docPtr), openPassword, 0, { indices, saved: true })
     return saveDocument(out).buffer
   } finally {
     mod.FPDF_CloseDocument(out)
@@ -2206,6 +2226,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   openPassword = password
   setPages(opened.pages)
   hasForms = mod.FPDF_GetFormType(ctx().docPtr) !== 0
+  joinOnSave = false
   const pages = opened.pages.map(info)
   const meta: DocMeta = {}
   try {
@@ -2225,7 +2246,13 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms }
 }
 
-const save = () => task(engine.saveAsCopy(doc!))
+async function save(): Promise<ArrayBuffer> {
+  const saved = await task(engine.saveAsCopy(doc!))
+  if (!joinOnSave) return saved
+  const bytes = new Uint8Array(saved)
+  const joined = joinFields(bytes)
+  return joined === bytes ? saved : (joined.buffer as ArrayBuffer)
+}
 
 /**
  * Flattening keeps what prints, so in the copy, marks shown on screen are made to print too
