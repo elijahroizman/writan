@@ -292,11 +292,11 @@ pub fn paint_line(ctx: &mut Ctx, p: &ParaBox, line: &crate::para::Line, x: f64, 
 pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64), sink: &mut Sink) {
     let tx = x + t.x;
     let ty = y + t.y;
-    for cell in &t.cells {
+    t.for_each_cell_in_y_range(rows.0 - t.y, rows.1 - t.y, |cell| {
         let top = t.y + cell.y;
         let bottom = top + cell.height;
         if bottom <= rows.0 + 0.01 || top >= rows.1 - 0.01 {
-            continue;
+            return;
         }
         let (cx, cy) = (tx + cell.x, ty + cell.y);
         // Only the part of the cell on this page.
@@ -336,7 +336,7 @@ pub fn paint_table(ctx: &mut Ctx, t: &TableBox, x: f64, y: f64, rows: (f64, f64)
         line(br, x1, y0, x1, y1);
         line(bb, x0, y1, x1, y1);
         line(bl, x0, y0, x0, y1);
-    }
+    });
 }
 
 /// A rectangle on screen: (x, y, width, height).

@@ -222,6 +222,14 @@ pub struct TableBox {
     pub cols: Vec<f64>,
     pub rows: Vec<RowBox>,
     pub cells: Vec<CellBox>,
+    /// Start offset in `cells` for each row (length `rows.len() + 1`). Cells starting on row `r`
+    /// live at `cells[row_cell_starts[r]..row_cell_starts[r + 1]]` in ascending `col` order.
+    pub(crate) row_cell_starts: Vec<usize>,
+    /// Indices into `cells` of cells with `row_span > 1`, in ascending cell (row-major) order.
+    pub(crate) spanning_cells: Vec<usize>,
+    /// Prefix maximum of `cells[ci].row + cells[ci].row_span` across `spanning_cells`, enabling
+    /// O(log S) pruning of vertically merged cells that end before a visible row range.
+    pub(crate) spanning_max_end: Vec<u32>,
     pub width: f64,
     pub height: f64,
 }
@@ -232,6 +240,12 @@ pub struct RowBox {
     pub y: f64,
     pub height: f64,
     pub header: bool,
+    /// Configured minimum/exact row height from `TableLook::heights` (0.0 for hidden rows).
+    pub(crate) min_height: f64,
+    /// Row height from `min_height` and `row_span == 1` cells before spanning-cell stretches.
+    pub(crate) natural_height: f64,
+    /// True when the row has an exact height rule or is hidden.
+    pub(crate) exact: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -250,6 +264,113 @@ pub struct CellBox {
     pub content: FlowLayout,
     /// From the cell's top to the content's top (vertical alignment and the top margin).
     pub content_y: f64,
+}
+
+impl CellBox {
+    #[inline]
+    fn need(&self) -> f64 {
+        self.content.height + self.look.margins[0] + self.look.margins[2]
+    }
+}
+
+#[inline]
+fn cell_content_y(cell_height: f64, need: f64, look: &CellLook) -> f64 {
+    let room = cell_height - need;
+    look.margins[0]
+        + match look.valign {
+            1 => room / 2.0,
+            2 => room,
+            _ => 0.0,
+        }
+        .max(0.0)
+}
+
+impl TableBox {
+    /// Cells whose top row is `row` (in ascending `col` order).
+    pub fn row_cells(&self, row: usize) -> &[CellBox] {
+        let Some(&start) = self.row_cell_starts.get(row) else { return &[] };
+        let Some(&end) = self.row_cell_starts.get(row + 1) else { return &[] };
+        &self.cells[start..end]
+    }
+
+    /// Index in `self.cells` of the cell at `(row, col)` in O(1) typical / O(log C) worst case.
+    pub fn cell_index(&self, row: u32, col: u32) -> Option<usize> {
+        let r = row as usize;
+        let &start = self.row_cell_starts.get(r)?;
+        let &end = self.row_cell_starts.get(r + 1)?;
+        let slice = &self.cells[start..end];
+        if let Some(c) = slice.get(col as usize) {
+            if c.col == col {
+                return Some(start + col as usize);
+            }
+        }
+        slice.binary_search_by_key(&col, |c| c.col).ok().map(|i| start + i)
+    }
+
+    /// The cell at `(row, col)` in O(1) typical / O(log C) worst case.
+    pub fn cell(&self, row: u32, col: u32) -> Option<&CellBox> {
+        self.cell_index(row, col).map(|i| &self.cells[i])
+    }
+
+    /// Row range `[r_start, r_end)` overlapping `[local_top, local_bottom]` in table-local y.
+    pub fn rows_in_y_range(&self, local_top: f64, local_bottom: f64) -> (usize, usize) {
+        if self.rows.is_empty() || local_bottom <= local_top {
+            return (0, 0);
+        }
+        let r_start = if local_top > f64::MIN / 2.0 { self.rows.partition_point(|r| r.y + r.height <= local_top - 0.01) } else { 0 };
+        let r_end = if local_bottom < f64::MAX / 2.0 { self.rows.partition_point(|r| r.y < local_bottom + 0.01) } else { self.rows.len() };
+        (r_start, r_end.max(r_start))
+    }
+
+    /// Visits every cell that may overlap `[local_top, local_bottom]` in table-local y, in exact
+    /// `self.cells` order (ascending row, then ascending col), including vertically merged cells
+    /// (`row_span > 1`) that started above `local_top`.
+    pub fn for_each_cell_in_y_range<'a>(&'a self, local_top: f64, local_bottom: f64, mut f: impl FnMut(&'a CellBox)) {
+        if self.cells.is_empty() || local_bottom <= local_top || local_top >= self.height + 0.01 || local_bottom <= -0.01 {
+            return;
+        }
+        let (r_start, r_end) = self.rows_in_y_range(local_top, local_bottom);
+        if r_start > 0 && !self.spanning_cells.is_empty() {
+            let r_start_u32 = r_start as u32;
+            let hi = self.spanning_cells.partition_point(|&ci| self.cells[ci].row < r_start_u32);
+            let lo = self.spanning_max_end[..hi].partition_point(|&max_end| max_end <= r_start_u32);
+            for &ci in &self.spanning_cells[lo..hi] {
+                let cell = &self.cells[ci];
+                if cell.row + cell.row_span > r_start_u32 {
+                    f(cell);
+                }
+            }
+        }
+        if r_start < r_end {
+            let c_start = self.row_cell_starts[r_start];
+            let c_end = self.row_cell_starts[r_end];
+            for cell in &self.cells[c_start..c_end] {
+                f(cell);
+            }
+        }
+    }
+
+    /// Visits every cell covering row `row` (vertically merged cells from earlier rows, then cells
+    /// starting in `row`) in exact `self.cells` order.
+    fn for_each_cell_at_row<'a>(&'a self, row: usize, mut f: impl FnMut(&'a CellBox)) {
+        if row >= self.rows.len() {
+            return;
+        }
+        if row > 0 && !self.spanning_cells.is_empty() {
+            let row_u32 = row as u32;
+            let hi = self.spanning_cells.partition_point(|&ci| self.cells[ci].row < row_u32);
+            let lo = self.spanning_max_end[..hi].partition_point(|&max_end| max_end <= row_u32);
+            for &ci in &self.spanning_cells[lo..hi] {
+                let cell = &self.cells[ci];
+                if cell.row + cell.row_span > row_u32 {
+                    f(cell);
+                }
+            }
+        }
+        for cell in self.row_cells(row) {
+            f(cell);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -422,13 +543,25 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
     }
     // Lay out each cell's content at its width; rows grow to their tallest cell.
     let mut cells = Vec::new();
-    let mut heights: Vec<f64> = look.heights.iter().map(|h| h.map(|(v, _)| v).unwrap_or(0.0)).collect();
-    heights.resize(t.rows.len(), 0.0);
+    let mut row_cell_starts = Vec::with_capacity(t.rows.len() + 1);
+    let mut spanning_cells = Vec::new();
+    let mut spanning_max_end = Vec::new();
+    let mut max_span_end = 0u32;
+    let mut min_heights = Vec::with_capacity(t.rows.len());
+    let mut exacts = Vec::with_capacity(t.rows.len());
+    let mut heights = Vec::with_capacity(t.rows.len());
     for (r, row) in t.rows.iter().enumerate() {
+        row_cell_starts.push(cells.len());
         if resolver.hide_row(row) {
-            heights[r] = 0.0;
+            min_heights.push(0.0);
+            exacts.push(true);
+            heights.push(0.0);
             continue;
         }
+        let (min_h, exact) = look.heights.get(r).copied().flatten().unwrap_or((0.0, false));
+        min_heights.push(min_h);
+        exacts.push(exact);
+        let mut row_h = min_h;
         for (c, cell) in row.cells.iter().enumerate() {
             if cell.covered {
                 continue;
@@ -446,9 +579,13 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
             container.extend([r as u32, c as u32]);
             let content = layout(ctx, cache, resolver, &cell.blocks, &container, inner);
             let need = content.height + cl.margins[0] + cl.margins[2];
-            let exact = look.heights.get(r).copied().flatten().is_some_and(|(_, e)| e);
             if rs == 1 && !exact {
-                heights[r] = heights[r].max(need);
+                row_h = row_h.max(need);
+            }
+            if rs > 1 {
+                spanning_cells.push(cells.len());
+                max_span_end = max_span_end.max((r + rs) as u32);
+                spanning_max_end.push(max_span_end);
             }
             cells.push(CellBox {
                 row: r as u32,
@@ -464,21 +601,31 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
                 content_y: 0.0,
             });
         }
+        heights.push(row_h);
     }
+    row_cell_starts.push(cells.len());
+    let natural_heights = if spanning_cells.is_empty() { None } else { Some(heights.clone()) };
     // A cell spanning rows that needs more room than they have stretches the last of them.
-    for cell in &cells {
-        if cell.row_span > 1 {
-            let (r0, r1) = (cell.row as usize, (cell.row + cell.row_span) as usize);
-            let have: f64 = heights[r0..r1].iter().sum();
-            if cell.height > have {
-                heights[r1 - 1] += cell.height - have;
-            }
+    for &ci in &spanning_cells {
+        let cell = &cells[ci];
+        let (r0, r1) = (cell.row as usize, (cell.row + cell.row_span) as usize);
+        let have: f64 = heights[r0..r1].iter().sum();
+        if cell.height > have {
+            heights[r1 - 1] += cell.height - have;
         }
     }
     let mut rows = Vec::with_capacity(t.rows.len());
     let mut ry = 0.0;
     for (r, h) in heights.iter().enumerate() {
-        rows.push(RowBox { y: ry, height: *h, header: t.rows[r].header });
+        let nat = natural_heights.as_ref().map_or(*h, |nh| nh[r]);
+        rows.push(RowBox {
+            y: ry,
+            height: *h,
+            header: t.rows[r].header,
+            min_height: min_heights[r],
+            natural_height: nat,
+            exact: exacts[r],
+        });
         ry += h;
     }
     for cell in &mut cells {
@@ -486,16 +633,208 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         cell.y = rows[r0].y;
         let need = cell.height;
         cell.height = heights[r0..r1].iter().sum();
-        let room = cell.height - need;
-        cell.content_y = cell.look.margins[0]
-            + match cell.look.valign {
-                1 => room / 2.0,
-                2 => room,
-                _ => 0.0,
-            }
-            .max(0.0);
+        cell.content_y = cell_content_y(cell.height, need, &cell.look);
     }
-    TableBox { path: path.clone(), x: look.indent, y, width: *cols.last().unwrap_or(&0.0), cols, rows, cells, height: ry }
+    TableBox {
+        path: path.clone(),
+        x: look.indent,
+        y,
+        width: *cols.last().unwrap_or(&0.0),
+        cols,
+        rows,
+        cells,
+        row_cell_starts,
+        spanning_cells,
+        spanning_max_end,
+        height: ry,
+    }
+}
+
+/// Incrementally updates a single cell `(row, col)` of an existing [`TableBox`] whose table
+/// structure and look (`TableLook`) did not change.
+///
+/// Returns `Some(geometry_unchanged)` on success, where `geometry_unchanged` is `true` iff
+/// `tbox.height` and every row's `(y, height)` stayed identical.
+/// Returns `None` if incremental update does not apply (caller should fall back to full layout).
+#[allow(clippy::too_many_arguments)]
+pub fn update_table_cell(
+    ctx: &mut Ctx,
+    cache: &mut Cache,
+    resolver: &mut dyn Resolver,
+    tbox: &mut TableBox,
+    t: &Table,
+    row: u32,
+    col: u32,
+    inner_dirty: Option<(u32, u32)>,
+) -> Option<bool> {
+    if tbox.rows.len() != t.rows.len() {
+        return None;
+    }
+    let r = row as usize;
+    let c = col as usize;
+    let cell_model = t.rows.get(r)?.cells.get(c)?;
+    if cell_model.covered || resolver.hide_row(&t.rows[r]) {
+        return None;
+    }
+    let cell_idx = tbox.cell_index(row, col)?;
+    let (inner_width, old_need, row_span) = {
+        let cell = &tbox.cells[cell_idx];
+        let inner_width = (cell.width - cell.look.margins[1] - cell.look.margins[3]).max(1.0);
+        (inner_width, cell.need(), cell.row_span)
+    };
+    let mut container = tbox.path.0.clone();
+    container.extend([row, col]);
+
+    // Re-layout only this cell's content (in-place when inner block count did not change).
+    {
+        let cell = &mut tbox.cells[cell_idx];
+        let in_place = inner_dirty.filter(|&(b_from, _)| {
+            cell.content.blocks.len() == cell_model.blocks.len()
+                && !cell_model.blocks.is_empty()
+                && (b_from as usize) < cell_model.blocks.len()
+        });
+        if let Some((b_from, b_end)) = in_place {
+            let len = cell_model.blocks.len() as u32;
+            let lo = b_from.saturating_sub(1).min(len - 1);
+            let hi = b_end.min(len - 1);
+            let mut same_inner = true;
+            for k in lo..=hi {
+                let block = &cell_model.blocks[k as usize];
+                if (k < b_from || k >= b_end) && !matches!(block, Block::Paragraph(_)) {
+                    continue;
+                }
+                let mut p = container.clone();
+                p.push(k);
+                let mut new_box = layout_block(ctx, cache, resolver, block, Path(p), inner_width);
+                let prev = &mut cell.content.blocks[k as usize];
+                if same_inner {
+                    same_inner = match (&*prev, &new_box) {
+                        (BlockBox::Para(op), BlockBox::Para(np)) => {
+                            op.spec.space_before == np.spec.space_before
+                                && op.spec.space_after == np.spec.space_after
+                                && op.layout.height == np.layout.height
+                        }
+                        _ => false,
+                    };
+                }
+                if let (BlockBox::Para(op), BlockBox::Para(np)) = (&*prev, &mut new_box) {
+                    np.y = op.y;
+                }
+                *prev = new_box;
+            }
+            if !same_inner {
+                cell.content.height = restack(&mut cell.content.blocks);
+            }
+        } else {
+            cell.content = layout(ctx, cache, resolver, &cell_model.blocks, &container, inner_width);
+        }
+    }
+
+    let new_need = tbox.cells[cell_idx].need();
+    if new_need == old_need {
+        return Some(true);
+    }
+
+    // Recompute row `r`'s natural height if this is a non-spanning cell on a non-exact row.
+    let mut natural_changed = false;
+    if row_span == 1 && !tbox.rows[r].exact {
+        let mut nat = tbox.rows[r].min_height;
+        let c_start = tbox.row_cell_starts[r];
+        let c_end = tbox.row_cell_starts[r + 1];
+        for rc in &tbox.cells[c_start..c_end] {
+            if rc.row_span == 1 {
+                nat = nat.max(rc.need());
+            }
+        }
+        if nat != tbox.rows[r].natural_height {
+            tbox.rows[r].natural_height = nat;
+            natural_changed = true;
+        }
+    }
+
+    // Fast path: no vertically merged cells in the table.
+    if tbox.spanning_cells.is_empty() {
+        if !natural_changed {
+            let cell = &mut tbox.cells[cell_idx];
+            cell.content_y = cell_content_y(cell.height, new_need, &cell.look);
+            return Some(true);
+        }
+        let new_h = tbox.rows[r].natural_height;
+        tbox.rows[r].height = new_h;
+        let c_start = tbox.row_cell_starts[r];
+        let c_end = tbox.row_cell_starts[r + 1];
+        for rc in &mut tbox.cells[c_start..c_end] {
+            rc.height = new_h;
+            rc.content_y = cell_content_y(new_h, rc.need(), &rc.look);
+        }
+        let mut ry = tbox.rows[r].y + new_h;
+        for rr in &mut tbox.rows[r + 1..] {
+            rr.y = ry;
+            ry += rr.height;
+        }
+        for rc in &mut tbox.cells[c_end..] {
+            rc.y = tbox.rows[rc.row as usize].y;
+        }
+        tbox.height = ry;
+        return Some(false);
+    }
+
+    // General path when the table contains vertically merged cells (`row_span > 1`):
+    // recompute row heights from stored `natural_height` + spanning cells without re-laying out
+    // any untouched cell.
+    let mut heights: Vec<f64> = tbox.rows.iter().map(|rb| rb.natural_height).collect();
+    for &si in &tbox.spanning_cells {
+        let sc = &tbox.cells[si];
+        let (r0, r1) = (sc.row as usize, (sc.row + sc.row_span) as usize);
+        let have: f64 = heights[r0..r1].iter().sum();
+        let need = sc.need();
+        if need > have {
+            heights[r1 - 1] += need - have;
+        }
+    }
+    let mut ry = 0.0;
+    let mut first_changed: Option<usize> = None;
+    for (k, &h) in heights.iter().enumerate() {
+        if first_changed.is_none() && (tbox.rows[k].y != ry || tbox.rows[k].height != h) {
+            first_changed = Some(k);
+        }
+        tbox.rows[k].y = ry;
+        tbox.rows[k].height = h;
+        ry += h;
+    }
+    let Some(first_changed) = first_changed else {
+        let cell = &mut tbox.cells[cell_idx];
+        cell.content_y = cell_content_y(cell.height, new_need, &cell.look);
+        return Some(true);
+    };
+    let c_from = tbox.row_cell_starts[first_changed];
+    for rc in &mut tbox.cells[c_from..] {
+        let (r0, r1) = (rc.row as usize, (rc.row + rc.row_span) as usize);
+        rc.y = tbox.rows[r0].y;
+        rc.height = heights[r0..r1].iter().sum();
+        rc.content_y = cell_content_y(rc.height, rc.need(), &rc.look);
+    }
+    let fc_u32 = first_changed as u32;
+    let hi = tbox.spanning_cells.partition_point(|&ci| tbox.cells[ci].row < fc_u32);
+    let lo = tbox.spanning_max_end[..hi].partition_point(|&max_end| max_end <= fc_u32);
+    for &si in &tbox.spanning_cells[lo..hi] {
+        let rc = &mut tbox.cells[si];
+        if rc.row + rc.row_span > fc_u32 {
+            let (r0, r1) = (rc.row as usize, (rc.row + rc.row_span) as usize);
+            rc.y = tbox.rows[r0].y;
+            rc.height = heights[r0..r1].iter().sum();
+            rc.content_y = cell_content_y(rc.height, rc.need(), &rc.look);
+        }
+    }
+    {
+        let rc = &mut tbox.cells[cell_idx];
+        let (r0, r1) = (rc.row as usize, (rc.row + rc.row_span) as usize);
+        rc.y = tbox.rows[r0].y;
+        rc.height = heights[r0..r1].iter().sum();
+        rc.content_y = cell_content_y(rc.height, rc.need(), &rc.look);
+    }
+    tbox.height = ry;
+    Some(false)
 }
 
 impl FlowLayout {
@@ -513,7 +852,7 @@ impl FlowLayout {
             BlockBox::Para(p) if p.path == *path => Some((p, dx, dy)),
             BlockBox::Table(t) => {
                 let (r, c) = (*path.0.get(depth + 1)?, *path.0.get(depth + 2)?);
-                let cell = t.cells.iter().find(|cell| cell.row == r && cell.col == c)?;
+                let cell = t.cell(r, c)?;
                 cell.content.find_from(path, dx + t.x + cell.x + cell.look.margins[3], dy + t.y + cell.y + cell.content_y)
             }
             _ => None,
@@ -557,14 +896,29 @@ pub fn hit(ctx: &mut Ctx, flow: &FlowLayout, x: f64, y: f64) -> Option<crate::po
         BlockBox::Table(t) => {
             let tx = x - t.x;
             let ty = y - t.y;
-            let cell = t
-                .cells
-                .iter()
-                .find(|c| tx >= c.x && tx < c.x + c.width && ty >= c.y && ty < c.y + c.height)
-                .or_else(|| {
-                    t.cells.iter().filter(|c| ty >= c.y && ty < c.y + c.height).min_by(|a, b| (a.x - tx).abs().total_cmp(&(b.x - tx).abs()))
-                })
-                .or_else(|| t.cells.last())?;
+            let mut exact: Option<&CellBox> = None;
+            let mut nearest: Option<(&CellBox, f64)> = None;
+            if ty >= 0.0 && ty < t.height && !t.rows.is_empty() {
+                let r = t.rows.partition_point(|row| row.y + row.height <= ty);
+                if r < t.rows.len() {
+                    t.for_each_cell_at_row(r, |c| {
+                        if exact.is_some() {
+                            return;
+                        }
+                        if ty >= c.y && ty < c.y + c.height {
+                            if tx >= c.x && tx < c.x + c.width {
+                                exact = Some(c);
+                            } else {
+                                let dist = (c.x - tx).abs();
+                                if nearest.is_none_or(|(_, best)| dist < best) {
+                                    nearest = Some((c, dist));
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+            let cell = exact.or_else(|| nearest.map(|(c, _)| c)).or_else(|| t.cells.last())?;
             hit(ctx, &cell.content, tx - cell.x - cell.look.margins[3], ty - cell.y - cell.content_y)
         }
         BlockBox::Preview { .. } | BlockBox::Empty { .. } => None,
@@ -663,5 +1017,301 @@ mod tests {
         }
         assert!(cache.by_spec.is_empty(), "layout_by_key must never retain specs in by_spec");
         assert!(cache.paras.len() <= MAX_PARAS, "paras cache must stay bounded (got {})", cache.paras.len());
+    }
+
+    struct FancyResolver {
+        style: StyleId,
+        rtl: bool,
+        heights: Vec<Option<(f64, bool)>>,
+        valigns: Vec<Vec<u8>>,
+        hidden_row: Option<usize>,
+    }
+
+    impl Resolver for FancyResolver {
+        fn para(&mut self, _: &mut Ctx, _: &Path, p: &Paragraph, _: f64) -> (Arc<ParaSpec>, Keep) {
+            let mut spec = ParaSpec::plain(&p.plain_text(), self.style);
+            spec.space_after = 2.0;
+            (Arc::new(spec), Keep::default())
+        }
+        fn table(&mut self, _: &Path, t: &Table, _: f64) -> TableLook {
+            TableLook {
+                columns: vec![40.0; t.columns.len()],
+                cells: t
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .map(|(r, row)| {
+                        row.cells
+                            .iter()
+                            .enumerate()
+                            .map(|(c, _)| CellLook {
+                                margins: [2.0, 3.0, 2.0, 3.0],
+                                valign: self.valigns.get(r).and_then(|v| v.get(c)).copied().unwrap_or(0),
+                                ..Default::default()
+                            })
+                            .collect()
+                    })
+                    .collect(),
+                heights: self.heights.clone(),
+                rtl: self.rtl,
+                ..Default::default()
+            }
+        }
+        fn hide_row(&self, row: &Row) -> bool {
+            self.hidden_row.is_some_and(|hr| {
+                row.cells.first().is_some_and(|c| {
+                    c.blocks.first().is_some_and(|b| matches!(b, Block::Paragraph(p) if p.plain_text() == format!("hidden-{hr}")))
+                })
+            })
+        }
+    }
+
+    fn make_style(measure: &mut Measure, styles: &mut Styles) -> StyleId {
+        styles.add(
+            measure,
+            TextStyle::from_props(&RunProps { size: Some(FontSize::from_points(7.5)), ..Default::default() }, 10.0, &|_| Rgba {
+                rgb: Rgb::BLACK,
+                alpha: 1.0,
+            }),
+        )
+    }
+
+    fn assert_tables_eq(a: &TableBox, b: &TableBox, ctx_msg: &str) {
+        assert!((a.height - b.height).abs() < 1e-9, "{ctx_msg}: table height {} != {}", a.height, b.height);
+        assert_eq!(a.rows.len(), b.rows.len(), "{ctx_msg}: row count");
+        for (i, (ra, rb)) in a.rows.iter().zip(&b.rows).enumerate() {
+            assert!((ra.y - rb.y).abs() < 1e-9, "{ctx_msg}: row {i} y {} != {}", ra.y, rb.y);
+            assert!((ra.height - rb.height).abs() < 1e-9, "{ctx_msg}: row {i} height {} != {}", ra.height, rb.height);
+        }
+        assert_eq!(a.cells.len(), b.cells.len(), "{ctx_msg}: cell count");
+        for (i, (ca, cb)) in a.cells.iter().zip(&b.cells).enumerate() {
+            assert_eq!((ca.row, ca.col, ca.row_span, ca.col_span), (cb.row, cb.col, cb.row_span, cb.col_span), "{ctx_msg}: cell {i} grid");
+            assert!((ca.x - cb.x).abs() < 1e-9, "{ctx_msg}: cell {i} x {} != {}", ca.x, cb.x);
+            assert!((ca.y - cb.y).abs() < 1e-9, "{ctx_msg}: cell {i} y {} != {}", ca.y, cb.y);
+            assert!((ca.width - cb.width).abs() < 1e-9, "{ctx_msg}: cell {i} w {} != {}", ca.width, cb.width);
+            assert!((ca.height - cb.height).abs() < 1e-9, "{ctx_msg}: cell {i} h {} != {}", ca.height, cb.height);
+            assert!((ca.content_y - cb.content_y).abs() < 1e-9, "{ctx_msg}: cell {i} content_y {} != {}", ca.content_y, cb.content_y);
+        }
+    }
+
+    #[test]
+    fn update_table_cell_unchanged_grow_shrink_and_exact_match_full_layout() {
+        let mut host = FixedMeasurer::default();
+        let mut measure = Measure::new();
+        let mut styles = Styles::new();
+        let style = make_style(&mut measure, &mut styles);
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        let mut resolver = FancyResolver {
+            style,
+            rtl: false,
+            heights: vec![None, Some((30.0, true)), Some((25.0, false)), None],
+            valigns: vec![vec![0, 1, 2], vec![1, 2, 0], vec![0, 1, 2], vec![0, 0, 0]],
+            hidden_row: None,
+        };
+        let mut tbl = Table {
+            columns: vec![Default::default(); 3],
+            rows: vec![
+                Row { cells: vec![Cell::text("r0c0"), Cell::text("r0c1"), Cell::text("r0c2")], ..Default::default() },
+                Row { cells: vec![Cell::text("exact"), Cell::text("b"), Cell::text("c")], ..Default::default() },
+                Row {
+                    cells: vec![Cell { col_span: 2, ..Cell::text("merged") }, Cell { covered: true, ..Cell::text("") }, Cell::text("x")],
+                    ..Default::default()
+                },
+                Row { cells: vec![Cell::text("last0"), Cell::text("last1"), Cell::text("last2")], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let mut cache = Cache::new();
+        let mut flow = layout_table(&mut ctx, &mut cache, &mut resolver, &tbl, Path::top(0), 300.0);
+
+        // 1. Unchanged height edit in row 0.
+        tbl.rows[0].cells[0].blocks[0] = Block::Paragraph(Paragraph::text("r0c0!"));
+        let BlockBox::Table(tbox) = &mut flow.blocks[0] else { panic!() };
+        assert_eq!(update_table_cell(&mut ctx, &mut cache, &mut resolver, tbox, &tbl, 0, 0, Some((0, 1))), Some(true));
+        let full = layout_table(&mut ctx, &mut cache, &mut resolver, &tbl, Path::top(0), 300.0);
+        let BlockBox::Table(fbox) = &full.blocks[0] else { panic!() };
+        assert_tables_eq(tbox, fbox, "unchanged height");
+
+        // 2. Grow row 0 (wrap to 3 lines) -> row 0 grows, rows 1..3 shift down, valign on r0c1/r0c2 updates.
+        tbl.rows[0].cells[0].blocks[0] = Block::Paragraph(Paragraph::text("w w w w w w w w w w w w w w"));
+        assert_eq!(update_table_cell(&mut ctx, &mut cache, &mut resolver, tbox, &tbl, 0, 0, Some((0, 1))), Some(false));
+        let full = layout_table(&mut ctx, &mut cache, &mut resolver, &tbl, Path::top(0), 300.0);
+        let BlockBox::Table(fbox) = &full.blocks[0] else { panic!() };
+        assert_tables_eq(tbox, fbox, "row 0 grew");
+
+        // 3. Shrink row 0 back to 1 line.
+        tbl.rows[0].cells[0].blocks[0] = Block::Paragraph(Paragraph::text("hi"));
+        assert_eq!(update_table_cell(&mut ctx, &mut cache, &mut resolver, tbox, &tbl, 0, 0, Some((0, 1))), Some(false));
+        let full = layout_table(&mut ctx, &mut cache, &mut resolver, &tbl, Path::top(0), 300.0);
+        let BlockBox::Table(fbox) = &full.blocks[0] else { panic!() };
+        assert_tables_eq(tbox, fbox, "row 0 shrank");
+
+        // 4. Exact-height row 1: wrapping updates content_y but row geometry stays unchanged.
+        tbl.rows[1].cells[0].blocks[0] = Block::Paragraph(Paragraph::text("a a a a a a a a"));
+        assert_eq!(update_table_cell(&mut ctx, &mut cache, &mut resolver, tbox, &tbl, 1, 0, Some((0, 1))), Some(true));
+        let full = layout_table(&mut ctx, &mut cache, &mut resolver, &tbl, Path::top(0), 300.0);
+        let BlockBox::Table(fbox) = &full.blocks[0] else { panic!() };
+        assert_tables_eq(tbox, fbox, "exact height row");
+
+        // 5. Multi-paragraph edit inside merged cell on row 2 (`inner_dirty = None`).
+        tbl.rows[2].cells[0].blocks.push(Block::Paragraph(Paragraph::text("second para")));
+        tbl.rows[2].cells[0].blocks.push(Block::Paragraph(Paragraph::text("third para")));
+        assert_eq!(update_table_cell(&mut ctx, &mut cache, &mut resolver, tbox, &tbl, 2, 0, None), Some(false));
+        let full = layout_table(&mut ctx, &mut cache, &mut resolver, &tbl, Path::top(0), 300.0);
+        let BlockBox::Table(fbox) = &full.blocks[0] else { panic!() };
+        assert_tables_eq(tbox, fbox, "multi-para merged cell");
+    }
+
+    #[test]
+    fn update_table_cell_with_vertical_merges_matches_full_layout() {
+        let mut host = FixedMeasurer::default();
+        let mut measure = Measure::new();
+        let mut styles = Styles::new();
+        let style = make_style(&mut measure, &mut styles);
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        let mut resolver = FancyResolver {
+            style,
+            rtl: false,
+            heights: vec![None; 4],
+            valigns: vec![vec![1, 0], vec![0, 2], vec![0, 1], vec![0, 0]],
+            hidden_row: None,
+        };
+        let mut tbl = Table {
+            columns: vec![Default::default(); 2],
+            rows: vec![
+                Row { cells: vec![Cell { row_span: 3, ..Cell::text("span") }, Cell::text("r0")], ..Default::default() },
+                Row { cells: vec![Cell { covered: true, ..Cell::text("") }, Cell::text("r1")], ..Default::default() },
+                Row { cells: vec![Cell { covered: true, ..Cell::text("") }, Cell::text("r2")], ..Default::default() },
+                Row { cells: vec![Cell::text("r3c0"), Cell::text("r3c1")], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let mut cache = Cache::new();
+        let mut flow = layout_table(&mut ctx, &mut cache, &mut resolver, &tbl, Path::top(0), 300.0);
+        let BlockBox::Table(tbox) = &mut flow.blocks[0] else { panic!() };
+
+        // Grow spanning cell (0, 0) so it stretches row 2 substantially.
+        tbl.rows[0].cells[0].blocks[0] = Block::Paragraph(Paragraph::text("w ".repeat(60).trim()));
+        assert_eq!(update_table_cell(&mut ctx, &mut cache, &mut resolver, tbox, &tbl, 0, 0, Some((0, 1))), Some(false));
+        let full = layout_table(&mut ctx, &mut cache, &mut resolver, &tbl, Path::top(0), 300.0);
+        let BlockBox::Table(fbox) = &full.blocks[0] else { panic!() };
+        assert_tables_eq(tbox, fbox, "spanning cell stretched last row");
+
+        // Grow non-spanning cell (1, 1) -> row 1 grows, so row 2 shrinks (while still stretched).
+        tbl.rows[1].cells[1].blocks[0] = Block::Paragraph(Paragraph::text("x ".repeat(18).trim()));
+        assert_eq!(update_table_cell(&mut ctx, &mut cache, &mut resolver, tbox, &tbl, 1, 1, Some((0, 1))), Some(false));
+        let full = layout_table(&mut ctx, &mut cache, &mut resolver, &tbl, Path::top(0), 300.0);
+        let BlockBox::Table(fbox) = &full.blocks[0] else { panic!() };
+        assert_tables_eq(tbox, fbox, "covered row grew and eased stretched last row");
+
+        // Shrink spanning cell (0, 0) back to 1 line -> row 2 shrinks all the way back to natural height.
+        tbl.rows[0].cells[0].blocks[0] = Block::Paragraph(Paragraph::text("short"));
+        assert_eq!(update_table_cell(&mut ctx, &mut cache, &mut resolver, tbox, &tbl, 0, 0, Some((0, 1))), Some(false));
+        let full = layout_table(&mut ctx, &mut cache, &mut resolver, &tbl, Path::top(0), 300.0);
+        let BlockBox::Table(fbox) = &full.blocks[0] else { panic!() };
+        assert_tables_eq(tbox, fbox, "spanning cell shrank");
+    }
+
+    #[test]
+    fn row_indexed_table_lookup_hit_and_y_range_match_linear_for_ltr_and_rtl() {
+        let mut host = FixedMeasurer::default();
+        let mut measure = Measure::new();
+        let mut styles = Styles::new();
+        let style = make_style(&mut measure, &mut styles);
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+
+        for rtl in [false, true] {
+            let mut resolver = FancyResolver { style, rtl, heights: vec![None; 6], valigns: Vec::new(), hidden_row: Some(2) };
+            let tbl = Table {
+                columns: vec![Default::default(); 3],
+                rows: vec![
+                    Row {
+                        cells: vec![Cell { row_span: 4, ..Cell::text("vspan") }, Cell::text("r0c1"), Cell::text("r0c2")],
+                        ..Default::default()
+                    },
+                    Row {
+                        cells: vec![
+                            Cell { covered: true, ..Cell::text("") },
+                            Cell { col_span: 2, ..Cell::text("hspan") },
+                            Cell { covered: true, ..Cell::text("") },
+                        ],
+                        ..Default::default()
+                    },
+                    Row { cells: vec![Cell::text("hidden-2"), Cell::text("h"), Cell::text("h")], ..Default::default() },
+                    Row {
+                        cells: vec![
+                            Cell { covered: true, ..Cell::text("") },
+                            Cell::text("r3c1"),
+                            Cell { row_span: 2, ..Cell::text("vspan2") },
+                        ],
+                        ..Default::default()
+                    },
+                    Row {
+                        cells: vec![Cell::text("r4c0"), Cell::text("r4c1"), Cell { covered: true, ..Cell::text("") }],
+                        ..Default::default()
+                    },
+                    Row { cells: vec![Cell::text("r5c0"), Cell::text("r5c1"), Cell::text("r5c2")], ..Default::default() },
+                ],
+                ..Default::default()
+            };
+            let mut cache = Cache::new();
+            let flow = layout_table(&mut ctx, &mut cache, &mut resolver, &tbl, Path::top(0), 300.0);
+            let BlockBox::Table(tbox) = &flow.blocks[0] else { panic!() };
+
+            // Every non-covered cell is found by `tbox.cell(r, c)` and `flow.find`.
+            for cell in &tbox.cells {
+                let got = tbox.cell(cell.row, cell.col).expect("indexed cell");
+                assert_eq!((got.row, got.col), (cell.row, cell.col));
+                assert!(flow.find(&Path(vec![0, cell.row, cell.col, 0])).is_some());
+            }
+            assert!(tbox.cell(1, 0).is_none());
+            assert!(tbox.cell(1, 2).is_none());
+            assert!(tbox.cell(2, 0).is_none());
+
+            // `for_each_cell_in_y_range` visits every overlapping cell in exact `tbox.cells` order.
+            let step = 7.0;
+            let mut y0 = -10.0;
+            while y0 < tbox.height + 10.0 {
+                let y1 = y0 + 22.0;
+                let mut got = Vec::new();
+                tbox.for_each_cell_in_y_range(y0, y1, |c| {
+                    if c.y + c.height > y0 + 0.01 && c.y < y1 - 0.01 {
+                        got.push((c.row, c.col));
+                    }
+                });
+                let expected: Vec<(u32, u32)> =
+                    tbox.cells.iter().filter(|c| c.y + c.height > y0 + 0.01 && c.y < y1 - 0.01).map(|c| (c.row, c.col)).collect();
+                assert_eq!(got, expected, "rtl={rtl}, y={y0}..{y1}");
+                y0 += step;
+            }
+
+            // `flow::hit` matches linear cell search across a dense (x, y) grid.
+            for xi in -1..=14 {
+                let x = xi as f64 * 10.0;
+                for yi in -1..=((tbox.height / 5.0) as i32 + 2) {
+                    let y = yi as f64 * 5.0;
+                    let actual = hit(&mut ctx, &flow, x, y);
+                    let expected_cell = tbox
+                        .cells
+                        .iter()
+                        .find(|c| x >= c.x && x < c.x + c.width && y >= c.y && y < c.y + c.height)
+                        .or_else(|| {
+                            tbox.cells
+                                .iter()
+                                .filter(|c| y >= c.y && y < c.y + c.height)
+                                .min_by(|a, b| (a.x - x).abs().total_cmp(&(b.x - x).abs()))
+                        })
+                        .or_else(|| tbox.cells.last())
+                        .unwrap();
+                    let expected = hit(
+                        &mut ctx,
+                        &expected_cell.content,
+                        x - expected_cell.x - expected_cell.look.margins[3],
+                        y - expected_cell.y - expected_cell.content_y,
+                    );
+                    assert_eq!(actual, expected, "rtl={rtl} hit at ({x}, {y})");
+                }
+            }
+        }
     }
 }
