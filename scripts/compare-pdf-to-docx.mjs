@@ -416,11 +416,11 @@ try {
   if (opts.save) mkdirSync(opts.save, { recursive: true })
 
   // Warm up workers once so timing doesn't include cold WASM compilation.
-  await page.evaluate(async (b64) => {
+  await page.evaluate(async ({ b64, password }) => {
     const api = await window.__loadPdfOcrTestApi()
     const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
-    await api.pdfToDocx.pdfToDocx({ pdfBytes: bytes, title: 'warmup' })
-  }, cases[0].bytes.toString('base64'))
+    await api.pdfToDocx.pdfToDocx({ pdfBytes: bytes, password, title: 'warmup' })
+  }, { b64: cases[0].bytes.toString('base64'), password: cases[0].password })
 
   console.log('| Document | Pages (PDF→Word) | Visual | Ink F1 | Patch | Text | Time (ms) |')
   console.log('| --- | :---: | ---: | ---: | ---: | ---: | ---: |')
