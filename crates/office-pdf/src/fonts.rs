@@ -26,18 +26,57 @@ pub(crate) struct FontSpec {
     italic: bool,
 }
 
-fn family_key(family: &str) -> String {
+/// The bundled font a family name stands for: the font itself, one with the same metrics, or the
+/// generic family's.
+fn bundled_key(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "calibri" | "aptos" | "carlito" => "carlito",
+        "cambria" | "caladea" => "caladea",
+        "arial" | "helvetica" | "segoe ui" | "liberation sans" | "sans-serif" | "system-ui" => "liberation-sans",
+        "times new roman" | "times" | "georgia" | "liberation serif" | "serif" => "liberation-serif",
+        "courier new" | "courier" | "liberation mono" | "monospace" => "liberation-mono",
+        "noto sans arabic" => "noto-arabic",
+        "cambria math" | "noto sans math" => "noto-math",
+        "noto sans" => "noto-sans",
+        _ => return None,
+    })
+}
+
+/// Names the page always has, its bundled fonts and generic families, so it never draws an
+/// installed font of that name. The Noto fonts are bundled for PDFs only: the page draws an
+/// installed Noto Sans.
+fn is_bundled_name(name: &str) -> bool {
+    matches!(
+        name,
+        "carlito"
+            | "caladea"
+            | "liberation sans"
+            | "liberation serif"
+            | "liberation mono"
+            | "sans-serif"
+            | "serif"
+            | "monospace"
+            | "system-ui"
+    )
+}
+
+/// The font pack key prefix of a font installed on the computer (src/lib/pdf/fonts.ts), which
+/// comes before the bundled font that stands for it.
+const SYSTEM_PREFIX: &str = "system/";
+
+/// A CSS family's keys in the font pack, in the order they're tried: the installed font of that
+/// name, then the bundled font that stands for it.
+fn push_family_keys(family: &str, out: &mut Vec<String>) {
     let name = family.trim_matches([' ', '\'', '"']).to_ascii_lowercase();
-    match name.as_str() {
-        "calibri" | "aptos" | "carlito" => "carlito".into(),
-        "cambria" | "caladea" => "caladea".into(),
-        "arial" | "helvetica" | "segoe ui" | "liberation sans" | "sans-serif" | "system-ui" => "liberation-sans".into(),
-        "times new roman" | "times" | "georgia" | "liberation serif" | "serif" => "liberation-serif".into(),
-        "courier new" | "courier" | "liberation mono" | "monospace" => "liberation-mono".into(),
-        "noto sans arabic" => "noto-arabic".into(),
-        "cambria math" | "noto sans math" => "noto-math".into(),
-        "noto sans" => "noto-sans".into(),
-        _ => name.replace(' ', "-"),
+    if name.is_empty() {
+        return;
+    }
+    if !is_bundled_name(&name) {
+        out.push(format!("{SYSTEM_PREFIX}{name}"));
+    }
+    match bundled_key(&name) {
+        Some(key) => out.push(key.into()),
+        None => out.push(name.replace(' ', "-")),
     }
 }
 
@@ -50,13 +89,13 @@ fn family_list(input: &str) -> Vec<String> {
             (ch, Some(end)) if ch == end => quote = None,
             ('"' | '\'', None) => quote = Some(ch),
             (',', None) => {
-                families.push(family_key(&input[start..i]));
+                push_family_keys(&input[start..i], &mut families);
                 start = i + 1;
             }
             _ => {}
         }
     }
-    families.push(family_key(&input[start..]));
+    push_family_keys(&input[start..], &mut families);
     families
 }
 
@@ -347,11 +386,25 @@ impl<'a> Fonts<'a> {
             let loaded = blob.resolve().and_then(|bytes| {
                 let face = rustybuzz::Face::from_slice(bytes, 0)?;
                 face.tables().glyf?;
+                if !embedding_allowed(&face) {
+                    return None;
+                }
+                // An installed font is checked before any text is shaped with it: one the subsetter
+                // refuses would otherwise fail the whole export instead of falling back.
+                if blob.key.starts_with(SYSTEM_PREFIX) && subsetter::subset(bytes, 0, &GlyphRemapper::new()).is_err() {
+                    return None;
+                }
                 let postscript_name = face
                     .names()
                     .into_iter()
                     .filter(|name| name.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
-                    .find_map(|name| name.to_string())
+                    .find_map(|name| {
+                        // Apple's own fonts, such as Helvetica, give it only in Mac Roman, which
+                        // is ASCII for a PostScript name.
+                        let mac_roman = name.platform_id == ttf_parser::PlatformId::Macintosh && name.encoding_id == 0;
+                        name.to_string()
+                            .or_else(|| (mac_roman && name.name.is_ascii()).then(|| String::from_utf8_lossy(name.name).into_owned()))
+                    })
                     .unwrap_or_else(|| blob.key.replace(':', "-"));
                 Some(Box::new(Font { bytes, face, postscript_name, remapper: GlyphRemapper::new(), unicode: vec![BTreeMap::new()] }))
             });
@@ -851,6 +904,18 @@ impl<'a> Fonts<'a> {
     }
 }
 
+/// Whether the font's licence lets a PDF hold a subset of its outlines (the OS/2 table's fsType).
+/// A font that says no is passed over for the next font in the list, as a missing one is.
+fn embedding_allowed(face: &ttf_parser::Face<'_>) -> bool {
+    // permissions() is None for flags the specification doesn't allow together, such as Restricted
+    // with Preview and Print in a version 3 table: those count as a refusal.
+    face.tables().os2.is_none_or(|os2| {
+        os2.permissions().is_some_and(|p| p != ttf_parser::Permissions::Restricted)
+            && os2.is_subsetting_allowed()
+            && os2.is_outline_embedding_allowed()
+    })
+}
+
 impl Font<'_> {
     // Distinct strings (or Arabic dots shared by several letters) can shape to
     // the same glyph. Give them separate CMaps over the same embedded subset.
@@ -1066,6 +1131,68 @@ mod tests {
             ("noto-arabic:regular".into(), font!("pdf/NotoSansArabic-Regular.woff2")),
             ("noto-sans:regular".into(), font!("pdf/NotoSans-Regular.woff2")),
         ])
+    }
+
+    /// The TrueType inside a bundled WOFF2 font, as an installed font would be.
+    fn ttf(woff2: &[u8]) -> Vec<u8> {
+        wuff::decompress_woff2(woff2).unwrap()
+    }
+
+    /// The pack key of the font that drew the first letter of `text` in `css`.
+    fn drawn_with(blobs: &HashMap<String, Vec<u8>>, css: &str, text: &str) -> String {
+        let store = FontStore::new(blobs);
+        let mut fonts = Fonts::new(&store);
+        let shaped = fonts.shape(text, &FontSpec::parse(css), None, false, 0.).unwrap();
+        store.blobs[shaped.clusters[0].font].key.to_string()
+    }
+
+    fn with_fs_type(mut font: Vec<u8>, fs_type: u16) -> Vec<u8> {
+        let raw = ttf_parser::RawFace::parse(&font, 0).unwrap();
+        let os2 = raw.table_records.into_iter().find(|r| &r.tag.to_bytes() == b"OS/2").unwrap().offset as usize;
+        font[os2 + 8..os2 + 10].copy_from_slice(&fs_type.to_be_bytes());
+        font
+    }
+
+    const TIMES: &str = "16px \"Times New Roman\", \"Liberation Serif\", serif";
+
+    /// The document's own font, when the computer has it and sent it, comes before the bundled
+    /// font with its metrics. Without it the bundled font draws.
+    #[test]
+    fn installed_font_comes_before_its_bundled_stand_in() {
+        let serif = include_bytes!("../../../src/engine/fonts/LiberationSerif-Regular.woff2").to_vec();
+        let installed = ttf(include_bytes!("../../../src/engine/fonts/Caladea-Regular.woff2"));
+        let mut blobs = HashMap::from([("liberation-serif:regular".to_string(), serif)]);
+        assert_eq!(drawn_with(&blobs, TIMES, "Essay"), "liberation-serif:regular");
+        blobs.insert("system/times new roman:regular".into(), installed.clone());
+        assert_eq!(drawn_with(&blobs, TIMES, "Essay"), "system/times new roman:regular");
+        // A bold run takes the installed regular face over the bundled family, as the page does.
+        assert_eq!(drawn_with(&blobs, &format!("bold {TIMES}"), "Essay"), "system/times new roman:regular");
+        // Bundled and generic names never look for an installed font.
+        let mut keys = Vec::new();
+        push_family_keys("\"Carlito\"", &mut keys);
+        push_family_keys(" sans-serif", &mut keys);
+        push_family_keys("Calibri Light", &mut keys);
+        // The Noto fonts are bundled for PDFs only, so the page draws an installed Noto Sans.
+        push_family_keys("Noto Sans", &mut keys);
+        assert_eq!(keys, ["carlito", "liberation-sans", "system/calibri light", "calibri-light", "system/noto sans", "noto-sans"]);
+    }
+
+    /// A font whose licence forbids embedding, or embedding a subset, is passed over for the
+    /// bundled font.
+    #[test]
+    fn fonts_that_forbid_embedding_are_passed_over() {
+        let serif = include_bytes!("../../../src/engine/fonts/LiberationSerif-Regular.woff2").to_vec();
+        let installed = ttf(include_bytes!("../../../src/engine/fonts/Caladea-Regular.woff2"));
+        for (fs_type, allowed) in
+            [(0x0000, true), (0x0008, true), (0x0004, true), (0x0002, false), (0x0006, false), (0x0108, false), (0x0208, false)]
+        {
+            let blobs = HashMap::from([
+                ("liberation-serif:regular".to_string(), serif.clone()),
+                ("system/times new roman:regular".to_string(), with_fs_type(installed.clone(), fs_type)),
+            ]);
+            let expected = if allowed { "system/times new roman:regular" } else { "liberation-serif:regular" };
+            assert_eq!(drawn_with(&blobs, TIMES, "Essay"), expected, "fsType {fs_type:#06x}");
+        }
     }
 
     const TEXTS: [&str; 9] =

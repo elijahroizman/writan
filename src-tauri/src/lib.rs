@@ -34,6 +34,7 @@ mod render_report;
 mod services;
 mod snapshot;
 mod spelling;
+mod system_fonts;
 pub mod system_ocr;
 mod tex;
 mod themes;
@@ -468,6 +469,7 @@ pub fn run() {
             agents::agents_sync,
             agent_launch::agents_launch,
             agent_launch::agents_stop,
+            system_fonts::system_font,
             themes::themes_read,
             omarchy_icons::omarchy_icon,
             themes::theme_background,
