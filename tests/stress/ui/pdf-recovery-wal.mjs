@@ -60,14 +60,15 @@ function buildTestFormPdf() {
   return Buffer.from(out, 'latin1')
 }
 
-function buildOnePagePdf(label) {
+function buildOnePagePdf(label, squares = 0) {
   const s = `BT /F1 18 Tf 72 700 Td (${label}) Tj ET`
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>',
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Annots [${Array.from({ length: squares }, (_, i) => `${6 + i} 0 R`).join(' ')}] >>`,
     `<< /Length ${s.length} >>\nstream\n${s}\nendstream`,
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ...Array(squares).fill('<< /Type /Annot /Subtype /Square /Rect [100 500 200 600] /C [1 0 0] /Contents (square) /F 4 >>'),
   ]
   let out = '%PDF-1.7\n'
   const offsets = objects.map((body, idx) => {
@@ -401,7 +402,7 @@ try {
   await page.locator('.canvas-bar').getByText('/ 2', { exact: true }).waitFor({ timeout: 10_000 })
 
   // ── 4. Corrupted WAL entry fails gracefully without crashing
-  await page.evaluate(async () => {
+  const injectDelta = (op) => page.evaluate(async (op) => {
     const req = indexedDB.open('writan-recovery', 1)
     const docs = await new Promise((resolve) => {
       req.onsuccess = () => {
@@ -416,15 +417,30 @@ try {
       wreq.onsuccess = () => {
         const db = wreq.result
         const tx = db.transaction('ops', 'readwrite')
-        tx.objectStore('ops').put({ docId: doc.id, seq: 1, gen: doc.walGen, op: '{corrupted-wal-json' })
+        tx.objectStore('ops').put({ docId: doc.id, seq: 1, gen: doc.walGen, op })
         tx.oncomplete = () => { db.close(); resolve() }
         tx.onerror = () => reject(tx.error)
       }
     })
-  })
+  }, op)
+  const warning = page.getByRole('alertdialog', { name: 'PDF recovery was incomplete' })
+  for (const op of ['{corrupted-wal-json', '{"v":1,"ops":[null]}']) {
+    await injectDelta(op)
+    await page.reload()
+    await warning.getByText(/without your later edits/).waitFor()
+    assert.ok(await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.some((tab) => tab.recoveryOps?.length)))
+    await warning.getByRole('button', { name: 'OK' }).click()
+    await waitPdfReady()
+  }
+  const rotate = { t: 'rotate', pages: [0], turns: 1 }
+  await injectDelta(JSON.stringify({ v: 1, ops: [rotate, { t: 'duplicatePage', page: 99 }, rotate] }))
   await page.reload()
+  await warning.getByText(/recovered some edits/).waitFor()
+  assert.ok(await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.some((tab) => tab.recoveryOps?.length)))
+  await warning.getByRole('button', { name: 'OK' }).click()
   await waitPdfReady()
   await page.locator('.canvas-bar').getByText('/ 2', { exact: true }).waitFor({ timeout: 10_000 })
+  assert.match((await inspectActivePdf()).pdfText, /\/Rotate\s+90\b/)
 
   // Clean up tab cleanly
   await page.evaluate(async () => {
@@ -435,6 +451,34 @@ try {
     for (const t of [...ws.tabs]) await ws.closeTab(t.id)
   })
   await waitForIdb((s) => s.docs.length === 0 && s.ops.length === 0, 'cleanup after fallback/corrupt test')
+
+  // A file annotation has no /NM. Two identical squares require a snapshot at deletion,
+  // while a unique square requires one when undo restores its original appearance.
+  for (const count of [1, 2]) {
+    const file = join(TMP, `pdf-wal-squares-${count}.pdf`)
+    writeFileSync(file, buildOnePagePdf('File annotations', count))
+    await open(page, file)
+    await waitPdfReady()
+    await instrumentPdfSaves()
+    await page.getByRole('button', { name: 'Rotate right', exact: true }).click()
+    await waitForIdb((s) => s.ops.length === 1, 'rotation keeps the document dirty across undo')
+    await page.getByRole('button', { name: 'Select', exact: true }).click()
+    await annotHits.last().click()
+    await page.locator('.annot-selection').waitFor()
+    await page.keyboard.press('Delete')
+    if (count === 1) {
+      await waitForIdb((s) => s.ops.length === 2, 'unique square deletion')
+      await page.keyboard.press('Control+z')
+    }
+    await waitForIdb((s) => s.docs.length === 1 && s.ops.length === 0, 'file annotation snapshot')
+    assert.ok(await page.evaluate(() => window.__pdfSaveCalls > 0))
+    await page.reload()
+    await waitPdfReady()
+    assert.equal((await inspectActivePdf()).annotsCount, 1)
+    await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
+    await waitForIdb((s) => !s.docs.length && !s.ops.length, 'saved square cleanup')
+    await page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
+  }
 
   // ── 5. Password-protected PDF replays WAL ops cleanly after unlock
   await open(page, PASSWORD_PDF)

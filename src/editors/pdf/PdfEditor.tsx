@@ -43,7 +43,7 @@ import { isCancelled, PdfEngine, Priority } from './engine/client'
 import { matchIds, type Annot, type Box, type DocMeta, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
 import { DocStore, drawBitmap } from './engine/store'
 import { History } from './history'
-import { encodeWalImage, locatorForAnnot, PdfRecoveryJournal, replayPdfWal } from './recoveryWal'
+import { encodeWalImage, locatorForAnnot, PdfRecoveryJournal, replayPdfWal, uniqueAnnotMatch } from './recoveryWal'
 import type { OcrProgress } from './ocr'
 import { isScannedPage, recognizePages, searchPageText } from './ocr'
 import { Outline, Thumbnails } from './Sidebar'
@@ -350,8 +350,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             recoveredDirtyRef.current = true
             pdfRevisionRef.current++
           }
-          if (replay.failed) walRef.current.invalidate()
-          else walRef.current.reset()
+          if (replay.failed) {
+            walRef.current.invalidate()
+            await platform.showError(
+              replay.applied
+                ? 'Writan recovered some edits, but could not restore the remaining changes. Check the PDF before saving.'
+                : 'Writan opened the last snapshot without your later edits. Check the PDF before saving.',
+              'PDF recovery was incomplete',
+            )
+            if (storeRef.current !== s) return
+          } else walRef.current.reset()
           useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId, { keepBytes: true })
         }
         s.setPages(openedPages)
@@ -617,6 +625,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         if (pageIdx < 0 || imageB64 === null) {
           walRef.current.invalidate()
         } else {
+          walRef.current.rememberCreated(key, id)
           if (imageB64) walRef.current.rememberStampImage(id, imageB64)
           walRef.current.record({
             t: 'createAnnot',
@@ -646,6 +655,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         if (pageIdx < 0 || imageB64 === null) {
           walRef.current.invalidate()
         } else {
+          walRef.current.rememberCreated(key, id)
           if (imageB64) walRef.current.rememberStampImage(id, imageB64)
           walRef.current.record({
             t: 'createAnnot',
@@ -657,6 +667,15 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         touch(key)
       },
     )
+  }
+
+  // Check the pre-edit page while the target and any identical siblings still exist.
+  const recoveryTarget = async (key: number, index: number, annot: Annot | PdfAnnotationObject) => {
+    if (index < 0) return null
+    const target = locatorForAnnot(annot)
+    if (walRef.current.createdHere(key, target.id)) return target
+    const list = await call((s) => s.getAnnotations(index)).catch(() => [])
+    return uniqueAnnotMatch(list, target)?.id === target.id ? target : null
   }
 
   // Set below, once the signing helpers exist; the actions are made once and must see the latest.
@@ -671,12 +690,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         const key = keyAt(index)
         const apply = (from: PdfAnnotationObject, to: PdfAnnotationObject) => async () => {
           const pageIdx = indexOfKey(key)
+          const target = await recoveryTarget(key, pageIdx, from)
           await call((s) => s.engine.call('updateAnnotation', [key, to]))
-          if (pageIdx >= 0) {
+          if (target) {
             walRef.current.record({
               t: 'updateAnnot',
               page: pageIdx,
-              target: locatorForAnnot(from),
+              target,
               annot: { ...to, pageIndex: pageIdx },
             })
           } else {
@@ -693,34 +713,24 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         setSelected(null)
         const remove = async () => {
           const pageIdx = indexOfKey(key)
+          const target = await recoveryTarget(key, pageIdx, currentRaw === annot.raw ? annot : currentRaw)
           token = await call((s) => s.engine.call('removeAnnotation', [key, currentRaw]))
-          if (pageIdx >= 0) {
-            walRef.current.record({
-              t: 'removeAnnot',
-              page: pageIdx,
-              target: locatorForAnnot(currentRaw === annot.raw ? annot : currentRaw),
-            })
-          } else {
-            walRef.current.invalidate()
-          }
+          if (target) walRef.current.record({ t: 'removeAnnot', page: pageIdx, target })
+          else walRef.current.invalidate()
           touch(key)
         }
         void perform(remove, async () => {
           const pageIdx = indexOfKey(key)
           const restoredId = await call((s) => s.engine.call('restoreAnnotation', [token]))
           currentRaw = { ...currentRaw, id: restoredId, pageIndex: pageIdx }
-          if (pageIdx < 0) {
+          // File annotations can contain appearance data that createAnnot cannot reproduce.
+          const imageB64 = walRef.current.getStampImage(annot.id) ?? walRef.current.getStampImage(restoredId)
+          if (pageIdx < 0 || !walRef.current.createdHere(key, annot.id) || (annot.type === PdfAnnotationSubtype.STAMP && !imageB64)) {
             walRef.current.invalidate()
-          } else if (annot.type === PdfAnnotationSubtype.STAMP) {
-            const imageB64 = walRef.current.getStampImage(annot.id) ?? walRef.current.getStampImage(restoredId)
-            if (imageB64) {
-              walRef.current.rememberStampImage(restoredId, imageB64)
-              walRef.current.record({ t: 'createAnnot', page: pageIdx, annot: currentRaw, imageB64 })
-            } else {
-              walRef.current.invalidate()
-            }
           } else {
-            walRef.current.record({ t: 'createAnnot', page: pageIdx, annot: currentRaw })
+            walRef.current.rememberCreated(key, restoredId)
+            if (imageB64) walRef.current.rememberStampImage(restoredId, imageB64)
+            walRef.current.record({ t: 'createAnnot', page: pageIdx, annot: currentRaw, imageB64 })
           }
           touch(key)
         })
@@ -730,8 +740,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         countOnce('pdf_form_fill')
         void run(async () => {
           const pageIdx = indexOfKey(key)
+          const target = await recoveryTarget(key, pageIdx, annot)
           await call((s) => s.engine.call('setField', [key, annot.raw, value]))
-          if (pageIdx >= 0) walRef.current.record({ t: 'setField', page: pageIdx, target: locatorForAnnot(annot), value })
+          if (target) walRef.current.record({ t: 'setField', page: pageIdx, target, value })
           else walRef.current.invalidate()
           pdfRevisionRef.current++
           fieldsDirty.current = true

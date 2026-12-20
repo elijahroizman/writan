@@ -102,6 +102,18 @@ export function locatorForAnnot(annot: Annot | PdfAnnotationObject): AnnotLocato
 export class PdfRecoveryJournal {
   private pending: PdfWalOp[] = []
   private invalidated = false
+  // Page keys survive moves. Eviction only makes a later undo use a snapshot.
+  private created = new Map<string, number>()
+
+  rememberCreated(key: number, id: string): void {
+    this.created.set(id, key)
+    if (this.created.size > 4096) this.created.delete(this.created.keys().next().value!)
+  }
+
+  createdHere(key: number, id: string): boolean {
+    return this.created.get(id) === key
+  }
+
   /** Bounded cache of small created stamp images (annotId -> base64) so undo-of-delete stays replayable. */
   private stampImages = new Map<string, string>()
   private stampBytes = 0
@@ -124,6 +136,7 @@ export class PdfRecoveryJournal {
   }
 
   clearCache(): void {
+    this.created.clear()
     this.stampImages.clear()
     this.stampBytes = 0
   }
@@ -164,40 +177,29 @@ export class PdfRecoveryJournal {
 
 const RECT_EPS = 0.5
 
-function rectDistance(a: Box, b: Box): number {
-  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.w - b.w) + Math.abs(a.h - b.h)
-}
-
-/**
- * Resolve a recorded annotation/widget locator against the live annotations on a page.
- * Newly created annotations (and existing ones with `/NM`) match by exact id; pre-existing
- * annotations without `/NM` receive fresh UUIDs on reload, so we match by type, field identity,
- * and rect and record the id remap for subsequent ops in the same replay.
- */
-export function resolveAnnotLocator(list: Annot[], target: AnnotLocator, idMap: Map<string, string>): Annot | null {
-  const mappedId = idMap.get(target.id) ?? target.id
-  const byId = list.find((a) => a.id === mappedId)
-  if (byId) return byId
-
-  let best: Annot | null = null
-  let bestDist = Infinity
+/** Without a stable /NM, even a small rounding change can swap two nearby candidates. */
+export function uniqueAnnotMatch(list: Annot[], target: AnnotLocator): Annot | null {
+  let match: Annot | null = null
   for (const a of list) {
     if (a.type !== target.type) continue
     if (target.fieldName !== undefined && a.field?.name !== target.fieldName) continue
     if (target.exportValue !== undefined && (a.raw as { exportValue?: unknown }).exportValue !== target.exportValue) continue
-    const d = rectDistance(a.box, target.rect)
-    if (d > RECT_EPS * 4) continue
-    // Prefer exact contents match when available.
-    const contentsPenalty =
-      target.contents !== undefined && (a.raw as { contents?: unknown }).contents !== target.contents ? 1 : 0
-    const score = d + contentsPenalty * 10
-    if (score < bestDist) {
-      bestDist = score
-      best = a
-    }
+    if (target.contents !== undefined && a.raw.contents !== target.contents) continue
+    if (Math.abs(a.box.x - target.rect.x) > RECT_EPS || Math.abs(a.box.y - target.rect.y) > RECT_EPS ||
+        Math.abs(a.box.w - target.rect.w) > RECT_EPS || Math.abs(a.box.h - target.rect.h) > RECT_EPS) continue
+    if (match) return null
+    match = a
   }
-  if (best && target.id) idMap.set(target.id, best.id)
-  return best
+  return match
+}
+
+export function resolveAnnotLocator(list: Annot[], target: AnnotLocator, idMap: Map<string, string>): Annot | null {
+  const mappedId = idMap.get(target.id)
+  const byId = list.filter((a) => a.id === (mappedId ?? target.id))
+  if (byId.length || mappedId !== undefined) return byId.length === 1 ? byId[0] : null
+  const match = uniqueAnnotMatch(list, target)
+  if (match) idMap.set(target.id, match.id)
+  return match
 }
 
 export interface ReplayResult {
@@ -206,11 +208,56 @@ export interface ReplayResult {
   failed: boolean
 }
 
-function parseDelta(raw: string): PdfWalOp[] | null {
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+const isIndex = (v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0
+const indices = (v: unknown) => Array.isArray(v) && v.length > 0 && v.every(isIndex) && new Set(v).size === v.length
+const positive = (v: unknown) => Number.isFinite(v) && Number(v) > 0
+
+function validTarget(v: unknown) {
+  return isRecord(v) && typeof v.id === 'string' && v.id.length > 0 && isIndex(v.type) &&
+    isRecord(v.rect) && [v.rect.x, v.rect.y, v.rect.w, v.rect.h].every(Number.isFinite) &&
+    [v.contents, v.fieldName, v.exportValue].every((x) => x === undefined || typeof x === 'string')
+}
+
+function validAnnotation(v: unknown) {
+  return isRecord(v) && typeof v.id === 'string' && v.id.length > 0 && isIndex(v.type) &&
+    isRecord(v.rect) && isRecord(v.rect.origin) && isRecord(v.rect.size) &&
+    [v.rect.origin.x, v.rect.origin.y, v.rect.size.width, v.rect.size.height].every(Number.isFinite)
+}
+
+function validOp(op: unknown): op is PdfWalOp {
+  if (!isRecord(op)) return false
+  switch (op.t) {
+    case 'createAnnot':
+      return isIndex(op.page) && validAnnotation(op.annot) &&
+        (op.imageB64 === undefined || (typeof op.imageB64 === 'string' && op.imageB64.length <= Math.ceil(PDF_WAL_MAX_IMAGE_BYTES / 3) * 4))
+    case 'updateAnnot':
+      return isIndex(op.page) && validTarget(op.target) && validAnnotation(op.annot)
+    case 'removeAnnot':
+      return isIndex(op.page) && validTarget(op.target)
+    case 'setField':
+      return isIndex(op.page) && validTarget(op.target) && isRecord(op.value) && Object.keys(op.value).length === 1 &&
+        (typeof op.value.text === 'string' || typeof op.value.checked === 'boolean' || isIndex(op.value.option))
+    case 'rotate':
+      return indices(op.pages) && Number.isSafeInteger(op.turns)
+    case 'movePage':
+      return isIndex(op.from) && isIndex(op.to)
+    case 'duplicatePage':
+      return isIndex(op.page)
+    case 'insertBlank':
+      return isIndex(op.at) && positive(op.width) && positive(op.height)
+    case 'deletePages':
+      return indices(op.indices)
+    default:
+      return false
+  }
+}
+
+function parseDelta(raw: string): unknown[] | null {
   try {
     const parsed = JSON.parse(raw) as Partial<PdfWalDelta>
     if (!parsed || parsed.v !== PDF_WAL_VERSION || !Array.isArray(parsed.ops)) return null
-    return parsed.ops as PdfWalOp[]
+    return parsed.ops
   } catch {
     return null
   }
@@ -244,6 +291,11 @@ export async function replayPdfWal(
       break
     }
     for (const op of ops) {
+      if (!validOp(op)) {
+        console.warn('PDF crash recovery WAL: malformed operation')
+        failed = true
+        break outer
+      }
       try {
         switch (op.t) {
           case 'createAnnot': {
@@ -328,7 +380,7 @@ export async function replayPdfWal(
           }
         }
       } catch (err) {
-        console.warn('PDF crash recovery WAL replay failed:', op.t, err)
+        console.warn('PDF crash recovery WAL replay failed:', err)
         failed = true
         break outer
       }
