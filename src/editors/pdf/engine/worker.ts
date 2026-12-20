@@ -7,7 +7,7 @@ import { PdfiumNative } from '@embedpdf/engines/pdfium'
 import type { PdfAnnotationObject, PdfDocumentObject, PdfPageObject, PdfBookmarkObject, PdfLinkTarget, PdfWidgetAnnoObject, Rect } from '@embedpdf/models'
 import { AppearanceMode, PDF_FORM_FIELD_FLAG, PDF_FORM_FIELD_TYPE, PdfActionType, PdfAnnotationFlags, PdfAnnotationSubtype, PdfPageFlattenFlag, PdfPageFlattenResult, PdfZoomMode } from '@embedpdf/models'
 import { init } from '@embedpdf/pdfium'
-import { mergeBoxes, overlaps, unionBox } from './boxes'
+import { mergeBoxes, mergeFigureRows, overlaps, unionBox } from './boxes'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
@@ -1488,37 +1488,7 @@ async function layout(key: number, withPictures: boolean): Promise<PageLayout> {
       return false
     })
     figures = mergeBoxes(figures, 0, (a, b) => ({ box: unionBox(a.box, b.box), count: a.count + b.count, blocks: a.blocks + b.blocks }))
-    // Merge standalone vector icons/shapes sitting side-by-side on the same horizontal band with
-    // no text between them (e.g. a row of status icons in one SVG) so Word doesn't stack them vertically.
-    let mergedRow = true
-    while (mergedRow && figures.length > 1) {
-      mergedRow = false
-      for (let i = 0; i < figures.length && !mergedRow; i++) {
-        for (let j = i + 1; j < figures.length; j++) {
-          const a = figures[i].box
-          const b = figures[j].box
-          const ovY = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
-          const minH = Math.min(a.h, b.h)
-          if (ovY < minH * 0.45) continue
-          const gapX = Math.max(b.x - (a.x + a.w), a.x - (b.x + b.w))
-          if (gapX < -2 || gapX > 64) continue
-          const joined = unionBox(a, b)
-          if (joined.w * joined.h > pageArea * 0.6) continue
-          // Don't merge across text fragments lying between the two shapes.
-          const between = {
-            x: Math.min(a.x + a.w, b.x + b.w),
-            y: joined.y,
-            w: Math.max(0, gapX),
-            h: joined.h,
-          }
-          if (gapX > 0 && fragments.some((t) => overlaps(between, t))) continue
-          figures[i] = { box: joined, count: figures[i].count + figures[j].count, blocks: figures[i].blocks + figures[j].blocks }
-          figures.splice(j, 1)
-          mergedRow = true
-          break
-        }
-      }
-    }
+    figures = mergeFigureRows(figures, fragments, pageArea)
 
     const out: LayoutPicture[] = []
     if (withPictures) {

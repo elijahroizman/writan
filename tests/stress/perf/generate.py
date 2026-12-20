@@ -958,8 +958,38 @@ for idx in range(1, 13):
 # ---------------------------------------------------------------------------
 # 8. 24-page structured vector PDF for PDF -> DOCX conversion benchmarks
 # ---------------------------------------------------------------------------
-def build_convert_pdf():
-    num_pages = 24
+def dense_layout():
+    # A shaded 200 by 30 grid with each horizontal rule drawn in segments.
+    grid = []
+    for row in range(200):
+        for col in range(30):
+            x, y = 24 + 36 * col, 24 + 12 * row
+            grid.append(f"0.9 0.95 1 rg {x} {y} 36 12 re f")
+            if col % 5 == 0:
+                grid.append(f"0 g BT /F1 8 Tf {x+3} {y+3} Td ({row}.{col}) Tj ET")
+    for row in range(201):
+        for part in range(9):
+            grid.append(f"0 g {24+120*part} {24+12*row} 120 0.5 re f")
+    for col in range(31):
+        grid.append(f"{24+36*col} 24 0.5 2400 re f")
+    # Use small type in the sidebar so these columns read as prose, not another table.
+    columns = [f"BT /F1 {6 if c == 0 else 8.5} Tf {24+135*c} {2420-10*r} Td (Column {c} sample line {r:03d}) Tj ET"
+               for c in range(8) for r in range(240)]
+    # Separated triangles form rows of icons with a label between groups.
+    icons = []
+    for row in range(30):
+        y = 30 + row * 48
+        for col in range(24):
+            x = 24 + col * 44
+            icons.append(f"{x} {y} m {x+24} {y} l {x+12} {y+24} l h f")
+        icons.append(f"BT /F1 8 Tf 533 {y+8} Td (X) Tj ET")
+    return [grid, columns, icons]
+
+
+def build_convert_pdf(dense=False):
+    pages = dense_layout() if dense else []
+    num_pages = len(pages) if dense else 24
+    size = "1128 2448" if dense else "612 792"
     objs = [None, None, None, None]
     objs[2] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
     objs[3] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>"
@@ -968,17 +998,20 @@ def build_convert_pdf():
         pnum = len(objs) + 1
         cnum = pnum + 1
         page_nums.append(pnum)
-        cmds = [
-            f"BT /F2 15 Tf 54 736 Td (Conversion Report Section {p:02d}) Tj ET",
-        ]
-        y = 700
-        for line in range(16):
-            txt = f"Paragraph {line + 1} on page {p:02d}: Quarterly conversion telemetry and layout reconstruction token conv{p:02d}l{line:02d}."
-            cmds.append(f"BT /F1 10 Tf 54 {y} Td ({txt}) Tj ET")
-            y -= 18
+        if dense:
+            cmds = pages[p-1]
+        else:
+            cmds = [
+                f"BT /F2 15 Tf 54 736 Td (Conversion Report Section {p:02d}) Tj ET",
+            ]
+            y = 700
+            for line in range(16):
+                txt = f"Paragraph {line + 1} on page {p:02d}: Quarterly conversion telemetry and layout reconstruction token conv{p:02d}l{line:02d}."
+                cmds.append(f"BT /F1 10 Tf 54 {y} Td ({txt}) Tj ET")
+                y -= 18
         stream_bytes = zlib.compress("\n".join(cmds).encode("latin-1"), 6)
         objs.append(
-            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {cnum} 0 R >>".encode("ascii")
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {size}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {cnum} 0 R >>".encode("ascii")
         )
         objs.append(
             f"<< /Length {len(stream_bytes)} /Filter /FlateDecode >>\nstream\n".encode("ascii")
@@ -1003,6 +1036,9 @@ def build_convert_pdf():
 
 with open(os.path.join(out, "convert-sample.pdf"), "wb") as f:
     f.write(build_convert_pdf())
+
+with open(os.path.join(out, "dense-layout.pdf"), "wb") as f:
+    f.write(build_convert_pdf(dense=True))
 
 
 # ---------------------------------------------------------------------------
