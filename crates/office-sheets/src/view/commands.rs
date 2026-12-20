@@ -406,10 +406,8 @@ impl SheetsView {
         }
         let value = if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             Value::Bool(trimmed.eq_ignore_ascii_case("true"))
-        } else if let Some(n) = crate::check::parse_number(trimmed) {
+        } else if let Some((n, _)) = office_core::formats::typed::parse(trimmed, system) {
             Value::Number(n)
-        } else if let Some((date, _)) = parse_date(trimmed) {
-            Value::Number(crate::dates::to_serial(date, system))
         } else {
             Value::Text(input.into())
         };
@@ -426,29 +424,25 @@ impl SheetsView {
             (Value::Empty, None)
         } else if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             (Value::Bool(trimmed.eq_ignore_ascii_case("true")), None)
-        } else if let Some(n) = crate::check::parse_number(trimmed) {
-            if trimmed.ends_with('%') {
-                format = Some("0%");
-            } else if let Some(sym) = trimmed.trim_start_matches(['-', '(']).chars().next().filter(|c| matches!(c, '$' | '€' | '£')) {
-                format = Some(match sym {
-                    '€' => "\"€\"#,##0.00",
-                    '£' => "\"£\"#,##0.00",
-                    _ => "\"$\"#,##0.00",
-                });
-            }
+        } else if let Some((n, fmt)) = office_core::formats::typed::parse(trimmed, system) {
+            format = fmt;
             (Value::Number(n), None)
-        } else if let Some((date, fmt)) = parse_date(trimmed) {
-            format = Some(fmt);
-            (Value::Number(crate::dates::to_serial(date, system)), None)
         } else {
             (Value::Text(input.into()), None)
+        };
+        // The cell's markup said what its value was; that no longer holds. In a CSV file, a
+        // number or date is saved the way it was typed (`4250.00`, `03/15/2026`).
+        let origin = match (self.kind, &value, self.doc.extensions.get::<office_core::formats::csv::Dialect>()) {
+            (office_core::model::Kind::Csv, Value::Number(_) | Value::Bool(_), Some(dialect)) if formula.is_none() => {
+                office_core::formats::csv::typed_origin(trimmed, &value, dialect)
+            }
+            _ => Default::default(),
         };
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
         let cell = s.cell_mut(at);
         cell.value = value;
         cell.formula = formula.map(Box::new);
-        // The cell's markup said what its value was; that no longer holds.
-        cell.origin = Default::default();
+        cell.origin = origin;
         self.set_general_format(sheet, at, format);
     }
 
@@ -1674,35 +1668,9 @@ fn shift_rules(s: &mut Sheet, target: &str, local: bool, axis: Axis, at: u32, n:
     }
 }
 
-/// A date as typed: `2026-01-31` or `1/31/2026`, with the format to show it in.
-/// A date as typed into a cell (`2026-01-31` or `1/31/2026`), and the format it was typed in.
+/// A date as typed into a cell (`2026-01-31`, `1/31/2026` or `31.01.2026`), and the format it was typed in.
 pub(crate) fn parse_typed_date(s: &str) -> Option<(crate::DateTime, &'static str)> {
-    parse_date(s)
-}
-
-fn parse_date(s: &str) -> Option<(crate::DateTime, &'static str)> {
-    let parts: Vec<&str> = s.split(['-', '/']).collect();
-    if parts.len() != 3 || !parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
-        return None;
-    }
-    let n: Vec<i32> = parts.iter().map(|p| p.parse().ok()).collect::<Option<_>>()?;
-    let (y, m, d, fmt) = if s.contains('-') && parts[0].len() == 4 {
-        (n[0], n[1], n[2], "yyyy-mm-dd")
-    } else if s.contains('/') && parts[2].len() == 4 {
-        (n[2], n[0], n[1], "m/d/yyyy")
-    } else {
-        return None;
-    };
-    if !(1900..=9999).contains(&y) || !(1..=12).contains(&m) {
-        return None;
-    }
-    // 1900 is not a leap year. A day the month doesn't have stays text, as Excel keeps it.
-    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    if !(1..=days[m as usize - 1]).contains(&d) {
-        return None;
-    }
-    Some((crate::DateTime::date(y, m as u32, d as u32), fmt))
+    office_core::formats::typed::parse_date(s)
 }
 
 #[derive(Clone, Copy)]
@@ -2289,30 +2257,6 @@ mod tests {
         }
         let rename_again = SheetRename { old: "Bob's Data", new: "Q1", quoted: quote_sheet("Q1") };
         assert_eq!(rename_again.formula("'Bob''s Data'!A1").as_deref(), Some("'Q1'!A1"));
-    }
-
-    #[test]
-    fn numbers_and_dates_as_typed() {
-        use crate::check::parse_number;
-        assert_eq!(parse_number("1,234.5"), Some(1234.5));
-        assert_eq!(parse_number("12%"), Some(0.12));
-        assert_eq!(parse_number("$9.99"), Some(9.99));
-        assert_eq!(parse_number("€5"), Some(5.0));
-        assert_eq!(parse_number("£2.5"), Some(2.5));
-        assert_eq!(parse_number("(€4)"), Some(-4.0));
-        assert_eq!(parse_number("(4)"), Some(-4.0));
-        assert_eq!(parse_number("12,34"), None);
-        assert_eq!(parse_number("abc"), None);
-        assert!(parse_date("2026-01-31").is_some());
-        assert!(parse_date("1/31/2026").is_some());
-        assert!(parse_date("2024-02-29").is_some(), "a leap day");
-        assert!(parse_date("2000-02-29").is_some(), "a century divisible by 400");
-        assert!(parse_date("2026-02-29").is_none(), "2026 is not a leap year");
-        assert!(parse_date("2026-02-31").is_none());
-        assert!(parse_date("2/31/2026").is_none());
-        assert!(parse_date("4/31/2026").is_none(), "April has 30 days");
-        assert!(parse_date("1900-02-29").is_none(), "1900 is not a Gregorian leap year");
-        assert!(parse_date("31/31/2026").is_none());
     }
 
     fn adj(src: &str, axis: Axis, at: u32, n: i64) -> String {

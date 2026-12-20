@@ -29,7 +29,11 @@ pub fn sheets_to_markdown(sheets: &[Sheet]) -> crate::Result<String> {
                 out.push(' ');
                 if let Some(cell) = cells.next_if(|cell| cell.col == c) {
                     match &cell.value {
-                        Value::Number(n) => crate::model::write_number(*n, &mut out),
+                        Value::Number(n) => match crate::formats::csv::field_text(cell) {
+                            // A CSV field as the file wrote it: `$5`, `1/31/2026`.
+                            Some(text) => out.push_str(&escape_pipe_cell(&text)),
+                            None => crate::model::write_number(*n, &mut out),
+                        },
                         Value::Empty => {}
                         Value::Text(s) => out.push_str(&escape_pipe_cell(s)),
                         v => out.push_str(&escape_pipe_cell(&v.display())),

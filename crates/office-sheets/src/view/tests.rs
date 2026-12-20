@@ -100,6 +100,43 @@ fn csv_opens_draws_edits_and_saves() {
 }
 
 #[test]
+fn a_bank_export_opens_as_numbers_and_dates_like_pasting_it() {
+    let src = b"Posting Date,Description,Amount,Balance\r\n03/15/2026,PAYROLL,4250.00,\"5,312.30\"\r\n03/16/2026,RENT,-1850.00,\"3,462.30\"\r\n03/17/2026,GROCERY,-62.30,\"3,400.00\"\r\n03/18/2026,ZIP,02134,+3\r\n";
+    let mut v = SheetsView::open(src, "Chase_Activity.CSV").unwrap();
+    assert_eq!(v.save().unwrap(), src, "nothing edited, nothing changes");
+    assert_eq!(v.cell_info(0, CellRef::new(1, 0)).display, "3/15/2026");
+    assert_eq!(v.cell_info(0, CellRef::new(4, 2)).display, "02134", "a ZIP code stays text");
+    v.set_input(0, CellRef::new(5, 2), "=SUM(C2:C4)");
+    assert_eq!(v.cell_info(0, CellRef::new(5, 2)).display, "2337.7");
+    v.set_input(0, CellRef::new(5, 3), "=MONTH(A2)+SUM(D2:D5)");
+    assert_eq!(v.cell_info(0, CellRef::new(5, 3)).display, "12180.6");
+    // Pasting the same fields gives the same values.
+    let at = CellRef::new(1, 5);
+    v.paste(0, Range { start: at, end: at }, "03/15/2026\t4250.00\t5,312.30\n03/17/2026\t-62.30\t3,400.00\n", None);
+    v.set_input(0, CellRef::new(1, 8), "=AND(F2=A2,G2=C2,H2=D2,F3=A4,G3=C4,H3=D4)");
+    assert_eq!(v.cell_info(0, CellRef::new(1, 8)).display, "TRUE");
+    // What was pasted or typed is saved as it was written.
+    let out = String::from_utf8(v.save().unwrap()).unwrap();
+    let pasted = "03/15/2026,PAYROLL,4250.00,\"5,312.30\",,03/15/2026,4250.00,\"5,312.30\",TRUE\r\n";
+    assert!(out.starts_with(&format!("Posting Date,Description,Amount,Balance\r\n{pasted}")), "{out}");
+    v.set_input(0, CellRef::new(2, 2), "-1,900.50");
+    assert_eq!(v.cell_info(0, CellRef::new(5, 2)).display, "2287.2");
+    assert!(String::from_utf8(v.save().unwrap()).unwrap().contains("RENT,\"-1,900.50\","));
+}
+
+#[test]
+fn a_german_bank_export_opens_as_numbers_and_dates() {
+    let src = "\u{feff}Buchungstag;Empfänger;Betrag\r\n01.07.2026;Bäckerei Schäfer;-1.240,00\r\n02.07.2026;Gehalt;3.100,50\r\n".as_bytes();
+    let mut v = SheetsView::open(src, "Umsaetze.csv").unwrap();
+    assert_eq!(v.save().unwrap(), src);
+    assert_eq!(v.cell_info(0, CellRef::new(1, 0)).display, "01.07.2026");
+    v.set_input(0, CellRef::new(3, 2), "=SUM(C2:C3)");
+    assert_eq!(v.cell_info(0, CellRef::new(3, 2)).display, "1860.5");
+    let out = String::from_utf8(v.save().unwrap()).unwrap();
+    assert!(out.ends_with(";;1860,5\r\n"), "{out}");
+}
+
+#[test]
 fn setting_the_clock_preserves_imported_formula_caches() {
     let bytes = SheetsView::blank(Kind::Sheets).save().unwrap();
     let mut package = Package::read(&bytes).unwrap();

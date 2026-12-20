@@ -2,7 +2,13 @@
 //! line endings, encoding, quoting) is kept as a [`Dialect`] in the document's extensions, so
 //! saving it again writes it the same way.
 
-use crate::model::{format_number, Body, Document, Kind, Sheet, SheetRow, Value};
+use std::borrow::Cow;
+use std::collections::HashMap;
+
+use super::typed;
+use super::xlsx::dates::{self, DateSystem};
+use crate::model::{Body, Document, Kind, Origin, Sheet, SheetCell, SheetRow, Value};
+use crate::xml::{Element, Node};
 use crate::{Error, Result};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,6 +25,10 @@ pub struct Dialect {
     /// Fields that start or end with a space go in quotes, so nothing trims them. Off when
     /// the file had such fields unquoted (`name, age`).
     pub quote_spaces: bool,
+    /// Numbers have a decimal comma (`1.240,50`), as in files from much of Europe.
+    pub decimal_comma: bool,
+    /// Dates with slashes put the day first (`31/01/2026`).
+    pub day_first: bool,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -50,15 +60,19 @@ impl Default for Dialect {
             trailing_newline: true,
             sep_line: false,
             quote_spaces: true,
+            decimal_comma: false,
+            day_first: false,
         }
     }
 }
 
 /// Reads a CSV (or TSV) file into a one-sheet workbook named `sheet_name`.
 ///
-/// Fields that are numbers written the way the compiler would write them back (`3`, `-1.25`,
-/// not `007` or `1.50`) become numbers; everything else stays text, so writing the file out
-/// again gives back the same fields.
+/// Fields become numbers, dates and TRUE or FALSE the way typing them into a cell would make
+/// them ([`typed`]), except text that looks like an ID (`007`, a card number), which stays
+/// text. A field that the value doesn't write back the same (`-62.30`, `$5`, `1/31/2026`) keeps
+/// how it was written in the cell's origin (see [`field_text`]), so saving the file again
+/// writes the fields that weren't edited as they were.
 pub fn read(bytes: &[u8], sheet_name: &str, tab_hint: bool) -> Result<Document> {
     let (text, encoding) = decode(bytes)?;
     let mut text = text.as_str();
@@ -80,19 +94,29 @@ pub fn read(bytes: &[u8], sheet_name: &str, tab_hint: bool) -> Result<Document> 
     let trailing_newline = text.ends_with(['\n', '\r']);
 
     let Parsed { records, quote_all, line_ending, spaces_unquoted } = parse(text, delimiter);
+    let (decimal_comma, day_first) = conventions(&records, delimiter);
+    let mut shapes = Shapes { decimal_comma, day_first, by_key: HashMap::new(), key: String::new(), text: String::new() };
     let mut sheet = Sheet::new(sheet_name);
     for (r, fields) in records.into_iter().enumerate() {
         let mut row = SheetRow { index: r as u32, ..Default::default() };
         let last = fields.len().saturating_sub(1);
         let blank = fields.len() == 1;
         for (c, field) in fields.into_iter().enumerate() {
-            let value = infer(field);
             // Inner empty fields are implied by the columns around them; a row's last one marks
             // how long the row is, so `a,b,` keeps its trailing comma.
-            if value.is_empty() && c != last {
+            if field.is_empty() && c != last {
                 continue;
             }
-            row.cells.push(crate::model::SheetCell { col: c as u32, value, ..Default::default() });
+            let (value, origin) = match typed_field(&field, decimal_comma, day_first) {
+                None if field.is_empty() => (Value::Empty, Origin::default()),
+                None => (Value::Text(field.into()), Origin::default()),
+                Some((v, None)) if shapes.plain(&v, &field) => (v, Origin::default()),
+                Some((v, show)) => {
+                    let origin = shapes.origin(field, &v, show);
+                    (v, origin)
+                }
+            };
+            row.cells.push(SheetCell { col: c as u32, value, origin, ..Default::default() });
         }
         // A blank line is one empty field; there's nothing to keep but the row. (`,,` is three
         // empty fields, and keeps its last one so it's written back the same.)
@@ -113,6 +137,8 @@ pub fn read(bytes: &[u8], sheet_name: &str, tab_hint: bool) -> Result<Document> 
         trailing_newline,
         sep_line,
         quote_spaces: !spaces_unquoted,
+        decimal_comma,
+        day_first,
     });
     Ok(doc)
 }
@@ -152,6 +178,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>> {
     }
     let count = rows.last().map(|r| r.index as usize + 1).unwrap_or(0);
     let mut next = rows.iter().peekable();
+    let mut field = String::new();
     for r in 0..count {
         if r > 0 {
             out.push_str(eol);
@@ -164,16 +191,49 @@ pub fn write(doc: &Document) -> Result<Vec<u8>> {
                 out.push(dialect.delimiter);
             }
             let text = match cells.next_if(|cell| cell.col as usize == c) {
-                Some(cell) => cell.value.display(),
-                None => String::new(),
+                Some(cell) => {
+                    field.clear();
+                    cell_field(cell, &dialect, &mut field);
+                    &field
+                }
+                None => "",
             };
-            write_field(&mut out, &text, &dialect);
+            write_field(&mut out, text, &dialect);
         }
     }
     if dialect.trailing_newline && count > 0 {
         out.push_str(eol);
     }
     Ok(encode(&out, dialect.encoding))
+}
+
+/// A cell's field: as the file had it if it was read from one and holds the value it read as,
+/// else its value.
+fn cell_field(cell: &SheetCell, dialect: &Dialect, out: &mut String) {
+    if let Some(el) = csv_origin(cell) {
+        if let Some(shape) = el.attr("shape").and_then(Shape::parse) {
+            // A shape writes only a value it holds exactly.
+            if shape.write(&cell.value, out) {
+                return;
+            }
+            out.clear();
+        } else if let [Node::Text(text)] = el.children.as_slice() {
+            if infer(text, dialect.decimal_comma, dialect.day_first).as_ref() == Some(&cell.value) {
+                out.push_str(text);
+                return;
+            }
+        }
+    }
+    match &cell.value {
+        Value::Text(t) => out.push_str(t),
+        Value::Number(n) => {
+            crate::model::write_number(*n, out);
+            if dialect.decimal_comma {
+                *out = out.replace('.', ",");
+            }
+        }
+        v => out.push_str(&v.display()),
+    }
 }
 
 fn write_field(out: &mut String, text: &str, d: &Dialect) {
@@ -188,19 +248,394 @@ fn write_field(out: &mut String, text: &str, d: &Dialect) {
     }
 }
 
-fn infer(field: String) -> Value {
-    if field.is_empty() {
-        return Value::Empty;
+/// The local name of the origins that keep how fields were written.
+const SOURCE: &str = "csv";
+
+/// How a CSV file's fields were written, kept as their cells' origins. Fields of one shape
+/// share an origin, `<csv shape="n2g"/>` for every `1,234.50` (see [`Shape`]); any other field
+/// (`.5`, `1e5`) keeps its own text, `<csv>.5</csv>`. `show` is the number format the cell
+/// shows, as typing the field would give it.
+struct Shapes {
+    decimal_comma: bool,
+    day_first: bool,
+    /// Origins by shape and shown format.
+    by_key: HashMap<String, Origin>,
+    /// Buffers kept between fields to spare allocations.
+    key: String,
+    text: String,
+}
+
+impl Shapes {
+    /// Whether writing `value` plainly gives `field`.
+    fn plain(&mut self, value: &Value, field: &str) -> bool {
+        self.text.clear();
+        match value {
+            Value::Number(n) => crate::model::write_number(*n, &mut self.text),
+            Value::Bool(b) => self.text.push_str(if *b { "TRUE" } else { "FALSE" }),
+            _ => return false,
+        }
+        if self.decimal_comma {
+            self.text.len() == field.len() && self.text.chars().zip(field.chars()).all(|(a, b)| a == b || (a == '.' && b == ','))
+        } else {
+            self.text == field
+        }
     }
-    let first = field.as_bytes()[0];
-    if first.is_ascii_digit() || first == b'-' || first == b'.' {
-        if let Ok(n) = field.parse::<f64>() {
-            if n.is_finite() && format_number(n) == field {
-                return Value::Number(n);
+
+    fn origin(&mut self, field: String, value: &Value, show: Option<&'static str>) -> Origin {
+        self.key.clear();
+        // The date formats typing gives a cell are the ones with a year.
+        let shape = match show.is_some_and(|s| s.contains("yy")) {
+            true => Shape::date_of(&field, self.day_first, &mut self.key),
+            false => Shape::number_of(&field, self.decimal_comma, &mut self.key),
+        };
+        // A shape made from a field writes it back by construction (it has at most 15 digits,
+        // which a number keeps exactly), except a percentage, which is stored divided by 100,
+        // -0, and the first two months of 1900. Those are written out to check.
+        let exact = |shape: Shape, text: &mut String| match shape {
+            Shape::Number { percent: false, .. } if !matches!(value, Value::Number(n) if *n == 0.0 && n.is_sign_negative()) => true,
+            // Before March 1900, Excel's days count a 29 February that never was.
+            Shape::Date { .. } if matches!(value, Value::Number(n) if *n >= 61.0) => true,
+            shape => {
+                text.clear();
+                shape.write(value, text) && *text == field
+            }
+        };
+        if shape.is_some_and(|s| exact(s, &mut self.text)) {
+            let spec = self.key.len();
+            self.key.push('|');
+            self.key.push_str(show.unwrap_or(""));
+            if let Some(origin) = self.by_key.get(self.key.as_str()) {
+                return origin.clone();
+            }
+            let mut el = Element::new("", SOURCE);
+            el.set_attr("", "shape", &self.key[..spec]);
+            if let Some(show) = show {
+                el.set_attr("", "show", show);
+            }
+            let origin = Origin::new(el);
+            self.by_key.insert(self.key.clone(), origin.clone());
+            return origin;
+        }
+        let mut el = Element::new("", SOURCE);
+        if let Some(show) = show {
+            el.set_attr("", "show", show);
+        }
+        el.children.push(Node::Text(field));
+        Origin::new(el)
+    }
+}
+
+/// How a field writes its value, as a short code. A number is `n`, its decimals, then flags:
+/// `g` thousands separators, `%` a percentage, `+` a plus sign, `(` negatives in parentheses,
+/// `$`, `€` or `£` before it, `c` a decimal comma (`n2gc` writes `1.234,50`). A date is `d`,
+/// its order (`y` year first, `m` month first, `d` day first), its separator, then `2` or `1`
+/// for the digits of its month and of its day (`dm/22` writes `03/05/2026`).
+#[derive(Clone, Copy)]
+enum Shape {
+    Number { decimals: usize, grouped: bool, percent: bool, plus: bool, parens: bool, currency: Option<char>, comma: bool },
+    Date { order: u8, sep: char, month: usize, day: usize },
+}
+
+impl Shape {
+    /// The shape of a number field (`-$1,234.50`, `(4)`, `+3`, `12.5%`), its code put in `key`.
+    fn number_of(field: &str, decimal_comma: bool, key: &mut String) -> Option<Shape> {
+        let (t, parens) = match field.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+            Some(t) => (t, true),
+            None => (field, false),
+        };
+        let (t, plus) = match t.strip_prefix('+') {
+            Some(t) => (t, true),
+            None => (t.strip_prefix('-').unwrap_or(t), false),
+        };
+        let (t, currency) = match t.chars().next()? {
+            c @ ('$' | '€' | '£') => (&t[c.len_utf8()..], Some(c)),
+            _ => (t, None),
+        };
+        let (t, percent) = match t.strip_suffix('%') {
+            Some(t) => (t, true),
+            None => (t, false),
+        };
+        let (point, group) = if decimal_comma { (',', '.') } else { ('.', ',') };
+        let (int, decimals) = t.split_once(point).unwrap_or((t, ""));
+        let int_ok = int.starts_with(|c: char| c.is_ascii_digit()) && int.chars().all(|c| c.is_ascii_digit() || c == group);
+        if !int_ok || !decimals.bytes().all(|b| b.is_ascii_digit()) || decimals.len() > 15 {
+            return None;
+        }
+        let grouped = int.contains(group);
+        key.push('n');
+        key.push_str(itoa::Buffer::new().format(decimals.len()));
+        for (on, flag) in [(grouped, 'g'), (percent, '%'), (plus, '+'), (parens, '('), (decimal_comma, 'c')] {
+            if on {
+                key.push(flag);
+            }
+        }
+        if let Some(c) = currency {
+            key.push(c);
+        }
+        Some(Shape::Number { decimals: decimals.len(), grouped, percent, plus, parens, currency, comma: decimal_comma })
+    }
+
+    /// The shape of a date field (`03/15/2026`, `2026-3-15`, `1.7.2026`), its code put in `key`.
+    fn date_of(field: &str, day_first: bool, key: &mut String) -> Option<Shape> {
+        let sep = field.chars().find(|c| matches!(c, '-' | '/' | '.'))?;
+        let mut parts = field.split(sep);
+        let (a, b, c) = (parts.next()?, parts.next()?, parts.next()?);
+        let (order, month, day) = if a.len() == 4 {
+            ('y', b, c)
+        } else if sep == '.' || day_first {
+            ('d', b, a)
+        } else {
+            ('m', a, b)
+        };
+        if parts.next().is_some() || !(1..=2).contains(&month.len()) || !(1..=2).contains(&day.len()) {
+            return None;
+        }
+        key.push('d');
+        key.push(order);
+        key.push(sep);
+        key.push(if month.len() == 2 { '2' } else { '1' });
+        key.push(if day.len() == 2 { '2' } else { '1' });
+        Some(Shape::Date { order: order as u8, sep, month: month.len(), day: day.len() })
+    }
+
+    fn parse(code: &str) -> Option<Shape> {
+        let mut chars = code.chars();
+        match chars.next()? {
+            'n' => {
+                let rest = chars.as_str();
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                let decimals = rest[..digits].parse().ok()?;
+                let flags = &rest[digits..];
+                Some(Shape::Number {
+                    decimals,
+                    grouped: flags.contains('g'),
+                    percent: flags.contains('%'),
+                    plus: flags.contains('+'),
+                    parens: flags.contains('('),
+                    currency: flags.chars().find(|c| matches!(c, '$' | '€' | '£')),
+                    comma: flags.contains('c'),
+                })
+            }
+            'd' => {
+                let (order, sep, month, day) = (chars.next()?, chars.next()?, chars.next()?, chars.next()?);
+                let digits = |c: char| if c == '2' { 2 } else { 1 };
+                Some(Shape::Date { order: order as u8, sep, month: digits(month), day: digits(day) })
+            }
+            _ => None,
+        }
+    }
+
+    /// Writes `value` in this shape to `out`, or returns false when the shape can't write it
+    /// exactly (`1.234` in a shape with two decimals).
+    fn write(self, value: &Value, out: &mut String) -> bool {
+        let Value::Number(n) = *value else { return false };
+        match self {
+            Shape::Number { decimals, grouped, percent, plus, parens, currency, comma } => {
+                let shown = if percent { n * 100.0 } else { n };
+                let mut buf = Digits { bytes: [0; 40], len: 0 };
+                if std::fmt::Write::write_fmt(&mut buf, format_args!("{:.*}", decimals, shown.abs())).is_err() {
+                    return false;
+                }
+                let digits = buf.as_str();
+                let exact = digits.parse::<f64>().ok().map(|d| if percent { d / 100.0 } else { d });
+                if exact != Some(n.abs()) {
+                    return false;
+                }
+                let negative = n < 0.0;
+                if negative && parens {
+                    out.push('(');
+                } else if negative {
+                    out.push('-');
+                } else if plus {
+                    out.push('+');
+                }
+                if let Some(c) = currency {
+                    out.push(c);
+                }
+                let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+                let (point, group) = if comma { (',', '.') } else { ('.', ',') };
+                for (i, d) in int.chars().enumerate() {
+                    if grouped && i > 0 && (int.len() - i).is_multiple_of(3) {
+                        out.push(group);
+                    }
+                    out.push(d);
+                }
+                if !frac.is_empty() {
+                    out.push(point);
+                    out.push_str(frac);
+                }
+                if percent {
+                    out.push('%');
+                }
+                if negative && parens {
+                    out.push(')');
+                }
+                true
+            }
+            Shape::Date { order, sep, month, day } => {
+                if n.fract() != 0.0 || n < 61.0 {
+                    return false;
+                }
+                let Some(date) = dates::from_serial(n, DateSystem::From1900) else { return false };
+                let (y, m, d) = ((date.year as u32, 4), (date.month, month), (date.day, day));
+                let parts = match order {
+                    b'y' => [y, m, d],
+                    b'd' => [d, m, y],
+                    _ => [m, d, y],
+                };
+                for (i, (value, width)) in parts.into_iter().enumerate() {
+                    if i > 0 {
+                        out.push(sep);
+                    }
+                    if width == 2 && value < 10 {
+                        out.push('0');
+                    }
+                    out.push_str(itoa::Buffer::new().format(value));
+                }
+                true
             }
         }
     }
-    Value::Text(field.into())
+}
+
+/// A short number's digits, written without allocating.
+struct Digits {
+    bytes: [u8; 40],
+    len: usize,
+}
+
+impl Digits {
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+}
+
+impl std::fmt::Write for Digits {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.len + s.len();
+        self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?.copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// The origin that has a CSV file write a cell holding `value` the way `text` was typed into
+/// it (`4250.00`, `03/15/2026`), or none when the file would read `text` as something else.
+pub fn typed_origin(text: &str, value: &Value, dialect: &Dialect) -> Origin {
+    let mut shapes = Shapes {
+        decimal_comma: dialect.decimal_comma,
+        day_first: dialect.day_first,
+        by_key: HashMap::new(),
+        key: String::new(),
+        text: String::new(),
+    };
+    match typed_field(text, dialect.decimal_comma, dialect.day_first) {
+        Some((v, show)) if v == *value && !(show.is_none() && shapes.plain(&v, text)) => shapes.origin(text.to_string(), &v, show),
+        _ => Origin::default(),
+    }
+}
+
+fn csv_origin(cell: &SheetCell) -> Option<&Element> {
+    cell.origin.get().filter(|el| el.is("", SOURCE))
+}
+
+/// Whether a cell's origin says how a CSV field was written.
+pub fn has_field_origin(cell: &SheetCell) -> bool {
+    csv_origin(cell).is_some()
+}
+
+/// How a cell's field was written in the CSV file it was read from (`-62.30`, `$5`,
+/// `1/31/2026`), when its value writes differently. For a cell changed since, the field its
+/// new value would be in the same shape; `None` when the shape can't write it.
+pub fn field_text(cell: &SheetCell) -> Option<Cow<'_, str>> {
+    let el = csv_origin(cell)?;
+    if let Some(code) = el.attr("shape") {
+        let mut out = String::new();
+        return Shape::parse(code)?.write(&cell.value, &mut out).then_some(Cow::Owned(out));
+    }
+    match el.children.as_slice() {
+        [Node::Text(t)] => Some(Cow::Borrowed(t)),
+        _ => None,
+    }
+}
+
+/// The number format a cell read from a CSV field shows, as typing the field would give it:
+/// a date's, a percentage's or money's.
+pub fn shown_format(cell: &SheetCell) -> Option<&str> {
+    csv_origin(cell)?.attr("show")
+}
+
+/// What a CSV field holds, when it isn't text: a number, a date or TRUE or FALSE, read as
+/// typing it into a cell reads it ([`typed`]). IDs that look like numbers (`02134`, a card
+/// number) stay text.
+pub fn infer(field: &str, decimal_comma: bool, day_first: bool) -> Option<Value> {
+    typed_field(field, decimal_comma, day_first).map(|(v, _)| v)
+}
+
+/// [`infer`], with the number format typing the field would give its cell.
+fn typed_field(field: &str, decimal_comma: bool, day_first: bool) -> Option<(Value, Option<&'static str>)> {
+    if field.is_empty() || field.contains(['\n', '\r', '\t']) {
+        return None;
+    }
+    let first = field.trim_start().chars().next()?;
+    if first.is_ascii_digit() || matches!(first, '-' | '+' | '.' | ',' | '(' | '$' | '€' | '£') {
+        let swapped;
+        let number = if decimal_comma && field.contains([',', '.']) {
+            swapped = swap_separators(field);
+            &swapped
+        } else {
+            field
+        };
+        if let Some(n) = typed::parse_number(number).filter(|_| !typed::looks_like_an_id(number)) {
+            return Some((Value::Number(n), typed::number_format(number)));
+        }
+        if let Some((date, show)) = typed::parse_date_ordered(field, day_first) {
+            return Some((Value::Number(dates::to_serial(date, DateSystem::From1900)), Some(show)));
+        }
+        return None;
+    }
+    let t = field.trim();
+    if t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("false") {
+        return Some((Value::Bool(t.eq_ignore_ascii_case("true")), None));
+    }
+    None
+}
+
+/// `1.240,50` as `1,240.50`.
+fn swap_separators(field: &str) -> String {
+    field
+        .chars()
+        .map(|c| match c {
+            '.' => ',',
+            ',' => '.',
+            c => c,
+        })
+        .collect()
+}
+
+/// How the file writes numbers and dates: whether numbers have a decimal comma (`1.240,50`), and
+/// whether slashed dates put the day first (`31/01/2026`). The fields that only read one way
+/// vote; a comma-separated file never has decimal commas.
+fn conventions(records: &[Vec<String>], delimiter: char) -> (bool, bool) {
+    let (mut comma, mut point, mut day, mut month) = (0usize, 0usize, 0usize, 0usize);
+    for field in records.iter().take(5000).flatten() {
+        if delimiter != ',' && field.contains([',', '.']) {
+            let us = typed::parse_number(field).is_some();
+            let eu = typed::parse_number(&swap_separators(field)).is_some();
+            comma += usize::from(eu && !us);
+            point += usize::from(us && !eu);
+        }
+        if field.contains('/') {
+            let parts: Vec<&str> = field.trim().split('/').collect();
+            if let [a, b, y] = parts.as_slice() {
+                if let (Ok(a), Ok(b), 4) = (a.parse::<u32>(), b.parse::<u32>(), y.len()) {
+                    day += usize::from(a > 12 && b <= 12);
+                    month += usize::from(b > 12 && a <= 12);
+                }
+            }
+        }
+    }
+    (comma > point, day > month)
 }
 
 /// Splits CSV text into records. Lenient where files are commonly wrong: a quote inside an
@@ -389,16 +824,190 @@ mod tests {
         assert_eq!((d.delimiter, d.line_ending, d.encoding, d.trailing_newline), (',', LineEnding::CrLf, Encoding::Utf8, true));
     }
 
+    fn values(doc: &Document, row: u32) -> Vec<Value> {
+        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+        let row = sheets[0].rows.iter().find(|r| r.index == row).unwrap();
+        row.cells.iter().map(|c| c.value.clone()).collect()
+    }
+
     #[test]
-    fn keeps_what_isnt_a_plain_number() {
-        let doc = round_trip(b"007,1.50,1e5,-0,inf,+3,3,-2.5,.5\n");
-        let v = |c| doc.sheet_value(CellRef::new(0, c)).unwrap().clone();
-        for c in 0..6 {
-            assert!(matches!(v(c), Value::Text(_)), "{:?}", v(c));
+    fn amounts_read_as_numbers_and_save_back_as_written() {
+        let src =
+            b"Date,Amount,Balance,Fee,Change,Share\r\n03/15/2026,-62.30,\"4,250.00\",$1.50,+3,12%\r\n2026-03-16,1e5,-0,.5,(4),-$1.00\r\n";
+        let doc = round_trip(src);
+        let row = values(&doc, 1);
+        assert_eq!(row[0], Value::Number(46096.0), "March 15, 2026");
+        assert_eq!(row[1..], [Value::Number(-62.3), Value::Number(4250.0), Value::Number(1.5), Value::Number(3.0), Value::Number(0.12)]);
+        let row = values(&doc, 2);
+        assert_eq!(
+            row,
+            [Value::Number(46097.0), Value::Number(1e5), Value::Number(-0.0), Value::Number(0.5), Value::Number(-4.0), Value::Number(-1.0)]
+        );
+    }
+
+    #[test]
+    fn ids_and_words_stay_text() {
+        let src =
+            b"02134,007,4111111111111111,12345678901234567890,+14155550123,555-123-4567,(555) 123-4567,1.2.3,inf,NaN,=SUM(A1),13/13/2026\n";
+        let doc = round_trip(src);
+        for v in values(&doc, 0) {
+            assert!(matches!(v, Value::Text(_)), "{v:?}");
         }
-        assert_eq!(v(6), Value::Number(3.0));
-        assert_eq!(v(7), Value::Number(-2.5));
-        assert!(matches!(v(8), Value::Text(_)), ".5 writes back as 0.5");
+        let doc = round_trip(b"true,FALSE,True\n");
+        assert_eq!(values(&doc, 0), [Value::Bool(true), Value::Bool(false), Value::Bool(true)]);
+    }
+
+    #[test]
+    fn plain_numbers_keep_no_origin() {
+        let doc = round_trip(b"3,-2.5,1250,TRUE\n");
+        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+        assert!(sheets[0].rows[0].cells.iter().all(|c| !has_field_origin(c)), "nothing to keep");
+    }
+
+    #[test]
+    fn edited_cells_write_their_new_value() {
+        let mut doc = read(b"a,-62.30,4250.00,01/02/2026,1e5\n", "Sheet1", false).unwrap();
+        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+        // A new value keeps the field's shape where the shape writes it exactly.
+        sheets[0].set(CellRef::new(0, 1), Value::Number(-70.0));
+        sheets[0].set(CellRef::new(0, 2), Value::Number(1.234));
+        sheets[0].set(CellRef::new(0, 4), Value::Number(7.0));
+        assert_eq!(write(&doc).unwrap(), b"a,-70.00,1.234,01/02/2026,7\n");
+        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+        sheets[0].cell_mut(CellRef::new(0, 1)).origin = Origin::default();
+        assert_eq!(write(&doc).unwrap(), b"a,-70,1.234,01/02/2026,7\n");
+    }
+
+    #[test]
+    fn european_files() {
+        let src =
+            "\u{feff}Buchungstag;Betrag;Saldo;Kunde\r\n01.07.2026;-1.240,00;12.345,67;02134\r\n15.07.2026;2.500;0,50;Café\r\n".as_bytes();
+        let doc = round_trip(src);
+        let d = doc.extensions.get::<Dialect>().unwrap();
+        assert!(d.decimal_comma && !d.day_first);
+        assert_eq!(values(&doc, 1)[..3], [Value::Number(46204.0), Value::Number(-1240.0), Value::Number(12345.67)]);
+        assert_eq!(values(&doc, 1)[3], Value::Text("02134".into()));
+        assert_eq!(values(&doc, 2)[1..3], [Value::Number(2500.0), Value::Number(0.5)]);
+        // An edited amount is written with the file's decimal comma.
+        let mut doc = doc;
+        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+        sheets[0].cell_mut(CellRef::new(2, 2)).origin = Origin::default();
+        sheets[0].set(CellRef::new(2, 2), Value::Number(-3.25));
+        assert!(String::from_utf8_lossy(&write(&doc).unwrap()).contains("2.500;-3,25;Café"));
+        // A semicolon file with decimal points reads them as points.
+        let doc = round_trip(b"a;b\n1.234;62.30\n");
+        assert!(!doc.extensions.get::<Dialect>().unwrap().decimal_comma);
+        assert_eq!(values(&doc, 1), [Value::Number(1.234), Value::Number(62.3)]);
+        // Comma-separated files never have decimal commas.
+        let doc = round_trip(b"a,\"1,5\"\n");
+        assert_eq!(values(&doc, 0)[1], Value::Text("1,5".into()));
+    }
+
+    #[test]
+    fn slashed_dates_put_the_day_first_when_the_file_does() {
+        let doc = round_trip(b"31/01/2026,03/02/2026\n");
+        assert!(doc.extensions.get::<Dialect>().unwrap().day_first);
+        assert_eq!(values(&doc, 0), [Value::Number(46053.0), Value::Number(46056.0)]);
+        let doc = round_trip(b"01/31/2026,03/02/2026\n");
+        assert_eq!(values(&doc, 0), [Value::Number(46053.0), Value::Number(46083.0)]);
+    }
+
+    #[test]
+    fn many_amounts_and_dates_write_back_exactly() {
+        // Amounts with up to 15 digits and every shape, and dates of every width, in both
+        // conventions: the shapes made from them must give the same text back.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for comma in [false, true] {
+            let mut src = String::from("a;b;c;d\n");
+            let mut phones = 0;
+            for _ in 0..4000 {
+                let int_digits = 1 + next(12) as usize;
+                let decimals = next(4.min(16 - int_digits as u64)) as usize;
+                let mut int: String =
+                    (0..int_digits).map(|i| char::from(b'0' + if i == 0 { 1 + next(9) } else { next(10) } as u8)).collect();
+                if next(2) == 0 && int.len() > 3 {
+                    let mut grouped = String::new();
+                    for (i, c) in int.chars().enumerate() {
+                        if i > 0 && (int.len() - i).is_multiple_of(3) {
+                            grouped.push(if comma { '.' } else { ',' });
+                        }
+                        grouped.push(c);
+                    }
+                    int = grouped;
+                }
+                let frac: String = (0..decimals).map(|_| char::from(b'0' + next(10) as u8)).collect();
+                let mut field = if frac.is_empty() { int } else { format!("{int}{}{frac}", if comma { ',' } else { '.' }) };
+                field = match next(6) {
+                    0 => format!("-{field}"),
+                    1 => format!("${field}"),
+                    2 => format!("-€{field}"),
+                    3 => format!("({field})"),
+                    4 => {
+                        // `+` and eight or more digits is a phone number, kept as text.
+                        phones += usize::from(!field.contains(['.', ',']) && field.len() >= 8);
+                        format!("+{field}")
+                    }
+                    _ => field,
+                };
+                let (y, m, d) = (1900 + next(200), 1 + next(12), 1 + next(28));
+                let date = match next(4) {
+                    0 => format!("{y}-{m:02}-{d:02}"),
+                    1 => format!("{m}/{d}/{y}"),
+                    2 => format!("{d:02}.{m:02}.{y}"),
+                    _ => format!("{m:02}/{d:02}/{y}"),
+                };
+                let pct = format!(
+                    "{}{}%",
+                    next(100),
+                    if next(2) == 0 {
+                        ""
+                    } else if comma {
+                        ",5"
+                    } else {
+                        ".5"
+                    }
+                );
+                src.push_str(&format!("{field};{date};{pct};x\n"));
+            }
+            let doc = read(src.as_bytes(), "Sheet1", false).unwrap();
+            let back = String::from_utf8(write(&doc).unwrap()).unwrap();
+            let wrong: Vec<(&str, &str)> = src.lines().zip(back.lines()).filter(|(a, b)| a != b).take(8).collect();
+            assert!(wrong.is_empty(), "{wrong:#?}");
+            assert_eq!(doc.extensions.get::<Dialect>().unwrap().decimal_comma, comma);
+            let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+            let numbers = sheets[0].rows.iter().flat_map(|r| &r.cells).filter(|c| matches!(c.value, Value::Number(_))).count();
+            assert_eq!(numbers, 4000 * 3 - phones, "every amount, date and percentage is a number");
+        }
+    }
+
+    #[test]
+    fn fields_that_look_alike_share_one_origin() {
+        let src = b"03/15/2026,-62.30,\"4,250.00\",$1.50,12.5%,(4),+3,.5,1e5,3/5/2026\n03/16/2026,-1.20,\"1,000.10\",$2.00,0.5%,(5),+4,.25,2e5,3/05/2026\n";
+        let doc = round_trip(src);
+        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+        let [a, b] = [&sheets[0].rows[0].cells, &sheets[0].rows[1].cells];
+        for c in 0..7 {
+            assert_eq!(a[c].origin.id(), b[c].origin.id(), "column {c}");
+            assert!(a[c].origin.get().unwrap().attr("shape").is_some(), "column {c}");
+        }
+        for c in 7..10 {
+            assert_ne!(a[c].origin.id(), b[c].origin.id(), "column {c} keeps each field's text");
+        }
+        let shown: Vec<Option<&str>> = a.iter().map(shown_format).collect();
+        assert_eq!(shown[..5], [Some("m/d/yyyy"), None, None, Some("\"$\"#,##0.00"), Some("0%")]);
+        assert_eq!(field_text(&b[3]).as_deref(), Some("$2.00"));
+        let doc = round_trip(b"Datum;Betrag;Text\n03/02/2026;1.240,50;a\n31/01/2026;-0,10;b\n");
+        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+        let date = sheets[0].rows[1].cells[0].origin.get().unwrap();
+        assert_eq!((date.attr("show"), date.attr("shape")), (Some("dd/mm/yyyy"), Some("dd/22")));
+        let amount = sheets[0].rows[1].cells[1].origin.get().unwrap();
+        assert_eq!(amount.attr("shape"), Some("n2gc"));
     }
 
     #[test]
@@ -453,7 +1062,7 @@ mod tests {
         assert_eq!(doc.sheet_value(CellRef::new(0, 0)), Some(&Value::Text("naïve".into())));
         // "café €5" in Windows-1252.
         let doc = round_trip(b"caf\xe9,\x805\n");
-        assert_eq!(doc.sheet_value(CellRef::new(0, 1)), Some(&Value::Text("€5".into())));
+        assert_eq!(doc.sheet_value(CellRef::new(0, 1)), Some(&Value::Number(5.0)));
         assert_eq!(doc.extensions.get::<Dialect>().unwrap().encoding, Encoding::Windows1252);
     }
 
