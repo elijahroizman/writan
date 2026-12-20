@@ -39,7 +39,7 @@ import {
   Underline,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { EditorProps } from '../../App'
 import type { Rect } from '../../components/CropOverlay'
 import { CropOverlay } from '../../components/CropOverlay'
@@ -111,6 +111,18 @@ export default function DocxTab({ tab, active }: EditorProps) {
     })
     return store
   }, [tab.id, markDirty])
+  useEffect(() => () => comments.dispose(), [comments])
+  const hostCache = useRef<{ engine: WordEngine; host: CommentEditor } | null>(null)
+  const hostFor = useCallback((engine: WordEngine) => {
+    if (hostCache.current?.engine !== engine) hostCache.current = { engine, host: commentEditor(engine) }
+    return hostCache.current.host
+  }, [])
+  useEffect(
+    () => () => {
+      hostCache.current = null
+    },
+    [],
+  )
 
   return (
     <DocxEditor.Root
@@ -121,7 +133,7 @@ export default function DocxTab({ tab, active }: EditorProps) {
         if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) Object.assign(window, { __docxEditor: editor })
         commentsChanged.current = false
         docChanged.current = false
-        comments.load(commentEditor(editor), tab.bytes)
+        comments.load(hostFor(editor), tab.bytes)
         editor.doc.recoveryStart()
         if (tab.recoveryOps?.length) {
           for (const op of tab.recoveryOps) {
@@ -141,12 +153,18 @@ export default function DocxTab({ tab, active }: EditorProps) {
         markDirty(tab.id, docChanged.current || commentsChanged.current)
       }}
     >
-      <DocxWorkbench tab={tab} active={active} comments={comments} commentsChanged={commentsChanged} />
+      <DocxWorkbench tab={tab} active={active} comments={comments} commentsChanged={commentsChanged} hostFor={hostFor} />
     </DocxEditor.Root>
   )
 }
 
-function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps & { comments: CommentStore; commentsChanged: React.MutableRefObject<boolean> }) {
+function DocxWorkbench({
+  tab,
+  active,
+  comments,
+  commentsChanged,
+  hostFor,
+}: EditorProps & { comments: CommentStore; commentsChanged: React.MutableRefObject<boolean>; hostFor: (engine: WordEngine) => CommentEditor }) {
   const editor = useDocxEditor()
   useShared(tab.id, editor)
   // While shared, each change someone else makes is noted as theirs, for who changed a paragraph.
@@ -179,7 +197,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   const [mathModal, setMathModal] = useState<{ mode: 'insert' | 'edit'; initialSpec: LatexMathSpec } | null>(null)
   const editorRef = useRef<WordEngine | null>(null)
   editorRef.current = editor
-  const host = useMemo(() => (editor ? commentEditor(editor) : null), [editor])
+  const host = useMemo(() => (editor ? hostFor(editor) : null), [editor, hostFor])
   const hostRef = useRef<CommentEditor | null>(host)
   hostRef.current = host
   useLayoutEffect(() => {
@@ -349,6 +367,7 @@ function DocxWorkbench({ tab, active, comments, commentsChanged }: EditorProps &
   const relocateTimer = useRef(0)
   useEditorEvent('change', () => {
     window.clearTimeout(relocateTimer.current)
+    if (!comments.hasWork()) return
     relocateTimer.current = window.setTimeout(() => hostRef.current && comments.relocate(hostRef.current), 300)
   })
   useEffect(() => () => window.clearTimeout(relocateTimer.current), [])

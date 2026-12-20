@@ -100,10 +100,11 @@ const ALL_SCENARIOS = [
   { name: 'Home Join click to focused code field', type: 'join', weight: 1, metrics: [ms('appMs', 20), ms('focusMs', 20), ...mem] },
   { name: 'first workspace commands after restore', type: 'restored-commands', weight: 2, metrics: [ms('historyMs', 20), ms('convertMs', 20), ms('focusMs', 20), ...mem] },
 
-  // Word: normal, equations, table typing, long, large paste, PDF export
+  // Word: normal, equations, comments, table typing, long, large paste, PDF export
   { name: 'normal Word document', type: 'docx', file: 'normal-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word document with equations', type: 'docx', file: 'equations-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'Word table in a long report', type: 'docx-table', weight: 2, metrics: [ms('tabMs', 8), ms('enterMs', 8), ...mem] },
+  { name: 'Word document with comments', type: 'docx-comments', file: 'comments-document.docx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('commentsReadyMs', 20), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('relocateMs', 15), ms('saveMs', 15), ...mt, ...mem] },
   { name: 'Word typing above a table', type: 'docx-typing', weight: 2, metrics: [ms('medianKeyMs', 1), ms('p95KeyMs', 2), ...mem] },
   { name: 'Word large table, typing and scrolling', type: 'docx-large-table', weight: 2, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('cellKeyMedianMs', 1), ms('cellKeyP95Ms', 2, 1.35), ms('headingKeyMedianMs', 1), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'long Word document', type: 'docx', weight: 3, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
