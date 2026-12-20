@@ -4,7 +4,7 @@ import type { WordEngine } from '../../engine/word/engine'
 import type { WordPdfSnapshot } from '../../engine/word/pdf'
 import { decodePicture, drawPicture, encodeCanvas, isOpaqueRgba } from '../images/decode'
 import { isVector, PICTURE_MIME, pictureFormat, rasterDimensions } from '../images/formats'
-import { callMediaWorker } from '../images/mediaClient'
+import { callMediaWorker, yieldToMain } from '../images/mediaClient'
 import { toTransferCopy } from '../workerRpc'
 import { packBlobs } from './blobs'
 import { pdfEngineClient } from './client'
@@ -223,8 +223,31 @@ async function convertRasterForPdf(
   bytes: Uint8Array,
   hint: string,
   signal?: AbortSignal,
-): Promise<{ bytes: Uint8Array; mime: 'image/png' | 'image/jpeg'; width: number; height: number }> {
+): Promise<{ bytes: Uint8Array; mime: 'image/png' | 'image/jpeg' | 'image/x-writan-deflate'; width: number; height: number }> {
   const guessedMime = guessImageMime(bytes, hint)
+  if (guessedMime === 'image/tiff') {
+    const { deflatedTiffStrip, tiffToPng } = await import('../images/tiff')
+    signal?.throwIfAborted()
+    const strip = deflatedTiffStrip(bytes)
+    if (strip) {
+      // WDF1, little-endian width and height, channels and the original zlib stream.
+      const packed = new Uint8Array(13 + strip.data.length)
+      packed.set(utf8Encoder.encode('WDF1'))
+      const header = new DataView(packed.buffer)
+      header.setUint32(4, strip.width, true)
+      header.setUint32(8, strip.height, true)
+      packed[12] = strip.channels
+      packed.set(strip.data, 13)
+      return { bytes: packed, mime: 'image/x-writan-deflate', width: strip.width, height: strip.height }
+    }
+    try {
+      const png = await tiffToPng(bytes, signal)
+      return { bytes: png.bytes, mime: png.type, width: png.width, height: png.height }
+    } catch (err) {
+      if (signal?.aborted) throw err
+      // Safari can read some TIFFs the bundled decoder cannot.
+    }
+  }
   const photo = guessedMime === 'image/heic' || guessedMime === 'image/webp' || guessedMime === 'image/avif'
   // Whether the web view's createImageBitmap already refused these bytes, in the media worker or
   // here. It's the same decoder either way, so it isn't asked again: the fallback goes straight to
@@ -536,7 +559,45 @@ let textProbeCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D |
 
 type TextOverlayMeta = { key: string; boxW: number; offsetX: number; offsetY: number; width: number; height: number }
 
-async function renderTextToPng(
+// WAM1, little-endian width and height, RGB ink, then zlib-compressed 8-bit coverage.
+// Check the painted pixels too. A color font can supply its own colors even in a mixed run.
+function textMask(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+  width: number,
+  height: number,
+): Promise<Uint8Array> | undefined {
+  const fill = ctx.fillStyle
+  if (typeof CompressionStream === 'undefined' || typeof fill !== 'string' || !/^#[0-9a-f]{6}$/i.test(fill)) return
+  const rgb = parseInt(fill.slice(1), 16)
+  const r = rgb >> 16
+  const g = (rgb >> 8) & 255
+  const b = rgb & 255
+  const pixels = ctx.getImageData(0, 0, width, height).data
+  // Compact in place before handing the coverage to the compressor.
+  const alpha = new Uint8Array(pixels.buffer, pixels.byteOffset, width * height)
+  for (let i = 0, j = 0; i < pixels.length; i += 4) {
+    const a = pixels[i + 3]
+    // Allow one rounding step in the canvas's premultiplied color channels.
+    if (a && (Math.abs(pixels[i] - r) * a > 255 || Math.abs(pixels[i + 1] - g) * a > 255 || Math.abs(pixels[i + 2] - b) * a > 255)) return
+    alpha[j++] = a
+  }
+  // Keep only compressed coverage while collecting the document's media.
+  const stream = new CompressionStream('deflate')
+  const writer = stream.writable.getWriter()
+  const output = new Response(stream.readable).arrayBuffer()
+  return Promise.all([output, writer.write(alpha), writer.close()]).then(([compressed]) => {
+    const mask = new Uint8Array(15 + compressed.byteLength)
+    mask.set(utf8Encoder.encode('WAM1'))
+    const header = new DataView(mask.buffer)
+    header.setUint32(4, width, true)
+    header.setUint32(8, height, true)
+    mask.set([r, g, b], 12)
+    mask.set(new Uint8Array(compressed), 15)
+    return mask
+  })
+}
+
+async function renderTextOverlay(
   text: string,
   font: string,
   color: string,
@@ -566,7 +627,14 @@ async function renderTextToPng(
   const height = topPx + botPx
   const cw = Math.max(1, Math.ceil(width * scale))
   const ch = Math.max(1, Math.ceil(height * scale))
-  const draw = (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D) => {
+  const canvas = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(cw, ch) : document.createElement('canvas')
+  if (!('convertToBlob' in canvas)) {
+    canvas.width = cw
+    canvas.height = ch
+  }
+  let encoded: Promise<Uint8Array>
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!
     ctx.scale(scale, scale)
     ctx.translate(padLeft + drawX, topPx)
     if (sx !== 1) ctx.scale(sx, 1)
@@ -574,29 +642,13 @@ async function renderTextToPng(
     ctx.fillStyle = color || '#000000'
     ctx.textBaseline = 'alphabetic'
     ctx.fillText(text, 0, 0)
-  }
-  if (typeof OffscreenCanvas !== 'undefined') {
-    const canvas = new OffscreenCanvas(cw, ch)
-    try {
-      draw(canvas.getContext('2d')!)
-      const blob = await canvas.convertToBlob({ type: 'image/png' })
-      return { bytes: new Uint8Array(await blob.arrayBuffer()), boxW, offsetX: -padLeft, offsetY: -topPx, width, height }
-    } finally {
-      canvas.width = canvas.height = 0
-    }
-  }
-  const canvas = document.createElement('canvas')
-  try {
-    canvas.width = cw
-    canvas.height = ch
-    draw(canvas.getContext('2d')!)
-    const blob = await new Promise<Blob>((resolve, reject) =>
-      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Failed to encode text fallback PNG.'))), 'image/png'),
-    )
-    return { bytes: new Uint8Array(await blob.arrayBuffer()), boxW, offsetX: -padLeft, offsetY: -topPx, width, height }
+    encoded = textMask(ctx, cw, ch) ?? ('convertToBlob' in canvas
+      ? canvas.convertToBlob({ type: 'image/png' }).then(async (blob) => new Uint8Array(await blob.arrayBuffer()))
+      : encodeCanvas(canvas, 'image/png'))
   } finally {
     canvas.width = canvas.height = 0
   }
+  return { bytes: await encoded, boxW, offsetX: -padLeft, offsetY: -topPx, width, height }
 }
 
 interface PendingTextOverlay {
@@ -707,10 +759,17 @@ async function prepareTextOverlays(
   const pending: PendingTextOverlay[] = []
   collectPendingTextOverlays(items, styleSheet, overlayCache, new Set(), pending, { value: extraMedia.size })
   if (pending.length) {
+    let lastYield = performance.now()
     const rendered = await mapWithConcurrency(
       pending,
       TEXT_CONCURRENCY,
-      (job) => renderTextToPng(job.text, job.font, job.color, job.widthPx, job.ascent, job.descent, job.rtl),
+      async (job) => {
+        if (performance.now() - lastYield > 10) {
+          await yieldToMain()
+          lastYield = performance.now()
+        }
+        return renderTextOverlay(job.text, job.font, job.color, job.widthPx, job.ascent, job.descent, job.rtl)
+      },
       signal,
     )
     for (let i = 0; i < pending.length; i++) {
@@ -1062,11 +1121,14 @@ export async function exportSlidesToPdf(bytes: Uint8Array, title?: string, signa
   }
 }
 
-function buildRowSlices(yForRow: (r: number) => number, rows: number, totalH: number, maxSlicePx: number): Array<[number, number]> {
-  const slices: Array<[number, number]> = []
+type RowSlice = [rowStart: number, rowEnd: number, yStart: number, yEnd: number]
+
+function buildRowSlices(yForRow: (r: number) => number, rows: number, totalH: number, maxSlicePx: number): RowSlice[] {
+  const slices: RowSlice[] = []
   let yStart = 0
   let rowCursor = 0
   while (yStart < totalH - 0.5) {
+    const rowStart = rowCursor
     const gridEnd = yForRow(rows)
     let yEnd = yStart
     if (rowCursor < rows && yStart < gridEnd - 0.5) {
@@ -1088,10 +1150,10 @@ function buildRowSlices(yForRow: (r: number) => number, rows: number, totalH: nu
     if (yEnd >= gridEnd - 0.5 && totalH - yStart <= maxSlicePx) {
       yEnd = totalH
     }
-    slices.push([yStart, yEnd])
+    slices.push([rowStart, rowCursor, yStart, yEnd])
     yStart = yEnd
   }
-  if (!slices.length) slices.push([0, Math.max(1, totalH)])
+  if (!slices.length) slices.push([0, rows, 0, Math.max(1, totalH)])
   return slices
 }
 
@@ -1119,17 +1181,16 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, sig
     check()
     const g = engine.geometryOf(i)
     const [rows, cols] = g.info.content
-    if (!rows || !cols || g.info.heights.length || rows * cols > 1_000_000 || rows > 100_000 || !Number.isFinite(g.y(rows)) || g.y(rows) > 10_000_000) return
+    if (!rows || !cols || rows * cols > 1_000_000 || rows > 100_000 || !Number.isFinite(g.y(rows)) || g.y(rows) > 10_000_000) return
     const usedW = Math.max(1, g.x(cols))
     const usedH = Math.max(1, g.y(rows))
     const scale = Math.min(PX_TO_PT, SHEET_CONTENT_W / usedW)
     if (!Number.isFinite(scale) || scale <= 0 || g.info.defaultHeight > SHEET_CONTENT_H / scale) return
     const slices = buildRowSlices((r) => g.y(r), rows, usedH, Math.max(1, SHEET_CONTENT_H / scale))
     if (slices.length + pages.length > 4096) return
-    let first = 0
-    for (const [yStart, yEnd] of slices) {
+    for (const [first, end, yStart, yEnd] of slices) {
       check()
-      const end = Math.min(rows, Math.round(yEnd / g.info.defaultHeight))
+      // A row taller than a page still needs the full path to clip across pages.
       if (g.y(first) !== yStart || g.y(end) !== yEnd) return
       const result = engine.doc.printPage(i, first, end, printHost) as [Uint8Array, Uint32Array] | undefined
       if (!result) return
@@ -1138,7 +1199,6 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, sig
       if (size > 64 * 1024 * 1024) return
       for (const id of used) ids.add(id)
       data.push(bytes)
-      first = end
       pages.push({
         widthPt: SHEET_PAGE_W,
         heightPt: SHEET_PAGE_H,
@@ -1150,7 +1210,7 @@ export async function exportLiveSheetPdf(engine: SheetsEngine, name: string, sig
         items: [],
         svgs: [],
       })
-      if ((first < rows || i + 1 < engine.sheets.length) && performance.now() - lastYield > 10) {
+      if ((end < rows || i + 1 < engine.sheets.length) && performance.now() - lastYield > 10) {
         await new Promise<void>((r) => setTimeout(r, 0))
         lastYield = performance.now()
         check()
@@ -1269,8 +1329,8 @@ export async function exportSheetsToPdf(bytes: Uint8Array, name: string, signal?
       const scale = Math.min(PX_TO_PT, contentW / usedW)
       const maxSlicePx = Math.max(1, contentH / scale)
       const slices = buildRowSlices((r) => g.y(r), rows, usedH, maxSlicePx)
-      const bucketed = bucketItemsBySlices(preparedItems, slices, engine.styles)
-      for (const [index, [yStart, yEnd]] of slices.entries()) {
+      const bucketed = bucketItemsBySlices(preparedItems, slices.map(([, , start, end]) => [start, end]), engine.styles)
+      for (const [index, [, , yStart, yEnd]] of slices.entries()) {
         const sliceH = Math.max(1, yEnd - yStart)
         const svgs: SvgOverlayInput[] = []
         for (const rc of renderedCharts) {

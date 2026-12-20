@@ -212,9 +212,9 @@ function workbook(chartTitle = 'Workbook volume chart') {
 }
 
 /** A sheet of 80 short rows, which prints on three landscape pages. */
-function tallWorkbook() {
+function tallWorkbook(resized = false) {
   const rows = Array.from({ length: 80 }, (_, i) =>
-    `<row r="${i + 1}"><c r="A${i + 1}" t="inlineStr"><is><t>${tallLabel(i + 1)}</t></is></c></row>`).join('')
+    `<row r="${i + 1}"${resized && i === 0 ? ' ht="60" customHeight="1"' : ''}><c r="A${i + 1}" t="inlineStr"><is><t>${tallLabel(i + 1)}</t></is></c></row>`).join('')
   return packageFile('xl/workbook.xml', [
     ['xl/workbook.xml', `<workbook xmlns="${sheetNs}" xmlns:r="${relNs}"><sheets>
       <sheet name="Tall" sheetId="1" r:id="sheet"/></sheets></workbook>`, 'spreadsheetml.sheet.main'],
@@ -484,6 +484,22 @@ function pngPixels({ dict, stream }) {
   return out
 }
 
+function checkTextMasks(images) {
+  const ink = images.filter(({ dict }) => /\/SMask\b/.test(dict))
+  const masks = images.filter(({ dict }) => /\/DeviceGray\b/.test(dict))
+  assert.equal(ink.length, 2)
+  assert.equal(masks.length, 2)
+  for (const { dict, stream } of ink) {
+    assert.match(dict, /\/Width 1\b/)
+    assert.match(dict, /\/Height 1\b/)
+    assert.equal(stream.length, 3)
+  }
+  for (const { dict, stream } of masks) {
+    assert.match(dict, /\/FlateDecode\b/)
+    assert.ok(inflateSync(stream).some((a) => a > 0 && a < 255), 'Missing antialiased glyph edges')
+  }
+}
+
 function checkPngImage(images) {
   const png = images.find(({ dict }) => /\/FlateDecode\b/.test(dict))
   assert.ok(png, 'Missing losslessly compressed PNG XObject')
@@ -734,9 +750,8 @@ try {
       sizes: [letter], expected: [['東京 売上', '안녕하세요', '𠮷']], contiguous: [['東京 売上', '안녕하세요', '𠮷']],
       imageCount: 2, smaskCount: 2, zoom: true,
       check({ content, images, tile }) {
-        assert.equal(images.length, 4, 'Expected two CJK fallback PNG overlays with two alpha SMasks')
-        assert.ok(images.every(({ dict }) => /\/FlateDecode\b/.test(dict)), 'Expected lossless PNG overlays for CJK runs')
-        assert.match(content, /\b3 Tr\b/, 'Expected invisible searchable text layer alongside CJK PNG overlays')
+        checkTextMasks(images)
+        assert.match(content, /\b3 Tr\b/, 'Expected invisible searchable text layer alongside CJK masks')
         assert.match(content, /\/ActualText\s*<FEFFD842DFB7>/i, 'Expected UTF-16BE /ActualText for supplementary CJK U+20BB7')
         assert.match(content, /\bm\s+[\d.\s]+ l\s+S\b/, 'Expected vector underline stroke on underlined CJK run')
         assert.ok(tile.ink > 100, `Expected visible dark CJK ink pixels at 4x: ${JSON.stringify(tile)}`)
@@ -781,6 +796,13 @@ try {
           const found = pages.flatMap((text, page) => text.includes(tallLabel(n)) ? [page + 1] : [])
           assert.equal(found.length, 1, `${tallLabel(n)} is on pages ${JSON.stringify(found)}`)
         }
+      },
+    },
+    {
+      name: 'Excel resized rows keep their page breaks on live export', file: 'resized.xlsx', source: tallWorkbook(true),
+      sizes: [landscape, landscape, landscape], expected: [[tallLabel(1), tallLabel(34)], [tallLabel(35), tallLabel(71)], [tallLabel(72), tallLabel(80)]],
+      check({ content }) {
+        assert.equal(content.match(/^S$/gm)?.length, 3, 'Expected one grid stroke per page')
       },
     },
     {
@@ -830,10 +852,11 @@ try {
     },
     {
       name: 'Word text the bundled fonts lack is drawn by the browser', file: 'scripts.docx',
-      source: word(paragraph('Thai สวัสดี') + paragraph('Hindi नमस्ते')),
-      sizes: [letter], expected: [['สวัสดี', 'नमस्ते']], imageCount: 2, smaskCount: 2,
-      check({ content, images }) {
-        assert.ok(images.every(({ dict }) => /\/FlateDecode\b/.test(dict)), 'Expected lossless PNG overlays')
+      source: word('<w:p><w:r><w:rPr><w:color w:val="FFCC00"/></w:rPr><w:t>สวัสดี</w:t></w:r></w:p>' + paragraph('Hindi नमस्ते')),
+      sizes: [letter], expected: [['สวัสดี', 'नमस्ते']], imageCount: 2, smaskCount: 2, zoom: true,
+      check({ content, images, tile }) {
+        checkTextMasks(images)
+        assert.ok(tile.gold > 100 && tile.gold < 20000, `Expected gold Thai glyphs at 4x: ${JSON.stringify(tile)}`)
         assert.match(content, /\b3 Tr\b/, 'Expected invisible searchable text under the overlays')
       },
     },
@@ -865,6 +888,26 @@ try {
       },
     },
   ]
+
+  // Some Linux runners only have monochrome fonts. Exercise color glyphs where available.
+  const colorEmoji = await page.evaluate(() => {
+    const ctx = new OffscreenCanvas(80, 80).getContext('2d')
+    ctx.font = '48px sans-serif'
+    ctx.fillText('😀', 0, 54)
+    const pixels = ctx.getImageData(0, 0, 80, 80).data
+    return pixels.some((r, i) => i % 4 === 0 && r > pixels[i + 2] + 64)
+  })
+  if (colorEmoji) {
+    cases.push({
+      name: 'Word color emoji keep their original colors', file: 'emoji.docx', source: word(paragraph('😀')),
+      sizes: [letter], expected: [['😀']], imageCount: 1, smaskCount: 1,
+      check({ images }) {
+        const rgb = images.find(({ dict }) => dict.includes('/DeviceRGB'))
+        const pixels = pngPixels(rgb)
+        assert.ok(pixels.some((r, i) => i % 3 === 0 && r > pixels[i + 2] + 64), 'The color emoji lost its yellow fill')
+      },
+    })
+  }
 
   for (const scenario of cases) {
     try {
