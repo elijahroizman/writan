@@ -109,6 +109,7 @@ const ALL_SCENARIOS = [
   { name: 'long Word document', type: 'docx', weight: 3, metrics: [ms('firstPaintMs', 18), ms('fullLayoutMs', 30), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('pasteMs', 10), ms('scrollMs', 25, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'long Word document, large paste', type: 'big-paste', weight: 2, metrics: [ms('pasteMs', 15), ...mt, ...mem] },
   { name: 'normal Word document to PDF', type: 'docx-pdf', file: 'normal-document.docx', weight: 1, metrics: [ms('exportMs', 20), ...mt, ...mem] },
+  { name: 'repeat Word PDF export with missing fonts', type: 'docx-pdf-repeat', file: 'normal-document.docx', weight: 1, metrics: [ms('exportMs', 20), { key: 'fontCalls', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ...mt, ...mem] },
   { name: 'edited Word document to PDF', type: 'docx-pdf', weight: 2, metrics: [ms('exportMs', 25), ...mt, ...mem] },
 
   // Markdown: normal, equations, and long (open, live typing, preview, scroll, save, DOCX export)
@@ -446,7 +447,7 @@ try {
     for (let i = 0; i < MORE_PAIRS; i++) await measure(r)
   }
 
-  const fmt = (v, unit) => (v === null ? 'n/a' : unit === 'B' ? `${Math.round(v / 1024)} KB` : unit === 'MB' ? `${Math.round(v)} MB` : `${Math.round(v * 10) / 10} ms`)
+  const fmt = (v, unit) => (v === null ? 'n/a' : unit === 'calls' ? String(v) : unit === 'B' ? `${Math.round(v / 1024)} KB` : unit === 'MB' ? `${Math.round(v)} MB` : `${Math.round(v * 10) / 10} ms`)
   const shardLabel = shard ? ` (shard ${shard.index}/${shard.total})` : ''
   const lines = [`## Performance against main, ${engine} on ${os}${shardLabel}`, '', '| Scenario | Metric | main | this PR | Change | Pairs worse |', '| --- | --- | ---: | ---: | --- | ---: |']
   const regressions = []
