@@ -1,15 +1,23 @@
+use std::borrow::Cow;
+
+use crate::fx::FxHashMap;
+
 use super::{ns, Attr, Element, Node, XmlDoc};
 
 pub fn doc_to_bytes(doc: &XmlDoc) -> Vec<u8> {
-    let mut out = String::new();
+    let mut out = String::with_capacity(256 + 32 * doc.root.children.len().min(1024));
     if let Some(d) = &doc.declaration {
-        out.push_str(&format!("<?xml version=\"{}\" encoding=\"UTF-8\"", d.version));
+        out.push_str("<?xml version=\"");
+        out.push_str(&d.version);
+        out.push_str("\" encoding=\"UTF-8\"");
         if let Some(s) = &d.standalone {
-            out.push_str(&format!(" standalone=\"{s}\""));
+            out.push_str(" standalone=\"");
+            out.push_str(s);
+            out.push('"');
         }
         out.push_str("?>");
     }
-    let mut w = Writer { out, scope: Vec::new(), strict: is_strict(&doc.root) };
+    let mut w = Writer { out, strict: is_strict(&doc.root), ..Writer::default() };
     for n in &doc.before {
         w.node(n);
     }
@@ -28,9 +36,8 @@ pub fn element_to_string(el: &Element) -> String {
 /// declares only what they don't.
 pub fn element_to_string_in(el: &Element, scope: &[Attr]) -> String {
     let strict = is_strict(el) || scope.iter().any(|a| a.is_ns_decl() && ns::canonical(&a.value) != a.value);
-    let scope =
-        scope.iter().filter(|a| a.is_ns_decl()).map(|a| (a.prefix.as_ref().map(|_| a.local.to_string()), a.value.clone())).collect();
-    let mut w = Writer { out: String::new(), scope, strict };
+    let mut w = Writer { strict, ..Writer::default() };
+    w.declare(scope);
     w.element(el);
     w.out
 }
@@ -39,37 +46,80 @@ fn is_strict(el: &Element) -> bool {
     el.ns.as_deref().is_some_and(|uri| ns::canonical(uri) != uri)
 }
 
-struct Writer {
-    strict: bool,
-    out: String,
-    /// (prefix, uri) bindings in force, innermost last; `None` is the default namespace and an
-    /// empty uri undeclares it.
-    scope: Vec<(Option<String>, String)>,
+// Borrow names from the tree. Only generated ns0, ns1, ... prefixes need storage.
+type Prefix<'a> = Cow<'a, str>;
+
+struct Binding<'a> {
+    prefix: Prefix<'a>,
+    uri: &'a str,
+    previous_prefix: Option<usize>,
+    previous_uri: Option<usize>,
 }
 
-impl Writer {
-    fn bound(&self, prefix: Option<&str>) -> Option<&str> {
-        if prefix == Some("xml") {
-            return Some(ns::XML);
+#[derive(Default)]
+struct Writer<'a> {
+    strict: bool,
+    out: String,
+    // Both indexes point into the same declaration log. The empty prefix is the default.
+    prefixes: FxHashMap<Prefix<'a>, usize>,
+    uris: FxHashMap<&'a str, usize>,
+    bindings: Vec<Binding<'a>>,
+    // Reuse the space for prefixes already written on the current start tag.
+    used: Vec<Prefix<'a>>,
+}
+
+impl<'a> Writer<'a> {
+    fn declare(&mut self, attrs: &'a [Attr]) {
+        for a in attrs.iter().filter(|a| a.is_ns_decl()) {
+            let prefix = if a.prefix.is_some() { a.local.as_str() } else { "" };
+            self.bind(Cow::Borrowed(prefix), &a.value);
         }
-        self.scope.iter().rev().find(|(p, _)| p.as_deref() == prefix).map(|(_, u)| u.as_str()).filter(|u| !u.is_empty())
     }
 
-    /// A prefix bound to `uri` right now, if any (not the default namespace when `prefixed`).
-    fn prefix_of(&self, uri: &str, prefixed: bool) -> Option<Option<String>> {
-        for (i, (p, u)) in self.scope.iter().enumerate().rev() {
-            if u != uri || (prefixed && p.is_none()) {
-                continue;
+    fn bind(&mut self, prefix: Prefix<'a>, uri: &'a str) {
+        let i = self.bindings.len();
+        let previous_prefix = self.prefixes.insert(prefix.clone(), i);
+        let previous_uri = self.uris.insert(uri, i);
+        self.bindings.push(Binding { prefix, uri, previous_prefix, previous_uri });
+    }
+
+    fn restore(&mut self, mark: usize) {
+        while self.bindings.len() > mark {
+            let b = self.bindings.pop().unwrap();
+            if let Some(i) = b.previous_prefix {
+                self.prefixes.insert(b.prefix, i);
+            } else {
+                self.prefixes.remove(&b.prefix);
             }
-            // Only if nothing inside rebinds that prefix.
-            if !self.scope[i + 1..].iter().any(|(q, _)| q == p) {
-                return Some(p.clone());
+            if let Some(i) = b.previous_uri {
+                self.uris.insert(b.uri, i);
+            } else {
+                self.uris.remove(b.uri);
             }
+        }
+    }
+
+    fn bound(&self, prefix: &str) -> Option<&'a str> {
+        if prefix == "xml" {
+            return Some(ns::XML);
+        }
+        self.prefixes.get(prefix).map(|&i| self.bindings[i].uri).filter(|u| !u.is_empty())
+    }
+
+    // Walk only aliases of this URI, newest first. A later declaration may hide an alias.
+    fn prefix_of(&self, uri: &str, attr: bool) -> Option<Prefix<'a>> {
+        let mut next = self.uris.get(uri).copied();
+        while let Some(i) = next {
+            let b = &self.bindings[i];
+            if !(attr && b.prefix.is_empty()) && self.prefixes.get(&b.prefix) == Some(&i) {
+                return Some(b.prefix.clone());
+            }
+            next = b.previous_uri;
         }
         None
     }
 
-    fn node(&mut self, n: &Node) {
+    fn node(&mut self, n: &'a Node) {
         match n {
             Node::Element(e) => self.element(e),
             Node::Text(t) => escape_text(t, &mut self.out),
@@ -101,42 +151,42 @@ impl Writer {
         }
     }
 
-    fn element(&mut self, el: &Element) {
-        let mark = self.scope.len();
-        for a in el.attrs.iter().filter(|a| a.is_ns_decl()) {
-            let p = a.prefix.as_ref().map(|_| a.local.to_string());
-            self.scope.push((p, a.value.clone()));
-        }
-        // Declarations this element needs and doesn't have, written after its own.
-        let mut extra: Vec<(Option<String>, String)> = Vec::new();
+    fn element(&mut self, el: &'a Element) {
+        let mark = self.bindings.len();
+        self.declare(&el.attrs);
+        let extra = self.bindings.len();
 
-        let prefix = self.resolve(el.prefix.as_deref(), el.ns.as_deref(), false, mark, &mut extra);
-        let name = join(&prefix, &el.local);
-        let mut attrs: Vec<(String, &str)> = Vec::with_capacity(el.attrs.len());
-        for a in &el.attrs {
-            let qname = if a.is_ns_decl() { a.qname() } else { self.attr_name(a, mark, &prefix, &attrs, &mut extra) };
-            attrs.push((qname, &a.value));
-        }
-
+        let prefix = self.resolve(el.prefix.as_deref(), el.ns.as_deref(), false, mark);
         self.out.push('<');
-        self.out.push_str(&name);
-        for (qname, value) in &attrs {
+        name(&mut self.out, &prefix, &el.local);
+        if !el.attrs.is_empty() && !prefix.is_empty() {
+            self.used.push(prefix.clone());
+        }
+        for a in &el.attrs {
+            let p = if a.is_ns_decl() || a.ns.is_none() {
+                Cow::Borrowed(a.prefix.as_deref().unwrap_or_default())
+            } else {
+                self.resolve(a.prefix.as_deref(), a.ns.as_deref(), true, mark)
+            };
             self.out.push(' ');
-            self.out.push_str(qname);
+            name(&mut self.out, &p, &a.local);
+            if !p.is_empty() {
+                self.used.push(p);
+            }
             self.out.push_str("=\"");
-            escape_attr(value, &mut self.out);
+            escape_attr(&a.value, &mut self.out);
             self.out.push('"');
         }
-        for (p, uri) in &extra {
-            match p {
-                Some(p) => {
-                    self.out.push_str(" xmlns:");
-                    self.out.push_str(p);
-                    self.out.push_str("=\"");
-                }
-                None => self.out.push_str(" xmlns=\""),
+        self.used.clear();
+        // Implicit bindings follow the original attributes in first-use order.
+        for b in &self.bindings[extra..] {
+            self.out.push_str(" xmlns");
+            if !b.prefix.is_empty() {
+                self.out.push(':');
+                self.out.push_str(&b.prefix);
             }
-            escape_attr(uri, &mut self.out);
+            self.out.push_str("=\"");
+            escape_attr(b.uri, &mut self.out);
             self.out.push('"');
         }
         if el.children.is_empty() {
@@ -147,97 +197,51 @@ impl Writer {
                 self.node(c);
             }
             self.out.push_str("</");
-            self.out.push_str(&name);
+            name(&mut self.out, &prefix, &el.local);
             self.out.push('>');
         }
-        self.scope.truncate(mark);
+        self.restore(mark);
     }
 
-    /// The prefix to write a name in `uri` with ("" for none), binding one first if nothing in
-    /// scope does. Attributes need a real prefix: the default namespace doesn't apply to them.
-    fn resolve(
-        &mut self,
-        prefix: Option<&str>,
-        uri: Option<&str>,
-        attr: bool,
-        reserved: usize,
-        extra: &mut Vec<(Option<String>, String)>,
-    ) -> String {
+    fn resolve(&mut self, prefix: Option<&'a str>, uri: Option<&'a str>, attr: bool, mark: usize) -> Prefix<'a> {
         let Some(uri) = uri else {
-            // A prefix that was never declared where it was read: write it as it was.
-            if let Some(p) = prefix {
-                return p.to_string();
+            // Preserve undeclared prefixes. A bare element must cancel an inherited default.
+            if prefix.is_none() && self.bound("").is_some() {
+                self.bind(Cow::Borrowed(""), "");
             }
-            // No namespace: an unprefixed element is right unless a default namespace is in force.
-            if !attr && self.bound(None).is_some() {
-                self.bind(None, "", extra);
-            }
-            return String::new();
+            return Cow::Borrowed(prefix.unwrap_or_default());
         };
         let uri = if self.strict { ns::strict(uri) } else { uri };
-        if self.bound(prefix) == Some(uri) && !(attr && prefix.is_none()) {
-            return prefix.unwrap_or_default().to_string();
+        let preferred = if attr { prefix.or_else(|| ns::prefix_for(uri)) } else { prefix }.unwrap_or_default();
+        if !(attr && preferred.is_empty()) && self.bound(preferred) == Some(uri) {
+            return Cow::Borrowed(preferred);
         }
         if let Some(p) = self.prefix_of(uri, attr) {
-            return p.unwrap_or_default();
+            return p;
         }
-        // Bind the name's own prefix, or Office's usual one, or a made-up one.
-        let mut p = prefix.map(str::to_string);
-        if attr && p.is_none() {
-            p = Some(ns::prefix_for(uri).map(str::to_string).unwrap_or_else(|| self.fresh_prefix()));
-        }
-        if self.scope[reserved..].iter().any(|(q, u)| q == &p && u != uri) {
-            p = Some(self.fresh_prefix());
-        }
-        self.bind(p.clone(), uri, extra);
-        p.unwrap_or_default()
-    }
-
-    fn attr_name(
-        &mut self,
-        a: &Attr,
-        reserved: usize,
-        element_prefix: &str,
-        attrs: &[(String, &str)],
-        extra: &mut Vec<(Option<String>, String)>,
-    ) -> String {
-        if a.ns.is_none() {
-            return a.qname();
-        }
-        // An inherited binding used by this tag's name cannot be rebound by an attribute.
-        let wanted = a.ns.as_deref().unwrap();
-        let wanted = if self.strict { ns::strict(wanted) } else { wanted };
-        let preferred = a.prefix.as_deref().or_else(|| ns::prefix_for(wanted));
-        let fresh;
-        let prefix = if preferred
-            .is_some_and(|p| p == element_prefix || attrs.iter().any(|(name, _)| name.split_once(':').is_some_and(|(used, _)| used == p)))
-            && self.bound(preferred) != Some(wanted)
-        {
-            fresh = self.fresh_prefix();
-            Some(fresh.as_str())
+        // A declaration on this tag or a name already written with an inherited binding
+        // prevents rebinding that prefix. Attributes cannot use the default namespace.
+        let reserved = self.prefixes.get(preferred).is_some_and(|&i| i >= mark && self.bindings[i].uri != uri);
+        let p = if reserved || (attr && (preferred.is_empty() || self.used.iter().any(|p| p == preferred))) {
+            Cow::Owned(self.fresh_prefix())
         } else {
-            preferred
+            Cow::Borrowed(preferred)
         };
-        let p = self.resolve(prefix, a.ns.as_deref(), true, reserved, extra);
-        format!("{p}:{}", a.local)
-    }
-
-    fn bind(&mut self, prefix: Option<String>, uri: &str, extra: &mut Vec<(Option<String>, String)>) {
-        self.scope.push((prefix.clone(), uri.to_string()));
-        extra.push((prefix, uri.to_string()));
+        self.bind(p.clone(), uri);
+        p
     }
 
     fn fresh_prefix(&self) -> String {
-        (0..).map(|i| format!("ns{i}")).find(|p| self.bound(Some(p)).is_none()).unwrap()
+        (0..).map(|i| format!("ns{i}")).find(|p| self.bound(p).is_none()).unwrap()
     }
 }
 
-fn join(prefix: &str, local: &str) -> String {
-    if prefix.is_empty() {
-        local.to_string()
-    } else {
-        format!("{prefix}:{local}")
+fn name(out: &mut String, prefix: &str, local: &str) {
+    if !prefix.is_empty() {
+        out.push_str(prefix);
+        out.push(':');
     }
+    out.push_str(local);
 }
 
 /// Characters XML 1.0 can't hold at all, not even escaped: control characters other than tab

@@ -206,3 +206,80 @@ fn deepest_accepted_tree_can_be_cloned_and_written_on_a_small_stack() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn shadowed_aliases_return_in_declaration_order() {
+    let mut root = parse_element(r#"<root xmlns:a="urn:x" xmlns:b="urn:x"><inner xmlns:b="urn:y"/></root>"#).unwrap();
+    let inner = root.child_mut("", "inner").unwrap();
+    inner.push(Element::new("urn:x", "first").with_attr("urn:x", "id", "1"));
+    inner.push(Element::new("urn:y", "second"));
+    root.push(Element::new("urn:x", "last"));
+    assert_eq!(
+        root.to_xml_string(),
+        r#"<root xmlns:a="urn:x" xmlns:b="urn:x"><inner xmlns:b="urn:y"><a:first a:id="1"/><b:second/></inner><b:last/></root>"#
+    );
+}
+
+#[test]
+fn default_undeclaration_is_local_and_attributes_need_prefixes() {
+    let mut root = parse_element(r#"<root xmlns:p="urn:x" xmlns="urn:x"/>"#).unwrap();
+    root.push(Element::new("", "plain")).push(Element::new("", "child"));
+    root.push(Element::new("urn:x", "next").with_attr("urn:x", "id", "2"));
+    assert_eq!(root.to_xml_string(), r#"<root xmlns:p="urn:x" xmlns="urn:x"><plain xmlns=""><child/></plain><next p:id="2"/></root>"#);
+}
+
+#[test]
+fn strict_aliases_and_new_relationships_use_strict_uris() {
+    let w = ns::strict(ns::W);
+    let r = ns::strict(ns::R);
+    let mut root = parse_element(&format!(r#"<doc:document xmlns:doc="{w}"/>"#)).unwrap();
+    root.push(Element::new(ns::W, "link").with_attr(ns::W, "val", "x").with_attr(ns::R, "id", "1"));
+    assert_eq!(
+        root.to_xml_string(),
+        format!(r#"<doc:document xmlns:doc="{w}"><doc:link doc:val="x" r:id="1" xmlns:r="{r}"/></doc:document>"#)
+    );
+}
+
+#[test]
+fn generated_prefixes_respect_the_tag_and_expire_after_it() {
+    let mut root = parse_element(r#"<root xmlns:ns0="taken" xmlns:r="urn:one"/>"#).unwrap();
+    let child = root.push(Element::new("urn:one", "child").with_attr(ns::R, "id", "1").with_attr("urn:other", "id", "2"));
+    child.push(Element::new("urn:other", "inside"));
+    root.push(Element::new("", "last").with_attr("urn:other", "id", "3"));
+    assert_eq!(
+        root.to_xml_string(),
+        format!(
+            r#"<root xmlns:ns0="taken" xmlns:r="urn:one"><r:child ns1:id="1" ns2:id="2" xmlns:ns1="{}" xmlns:ns2="urn:other"><ns2:inside/></r:child><last ns1:id="3" xmlns:ns1="urn:other"/></root>"#,
+            ns::R
+        )
+    );
+}
+
+#[test]
+fn attribute_equality_ignores_order_and_prefix_but_checks_declarations() {
+    let a = parse_element(r#"<root xmlns:p="urn:p" p:id="1" id="2" xmlns="urn:d"/>"#).unwrap();
+    let mut b = a.clone();
+    b.attrs[1].prefix = Some("alias".into());
+    assert!(a.same_content(&b));
+    b.attrs.reverse();
+    assert!(a.same_content(&b));
+    b.attrs[0].value = "urn:other".into();
+    assert!(!a.same_content(&b));
+    b.attrs[0].value = "urn:d".into();
+    b.attrs[2].value = "2".into();
+    assert!(!a.same_content(&b));
+    b.attrs[2].value = "1".into();
+    b.attrs.pop();
+    assert!(!a.same_content(&b));
+}
+
+#[test]
+fn strict_and_transitional_attributes_compare_in_either_order() {
+    let a = Element::new("", "root").with_attr(ns::W, "val", "1").with_attr("", "id", "2");
+    let mut b = Element::new("", "root").with_attr(ns::strict(ns::W), "val", "1").with_attr("", "id", "2");
+    assert!(a.same_content(&b));
+    b.attrs.reverse();
+    assert!(a.same_content(&b));
+    b.attrs[1].ns = Some(ns::R.into());
+    assert!(!a.same_content(&b));
+}
