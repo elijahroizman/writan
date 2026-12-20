@@ -390,9 +390,14 @@ impl Shape {
         let point = if decimal_comma { ',' } else { '.' };
         let (int, decimals) = t.split_once(point).unwrap_or((t, ""));
         let group = int.chars().find(|c| !c.is_ascii_digit());
+        // Groups of three after the first, which has one to three digits: what the shape writes.
+        let grouped = |g: char| {
+            let mut groups = int.split(g);
+            groups.next().is_some_and(|first| (1..=3).contains(&first.len())) && groups.all(|part| part.len() == 3)
+        };
         let int_ok = int.starts_with(|c: char| c.is_ascii_digit())
             && int.chars().all(|c| c.is_ascii_digit() || Some(c) == group)
-            && group.is_none_or(|g| g == if decimal_comma { '.' } else { ',' } || typed::SPACES.contains(&g));
+            && group.is_none_or(|g| (g == if decimal_comma { '.' } else { ',' } || typed::SPACES.contains(&g)) && grouped(g));
         if !int_ok || !decimals.bytes().all(|b| b.is_ascii_digit()) || decimals.len() > 15 {
             return None;
         }
@@ -980,6 +985,16 @@ mod tests {
         assert_eq!(shown_format(&sheets[0].rows[1].cells[1]), Some("#,##0.00\" €\""));
         let doc = round_trip(b"Amount,Fee,Total\n12.50 $,$1.00,1 240.00\n");
         assert_eq!(values(&doc, 1), [Value::Number(12.5), Value::Number(1.0), Value::Number(1240.0)]);
+    }
+
+    #[test]
+    fn spaces_around_amounts_write_back() {
+        // A space at either end is not a thousands separator: these keep their own text.
+        let doc = round_trip(b"\"1 \",\" 1\",\"12 345 \",1  \xe2\x82\xac,1 2,1 234\n");
+        let row = values(&doc, 0);
+        assert_eq!(row[..3], [Value::Number(1.0), Value::Number(1.0), Value::Number(12345.0)]);
+        assert_eq!(row[4], Value::Text("1 2".into()));
+        assert_eq!(row[5], Value::Number(1234.0));
     }
 
     #[test]
