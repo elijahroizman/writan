@@ -4,14 +4,14 @@
 // opens, and the matches are drawn over it. Edits are a list replayed over the decoded picture, so
 // undo is exact and saving re-encodes once from the original pixels. An unedited file is saved
 // back byte for byte. Only PNG and JPEG can be written, so the others open for viewing, with a
-// button that makes a JPEG or PNG copy to mark up.
+// button that converts them to JPG (PNG when they have see-through parts) to mark up.
 
 import { canAutoFocusEditor } from '../../lib/editorFocus'
 import { decodePicture, isOpaque } from '../../lib/images/decode'
 import { formatFromHint, PICTURE_MIME, sniffPicture, type PictureFormat } from '../../lib/images/formats'
 import { getPackMeta } from '../../lib/ocr/catalog'
 import { useOcrPacks } from '../../lib/ocr/packs'
-import { isMac, saveBytesAs, showError } from '../../lib/platform'
+import { isMac } from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
 import { schedulePrintCleanup } from '../../lib/print'
 import type { IconName } from './icons'
@@ -37,6 +37,10 @@ export interface ImageViewerOptions {
 
 export interface ImageViewer {
   getBytes(): Promise<Uint8Array>
+  /** What the picture converts to: JPG, or PNG when it has see-through parts. Null when it's that already, or not shown yet. */
+  pictureTarget(): 'jpg' | 'png' | null
+  /** The picture, with its edits, as `format`. */
+  encodePicture(format: 'jpg' | 'png'): Promise<Uint8Array>
   zoom(direction: 'in' | 'out' | 'reset'): void
   setActive(active: boolean): void
   focus(): void
@@ -60,13 +64,11 @@ type Edit =
 
 interface RecognizedText {
   text: string
-  markdown: string
   /** The size of the picture that was read; `find`'s boxes are in its pixels. */
   width: number
   height: number
   /** Where `query` is in the picture: for each match, one box per line it spans. */
   find(query: string): Rect[][]
-  saveDocx(): Promise<boolean>
   saveSearchablePdf(signal?: AbortSignal): Promise<boolean>
 }
 
@@ -100,8 +102,6 @@ function canvas(width: number, height: number) {
 
 const context2d = (c: HTMLCanvasElement) => c.getContext('2d')!
 
-/** Photos, whose copy to mark up is a JPEG; any other picture's is a PNG, which keeps its transparency. */
-const PHOTOS = new Set<PictureFormat>(['heic', 'webp', 'avif'])
 /** Pictures the text reader takes as they are; others go to it as the PNG they're shown as. */
 const READABLE = new Set<PictureFormat>(['png', 'jpeg', 'webp', 'gif', 'bmp'])
 /** A drawing smaller than this is drawn this big along its longer side, so it's sharp to look at closely. */
@@ -116,7 +116,7 @@ async function recognizePicture(
   title: () => string,
   { signal, onProgress }: { signal?: AbortSignal; onProgress?(message: string): void },
 ): Promise<RecognizedText> {
-  const [{ recognizeImage, saveOcrCopy }, { ocrResultsToPlainText, ocrResultsToMarkdown, ocrResultsToDocx }, { pageText, searchPageText }] = await Promise.all([
+  const [{ recognizeImage, saveOcrCopy }, { ocrResultsToPlainText }, { pageText, searchPageText }] = await Promise.all([
     import('../../lib/convert'),
     import('../../lib/ocr/toDocx'),
     import('../pdf/ocr'),
@@ -129,14 +129,9 @@ async function recognizePicture(
   const words = pageText(result.page, { width, height })
   return {
     text: ocrResultsToPlainText(pages),
-    markdown: ocrResultsToMarkdown(pages),
     width,
     height,
     find: (query) => searchPageText(words, query).map((m) => m.boxes),
-    saveDocx: async () => {
-      const name = title()
-      return saveOcrCopy(`${name} (OCR).docx`, await ocrResultsToDocx(pages, name))
-    },
     saveSearchablePdf: async (buildSignal) => {
       const pdf = await result.buildSearchablePdf(buildSignal)
       buildSignal?.throwIfAborted()
@@ -266,9 +261,6 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   const sniffed = sniffPicture(original)
   const format = sniffed ?? formatFromHint(name)
   const editable = sniffed === 'png' || sniffed === 'jpeg'
-  /** A photo's copy is a JPEG, unless it has see-through parts (checked once it's shown). */
-  let copyAs: 'png' | 'jpeg' = format && PHOTOS.has(format) ? 'jpeg' : 'png'
-  let checkedOpacity = copyAs === 'png'
 
   const root = el('div', 'img-viewer')
   root.tabIndex = -1
@@ -594,29 +586,24 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     }
   }
 
-  async function saveCopy(as: 'png' | 'jpeg') {
-    if (!work) return
-    try {
-      await saveBytesAs(`${options.title()}.${as === 'png' ? 'png' : 'jpg'}`, await encode(work, as))
-    } catch (err) {
-      await showError(err instanceof Error ? err.message : String(err))
+  /** The conversion for each version of the picture (`revision`): reading every pixel takes a moment. */
+  let converts: { revision: number; to: 'jpg' | 'png' | null } | null = null
+
+  /** JPG, or PNG when the picture has see-through parts, as JPG has none. Null when it's that already. */
+  function pictureTarget(): 'jpg' | 'png' | null {
+    if (!work) return null
+    if (converts?.revision !== revision) {
+      const to = sniffed === 'jpeg' || isOpaque(work) ? 'jpg' : 'png'
+      converts = { revision, to: to === (sniffed === 'jpeg' ? 'jpg' : sniffed) ? null : to }
     }
+    return converts.to
   }
 
-  /** A photo with see-through parts is copied as a PNG. Reading every pixel takes a moment. */
-  function checkOpacity() {
-    if (checkedOpacity || !source) return
-    checkedOpacity = true
-    if (!isOpaque(source)) {
-      copyAs = 'png'
-      labelEditButton()
-    }
-  }
-
-  async function editCopy() {
-    if (!work) return
-    checkOpacity()
-    options.onOpenCopy({ bytes: await encode(work, copyAs), name: `${options.title()}.${copyAs === 'jpeg' ? 'jpg' : 'png'}` })
+  /** Opens the picture as a JPG or PNG in a new tab, to mark up and save. */
+  async function convertCopy() {
+    const to = pictureTarget()
+    if (!work || !to) return
+    options.onOpenCopy({ bytes: await encode(work, to === 'jpg' ? 'jpeg' : 'png'), name: `${options.title()}.${to}` })
   }
 
   const ocrPanel = el('section', 'img-ocr-panel')
@@ -643,8 +630,6 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     return btn
   }
   const copyText = ocrAction('Copy Text', () => void deliver(() => navigator.clipboard.writeText(ocrResult!.text)))
-  const copyMarkdown = ocrAction('Copy Markdown', () => void deliver(() => navigator.clipboard.writeText(ocrResult!.markdown)))
-  const saveDocx = ocrAction('Save as DOCX', () => void deliver(() => ocrResult!.saveDocx()))
   const savePdf = ocrAction('Save as Searchable PDF', () => void runOcr(true, true))
   const cancelOcr = ocrAction('Cancel', () => ocrJob?.abort())
   const closeOcr = ocrAction('Close', () => {
@@ -652,7 +637,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     ocrPanel.hidden = true
     root.focus({ preventScroll: true })
   })
-  ocrActions.append(copyText, copyMarkdown, saveDocx, savePdf, cancelOcr, closeOcr)
+  ocrActions.append(copyText, savePdf, cancelOcr, closeOcr)
   ocrPanel.append(ocrHeading, ocrLanguages, ocrStatus, ocrText, ocrActions)
   root.append(ocrPanel)
 
@@ -662,8 +647,8 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
 
   function refreshOcrActions() {
     ocrText.hidden = !ocrResult
-    copyText.hidden = copyMarkdown.hidden = saveDocx.hidden = savePdf.hidden = !ocrResult
-    copyText.disabled = copyMarkdown.disabled = saveDocx.disabled = savePdf.disabled = !!ocrJob
+    copyText.hidden = savePdf.hidden = !ocrResult
+    copyText.disabled = savePdf.disabled = !!ocrJob
     cancelOcr.hidden = !ocrJob
   }
 
@@ -894,14 +879,15 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
       onClick()
     })
     menu.appendChild(item)
+    return item
   }
-  menuItem('Save a copy as PNG…', () => void saveCopy('png'))
-  menuItem('Save a copy as JPEG…', () => void saveCopy('jpeg'))
+  // Labelled as the menu opens. Editable pictures only: the others have the toolbar's button.
+  const convertItem = menuItem('', () => void convertCopy())
   menuItem('Show Recognized Text', () => void runOcr())
   menuItem('Save as Searchable PDF', () => void runOcr(true))
   menuItem('Print…', () => void print())
 
-  const editButton = el('button', 'btn img-text-btn')
+  const convertButton = el('button', 'btn img-text-btn')
   if (editable) {
     for (const t of tools) toolbar.appendChild(button(`tool-${t.id}`, t.icon, t.label, () => setTool(t.id)))
     toolbar.append(divider(), button('rotate-left', 'rotateLeft', 'Turn left', () => rotate(-1)), button('rotate-right', 'rotateRight', 'Turn right', () => rotate(1)))
@@ -912,20 +898,27 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
     )
     toolbar.append(swatches, cropBar, divider())
   } else if (format) {
-    editButton.type = 'button'
-    editButton.addEventListener('click', () => void editCopy())
-    labelEditButton()
-    toolbar.append(editButton, divider())
+    // Shown once the picture is checked for see-through parts.
+    convertButton.type = 'button'
+    convertButton.hidden = true
+    convertButton.addEventListener('click', () => void convertCopy())
+    toolbar.append(convertButton, divider())
   }
-  function labelEditButton() {
-    const kind = copyAs === 'jpeg' ? 'JPEG' : 'PNG'
-    editButton.textContent = `Edit a ${kind} copy`
-    editButton.title = `Open a ${kind} copy in a new tab to mark up and save.`
+  function labelConvert(control: HTMLButtonElement) {
+    const to = pictureTarget()
+    control.hidden = !to
+    if (!to) return
+    control.textContent = `Convert to ${to.toUpperCase()}`
+    control.title = `Open a ${to.toUpperCase()} copy in a new tab to mark up and save.`
   }
   toolbar.append(button('copy', 'copy', `Copy (${keyLabel('Mod+C')})`, () => void copy()), button('more', 'more', 'More', toggleMenu))
   root.appendChild(menu)
   function toggleMenu() {
     menu.hidden = !menu.hidden
+    if (!menu.hidden) {
+      if (editable) labelConvert(convertItem)
+      else convertItem.hidden = true
+    }
     // Under the button, lined up with its right edge.
     const at = buttons.get('more')!.getBoundingClientRect()
     menu.style.left = `${at.right - root.getBoundingClientRect().left}px`
@@ -1023,7 +1016,7 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
       refreshToolbar()
       if (active && canAutoFocusEditor()) root.focus({ preventScroll: true })
       // Once the picture is up, so it doesn't wait for this.
-      if (!checkedOpacity) (window.requestIdleCallback ?? ((fn: () => void) => window.setTimeout(fn, 200)))(() => destroyed || checkOpacity())
+      if (!editable && format) (window.requestIdleCallback ?? ((fn: () => void) => window.setTimeout(fn, 200)))(() => destroyed || labelConvert(convertButton))
     } catch (err) {
       stage.replaceChildren(el('div', 'img-error', err instanceof Error ? err.message : String(err)))
       toolbar.hidden = true
@@ -1031,6 +1024,12 @@ export function mountViewer(element: HTMLElement, options: ImageViewerOptions): 
   })()
 
   return {
+    pictureTarget,
+    async encodePicture(to) {
+      await ready
+      if (!work) throw new Error('This picture couldn’t be read.')
+      return encode(work, to === 'jpg' ? 'jpeg' : 'png')
+    },
     async getBytes() {
       // Unchanged (or every change undone): the file as it was, not re-encoded.
       if (!edits.length || !editable) return original

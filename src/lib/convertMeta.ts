@@ -1,6 +1,9 @@
 import type { DocKind } from './kinds'
 
-export type ConvertFormat = 'pdf' | 'md' | 'docx' | 'pptx' | 'xlsx' | 'csv' | 'txt'
+export type ConvertFormat = 'pdf' | 'docx' | 'xlsx' | 'csv' | 'jpg' | 'png'
+
+/** The format a picture converts to: JPG, or PNG when it has see-through parts. */
+export type PictureFormat = 'jpg' | 'png'
 
 export interface ConvertTarget {
   format: ConvertFormat
@@ -10,46 +13,44 @@ export interface ConvertTarget {
 }
 
 export const TARGET_INFO: Record<ConvertFormat, Omit<ConvertTarget, 'format'>> = {
-  md: { label: 'Markdown (LLM-ready)', hint: 'Clean headings, lists, tables and formatting', extension: 'md' },
-  pdf: { label: 'PDF', hint: 'Rendered pages as a PDF document', extension: 'pdf' },
+  pdf: { label: 'PDF', hint: 'Pages to print or send', extension: 'pdf' },
   docx: { label: 'Word (.docx)', hint: 'Editable Word document', extension: 'docx' },
-  pptx: { label: 'PowerPoint (.pptx)', hint: 'Slides deck', extension: 'pptx' },
   xlsx: { label: 'Excel (.xlsx)', hint: 'Spreadsheet workbook', extension: 'xlsx' },
   csv: { label: 'CSV (.csv)', hint: 'Comma-separated values', extension: 'csv' },
-  txt: { label: 'Plain text (.txt)', hint: 'Unformatted text', extension: 'txt' },
+  jpg: { label: 'JPG (.jpg)', hint: 'A picture any app opens', extension: 'jpg' },
+  png: { label: 'PNG (.png)', hint: 'Keeps the see-through parts', extension: 'png' },
 }
 
+// Only conversions into a format made for the content. A picture's JPG or PNG depends on the
+// picture, so its editor adds it (`targetsForKind`'s `picture`).
 const TARGETS_BY_KIND: Record<string, ConvertFormat[]> = {
-  docx: ['md', 'pdf', 'pptx', 'xlsx', 'txt'],
-  pptx: ['pdf', 'md', 'docx', 'txt'],
-  xlsx: ['pdf', 'md', 'csv', 'docx', 'pptx'],
-  csv: ['xlsx', 'md', 'pdf', 'docx'],
-  md: ['pdf', 'docx', 'pptx', 'txt'],
-  txt: ['pdf', 'docx', 'md'],
-  pdf: ['md', 'txt', 'docx'],
-  image: ['pdf', 'txt', 'md', 'docx'],
+  docx: ['pdf'],
+  pptx: ['pdf'],
+  xlsx: ['pdf', 'csv'],
+  csv: ['xlsx'],
+  md: ['pdf', 'docx'],
+  txt: ['pdf', 'docx'],
+  pdf: ['docx'],
+  image: ['pdf'],
 }
 
-/** Whether converting a `kind` tab to `format` recognizes its text. A picture becomes a plain PDF. */
+/** Whether converting a `kind` tab to `format` recognizes its text: a PDF's scanned pages, for Word. */
 export function usesOcr(kind: DocKind, format: ConvertFormat): boolean {
-  return (kind === 'image' && format !== 'pdf') || (kind === 'pdf' && format === 'docx')
+  return kind === 'pdf' && format === 'docx'
 }
 
-/** Target formats a tab of `kind` can be converted to in one click. */
-export function targetsForKind(kind: DocKind): ConvertTarget[] {
-  const list = TARGETS_BY_KIND[kind] ?? []
+/** Target formats a tab of `kind` can be converted to in one click. `picture`: what a picture converts to, if anything. */
+export function targetsForKind(kind: DocKind, picture?: PictureFormat | null): ConvertTarget[] {
+  const list = [...(TARGETS_BY_KIND[kind] ?? [])]
+  if (kind === 'image' && picture) list.push(picture)
   return list.map((format) => ({
     format,
     ...TARGET_INFO[format],
-    ...(kind === 'pdf' && format === 'docx'
-      ? { hint: 'Editable text, pictures and tables; scanned pages are read with offline OCR' }
-      : usesOcr(kind, format)
-        ? { hint: 'Recognize text with offline OCR' }
-        : {}),
+    ...(usesOcr(kind, format) ? { hint: 'Editable text, pictures and tables; scanned pages are read with offline OCR' } : {}),
   }))
 }
 
-/** Whether a tab can be exported or copied as clean Markdown. */
+/** Whether a tab can be copied as clean Markdown. */
 export function canExportMarkdown(kind: DocKind): boolean {
   return kind === 'docx' || kind === 'pptx' || kind === 'xlsx' || kind === 'csv' || kind === 'pdf' || kind === 'md' || kind === 'txt'
 }
