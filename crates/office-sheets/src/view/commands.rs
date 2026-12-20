@@ -1866,15 +1866,18 @@ fn map_point(i: u32, at: u32, n: i64, max: u32) -> Option<u32> {
 }
 
 /// How a range's ends move. An insertion inside the range expands it; a deletion that covers
-/// only part of it shrinks it; a range that disappears entirely is `None`.
+/// only part of it shrinks it; a range that disappears entirely is `None`. As in Excel, an
+/// insertion never pushes a range's end past the last row or column (`A2:A1048576` stays), and
+/// a range pushed wholly off the sheet is `None`.
 fn map_span(a: u32, b: u32, at: u32, n: i64, max: u32) -> Option<(u32, u32)> {
     let (lo, hi, flipped) = if a <= b { (a, b, false) } else { (b, a, true) };
     let (nlo, nhi) = if n > 0 {
         let add = u32::try_from(n).ok()?;
+        let grow = |i: u32| i.saturating_add(add).min(max);
         if lo >= at {
-            (lo.checked_add(add)?, hi.checked_add(add)?)
+            (lo.checked_add(add)?, grow(hi))
         } else if hi >= at {
-            (lo, hi.checked_add(add)?)
+            (lo, grow(hi))
         } else {
             (lo, hi)
         }
@@ -2312,5 +2315,29 @@ mod tests {
         assert_eq!(adj("A1+B1", Axis::Col, 1, 1), "A1+C1");
         assert_eq!(adj("SUM(B1:D1)", Axis::Col, 2, -1), "SUM(B1:C1)");
         assert_eq!(adj("SUM(A1:A3)+\"A1\"+Other!B2", Axis::Row, 10, 1), "SUM(A1:A3)+\"A1\"+Other!B2");
+    }
+
+    #[test]
+    fn ranges_to_the_last_row_or_column_stay_there() {
+        // Inserting keeps a range's end on the last row or column, on any sheet.
+        assert_eq!(adj("COUNTA(A2:A1048576)", Axis::Row, 9, 1), "COUNTA(A2:A1048576)");
+        assert_eq!(adj("COUNTA(Data!A2:A1048576)", Axis::Row, 9, 3), "COUNTA(Data!A2:A1048576)");
+        assert_eq!(adj("COUNTA(Data!$A$2:$A$1048576)", Axis::Row, 0, 1), "COUNTA(Data!$A$3:$A$1048576)");
+        assert_eq!(adj("SUM(A1048570:A1048575)", Axis::Row, 0, 2), "SUM(A1048572:A1048576)", "the end stops at the last row");
+        assert_eq!(adj("SUM(A1048576:B1048576)", Axis::Row, 0, 1), "SUM(#REF!)", "pushed off the sheet");
+        assert_eq!(adj("SUM(B1:XFD1)", Axis::Col, 3, 1), "SUM(B1:XFD1)");
+        assert_eq!(adj("SUM(XFD1)", Axis::Col, 3, 1), "SUM(#REF!)", "a single cell can't stay");
+        // Deleting shrinks it, as any range.
+        assert_eq!(adj("COUNTA(Data!A2:A1048576)", Axis::Row, 9, -1), "COUNTA(Data!A2:A1048575)");
+        assert_eq!(adj("SUM(B1:XFD1)", Axis::Col, 3, -2), "SUM(B1:XFB1)");
+        // Whole columns and rows don't move along the other axis, and stay whole.
+        assert_eq!(adj("SUM(A:A)+SUM(Data!B:C)", Axis::Row, 4, 10), "SUM(A:A)+SUM(Data!B:C)");
+        assert_eq!(adj("SUM(A:A)+SUM(Data!B:C)", Axis::Row, 4, -10), "SUM(A:A)+SUM(Data!B:C)");
+        assert_eq!(adj("SUM(B:C)", Axis::Col, 0, 1), "SUM(C:D)");
+        assert_eq!(adj("SUM(B:XFD)", Axis::Col, 0, 1), "SUM(C:XFD)");
+        assert_eq!(adj("SUM(B:C)", Axis::Col, 1, -1), "SUM(B:B)");
+        assert_eq!(adj("SUM(2:3)+SUM(Data!5:5)", Axis::Col, 0, 4), "SUM(2:3)+SUM(Data!5:5)");
+        assert_eq!(adj("SUM(2:1048576)", Axis::Row, 0, 1), "SUM(3:1048576)");
+        assert_eq!(adj("SUM(2:3)", Axis::Row, 0, -1), "SUM(1:2)");
     }
 }
