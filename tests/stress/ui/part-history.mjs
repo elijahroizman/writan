@@ -197,6 +197,18 @@ try {
   await page.waitForFunction(() => document.querySelector('.slide-item .slide-surface')?.textContent.includes('Summer'))
   await panel.getByRole('button', { name: 'Close (Esc)' }).click()
 
+  // An unreadable second slide in a saved version must not block the first slide's history.
+  const damaged = await JSZip.loadAsync(decks.at(-1))
+  damaged.file('ppt/slides/slide2.xml', '<broken')
+  const result = await page.evaluate((bytes) => {
+    const { module, doc } = window.__slides
+    const part = doc.slideId(0)
+    return { current: doc.slideHash(part), saved: module.slideState(bytes, part), restore: doc.restoreSlide(bytes, part) }
+  }, await damaged.generateAsync({ type: 'uint8array' }))
+  assert.ok(result.current)
+  assert.equal(result.saved, result.current)
+  assert.equal(result.restore, 'same')
+
   // ── Excel: a range's history, restored without touching the cells around it.
   await open(page, BOOK)
   await page.locator('.sheet-grid .sg-cells').waitFor()
