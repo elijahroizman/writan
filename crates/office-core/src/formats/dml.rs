@@ -436,10 +436,10 @@ pub fn read_src_rect(el: &Element) -> Option<[f64; 4]> {
     Some([v("l"), v("t"), v("r"), v("b")])
 }
 
-/// Writes a picture crop (`a:srcRect`) into a `blipFill` element, keeping `a:srcRect` before `a:stretch`/`a:tile`.
+/// Writes a picture crop (`a:srcRect`) into a `blipFill` element, after `a:blip` and before `a:stretch`/`a:tile`.
 /// `crop` is `[left, top, right, bottom]` as 0..1 fractions.
 pub fn write_src_rect(fill: &mut Element, crop: [f64; 4]) {
-    let rect = fill.child_or_insert(ns::A, "srcRect");
+    let mut rect = fill.child(ns::A, "srcRect").cloned().unwrap_or_else(|| Element::new(ns::A, "srcRect"));
     for (k, v) in ["l", "t", "r", "b"].iter().zip(crop) {
         let v = (v.clamp(0.0, 1.0) * 100_000.0).round() as i64;
         if v == 0 {
@@ -448,16 +448,11 @@ pub fn write_src_rect(fill: &mut Element, crop: [f64; 4]) {
             rect.set_attr("", k, v.to_string());
         }
     }
-    if let Some(i) = fill.children.iter().position(|n| matches!(n, crate::xml::Node::Element(e) if e.is(ns::A, "srcRect"))) {
-        let node = fill.children.remove(i);
-        let at = fill
-            .children
-            .iter()
-            .position(|n| matches!(n, crate::xml::Node::Element(e) if e.is(ns::A, "stretch") || e.is(ns::A, "tile")))
-            .unwrap_or(fill.children.len());
-        fill.children.insert(at, node);
-    }
+    fill.place(rect, BLIP_FILL);
 }
+
+/// The children of a picture's `blipFill` (`p:`, `pic:` or `a:`), in schema order.
+pub const BLIP_FILL: &[&[&str]] = &[&["blip"], &["srcRect"], &["tile", "stretch"]];
 
 #[cfg(test)]
 mod tests {

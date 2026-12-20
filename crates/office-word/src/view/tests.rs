@@ -1535,6 +1535,22 @@ fn cropping_a_picture_put_in_here_shows_and_saves() {
         .expect("the picture was saved");
     assert_eq!(image_crop(&img), Some([0.0, 0.0, 0.5, 0.0]));
     assert_eq!(img.width.0, 952_500);
+    // Word wants the picture's parts in schema order, before and after the file has XML for it.
+    let in_order = |bytes: &[u8]| {
+        let pkg = office_core::opc::Package::read(bytes).unwrap();
+        let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+        let at = |tag: &str| xml.find(tag).unwrap_or_else(|| panic!("{tag} is in {xml}"));
+        assert!(at("<pic:nvPicPr") < at("<pic:blipFill") && at("<pic:blipFill") < at("<pic:spPr"), "{xml}");
+        assert!(at("<a:blip ") < at("<a:srcRect") && at("<a:srcRect") < at("<a:stretch"), "{xml}");
+    };
+    let saved = v.save().unwrap();
+    in_order(&saved);
+    let mut again = WordView::open(&saved).unwrap();
+    again.layout(&mut host);
+    again.set_selection(Selection { anchor: Pos::new(Path::top(0), at), focus: Pos::new(Path::top(0), at + "\u{FFFC}".len() as u32) });
+    again.crop_image([10.0, 0.0, 20.0, 0.0], 952_500, 952_500);
+    assert_eq!(again.state().image.expect("the saved picture is selected").crop.left, 10.0);
+    in_order(&again.save().unwrap());
 }
 
 #[test]
