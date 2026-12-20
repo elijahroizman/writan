@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::formats::common::{expect_root, read_theme, rel_attr, shell, PartRels};
 use crate::model::{Body, CellRef, Document, Fingerprint, InlineFlag, Kind, Origin, Range, Sheet, SheetCell, SheetRow, Value};
 use crate::opc::{rels::kind, Package, Properties};
-use crate::xml::{ns, stream, Attr, Element};
+use crate::xml::{ns, stream, Attr, Element, Name, Node};
 use crate::{Error, Result};
 use quick_xml::escape::{resolve_xml_entity, unescape_with};
 use quick_xml::events::{BytesStart, Event};
@@ -79,24 +79,10 @@ impl TextBudget {
     }
 }
 
-/// A shared string table's `si` elements, read one at a time: the table can be huge.
-pub(super) fn shared_strings(pkg: &Package, part: &str) -> Result<Vec<Element>> {
-    let bad = |message: String| Error::Xml { part: part.to_string(), message };
-    let bytes = pkg.xml_bytes_uncached(part)?;
-    let hollow = stream::parse_hollow(&bytes, None).map_err(bad)?;
-    let mut items = Vec::new();
-    stream::for_each_batch(hollow.inner.as_deref().unwrap_or(""), 256 * 1024, |source| {
-        items.extend(stream::parse_all_in(source, &hollow.scope)?.into_iter().filter(|el| el.is(ns::X, "si")));
-        Ok(())
-    })
-    .map_err(bad)?;
-    Ok(items)
-}
-
 /// Reads `xl/sharedStrings.xml` directly into `Vec<Value>`, streaming plain `<si><t>…</t></si>`
 /// items without allocating an `Element` tree for each string. Rich or unusual items take the
 /// element path so the result is identical.
-fn shared_strings_values(pkg: &Package, part: &str) -> Result<Vec<Value>> {
+pub(super) fn shared_strings_values(pkg: &Package, part: &str) -> Result<Vec<Value>> {
     let bad = |message: String| Error::Xml { part: part.to_string(), message };
     let bytes = pkg.xml_bytes_uncached(part)?;
     let read = |hollow: &stream::Hollow| read_sst_items(hollow.inner.as_deref().unwrap_or(""), &hollow.scope);
@@ -376,10 +362,12 @@ fn cell_value(t: &str, v: Option<Cow<str>>, strings: &[Value], budget: &mut Text
     })
 }
 
-/// Reads `sheetData`'s rows in one pass over its source. Nearly every row and cell is plain
-/// (`<row r>` of `<c r s t><f/><v/></c>`) and becomes a `SheetRow` straight from the markup,
-/// with no element tree. A row or cell with anything else (other attributes, an inline string,
-/// a prefix, an entity the fast path doesn't know) is parsed into elements and read as before,
+/// Reads `sheetData`'s rows in one pass over its source. Nearly every cell is plain
+/// (`<c r s t><f/><v/></c>`) and becomes a `SheetCell` straight from the markup, with no
+/// element tree. A row's other attributes (Excel's `x14ac:dyDescent`, a height, a style) and
+/// children besides cells become its origin, built from its start tag and those children alone.
+/// A cell with anything else (an inline rich string, a prefix, an entity the fast path doesn't
+/// know) is parsed into elements and read as before, and so is a row the fast path can't follow,
 /// so the result is the same either way.
 fn read_rows(
     content: &str,
@@ -392,6 +380,7 @@ fn read_rows(
     // as the element parser takes it).
     let default_x = scope.iter().rev().find(|a| a.prefix.is_none() && a.local == "xmlns").is_some_and(|a| ns::same(&a.value, ns::X));
     let table = Table { scope, strings, duplicate };
+    let mut names = ShellNames::new(scope);
     let mut rows = Vec::new();
     let mut next_row = 0u32;
     let mut prev_cols = 0usize;
@@ -410,7 +399,7 @@ fn read_rows(
                 break;
             }
             let spent = budget.0;
-            if let Some((row, next_pos)) = try_scan_plain_row(content, byte_pos, next_row, prev_cols, &table, budget) {
+            if let Some((row, next_pos)) = try_scan_plain_row(content, byte_pos, next_row, prev_cols, &table, &mut names, budget) {
                 next_row = row.index.saturating_add(1);
                 prev_cols = row.cells.len();
                 rows.push(row);
@@ -461,8 +450,12 @@ fn read_rows(
         };
         // A row the element path reads again spends its shared strings once, there.
         let spent = budget.0;
-        let fast =
-            if default_x && s.name().as_ref() == "row" { fast_row(c, &s, empty, next_row, prev_cols, &table, budget)? } else { None };
+        let fast = if default_x && s.name().as_ref() == "row" {
+            let tag = &content[start..c.pos()];
+            fast_row(c, &s, tag, empty, next_row, prev_cols, &table, &mut names, budget)?
+        } else {
+            None
+        };
         if fast.is_none() {
             budget.0 = spent;
         }
@@ -491,14 +484,17 @@ fn read_rows(
     Ok(rows)
 }
 
-/// Scans one plain `<row r="…">…</row>` directly from UTF-8 bytes without quick-xml event
-/// allocation. Returns `None` on anything unusual so the quick-xml / element path handles it.
+/// Scans one `<row r="…">…</row>` of plain cells directly from UTF-8 bytes without quick-xml
+/// event allocation. The row's other attributes (Excel writes `x14ac:dyDescent` on nearly every
+/// row) go into its origin with [`row_shell`]. Returns `None` on anything unusual so the
+/// quick-xml / element path handles it.
 fn try_scan_plain_row(
     content: &str,
     start: usize,
     next_row: u32,
     prev_cols: usize,
     table: &Table,
+    names: &mut ShellNames,
     budget: &mut TextBudget,
 ) -> Option<(SheetRow, usize)> {
     let b = content.as_bytes();
@@ -511,6 +507,7 @@ fn try_scan_plain_row(
     let mut seen_r = false;
     let mut seen_spans = false;
     let mut empty_row = false;
+    let mut extra = false;
     loop {
         let ws = p;
         while p < len && b[p] == b' ' {
@@ -562,12 +559,45 @@ fn try_scan_plain_row(
                 }
                 p += 1;
             }
+            // Any other attribute with a plain double-quoted value; `row_shell` reads it.
+            _ if p > ws => {
+                let name_start = p;
+                while p < len && !matches!(b[p], b'=' | b' ' | b'>' | b'/' | b'"' | b'\'' | b'<' | b'\t' | b'\r' | b'\n') {
+                    p += 1;
+                }
+                let name = &b[name_start..p];
+                if name.is_empty() || name == b"r" || name == b"spans" || !b[p..].starts_with(b"=\"") {
+                    return None;
+                }
+                p += 2;
+                while p < len && !matches!(b[p], b'"' | b'<' | b'&') {
+                    p += 1;
+                }
+                if p >= len || b[p] != b'"' {
+                    return None;
+                }
+                p += 1;
+                extra = true;
+            }
             _ => return None,
         }
     }
+    let shell = if extra {
+        let body_end = if empty_row { p - 2 } else { p - 1 };
+        let tag = BytesStart::from_content(&content[start + 1..body_end], 3);
+        let shell = row_shell(&tag, &content[start..p], empty_row, table.scope, names).ok()??;
+        row_index = shell.attr("r").and_then(|r| r.parse::<u32>().ok()).map(|r| r.saturating_sub(1));
+        Some(shell)
+    } else {
+        None
+    };
+    let origin = || match shell {
+        Some(el) if row_needs_origin(&el) => Origin::new(el),
+        _ => Origin::default(),
+    };
     let index = row_index.unwrap_or(next_row);
     if empty_row {
-        return Some((SheetRow { index, cells: Vec::new(), origin: Origin::default() }, p));
+        return Some((SheetRow { index, cells: Vec::new(), origin: origin() }, p));
     }
     let mut cells = Vec::with_capacity(prev_cols);
     let mut next_col = 0u32;
@@ -579,7 +609,7 @@ fn try_scan_plain_row(
             return None;
         }
         if b[p..].starts_with(b"</row>") {
-            return Some((SheetRow { index, cells, origin: Origin::default() }, p + 6));
+            return Some((SheetRow { index, cells, origin: origin() }, p + 6));
         }
         if !b[p..].starts_with(b"<c") || p + 2 >= len || !matches!(b[p + 2], b' ' | b'>' | b'/') {
             return None;
@@ -842,23 +872,122 @@ struct Table<'a> {
     duplicate: &'a [bool],
 }
 
-/// A plain row, or `None` (with the cursor anywhere inside it) when it needs the element path.
+/// An attribute's prefix, local name and namespace, as the element parser gives them.
+type AttrName = (Option<Name>, Name, Option<Arc<str>>);
+
+/// Names for the row shells [`row_shell`] builds, shared by every row of a sheet: Excel gives
+/// each row the same few attributes.
+struct ShellNames {
+    row: Name,
+    /// The default namespace, which unprefixed rows are in.
+    ns: Option<Arc<str>>,
+    /// Each attribute name seen, with its prefix, local name and namespace, or `None` when the
+    /// element parser should read it.
+    attrs: Vec<(Box<str>, Option<AttrName>)>,
+}
+
+impl ShellNames {
+    /// How many attribute names to remember. Excel writes about six; a file with more distinct
+    /// names than this has its others looked up each time.
+    const MAX: usize = 32;
+
+    fn new(scope: &[Attr]) -> Self {
+        let ns = scope
+            .iter()
+            .rev()
+            .find(|a| a.prefix.is_none() && a.local == "xmlns")
+            .filter(|a| !a.value.is_empty())
+            .map(|a| Arc::from(&*a.value));
+        ShellNames { row: Name::from("row"), ns, attrs: Vec::new() }
+    }
+
+    /// An attribute's name as the element parser makes it where `scope`'s declarations are in
+    /// force, or `None` when its prefix isn't plainly bound.
+    fn get(&mut self, qname: &str, scope: &[Attr]) -> Option<AttrName> {
+        if let Some((_, found)) = self.attrs.iter().find(|(k, _)| &**k == qname) {
+            return found.clone();
+        }
+        let found = match qname.split_once(':') {
+            None => Some((None, Name::from(qname), None)),
+            Some((prefix, local)) => {
+                let uri = if prefix == "xml" {
+                    Some(ns::XML)
+                } else {
+                    // The parser reads the declarations back from attribute values, which turns
+                    // a literal tab or line break into a space; Markup Compatibility attributes
+                    // list prefixes the parser copies declarations for.
+                    scope
+                        .iter()
+                        .rev()
+                        .find(|a| a.prefix.as_deref() == Some("xmlns") && a.local == prefix)
+                        .map(|a| a.value.as_str())
+                        .filter(|u| !u.is_empty() && !u.contains(['\t', '\n', '\r']) && *u != ns::MC)
+                };
+                uri.map(|u| (Some(Name::from(prefix)), Name::from(local), Some(Arc::from(u))))
+            }
+        };
+        if self.attrs.len() < Self::MAX {
+            self.attrs.push((qname.into(), found.clone()));
+        }
+        found
+    }
+}
+
+/// A row's start tag as the element parser reads it, with no content: the row's origin, which
+/// its children other than cells join. `tag` is the tag's source. `None` when the tag declares
+/// a namespace, which would change how the cells inside it read.
+fn row_shell(s: &BytesStart, tag: &str, empty: bool, scope: &[Attr], names: &mut ShellNames) -> Result<Option<Element>, String> {
+    let mut attrs = Vec::with_capacity(4);
+    let mut plain = names.ns.is_some();
+    for a in s.attributes().with_checks(false) {
+        let a = a.map_err(|e| e.to_string())?;
+        let key = a.key.as_ref();
+        if key == "xmlns" || key.starts_with("xmlns:") {
+            return Ok(None);
+        }
+        if !plain {
+            continue;
+        }
+        // A value to decode, or one naming a prefix (whose declaration the parser copies onto
+        // the row), is the element parser's to read.
+        let Some(value) = plain_attr(&a.value).filter(|v| !names_prefix(v, scope)) else {
+            plain = false;
+            continue;
+        };
+        match names.get(key, scope) {
+            Some((prefix, local, ns)) => attrs.push(Attr { prefix, local, ns, value: value.to_string() }),
+            None => plain = false,
+        }
+    }
+    if plain {
+        return Ok(Some(Element { prefix: None, local: names.row.clone(), ns: names.ns.clone(), attrs, children: Vec::new() }));
+    }
+    let el = if empty { stream::parse_in(tag, scope)? } else { stream::parse_in(&format!("{tag}</row>"), scope)? };
+    Ok(Some(el))
+}
+
+/// A row read from the cursor, or `None` (with the cursor anywhere inside it) when it needs the
+/// element path. `tag` is the row's start tag as written.
+#[allow(clippy::too_many_arguments)]
 fn fast_row(
     cur: &mut Cursor,
     s: &BytesStart,
+    tag: &str,
     empty: bool,
     next_row: u32,
     prev_cols: usize,
     table: &Table,
+    names: &mut ShellNames,
     budget: &mut TextBudget,
 ) -> Result<Option<SheetRow>, String> {
     let mut index = None;
     let mut seen_r = false;
+    let mut plain = true;
     for a in s.attributes().with_checks(false) {
         let a = a.map_err(|e| e.to_string())?;
         match a.key.as_ref() {
-            // A value to decode, or one naming a prefix, is the element path's to read.
-            _ if plain_attr(&a.value).is_none_or(|v| names_prefix(v, table.scope)) => return Ok(None),
+            // A value to decode, or one naming a prefix, is the element parser's to read.
+            _ if plain_attr(&a.value).is_none_or(|v| names_prefix(v, table.scope)) => plain = false,
             "r" if !seen_r => {
                 seen_r = true;
                 // `r` is 1-based and may be left out, meaning the row after the last.
@@ -866,33 +995,66 @@ fn fast_row(
                 index = r.parse::<u32>().ok().map(|r| r.saturating_sub(1));
             }
             "r" | "spans" => {}
-            _ => return Ok(None),
+            _ => plain = false,
         }
+    }
+    // A row with more than its number and span keeps its start tag, built without its cells.
+    let mut shell = None;
+    if !plain {
+        let Some(el) = row_shell(s, tag, empty, table.scope, names)? else { return Ok(None) };
+        index = el.attr("r").and_then(|r| r.parse::<u32>().ok()).map(|r| r.saturating_sub(1));
+        shell = Some(el);
     }
     let index = index.unwrap_or(next_row);
     let mut cells = if empty { Vec::new() } else { Vec::with_capacity(prev_cols) };
     if !empty {
         let mut next_col = 0u32;
+        // Text besides layout whitespace, or a comment: the element path keeps it in the row's
+        // origin, if the row has one.
+        let mut stray = false;
         loop {
             let start = cur.pos();
             match cur.next()? {
-                Event::Start(c) | Event::Empty(c) if c.name().as_ref() != "c" => return Ok(None),
                 event @ (Event::Start(_) | Event::Empty(_)) => {
                     let (c, empty) = match event {
                         Event::Start(c) => (c, false),
                         Event::Empty(c) => (c, true),
                         _ => unreachable!(),
                     };
-                    let cell = match fast_cell(cur, &c, empty, next_col, table, budget)? {
+                    let fast = if c.name().as_ref() == "c" { fast_cell(cur, &c, empty, next_col, table, budget)? } else { None };
+                    let cell = match fast {
                         Some(cell) => cell,
                         None => {
                             let end = element_end(cur.content, start)?;
                             let el = stream::parse_in(&cur.content[start..end], table.scope)?;
-                            // A `c` in another namespace isn't a cell: the row keeps it as markup.
-                            if !el.is(ns::X, "c") {
-                                return Ok(None);
-                            }
                             cur.jump(end);
+                            // The jump skips byte-order marks, which are text to the element path.
+                            let skipped = cur.pos() != end;
+                            if !el.is(ns::X, "c") {
+                                // Not a cell (an `extLst`, or a `c` in another namespace): the
+                                // row keeps it as markup after its cells.
+                                if stray {
+                                    return Ok(None);
+                                }
+                                let shell = match &mut shell {
+                                    Some(shell) => shell,
+                                    None => match row_shell(s, tag, empty, table.scope, names)? {
+                                        Some(el) => shell.insert(el),
+                                        None => return Ok(None),
+                                    },
+                                };
+                                shell.children.push(Node::Element(el));
+                                if skipped {
+                                    return Ok(None);
+                                }
+                                continue;
+                            }
+                            if skipped {
+                                if shell.is_some() {
+                                    return Ok(None);
+                                }
+                                stray = true;
+                            }
                             let col = el.attr("r").and_then(CellRef::parse).map(|r| r.col).unwrap_or(next_col);
                             read_cell(&el, col, table.strings, table.duplicate, budget)?
                         }
@@ -903,14 +1065,24 @@ fn fast_row(
                 Event::End(e) if e.name().as_ref() == "row" => break,
                 Event::End(e) => return Err(format!("`</{}>` closes a row", e.name().as_ref())),
                 Event::Eof => return Err("the part ends inside a row".into()),
+                Event::Text(t) if t.xml10_content().trim().is_empty() => {}
                 // Text, comments and the like between cells aren't kept for a plain row.
-                Event::Text(_) | Event::Comment(_) | Event::CData(_) | Event::PI(_) => {}
+                Event::Text(_) | Event::Comment(_) | Event::CData(_) | Event::PI(_) => {
+                    if shell.is_some() {
+                        return Ok(None);
+                    }
+                    stray = true;
+                }
                 // An entity (which the element path checks) or anything stranger.
                 _ => return Ok(None),
             }
         }
     }
-    Ok(Some(SheetRow { index, cells, origin: Origin::default() }))
+    let origin = match shell {
+        Some(el) if row_needs_origin(&el) => Origin::new(el),
+        _ => Origin::default(),
+    };
+    Ok(Some(SheetRow { index, cells, origin }))
 }
 
 /// A plain cell, or `None` when it has markup the writer couldn't make again (an inline string,
@@ -1209,6 +1381,22 @@ mod tests {
         r#"<row r="{r}" spans="p:1">"#,
         r#"<row r="{r}" spans="q:1">"#,
         r#"<row r="{r}" spans="p&#58;1">"#,
+        // Excel's rows: a descent, a height, a style, outline levels, other prefixes.
+        r#"<row r="{r}" spans="1:4" x14ac:dyDescent="0.25">"#,
+        r#"<row r="{r}" spans="2:9" s="3" customFormat="1" ht="15.75" customHeight="1" x14ac:dyDescent="0.3">"#,
+        r#"<row r="{r}" hidden="1" outlineLevel="1" collapsed="1" thickBot="1">"#,
+        r#"<row x14ac:dyDescent="0.25" r="{r}">"#,
+        r#"<row r="{r}" xml:space="preserve" ht="9">"#,
+        r#"<row r="{r}" mc:Ignorable="x14ac">"#,
+        r#"<row r="{r}" q:unbound="1">"#,
+        r#"<row r="{r}" x14ac:dyDescent="0&#46;25">"#,
+        r#"<row r="{r}" x14ac:dyDescent="p:x">"#,
+        r#"<row r="{r}" xmlns:p="urn:p2" x14ac:dyDescent="0.25">"#,
+        r#"<row r="{r}" xmlns="urn:other" ht="2">"#,
+        r#"<row r="{r}" r="7" ht="2">"#,
+        r#"<row  r="{r}"	ht="2">"#,
+        r#"<row r="{r}" ht='2'>"#,
+        r#"<row r="{r}" ht="2" ht="3">"#,
     ];
     const CELLS: &[&str] = &[
         r#"<c r="A{r}"><v>1</v></c>"#,
@@ -1248,6 +1436,14 @@ mod tests {
         r#"<c xmlns="urn:other" r="C{r}"><v>1</v></c>"#,
         r#"<c r="D{r}" t="s"><v>3</v></c>"#,
         r#"<c r="E{r}" s="p:1"><v>1</v></c>"#,
+        // A row's own children besides cells.
+        r#"<extLst><ext uri="{{1}}" xmlns:x14="urn:x14"><x14:a/></ext></extLst>"#,
+        "<x14ac:note/>",
+        r#"<c xmlns="urn:other" r="F{r}"/>"#,
+        "<x:c r=\"G{r}\"><x:v>2</x:v></x:c>",
+        "<?pi row?>",
+        "<![CDATA[x]]>",
+        "plain text",
         "&#x41;",
         "&#xG;",
         "&amp;",
@@ -1268,6 +1464,7 @@ mod tests {
                 Attr { prefix: Some("xmlns".into()), local: "x".into(), ns: Some(ns::XMLNS.into()), value: uri.into() },
                 Attr { prefix: Some("xmlns".into()), local: "x14ac".into(), ns: Some(ns::XMLNS.into()), value: "urn:x14ac".into() },
                 Attr { prefix: Some("xmlns".into()), local: "p".into(), ns: Some(ns::XMLNS.into()), value: "urn:p".into() },
+                Attr { prefix: Some("xmlns".into()), local: "mc".into(), ns: Some(ns::XMLNS.into()), value: ns::MC.into() },
             ]
         };
         // Transitional and Strict SpreadsheetML.
@@ -1276,7 +1473,7 @@ mod tests {
         overridden.push(Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: "urn:other".into() });
         let scopes = [scope_in(ns::X), scope_in(ns::strict(ns::X)), overridden];
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
-        for case in 0..6000 {
+        for case in 0..12000 {
             let scope = &scopes[case % scopes.len()];
             let mut content = String::new();
             for r in 1..=rng.pick(&["1", "2", "3", "5"]).parse::<u32>().unwrap() {
@@ -1328,13 +1525,53 @@ mod tests {
         let table = Table { scope: &scope, strings: &[], duplicate: &[] };
         let content = r#"<row><c><v>3</v></c><c t="str"><f>IF(A1&lt;&gt;0,&quot;a&amp;lt;&quot;,&#34;&#x41;&#34;)</f><v>a</v></c></row>"#;
         let mut budget = TextBudget(MAX_SHARED_TEXT);
-        let (row, end) = try_scan_plain_row(content, 0, 0, 0, &table, &mut budget).unwrap();
+        let (row, end) = try_scan_plain_row(content, 0, 0, 0, &table, &mut ShellNames::new(&scope), &mut budget).unwrap();
         assert_eq!(end, content.len());
         assert_eq!(vec![row], by_elements(content, &scope, &[], &[]).unwrap());
         for text in ["&custom;", "&#xG;", "&amp", "A1\r\n+B1", "<![CDATA[A1]]>"] {
             let xml = format!("<row><c><f>{text}</f></c></row>");
-            assert!(try_scan_plain_row(&xml, 0, 0, 0, &table, &mut budget).is_none(), "{text}");
+            assert!(try_scan_plain_row(&xml, 0, 0, 0, &table, &mut ShellNames::new(&scope), &mut budget).is_none(), "{text}");
         }
+    }
+
+    #[test]
+    fn excel_rows_stay_on_the_fast_paths() {
+        let scope = [
+            Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() },
+            Attr { prefix: Some("xmlns".into()), local: "x14ac".into(), ns: Some(ns::XMLNS.into()), value: "urn:x14ac".into() },
+        ];
+        let strings = [Value::Text("a".into())];
+        let table = Table { scope: &scope, strings: &strings, duplicate: &[false] };
+        let mut names = ShellNames::new(&scope);
+        let mut budget = TextBudget(MAX_SHARED_TEXT);
+        // The byte scanner reads Excel's row attributes into the row's origin.
+        let content = r#"<row r="2" spans="1:2" s="3" customFormat="1" ht="20" customHeight="1" x14ac:dyDescent="0.25"><c r="A2" t="s"><v>0</v></c><c r="B2"><v>5</v></c></row>"#;
+        let (row, end) = try_scan_plain_row(content, 0, 0, 0, &table, &mut names, &mut budget).unwrap();
+        assert_eq!(end, content.len());
+        assert_eq!(vec![row.clone()], by_elements(content, &scope, &strings, &[false]).unwrap());
+        assert_eq!(origins(std::slice::from_ref(&row)), origins(&by_elements(content, &scope, &strings, &[false]).unwrap()));
+        let origin = row.origin.get().unwrap();
+        assert_eq!(origin.attr_ns("urn:x14ac", "dyDescent"), Some("0.25"));
+        assert_eq!(origin.attr("ht"), Some("20"));
+        assert!(origin.children.is_empty() && row.cells.iter().all(|c| c.origin.get().is_none()));
+        // The same names serve every row.
+        let again = try_scan_plain_row(content, 0, 0, 0, &table, &mut names, &mut budget).unwrap().0;
+        assert_eq!(names.attrs.len(), 7);
+        assert!(std::ptr::eq(&*again.origin.get().unwrap().attrs[6].local, &*origin.attrs[6].local));
+        let empty = r#"<row r="3" ht="20" customHeight="1"/>"#;
+        let (row, end) = try_scan_plain_row(empty, 0, 0, 0, &table, &mut names, &mut budget).unwrap();
+        assert_eq!((end, row.index, row.origin.get().unwrap().attrs.len()), (empty.len(), 2, 3));
+
+        // A row's extension takes the cursor path, which keeps it after the cells.
+        let content = r#"<row r="4" x14ac:dyDescent="0.25"><c r="A4"><v>1</v></c><extLst><ext uri="u"/></extLst></row>"#;
+        assert!(try_scan_plain_row(content, 0, 0, 0, &table, &mut names, &mut budget).is_none());
+        let mut cur = Cursor::new(content);
+        let Event::Start(s) = cur.next().unwrap() else { panic!() };
+        let tag = &content[..cur.pos()];
+        let row = fast_row(&mut cur, &s, tag, false, 0, 0, &table, &mut names, &mut budget).unwrap().unwrap();
+        assert_eq!(vec![row.clone()], by_elements(content, &scope, &strings, &[false]).unwrap());
+        assert_eq!(origins(std::slice::from_ref(&row)), origins(&by_elements(content, &scope, &strings, &[false]).unwrap()));
+        assert!(row.origin.get().unwrap().child(ns::X, "extLst").is_some());
     }
 
     #[test]

@@ -951,8 +951,11 @@ try {
       return { csvMs: csv.ms, outputBytes: csv.result.bytes.length, mainThread: csv.mainThread }
     })
     console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ csv: stats.mainThread }), errors: logs, failures }, null, 2))
-  } else if (type === 'xlsx') {
-    const file = target ?? `${root}generated/large-sheet.xlsx`
+  } else if (type === 'xlsx' || type === 'excel-xlsx') {
+    // excel-xlsx: a workbook as Excel saves it (row attributes, a shared string table), typing
+    // text, so saving adds a shared string.
+    const excel = type === 'excel-xlsx'
+    const file = target ?? `${root}generated/${excel ? 'excel-sheet' : 'large-sheet'}.xlsx`
     if (warm) await page.waitForTimeout(3000)
     await resetProbe(page)
     const tOpen = performance.now()
@@ -962,7 +965,7 @@ try {
     await page.waitForSelector('.sg-cells > *', { timeout: 30000 })
     const firstPaintMs = performance.now() - tOpen
     const openMT = await finishProbe(page)
-    const stats = await page.evaluate(async () => {
+    const stats = await page.evaluate(async (excel) => {
       const e = window.__sheets
       const probe = window.__perfProbe
       const st = e.state
@@ -972,7 +975,7 @@ try {
         const runs = []
         for (let i = 0; i < 30; i++) {
           const t = performance.now()
-          e.run({ cmd: 'input', sheet: st.sheet, row: st.focus[0], col: st.focus[1], text: '1' })
+          e.run({ cmd: 'input', sheet: st.sheet, row: st.focus[0], col: st.focus[1], text: excel ? `Note ${i}` : '1' })
           runs.push(performance.now() - t)
           await nextTick()
         }
@@ -1004,7 +1007,7 @@ try {
           save: savePhase.mainThread,
         },
       }
-    })
+    }, excel)
     if (stats.scrollMs == null) failures.push('the spreadsheet did not scroll')
     const { phases, ...rest } = stats
     const mainThread = summarizeMainThread({ open: openMT, ...phases })

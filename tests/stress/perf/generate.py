@@ -446,6 +446,106 @@ with open(os.path.join(out, "formula-workbook.xlsx"), "wb") as f:
     f.write(build_formula_workbook())
 
 
+def build_excel_workbook(num_rows=3000):
+    """A sales list the way Excel saves one: every row has spans and x14ac:dyDescent, some a
+    height or a style, the text is in a shared string table with rich and phonetic entries, and a
+    shared formula fills a column."""
+    main_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+    sheet_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
+    sst_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"
+    styles_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"
+    rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+    mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    x14ac = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/ac"
+
+    strings = []
+    index = {}
+
+    def s(text):
+        if text not in index:
+            index[text] = len(strings)
+            strings.append(f"<si><t>{text}</t></si>")
+        return index[text]
+
+    def rich(i):
+        strings.append(
+            '<si><r><rPr><b/><sz val="11"/><color theme="1"/><rFont val="Calibri"/><family val="2"/><scheme val="minor"/></rPr>'
+            f'<t>Note {i}:</t></r><r><rPr><sz val="11"/><color theme="1"/><rFont val="Calibri"/><family val="2"/><scheme val="minor"/></rPr>'
+            f'<t xml:space="preserve"> follow up</t></r></si>'
+        )
+        return len(strings) - 1
+
+    def phonetic(i):
+        strings.append(f'<si><t>東京{i}</t><rPh sb="0" eb="2"><t>トウキョウ</t></rPh><phoneticPr fontId="1"/></si>')
+        return len(strings) - 1
+
+    header = ["Customer", "Region", "Product", "Date", "Units", "Price", "Total", "Notes"]
+    rows = ['<row r="1" spans="1:8" s="1" customFormat="1" ht="20.25" customHeight="1" x14ac:dyDescent="0.3">'
+            + "".join(f'<c r="{chr(65 + i)}1" s="1" t="s"><v>{s(h)}</v></c>' for i, h in enumerate(header)) + "</row>"]
+    uses = len(header)
+    for r in range(2, num_rows + 2):
+        cells = [
+            f'<c r="A{r}" t="s"><v>{s(f"Customer {r % 1200:04d}")}</v></c>',
+            f'<c r="B{r}" t="s"><v>{s(("North", "South", "East", "West")[r % 4])}</v></c>',
+            f'<c r="C{r}" t="s"><v>{s(f"Product {r % 40:02d}")}</v></c>',
+            f'<c r="D{r}" s="2"><v>{45658 + r % 365}</v></c>',
+            f'<c r="E{r}"><v>{1 + r * 7 % 50}</v></c>',
+            f'<c r="F{r}" s="3"><v>{(r * 37 % 9000) / 100}</v></c>',
+            f'<c r="G{r}" s="3"><f t="shared" ref="G2:G{num_rows + 1}" si="0">E2*F2</f><v>{(1 + r * 7 % 50) * (r * 37 % 9000) / 100}</v></c>'
+            if r == 2 else
+            f'<c r="G{r}" s="3"><f t="shared" si="0"/><v>{(1 + r * 7 % 50) * (r * 37 % 9000) / 100}</v></c>',
+        ]
+        uses += 3
+        if r % 25 == 0:
+            cells.append(f'<c r="H{r}" t="s"><v>{rich(r) if r % 50 else phonetic(r)}</v></c>')
+            uses += 1
+        attrs = ' ht="18" customHeight="1"' if r % 10 == 0 else ""
+        rows.append(f'<row r="{r}" spans="1:8"{attrs} x14ac:dyDescent="0.25">{"".join(cells)}</row>')
+
+    sheet = (
+        f'{DECL}<worksheet xmlns="{X}" xmlns:r="{R}" xmlns:mc="{mc}" mc:Ignorable="x14ac" xmlns:x14ac="{x14ac}">'
+        f'<dimension ref="A1:H{num_rows + 1}"/><sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews>'
+        '<sheetFormatPr defaultRowHeight="15" x14ac:dyDescent="0.25"/><cols><col min="1" max="1" width="18" customWidth="1"/></cols>'
+        f'<sheetData>{"".join(rows)}</sheetData>'
+        '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>'
+    )
+    sst = f'{DECL}<sst xmlns="{X}" count="{uses}" uniqueCount="{len(strings)}">{"".join(strings)}</sst>'
+    styles = (
+        f'{DECL}<styleSheet xmlns="{X}" xmlns:mc="{mc}" mc:Ignorable="x14ac" xmlns:x14ac="{x14ac}">'
+        '<numFmts count="1"><numFmt numFmtId="164" formatCode="&quot;$&quot;#,##0.00"/></numFmts>'
+        '<fonts count="2" x14ac:knownFonts="1"><font><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font>'
+        '<font><b/><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font></fonts>'
+        '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>'
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>'
+        '<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+        '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>'
+        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
+    )
+    return zipped([
+        ("[Content_Types].xml", types([
+            ("/xl/workbook.xml", main_ct), ("/xl/worksheets/sheet1.xml", sheet_ct),
+            ("/xl/sharedStrings.xml", sst_ct), ("/xl/styles.xml", styles_ct),
+        ])),
+        ("_rels/.rels", rels([("rId1", OD, "xl/workbook.xml")])),
+        ("xl/workbook.xml", f'{DECL}<workbook xmlns="{X}" xmlns:r="{R}"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+        ("xl/_rels/workbook.xml.rels", rels([
+            ("rId1", rel + "worksheet", "worksheets/sheet1.xml"),
+            ("rId2", rel + "sharedStrings", "sharedStrings.xml"),
+            ("rId3", rel + "styles", "styles.xml"),
+        ])),
+        ("xl/worksheets/sheet1.xml", sheet),
+        ("xl/sharedStrings.xml", sst),
+        ("xl/styles.xml", styles),
+    ])
+
+
+with open(os.path.join(out, "excel-sheet.xlsx"), "wb") as f:
+    f.write(build_excel_workbook())
+
+
 # ---------------------------------------------------------------------------
 # 4. Heavy PowerPoint deck (120 slides, theme/master/layout, shapes, styled
 #    text, tables, embedded PNG images, speaker notes)
