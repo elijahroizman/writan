@@ -1101,16 +1101,17 @@ jobs:
         run: node scripts/perf-compare.mjs --shard=${{ matrix.shard }}/6 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
   perf-compare-webkit:
-    # The same comparison in WebKit on macOS, split across five shards so all shards run in
-    # parallel within the hosted macOS runner concurrency limit.
-    name: Performance against main (WebKit on macOS, ${{ matrix.shard }}/5)
+    # The same comparison in WebKit, the engine of the Mac and Linux apps, split across five
+    # shards. It runs on Linux: an account runs only 5 macOS jobs at a time, so on macOS the
+    # shards of a few open pull requests queued behind each other for half an hour.
+    name: Performance against main (WebKit, ${{ matrix.shard }}/5)
     needs: perf-builds
     if: ${{ !cancelled() && needs.perf-builds.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5]
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -1118,28 +1119,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
-      - name: Node modules cache
+      - name: Node modules
         id: nm
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: node_modules
           key: node-modules-${{ runner.os }}-${{ runner.arch }}-node${{ env.NODE_VERSION }}-${{ hashFiles('package.json', 'package-lock.json') }}
       - if: steps.nm.outputs.cache-hit != 'true'
         run: npm ci --no-audit --no-fund
-      # Playwright downloads a different WebKit for each macOS version.
-      - name: Playwright and macOS versions
-        id: playwright
-        run: |
-          echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
-          echo "macos=$(sw_vers -productVersion | cut -d. -f1)" >> "$GITHUB_OUTPUT"
-      - name: Cache Playwright WebKit
-        id: pw-cache
-        uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/ms-playwright
-          key: ${{ runner.os }}${{ steps.playwright.outputs.macos }}-${{ runner.arch }}-playwright-webkit-${{ steps.playwright.outputs.version }}
-      - if: steps.pw-cache.outputs.cache-hit != 'true'
-        run: npx playwright install webkit
       - uses: actions/download-artifact@v4
         with:
           name: perf-dists
@@ -1149,6 +1136,27 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/perf-dists"
           zstd -qdc perf-dists.tar.zst | tar -xf -
+      # release-cache.yml saves the WebKit download and its system packages on main, where
+      # every pull request can read them. A pull request also saves its own for its next push.
+      - name: Playwright version
+        id: playwright
+        run: echo "version=$(node -p "require('playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright WebKit
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-${{ runner.arch }}-ubuntu24-playwright-webkit-${{ steps.playwright.outputs.version }}
+      - name: Playwright WebKit system packages
+        uses: ./.github/actions/apt-install
+        with:
+          name: playwright-webkit
+          update: 'false'
+          no-upgrade: 'true'
+          cache-salt: ${{ steps.playwright.outputs.version }}
+          run: npx playwright install-deps webkit
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install webkit
       - name: Compare with main
         run: node scripts/perf-compare.mjs --webkit --shard=${{ matrix.shard }}/5 "$RUNNER_TEMP/perf-dists/main" "$RUNNER_TEMP/perf-dists/this"
 
