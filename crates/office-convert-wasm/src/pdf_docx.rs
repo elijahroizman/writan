@@ -6,6 +6,8 @@
 //! fragments: runs of characters on one baseline that touch, split where their formatting
 //! changes. Everything here is geometry on those fragments, in points from the page's top left.
 
+mod positioned;
+
 use std::collections::HashMap;
 
 use office_core::drawing::{Color, Rgb};
@@ -30,6 +32,8 @@ struct Input {
     #[serde(default)]
     title: Option<String>,
     pages: Vec<PageIn>,
+    #[serde(default)]
+    positioned: bool,
 }
 
 #[derive(Deserialize)]
@@ -340,6 +344,9 @@ fn write_document(
     media_len: usize,
     mut read_media: impl FnMut(usize, usize) -> std::sync::Arc<[u8]>,
 ) -> office_core::Result<Vec<u8>> {
+    if input.positioned {
+        return positioned::write(input, media_len, read_media);
+    }
     let hidden = running_heads(&input.pages);
     let mut pictures_in = Vec::new();
     let mut pages = Vec::new();
