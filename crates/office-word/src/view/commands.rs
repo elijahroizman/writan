@@ -17,6 +17,25 @@ use super::resolve::emu_px;
 use super::{StoryId, WStep, WordView};
 use crate::{word, word_mut, ListKind, StoryKind};
 
+/// The resolver also removes move boundaries and repairs table spans. Neither appears
+/// in the list of revisions. Keep those blocks in its input even at the edges of a story.
+fn review_candidate(block: &Block) -> bool {
+    match block {
+        Block::Paragraph(p) => {
+            if p.origin
+                .get()
+                .and_then(|o| o.path(ns::W, &["pPr", "rPr"]))
+                .is_some_and(|r| r.elements().any(|e| e.local.starts_with("move")))
+                || p.content.iter().any(|i| matches!(i, Inline::Raw { .. }))
+            {
+                return true;
+            }
+        }
+        Block::Table(_) | Block::Raw { .. } => return true,
+    }
+    !crate::revisions::list_in(std::slice::from_ref(block)).is_empty()
+}
+
 /// Whether two blocks are the same, markup kept from the file included (which the model's
 /// comparison leaves out). Origins count by identity: a hyperlink's wrapper is found by its
 /// runs' origins, so a copy of one isn't the same.
@@ -1022,32 +1041,33 @@ impl WordView {
     }
 
     fn next_cell(&mut self, table: &Path, row: u32, col: u32, back: bool) {
-        let blocks = self.blocks(self.story).to_vec();
-        let Some(Block::Table(t)) = pos::blocks_at(&blocks, table.container()).and_then(|b| b.get(table.block() as usize)) else { return };
-        let mut slots: Vec<(u32, u32)> = Vec::new();
-        for (r, rw) in t.rows.iter().enumerate() {
-            for (c, cell) in rw.cells.iter().enumerate() {
-                if !cell.covered {
-                    slots.push((r as u32, c as u32));
-                }
-            }
+        let blocks = self.blocks(self.story);
+        let Some(Block::Table(t)) = pos::blocks_at(blocks, table.container()).and_then(|b| b.get(table.block() as usize)) else { return };
+        let (row, col) = (row as usize, col as usize);
+        if t.rows.get(row).and_then(|r| r.cells.get(col)).is_none_or(|c| c.covered) {
+            return;
         }
-        let Some(i) = slots.iter().position(|s| *s == (row, col)) else { return };
         let target = if back {
-            if i == 0 {
-                return;
-            }
-            slots[i - 1]
-        } else if i + 1 < slots.len() {
-            slots[i + 1]
+            let prev = (0..=row).rev().find_map(|r| {
+                let cells = &t.rows[r].cells;
+                let end = if r == row { col } else { cells.len() };
+                cells[..end].iter().rposition(|c| !c.covered).map(|c| (r, c))
+            });
+            let Some(prev) = prev else { return };
+            prev
         } else {
-            // Tab in the last cell adds a row.
-            self.table_op(TableOp::InsertRow { below: true });
-            let row = t.rows.len() as u32;
-            (row, 0)
+            let next = (row..t.rows.len()).find_map(|r| {
+                let start = if r == row { col + 1 } else { 0 };
+                t.rows[r].cells[start..].iter().position(|c| !c.covered).map(|c| (r, start + c))
+            });
+            let new_row = t.rows.len();
+            next.unwrap_or_else(|| {
+                self.table_op(TableOp::InsertRow { below: true });
+                (new_row, 0)
+            })
         };
         let mut container = table.0.clone();
-        container.extend([target.0, target.1]);
+        container.extend([target.0 as u32, target.1 as u32]);
         let blocks = self.blocks(self.story);
         if let Some(p) = pos::first_para_from(blocks, &container, 0) {
             let len = pos::para(blocks, &p).map(text::len).unwrap_or(0);
@@ -1275,13 +1295,15 @@ impl WordView {
             (Some(ListKind::Bullets), Some("bullet")) | (Some(ListKind::Numbers), Some("numbered")) => None,
             (k, _) => k,
         };
-        let blocks = self.blocks(StoryId::Body).to_vec();
+        let blocks = self.blocks(StoryId::Body);
         let (from, to) = self.sel.ordered();
-        let paths = pos::paras_between(&blocks, &from.path, &to.path);
+        let paths = pos::paras_between(blocks, &from.path, &to.path);
         // A new list goes on from the list just before, when it's the same kind.
+        let prev = kind
+            .and_then(|_| pos::prev_para(blocks, &from.path))
+            .and_then(|pp| pos::para(blocks, &pp))
+            .and_then(|p| crate::list_of(&self.doc, p));
         let num = kind.map(|k| {
-            let prev =
-                pos::prev_para(&blocks, &from.path).and_then(|pp| pos::para(&blocks, &pp)).and_then(|p| crate::list_of(&self.doc, p));
             match prev {
                 Some((n, _)) if n != "0" && self.list_kind(&n) == Some(k) => n,
                 _ => {
@@ -1334,9 +1356,9 @@ impl WordView {
 
     /// Deeper (`1`) or shallower (`-1`) in a list; outside lists, the indent moves by half an inch.
     pub fn indent(&mut self, delta: i32) {
-        let blocks = self.blocks(self.story).to_vec();
+        let blocks = self.blocks(self.story);
         let doc = &self.doc;
-        let in_list = pos::para(&blocks, &self.sel.focus.path).is_some_and(|p| crate::list_of(doc, p).is_some_and(|(n, _)| n != "0"));
+        let in_list = pos::para(blocks, &self.sel.focus.path).is_some_and(|p| crate::list_of(doc, p).is_some_and(|(n, _)| n != "0"));
         if in_list {
             self.begin_group();
             self.para_change(&move |p| {
@@ -1600,16 +1622,28 @@ impl WordView {
             if only.is_some_and(|(s, _)| s != story) {
                 continue;
             }
-            let mut after = self.blocks(story).to_vec();
+            let blocks = self.blocks(story);
+            let Some(start) = blocks.iter().position(review_candidate) else { continue };
+            // Resolve all marks together (moves and repeated ids can span several blocks).
+            // A removed paragraph mark can join the last changed block to its successor.
+            let last = blocks.iter().rposition(review_candidate).unwrap();
+            let end = (last + 2).min(blocks.len());
+            let mut after = blocks[start..end].to_vec();
             let Ok(n) = crate::revisions::resolve_in(&mut self.doc, story, &mut after, only.map(|(_, i)| i), accept) else { return 0 };
             if n == 0 {
                 continue;
             }
             count += n;
-            if !after.iter().any(|b| matches!(b, Block::Paragraph(_))) {
+            let before = self.blocks(story);
+            // Only paragraphs were left out of the working copy.
+            if start == 0 && end == before.len() && !after.iter().any(|b| matches!(b, Block::Paragraph(_))) {
                 after.push(Block::Paragraph(Paragraph::default()));
             }
-            steps.extend(Self::review_splices(self.blocks(story), &after).into_iter().map(|s| WStep::Text(story, s)));
+            let mut changes = Self::review_splices(&before[start..end], &after);
+            for splice in &mut changes {
+                splice.index += start as u32;
+            }
+            steps.extend(changes.into_iter().map(|s| WStep::Text(story, s)));
         }
         if !steps.is_empty() {
             let before = (self.story, self.sel.clone());
@@ -1771,6 +1805,9 @@ impl WordView {
     /// Changes the caret's table.
     pub fn table_op(&mut self, op: TableOp) {
         let Some((path, row, col, t)) = self.table_at_caret() else { return };
+        if matches!(op, TableOp::Delete) && !self.tracking() {
+            return self.delete_table(&path);
+        }
         let mut t = t.clone();
         let (row, col) = (row as usize, col as usize);
         let sel_cells = self.selected_cells();
@@ -1916,29 +1953,29 @@ impl WordView {
                 }
             }
             TableOp::Delete => {
-                if self.tracking() {
-                    t.rows.retain_mut(|r| self.mark_row(r, false));
-                    if !t.rows.is_empty() {
-                        caret.0 = caret.0.min(t.rows.len() - 1);
-                        return self.replace_table(path, t, caret, keep);
-                    }
+                t.rows.retain_mut(|r| self.mark_row(r, false));
+                if t.rows.is_empty() {
+                    return self.delete_table(&path);
                 }
-                let blocks = self.blocks(self.story).to_vec();
-                let len = pos::blocks_at(&blocks, path.container()).map(|b| b.len()).unwrap_or(0);
-                let root = self.blocks_mut(self.story);
-                // A story keeps at least one paragraph.
-                let replacement = if len == 1 { vec![Block::Paragraph(Paragraph::default())] } else { Vec::new() };
-                let s = edit::replace(root, path.container(), path.block(), 1, replacement);
-                let root = self.blocks(self.story);
-                let caret = pos::first_para_from(root, path.container(), path.block())
-                    .or_else(|| pos::last_para_upto(root, path.container(), path.block().saturating_sub(1)))
-                    .map(|p| Pos::new(p, 0))
-                    .unwrap_or(Pos::start());
-                self.record(vec![s], Some(Selection::caret(caret)), None);
-                return;
+                caret.0 = caret.0.min(t.rows.len() - 1);
             }
         }
         self.replace_table(path, t, caret, keep);
+    }
+
+    fn delete_table(&mut self, path: &Path) {
+        let blocks = self.blocks(self.story);
+        let len = pos::blocks_at(blocks, path.container()).map(|b| b.len()).unwrap_or(0);
+        let root = self.blocks_mut(self.story);
+        // A story keeps at least one paragraph.
+        let replacement = if len == 1 { vec![Block::Paragraph(Paragraph::default())] } else { Vec::new() };
+        let s = edit::replace(root, path.container(), path.block(), 1, replacement);
+        let root = self.blocks(self.story);
+        let caret = pos::first_para_from(root, path.container(), path.block())
+            .or_else(|| pos::last_para_upto(root, path.container(), path.block().saturating_sub(1)))
+            .map(|p| Pos::new(p, 0))
+            .unwrap_or(Pos::start());
+        self.record(vec![s], Some(Selection::caret(caret)), None);
     }
 
     fn replace_table(&mut self, path: Path, t: Table, caret: (usize, usize), keep: bool) {
@@ -2872,4 +2909,115 @@ fn build_math_sdt(tag: &str, omml_xml: &str) -> Option<Element> {
     let sdt_pr = Element::new(ns::W, "sdtPr").with_child(tag_el);
     let sdt_content = Element::new(ns::W, "sdtContent").with_child(omml);
     Some(Element::new(ns::W, "sdt").with_child(sdt_pr).with_child(sdt_content))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(blocks: Vec<Block>) -> WordView {
+        let mut v = WordView::blank(false);
+        *v.blocks_mut(StoryId::Body) = blocks;
+        v.assign_para_ids();
+        v
+    }
+
+    fn paragraph(text: &str) -> Block {
+        Block::Paragraph(Paragraph::text(text))
+    }
+
+    fn table() -> Block {
+        let mut first = Cell::text("one");
+        first.col_span = 2;
+        Block::Table(Table {
+            rows: vec![
+                Row { cells: vec![first, Cell { covered: true, ..Default::default() }, Cell::text("three")], ..Default::default() },
+                Row { cells: vec![Cell::text("four"), Cell::text("five"), Cell::text("six")], ..Default::default() },
+            ],
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn tab_skips_covered_cells_in_both_directions_and_extends_the_table() {
+        let mut v = view(vec![paragraph("before"), table(), paragraph("after")]);
+        let cell = |r, c| Path(vec![1, r, c, 0]);
+        v.set_selection(Selection::caret(Pos::new(cell(0, 0), 1)));
+        v.tab(true);
+        assert_eq!(v.selection().focus, Pos::new(cell(0, 0), 1));
+        for (back, r, c, len) in [(false, 0, 2, 5), (false, 1, 0, 4), (false, 1, 1, 4), (true, 1, 0, 4), (true, 0, 2, 5), (true, 0, 0, 3)] {
+            v.tab(back);
+            assert_eq!(v.selection(), &Selection { anchor: Pos::new(cell(r, c), 0), focus: Pos::new(cell(r, c), len) });
+        }
+        v.set_selection(Selection::caret(Pos::new(cell(1, 2), 2)));
+        v.tab(false);
+        assert_eq!(v.selection().focus, Pos::new(cell(2, 0), 0));
+        assert_eq!(v.table_at_caret().unwrap().3.rows.len(), 3);
+        assert!(v.undo());
+        assert_eq!(v.selection().focus, Pos::new(cell(1, 2), 2));
+        assert_eq!(v.table_at_caret().unwrap().3.rows.len(), 2);
+        assert!(v.redo());
+        // Redo restores the row insertion before Tab moved to the first cell.
+        assert_eq!(v.selection().focus, Pos::new(cell(2, 2), 0));
+    }
+
+    #[test]
+    fn deleting_a_table_keeps_a_caret_and_undo_restores_its_cell() {
+        for blocks in [vec![table()], vec![table(), paragraph("next")]] {
+            let mut v = view(blocks);
+            let at = Pos::new(Path(vec![0, 1, 2, 0]), 2);
+            v.set_selection(Selection::caret(at.clone()));
+            v.table_op(TableOp::Delete);
+            assert!(matches!(v.body(), [Block::Paragraph(_)]));
+            assert_eq!(v.selection().focus, Pos::start());
+            assert!(v.undo());
+            assert_eq!(v.selection().focus, at);
+            assert!(v.redo());
+            assert_eq!(v.selection().focus, Pos::start());
+        }
+    }
+
+    #[test]
+    fn list_continues_the_preceding_list_and_indents_the_selection_as_one_edit() {
+        let mut v = view(vec![paragraph("one"), paragraph("two"), paragraph("three")]);
+        v.indent(1);
+        assert_eq!(pos::para(v.body(), &Path::top(0)).unwrap().props.indent_start, Some(Emu::from_inches(0.5)));
+        assert!(v.undo());
+        v.list(Some(ListKind::Numbers));
+        v.set_selection(Selection { anchor: Pos::new(Path::top(2), 2), focus: Pos::new(Path::top(1), 0) });
+        v.list(Some(ListKind::Numbers));
+        let levels =
+            |v: &WordView| (0..3).map(|i| crate::list_of(&v.doc, pos::para(v.body(), &Path::top(i)).unwrap()).unwrap()).collect::<Vec<_>>();
+        let before = levels(&v);
+        assert!(before.iter().all(|n| n == &before[0]));
+        v.indent(1);
+        let after = levels(&v);
+        assert_eq!((after[0].1, after[1].1, after[2].1), (0, 1, 1));
+        assert!(v.undo());
+        assert_eq!(levels(&v), before);
+        assert!(v.redo());
+        assert_eq!(levels(&v), after);
+    }
+
+    #[test]
+    fn reviewing_a_split_joins_the_next_paragraph_and_undo_restores_the_mark() {
+        let mut v = view(vec![paragraph("before"), paragraph("middle"), paragraph("after")]);
+        v.set_selection(Selection::caret(Pos::new(Path::top(1), 3)));
+        v.set_tracking(true);
+        v.enter();
+        let split = v.body().to_vec();
+        assert_eq!(split.len(), 4);
+        assert_eq!(v.resolve_revision(0, false), 1);
+        assert_eq!(v.body().len(), 3);
+        assert_eq!(pos::para(v.body(), &Path::top(1)).unwrap().plain_text(), "middle");
+        assert!(v.undo());
+        assert_eq!(v.body(), split);
+        assert_eq!(v.revisions().len(), 1);
+        assert!(v.redo());
+        assert_eq!(v.body().len(), 3);
+        assert!(v.undo());
+        assert_eq!(v.resolve_revisions(true), 1);
+        assert_eq!(v.body().len(), 4);
+        assert!(v.revisions().is_empty());
+    }
 }

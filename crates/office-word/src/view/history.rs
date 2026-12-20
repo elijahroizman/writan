@@ -7,6 +7,7 @@
 //! without changing the paragraph: how its text is split into runs, tracked-change ids and where
 //! its pictures are stored.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
@@ -33,9 +34,35 @@ fn list(p: &Paragraph) -> Option<(Option<&str>, Option<&str>)> {
     Some((val("numId"), val("ilvl")))
 }
 
+type Ids = HashSet<u32, office_engine::FxBuildHasher>;
+
+// Only these strings can collide with generated ids. Word ids compare byte for byte,
+// so an imported lowercase spelling must stay distinct from its uppercase counterpart.
+fn generated_id(id: &str) -> Option<u32> {
+    if id.len() != 8 {
+        return None;
+    }
+    id.bytes().try_fold(0, |n, b| {
+        let digit = match b {
+            b'0'..=b'9' => b - b'0',
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        };
+        Some(n << 4 | u32::from(digit))
+    })
+}
+
+fn id_text(p: &Paragraph) -> Cow<'_, str> {
+    match p.content.as_slice() {
+        [] => Cow::Borrowed(""),
+        [Inline::Text(r)] => Cow::Borrowed(&r.text),
+        _ => Cow::Owned(text::flat(p).text),
+    }
+}
+
 /// A new paragraph id, made from where the paragraph is and what it says, so the copies of a
 /// shared document make the same one, and none of `taken`.
-fn new_id(place: &[u32], text: &str, taken: &HashSet<String>) -> String {
+fn new_id(place: &[u32], text: &str, taken: &mut Ids) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for n in place {
         fnv(&mut h, &n.to_le_bytes());
@@ -43,9 +70,9 @@ fn new_id(place: &[u32], text: &str, taken: &HashSet<String>) -> String {
     fnv(&mut h, text.as_bytes());
     loop {
         fnv(&mut h, b"+");
-        let id = format!("{:08X}", (h as u32) % (ID_LIMIT - 1) + 1);
-        if !taken.contains(&id) {
-            return id;
+        let id = (h as u32) % (ID_LIMIT - 1) + 1;
+        if taken.insert(id) {
+            return format!("{id:08X}");
         }
     }
 }
@@ -189,48 +216,49 @@ impl WordView {
     /// any still missing. Ids aren't content: this changes nothing undo or a shared copy sees.
     pub fn assign_para_ids(&mut self) {
         let Body::Flow { blocks } = &mut self.doc.body else { return };
-        let mut taken: HashSet<String> = HashSet::new();
-        let mut missing = 0usize;
-        for_each_para(blocks, &mut |p| match para_id(p) {
-            Some(id) if taken.insert(id.to_string()) => {}
-            _ => missing += 1,
+        let mut taken = Ids::default();
+        let mut other = HashSet::new();
+        let mut repair = Vec::new();
+        let mut index = 0u32;
+        for_each_para_ref(blocks, &mut |p| {
+            index += 1;
+            let unique = para_id(p).is_some_and(|id| match generated_id(id) {
+                Some(n) => taken.insert(n),
+                None => other.insert(id),
+            });
+            if !unique {
+                repair.push(index);
+            }
         });
-        if missing == 0 {
+        if repair.is_empty() {
             return;
         }
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut index: u32 = 0;
+        let mut repair = repair.into_iter().peekable();
+        index = 0;
         for_each_para(blocks, &mut |p| {
             index += 1;
-            if let Some(id) = para_id(p) {
-                if seen.insert(id.to_string()) {
-                    return;
-                }
+            if repair.next_if_eq(&index).is_some() {
+                let id = new_id(&[index], &id_text(p), &mut taken);
+                set_id(p, &id);
             }
-            let id = new_id(&[index], &text::flat(p).text, &taken);
-            taken.insert(id.clone());
-            seen.insert(id.clone());
-            set_id(p, &id);
         });
     }
 
     /// Gives each paragraph an edit put in the body (`splices`, already applied) an id, in the
     /// document and in the edit, before the edit goes into undo and to the others when shared.
     pub(super) fn give_new_paragraphs_ids(&mut self, splices: &mut [office_engine::edit::Splice]) {
-        let lacks = |b: &Block| {
-            let mut any = false;
-            let mut b = b.clone();
-            for_each_para(std::slice::from_mut(&mut b), &mut |p| any |= para_id(p).is_none());
-            any
-        };
-        if !splices.iter().any(|s| s.inserted.iter().any(lacks)) {
+        if !splices.iter().any(|s| {
+            let mut missing = false;
+            for_each_para_ref(&s.inserted, &mut |p| missing |= para_id(p).is_none());
+            missing
+        }) {
             return;
         }
         let Body::Flow { blocks } = &mut self.doc.body else { return };
-        let mut taken: HashSet<String> = HashSet::new();
-        for_each_para(blocks, &mut |p| {
-            if let Some(id) = para_id(p) {
-                taken.insert(id.to_string());
+        let mut taken = Ids::with_capacity_and_hasher(blocks.len(), office_engine::FxBuildHasher);
+        for_each_para_ref(blocks, &mut |p| {
+            if let Some(id) = para_id(p).and_then(generated_id) {
+                taken.insert(id);
             }
         });
         for s in splices.iter_mut() {
@@ -363,20 +391,19 @@ impl WordView {
 
 /// Gives paragraphs in `b`, put in at `path` of the body `blocks`, ids: the one the body's
 /// paragraph there already has, or a new one, set on both.
-fn give_ids(b: &mut Block, path: Vec<u32>, blocks: &mut Vec<Block>, taken: &mut HashSet<String>) {
+fn give_ids(b: &mut Block, path: Vec<u32>, blocks: &mut Vec<Block>, taken: &mut Ids) {
     match b {
         Block::Paragraph(p) if para_id(p).is_none() => {
-            let text = text::flat(p).text;
-            let there = pos::para_mut(blocks, &Path(path.clone())).filter(|d| text::flat(d).text == text);
-            let id = match there.as_ref().and_then(|d| para_id(d)) {
-                Some(id) => id.to_string(),
-                None => new_id(&path, &text, taken),
-            };
-            taken.insert(id.clone());
+            let path = Path(path);
+            let text = id_text(p);
+            let there = pos::para_mut(blocks, &path).filter(|d| id_text(d) == text);
+            if let Some(id) = there.as_deref().and_then(para_id) {
+                set_id(p, id);
+                return;
+            }
+            let id = new_id(&path.0, &text, taken);
             if let Some(d) = there {
-                if para_id(d).is_none() {
-                    set_id(d, &id);
-                }
+                set_id(d, &id);
             }
             set_id(p, &id);
         }
@@ -392,6 +419,22 @@ fn give_ids(b: &mut Block, path: Vec<u32>, blocks: &mut Vec<Block>, taken: &mut 
             }
         }
         _ => {}
+    }
+}
+
+fn for_each_para_ref<'a>(blocks: &'a [Block], f: &mut dyn FnMut(&'a Paragraph)) {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => f(p),
+            Block::Table(t) => {
+                for row in &t.rows {
+                    for cell in &row.cells {
+                        for_each_para_ref(&cell.blocks, f);
+                    }
+                }
+            }
+            Block::Raw { .. } => {}
+        }
     }
 }
 
@@ -444,6 +487,54 @@ mod tests {
         v.insert_text("June");
         let second = v.save().unwrap();
         (v, first, second, id)
+    }
+
+    #[test]
+    fn imported_ids_compare_exactly_and_reserve_later_ids_before_repair() {
+        let mut v = WordView::blank(false);
+        let tagged = |text: &str, id: &str| {
+            let mut p = Paragraph::text(text);
+            set_id(&mut p, id);
+            Block::Paragraph(p)
+        };
+        *v.blocks_mut(StoryId::Body) = vec![
+            Block::Paragraph(Paragraph::text("Hello")),
+            tagged("later", "76E2B52F"),
+            tagged("first", "custom"),
+            tagged("dupe", "custom"),
+            tagged("lowercase", "76e2b52f"),
+            tagged("again", "76E2B52F"),
+        ];
+        v.assign_para_ids();
+        let ids: Vec<_> = v.paragraph_states().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(&ids[..5], &["03399934", "76E2B52F", "custom", "3D61FDF4", "76e2b52f"]);
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 6);
+        assert!(generated_id(&ids[5]).is_some());
+    }
+
+    #[test]
+    fn nested_insert_reserves_existing_ids_and_reuses_the_body_id() {
+        use office_core::model::{Cell, Row, Table};
+        let wrap = |b| {
+            Block::Table(Table {
+                rows: vec![Row { cells: vec![Cell { blocks: vec![b], ..Default::default() }], ..Default::default() }],
+                ..Default::default()
+            })
+        };
+        let mut v = WordView::open(&doc_bytes(&["one", "two", "three"])).unwrap();
+        let blocks = v.blocks_mut(StoryId::Body);
+        for (i, id) in ["4CFA504C", "other", "4dfa504c"].iter().enumerate() {
+            set_id(pos::para_mut(blocks, &Path::top(i as u32)).unwrap(), id);
+        }
+        let table = wrap(wrap(Block::Paragraph(Paragraph::text("inside"))));
+        let mut splice = edit::replace(blocks, &[], 3, 0, vec![table]);
+        let mut repeat = splice.clone();
+        for s in [&mut splice, &mut repeat] {
+            v.give_new_paragraphs_ids(std::slice::from_mut(s));
+            let nested = Path(vec![0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(para_id(pos::para(&s.inserted, &nested).unwrap()), Some("4D569322"));
+            assert_eq!(v.para_path("4D569322"), Some(Path(vec![3, 0, 0, 0, 0, 0, 0])));
+        }
     }
 
     #[test]
