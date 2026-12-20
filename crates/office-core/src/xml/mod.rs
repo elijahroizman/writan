@@ -503,22 +503,31 @@ impl Element {
     }
 
     fn same_content_in(&self, other: &Element, preserve_a: bool, preserve_b: bool) -> bool {
-        fn key(a: &Attr) -> (String, &str, &str) {
-            // Declarations by what they declare; other attributes by namespace.
-            let space = if a.is_ns_decl() {
-                format!("xmlns:{}", a.qname())
-            } else {
-                a.ns.as_deref().map(|n| ns::canonical(n).to_string()).unwrap_or_default()
-            };
-            (space, a.local.as_str(), a.value.as_str())
+        fn key(a: &Attr) -> (bool, Option<&str>, &str, &str) {
+            // Declarations name a prefix. Other attributes use the resolved namespace.
+            let decl = a.is_ns_decl();
+            let space = if decl { a.prefix.as_deref() } else { a.ns.as_deref().map(ns::canonical) };
+            (decl, space, &a.local, &a.value)
         }
-        fn sorted(e: &Element) -> Vec<(String, &str, &str)> {
-            let mut a: Vec<_> = e.attrs.iter().map(key).collect();
-            a.sort();
-            a
+        fn sorted(attrs: &[Attr]) -> Vec<(bool, Option<&str>, &str, &str)> {
+            let mut attrs: Vec<_> = attrs.iter().map(key).collect();
+            attrs.sort_unstable();
+            attrs
         }
-        if self.local != other.local || !same_ns(&self.ns, &other.ns) || sorted(self) != sorted(other) {
+        if self.attrs.len() != other.attrs.len() || self.local != other.local || !same_ns(&self.ns, &other.ns) {
             return false;
+        }
+        // Skip matching attributes. A changed value usually has no match later in the tag.
+        for (i, (a, b)) in self.attrs.iter().zip(&other.attrs).enumerate() {
+            let wanted = key(a);
+            if wanted != key(b) {
+                if !other.attrs[i + 1..].iter().any(|candidate| key(candidate) == wanted)
+                    || sorted(&self.attrs[i..]) != sorted(&other.attrs[i..])
+                {
+                    return false;
+                }
+                break;
+            }
         }
         let preserve = |e: &Element, inherited| match e.attr_ns(ns::XML, "space") {
             Some("preserve") => true,
