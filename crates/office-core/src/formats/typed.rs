@@ -5,7 +5,25 @@
 
 use super::xlsx::dates::{self, DateSystem, DateTime};
 
-/// A number as typed: `1,234.5`, `-3`, `+3`, `12%`, `$9.99`, `(4)`.
+/// Characters that group thousands besides a comma: a space, a no-break space, a narrow
+/// no-break space (as French writes `1 240,00`) and a thin space.
+pub const SPACES: [char; 4] = [' ', '\u{a0}', '\u{202f}', '\u{2009}'];
+
+/// The currency signs an amount can have before or after it.
+pub const CURRENCIES: [char; 3] = ['$', '€', '£'];
+
+/// `t` without a currency sign after it (`12,50 €`, `12.50$`), and the sign.
+pub fn currency_after(t: &str) -> (&str, Option<char>) {
+    match t.chars().next_back().filter(|c| CURRENCIES.contains(c)) {
+        Some(c) => {
+            let rest = &t[..t.len() - c.len_utf8()];
+            (rest.strip_suffix(SPACES).unwrap_or(rest), Some(c))
+        }
+        None => (t, None),
+    }
+}
+
+/// A number as typed: `1,234.5`, `1 234.5`, `-3`, `+3`, `12%`, `$9.99`, `9.99 $`, `(4)`.
 pub fn parse_number(s: &str) -> Option<f64> {
     let mut t = s.trim();
     let mut sign = 1.0;
@@ -27,34 +45,40 @@ pub fn parse_number(s: &str) -> Option<f64> {
         }
         t = rest;
     }
-    let t = t.trim_start_matches(['$', '€', '£']);
+    let before = t.starts_with(CURRENCIES);
+    let (t, after) = currency_after(t.trim_start_matches(CURRENCIES));
+    if before && after.is_some() {
+        return None;
+    }
     let (t, pct) = match t.strip_suffix('%') {
         Some(x) => (x, true),
         None => (t, false),
     };
     if t.is_empty()
-        || !t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | 'e' | 'E' | '+' | '-'))
+        || !t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | 'e' | 'E' | '+' | '-') || SPACES.contains(&c))
         || !t.chars().next()?.is_ascii_digit() && !t.starts_with('.')
     {
         return None;
     }
-    // Thousands separators only between groups of three in the integer part (never after `.`).
-    let n: f64 = if t.contains(',') {
-        let (int, frac) = t.split_once('.').unwrap_or((t, ""));
-        let mut groups = int.split(',');
-        let first = groups.next()?;
-        if frac.contains(',') || first.is_empty() || first.len() > 3 || groups.any(|g| g.len() != 3) || t.len() > 64 {
-            return None;
+    // Thousands separators, one kind, only between groups of three in the integer part.
+    let (int, frac) = t.split_once('.').unwrap_or((t, ""));
+    let n: f64 = match int.chars().find(|&c| c == ',' || SPACES.contains(&c)) {
+        Some(sep) => {
+            let mut groups = int.split(sep);
+            let first = groups.next()?;
+            let grouped = first.len() <= 3 && groups.all(|g| g.len() == 3) && int.chars().all(|c| c == sep || c.is_ascii_digit());
+            if !grouped || first.is_empty() || frac.contains(|c: char| c == ',' || SPACES.contains(&c)) || t.len() > 64 {
+                return None;
+            }
+            let mut digits = [0u8; 64];
+            let mut len = 0;
+            for c in t.chars().filter(|&c| c != sep) {
+                digits[len] = c as u8;
+                len += 1;
+            }
+            std::str::from_utf8(&digits[..len]).ok()?.parse().ok()?
         }
-        let mut digits = [0u8; 64];
-        let mut len = 0;
-        for b in t.bytes().filter(|&b| b != b',') {
-            digits[len] = b;
-            len += 1;
-        }
-        std::str::from_utf8(&digits[..len]).ok()?.parse().ok()?
-    } else {
-        t.parse().ok()?
+        None => t.parse().ok()?,
     };
     let out = sign * if pct { n / 100.0 } else { n };
     out.is_finite().then_some(out)
@@ -67,10 +91,14 @@ pub fn number_format(s: &str) -> Option<&'static str> {
     if s.ends_with('%') {
         return Some("0%");
     }
-    match s.trim_start_matches(['-', '+', '(']).chars().next()? {
-        '€' => Some("\"€\"#,##0.00"),
-        '£' => Some("\"£\"#,##0.00"),
-        '$' => Some("\"$\"#,##0.00"),
+    let amount = s.trim_start_matches(['-', '+', '(']).trim_end_matches(')');
+    match (amount.chars().next()?, currency_after(amount).1) {
+        ('€', _) => Some("\"€\"#,##0.00"),
+        ('£', _) => Some("\"£\"#,##0.00"),
+        ('$', _) => Some("\"$\"#,##0.00"),
+        (_, Some('€')) => Some("#,##0.00\" €\""),
+        (_, Some('£')) => Some("#,##0.00\" £\""),
+        (_, Some('$')) => Some("#,##0.00\" $\""),
         _ => None,
     }
 }
@@ -163,6 +191,21 @@ mod tests {
         assert_eq!(parse_number("(-4)"), None);
         assert_eq!(parse_number("+-4"), None);
         assert_eq!(parse_number("555-123-4567"), None);
+        assert_eq!(parse_number("12.50 $"), Some(12.5));
+        assert_eq!(parse_number("-62.30€"), Some(-62.3));
+        assert_eq!(parse_number("(4 €)"), Some(-4.0));
+        assert_eq!(parse_number("1 240.00"), Some(1240.0));
+        assert_eq!(parse_number("1\u{a0}240\u{a0}000.5"), Some(1240000.5));
+        assert_eq!(parse_number("-1\u{202f}240.00 €"), Some(-1240.0));
+        assert_eq!(parse_number("1\u{2009}240"), Some(1240.0));
+        assert_eq!(parse_number("$12 €"), None, "two signs");
+        assert_eq!(parse_number("1 2"), None);
+        assert_eq!(parse_number("1 240,000.5"), None, "two kinds of separator");
+        assert_eq!(parse_number("1,240 000"), None);
+        assert_eq!(parse_number("1240. 5"), None);
+        assert_eq!(parse_number("12 apples"), None);
+        assert_eq!(number_format("-62.30 €"), Some("#,##0.00\" €\""));
+        assert_eq!(number_format("(4$)"), Some("#,##0.00\" $\""));
         assert_eq!(number_format("-$4.00"), Some("\"$\"#,##0.00"));
         assert_eq!(number_format("+€4"), Some("\"€\"#,##0.00"));
         assert_eq!(number_format("4.00"), None);

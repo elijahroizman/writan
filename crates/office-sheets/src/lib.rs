@@ -208,6 +208,22 @@ fn format_csv_fields(doc: &mut Document) {
     }
 }
 
+/// A workbook as CSV ([`office_core::formats::csv::write`]), with numbers formatted as dates
+/// written as the dates they show (`3/16/2026`), as Excel saves them, not as day numbers.
+pub fn write_csv(doc: &Document) -> Result<Vec<u8>> {
+    let excel = excel(doc);
+    let system = excel.map(|x| x.date_system).unwrap_or_default();
+    let mut date_formats: HashMap<u32, Option<String>> = HashMap::new();
+    office_core::formats::csv::write_with(doc, &mut |cell| {
+        let (excel, style) = (excel?, cell.style?);
+        let code = date_formats
+            .entry(style)
+            .or_insert_with(|| Some(excel.styles.format(style).number_format).filter(|code| numfmt::is_date_format(code)))
+            .as_deref()?;
+        Some(numfmt::format(&cell.value, code, system).text)
+    })
+}
+
 /// The hidden, sheet-scoped name that holds a sheet's size (rows and columns) as `{500,52}`.
 /// Excel keeps names it doesn't use, and a constant needs nothing changed when the sheet is renamed.
 pub const SIZE_NAME: &str = "Writan.SheetSize";
