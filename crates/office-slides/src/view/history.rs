@@ -3,8 +3,14 @@
 //! (`ppt/slides/slide3.xml`), which is its id here and in shared documents: saving keeps a
 //! slide in its part. A new slide has no part until it's saved.
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use office_core::formats::common::names_parts;
+use office_core::formats::pptx::read_single_slide;
 use office_core::model::{Frame, FrameContent, Origin, Slide};
+use office_core::Document;
+use office_engine::Fnv;
 
 use super::commands::{for_each_origin, for_each_picture, strip_raw_rel_attrs};
 use super::SlidesView;
@@ -21,11 +27,34 @@ pub enum RestoreError {
     HasParts,
 }
 
-fn fnv(h: &mut u64, bytes: &[u8]) {
-    for b in bytes {
-        *h ^= *b as u64;
-        *h = h.wrapping_mul(0x100_0000_01b3);
+fn any_picture(f: &Frame, test: &impl Fn(&str) -> bool) -> bool {
+    match &f.content {
+        FrameContent::Picture { image } => test(&image.media),
+        FrameContent::Group { frames } => frames.iter().any(|f| any_picture(f, test)),
+        _ => false,
     }
+}
+
+/// Keep the original JSON byte sequence, but feed it straight to the hash. A saved slide
+/// is ours to edit. A live slide only needs a copy if a picture id has to be replaced.
+fn hash_slide(mut slide: Cow<'_, Slide>, media: impl Fn(&str) -> Option<Arc<[u8]>>) -> u64 {
+    if slide.frames.iter().any(|f| any_picture(f, &|_| true)) {
+        for f in &mut slide.to_mut().frames {
+            for_each_picture(f, &mut |image| {
+                let mut h = Fnv::default();
+                if let Some(bytes) = media(&image.media) {
+                    h.write_bytes(&bytes);
+                }
+                image.media = format!("{:016x}", h.0);
+            });
+        }
+    }
+    let mut h = Fnv::default();
+    let value = (&slide.name, slide.hidden, &slide.layout, &slide.frames);
+    if serde_json::to_writer(&mut h, &value).is_err() {
+        return Fnv::default().0;
+    }
+    h.0
 }
 
 /// Whether a frame is something the model keeps as markup that names other parts.
@@ -40,90 +69,75 @@ fn names_other_parts(f: &Frame) -> bool {
 impl SlidesView {
     /// The slide with id `part`, by index.
     pub fn slide_index(&self, part: &str) -> Option<usize> {
-        (0..self.slides().len()).find(|&i| self.slide_id(i).as_deref() == Some(part))
+        self.slides().iter().enumerate().position(|(i, slide)| match slide.part.as_deref() {
+            Some(id) => id == part,
+            None => self.slide_id(i).as_deref() == Some(part),
+        })
     }
 
     /// What slide `part` shows, as a number: equal for slides that look the same. Pictures count
     /// by their bytes, which saving can move.
     pub fn slide_hash(&self, part: &str) -> Option<u64> {
         let slide = &self.slides()[self.slide_index(part)?];
-        let mut frames = slide.frames.clone();
-        for f in &mut frames {
-            for_each_picture(f, &mut |image| {
-                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-                if let Some(bytes) = self.media(&image.media) {
-                    fnv(&mut h, &bytes);
-                }
-                image.media = format!("{h:016x}");
-            });
-        }
-        let json = serde_json::to_string(&(&slide.name, slide.hidden, &slide.layout, &frames)).unwrap_or_default();
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        fnv(&mut h, json.as_bytes());
-        Some(h)
+        Some(hash_slide(Cow::Borrowed(slide), |id| self.media(id)))
     }
 
-    /// Whether frame `here` shows the same picture bytes as frame `there` of `other`: a picture
-    /// can change under the same name.
-    fn same_pictures(&self, here: &Frame, other: &SlidesView, there: &Frame) -> bool {
-        let (mut a, mut b) = (here.clone(), there.clone());
-        let mut mine = Vec::new();
-        let mut theirs = Vec::new();
-        for_each_picture(&mut a, &mut |image| mine.push(self.media(&image.media)));
-        for_each_picture(&mut b, &mut |image| theirs.push(other.media(&image.media)));
-        mine == theirs
+    /// The frames already compare equal, so each picture has the same id in both documents.
+    fn same_pictures(&self, frame: &Frame, other: &Document) -> bool {
+        !any_picture(frame, &|id| self.media(id) != other.media_bytes(id).ok())
     }
 
     /// Puts slide `part` back as it is in the PowerPoint file `version`, leaving the other slides
     /// as they are. It's one change, which undo takes back. Returns whether anything changed.
     pub fn restore_slide(&mut self, version: &[u8], part: &str) -> Result<bool, RestoreError> {
-        let old_view = SlidesView::open(version).map_err(|_| RestoreError::NotInVersion)?;
-        let old: Slide = old_view.slide_index(part).map(|i| old_view.slides()[i].clone()).ok_or(RestoreError::NotInVersion)?;
+        let (mut old, media) =
+            read_single_slide(version, part).map_err(|_| RestoreError::NotInVersion)?.ok_or(RestoreError::NotInVersion)?;
         let index = self.slide_index(part).ok_or(RestoreError::NotInDocument)?;
-        let now = self.slides()[index].clone();
-        let mut frames = Vec::with_capacity(old.frames.len());
-        for f in &old.frames {
+        for f in &mut old.frames {
             // A frame as it is now keeps its markup, if its pictures are the same pictures too.
-            if let Some(same) = now.frames.iter().find(|c| c.id == f.id && *c == f && self.same_pictures(c, &old_view, f)) {
-                frames.push(same.clone());
+            if let Some(same) = self.slides()[index].frames.iter().find(|c| c.id == f.id && *c == f && self.same_pictures(c, &media)) {
+                *f = same.clone();
                 continue;
             }
             if names_other_parts(f) {
                 return Err(RestoreError::HasParts);
             }
-            let mut f = f.clone();
             // Markup that points into the version's file can't come; the model is written anew.
-            for_each_origin(&mut f, &mut |o: &mut Origin| {
+            for_each_origin(f, &mut |o: &mut Origin| {
                 if o.get().is_some_and(names_parts) {
                     *o = Origin::default();
                 }
             });
-            strip_raw_rel_attrs(&mut f);
+            strip_raw_rel_attrs(f);
             let mut missing = false;
-            for_each_picture(&mut f, &mut |image| {
-                let there = old_view.media(&image.media);
+            for_each_picture(f, &mut |image| {
+                let there = media.media_bytes(&image.media).ok();
                 // Only a picture the presentation lists can be written; a part left in the
                 // package by a deleted picture can't.
                 if there.is_some() && self.doc.media_bytes(&image.media).ok() == there {
                     return;
                 }
-                match (there, old_view.media_type(&image.media)) {
-                    (Some(bytes), Some(kind)) => image.media = self.add_media(&kind, bytes),
+                match (there, media.media(&image.media)) {
+                    (Some(bytes), Some(item)) => image.media = self.add_media(&item.content_type, bytes),
                     _ => missing = true,
                 }
             });
             if missing {
                 return Err(RestoreError::HasParts);
             }
-            frames.push(f);
         }
-        let layout = old.layout.clone().filter(|l| self.doc.package.as_ref().is_some_and(|p| p.has(l))).or(now.layout.clone());
-        let mut after = now.clone();
-        after.frames = frames;
-        after.name = old.name.clone();
-        after.hidden = old.hidden;
-        after.layout = layout;
-        if after == now {
+        let now = &self.slides()[index];
+        let after = Slide {
+            frames: old.frames,
+            name: old.name,
+            hidden: old.hidden,
+            layout: old.layout.filter(|l| self.doc.package.as_ref().is_some_and(|p| p.has(l))).or_else(|| now.layout.clone()),
+            part: now.part.clone(),
+            relationship_source: now.relationship_source.clone(),
+            origin: now.origin.clone(),
+            read_as: now.read_as,
+        };
+        if &after == now {
             return Ok(false);
         }
         if self.sel.active == index {
@@ -137,7 +151,7 @@ impl SlidesView {
 
 /// `slide_hash` for slide `part` of the PowerPoint file `bytes`, or `None` if it hasn't got it.
 pub fn slide_state(bytes: &[u8], part: &str) -> office_core::Result<Option<u64>> {
-    Ok(SlidesView::open(bytes)?.slide_hash(part))
+    Ok(read_single_slide(bytes, part)?.map(|(slide, media)| hash_slide(Cow::Owned(slide), |id| media.media_bytes(id).ok())))
 }
 
 #[cfg(test)]
@@ -185,6 +199,163 @@ mod tests {
         v.move_caret(&mut host, "docEnd", false);
         v.insert_text(text);
         v.end_edit();
+    }
+
+    // The original history format hashed a JSON string after replacing each media path.
+    fn original_hash(view: &SlidesView, slide: &Slide) -> u64 {
+        let mut frames = slide.frames.clone();
+        for frame in &mut frames {
+            for_each_picture(frame, &mut |image| {
+                let mut h = Fnv::default();
+                h.write_bytes(&view.media(&image.media).unwrap_or_default());
+                image.media = format!("{:016x}", h.0);
+            });
+        }
+        let mut h = Fnv::default();
+        h.write_bytes(serde_json::to_string(&(&slide.name, slide.hidden, &slide.layout, frames)).unwrap().as_bytes());
+        h.0
+    }
+
+    fn check_version(bytes: &[u8]) {
+        let mut full = SlidesView::open(bytes).unwrap();
+        assert!(!full.slides().is_empty());
+        for index in 0..full.slides().len() {
+            let part = full.slide_id(index).unwrap();
+            let expected = &full.slides()[index];
+            let (slide, media) = read_single_slide(bytes, &part).unwrap().unwrap();
+            assert_eq!(&slide, expected);
+            // Equality ignores both the original markup and the fingerprint.
+            let origins = |s: &Slide| office_core::model::wire::collect(|| serde_json::to_vec(s).unwrap()).1;
+            assert_eq!(origins(&slide), origins(expected));
+            assert_eq!(slide.untouched(), expected.untouched());
+            for item in &media.media {
+                assert_eq!(media.media_bytes(&item.id).unwrap(), full.media(&item.id).unwrap());
+                assert_eq!(item.content_type, full.media_type(&item.id).unwrap());
+            }
+            let hash = Some(original_hash(&full, expected));
+            assert_eq!(full.slide_hash(&part), hash);
+            assert_eq!(slide_state(bytes, &part).unwrap(), hash);
+            assert_eq!(full.restore_slide(bytes, &part), Ok(false));
+            full.toggle_hidden(&[index]);
+            assert_ne!(full.slide_hash(&part), hash);
+            assert_eq!(full.restore_slide(bytes, &part), Ok(true));
+            assert_eq!(full.slide_hash(&part), hash);
+        }
+    }
+
+    #[test]
+    fn history_matches_the_full_reader_on_saved_presentations() {
+        for bytes in [
+            &include_bytes!("../../../office-core/src/formats/test_data/merged.pptx")[..],
+            include_bytes!("../../../office-core/src/formats/test_data/poi-SmartArt.pptx"),
+            include_bytes!("../../../office-core/src/formats/test_data/poi-SmartArt-srgb-valid.pptx"),
+            include_bytes!("../../../office-core/src/formats/test_data/tidewell-crop-order.pptx"),
+            include_bytes!("../../assets/themes/Meridian.pptx"),
+        ] {
+            check_version(bytes);
+        }
+    }
+
+    #[test]
+    fn restored_placeholders_inherit_the_saved_layout() {
+        let bytes = include_bytes!("../../assets/themes/Meridian.pptx");
+        let mut view = SlidesView::open(bytes).unwrap();
+        let slide = &view.slides()[0];
+        let part = view.slide_id(0).unwrap();
+        let layout = slide.layout.clone().unwrap();
+        let placeholder = slide.frames.iter().position(|f| f.placeholder.is_some()).unwrap();
+        let resolved = crate::resolve(&view.doc, slide, &slide.frames[placeholder]);
+        assert!(resolved.xfrm.is_some());
+        view.slides_mut()[0].layout = None;
+        assert_eq!(view.restore_slide(bytes, &part), Ok(true));
+        let restored = &view.slides()[0];
+        assert_eq!(restored.layout.as_ref(), Some(&layout));
+        assert_eq!(crate::resolve(&view.doc, restored, &restored.frames[placeholder]), resolved);
+    }
+
+    #[test]
+    fn a_hidden_named_slide_restores_its_grouped_picture_and_table() {
+        let mut v = SlidesView::open(&deck(&["First", "Second"])).unwrap();
+        v.set_active(1);
+        let picture = v.insert_image(PNG, "image/png", 10.0, 10.0, "Dot");
+        v.select_frames(vec![2, picture]);
+        v.group(&mut FixedMeasurer::default());
+        v.insert_table(2, 3);
+        v.toggle_hidden(&[1]);
+        v.slides_mut()[1].name = Some("Hidden".into());
+        let version = v.save().unwrap();
+        check_version(&version);
+        let part = v.slide_id(1).unwrap();
+        let mut current = SlidesView::open(&deck(&["Updated", "Changed"])).unwrap();
+        let other = current.slide_hash(&current.slide_id(0).unwrap());
+        assert_eq!(current.restore_slide(&version, &part), Ok(true));
+        let slide = &current.slides()[1];
+        assert!(slide.hidden);
+        assert_eq!(slide.name.as_deref(), Some("Hidden"));
+        assert!(slide.frames.iter().any(|f| matches!(f.content, FrameContent::Table { .. })));
+        assert!(slide
+            .frames
+            .iter()
+            .any(|f| matches!(f.content, FrameContent::Group { .. }) && any_picture(f, &|id| current.media(id).as_deref() == Some(PNG))));
+        assert_eq!(current.slide_hash(&part), slide_state(&version, &part).unwrap());
+        assert_eq!(current.slide_hash(&current.slide_id(0).unwrap()), other);
+    }
+
+    #[test]
+    fn only_listed_slides_are_read_and_only_when_requested() {
+        let bytes = deck(&["First", "Second"]);
+        let mut view = SlidesView::open(&bytes).unwrap();
+        let first = view.slide_id(0).unwrap();
+        let second = view.slide_id(1).unwrap();
+        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+        pkg.replace(&first, b"<broken".to_vec()).unwrap();
+        let broken = pkg.to_bytes().unwrap();
+        assert!(SlidesView::open(&broken).is_err());
+        assert!(slide_state(&broken, &first).is_err());
+        assert_eq!(slide_state(&broken, &second).unwrap(), view.slide_hash(&second));
+        type_into(&mut view, 1, " changed");
+        assert_eq!(view.restore_slide(&broken, &second), Ok(true));
+        assert_eq!(view.slide_hash(&second), slide_state(&bytes, &second).unwrap());
+
+        // Keep the broken part and its relationship, but remove the presentation's slide list.
+        let main = pkg.main_part().unwrap();
+        let mut pres = pkg.xml(&main).unwrap();
+        pres.root.remove_children(office_core::xml::ns::P, "sldIdLst");
+        pkg.replace(&main, pres.to_bytes()).unwrap();
+        let empty = pkg.to_bytes().unwrap();
+        assert_eq!(slide_state(&empty, &first).unwrap(), None);
+        assert_eq!(view.restore_slide(&empty, &first), Err(RestoreError::NotInVersion));
+        view.delete_slides(&[0]);
+        assert_eq!(view.restore_slide(&bytes, &first), Err(RestoreError::NotInDocument));
+    }
+
+    #[test]
+    fn a_changed_chart_still_cannot_be_restored_across_packages() {
+        use office_core::xml::ns;
+
+        let bytes = deck(&["Chart"]);
+        let mut view = SlidesView::open(&bytes).unwrap();
+        let part = view.slide_id(0).unwrap();
+        let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+        let chart = "ppt/charts/chart1.xml";
+        pkg.put(
+            chart,
+            format!(r#"<c:chartSpace xmlns:c="{}"><c:chart/></c:chartSpace>"#, ns::C).into_bytes(),
+            office_core::formats::xlsx::chart::CHART_TYPE,
+        );
+        let rid = pkg.relate(&part, "chart", chart).unwrap();
+        let mut slide = pkg.xml(&part).unwrap();
+        let tree = slide.root.child_mut(ns::P, "cSld").unwrap().child_mut(ns::P, "spTree").unwrap();
+        tree.push(office_core::xml::parse_element(&format!(
+            r#"<p:graphicFrame xmlns:p="{}" xmlns:a="{}" xmlns:c="{}" xmlns:r="{}"><a:graphic><a:graphicData uri="{}"><c:chart r:id="{rid}"/></a:graphicData></a:graphic></p:graphicFrame>"#,
+            ns::P, ns::A, ns::C, ns::R, ns::C
+        )).unwrap());
+        pkg.replace(&part, slide.to_bytes()).unwrap();
+        let version = pkg.to_bytes().unwrap();
+        check_version(&version);
+        let before = view.slide_hash(&part);
+        assert_eq!(view.restore_slide(&version, &part), Err(RestoreError::HasParts));
+        assert_eq!(view.slide_hash(&part), before);
     }
 
     #[test]
@@ -249,6 +420,8 @@ mod tests {
         other[at] ^= 0x55;
         pkg.replace(&media, other).unwrap();
         let second = pkg.to_bytes().unwrap();
+        check_version(&first);
+        check_version(&second);
         assert_ne!(slide_state(&first, &part).unwrap(), slide_state(&second, &part).unwrap());
         let mut v = SlidesView::open(&second).unwrap();
         assert_eq!(v.restore_slide(&first, &part), Ok(true));

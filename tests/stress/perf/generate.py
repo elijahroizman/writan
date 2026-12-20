@@ -695,6 +695,47 @@ def build_large_deck(num_slides=120):
     return zipped(parts)
 
 
+def slide_history_versions():
+    # These versions share one deck. Only slide 84's title changes, beside a picture and table.
+    with zipfile.ZipFile(io.BytesIO(build_large_deck(90))) as deck:
+        parts = {name: deck.read(name) for name in deck.namelist()}
+
+    # Charts elsewhere in the deck should never be read to inspect slide 84.
+    chart = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+    frame = (
+        '<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="50" name="Sales"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>'
+        '<p:xfrm><a:off x="6172200" y="3886200"/><a:ext cx="5562600" cy="2590800"/></p:xfrm>'
+        f'<a:graphic><a:graphicData uri="{chart}"><c:chart xmlns:c="{chart}" r:id="rIdChart"/></a:graphicData></a:graphic></p:graphicFrame>'
+    )
+
+    def append_xml(part, closing, xml):
+        parts[part] = parts[part].replace(closing, xml.encode() + closing)
+
+    for s in range(5, 90, 10):
+        append_xml(f"ppt/slides/slide{s}.xml", b"</p:spTree>", frame)
+        append_xml(f"ppt/slides/_rels/slide{s}.xml.rels", b"</Relationships>",
+                   f'<Relationship Id="rIdChart" Type="{R}/chart" Target="../charts/chart{s}.xml"/>')
+        append_xml("[Content_Types].xml", b"</Types>",
+                   f'<Override PartName="/ppt/charts/chart{s}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>')
+        parts[f"ppt/charts/chart{s}.xml"] = (
+            f'{DECL}<c:chartSpace xmlns:c="{chart}"><c:chart><c:plotArea><c:pieChart><c:ser>'
+            '<c:idx val="0"/><c:order val="0"/><c:val><c:numLit><c:ptCount val="2"/>'
+            f'<c:pt idx="0"><c:v>{s}</c:v></c:pt><c:pt idx="1"><c:v>{100 - s}</c:v></c:pt>'
+            '</c:numLit></c:val></c:ser></c:pieChart></c:plotArea></c:chart></c:chartSpace>'
+        )
+
+    part = "ppt/slides/slide84.xml"
+    original = parts[part]
+    for version in range(4):
+        parts[part] = original.replace(b"Operational Review", f"Operational Review v{version}".encode())
+        yield zipped(parts.items())
+
+
+for version, data in enumerate(slide_history_versions()):
+    with open(os.path.join(out, f"slide-history-{version}.pptx"), "wb") as f:
+        f.write(data)
+
+
 with open(os.path.join(out, "large-deck.pptx"), "wb") as f:
     f.write(build_large_deck(120))
 with open(os.path.join(out, "normal-deck.pptx"), "wb") as f:

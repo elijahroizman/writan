@@ -10,33 +10,61 @@ use crate::Result;
 
 const TABLE_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/table";
 
-pub fn read(pkg: Package) -> Result<Document> {
+fn presentation(pkg: &Package) -> Result<(Element, PartRels<'_>)> {
     let main = pkg.main_part()?;
     let pres = pkg.xml(&main)?;
     expect_root(&pres.root, &main, ns::P, "presentation")?;
-    let rels = PartRels::new(&pkg, &main)?;
+    Ok((pres.root, PartRels::new(pkg, &main)?))
+}
+
+fn slide_parts<'a>(pres: &'a Element, rels: &'a PartRels<'_>) -> impl Iterator<Item = String> + 'a {
+    pres.child(ns::P, "sldIdLst")
+        .into_iter()
+        .flat_map(|l| l.children_named(ns::P, "sldId"))
+        .filter_map(|s| rels.part(rel_attr(s, "id")?))
+        .filter(|p| rels.pkg.has(p))
+}
+
+/// Reads one saved slide and its media for version history. The media document owns the
+/// package so picture bytes can be read on demand. A slide only stores its layout path.
+/// The view resolves the layout, master and theme when drawing, outside the slide model.
+pub fn read_single_slide(bytes: &[u8], part: &str) -> Result<Option<(Slide, Document)>> {
+    let pkg = Package::read(bytes)?;
+    crate::expect_kind::<crate::Pptx>(crate::package_kind(&pkg)?)?;
+    let (pres, rels) = presentation(&pkg)?;
+    // A deleted slide may still have both a part and a relationship in the package.
+    if !slide_parts(&pres, &rels).any(|p| p == part) {
+        return Ok(None);
+    }
+    let mut media = Document::new(Kind::Slides);
+    let slide = read_slide(&pkg, part, &mut media)?;
+    media.package = Some(pkg);
+    Ok(Some((slide, media)))
+}
+
+pub fn read(pkg: Package) -> Result<Document> {
+    let (pres, rels) = presentation(&pkg)?;
     let mut doc = Document::new(Kind::Slides);
     doc.properties = Properties::read(&pkg)?;
 
     // The first master's theme: what new slides, and slides on that master, are drawn with.
-    let master = pres.root.path(ns::P, &["sldMasterIdLst", "sldMasterId"]).and_then(|m| rel_attr(m, "id")).and_then(|id| rels.part(id));
+    let master = pres.path(ns::P, &["sldMasterIdLst", "sldMasterId"]).and_then(|m| rel_attr(m, "id")).and_then(|id| rels.part(id));
     doc.theme = match master {
         Some(m) if pkg.has(&m) => read_theme(&pkg, &m)?,
         _ => None,
     };
 
-    let size = pres.root.child(ns::P, "sldSz").map(|s| {
+    let size = pres.child(ns::P, "sldSz").map(|s| {
         let n = |k: &str| s.attr(k).and_then(|v| v.parse().ok()).map(Emu);
         SlideSize { width: n("cx").unwrap_or(SlideSize::default().width), height: n("cy").unwrap_or(SlideSize::default().height) }
     });
 
     let mut slides = Vec::new();
-    for sld in pres.root.path(ns::P, &["sldIdLst"]).into_iter().flat_map(|l| l.children_named(ns::P, "sldId")) {
-        let Some(part) = rel_attr(sld, "id").and_then(|id| rels.part(id)).filter(|p| pkg.has(p)) else { continue };
+    for part in slide_parts(&pres, &rels) {
         slides.push(read_slide(&pkg, &part, &mut doc)?);
     }
     doc.body = Body::Slides { size: size.unwrap_or_default(), slides };
-    doc.origin = shell(&pres.root, |_| false);
+    doc.origin = shell(&pres, |_| false);
     doc.package = Some(pkg);
     Ok(doc)
 }
