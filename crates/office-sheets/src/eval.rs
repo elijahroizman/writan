@@ -753,15 +753,79 @@ pub(crate) fn wildcard(pattern: &str, s: &str) -> bool {
     matched[s.len()]
 }
 
-fn round_to(n: f64, digits: i32, how: fn(f64) -> f64) -> f64 {
-    let f = 10f64.powi(digits);
-    // Excel rounds what it shows: 2.675 to 2 places is 2.68, though 2.675 is a hair under.
-    let scaled = (n * f * 1e9).round() / 1e9;
-    how(scaled) / f
+/// Which way rounding goes.
+#[derive(Clone, Copy, PartialEq)]
+enum Rounding {
+    /// Half away from zero: ROUND.
+    Half,
+    /// Away from zero: ROUNDUP.
+    Up,
+    /// Toward zero: ROUNDDOWN and TRUNC.
+    Down,
 }
 
-fn round_half_away(x: f64) -> f64 {
-    x.signum() * (x.abs() + 0.5).floor()
+/// `|x|` as Excel holds it, to 15 significant digits: `m` times 10 to the `-k`, `m` a 15-digit
+/// whole number. `None` for 0 and for numbers too large or small to scale exactly.
+fn digits15(x: f64) -> Option<(u64, i32)> {
+    let x = x.abs();
+    if x == 0.0 || !x.is_finite() {
+        return None;
+    }
+    let mut k = 14 - x.log10().floor() as i32;
+    for _ in 0..2 {
+        // Powers of ten up to 1e22 are exact, so one multiplication or division rounds once.
+        let m = match k {
+            0..=22 => (x * 10f64.powi(k)).round(),
+            -22..=-1 => (x / 10f64.powi(-k)).round(),
+            _ => return None,
+        };
+        if m >= 1e15 {
+            k -= 1;
+        } else if m < 1e14 {
+            k += 1;
+        } else {
+            return Some((m as u64, k));
+        }
+    }
+    None
+}
+
+/// `m` times 10 to the `-k`, as the nearest number.
+fn scaled(m: u64, k: i32) -> f64 {
+    match k {
+        0..=22 => m as f64 / 10f64.powi(k),
+        -22..=-1 => m as f64 * 10f64.powi(-k),
+        _ => m as f64 * 10f64.powi(-k),
+    }
+}
+
+/// A number to 15 significant digits, as Excel shows it: 0.1 + 0.2 is 0.3.
+fn to_15_digits(x: f64) -> f64 {
+    digits15(x).map_or(x, |(m, k)| x.signum() * scaled(m, k))
+}
+
+/// `n` rounded to `digits` decimal places (left of the point when negative), as Excel does it:
+/// on the number to 15 significant digits, so 2.675 and 57835.625 round up though each is a
+/// hair under in binary.
+fn round_to(n: f64, digits: i32, how: Rounding) -> f64 {
+    let Some((m, k)) = digits15(n) else { return if n.is_finite() { n } else { 0.0 } };
+    // `m` in units of 10^-digits is `m / 10^(k - digits)`.
+    let drop = k - digits;
+    if drop <= 0 {
+        return n.signum() * scaled(m, k);
+    }
+    let (q, r, half) = if drop > 15 {
+        (0, m, false)
+    } else {
+        let p = 10u64.pow(drop as u32);
+        (m / p, m % p, (m % p) * 2 >= p)
+    };
+    let q = match how {
+        Rounding::Half if half => q + 1,
+        Rounding::Up if r > 0 => q + 1,
+        _ => q,
+    };
+    n.signum() * scaled(q, digits)
 }
 
 fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
@@ -1024,11 +1088,10 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 return Err("#NUM!");
             }
             let s = significance.abs();
-            let q = n / s;
-            // Remove division noise around an integer multiple without changing genuine fractions.
-            let q = if (q - q.round()).abs() <= q.abs().max(1.0) * f64::EPSILON * 4.0 { q.round() } else { q };
+            // The quotient to 15 digits, as Excel works it out: 0.15 / 0.1 is 1.5, not a hair under.
+            let q = to_15_digits(n / s);
             let rounded = match name {
-                "MROUND" => round_half_away(q),
+                "MROUND" => round_to(q, 0, Rounding::Half),
                 "CEILING.MATH" if n < 0.0 && mode != 0.0 => q.floor(),
                 "FLOOR.MATH" if n < 0.0 && mode != 0.0 => q.ceil(),
                 "CEILING" if significance < 0.0 => q.floor(),
@@ -1036,20 +1099,14 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 "CEILING" | "CEILING.MATH" => q.ceil(),
                 _ => q.floor(),
             };
-            finite(rounded * s)?
+            // And the multiple too: 7 times 0.1 is 0.7.
+            finite(to_15_digits(rounded * s))?
         }
         "TRUNC" => {
             need(1, 2)?;
             let n = n_arg(0, book)?;
-            let digits = optional_num(1, 0.0, book)?.trunc();
-            if digits > 308.0 {
-                V::Num(n)
-            } else if digits < -308.0 {
-                V::Num(0.0)
-            } else {
-                let f = 10f64.powi(digits as i32);
-                V::Num(if (n * f).is_finite() { (n * f).trunc() / f } else { n })
-            }
+            let digits = optional_num(1, 0.0, book)?.trunc().clamp(-400.0, 400.0);
+            V::Num(round_to(n, digits as i32, Rounding::Down))
         }
         "LOG" => {
             need(1, 2)?;
@@ -1299,7 +1356,7 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
                 return Err("#VALUE!");
             }
             let commas = name == "DOLLAR" || args.len() < 3 || !truthy(&arg(2, book)?)?;
-            let rounded = round_to(n, digits as i32, round_half_away);
+            let rounded = round_to(n, digits as i32, Rounding::Half);
             if !rounded.is_finite() {
                 return Err("#NUM!");
             }
@@ -1507,12 +1564,12 @@ fn call(name: &str, args: &[Expr], book: &mut Context<'_>) -> R {
         "ROUND" | "ROUNDUP" | "ROUNDDOWN" => {
             need(1, 2)?;
             let (n, d) = (n_arg(0, book)?, n_arg(1, book)? as i32);
-            let how: fn(f64) -> f64 = match name {
-                "ROUNDUP" => |x| x.signum() * x.abs().ceil(),
-                "ROUNDDOWN" => f64::trunc,
-                _ => round_half_away,
+            let how = match name {
+                "ROUNDUP" => Rounding::Up,
+                "ROUNDDOWN" => Rounding::Down,
+                _ => Rounding::Half,
             };
-            V::Num(round_to(n, d, how))
+            finite(round_to(n, d, how))?
         }
         "PI" => V::Num(std::f64::consts::PI),
         "LN" | "LOG10" | "EXP" => {
@@ -2851,6 +2908,48 @@ mod tests {
         assert_eq!(ev("ROUND(-2.5,0)"), V::Num(-3.0));
         assert_eq!(ev("ROUNDDOWN(3.99,0)"), V::Num(3.0));
         assert_eq!(ev("MOD(-7,3)"), V::Num(2.0));
+    }
+
+    #[test]
+    fn rounding_matches_excel_on_halves_binary_holds_a_hair_under() {
+        // 87910.15 / 1.52 is 57835.624999999993 in binary and 57835.625 to 15 digits.
+        let cases = [
+            ("ROUND(87910.15/1.52,2)", 57835.63),
+            ("ROUND(-87910.15/1.52,2)", -57835.63),
+            ("ROUND(2.675,2)", 2.68),
+            ("ROUND(1.005,2)", 1.01),
+            ("ROUND(-2.5,0)", -3.0),
+            ("ROUND(0.285,2)", 0.29),
+            ("ROUND(1234.5678,-2)", 1200.0),
+            ("ROUND(150,-2)", 200.0),
+            ("ROUND(1/3,2)", 0.33),
+            ("ROUND(123456789012.345,2)", 123456789012.35),
+            ("ROUND(0.000123455,8)", 0.00012346),
+            ("ROUND(4,-20)", 0.0),
+            ("ROUND(0,2)", 0.0),
+            ("ROUNDUP(0.1+0.2,1)", 0.3),
+            ("ROUNDUP(-1.21,1)", -1.3),
+            ("ROUNDUP(5,-20)", 1e20),
+            ("ROUNDUP(87910.15/1.52,2)", 57835.63),
+            ("ROUNDDOWN(-1.29,1)", -1.2),
+            ("ROUNDDOWN(0.57*100,0)", 57.0),
+            ("ROUNDDOWN(3.99,0)", 3.0),
+            ("TRUNC(0.57,2)", 0.57),
+            ("TRUNC(-8.9)", -8.0),
+            ("TRUNC(1234.5,-2)", 1200.0),
+            ("MROUND(0.15,0.1)", 0.2),
+            ("MROUND(1.05,0.1)", 1.1),
+            ("MROUND(10,3)", 9.0),
+            ("MROUND(-7,-2)", -8.0),
+            ("CEILING(0.7,0.1)", 0.7),
+            ("FLOOR(0.3,0.1)", 0.3),
+            ("CEILING(4.42,0.05)", 4.45),
+        ];
+        for (formula, want) in cases {
+            assert_eq!(ev(formula), V::Num(want), "{formula}");
+        }
+        assert_eq!(ev("ROUNDUP(5,-400)"), V::Err("#NUM!"));
+        assert_eq!(ev("FIXED(87910.15/1.52,2)"), V::Text("57,835.63".into()));
     }
 
     #[test]

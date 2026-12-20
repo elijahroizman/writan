@@ -1748,6 +1748,30 @@ fn formulas_that_give_dates_show_and_save_as_dates() {
     // A number no date can show is written as itself.
     v.set_input(0, CellRef::new(0, 1), "=A1-100000");
     assert_eq!(v.export_csv().unwrap().unwrap(), b"\xef\xbb\xbf2026-03-15,-53904\r\n");
+
+fn a_count_to_the_bottom_of_another_sheet_survives_inserting_and_deleting_rows() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.add_sheet();
+    v.rename_sheet(0, "Summary");
+    v.rename_sheet(1, "Transactions");
+    for r in 1..=25 {
+        v.set_input(1, CellRef::new(r, 0), &format!("T{r}"));
+    }
+    v.set_input(0, CellRef::new(9, 1), "=COUNTA(Transactions!A2:A1048576)");
+    v.set_input(0, CellRef::new(10, 1), "=COUNTA(Transactions!A:A)");
+    assert_eq!(v.cell_info(0, CellRef::new(9, 1)).display, "25");
+    v.shift_rows(1, 5, 1);
+    assert_eq!(v.cell_info(0, CellRef::new(9, 1)).input, "=COUNTA(Transactions!A2:A1048576)");
+    assert_eq!(v.cell_info(0, CellRef::new(9, 1)).display, "25");
+    v.shift_rows(1, 5, -1);
+    assert_eq!(v.cell_info(0, CellRef::new(9, 1)).input, "=COUNTA(Transactions!A2:A1048575)");
+    assert_eq!(v.cell_info(0, CellRef::new(9, 1)).display, "25");
+    v.shift_rows(1, 5, 1);
+    assert_eq!(v.cell_info(0, CellRef::new(9, 1)).input, "=COUNTA(Transactions!A2:A1048576)");
+    assert_eq!(v.cell_info(0, CellRef::new(10, 1)).input, "=COUNTA(Transactions!A:A)");
+    v.shift_cols(1, 0, 1);
+    assert_eq!(v.cell_info(0, CellRef::new(10, 1)).input, "=COUNTA(Transactions!B:B)");
+    assert_eq!(v.cell_info(0, CellRef::new(10, 1)).display, "25");
 }
 
 /// A one-sheet workbook whose `sheetData` is `rows`, as Excel saves it: formulas with results.
