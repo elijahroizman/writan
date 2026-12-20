@@ -99,6 +99,18 @@ impl SheetsDoc {
         Ok(SheetsDoc { view, host, matches: Vec::new(), query: String::new() })
     }
 
+    /// The order this computer writes dates in: `dmy`, `ymd` or `mdy`, for reading text as a
+    /// date in formulas when the workbook's own date formats don't say.
+    #[wasm_bindgen(js_name = setDateOrder)]
+    pub fn set_date_order(&mut self, order: &str) {
+        use office_sheets::eval::DateOrder;
+        self.view.set_date_order(match order {
+            "dmy" => DateOrder::Dmy,
+            "ymd" => DateOrder::Ymd,
+            _ => DateOrder::Mdy,
+        });
+    }
+
     #[wasm_bindgen(js_name = exportCsv)]
     pub fn export_csv(&self) -> Result<Option<js_sys::Uint8Array>, JsError> {
         Ok(self.view.export_csv().map_err(err)?.map(|bytes| byte_array(&bytes)))
