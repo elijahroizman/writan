@@ -100,6 +100,43 @@ fn csv_opens_draws_edits_and_saves() {
 }
 
 #[test]
+fn a_bank_export_opens_as_numbers_and_dates_like_pasting_it() {
+    let src = b"Posting Date,Description,Amount,Balance\r\n03/15/2026,PAYROLL,4250.00,\"5,312.30\"\r\n03/16/2026,RENT,-1850.00,\"3,462.30\"\r\n03/17/2026,GROCERY,-62.30,\"3,400.00\"\r\n03/18/2026,ZIP,02134,+3\r\n";
+    let mut v = SheetsView::open(src, "Chase_Activity.CSV").unwrap();
+    assert_eq!(v.save().unwrap(), src, "nothing edited, nothing changes");
+    assert_eq!(v.cell_info(0, CellRef::new(1, 0)).display, "3/15/2026");
+    assert_eq!(v.cell_info(0, CellRef::new(4, 2)).display, "02134", "a ZIP code stays text");
+    v.set_input(0, CellRef::new(5, 2), "=SUM(C2:C4)");
+    assert_eq!(v.cell_info(0, CellRef::new(5, 2)).display, "2337.7");
+    v.set_input(0, CellRef::new(5, 3), "=MONTH(A2)+SUM(D2:D5)");
+    assert_eq!(v.cell_info(0, CellRef::new(5, 3)).display, "12180.6");
+    // Pasting the same fields gives the same values.
+    let at = CellRef::new(1, 5);
+    v.paste(0, Range { start: at, end: at }, "03/15/2026\t4250.00\t5,312.30\n03/17/2026\t-62.30\t3,400.00\n", None);
+    v.set_input(0, CellRef::new(1, 8), "=AND(F2=A2,G2=C2,H2=D2,F3=A4,G3=C4,H3=D4)");
+    assert_eq!(v.cell_info(0, CellRef::new(1, 8)).display, "TRUE");
+    // What was pasted or typed is saved as it was written.
+    let out = String::from_utf8(v.save().unwrap()).unwrap();
+    let pasted = "03/15/2026,PAYROLL,4250.00,\"5,312.30\",,03/15/2026,4250.00,\"5,312.30\",TRUE\r\n";
+    assert!(out.starts_with(&format!("Posting Date,Description,Amount,Balance\r\n{pasted}")), "{out}");
+    v.set_input(0, CellRef::new(2, 2), "-1,900.50");
+    assert_eq!(v.cell_info(0, CellRef::new(5, 2)).display, "2287.2");
+    assert!(String::from_utf8(v.save().unwrap()).unwrap().contains("RENT,\"-1,900.50\","));
+}
+
+#[test]
+fn a_german_bank_export_opens_as_numbers_and_dates() {
+    let src = "\u{feff}Buchungstag;Empfänger;Betrag\r\n01.07.2026;Bäckerei Schäfer;-1.240,00\r\n02.07.2026;Gehalt;3.100,50\r\n".as_bytes();
+    let mut v = SheetsView::open(src, "Umsaetze.csv").unwrap();
+    assert_eq!(v.save().unwrap(), src);
+    assert_eq!(v.cell_info(0, CellRef::new(1, 0)).display, "01.07.2026");
+    v.set_input(0, CellRef::new(3, 2), "=SUM(C2:C3)");
+    assert_eq!(v.cell_info(0, CellRef::new(3, 2)).display, "1860.5");
+    let out = String::from_utf8(v.save().unwrap()).unwrap();
+    assert!(out.ends_with(";;1860,5\r\n"), "{out}");
+}
+
+#[test]
 fn setting_the_clock_preserves_imported_formula_caches() {
     let bytes = SheetsView::blank(Kind::Sheets).save().unwrap();
     let mut package = Package::read(&bytes).unwrap();
@@ -1665,4 +1702,50 @@ fn sol_review_excel_regressions() {
         assert_eq!(v.cell_info(0, CellRef::new(0, 3)).display, "7");
         assert_eq!(v.cell_info(0, CellRef::new(0, 4)).display, "7");
     }
+}
+
+#[test]
+fn formulas_that_give_dates_show_and_save_as_dates() {
+    let src = b"Date,Amount\r\n03/15/2026,4250.00\r\n03/16/2026,-62.30\r\n";
+    let mut v = SheetsView::open(src, "bank.csv").unwrap();
+    v.set_input(0, CellRef::new(1, 2), "=A2+30");
+    v.set_input(0, CellRef::new(1, 3), "=DATE(2026,12,31)");
+    v.set_input(0, CellRef::new(1, 4), "=A3-A2");
+    v.set_input(0, CellRef::new(1, 5), "=YEAR(A2)");
+    v.set_input(0, CellRef::new(1, 6), "=B2+1");
+    let shown: Vec<String> = (2..7).map(|c| v.cell_info(0, CellRef::new(1, c)).display).collect();
+    assert_eq!(shown, ["4/14/2026", "12/31/2026", "1", "2026", "4251"]);
+    let out = String::from_utf8(v.save().unwrap()).unwrap();
+    assert!(out.contains("03/15/2026,4250.00,4/14/2026,12/31/2026,1,2026,4251\r\n"), "{out}");
+    // Opened again, the dates are dates.
+    let mut back = SheetsView::open(out.as_bytes(), "bank.csv").unwrap();
+    back.set_input(0, CellRef::new(5, 0), "=C2-A2");
+    assert_eq!(back.cell_info(0, CellRef::new(5, 0)).display, "30");
+
+    // A German file's dates come back in its own order.
+    let mut v = SheetsView::open("Datum;Betrag\r\n01.07.2026;1,50\r\n".as_bytes(), "de.csv").unwrap();
+    v.set_input(0, CellRef::new(1, 2), "=A2+1");
+    assert!(String::from_utf8(v.save().unwrap()).unwrap().contains("01.07.2026;1,50;02.07.2026\r\n"));
+
+    // The Chromium test's French statement: euro signs after amounts, narrow spaces between
+    // thousands, day-first dates.
+    let fr = "Date;Libellé;Montant;Solde\r\n31/07/2026;Boulangerie;-62,30 €;1\u{202f}240,00 €\r\n01/08/2026;Salaire;2 500,00 €;3\u{202f}740,00 €\r\n";
+    let mut v = SheetsView::open(fr.as_bytes(), "releve.csv").unwrap();
+    assert_eq!(v.save().unwrap(), fr.as_bytes());
+    v.set_input(0, CellRef::new(3, 2), "=SUM(C2:C3)");
+    v.set_input(0, CellRef::new(3, 0), "=A2+1");
+    assert_eq!(
+        (v.cell_info(0, CellRef::new(3, 2)).display, v.cell_info(0, CellRef::new(3, 0)).display),
+        ("2437.7".into(), "01/08/2026".into())
+    );
+    assert!(String::from_utf8(v.save().unwrap()).unwrap().ends_with("01/08/2026;;2437,7\r\n"));
+
+    // A workbook's dates go to CSV as dates too.
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.set_input(0, CellRef::new(0, 0), "2026-03-15");
+    v.set_input(0, CellRef::new(0, 1), "=A1+1");
+    assert_eq!(v.export_csv().unwrap().unwrap(), b"\xef\xbb\xbf2026-03-15,2026-03-16\r\n");
+    // A number no date can show is written as itself.
+    v.set_input(0, CellRef::new(0, 1), "=A1-100000");
+    assert_eq!(v.export_csv().unwrap().unwrap(), b"\xef\xbb\xbf2026-03-15,-53904\r\n");
 }

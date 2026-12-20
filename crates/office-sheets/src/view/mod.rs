@@ -363,7 +363,7 @@ impl SheetsView {
                 }
             }
         }
-        office_core::formats::csv::write(&self.doc).map(Some)
+        crate::write_csv(&self.doc).map(Some)
     }
 
     /// Export all visible sheets from live values when the tables are small enough to write on the editor thread.
@@ -406,7 +406,7 @@ impl SheetsView {
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
         let compiler = Compiler::new().with_layer(Sheets);
         if self.kind == Kind::Csv {
-            compiler.write_as::<Csv>(&self.doc)
+            crate::write_csv(&self.doc)
         } else {
             compiler.write_as::<Xlsx>(&self.doc)
         }

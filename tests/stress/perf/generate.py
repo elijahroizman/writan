@@ -158,6 +158,19 @@ with open(os.path.join(out, "large-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows)))
 with open(os.path.join(out, "normal-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows[:250])))
+# A year of a bank account's activity, the way a US bank exports it: dates, quoted amounts with
+# thousands separators, and amounts that end in 0.
+lines = ["Posting Date,Description,Amount,Balance"]
+balance = 5000.0
+for i in range(2000):
+    day = 1 + i * 365 // 2000
+    month = next(m for m, end in enumerate([31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365], 1) if day <= end)
+    start = [0, 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334][month]
+    amount = 4250.0 if i % 40 == 0 else -((i * 37) % 9000) / 100 - 1
+    balance += amount
+    lines.append(f'{month:02}/{day - start:02}/2026,PAYEE {i % 97},{amount:.2f},"{balance:,.2f}"')
+with open(os.path.join(out, "bank-export.csv"), "w", newline="") as f:
+    f.write("\r\n".join(lines) + "\r\n")
 # Enough pages to exercise PDF pagination without exporting the entire 400,000-cell stress grid in CI.
 with open(os.path.join(out, "print-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows[:2000])))

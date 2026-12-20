@@ -397,7 +397,14 @@ proptest! {
             unreachable!();
         };
         let o_rows = orig[0].to_text_rows().unwrap();
-        let r_rows = round[0].to_text_rows().unwrap();
+        // A field read as a number keeps the text it had.
+        let mut round = round[0].clone();
+        for cell in round.rows.iter_mut().flat_map(|r| &mut r.cells) {
+            if let Some(text) = csv::field_text(cell) {
+                cell.value = Value::Text(Arc::from(&*text));
+            }
+        }
+        let r_rows = round.to_text_rows().unwrap();
         // Compare cell-by-cell up to max dims (CSV drops trailing empty rows/cols).
         let max_r = o_rows.len().max(r_rows.len());
         for r in 0..max_r {

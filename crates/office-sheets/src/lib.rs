@@ -91,7 +91,8 @@ impl Layer for Sheets {
     }
 
     fn kinds(&self) -> &[Kind] {
-        &[Kind::Sheets]
+        // A CSV file is edited as a workbook, so it gets a style sheet too.
+        &[Kind::Sheets, Kind::Csv]
     }
 
     fn after_read(&self, doc: &mut Document) -> Result<()> {
@@ -125,6 +126,9 @@ impl Layer for Sheets {
             }
         }
         doc.extensions.insert(Excel { styles: styles.unwrap_or_else(StyleSheet::new_default), date_system, names });
+        if doc.kind == Kind::Csv {
+            format_csv_fields(doc);
+        }
         Ok(())
     }
 
@@ -181,6 +185,51 @@ impl Layer for Sheets {
         }
         write_sizes(doc, package)
     }
+}
+
+/// Gives the cells a CSV file's dates, percentages and amounts of money went into the number
+/// format typing them would give (`1/31/2026` shows as a date).
+fn format_csv_fields(doc: &mut Document) {
+    use office_core::formats::csv;
+    let Some(excel) = doc.extensions.get_mut::<Excel>() else { return };
+    let Body::Workbook { sheets } = &mut doc.body else { return };
+    let mut styles: HashMap<String, u32> = HashMap::new();
+    for cell in sheets.iter_mut().flat_map(|s| &mut s.rows).flat_map(|r| &mut r.cells) {
+        let Some(code) = csv::shown_format(cell) else { continue };
+        let style = match styles.get(code) {
+            Some(&style) => style,
+            None => {
+                let style = excel.styles.add(&CellFormat { number_format: code.to_string(), ..Default::default() });
+                styles.insert(code.to_string(), style);
+                style
+            }
+        };
+        cell.style = (style != 0).then_some(style);
+    }
+}
+
+/// A workbook as CSV ([`office_core::formats::csv::write`]), with numbers formatted as dates
+/// written as the dates they show (`3/16/2026`), as Excel saves them, not as day numbers.
+pub fn write_csv(doc: &Document) -> Result<Vec<u8>> {
+    let excel = excel(doc);
+    let system = excel.map(|x| x.date_system).unwrap_or_default();
+    let mut date_formats: HashMap<u32, Option<String>> = HashMap::new();
+    office_core::formats::csv::write_with(doc, &mut |cell| {
+        // A number no date shows (a negative one) is written as itself, not as `#####`.
+        let n = match cell.value {
+            Value::Number(n) => n,
+            _ => return None,
+        };
+        if !(0.0..2_958_466.0).contains(&n) {
+            return None;
+        }
+        let (excel, style) = (excel?, cell.style?);
+        let code = date_formats
+            .entry(style)
+            .or_insert_with(|| Some(excel.styles.format(style).number_format).filter(|code| numfmt::is_date_format(code)))
+            .as_deref()?;
+        Some(numfmt::format(&cell.value, code, system).text)
+    })
 }
 
 /// The hidden, sheet-scoped name that holds a sheet's size (rows and columns) as `{500,52}`.
