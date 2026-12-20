@@ -1322,6 +1322,36 @@ try {
     })
     console.log(JSON.stringify({ type, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'ocr-docx') {
+    // Time reconstruction in the conversion worker independently of recognition.
+    const stats = await page.evaluate(async () => {
+      const { toDocx } = await window.__loadPdfOcrTestApi()
+      const blocks = Array.from({ length: 2000 }, (_, i) => {
+        const col = i % 8
+        const row = Math.floor(i / 8)
+        const bbox = { x: 40 + col * 290, y: 40 + row * 18, w: 250, h: 16 }
+        const line = { text: `Column ${col} entry ${row}`, bbox, confidence: 99, rtl: false, words: [] }
+        return { bbox, confidence: 99, paragraphs: [{ text: line.text, bbox, confidence: 99, rtl: false, lines: [line] }] }
+      })
+      const page = { pageIndex: 0, widthPx: 2360, heightPx: 4580, text: '', meanConfidence: 99, detectedRotation: 0, elapsedMs: 0, blocks }
+      const phase = await window.__perfProbe.measure(() => toDocx.ocrResultsToDocx([page], 'Recognized columns'))
+      const bytes = phase.result
+      if (bytes.length < 1000 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error('Expected a DOCX zip')
+      return { convertMs: phase.ms, outputBytes: bytes.length, mainThread: phase.mainThread }
+    })
+    console.log(JSON.stringify({ type, appMs, ...stats, mainThread: summarizeMainThread({ convert: stats.mainThread }), errors: logs }))
+  } else if (type === 'pdf-docx') {
+    const stats = await page.evaluate(async (file) => {
+      const { pdfToDocx } = await window.__loadPdfOcrTestApi()
+      const res = await fetch(`/__fs?path=${encodeURIComponent(file)}`)
+      if (!res.ok) throw new Error(`Failed to read ${file}: ${res.status}`)
+      const pdfBytes = new Uint8Array(await res.arrayBuffer())
+      const phase = await window.__perfProbe.measure(() => pdfToDocx.pdfToDocx({ pdfBytes, title: 'dense-layout' }))
+      const bytes = phase.result
+      if (bytes.length < 1000 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw new Error('Expected a DOCX zip')
+      return { convertMs: phase.ms, outputBytes: bytes.length, mainThread: phase.mainThread }
+    }, target ?? `${root}generated/dense-layout.pdf`)
+    console.log(JSON.stringify({ type, appMs, ...stats, mainThread: summarizeMainThread({ convert: stats.mainThread }), errors: logs }))
   } else if (type === 'convert') {
     const docxFile = `${root}generated/large-document.docx`
     const xlsxFile = `${root}generated/formula-workbook.xlsx`
