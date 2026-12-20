@@ -456,7 +456,19 @@ pub(crate) fn excel_equal(x: f64, y: f64) -> bool {
     if x.is_sign_negative() != y.is_sign_negative() || (x - y).abs() > x.abs().max(y.abs()) * 1e-13 {
         return false;
     }
-    format!("{x:.14e}") == format!("{y:.14e}")
+    comparison_number(x) == comparison_number(y)
+}
+
+/// Scans and indexes must round alike, including at decimal ties and extreme exponents.
+/// Small integers already have at most 15 digits. Both signs of zero have one index key.
+pub(crate) fn comparison_number(x: f64) -> f64 {
+    if x == 0.0 {
+        0.0
+    } else if x.abs() < 1e15 && x.fract() == 0.0 {
+        x
+    } else {
+        format!("{x:.14e}").parse().unwrap_or(x)
+    }
 }
 
 /// The rows and columns of a value: a single value is 1 by 1.
@@ -484,6 +496,9 @@ fn element(v: &V, r: usize, c: usize) -> Option<&V> {
 fn lift2(a: &V, b: &V, f: impl Fn(&V, &V) -> R) -> V {
     let ((ra, ca), (rb, cb)) = (dims(a), dims(b));
     let (rows, cols) = (ra.max(rb), ca.max(cb));
+    if !crate::array_fits(rows, cols) {
+        return V::Err("#NUM!");
+    }
     // The element at (r, c), a single row or column repeating along the other way.
     fn at(v: &V, n_rows: usize, n_cols: usize, r: usize, c: usize) -> Option<&V> {
         match v {
@@ -507,6 +522,10 @@ fn lift2(a: &V, b: &V, f: impl Fn(&V, &V) -> R) -> V {
 
 /// `f` on each value of an array, or on a single value.
 fn lift1(v: V, f: impl Fn(&V) -> R) -> R {
+    let (rows, cols) = dims(&v);
+    if !crate::array_fits(rows, cols) {
+        return Err("#NUM!");
+    }
     match v {
         V::Range(rows) => Ok(V::Range(rows.iter().map(|row| row.iter().map(|x| f(x).unwrap_or_else(V::Err)).collect()).collect())),
         single => f(&single),
@@ -1494,6 +1513,9 @@ fn array_call(name: &str, args: &[Expr], book: &mut Context<'_>) -> Option<R> {
         "XLOOKUP" if (3..=6).contains(&args.len()) && may_be_array(&args[0]) => {
             let keys = value(&args[0], book);
             let (rows, cols) = dims(&keys);
+            if !crate::array_fits(rows, cols) {
+                return Some(Err("#NUM!"));
+            }
             let lookup = match grid(&args[1], book) {
                 Ok(g) => g,
                 Err(e) => return Some(Err(e)),
@@ -1571,6 +1593,9 @@ fn array_call(name: &str, args: &[Expr], book: &mut Context<'_>) -> Option<R> {
                 let (vr, vc) = dims(v);
                 (r.max(vr), c.max(vc))
             });
+            if !crate::array_fits(rows, cols) {
+                return Some(Err("#NUM!"));
+            }
             let at = |r: usize, c: usize| -> Vec<Expr> {
                 fixed
                     .iter()
@@ -3565,6 +3590,15 @@ mod tests {
 
     fn ev(f: &str) -> V {
         eval(&parse(f).unwrap(), &mut book())
+    }
+
+    #[test]
+    fn oversized_array_broadcasts_return_num() {
+        let mut cx = Context { book: &mut book(), names: Vec::new(), array: true };
+        // Each input has 1,001 cells. The output would have 1,002,001.
+        for formula in ["A1:A1001+A1:ALM1", "ROUND(A1:A1001,A1:ALM1)"] {
+            assert_eq!(eval_inner(&parse(formula).unwrap(), &mut cx).unwrap_or_else(V::Err), V::Err("#NUM!"), "{formula}");
+        }
     }
 
     #[test]

@@ -357,3 +357,16 @@ fn an_untouched_blank_before_a_stored_one_is_the_first_blank() {
     // Across A2:B2, the untouched A2 is.
     assert_eq!(book.exact_lookup(None, 1, 1, 0, 1, true, &V::Empty, true, false), Some(Ok(Some(0))));
 }
+
+#[test]
+fn numeric_lookup_keys_follow_excel_comparisons() {
+    let key = |n| LookupKey::from_v(&V::Num(n));
+    for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(key(n), None);
+    }
+    for (x, y) in [(0.0, -0.0), (1.0, 1.0 + f64::EPSILON), (1e-50, 1.000000000000001e-50), (-1e50, -1.000000000000001e50)] {
+        assert!(eval::excel_equal(x, y));
+        assert_eq!(key(x), key(y));
+    }
+    assert_ne!(key(0.3), key(0.300000000000001));
+}

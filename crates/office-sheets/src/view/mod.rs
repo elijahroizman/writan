@@ -266,6 +266,16 @@ impl SheetsView {
 
     /// Opens a workbook whose bytes are already shared, without copying its zip again.
     pub fn open_with_now_arc(bytes: std::sync::Arc<[u8]>, name: &str, now: Option<f64>) -> office_core::Result<SheetsView> {
+        Self::open_with_locale_arc(bytes, name, now, None)
+    }
+
+    /// Set the locale before evaluating uncached formulas. Workbook date formats take precedence.
+    pub fn open_with_locale_arc(
+        bytes: std::sync::Arc<[u8]>,
+        name: &str,
+        now: Option<f64>,
+        order: Option<crate::eval::DateOrder>,
+    ) -> office_core::Result<SheetsView> {
         // Only a workbook (a zip) or CSV (text): a zip that's another kind of document fails
         // with what it is.
         let compiler = Compiler::new().with_layer(Sheets);
@@ -275,9 +285,9 @@ impl SheetsView {
             compiler.read_arc_as::<Csv>(bytes, Some(name))?
         };
         let kind = doc.kind;
-        if kind == Kind::Csv {
-            // A CSV file is edited as a workbook of one sheet, and saved back as CSV.
-            crate::excel_mut(&mut doc);
+        // A CSV file is edited as a workbook of one sheet, and saved back as CSV.
+        if kind == Kind::Csv || order.is_some() {
+            crate::excel_mut(&mut doc).locale_date_order = order;
         }
         Ok(SheetsView::from_document_with_now(doc, kind, now))
     }
