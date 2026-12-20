@@ -223,10 +223,23 @@ async function convertRasterForPdf(
   bytes: Uint8Array,
   hint: string,
   signal?: AbortSignal,
-): Promise<{ bytes: Uint8Array; mime: 'image/png' | 'image/jpeg'; width: number; height: number }> {
+): Promise<{ bytes: Uint8Array; mime: 'image/png' | 'image/jpeg' | 'image/x-writan-deflate'; width: number; height: number }> {
   const guessedMime = guessImageMime(bytes, hint)
   if (guessedMime === 'image/tiff') {
-    const { tiffToPng } = await import('../images/tiff')
+    const { deflatedTiffStrip, tiffToPng } = await import('../images/tiff')
+    signal?.throwIfAborted()
+    const strip = deflatedTiffStrip(bytes)
+    if (strip) {
+      // WDF1, little-endian width and height, channels and the original zlib stream.
+      const packed = new Uint8Array(13 + strip.data.length)
+      packed.set(utf8Encoder.encode('WDF1'))
+      const header = new DataView(packed.buffer)
+      header.setUint32(4, strip.width, true)
+      header.setUint32(8, strip.height, true)
+      packed[12] = strip.channels
+      packed.set(strip.data, 13)
+      return { bytes: packed, mime: 'image/x-writan-deflate', width: strip.width, height: strip.height }
+    }
     try {
       const png = await tiffToPng(bytes, signal)
       return { bytes: png.bytes, mime: png.type, width: png.width, height: png.height }

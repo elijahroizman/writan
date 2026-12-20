@@ -45,6 +45,7 @@ fn images_to_pdf_with<KM: Borrow<str> + Eq + std::hash::Hash, VM: AsRef<[u8]>, K
         let valid_mime = match mime.as_str() {
             "image/jpeg" | "image/jpg" => bytes.starts_with(&[0xff, 0xd8]),
             "image/png" => is_png(bytes),
+            "image/x-writan-deflate" => bytes.starts_with(b"WDF1"),
             _ => false,
         };
         if !valid_mime {
@@ -69,6 +70,8 @@ fn is_png(bytes: &[u8]) -> bool {
 pub(crate) fn embed(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<(Ref, u8), String> {
     if is_png(bytes) {
         Ok((embed_png(pdf, next, bytes)?, 1))
+    } else if let Some(strip) = bytes.strip_prefix(b"WDF1") {
+        Ok((embed_strip(pdf, next, strip)?, 1))
     } else if let Some(mask) = bytes.strip_prefix(b"WAM1") {
         Ok((embed_text_mask(pdf, next, mask)?, 1))
     } else if bytes.starts_with(&[0xff, 0xd8]) {
@@ -386,6 +389,31 @@ fn valid_stream(data: &[u8], expected: u64, png_stride: Option<u64>) -> bool {
 
 fn compress_pixels(bytes: &[u8]) -> Result<Vec<u8>, String> {
     flate_with(bytes, flate2::Compression::fast())
+}
+
+/// An unpredicted, chunky 8-bit TIFF strip. Verify its exact expanded size
+/// before copying the compressed stream into the PDF.
+fn embed_strip(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref, String> {
+    let (header, data) = bytes.split_at_checked(9).ok_or("Truncated image strip")?;
+    let width = u32::from_le_bytes(header[..4].try_into().unwrap());
+    let height = u32::from_le_bytes(header[4..8].try_into().unwrap());
+    let channels = header[8];
+    let space = match channels {
+        1 => Name(b"DeviceGray"),
+        3 => Name(b"DeviceRGB"),
+        _ => return Err("Invalid image strip channels".into()),
+    };
+    let pixels = u64::from(width) * u64::from(height);
+    // Respect both the TIFF decoder's 64 MP limit and the PDF image byte limit.
+    let max_pixels = (64 * 1024 * 1024).min(MAX_PNG_PIXEL_BYTES / u64::from(channels));
+    if pixels == 0 || pixels > max_pixels || !valid_stream(data, pixels * u64::from(channels), None) {
+        return Err("Invalid image strip data".into());
+    }
+    let id = next.bump();
+    let mut image = pdf.image_xobject(id, data);
+    image.filter(Filter::FlateDecode);
+    image.width(width as i32).height(height as i32).bits_per_component(8).color_space_name(space);
+    Ok(id)
 }
 
 /// The canvas supplies RGB ink and 8-bit coverage (see textMask in exporter.ts).
