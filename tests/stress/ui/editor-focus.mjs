@@ -157,27 +157,34 @@ try {
     JSON.stringify({ droppedFocusedAfterDismiss, droppedText: droppedText?.slice(0, 60) }),
   )
 
-  // ── 4. Convert with "Open in tab" focuses the newly opened tab
+  // ── 4. Convert with "Open in tab" focuses the newly opened tab: the text file, as Word
   const allTabsNow = await tabs(page)
   const docxTab = allTabsNow.find((t) => t.kind === 'docx')
-  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), docxTab.id)
-  await page.waitForSelector('.view[data-active=true] .docx-page')
+  const textTab = allTabsNow.find((t) => t.kind === 'txt')
+  await page.evaluate((id) => window.__workspace.useWorkspace.getState().activate(id), textTab.id)
+  await page.waitForSelector('.view[data-active=true] .cm-content')
 
   await page.keyboard.press(`${mod}+k`)
   await page.locator('.palette-input').waitFor()
   await page.keyboard.type('Convert')
   await page.keyboard.press('Enter')
   await page.waitForSelector('.convert-dialog', { timeout: 10000 })
-  await page.locator('#convert-txt').click()
+  await page.locator('#convert-docx').click()
   await page.waitForSelector('.convert-dialog', { state: 'detached', timeout: 15000 })
-  await page.waitForSelector('.view[data-active=true] .cm-content', { timeout: 15000 })
-  await page.waitForTimeout(200)
+  await page.waitForFunction((before) => {
+    const s = window.__workspace.useWorkspace.getState()
+    return s.tabs.length > before && s.tabs.find((t) => t.id === s.activeId)?.kind === 'docx'
+  }, allTabsNow.length, { timeout: 15000 })
+  await page.waitForSelector('.view[data-active=true] .docx-page', { timeout: 15000 })
+  await page.waitForTimeout(300)
 
-  const convertFocused = await page.evaluate(() => !!document.activeElement?.closest('.view[data-active=true] .cm-content'))
-  check('Convert with "Open in tab" focuses the newly opened text tab', convertFocused)
+  const convertFocused = await page.evaluate(() => !!document.activeElement?.closest('.view[data-active=true]'))
+  check('Convert with "Open in tab" focuses the newly opened Word tab', convertFocused)
   await page.keyboard.type('converted-focus-ok')
-  const convertedText = await page.locator('.view[data-active=true] .cm-content').textContent()
-  check('typing immediately enters the converted tab', convertedText?.includes('converted-focus-ok'), convertedText?.slice(0, 80))
+  const typedInWord = await page
+    .waitForFunction(() => document.querySelector('.view[data-active=true] .docx-page')?.textContent?.includes('converted-focus-ok'), null, { timeout: 5000 })
+    .then(() => true, () => false)
+  check('typing immediately enters the converted tab', typedInWord)
 
   // ── 5. Split view: switching panes via palette does not re-activate the other pane
   await page.evaluate(() => window.__workspace.useWorkspace.getState().newDocument('docx'))
@@ -389,7 +396,8 @@ try {
   await page.waitForSelector('.settings', { state: 'detached' })
   await page.locator('[data-theme-editor] input').first().focus()
   const txtTab = (await tabs(page)).find((t) => t.path?.endsWith('S3-text-mixed-eol.txt'))
-  await page.locator('.titlebar .tab', { hasText: txtTab.title }).click()
+  // Its Word copy has the same title, and comes after it.
+  await page.locator('.titlebar .tab', { hasText: txtTab.title }).first().click()
   await page.waitForSelector('.view[data-active=true] .cm-content')
   await page.waitForTimeout(200)
   const afterThemeTabClick = await page.evaluate(() => ({

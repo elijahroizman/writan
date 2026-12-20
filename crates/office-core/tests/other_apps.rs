@@ -224,19 +224,8 @@ fn edited_samples_open() {
 #[ignore]
 fn conversions_open() {
     let dir = scratch();
-    // A page longer than a slide, and a table longer than a slide, become several slides.
-    let mut long = Document::new(Kind::Word);
-    let mut blocks: Vec<office_core::model::Block> =
-        (0..30).map(|i| office_core::model::Block::Paragraph(office_core::model::Paragraph::text(format!("Paragraph {i}")))).collect();
-    let rows: Vec<Vec<String>> = (0..40).map(|i| vec![format!("Row {i}"), (i * i).to_string()]).collect();
-    blocks.push(office_core::model::Block::Table(office_core::model::Table::from_text(&rows, office_core::units::Emu::from_inches(6.0))));
-    long.body = Body::Flow { blocks };
-    check(&long, Kind::Slides, "long-as-pptx", &dir);
-    for (name, doc) in [("word", common::word()), ("slides", common::slides()), ("sheets", common::sheets())] {
-        for kind in [Kind::Word, Kind::Slides, Kind::Sheets] {
-            if kind != doc.kind {
-                check(&doc, kind, &format!("{name}-as-{}", kind.extension()), &dir);
-            }
-        }
-    }
+    // A workbook as CSV, and a CSV file as a workbook: the only kinds that convert.
+    check(&common::sheets(), Kind::Csv, "sheets-as-csv", &dir);
+    let csv = office_core::read(b"Item,Qty\nApples,4\nOranges,6\n", Some("data.csv")).unwrap();
+    check(&csv, Kind::Sheets, "csv-as-xlsx", &dir);
 }
