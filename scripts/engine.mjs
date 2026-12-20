@@ -168,12 +168,17 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
   const stageDir = join(job.out, `.staging-${job.name}-${process.pid}-${Date.now()}`)
   mkdirSync(stageDir, { recursive: true })
   try {
-    // Keep chart::save separate so the first save of a plain deck doesn't compile the
-    // embedded Excel reader and writer as part of write_frame. Binaryen needs the names
-    // to match this before -O3, then strips them with --strip-debug.
-    const inlining = job.pkg === 'office-slides-wasm' && job.optimize && profile === 'release' && wasmOptPath
-      ? ['--no-inline=*::pptx::chart::save*']
-      : []
+    // Keep rarely run functions out of the ones every file runs, so the first open or save
+    // of a plain file doesn't compile them as part of their caller: chart::save out of a
+    // deck's write_frame (it holds the embedded Excel reader and writer), and xlsx's fast_row
+    // (rows the byte scanner can't read) out of read_rows. Binaryen needs the names to match
+    // these before -O3, then strips them with --strip-debug.
+    const noInline = {
+      'office-slides-wasm': ['*::pptx::chart::save*'],
+      'office-sheets-wasm': ['*::xlsx::read::fast_row*'],
+      'office-convert-wasm': ['*::xlsx::read::fast_row*'],
+    }[job.pkg] ?? []
+    const inlining = job.optimize && profile === 'release' && wasmOptPath ? noInline.map((name) => `--no-inline=${name}`) : []
     const strip = inlining.length ? [] : ['--remove-name-section']
     await run('wasm-bindgen', ['--target', 'web', ...strip, ...job.flags, '--out-dir', stageDir, rawWasm])
     let didWasmOpt = false
