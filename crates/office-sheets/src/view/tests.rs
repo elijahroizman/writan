@@ -2085,3 +2085,297 @@ fn oversized_spills_keep_only_the_anchor() {
     assert!(!crate::array_fits(1, crate::MAX_ARRAY_CELLS + 1));
     assert!(!crate::array_fits(usize::MAX, 2));
 }
+
+#[test]
+fn lightweight_steps_round_trip_undo_redo_and_preserve_calc() {
+    use crate::rules::{RuleSpec, ValidationSpec};
+    use office_engine::collab::JournalTake;
+
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.set_now(46000.5);
+    // Populate a sheet with formulas so `self.calc` is built and active.
+    for r in 0..200u32 {
+        v.set_input(0, CellRef::new(r, 0), &format!("{}", r + 1));
+    }
+    v.set_input(0, CellRef::new(0, 1), "=SUM(A1:A200)");
+    assert_eq!(v.cell_info(0, CellRef::new(0, 1)).display, "20100");
+    assert!(v.calc.is_some());
+    let calc_ptr = v.calc.as_ref().unwrap() as *const crate::calc::CalcEngine;
+
+    // 1. Column width: undo/redo + calc preserved.
+    v.set_column_width(0, 0, Some(150.0));
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert!((v.grid(0).width(0) - 150.0).abs() <= 1.0);
+    assert!(v.undo());
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert!(crate::column_width(&v.doc, 0, 0).is_none());
+    assert!(v.redo());
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert!((v.grid(0).width(0) - 150.0).abs() <= 1.0);
+
+    // 2. Row height on an existing row with cells: undo keeps cells, restores origin.
+    v.set_row_height(0, 0, Some(40.0));
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert!((v.grid(0).height(0) - 40.0).abs() <= 1.0);
+    assert!(v.undo());
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert!(crate::row_height(&v.doc, 0, 0).is_none());
+    assert_eq!(v.sheets()[0].value(CellRef::new(0, 0)), &Value::Number(1.0));
+    assert!(v.redo());
+    assert!((v.grid(0).height(0) - 40.0).abs() <= 1.0);
+
+    // 3. Row height on an empty row that did not exist: undo removes empty row, redo recreates it.
+    let empty_row = 250u32;
+    assert!(v.sheets()[0].rows.binary_search_by_key(&empty_row, |r| r.index).is_err());
+    v.set_row_height(0, empty_row, Some(36.0));
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert!(v.sheets()[0].rows.binary_search_by_key(&empty_row, |r| r.index).is_ok());
+    assert!((v.grid(0).height(empty_row) - 36.0).abs() <= 1.0);
+    assert!(v.undo());
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert!(
+        v.sheets()[0].rows.binary_search_by_key(&empty_row, |r| r.index).is_err(),
+        "undoing row height on a previously absent row removes the empty row"
+    );
+    assert!(v.redo());
+    assert!(v.sheets()[0].rows.binary_search_by_key(&empty_row, |r| r.index).is_ok());
+    assert!((v.grid(0).height(empty_row) - 36.0).abs() <= 1.0);
+
+    // 4. Sheet size: undo/redo + calc preserved.
+    v.set_sheet_size(0, 300, 12);
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert_eq!(v.sheets()[0].size, Some((300, 12)));
+    assert!(v.undo());
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert_eq!(v.sheets()[0].size, None);
+    assert!(v.redo());
+    assert_eq!(v.sheets()[0].size, Some((300, 12)));
+
+    // 5. Conditional formatting and data validation edits: undo/redo + calc preserved.
+    let cf = RuleSpec {
+        range: "A1:A10".into(),
+        kind: "cellIs".into(),
+        operator: "greaterThan".into(),
+        value1: "5".into(),
+        fill: Some("FFC7CE".into()),
+        ..Default::default()
+    };
+    v.set_conditional(0, None, &cf).unwrap();
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert_eq!(v.conditional_rules(0).len(), 1);
+    assert!(v.undo());
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert!(v.conditional_rules(0).is_empty());
+    assert!(v.redo());
+    assert_eq!(v.conditional_rules(0).len(), 1);
+
+    let dv = ValidationSpec {
+        kind: "list".into(),
+        value1: "Yes, No".into(),
+        show_error: true,
+        error_style: "stop".into(),
+        ..Default::default()
+    };
+    v.set_validation(0, Range::parse("D1:D5").unwrap(), &dv).unwrap();
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert!(v.validation_spec(0, CellRef::parse("D2").unwrap()).is_some());
+    assert!(v.undo());
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert!(v.validation_spec(0, CellRef::parse("D2").unwrap()).is_none());
+    assert!(v.redo());
+    assert!(v.validation_spec(0, CellRef::parse("D2").unwrap()).is_some());
+
+    // 6. Toggle merge on an empty range and unmerge: zero cells cleared, calc preserved.
+    let empty_merge = Range::parse("E1:F2").unwrap();
+    v.toggle_merge(0, empty_merge);
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert_eq!(v.sheets()[0].merges, vec![empty_merge]);
+    v.toggle_merge(0, empty_merge);
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert!(v.sheets()[0].merges.is_empty());
+    assert!(v.undo());
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert_eq!(v.sheets()[0].merges, vec![empty_merge]);
+    assert!(v.undo());
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr));
+    assert!(v.sheets()[0].merges.is_empty());
+
+    // 7. Toggle merge over non-empty and formula cells: clears non-top-left cells and updates calc incrementally.
+    v.set_input(0, CellRef::parse("G1").unwrap(), "10");
+    v.set_input(0, CellRef::parse("H1").unwrap(), "=G1*2");
+    v.set_input(0, CellRef::parse("I1").unwrap(), "=H1+5");
+    assert_eq!(v.cell_info(0, CellRef::parse("I1").unwrap()).display, "25");
+    let calc_ptr_before_merge = v.calc.as_ref().unwrap() as *const crate::calc::CalcEngine;
+    v.toggle_merge(0, Range::parse("G1:H1").unwrap());
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr_before_merge));
+    assert_eq!(v.cell_info(0, CellRef::parse("G1").unwrap()).display, "10");
+    assert_eq!(v.cell_info(0, CellRef::parse("H1").unwrap()).display, "");
+    assert_eq!(v.cell_info(0, CellRef::parse("I1").unwrap()).display, "5");
+    assert!(v.undo());
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr_before_merge));
+    assert_eq!(v.cell_info(0, CellRef::parse("H1").unwrap()).display, "20");
+    assert_eq!(v.cell_info(0, CellRef::parse("I1").unwrap()).display, "25");
+    assert!(v.redo());
+    assert_eq!(v.cell_info(0, CellRef::parse("I1").unwrap()).display, "5");
+
+    // 8. add_sheet + move_sheet keep calc intact across forward, undo, and redo.
+    let calc_ptr_before_tabs = v.calc.as_ref().unwrap() as *const crate::calc::CalcEngine;
+    v.add_sheet();
+    assert_eq!(v.sheets().len(), 2);
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr_before_tabs));
+    v.move_sheet(1, 0);
+    assert_eq!(v.sheets()[0].name, "Sheet2");
+    assert_eq!(v.sheets()[1].name, "Sheet1");
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr_before_tabs));
+    // Editing Sheet1 (now at index 1) must still incrementally update SUM(A1:A200).
+    v.set_input(1, CellRef::new(0, 0), "11");
+    assert_eq!(v.cell_info(1, CellRef::new(0, 1)).display, "20110");
+    assert!(v.undo()); // undo edit
+    assert_eq!(v.cell_info(1, CellRef::new(0, 1)).display, "20100");
+    assert!(v.undo()); // undo move_sheet
+    assert_eq!(v.sheets()[0].name, "Sheet1");
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr_before_tabs));
+    assert!(v.undo()); // undo add_sheet
+    assert_eq!(v.sheets().len(), 1);
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr_before_tabs));
+    assert!(v.redo()); // redo add_sheet
+    assert_eq!(v.sheets().len(), 2);
+    assert!(v.calc.is_some() && std::ptr::eq(v.calc.as_ref().unwrap(), calc_ptr_before_tabs));
+
+    // 9. Recovery WAL payloads stay tiny on a large sheet.
+    let mut big = SheetsView::blank(Kind::Sheets);
+    for r in 0..1000u32 {
+        big.sheets_mut()[0].set(CellRef::new(r, 0), Value::Text(format!("row-{r}-payload-text-for-size-check").into()));
+        big.sheets_mut()[0].set(CellRef::new(r, 1), Value::Number(f64::from(r)));
+    }
+    let saved = big.save().unwrap();
+    let mut live = SheetsView::open(&saved, "big.xlsx").unwrap();
+    live.recovery_start();
+    live.set_column_width(0, 0, Some(140.0));
+    live.set_row_height(0, 5, Some(32.0));
+    live.set_row_height(0, 1100, Some(28.0));
+    live.set_sheet_size(0, 1200, 10);
+    live.toggle_merge(0, Range::parse("C1:D2").unwrap());
+    live.set_conditional(0, None, &cf).unwrap();
+    live.set_validation(0, Range::parse("E1:E5").unwrap(), &dv).unwrap();
+    live.add_sheet();
+    live.move_sheet(1, 0);
+    live.rename_sheet(0, "Summary");
+    let JournalTake::Delta(op) = live.recovery_take() else { panic!("expected recovery delta") };
+    let serialized = op.to_string();
+    assert!(
+        serialized.len() < 4096,
+        "lightweight recovery WAL payload should stay tiny (not proportional to 1000 rows), got {} bytes",
+        serialized.len()
+    );
+    // Replay onto a fresh copy of the base file and verify exact state match.
+    let mut recovered = SheetsView::open(&saved, "big.xlsx").unwrap();
+    assert!(recovered.recovery_apply(&op));
+    assert_eq!(recovered.sheets().len(), 2);
+    assert_eq!(recovered.sheets()[0].name, "Summary");
+    assert_eq!(recovered.sheets()[1].name, "Sheet1");
+    assert!((recovered.grid(1).width(0) - 140.0).abs() <= 1.0);
+    assert!((recovered.grid(1).height(5) - 32.0).abs() <= 1.0);
+    assert!((recovered.grid(1).height(1100) - 28.0).abs() <= 1.0);
+    assert_eq!(recovered.sheets()[1].size, Some((1200, 10)));
+    assert_eq!(recovered.sheets()[1].merges, vec![Range::parse("C1:D2").unwrap()]);
+    assert_eq!(recovered.conditional_rules(1).len(), 1);
+    assert!(recovered.validation_spec(1, CellRef::parse("E2").unwrap()).is_some());
+}
+
+#[test]
+fn sheet_tab_formula_edge_cases_unresolved_refs_delete_and_move() {
+    // 1. Unresolved sheet reference resolves when a sheet with that name is added, and reverts on undo.
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.set_input(0, CellRef::parse("A1").unwrap(), "=Sheet2!A1");
+    v.set_input(0, CellRef::parse("B1").unwrap(), "=A1+10");
+    v.set_input(0, CellRef::parse("C1").unwrap(), "=SUM(Sheet2!A1:A5)+1");
+    assert_eq!(v.cell_info(0, CellRef::parse("A1").unwrap()).display, "#REF!");
+    assert_eq!(v.cell_info(0, CellRef::parse("B1").unwrap()).display, "#REF!");
+    assert_eq!(v.cell_info(0, CellRef::parse("C1").unwrap()).display, "#REF!");
+
+    v.add_sheet(); // adds Sheet2
+    assert_eq!(v.cell_info(0, CellRef::parse("A1").unwrap()).display, "0");
+    assert_eq!(v.cell_info(0, CellRef::parse("B1").unwrap()).display, "10");
+    assert_eq!(v.cell_info(0, CellRef::parse("C1").unwrap()).display, "1");
+
+    // Subsequent edit on Sheet2 propagates incrementally to Sheet1!A1, B1, and C1.
+    v.set_input(1, CellRef::parse("A1").unwrap(), "7");
+    assert_eq!(v.cell_info(0, CellRef::parse("A1").unwrap()).display, "7");
+    assert_eq!(v.cell_info(0, CellRef::parse("B1").unwrap()).display, "17");
+    assert_eq!(v.cell_info(0, CellRef::parse("C1").unwrap()).display, "8");
+
+    // Undo the edit and undo add_sheet: Sheet1 formulas return to #REF!.
+    assert!(v.undo());
+    assert!(v.undo());
+    assert_eq!(v.sheets().len(), 1);
+    assert_eq!(v.cell_info(0, CellRef::parse("A1").unwrap()).display, "#REF!");
+    assert_eq!(v.cell_info(0, CellRef::parse("B1").unwrap()).display, "#REF!");
+    assert_eq!(v.cell_info(0, CellRef::parse("C1").unwrap()).display, "#REF!");
+
+    // Redo add_sheet and edit: Sheet1 formulas resolve again.
+    assert!(v.redo());
+    assert!(v.redo());
+    assert_eq!(v.cell_info(0, CellRef::parse("A1").unwrap()).display, "7");
+    assert_eq!(v.cell_info(0, CellRef::parse("B1").unwrap()).display, "17");
+    assert_eq!(v.cell_info(0, CellRef::parse("C1").unwrap()).display, "8");
+
+    // 2. Delete and undo a sheet referenced by another sheet.
+    v.delete_sheet(1);
+    assert_eq!(v.sheets().len(), 1);
+    assert_eq!(v.cell_info(0, CellRef::parse("A1").unwrap()).display, "#REF!");
+    assert_eq!(v.cell_info(0, CellRef::parse("B1").unwrap()).display, "#REF!");
+    assert!(v.undo());
+    assert_eq!(v.sheets().len(), 2);
+    assert_eq!(v.cell_info(0, CellRef::parse("A1").unwrap()).display, "7");
+    assert_eq!(v.cell_info(0, CellRef::parse("B1").unwrap()).display, "17");
+    assert!(v.redo());
+    assert_eq!(v.sheets().len(), 1);
+    assert_eq!(v.cell_info(0, CellRef::parse("A1").unwrap()).display, "#REF!");
+    assert!(v.undo());
+
+    // 3. Circular reference sheet indices remap when sheets move.
+    v.set_input(1, CellRef::parse("B1").unwrap(), "=C1+1");
+    v.set_input(1, CellRef::parse("C1").unwrap(), "=B1+1");
+    assert_eq!(v.circular(), &[(1, CellRef::parse("B1").unwrap()), (1, CellRef::parse("C1").unwrap())]);
+    v.move_sheet(1, 0);
+    assert_eq!(v.circular(), &[(0, CellRef::parse("B1").unwrap()), (0, CellRef::parse("C1").unwrap())]);
+    assert!(v.undo());
+    assert_eq!(v.circular(), &[(1, CellRef::parse("B1").unwrap()), (1, CellRef::parse("C1").unwrap())]);
+}
+
+#[test]
+fn move_sheet_preserves_spilled_array_and_defined_name_recalculation() {
+    use crate::conditional::tests::{book, n, row};
+    let cells = concat!(
+        r#"<row r="1"><c r="A1"><v>1</v></c>"#,
+        r#"<c r="B1" cm="1"><f t="array" ref="B1:B3">A1:A3*Rate</f><v>2</v></c>"#,
+        r#"<c r="C1"><f>SUM(_xlfn.ANCHORARRAY(B1))</f><v>12</v></c></row>"#,
+        r#"<row r="2"><c r="A2"><v>2</v></c><c r="B2"><v>4</v></c></row>"#,
+        r#"<row r="3"><c r="A3"><v>3</v></c><c r="B3"><v>6</v></c></row>"#,
+    );
+    let other = row(1, &[n("A1", 2.0)]);
+    let doc = book(cells, "", &other, "");
+    let bytes = Compiler::new().with_layer(Sheets).write(&doc, Kind::Sheets).unwrap();
+    let mut pkg = Package::read(&bytes).unwrap();
+    let wb = sheet_xml(&bytes, "xl/workbook.xml")
+        .replace("</sheets>", r#"</sheets><definedNames><definedName name="Rate">Other!$A$1</definedName></definedNames>"#);
+    pkg.replace("xl/workbook.xml", wb.into_bytes()).unwrap();
+
+    let mut v = SheetsView::open_with_now(&pkg.to_bytes().unwrap(), "MoveArray.xlsx", Some(46000.5)).unwrap();
+    let calc_ptr = v.calc.as_ref().expect("calc built") as *const crate::calc::CalcEngine;
+    v.move_sheet(0, 1);
+    assert_eq!(v.calc.as_ref().map(|c| c as *const _), Some(calc_ptr), "move_sheet keeps CalcEngine intact");
+
+    // Edit Rate's source cell (Other!A1, now sheet 0) and verify spilled array + SUM(B1#) update.
+    v.set_input(0, CellRef::parse("A1").unwrap(), "4");
+    assert_eq!(v.cell_info(1, CellRef::parse("B1").unwrap()).display, "4");
+    assert_eq!(v.cell_info(1, CellRef::parse("B3").unwrap()).display, "12");
+    assert_eq!(v.cell_info(1, CellRef::parse("C1").unwrap()).display, "24");
+
+    assert!(v.undo());
+    assert_eq!(v.cell_info(1, CellRef::parse("C1").unwrap()).display, "12");
+    assert!(v.undo());
+    assert_eq!(v.sheets()[0].name, "Data");
+    assert_eq!(v.cell_info(0, CellRef::parse("C1").unwrap()).display, "12");
+}

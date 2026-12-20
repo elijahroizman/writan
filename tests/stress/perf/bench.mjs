@@ -1626,6 +1626,111 @@ try {
     const mainThread = summarizeMainThread({ find: await finishProbe(page) })
     if (await page.evaluate(() => window.getSelection()?.toString()) !== query) throw Error('Markdown Find did not select its match')
     console.log(JSON.stringify({ type, file, appMs, queryMs, navigationMs, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'xlsx-layout') {
+    const file = target ?? `${root}generated/large-sheet.xlsx`
+    if (warm) await page.waitForTimeout(3000)
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForFunction(() => window.__sheets, null, { timeout: 30000 })
+    const readyMs = performance.now() - tOpen
+    await page.waitForSelector('.sg-cells > *', { timeout: 30000 })
+    const firstPaintMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const probe = window.__perfProbe
+      const nextTick = () => new Promise((r) => setTimeout(r, 0))
+      const median = (arr) => {
+        const s = [...arr].sort((a, b) => a - b)
+        return s[Math.floor(s.length / 2)]
+      }
+
+      const resizePhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 3; i++) {
+          let t = performance.now()
+          e.run({ cmd: 'columnWidth', sheet: 0, col: i, px: 120 + i * 10 })
+          runs.push(performance.now() - t)
+          e.doc.recoveryStart()
+          await nextTick()
+          t = performance.now()
+          e.run({ cmd: 'rowHeight', sheet: 0, row: i, px: 28 + i * 4 })
+          runs.push(performance.now() - t)
+          if (i < 2) e.doc.recoveryStart()
+          await nextTick()
+        }
+        return runs
+      })
+
+      // Measure a single crash-recovery WAL delta after one row resize (matches the app's idle checkpoint).
+      const recoveryPhase = await probe.measure(() => e.doc.recoveryTake() ?? '')
+
+      const mergePhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 3; i++) {
+          const range = { r0: i * 2, c0: 21, r1: i * 2 + 1, c1: 22 }
+          let t = performance.now()
+          e.run({ cmd: 'merge', sheet: 0, range })
+          runs.push(performance.now() - t)
+          e.doc.recoveryStart()
+          await nextTick()
+          t = performance.now()
+          e.run({ cmd: 'merge', sheet: 0, range })
+          runs.push(performance.now() - t)
+          e.doc.recoveryStart()
+          await nextTick()
+        }
+        return runs
+      })
+
+      const sheetTabPhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 2; i++) {
+          let t = performance.now()
+          e.run({ cmd: 'addSheet' })
+          runs.push(performance.now() - t)
+          e.doc.recoveryStart()
+          await nextTick()
+          const last = e.sheets.length - 1
+          t = performance.now()
+          e.run({ cmd: 'moveSheet', from: last, to: 0 })
+          runs.push(performance.now() - t)
+          e.doc.recoveryStart()
+          await nextTick()
+          t = performance.now()
+          e.run({ cmd: 'undo' })
+          runs.push(performance.now() - t)
+          e.doc.recoveryStart()
+          await nextTick()
+          t = performance.now()
+          e.run({ cmd: 'undo' })
+          runs.push(performance.now() - t)
+          e.doc.recoveryStart()
+          await nextTick()
+        }
+        return runs
+      })
+
+      return {
+        resizeMedianMs: median(resizePhase.result),
+        mergeMedianMs: median(mergePhase.result),
+        sheetTabMedianMs: median(sheetTabPhase.result),
+        recoveryTakeMs: recoveryPhase.ms,
+        recoveryBytes: recoveryPhase.result.length,
+        heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        phases: {
+          resize: resizePhase.mainThread,
+          merge: mergePhase.mainThread,
+          sheetTab: sheetTabPhase.mainThread,
+          recovery: recoveryPhase.mainThread,
+        },
+      }
+    })
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
+    console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'markdown') {
     const file = target ?? `${root}generated/large-notes.md`
     await resetProbe(page)

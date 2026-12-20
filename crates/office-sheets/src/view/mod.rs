@@ -55,9 +55,29 @@ impl SheetSel {
 pub enum CStep {
     /// Cells as they were and became (`None`: no cell).
     Cells { sheet: usize, cells: Vec<(CellRef, Option<office_core::model::SheetCell>, Option<office_core::model::SheetCell>)> },
-    /// A whole sheet (rows or columns added or removed, widths, merges).
+    /// A sheet's XML metadata (column widths, conditional formatting, data validation) and/or shown size.
+    SheetMeta {
+        sheet: usize,
+        before_origin: office_core::model::Origin,
+        after_origin: office_core::model::Origin,
+        before_size: Option<(u32, u32)>,
+        after_size: Option<(u32, u32)>,
+    },
+    /// One row's XML metadata (height, hidden). `None` means the row did not exist.
+    RowOrigin { sheet: usize, row: u32, before: Option<office_core::model::Origin>, after: Option<office_core::model::Origin> },
+    /// A sheet's merged ranges (any cleared cells go in a companion `Cells` step).
+    Merges { sheet: usize, before: Vec<Range>, after: Vec<Range> },
+    /// A sheet inserted at `index` (e.g. `add_sheet`, or the inverse of `RemoveSheet`).
+    InsertSheet { index: usize, sheet: std::sync::Arc<Sheet> },
+    /// A sheet removed from `index` (e.g. `delete_sheet`, or the inverse of `InsertSheet`).
+    RemoveSheet { index: usize, sheet: std::sync::Arc<Sheet> },
+    /// A sheet moved from tab `from` to tab `to`.
+    MoveSheet { from: usize, to: usize },
+    /// A sheet renamed in place (rewritten references go in companion steps).
+    RenameSheet { sheet: usize, before: String, after: String },
+    /// A whole sheet (rows or columns added or removed, tables created).
     Sheet { sheet: usize, before: Box<Sheet>, after: Box<Sheet> },
-    /// The sheets themselves (added, removed, renamed, moved).
+    /// The sheets themselves (cross-sheet structural edits).
     Book { before: Vec<Sheet>, after: Vec<Sheet> },
     /// A sheet's charts.
     Charts { sheet: usize, before: Vec<office_core::model::Chart>, after: Vec<office_core::model::Chart> },
@@ -68,6 +88,28 @@ pub enum CStep {
     },
     /// An imported Excel part whose references changed, outside the editable sheet model.
     Part { name: String, before: Vec<u8>, after: Vec<u8> },
+}
+
+fn approx_element_bytes(el: &office_core::xml::Element) -> usize {
+    let mut bytes = std::mem::size_of::<office_core::xml::Element>() + el.local.len();
+    for a in &el.attrs {
+        bytes += std::mem::size_of_val(a) + a.local.len() + a.value.capacity();
+    }
+    for n in &el.children {
+        bytes += match n {
+            office_core::xml::Node::Element(child) => approx_element_bytes(child),
+            office_core::xml::Node::Text(t)
+            | office_core::xml::Node::CData(t)
+            | office_core::xml::Node::Comment(t)
+            | office_core::xml::Node::DocType(t) => t.capacity(),
+            office_core::xml::Node::Pi(a, b) => a.capacity() + b.capacity(),
+        };
+    }
+    bytes
+}
+
+fn approx_origin_bytes(origin: &office_core::model::Origin) -> usize {
+    origin.get().map_or(0, approx_element_bytes)
 }
 
 fn approx_cell_bytes(cell: &office_core::model::SheetCell) -> usize {
@@ -104,6 +146,20 @@ impl Step for CStep {
                             + after.as_ref().map_or(0, approx_cell_bytes)
                     })
                     .sum(),
+                CStep::SheetMeta { before_origin, after_origin, .. } => {
+                    if before_origin.id() == after_origin.id() {
+                        approx_origin_bytes(before_origin)
+                    } else {
+                        approx_origin_bytes(before_origin) + approx_origin_bytes(after_origin)
+                    }
+                }
+                CStep::RowOrigin { before, after, .. } => {
+                    before.as_ref().map_or(0, approx_origin_bytes) + after.as_ref().map_or(0, approx_origin_bytes)
+                }
+                CStep::Merges { before, after, .. } => std::mem::size_of_val(before.as_slice()) + std::mem::size_of_val(after.as_slice()),
+                CStep::InsertSheet { sheet, .. } | CStep::RemoveSheet { sheet, .. } => approx_sheet_bytes(sheet),
+                CStep::MoveSheet { .. } => 0,
+                CStep::RenameSheet { before, after, .. } => before.capacity() + after.capacity(),
                 CStep::Sheet { before, after, .. } => approx_sheet_bytes(before) + approx_sheet_bytes(after),
                 CStep::Book { before, after } => {
                     before.iter().map(approx_sheet_bytes).sum::<usize>() + after.iter().map(approx_sheet_bytes).sum::<usize>()
@@ -568,10 +624,20 @@ impl SheetsView {
                     self.has_formulas = true;
                 }
             }
+            CStep::InsertSheet { sheet, .. } | CStep::RemoveSheet { sheet, .. } => {
+                if sheet.rows.iter().any(|r| r.cells.iter().any(crate::cell_has_formula)) {
+                    self.has_formulas = true;
+                }
+            }
             CStep::Sheet { .. } | CStep::Book { .. } | CStep::Names { .. } | CStep::Part { .. } => {
                 self.has_formulas = true;
             }
-            CStep::Charts { .. } => {}
+            CStep::SheetMeta { .. }
+            | CStep::RowOrigin { .. }
+            | CStep::Merges { .. }
+            | CStep::MoveSheet { .. }
+            | CStep::RenameSheet { .. }
+            | CStep::Charts { .. } => {}
         }
     }
 
