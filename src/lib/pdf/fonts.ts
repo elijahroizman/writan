@@ -208,51 +208,62 @@ function systemFamilies(css: string): string[] {
  * up to this many bytes.
  */
 const SYSTEM_FONT_BYTES = 32 * 1024 * 1024
-const systemFontCache = new Map<string, Promise<Uint8Array | null>>()
-const systemFontSizes = new Map<string, number>()
+const SYSTEM_FONT_ENTRIES = 128
+const MISS_TTL_MS = 60_000
+interface CachedFont {
+  pending: Promise<Uint8Array | null>
+  size: number
+  expires: number
+}
+const systemFontCache = new Map<string, CachedFont>()
 let systemFontTotal = 0
+
+function trimSystemFonts() {
+  for (const [key, entry] of systemFontCache) {
+    if (systemFontCache.size <= SYSTEM_FONT_ENTRIES && systemFontTotal <= SYSTEM_FONT_BYTES) break
+    systemFontCache.delete(key)
+    systemFontTotal -= entry.size
+  }
+}
 
 /** The installed face of `family` closest to the variant, from the app (src-tauri/src/system_fonts.rs). */
 function systemFont(family: string, variant: string): Promise<Uint8Array | null> {
-  const key = `${family}:${variant}`
+  const key = `${family.toLowerCase()}:${variant}`
   const cached = systemFontCache.get(key)
   if (cached) {
     systemFontCache.delete(key)
-    systemFontCache.set(key, cached)
-    return cached
+    if (cached.expires > Date.now()) {
+      systemFontCache.set(key, cached)
+      return cached.pending
+    }
+    systemFontTotal -= cached.size
   }
   const pending = (async () => {
-    try {
-      const { invoke } = await import('@tauri-apps/api/core')
-      const bytes = await invoke<ArrayBuffer>('system_font', { family, bold: variant.startsWith('bold'), italic: variant.endsWith('italic') })
-      return bytes.byteLength ? new Uint8Array(bytes) : null
-    } catch {
-      return null
-    }
-  })()
-  systemFontCache.set(key, pending)
+    const { invoke } = await import('@tauri-apps/api/core')
+    const bytes = await invoke<ArrayBuffer>('system_font', { family, bold: variant.startsWith('bold'), italic: variant.endsWith('italic') })
+    return bytes.byteLength ? new Uint8Array(bytes) : null
+  })().catch(() => {
+    // Retry a failed command on the next export. Only an empty reply means a missing face.
+    if (systemFontCache.get(key) === entry) systemFontCache.delete(key)
+    return null
+  })
+  const entry: CachedFont = { pending, size: 0, expires: Infinity }
+  systemFontCache.set(key, entry)
+  trimSystemFonts()
   void pending.then((bytes) => {
-    if (systemFontCache.get(key) !== pending) return
-    // A family the computer doesn't have, or a failed request, is asked for again next time: it
-    // may be installed by then.
+    if (systemFontCache.get(key) !== entry) return
     if (!bytes) {
-      systemFontCache.delete(key)
+      entry.expires = Date.now() + MISS_TTL_MS
       return
     }
-    // A font bigger than half the budget would push most others out: it's fetched each time instead.
+    // A font bigger than half the budget would push most others out.
     if (bytes.byteLength > SYSTEM_FONT_BYTES / 2) {
       systemFontCache.delete(key)
       return
     }
-    systemFontSizes.set(key, bytes.byteLength)
-    systemFontTotal += bytes.byteLength
-    for (const [old] of systemFontCache) {
-      if (systemFontTotal <= SYSTEM_FONT_BYTES) break
-      if (old === key) continue
-      systemFontCache.delete(old)
-      systemFontTotal -= systemFontSizes.get(old) ?? 0
-      systemFontSizes.delete(old)
-    }
+    entry.size = bytes.byteLength
+    systemFontTotal += entry.size
+    trimSystemFonts()
   })
   return pending
 }

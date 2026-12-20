@@ -9,9 +9,12 @@
 //! and OS/2 tables until one face is chosen: reading every installed font took a second on a
 //! Windows computer whose disk cache was cold.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use tauri::ipc::Response;
 use ttf_parser::{name_id, os2, Tag};
@@ -48,48 +51,171 @@ struct FaceInfo {
     variable: bool,
 }
 
+// Variants of a family arrive concurrently. Share the lookup without holding a global lock
+// while calling the OS, parsing tables or reading the font bytes.
+const MAX_FAMILIES: usize = 64;
+const MAX_FILES: usize = 128;
+const REFRESH: Duration = Duration::from_secs(60);
+
+type Slot<T> = Arc<Mutex<Option<T>>>;
+
+struct Cache<K, V, const LIMIT: usize>(Mutex<VecDeque<(K, Slot<V>)>>);
+
+impl<K: Eq, V, const LIMIT: usize> Cache<K, V, LIMIT> {
+    const fn new() -> Self {
+        Self(Mutex::new(VecDeque::new()))
+    }
+
+    fn slot(&self, key: K) -> Slot<V> {
+        let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = if let Some(i) = entries.iter().position(|(k, _)| *k == key) {
+            entries.remove(i).unwrap().1
+        } else {
+            if entries.len() == LIMIT {
+                entries.pop_front();
+            }
+            Slot::default()
+        };
+        entries.push_back((key, slot.clone()));
+        slot
+    }
+}
+
+type Stamp = (SystemTime, u64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = path.metadata().ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+struct ParsedFile {
+    stamp: Option<Stamp>,
+    faces: Vec<FaceInfo>,
+}
+
+struct Family {
+    checked: Instant,
+    // Indexed by the bold and italic bits. None includes a missing family or style.
+    styles: [Option<(PathBuf, u32, Option<Stamp>)>; 4],
+}
+
+struct Fonts {
+    files: Cache<PathBuf, Arc<ParsedFile>, MAX_FILES>,
+    families: Cache<String, Family, MAX_FAMILIES>,
+}
+
+impl Fonts {
+    const fn new() -> Self {
+        Self {
+            files: Cache::new(),
+            families: Cache::new(),
+        }
+    }
+
+    fn parsed(&self, path: &Path) -> Arc<ParsedFile> {
+        let slot = self.files.slot(path.to_owned());
+        let mut cached = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let stamp = stamp(path);
+        if let Some(file) = cached.as_ref() {
+            if stamp.is_some() && file.stamp == stamp {
+                return file.clone();
+            }
+        }
+        let file = Arc::new(ParsedFile {
+            stamp,
+            faces: faces_in(path),
+        });
+        *cached = Some(file.clone());
+        file
+    }
+
+    fn resolve(
+        &self,
+        name: &str,
+        bold: bool,
+        italic: bool,
+        candidates: impl FnOnce(&str) -> Vec<PathBuf>,
+    ) -> Option<(PathBuf, u32)> {
+        let slot = self.families.slot(name.to_lowercase());
+        let mut cached = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let style = usize::from(bold) + 2 * usize::from(italic);
+        if let Some(family) = cached.as_ref() {
+            if family.checked.elapsed() < REFRESH {
+                let (path, index, old) = family.styles[style].as_ref()?;
+                if old.is_some() && stamp(path) == *old {
+                    return Some((path.clone(), *index));
+                }
+            }
+        }
+
+        // Match the original sorted path order for ties, including faces in collections.
+        let mut files = BTreeMap::new();
+        for path in candidates(name) {
+            files.entry(path).or_insert_with_key(|p| self.parsed(p));
+        }
+        let styles = std::array::from_fn(|i| {
+            let bold = i & 1 != 0;
+            let faces = files.values().flat_map(|file| &file.faces);
+            let face = choose(faces, name, bold, i & 2 != 0)?;
+            // PDF embeds a variable font's default instance. Use the bundled font for other weights.
+            if face.variable && face.weight != if bold { 700 } else { 400 } {
+                return None;
+            }
+            Some((face.path.clone(), face.index, files[&face.path].stamp))
+        });
+        let family = cached.insert(Family {
+            checked: Instant::now(),
+            styles,
+        });
+        let (path, index, _) = family.styles[style].as_ref()?;
+        Some((path.clone(), *index))
+    }
+}
+
 fn find(family: &str, bold: bool, italic: bool) -> Option<Vec<u8>> {
+    static FONTS: Fonts = Fonts::new();
     let name = family.trim().trim_matches(['"', '\'']).trim();
     if name.is_empty() {
         return None;
     }
-    let mut files = candidate_files(name);
-    files.sort();
-    files.dedup();
-    let faces: Vec<FaceInfo> = files.iter().flat_map(|path| faces_in(path)).collect();
-    let face = choose(&faces, name, bold, italic)?;
-    // The page draws a variable font at the weight asked for, but the PDF holds the default
-    // instance's outlines: the bundled font's bold is closer than the default instance.
-    if face.variable && face.weight != if bold { 700 } else { 400 } {
-        return None;
-    }
-    let data = std::fs::read(&face.path).ok()?;
-    standalone_face(&data, face.index)
+    let (path, index) = FONTS.resolve(name, bold, italic, candidate_files)?;
+    let data = std::fs::read(path).ok()?;
+    standalone_face(data, index)
 }
 
 /// The face CSS would draw `name` in: of the faces whose family is `name`, the closest in slant,
 /// then in weight. A four-style family name (Windows' "Calibri Light") counts when no family has
 /// the name, its faces' bold flag standing for their weight.
-fn choose<'a>(faces: &'a [FaceInfo], name: &str, bold: bool, italic: bool) -> Option<&'a FaceInfo> {
+fn choose<'a>(
+    faces: impl IntoIterator<Item = &'a FaceInfo>,
+    name: &str,
+    bold: bool,
+    italic: bool,
+) -> Option<&'a FaceInfo> {
     let name = name.to_lowercase();
     let is = |names: &[String]| names.iter().any(|f| f.to_lowercase() == name);
-    let mut candidates: Vec<(&FaceInfo, u16)> = faces
-        .iter()
-        .filter(|f| is(&f.families))
-        .map(|f| (f, f.weight))
-        .collect();
-    if candidates.is_empty() {
-        candidates = faces
-            .iter()
-            .filter(|f| is(&f.legacy))
-            .map(|f| (f, if f.bold { 700 } else { 400 }))
-            .collect();
-    }
     let want = if bold { 700 } else { 400 };
-    candidates
+    faces
         .into_iter()
-        .min_by_key(|(f, weight)| (f.italic != italic, weight_rank(want, *weight)))
-        .map(|(f, _)| f)
+        .filter_map(|face| {
+            let legacy = !is(&face.families);
+            if legacy && !is(&face.legacy) {
+                return None;
+            }
+            let weight = if !legacy {
+                face.weight
+            } else if face.bold {
+                700
+            } else {
+                400
+            };
+            Some((
+                (legacy, face.italic != italic, weight_rank(want, weight)),
+                face,
+            ))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, face)| face)
 }
 
 /// How far `weight` is from `want` in CSS's font matching: for regular, 400 then 500, then lighter
@@ -316,14 +442,14 @@ const TTC: &[u8; 4] = b"ttcf";
 /// The face as a TrueType file of its own: a collection's face is copied out, as PDF export reads
 /// the first face of what it gets. None when it has no TrueType outlines (glyf), which PDF export
 /// can't embed.
-fn standalone_face(data: &[u8], index: u32) -> Option<Vec<u8>> {
-    let raw = ttf_parser::RawFace::parse(data, index).ok()?;
+fn standalone_face(data: Vec<u8>, index: u32) -> Option<Vec<u8>> {
+    let raw = ttf_parser::RawFace::parse(&data, index).ok()?;
     let records: Vec<_> = raw.table_records.into_iter().collect();
     if !records.iter().any(|r| r.tag == Tag::from_bytes(b"glyf")) {
         return None;
     }
     if !data.starts_with(TTC) {
-        return (data.len() <= MAX_FONT_BYTES).then(|| data.to_vec());
+        return (data.len() <= MAX_FONT_BYTES).then_some(data);
     }
     let start = 12 + 16 * records.len();
     let size = start
@@ -409,6 +535,82 @@ mod tests {
         assert_eq!(pick("Cambria", false, false), None);
         let accented = [face(&["École Sans"], &["École Sans"], 400, false, false)];
         assert!(choose(&accented, "école sans", false, false).is_some());
+    }
+
+    #[test]
+    fn caches_missing_families_across_styles_until_expiry_or_eviction() {
+        let fonts = Fonts::new();
+        assert!(fonts.resolve("Absent", false, false, |_| vec![]).is_none());
+        assert!(fonts
+            .resolve("ABSENT", true, true, |_| panic!("cached miss"))
+            .is_none());
+        fonts
+            .families
+            .slot("absent".into())
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .checked -= REFRESH;
+        let mut scans = 0;
+        let mut scan = |_: &str| {
+            scans += 1;
+            vec![]
+        };
+        fonts.resolve("Absent", true, false, &mut scan);
+        for n in 0..MAX_FAMILIES {
+            fonts.resolve(&n.to_string(), false, false, &mut scan);
+        }
+        fonts.resolve("Absent", false, false, scan);
+        assert_eq!(scans, MAX_FAMILIES + 2);
+    }
+
+    #[test]
+    fn file_cache_reuses_tables_and_invalidates_changed_files() {
+        let fonts = Fonts::new();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path();
+        let first = fonts.parsed(path);
+        assert!(Arc::ptr_eq(&first, &fonts.parsed(path)));
+        file.as_file().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        let touched = fonts.parsed(path);
+        assert!(!Arc::ptr_eq(&first, &touched));
+        file.as_file().set_len(12).unwrap();
+        file.as_file().set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        let changed = fonts.parsed(path);
+        assert!(!Arc::ptr_eq(&touched, &changed));
+        for i in 0..MAX_FILES {
+            fonts.files.slot(i.to_string().into());
+        }
+        assert!(!Arc::ptr_eq(&changed, &fonts.parsed(path)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn all_styles_share_one_scan_and_match_uncached_fontconfig_faces() {
+        let name = "Liberation Serif";
+        let mut paths = candidate_files(name);
+        if paths.is_empty() {
+            return;
+        }
+        paths.sort();
+        paths.dedup();
+        let faces: Vec<_> = paths.iter().flat_map(|p| faces_in(p)).collect();
+        let fonts = Fonts::new();
+        let mut scans = 0;
+        for style in 0..4 {
+            let (bold, italic) = (style & 1 != 0, style & 2 != 0);
+            let expected = choose(&faces, name, bold, italic).unwrap();
+            let actual = fonts.resolve(name, bold, italic, |family| {
+                scans += 1;
+                candidate_files(family)
+            });
+            assert_eq!(actual, Some((expected.path.clone(), expected.index)));
+        }
+        assert_eq!(scans, 1);
+        let parsed = fonts.parsed(&paths[0]);
+        assert!(!parsed.faces.is_empty());
+        assert!(Arc::ptr_eq(&parsed, &fonts.parsed(&paths[0])));
     }
 
     /// fontconfig finds an installed family's files, and the bold italic face comes back whole.
@@ -504,7 +706,7 @@ mod tests {
         };
         let collection = collection(&files);
         for (index, file) in files.iter().enumerate() {
-            let copied = standalone_face(&collection, index as u32).unwrap();
+            let copied = standalone_face(collection.clone(), index as u32).unwrap();
             let face = ttf_parser::Face::parse(&copied, 0).unwrap();
             let original = ttf_parser::Face::parse(file, 0).unwrap();
             assert_eq!(face.number_of_glyphs(), original.number_of_glyphs());
@@ -518,7 +720,7 @@ mod tests {
             assert!(face.outline_glyph(glyph, &mut Sink).is_some());
         }
         assert_eq!(
-            standalone_face(&files[0], 0).as_deref(),
+            standalone_face(files[0].clone(), 0).as_deref(),
             Some(&files[0][..])
         );
     }

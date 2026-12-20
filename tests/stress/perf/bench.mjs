@@ -226,17 +226,31 @@ try {
     await page.waitForFunction(() => window.__dialogFocusMs !== undefined)
     const focusMs = await page.evaluate(() => window.__dialogFocusMs)
     console.log(JSON.stringify({ type, appMs, focusMs, errors: logs }))
-  } else if (type === 'docx-pdf') {
+  } else if (type === 'docx-pdf' || type === 'docx-pdf-repeat') {
     const file = target ?? `${root}generated/large-document.docx`
     await open(page, file)
     await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
     await page.waitForFunction(() => !window.__docxEditor.progressive)
     await page.locator('.wp-input').focus()
     await page.keyboard.type('Unsaved draft ')
-    const stats = await page.evaluate(async () => {
+    const stats = await page.evaluate(async (repeat) => {
       const { convert, PdfEngine, pdfText } = await window.__loadPdfOcrTestApi()
       const ws = window.__workspace.useWorkspace.getState()
       const tab = ws.tabs.find((t) => t.id === ws.activeId)
+      // An empty ArrayBuffer is the desktop command's reply for a missing font.
+      let fontCalls = 0
+      if (repeat) {
+        const bridge = window.__TAURI_INTERNALS__
+        const invoke = bridge.invoke
+        bridge.invoke = async (cmd, ...args) => {
+          if (cmd !== 'system_font') return invoke(cmd, ...args)
+          fontCalls++
+          return new ArrayBuffer(0)
+        }
+        await convert.tabToPdf(tab)
+        if (!fontCalls) throw Error('The first export did not request any installed fonts')
+        fontCalls = 0
+      }
       const phase = await window.__perfProbe.measure(() => convert.tabToPdf(tab))
       const reader = await PdfEngine.create()
       try {
@@ -248,8 +262,8 @@ try {
       } finally {
         reader.destroy()
       }
-      return { exportMs: phase.ms, outputBytes: phase.result.length, mainThread: phase.mainThread }
-    })
+      return { fontCalls, exportMs: phase.ms, outputBytes: phase.result.length, mainThread: phase.mainThread }
+    }, type === 'docx-pdf-repeat')
     console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ export: stats.mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'docx-table') {
     const file = target ?? `${root}generated/table-report.docx`
