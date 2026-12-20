@@ -2104,3 +2104,331 @@ fn blank_documents_start_on_a4_or_letter() {
         assert!(xml.contains(&format!(r#"<w:pgSz w:w="{}" w:h="{}"/>"#, size.0, size.1)), "{xml}");
     }
 }
+
+fn assert_view_matches_full(v: &mut WordView, host: &mut FixedMeasurer, ctx: &str) {
+    v.layout(host);
+    let inc_pages: Vec<PagePaint> = (0..v.page_count()).map(|p| v.paint(host, p)).collect();
+    let inc_overlay = v.overlay(host);
+    let inc_labels = v.labels.clone();
+
+    let mut fresh = WordView::from_document(v.doc.clone());
+    fresh.set_selection(v.selection().clone());
+    fresh.layout_full(host);
+    let full_pages: Vec<PagePaint> = (0..fresh.page_count()).map(|p| fresh.paint(host, p)).collect();
+    let full_overlay = fresh.overlay(host);
+
+    assert_eq!(inc_pages.len(), full_pages.len(), "{ctx}: page count mismatch");
+    for (p, (a, b)) in inc_pages.iter().zip(&full_pages).enumerate() {
+        assert_eq!(a.width, b.width, "{ctx}: page {p} width");
+        assert_eq!(a.height, b.height, "{ctx}: page {p} height");
+        assert_eq!(a.items, b.items, "{ctx}: page {p} items");
+    }
+    assert_eq!(inc_overlay.caret, full_overlay.caret, "{ctx}: caret");
+    assert_eq!(inc_overlay.rects, full_overlay.rects, "{ctx}: selection rects");
+    assert_eq!(inc_labels, fresh.labels, "{ctx}: list labels");
+}
+
+#[test]
+fn table_cell_typing_preserves_pagination_and_matches_full_layout() {
+    use office_core::model::{Cell, Row, Table};
+    use office_core::units::Emu;
+
+    let mut doc = Document::new(Kind::Word);
+    let rows: Vec<Row> =
+        (0..80).map(|r| Row { cells: (0..4).map(|c| Cell::text(format!("R{r}C{c}"))).collect(), ..Default::default() }).collect();
+    let tbl = Table { columns: vec![Emu::from_inches(1.4); 4], rows, ..Default::default() };
+    doc.body = Body::Flow {
+        blocks: vec![
+            Block::Paragraph(Paragraph::text("Heading above table")),
+            Block::Table(tbl),
+            Block::Paragraph(Paragraph::text("Tail")),
+        ],
+    };
+    let bytes = Compiler::new().with_layer(Words).write(&doc, Kind::Word).unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&bytes).unwrap();
+    v.layout(&mut host);
+    assert!(v.page_count() >= 2, "expected multi-page table, got {}", v.page_count());
+
+    // 1. Typing in a cell without changing row height keeps pagination_version unchanged.
+    let v0 = v.pagination_version();
+    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 5, 1, 0]), 4)));
+    v.insert_text("a");
+    v.layout(&mut host);
+    assert_eq!(v.pagination_version(), v0, "same-height cell edit must not repaginate");
+    assert_view_matches_full(&mut v, &mut host, "same-height edit page 0");
+
+    // 2. Typing on page 1 without changing row height also keeps pagination_version unchanged.
+    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 60, 2, 0]), 5)));
+    v.insert_text("b");
+    v.layout(&mut host);
+    assert_eq!(v.pagination_version(), v0, "same-height cell edit on page 1 must not repaginate");
+    assert_view_matches_full(&mut v, &mut host, "same-height edit page 1");
+
+    // 3. Typing in the paragraph right above the table skips table relayout and repagination.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    v.insert_text("X ");
+    v.layout(&mut host);
+    assert_eq!(v.pagination_version(), v0, "same-height paragraph edit above table must not repaginate");
+    assert_view_matches_full(&mut v, &mut host, "paragraph above table");
+
+    // 4. Growing a cell so it wraps onto multiple lines updates row heights & pagination.
+    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 5, 1, 0]), 5)));
+    v.insert_text(&" wrapped".repeat(25));
+    v.layout(&mut host);
+    assert!(v.pagination_version() > v0, "row height growth must update pagination");
+    assert_view_matches_full(&mut v, &mut host, "cell row grew");
+
+    // 5. Undoing shrinks the row back cleanly and matches full layout.
+    let v1 = v.pagination_version();
+    assert!(v.undo());
+    v.layout(&mut host);
+    assert!(v.pagination_version() > v1, "row height shrink must update pagination");
+    assert_view_matches_full(&mut v, &mut host, "cell row shrank via undo");
+}
+
+#[test]
+fn vertically_merged_table_spanning_page_break_paints_hits_and_selects() {
+    use office_core::model::{Cell, Row, Table};
+    use office_core::units::Emu;
+
+    let mut doc = Document::new(Kind::Word);
+    // Build enough rows so row 40..48 straddles the break between page 0 and page 1.
+    let mut rows: Vec<Row> = Vec::new();
+    for r in 0..65 {
+        if r == 28 {
+            rows.push(Row {
+                cells: vec![
+                    Cell { row_span: 20, ..Cell::text("SPAN_CELL_TOKEN") },
+                    Cell { col_span: 2, ..Cell::text("HMERGED_ROW28") },
+                    Cell { covered: true, ..Cell::text("") },
+                ],
+                ..Default::default()
+            });
+        } else if (29..48).contains(&r) {
+            rows.push(Row {
+                cells: vec![Cell { covered: true, ..Cell::text("") }, Cell::text(format!("side-{r}-1")), Cell::text(format!("side-{r}-2"))],
+                ..Default::default()
+            });
+        } else {
+            rows.push(Row {
+                cells: vec![Cell::text(format!("r{r}c0")), Cell::text(format!("r{r}c1")), Cell::text(format!("r{r}c2"))],
+                ..Default::default()
+            });
+        }
+    }
+    let tbl = Table { columns: vec![Emu::from_inches(1.8); 3], rows, ..Default::default() };
+    doc.body = Body::Flow { blocks: vec![Block::Table(tbl), Block::Paragraph(Paragraph::text("After"))] };
+    let bytes = Compiler::new().with_layer(Words).write(&doc, Kind::Word).unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&bytes).unwrap();
+    v.layout(&mut host);
+    assert!(v.page_count() >= 2, "expected table to span pages");
+
+    // Verify the vertically merged cell actually starts on page 0 and continues onto page 1.
+    let (hit_x, hit_y) = {
+        let p0 = &v.pages[0];
+        let p1 = &v.pages[1];
+        let BlockBox::Table(tbox) = &v.sections[0].flow.blocks[0] else { panic!() };
+        let span_cell = tbox.cell(28, 0).expect("merged cell");
+        assert!(tbox.y + span_cell.y < p0.bottom, "merged cell should start on page 0");
+        assert!(tbox.y + span_cell.y + span_cell.height > p1.top + 10.0, "merged cell should extend onto page 1");
+        (p1.body_x + tbox.x + span_cell.x + 10.0, p1.body_y + 10.0)
+    };
+
+    // Paint matches full layout on every page (vertically merged cell borders/content on page 1 included).
+    assert_view_matches_full(&mut v, &mut host, "initial vertical merge across break");
+
+    // Hit-testing on page 1 inside column 0 (covered row on page 1) lands in the merged cell [0, 28, 0, 0].
+    let hit_pos = v.hit(&mut host, 1, hit_x, hit_y).expect("hit inside merged cell on page 1");
+    assert_eq!(hit_pos.path, Path(vec![0, 28, 0, 0]));
+
+    // Click and select inside the merged cell and edit it; also edit an adjacent covered-row cell.
+    assert!(v.click(&mut host, 1, hit_x, hit_y, false, 1));
+    v.insert_text(" edited");
+    assert_view_matches_full(&mut v, &mut host, "edited vertical merge cell");
+
+    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 46, 1, 0]), 0)));
+    v.insert_text(&"grow ".repeat(20));
+    assert_view_matches_full(&mut v, &mut host, "grew cell beside vertical merge");
+}
+
+#[test]
+fn nested_table_and_rtl_table_incremental_edit_hit_and_paint() {
+    use office_core::model::{Cell, Row, Table};
+    use office_core::units::Emu;
+
+    // 1. Nested table inside an outer table cell.
+    let inner = Table {
+        columns: vec![Emu::from_inches(1.0); 2],
+        rows: vec![
+            Row { cells: vec![Cell::text("in00"), Cell::text("in01")], ..Default::default() },
+            Row { cells: vec![Cell::text("in10"), Cell::text("in11")], ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    let outer = Table {
+        columns: vec![Emu::from_inches(2.5), Emu::from_inches(2.5)],
+        rows: vec![
+            Row {
+                cells: vec![
+                    Cell { blocks: vec![Block::Paragraph(Paragraph::text("outer-top")), Block::Table(inner)], ..Default::default() },
+                    Cell::text("outer-right"),
+                ],
+                ..Default::default()
+            },
+            Row { cells: vec![Cell::text("outer-b0"), Cell::text("outer-b1")], ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    let mut doc = Document::new(Kind::Word);
+    doc.body = Body::Flow { blocks: vec![Block::Table(outer), Block::Paragraph(Paragraph::text("end"))] };
+    let bytes = Compiler::new().with_layer(Words).write(&doc, Kind::Word).unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&bytes).unwrap();
+    v.layout(&mut host);
+
+    // Edit inside nested table cell [0, 0, 0, 1, 1, 1, 0]: same height, then grow.
+    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 0, 0, 1, 1, 1, 0]), 4)));
+    v.insert_text("!");
+    assert_view_matches_full(&mut v, &mut host, "nested table same-height edit");
+    v.insert_text(&" wrap".repeat(20));
+    assert_view_matches_full(&mut v, &mut host, "nested table grown edit");
+
+    // 2. RTL table (`w:bidiVisual`).
+    let rtl_xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:tbl>
+      <w:tblPr><w:bidiVisual/></w:tblPr>
+      <w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>
+      <w:tr><w:tc><w:p><w:r><w:t>right-col</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>left-col</w:t></w:r></w:p></w:tc></w:tr>
+      <w:tr><w:tc><w:p><w:r><w:t>r1c0</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>r1c1</w:t></w:r></w:p></w:tc></w:tr>
+    </w:tbl>
+    <w:p><w:r><w:t>after</w:t></w:r></w:p>
+    <w:sectPr/>
+  </w:body>
+</w:document>"#;
+    let mut pkg = office_core::opc::Package::read(&doc_bytes(&["placeholder"])).unwrap();
+    pkg.replace("word/document.xml", rtl_xml.as_bytes().to_vec()).unwrap();
+    let mut rv = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    rv.layout(&mut host);
+
+    let ((x0, y0), (x1, y1)) = {
+        let BlockBox::Table(rt) = &rv.sections[0].flow.blocks[0] else { panic!() };
+        let c0 = rt.cell(0, 0).unwrap();
+        let c1 = rt.cell(0, 1).unwrap();
+        assert!(c0.x > c1.x, "RTL col 0 should sit to the right of col 1");
+        let p0 = &rv.pages[0];
+        ((p0.body_x + rt.x + c0.x + 10.0, p0.body_y + rt.y + c0.y + 5.0), (p0.body_x + rt.x + c1.x + 10.0, p0.body_y + rt.y + c1.y + 5.0))
+    };
+    let hit0 = rv.hit(&mut host, 0, x0, y0).unwrap();
+    let hit1 = rv.hit(&mut host, 0, x1, y1).unwrap();
+    assert_eq!(hit0.path, Path(vec![0, 0, 0, 0]));
+    assert_eq!(hit1.path, Path(vec![0, 0, 1, 0]));
+
+    rv.set_selection(Selection::caret(hit0));
+    rv.insert_text(" edit");
+    assert_view_matches_full(&mut rv, &mut host, "RTL table incremental edit");
+}
+
+#[test]
+fn lists_in_document_with_tables_update_soundly_and_skip_when_unchanged() {
+    use office_core::model::{Cell, Row, Table};
+    use office_core::units::Emu;
+
+    let mut doc = Document::new(Kind::Word);
+    let tbl = Table {
+        columns: vec![Emu::from_inches(2.0); 2],
+        rows: vec![
+            Row { cells: vec![Cell::text("cell A"), Cell::text("cell B")], ..Default::default() },
+            Row { cells: vec![Cell::text("cell C"), Cell::text("cell D")], ..Default::default() },
+        ],
+        ..Default::default()
+    };
+    doc.body = Body::Flow {
+        blocks: vec![Block::Paragraph(Paragraph::text("item one")), Block::Table(tbl), Block::Paragraph(Paragraph::text("item two"))],
+    };
+    let list = crate::add_list(&mut doc, crate::ListKind::Numbers);
+    crate::set_list(&mut doc, 0, Some((&list, 0)));
+    crate::set_list(&mut doc, 2, Some((&list, 0)));
+
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::from_document(doc);
+    v.layout(&mut host);
+    assert_eq!(v.labels.get(&Path::top(0)).map(String::as_str), Some("1."));
+    assert_eq!(v.labels.get(&Path::top(2)).map(String::as_str), Some("2."));
+    assert!(v.labels_ready);
+    assert!(!v.all_plain_lists);
+
+    // 1. Typing in a body paragraph with a table present keeps `labels_unchanged = true`.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 4)));
+    v.insert_text(" edited");
+    assert!(matches!(v.dirty, Dirty::Blocks { labels_unchanged: true, .. }));
+    assert_view_matches_full(&mut v, &mut host, "body list edit with table");
+
+    // 2. Typing inside a table cell also keeps `labels_unchanged = true`.
+    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 0, 1, 0]), 4)));
+    v.insert_text(" ok");
+    assert!(matches!(v.dirty, Dirty::Blocks { labels_unchanged: true, cell: Some(_), .. }));
+    assert_view_matches_full(&mut v, &mut host, "table cell edit with lists in doc");
+
+    // 3. Toggling a numbered list inside a table cell invalidates labels soundly.
+    v.set_selection(Selection::caret(Pos::new(Path(vec![1, 0, 0, 0]), 0)));
+    v.list(Some(crate::ListKind::Numbers));
+    assert!(matches!(v.dirty, Dirty::Blocks { labels_unchanged: false, .. }));
+    assert_view_matches_full(&mut v, &mut host, "list toggled inside table cell");
+    assert!(v.labels.contains_key(&Path(vec![1, 0, 0, 0])));
+
+    // 4. Pressing Enter in body list item 0 renumbers downstream item accurately.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 8)));
+    v.enter();
+    assert_view_matches_full(&mut v, &mut host, "enter in list before table");
+}
+
+#[test]
+fn table_change_bars_across_pages_match_tracked_changes() {
+    use office_core::model::{Cell, Row, Table};
+    use office_core::units::Emu;
+
+    let mut doc = Document::new(Kind::Word);
+    let mut rows: Vec<Row> = Vec::new();
+    for r in 0..65 {
+        if r == 28 {
+            rows.push(Row { cells: vec![Cell { row_span: 20, ..Cell::text("vspan-tracked") }, Cell::text("r28c1")], ..Default::default() });
+        } else if (29..48).contains(&r) {
+            rows.push(Row { cells: vec![Cell { covered: true, ..Cell::text("") }, Cell::text(format!("r{r}c1"))], ..Default::default() });
+        } else {
+            rows.push(Row { cells: vec![Cell::text(format!("r{r}c0")), Cell::text(format!("r{r}c1"))], ..Default::default() });
+        }
+    }
+    let tbl = Table { columns: vec![Emu::from_inches(2.5); 2], rows, ..Default::default() };
+    doc.body = Body::Flow { blocks: vec![Block::Table(tbl), Block::Paragraph(Paragraph::text("Tail"))] };
+    let bytes = Compiler::new().with_layer(Words).write(&doc, Kind::Word).unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&bytes).unwrap();
+    v.layout(&mut host);
+    assert!(v.page_count() >= 2);
+
+    v.set_tracking(true);
+    v.set_author("Tester");
+    // Tracked edit on page 0.
+    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 2, 0, 0]), 4)));
+    v.insert_text(" INS0");
+    // Tracked edit on page 1.
+    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 58, 1, 0]), 5)));
+    v.insert_text(" INS1");
+    // Tracked edit in vertically merged cell spanning the page break.
+    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 28, 0, 0]), 13)));
+    v.insert_text(" INSMERGE");
+
+    assert_view_matches_full(&mut v, &mut host, "tracked change bars across multi-page table");
+
+    let count_bars = |items: &[Item]| {
+        items.iter().filter(|i| matches!(i, Item::Line { color, x1, x2, .. } if color == "#6b6b6b" && (x1 - x2).abs() < 0.01)).count()
+    };
+    let bars0 = count_bars(&v.paint(&mut host, 0).items);
+    let bars1 = count_bars(&v.paint(&mut host, 1).items);
+    assert!(bars0 >= 1, "page 0 should show change bars, got {bars0}");
+    assert!(bars1 >= 1, "page 1 should show change bars, got {bars1}");
+}

@@ -261,6 +261,103 @@ try {
     const drawn = await content.textContent()
     if (!drawn.includes(text + 'Quarterly budget') || !drawn.includes('Project 20')) throw Error('Missing edited heading or table')
     console.log(JSON.stringify({ type, medianKeyMs: keys[Math.floor(keys.length / 2)], p95KeyMs: keys[Math.floor(keys.length * 0.95)], errors: logs }))
+  } else if (type === 'docx-table') {
+    // Opens a 1,000-row x 6-column multi-page Word table, types inside a cell and in the heading
+    // above the table, scrolls through the table pages, and saves.
+    const file = target ?? `${root}generated/large-table-document.docx`
+    if (warm) await page.waitForTimeout(3000)
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
+    const readyMs = performance.now() - tOpen
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
+    const firstPaintMs = performance.now() - tOpen
+    await page.waitForFunction(() => !window.__docxEditor?.progressive, null, { timeout: 30000 })
+    const fullLayoutMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+    const stats = await page.evaluate(async () => {
+      const e = window.__docxEditor
+      const probe = window.__perfProbe
+      const nextTick = () => new Promise((r) => setTimeout(r, 0))
+
+      // Type inside a cell of the multi-page table.
+      e.run({ cmd: 'select', anchor: [[1, 5, 1, 0], 0], focus: [[1, 5, 1, 0], 0] })
+      const cellTypingPhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 25; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'insertText', text: 'a' })
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        return runs.sort((a, b) => a - b)
+      })
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const firstPageText = document.querySelector('.view[data-active="true"] .docx-page-content')?.textContent ?? ''
+      if (!firstPageText.includes('aaaaaaaaaaaaaaaaaaaaaaaaa')) throw Error('Missing typed text inside table cell')
+
+      // Type in the heading paragraph above the large table.
+      e.run({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
+      const headingTypingPhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 15; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'insertText', text: 'b' })
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        return runs.sort((a, b) => a - b)
+      })
+
+      // Scroll halfway and near the end of the multi-page table and wait for visible text.
+      const scroller = document.querySelector('.view[data-active="true"] .docx-viewport')
+      const scrollPhase = await probe.measure(async () => {
+        if (!scroller) return null
+        const waitVisibleDrawn = async () => {
+          const view = scroller.getBoundingClientRect()
+          const drawn = () =>
+            [...scroller.querySelectorAll('.docx-page')].some((p) => {
+              const r = p.getBoundingClientRect()
+              return r.bottom > view.top && r.top < view.bottom && p.querySelector('.docx-page-content span')
+            })
+          const deadline = performance.now() + 5000
+          while (!drawn() && performance.now() < deadline) await new Promise((r) => requestAnimationFrame(r))
+          return drawn()
+        }
+        const t = performance.now()
+        scroller.scrollTop = scroller.scrollHeight * 0.5
+        if (!(await waitVisibleDrawn())) return null
+        scroller.scrollTop = scroller.scrollHeight * 0.9
+        if (!(await waitVisibleDrawn())) return null
+        return performance.now() - t
+      })
+
+      const savePhase = await probe.measure(() => e.save())
+      const cellRuns = cellTypingPhase.result
+      const headRuns = headingTypingPhase.result
+      return {
+        pages: e.state.page.total,
+        cellKeyMedianMs: cellRuns[Math.floor(cellRuns.length / 2)],
+        cellKeyP95Ms: cellRuns[Math.min(cellRuns.length - 1, Math.floor(cellRuns.length * 0.95))],
+        headingKeyMedianMs: headRuns[Math.floor(headRuns.length / 2)],
+        scrollMs: scrollPhase.result,
+        saveMs: savePhase.ms,
+        savedBytes: savePhase.result.byteLength,
+        heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        phases: {
+          cellTyping: cellTypingPhase.mainThread,
+          headingTyping: headingTypingPhase.mainThread,
+          scroll: scrollPhase.mainThread,
+          save: savePhase.mainThread,
+        },
+      }
+    })
+    if (stats.scrollMs == null) failures.push('the large table document did not scroll or draw visible pages')
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
+    console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, fullLayoutMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'startup' || type === 'startup-multi-recent') {
     await page.waitForTimeout(2600)
     const startupMainThread = await finishProbe(page)

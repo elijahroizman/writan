@@ -156,24 +156,25 @@ impl<'a> WordResolver<'a> {
     }
 
     /// The run formatting text has in this paragraph, styles and table style included.
-    fn run_props(&mut self, p: &Paragraph, direct: &RunProps, path: &Path) -> RunProps {
+    fn run_props_with(&self, p: &Paragraph, direct: &RunProps, cell_override: Option<&(Option<bool>, Option<Color>)>) -> RunProps {
         let mut r = match word(self.doc) {
             Some(w) => w.styles.resolve_run(&p.props, direct, self.theme()),
             None => direct.clone(),
         };
-        if let Some(part) = self.cell_part(path) {
-            if part.bold.is_some() && direct.bold.is_none() {
-                r.bold = part.bold;
+        if let Some((bold, color)) = cell_override {
+            if bold.is_some() && direct.bold.is_none() {
+                r.bold = *bold;
             }
-            if part.color.is_some() && direct.color.is_none() {
-                r.color = part.color.clone();
+            if color.is_some() && direct.color.is_none() {
+                r.color = color.clone();
             }
         }
         r
     }
 
-    /// The conditional table-style part (header row, banded row…) the cell holding `path` is in.
-    fn cell_part(&mut self, path: &Path) -> Option<super::extras::PartLook> {
+    /// The bold/color override from conditional table-style parts (header row, banded row…) for
+    /// the cell holding `path`, or `None` when none applies.
+    fn cell_run_override(&mut self, path: &Path) -> Option<(Option<bool>, Option<Color>)> {
         let (table_path, row, col) = path.cell()?;
         let Block::Table(t) = blocks_at(self.story, table_path.container())?.get(table_path.block() as usize)? else { return None };
         let origin_id = t.origin.id();
@@ -183,20 +184,23 @@ impl<'a> WordResolver<'a> {
             self.specs.table_styles.insert((origin_id, style_id.clone()), resolved);
         }
         let look = &self.specs.table_styles[&(origin_id, style_id)];
+        if look.parts.is_empty() {
+            return None;
+        }
         let parts = cell_parts(t, row as usize, col as usize);
-        let mut out: Option<super::extras::PartLook> = None;
+        let mut bold: Option<bool> = None;
+        let mut color: Option<Color> = None;
         for name in parts.iter().rev() {
             if let Some(p) = look.parts.get(*name) {
-                let o = out.get_or_insert_with(Default::default);
-                if o.bold.is_none() {
-                    o.bold = p.bold;
+                if bold.is_none() {
+                    bold = p.bold;
                 }
-                if o.color.is_none() {
-                    o.color = p.color.clone();
+                if color.is_none() {
+                    color = p.color.clone();
                 }
             }
         }
-        out
+        (bold.is_some() || color.is_some()).then_some((bold, color))
     }
 
     fn table_style(&self, t: &Table) -> TableLookStyle {
@@ -565,14 +569,15 @@ impl WordResolver<'_> {
             extras.overlay(&super::extras::ParaExtras { tabs: l.tabs.clone(), ..Default::default() });
         }
 
-        let in_table_cell = path.cell().is_some();
-        // Fast path for the default run style of a non-cell paragraph: cached once per style id per pass.
-        let base_default = if !in_table_cell {
+        let cell_override = self.cell_run_override(path);
+        // Fast path for the default run style of a paragraph without conditional table-style run
+        // overrides (body paragraphs and most table cells): cached once per style id per pass.
+        let base_default = if cell_override.is_none() {
             if let Some(&cached) = self.specs.base_styles.get(&p.props.style) {
                 Some(cached)
             } else {
                 let empty = RunProps::default();
-                let props = self.run_props(p, &empty, path);
+                let props = self.run_props_with(p, &empty, None);
                 let style = self.style(ctx, &props, false);
                 let cs = has_complex_override(&props)
                     .then(|| {
@@ -595,12 +600,12 @@ impl WordResolver<'_> {
         let mark = if let Some(m) = p.mark.as_deref() {
             let mut m = m.clone();
             m.style = None;
-            let mark_props = self.run_props(p, &m, path);
+            let mark_props = self.run_props_with(p, &m, cell_override.as_ref());
             self.style(ctx, &mark_props, false)
         } else if let Some((style, _, _)) = base_default {
             style
         } else {
-            let mark_props = self.run_props(p, &RunProps::default(), path);
+            let mark_props = self.run_props_with(p, &RunProps::default(), cell_override.as_ref());
             self.style(ctx, &mark_props, false)
         };
 
@@ -628,7 +633,7 @@ impl WordResolver<'_> {
                     .and_then(|e| e.descendant(ns::W, "rPr"))
                     .map(office_core::formats::docx::read_run_props)
                     .unwrap_or_default();
-                let props = self.run_props(p, &rpr, path);
+                let props = self.run_props_with(p, &rpr, cell_override.as_ref());
                 let px = props.size.map(|s| s.points() * 96.0 / 72.0).unwrap_or(DEFAULT_PX);
                 let (width, height, depth) = super::math::size(&l, px);
                 if let Some(e) = super::math::equation(xml).filter(|e| e.is(ns::M, "oMathPara")) {
@@ -649,7 +654,7 @@ impl WordResolver<'_> {
                                 let kind = if *shown {
                                     ItemKind::Hidden
                                 } else {
-                                    let props = self.run_props(p, &r.props, path);
+                                    let props = self.run_props_with(p, &r.props, cell_override.as_ref());
                                     ItemKind::Atomic { text: v, style: self.style(ctx, &props, false), inline: i as u32 }
                                 };
                                 *shown = true;
@@ -679,7 +684,7 @@ impl WordResolver<'_> {
                         }
                         continue;
                     }
-                    let mut props = self.run_props(p, &r.props, path);
+                    let mut props = self.run_props_with(p, &r.props, cell_override.as_ref());
                     if !self.specs.hide_markup {
                         self.mark_tracked(&mut props, &r.tracked);
                     }
@@ -754,14 +759,14 @@ impl WordResolver<'_> {
                                 ItemKind::Hidden
                             } else {
                                 let rpr = xml.descendant(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
-                                let props = self.run_props(p, &rpr, path);
+                                let props = self.run_props_with(p, &rpr, cell_override.as_ref());
                                 ItemKind::Atomic { text, style: self.style(ctx, &props, false), inline: i as u32 }
                             }
                         }
                         RawShow::OwnNoteRef => ItemKind::Hidden,
                         RawShow::NoteRef(id, kind) => {
                             let rpr = xml.child(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
-                            let mut props = self.run_props(p, &rpr, path);
+                            let mut props = self.run_props_with(p, &rpr, cell_override.as_ref());
                             props.baseline = Some(office_core::model::Baseline::Superscript);
                             ItemKind::Atomic {
                                 text: self.extras.note_label(kind, &id),
@@ -783,7 +788,7 @@ impl WordResolver<'_> {
                                     .or_else(|| xml.descendant(ns::W, "rPr"))
                                     .map(office_core::formats::docx::read_run_props)
                                     .unwrap_or_default();
-                                let mut props = self.run_props(p, &rpr, path);
+                                let mut props = self.run_props_with(p, &rpr, cell_override.as_ref());
                                 if (xml.is(ns::W, "ins") || xml.is(ns::W, "moveTo")) && !self.specs.hide_markup {
                                     self.mark_tracked(&mut props, &raw_change(xml, false));
                                 }
@@ -795,7 +800,7 @@ impl WordResolver<'_> {
                                 ItemKind::Hidden
                             } else {
                                 let rpr = xml.descendant(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
-                                let mut props = self.run_props(p, &rpr, path);
+                                let mut props = self.run_props_with(p, &rpr, cell_override.as_ref());
                                 self.mark_tracked(&mut props, &raw_change(xml, true));
                                 ItemKind::Atomic { text: s, style: self.style(ctx, &props, false), inline: i as u32 }
                             }
@@ -805,7 +810,7 @@ impl WordResolver<'_> {
                                 ItemKind::Hidden
                             } else {
                                 let rpr = xml.descendant(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
-                                let mut props = self.run_props(p, &rpr, path);
+                                let mut props = self.run_props_with(p, &rpr, cell_override.as_ref());
                                 if rpr.font.is_none() {
                                     props.font = Some(MATH_FONT.into());
                                 }
@@ -843,7 +848,7 @@ impl WordResolver<'_> {
         let label = list.as_ref().and_then(|_| list_label(self.labels, self.label_prefix, path)).filter(|l| !l.is_empty()).map(|text| {
             let mut m = p.mark.as_deref().cloned().unwrap_or_default();
             m.style = None;
-            let base_props = self.run_props(p, &m, path);
+            let base_props = self.run_props_with(p, &m, cell_override.as_ref());
             let mut props = base_props.clone();
             if let Some(l) = level {
                 props.overlay(&l.run);
