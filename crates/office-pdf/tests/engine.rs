@@ -875,6 +875,38 @@ fn resized_sheet_rows_keep_baselines_and_clip_overflow() {
 }
 
 #[test]
+fn resized_row_clips_italic_ink_and_decoration_like_full_export() {
+    let mut fonts = fonts();
+    fonts.insert("liberation-serif:italic".into(), include_bytes!("../../../src/engine/fonts/LiberationSerif-Italic.woff2").to_vec());
+    let styles = json!([
+        {"font":"16px Arial","color":"#000","decoration":"underline wavy"},
+        {"font":"italic 48px Liberation Serif","color":"#000"}
+    ]);
+    // Two unmerged cells in an 80px row. The j advances inside the cell but its hook
+    // extends more than 5px left of the origin, past the 3px inset into the populated cell.
+    let mut packed = Vec::new();
+    let mut items = Vec::new();
+    for (style, x, label) in [(0, 10., "left"), (1, 90., "j")] {
+        packed.extend(pack_cell(style, [x, 20., 80., 80., 3., 55., 60.], label));
+        items.push(json!({"t":"group","x":x,"y":20.,"w":80.,"h":80.,"rot":0.,"fh":false,"fv":false,"clip":true,
+            "items":[{"t":"text","x":3.,"y":55.,"w":60.,"s":style,"text":label}]}));
+    }
+    let full = render_document_to_pdf(&doc(vec![page(json!(items))], styles.clone()), &HashMap::new(), &fonts).unwrap();
+    let live = office_pdf::render_sheet_pages(&doc(vec![page(json!([]))], styles), &sheet_fonts(&fonts), |_| Some(packed.clone())).unwrap();
+    let clips = |bytes: &[u8]| {
+        let pdf = loaded(bytes);
+        let content = ops(&pdf, pdf.get_pages()[&1]);
+        content
+            .windows(2)
+            .filter(|pair| pair[0].operator == "re" && pair[1].operator == "W")
+            .map(|pair| pair[0].operands[2..].to_vec())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(clips(&full).len(), 3);
+    assert_eq!(clips(&live), clips(&full));
+}
+
+#[test]
 fn covered_ltr_matches_full_shaping() {
     let fonts = fonts();
     for text in ["“Café” • résumé", "Ελληνικά", "До свидания", "e\u{301}cole", "AΩ", "Hello שלום"] {
