@@ -624,7 +624,8 @@ pub(crate) fn write_words(
     fonts: &mut Fonts<'_>,
     names: &BTreeMap<usize, String>,
 ) -> Result<(), String> {
-    let mut spec = FontSpec::from_family("Liberation Sans", 12., false, false);
+    // Scale each word to its box after shaping so repeated words share one cache entry.
+    let spec = FontSpec::from_family("Liberation Sans", 12., false, false);
     content.begin_text().set_text_rendering_mode(TextRenderingMode::Invisible);
     for word in &layer.words {
         if word.text.trim().is_empty() {
@@ -657,7 +658,6 @@ pub(crate) fn write_words(
             let len = vx.hypot(vy);
             if len > 0.5 && (vy.abs() > 1e-3 || vx < 0.) {
                 let word_h = oriented_h.unwrap_or_else(|| word.h_pt.min(word.w_pt).max(1.));
-                spec.size = word_h;
                 let shaped = fonts.shape(&word.text, &spec, Some(word.rtl), false, 0.)?;
                 if shaped.width <= 0. {
                     continue;
@@ -679,7 +679,6 @@ pub(crate) fn write_words(
             }
         }
         let word_h = oriented_h.unwrap_or(word.h_pt);
-        spec.size = word_h;
         let shaped = fonts.shape(&word.text, &spec, Some(word.rtl), false, 0.)?;
         if shaped.width <= 0. {
             continue;

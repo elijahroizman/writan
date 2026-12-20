@@ -1627,6 +1627,12 @@ def build_media_pictures_pptx(assets):
     return zipped(parts)
 
 
+# Distinct runs exercise text rasterization rather than overlay reuse.
+with open(os.path.join(out, "cjk.docx"), "wb") as f:
+    f.write(docx("".join(para(f"東京支店の売上報告書 第{i}号", i % 20 == 19 and i < 199) for i in range(200))))
+with open(os.path.join(out, "scan.tif"), "wb") as f:
+    f.write(make_tiff(1200, 900, 3))
+
 _media_assets = build_media_picture_assets()
 with open(os.path.join(out, "media-pictures.docx"), "wb") as f:
     f.write(build_media_pictures_docx(_media_assets))

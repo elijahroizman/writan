@@ -12,7 +12,7 @@ use pdf_writer::{
 use rustybuzz::{Direction, Feature, ShapePlan, UnicodeBuffer};
 use subsetter::GlyphRemapper;
 use ttf_parser::{Face, GlyphId, Tag};
-use unicode_bidi::{Level, ParagraphBidiInfo};
+use unicode_bidi::{bidi_class, BidiClass, Level, ParagraphBidiInfo};
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -354,6 +354,35 @@ struct Run {
     style: RunStyle,
 }
 
+/// A single script covered by the primary face needs no bidi or fallback runs.
+/// Keep script changes and directional controls on the full shaping path.
+fn covered_ltr_script(face: &rustybuzz::Face<'_>, text: &str) -> Option<Script> {
+    let mut script = Script::Common;
+    for ch in text.chars() {
+        face.glyph_index(ch)?;
+        let next = if ch.is_ascii() {
+            if !ch.is_ascii_alphabetic() {
+                continue;
+            }
+            Script::Latin
+        } else {
+            use BidiClass::*;
+            if !matches!(bidi_class(ch), L | EN | ES | ET | CS | NSM | ON | WS) {
+                return None;
+            }
+            ch.script()
+        };
+        if matches!(next, Script::Common | Script::Inherited | Script::Unknown) {
+            continue;
+        }
+        if script != Script::Common && script != next {
+            return None;
+        }
+        script = next;
+    }
+    Some(script)
+}
+
 impl<'a> Fonts<'a> {
     pub fn len(&self) -> usize {
         self.slots.len()
@@ -497,23 +526,21 @@ impl<'a> Fonts<'a> {
                 .count()
         };
         let is_arabic = !text.is_ascii() && text.chars().any(|ch| ch.script() == Script::Arabic);
-        let mut order: Vec<CandidateFamily> = candidates.to_vec();
-        if is_arabic && explicit_families < order.len() {
-            // Try bundled WOFF2 Arabic fallback before undecoded WOFF2 Latin fallbacks so
-            // Liberation Sans isn't decompressed unnecessarily while preserving raw-TTF order.
+        let (explicit, fallbacks) = candidates.split_at(explicit_families);
+        // Promote bundled Arabic ahead of WOFF2 fallbacks without copying the candidate list.
+        let arabic = if is_arabic {
             let is_woff2 = |fam: &CandidateFamily| fam.slice().iter().any(|&idx| self.store.blobs[idx].raw.starts_with(WOFF2_SIGNATURE));
-            if is_woff2(&order[explicit_families]) {
-                if let Some(pos) = order[explicit_families..]
+            fallbacks.first().filter(|fam| is_woff2(fam)).and_then(|_| {
+                fallbacks
                     .iter()
                     .position(|fam| fam.slice().iter().any(|&idx| self.store.blobs[idx].key.starts_with("noto-arabic:")) && is_woff2(fam))
-                {
-                    let target = explicit_families + pos;
-                    let arabic_fam = order.remove(target);
-                    order.insert(explicit_families, arabic_fam);
-                }
-            }
-        }
-        for family in order {
+            })
+        } else {
+            None
+        };
+        let promoted = arabic.map(|idx| &fallbacks[idx]);
+        let rest = fallbacks.iter().enumerate().filter_map(|(i, fam)| (Some(i) != arabic).then_some(fam));
+        for &family in explicit.iter().chain(promoted).chain(rest) {
             let Some(font) = self.first_valid_in_family(family) else {
                 continue;
             };
@@ -618,7 +645,7 @@ impl<'a> Fonts<'a> {
         let Some(primary_idx) = self.first_valid(&candidates) else {
             return Err("PDF text requires a valid TrueType font in the font pack".into());
         };
-        let (ascent, descent, ascii_covered) = {
+        let (ascent, descent, primary_script) = {
             let primary = match &self.slots[primary_idx] {
                 FontSlot::Loaded(font) => &font.face,
                 _ => unreachable!("first_valid loaded primary_idx"),
@@ -626,20 +653,13 @@ impl<'a> Fonts<'a> {
             let unit = spec.size / f64::from(primary.units_per_em());
             let ascent = f64::from(primary.ascender()) * unit;
             let descent = f64::from(-i32::from(primary.descender())) * unit;
-            let ascii_covered = allow_fast_path
-                && !small_caps
-                && rtl != Some(true)
-                && text.is_ascii()
-                && text.bytes().all(|b| primary.glyph_index(b as char).is_some());
-            (ascent, descent, ascii_covered)
+            let primary_script = if allow_fast_path && !small_caps && rtl != Some(true) { covered_ltr_script(primary, text) } else { None };
+            (ascent, descent, primary_script)
         };
         shaped.ascent = ascent;
         shaped.descent = descent;
 
-        // Fast path for plain ASCII LTR text covered by the primary font: skips bidi analysis,
-        // grapheme clustering and per-character font probing.
-        if ascii_covered {
-            let script = if text.bytes().any(|b| b.is_ascii_alphabetic()) { Script::Latin } else { Script::Common };
+        if let Some(script) = primary_script {
             self.shape_run(
                 text,
                 Run { range: 0..text.len(), style: RunStyle { font: primary_idx, script, caps: Caps::Normal } },
