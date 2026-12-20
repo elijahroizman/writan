@@ -30,7 +30,7 @@ const { hiddenAfter, stepBack, leadingAutoSteps, stepDuration } = await load('ed
 const { fold, pageText, searchPageText } = await load('editors/pdf/ocr.ts')
 const { decodeText, encodeText } = await load('lib/textdecode.ts')
 const { TextFile } = await load('lib/textcodec.ts')
-const { buildThreads } = await load('editors/docx/commentXml.ts')
+const { buildThreads, nearest } = await load('editors/docx/commentXml.ts')
 const { isWebLink } = await load('lib/platform.ts')
 const { pageWindow } = await load('engine/word/pageWindow.ts')
 const { ChangeSet, Text } = await import('@codemirror/state')
@@ -734,6 +734,19 @@ test('an 8,000-note Word comment thread resolves in linear time (M6)', () => {
   assert.equal(threads[0].id, '0')
   assert.equal(threads[0].replies.length, n - 1)
   assert.ok(elapsed < 500, `8,000-note chain took ${elapsed.toFixed(1)}ms (expected < 500ms)`)
+})
+
+property('nearest picks exact start when needle is at start, and closest occurrence otherwise', tuple(string('ab ', 30), string('ab ', 5), int(-3, 35)), ([text, needle, start]) => {
+  const at = nearest(text, needle, start)
+  if (!needle || !text.includes(needle)) {
+    assert.equal(at, -1)
+    return
+  }
+  assert.ok(text.startsWith(needle, at))
+  if (start >= 0 && text.startsWith(needle, start)) assert.equal(at, start)
+  for (let i = text.indexOf(needle); i !== -1; i = text.indexOf(needle, i + 1)) {
+    assert.ok(Math.abs(at - start) <= Math.abs(i - start))
+  }
 })
 
 // state/shortcuts.ts has its own file, shortcuts.test.mjs, which runs once per platform.
