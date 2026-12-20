@@ -192,7 +192,12 @@ const init =
             localStorage.setItem('workspace.engineTiming', '1')
             localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 60, kinds: {} } }))
           }
-        : () => localStorage.setItem('workspace.engineTiming', '1')
+        : type === 'docx-comments'
+          ? () => {
+              localStorage.setItem('workspace.engineTiming', '1')
+              localStorage.setItem('workspace.authorName', 'Bench')
+            }
+          : () => localStorage.setItem('workspace.engineTiming', '1')
 const { browser, page, logs } = await launch({ tauri: true, init })
 if (type === 'restored-commands') {
   await page.addInitScript((paths) => {
@@ -396,6 +401,120 @@ try {
     const { phases, ...rest } = stats
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, fullLayoutMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'docx-comments') {
+    // Opens a 40-page Word document with 300 threads (400 comments total), measures comment load,
+    // typing + incremental anchor relocation across unrelated and commented paragraphs, and saving
+    // after adding threads, replies, and deleting a thread.
+    const file = target ?? `${root}generated/comments-document.docx`
+    if (warm) await page.waitForTimeout(3000)
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
+    const firstPaintMs = performance.now() - tOpen
+    await page.waitForFunction(
+      () =>
+        !window.__docxEditor?.progressive &&
+        document.querySelectorAll('.view[data-active="true"] .comment').length >= 300 &&
+        (window.__docxEditor.overlay.marks ?? []).some((m) => m[5] === 'comments'),
+      null,
+      { timeout: 60000 },
+    )
+    const commentsReadyMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+
+    // Typing burst in paragraph 0 (uncommented), followed by relocate cycles across unrelated and
+    // commented paragraphs (including one lost comment to exercise lost-anchor relocation).
+    const editStats = await page.evaluate(async () => {
+      const e = window.__docxEditor
+      const probe = window.__perfProbe
+      const nextTick = () => new Promise((r) => setTimeout(r, 0))
+      const waitMs = (ms) => new Promise((r) => setTimeout(r, ms))
+      const firstMarkX = () => (e.overlay.marks ?? []).find((m) => m[5] === 'comments' && m[6] === '0')?.[1] ?? null
+
+      e.run({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
+      const typingPhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 30; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'insertText', text: 'x' })
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        return runs.sort((a, b) => a - b)
+      })
+
+      // Wait for the debounce relocate from typing in the unrelated paragraph, then edit inside a
+      // commented paragraph before its comment and time until its highlight shifts.
+      const relocatePhase = await probe.measure(async () => {
+        await waitMs(360)
+        // Also edit unrelated paragraph again and let relocate fire.
+        e.run({ cmd: 'insertText', text: 'y' })
+        await waitMs(360)
+        // Edit inside paragraph 1 before its comment and wait for mark 0 to shift right.
+        const beforeX = firstMarkX()
+        e.run({ cmd: 'select', anchor: [[1], 0], focus: [[1], 0] })
+        const tShift = performance.now()
+        e.run({ cmd: 'insertText', text: 'Prefix shift ' })
+        const deadline = tShift + 10000
+        while (performance.now() < deadline) {
+          const afterX = firstMarkX()
+          if (beforeX != null && afterX != null && afterX > beforeX + 5) break
+          await new Promise((r) => requestAnimationFrame(r))
+        }
+        const shiftMs = performance.now() - tShift
+        if (beforeX == null || !(firstMarkX() > beforeX + 5)) throw Error('Comment highlight did not relocate after editing commented paragraph')
+        return shiftMs
+      })
+
+      const runs = typingPhase.result
+      return {
+        medianKeyMs: runs[Math.floor(runs.length / 2)],
+        p99KeyMs: runs[Math.min(runs.length - 1, Math.floor(runs.length * 0.99))],
+        relocateMs: relocatePhase.result,
+        typingMT: typingPhase.mainThread,
+        relocateMT: relocatePhase.mainThread,
+      }
+    })
+
+    // Perform real comment mutations (delete 1 thread, add 5 replies, add 1 new thread) so save
+    // exercises removeMarkers, placeThread, placeReply, and commentsIds/commentsExtensible cleanup.
+    await page.locator('.view[data-active="true"] .comment').first().getByRole('button', { name: 'Delete thread' }).click()
+    await page.waitForFunction(() => document.querySelectorAll('.view[data-active="true"] .comment').length === 299, null, { timeout: 15000 })
+    for (let i = 0; i < 5; i++) {
+      const card = page.locator('.view[data-active="true"] .comment').nth(i * 5)
+      await card.click()
+      await card.getByPlaceholder('Reply').fill(`Perf reply ${i + 1}`)
+      await card.getByRole('button', { name: 'Reply', exact: true }).click()
+    }
+    await page.evaluate(() => {
+      const e = window.__docxEditor
+      e.run({ cmd: 'select', anchor: [[0], 0], focus: [[0], 8] })
+    })
+    await page.getByRole('button', { name: /Add comment/ }).click()
+    await page.getByPlaceholder('Add a comment').fill('Perf new comment')
+    await page.getByRole('button', { name: 'Comment', exact: true }).click()
+    await page.waitForFunction(() => document.querySelectorAll('.view[data-active="true"] .comment').length === 300, null, { timeout: 15000 })
+
+    const saveStats = await page.evaluate(async () => {
+      const ws = window.__workspace.useWorkspace.getState()
+      const phase = await window.__perfProbe.measure(() => window.__workspace.getEditor(ws.activeId).getBytes())
+      const bytes = phase.result
+      if (!bytes?.length || bytes[0] !== 0x50 || bytes[1] !== 0x4b) throw Error('Commented Word save did not return a valid ZIP')
+      return {
+        saveMs: phase.ms,
+        savedBytes: bytes.byteLength,
+        heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        saveMT: phase.mainThread,
+      }
+    })
+
+    const { typingMT, relocateMT, ...editMetrics } = editStats
+    const { saveMT, ...saveMetrics } = saveStats
+    const mainThread = summarizeMainThread({ open: openMT, typing: typingMT, relocate: relocateMT, save: saveMT })
+    console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, commentsReadyMs, ...editMetrics, ...saveMetrics, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'startup' || type === 'startup-multi-recent') {
     await page.waitForTimeout(2600)

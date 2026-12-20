@@ -67,19 +67,26 @@ export function newParaId(taken: Set<string>) {
 }
 
 /** The text of a comment element, one line per paragraph. */
-function noteText(comment: Element) {
-  return els(comment, 'p')
+function noteTextFromParagraphs(paragraphs: readonly Element[]) {
+  return paragraphs
     .map((p) => segments(p).map((s) => s.text).join(''))
     .join('\n')
     .trim()
 }
 
+interface Segment {
+  el: Element
+  run: Element
+  text: string
+  start: number
+}
+
 /** The text pieces of a paragraph in order, skipping nested paragraphs (text boxes) and deleted text. */
 function segments(p: Element) {
-  const out: { el: Element; run: Element; text: string; start: number }[] = []
+  const out: Segment[] = []
   let offset = 0
   const walk = (node: Element) => {
-    for (const child of Array.from(node.children)) {
+    for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
       if (child.namespaceURI === W && (child.localName === 'p' || child.localName === 'txbxContent' || child.localName === 'del' || child.localName === 'pPr' || child.localName === 'rPr'))
         continue
       if (child.namespaceURI === W && (child.localName === 't' || child.localName === 'tab')) {
@@ -96,11 +103,34 @@ function segments(p: Element) {
   return out
 }
 
-/** Characters of `p` that come before `marker`. */
-function offsetOf(p: Element, marker: Element) {
-  let n = 0
-  for (const s of segments(p)) if (marker.compareDocumentPosition(s.el) & Node.DOCUMENT_POSITION_PRECEDING) n += s.text.length
-  return n
+/** Characters of `p` that come before `marker`, using binary search over ordered segments. */
+function offsetOf(segs: readonly Segment[], marker: Element) {
+  let lo = 0
+  let hi = segs.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (marker.compareDocumentPosition(segs[mid].el) & Node.DOCUMENT_POSITION_PRECEDING) lo = mid + 1
+    else hi = mid
+  }
+  return lo === 0 ? 0 : segs[lo - 1].start + segs[lo - 1].text.length
+}
+
+/** Build a first-match `w:id -> Element` index in one pass over matching elements. */
+function indexById(root: Document, name: string): Map<string, Element> {
+  const map = new Map<string, Element>()
+  const list = root.getElementsByTagNameNS(W, name)
+  for (let i = 0; i < list.length; i++) {
+    const el = list[i]
+    const id = attr(el, 'id')
+    if (!map.has(id)) map.set(id, el)
+  }
+  return map
+}
+
+function attrLocal(el: Element, localName: string) {
+  const attrs = el.attributes
+  for (let i = 0; i < attrs.length; i++) if (attrs[i].localName === localName) return attrs[i].value
+  return ''
 }
 
 /** The package path of the part a relationship of `type` from the main document points at. */
@@ -126,6 +156,8 @@ export async function readComments(bytes: Uint8Array): Promise<Thread[]> {
   const comments = await readPart(zip, partPath(rels, COMMENTS_TYPE, 'word/comments.xml'))
   const doc = await readPart(zip, 'word/document.xml')
   if (!comments || !doc) return []
+  const commentEls = els(comments, 'comment')
+  if (!commentEls.length) return []
   const ex = await readPart(zip, partPath(rels, COMMENTS_EX_TYPE, 'word/commentsExtended.xml'))
 
   // commentsExtended.xml: which comment answers which, and which threads are done.
@@ -141,30 +173,62 @@ export async function readComments(bytes: Uint8Array): Promise<Thread[]> {
   }
 
   const paragraphs = els(doc, 'p')
-  const indexOf = new Map(paragraphs.map((p, i) => [p, i]))
+  const indexOf = new Map<Element, number>()
+  const takenParaIds = new Set<string>()
+  for (let i = 0; i < paragraphs.length; i++) {
+    const p = paragraphs[i]
+    indexOf.set(p, i)
+    const pid = attr(p, 'paraId', W14)
+    if (pid) takenParaIds.add(pid)
+  }
+  const commentPs = comments.getElementsByTagNameNS(W, 'p')
+  for (let i = 0; i < commentPs.length; i++) {
+    const pid = attr(commentPs[i], 'paraId', W14)
+    if (pid) takenParaIds.add(pid)
+  }
+
+  const rangeStarts = indexById(doc, 'commentRangeStart')
+  const rangeEnds = indexById(doc, 'commentRangeEnd')
+  let references: Map<string, Element> | null = null
+  const referenceOf = (id: string) => {
+    if (!references) references = indexById(doc, 'commentReference')
+    return references.get(id)
+  }
+
+  const paraSegments = new Map<Element, { segs: Segment[]; text: string }>()
+  const getParaSegments = (p: Element) => {
+    let entry = paraSegments.get(p)
+    if (!entry) {
+      const segs = segments(p)
+      let text = ''
+      for (let i = 0; i < segs.length; i++) text += segs[i].text
+      entry = { segs, text }
+      paraSegments.set(p, entry)
+    }
+    return entry
+  }
+
   const anchorOf = (id: string): Anchor => {
-    const start = els(doc, 'commentRangeStart').find((m) => attr(m, 'id') === id) ?? els(doc, 'commentReference').find((m) => attr(m, 'id') === id)
+    const start = rangeStarts.get(id) ?? referenceOf(id)
     const p = start?.closest('p')
     if (!start || !p) return { paraId: '', index: 0, start: 0, text: '' }
-    const text = segments(p)
-      .map((s) => s.text)
-      .join('')
-    const from = offsetOf(p, start)
-    const end = els(doc, 'commentRangeEnd').find((m) => attr(m, 'id') === id)
-    const to = end && end.closest('p') === p ? offsetOf(p, end) : text.length
+    const { segs, text } = getParaSegments(p)
+    const from = offsetOf(segs, start)
+    const end = rangeEnds.get(id)
+    const to = end && end.closest('p') === p ? offsetOf(segs, end) : text.length
     return { paraId: attr(p, 'paraId', W14), index: indexOf.get(p) ?? 0, start: from, text: start.localName === 'commentRangeStart' ? text.slice(from, to) : '' }
   }
 
   // An older file may have no paragraph ids; threads need one to be resolved or answered,
   // unique among every paragraph in the package. Saving writes it into the comment.
-  const takenParaIds = new Set([...els(comments, 'p'), ...els(doc, 'p')].map((p) => attr(p, 'paraId', W14)).filter(Boolean))
-  const notes = els(comments, 'comment').map((c): Note => {
-    const lastP = els(c, 'p').at(-1)
+  const notes = commentEls.map((c): Note => {
+    const ps = els(c, 'p')
+    const lastP = ps.at(-1)
     return {
       id: attr(c, 'id'),
       author: attr(c, 'author') || 'Unknown',
       date: attr(c, 'date'),
-      text: noteText(c),
+      text: noteTextFromParagraphs(ps),
       paraId: (lastP && attr(lastP, 'paraId', W14)) || newParaId(takenParaIds),
       inFile: true,
     }
@@ -268,8 +332,8 @@ function boundaryAt(child: Element, k: number): { parent: Node; before: Node | n
 }
 
 /** Where a marker at text offset `offset` of paragraph `p` goes. */
-function pointIn(p: Element, offset: number): { parent: Node; before: Node | null } {
-  const segs = segments(p)
+function pointIn(p: Element, offset: number, precomputed?: readonly Segment[]): { parent: Node; before: Node | null } {
+  const segs = precomputed ?? segments(p)
   const seg = segs.find((s) => offset < s.start + s.text.length && s.text.length > 0)
   if (seg) return boundaryAt(seg.el, offset - seg.start)
   const last = segs.at(-1)
@@ -297,42 +361,58 @@ export function nearest(text: string, needle: string, start: number) {
   return best
 }
 
+interface MarkerIndex {
+  start: Map<string, Element>
+  end: Map<string, Element>
+  ref: Map<string, Element> | null
+}
+
 /** Put a new thread's range markers and reference into document.xml. */
-function placeThread(doc: Document, paragraphs: Element[], t: Thread) {
-  const p = paragraphs.find((el) => attr(el, 'paraId', W14) === t.anchor.paraId) ?? paragraphs[Math.min(t.anchor.index, paragraphs.length - 1)]
+function placeThread(doc: Document, paragraphs: Element[], paraById: ReadonlyMap<string, Element>, t: Thread) {
+  const p = paraById.get(t.anchor.paraId) ?? paragraphs[Math.min(t.anchor.index, paragraphs.length - 1)]
   if (!p) return
-  const text = segments(p)
-    .map((s) => s.text)
-    .join('')
+  const segs = segments(p)
+  let text = ''
+  for (let i = 0; i < segs.length; i++) text += segs[i].text
   const found = nearest(text, t.anchor.text, t.anchor.start)
   const start = found === -1 ? Math.min(t.anchor.start, text.length) : found
   const end = found === -1 ? start : start + t.anchor.text.length
   // The end first: splitting runs there leaves the offsets before it as they were.
-  const e = pointIn(p, end)
+  const e = pointIn(p, end, segs)
   const endMarker = marker(doc, 'commentRangeEnd', t.id)
+  const refRun = referenceRun(doc, t.id)
   e.parent.insertBefore(endMarker, e.before)
-  e.parent.insertBefore(referenceRun(doc, t.id), endMarker.nextSibling)
+  e.parent.insertBefore(refRun, endMarker.nextSibling)
   const s = start === end ? { parent: endMarker.parentNode!, before: endMarker } : pointIn(p, start)
   s.parent.insertBefore(marker(doc, 'commentRangeStart', t.id), s.before)
 }
 
 /** Put a new reply's markers beside its thread's, as Word does. */
-function placeReply(doc: Document, threadId: string, reply: Note) {
-  const start = els(doc, 'commentRangeStart').find((m) => attr(m, 'id') === threadId)
-  const end = els(doc, 'commentRangeEnd').find((m) => attr(m, 'id') === threadId)
-  if (start) start.parentNode!.insertBefore(marker(doc, 'commentRangeStart', reply.id), start.nextSibling)
+function placeReply(doc: Document, markers: MarkerIndex, threadId: string, reply: Note) {
+  const start = markers.start.get(threadId)
+  const end = markers.end.get(threadId)
+  if (start) {
+    const startMarker = marker(doc, 'commentRangeStart', reply.id)
+    start.parentNode!.insertBefore(startMarker, start.nextSibling)
+    if (!markers.start.has(reply.id)) markers.start.set(reply.id, startMarker)
+  }
   const ref = referenceRun(doc, reply.id)
+  const refMarker = ref.firstElementChild
   if (end) {
     const endMarker = marker(doc, 'commentRangeEnd', reply.id)
     end.parentNode!.insertBefore(endMarker, end.nextSibling)
     endMarker.parentNode!.insertBefore(ref, endMarker.nextSibling)
+    if (!markers.end.has(reply.id)) markers.end.set(reply.id, endMarker)
+    if (markers.ref && refMarker && !markers.ref.has(reply.id)) markers.ref.set(reply.id, refMarker)
   } else {
-    const thread = els(doc, 'commentReference').find((m) => attr(m, 'id') === threadId)?.parentElement
+    if (!markers.ref) markers.ref = indexById(doc, 'commentReference')
+    const thread = markers.ref.get(threadId)?.parentElement
     thread?.parentNode!.insertBefore(ref, thread.nextSibling)
+    if (refMarker && !markers.ref.has(reply.id)) markers.ref.set(reply.id, refMarker)
   }
 }
 
-function removeMarkers(doc: Document, ids: Set<string>) {
+function removeMarkers(doc: Document, ids: ReadonlySet<string>) {
   for (const name of ['commentRangeStart', 'commentRangeEnd']) for (const m of els(doc, name)) if (ids.has(attr(m, 'id'))) m.remove()
   for (const ref of els(doc, 'commentReference')) {
     if (!ids.has(attr(ref, 'id'))) continue
@@ -402,17 +482,40 @@ export async function writeComments(bytes: Uint8Array, threads: readonly Thread[
   const zip = await JSZip.loadAsync(bytes)
   const rels = (await readPart(zip, 'word/_rels/document.xml.rels')) ?? parse(`<Relationships xmlns="${REL}"/>`)
   const types = (await readPart(zip, '[Content_Types].xml'))!
-  const doc = (await readPart(zip, 'word/document.xml'))!
   const commentsPath = partPath(rels, COMMENTS_TYPE, 'word/comments.xml')
   const exPath = partPath(rels, COMMENTS_EX_TYPE, 'word/commentsExtended.xml')
   const comments = (await readPart(zip, commentsPath)) ?? parse(EMPTY_COMMENTS)
   const ex = (await readPart(zip, exPath)) ?? parse(EMPTY_COMMENTS_EX)
 
-  // document.xml
-  removeMarkers(doc, new Set(deleted))
-  const paragraphs = els(doc, 'p').filter((p) => !p.parentElement?.closest('txbxContent'))
-  for (const t of threads) if (!t.inFile) placeThread(doc, paragraphs, t)
-  for (const t of threads) for (const r of t.replies) if (!r.inFile) placeReply(doc, t.id, r)
+  // document.xml: only parse and rewrite when markers are added or removed.
+  let hasNewThreads = false
+  let hasNewReplies = false
+  for (const t of threads) {
+    if (!t.inFile) hasNewThreads = true
+    for (const r of t.replies) if (!r.inFile) hasNewReplies = true
+  }
+  if (deleted.size > 0 || hasNewThreads || hasNewReplies) {
+    const doc = (await readPart(zip, 'word/document.xml'))!
+    if (deleted.size > 0) removeMarkers(doc, deleted)
+    if (hasNewThreads) {
+      const paragraphs = els(doc, 'p').filter((p) => !p.parentElement?.closest('txbxContent'))
+      const paraById = new Map<string, Element>()
+      for (let i = 0; i < paragraphs.length; i++) {
+        const pid = attr(paragraphs[i], 'paraId', W14)
+        if (!paraById.has(pid)) paraById.set(pid, paragraphs[i])
+      }
+      for (const t of threads) if (!t.inFile) placeThread(doc, paragraphs, paraById, t)
+    }
+    if (hasNewReplies) {
+      const markers: MarkerIndex = {
+        start: indexById(doc, 'commentRangeStart'),
+        end: indexById(doc, 'commentRangeEnd'),
+        ref: null,
+      }
+      for (const t of threads) for (const r of t.replies) if (!r.inFile) placeReply(doc, markers, t.id, r)
+    }
+    zip.file('word/document.xml', serialize(doc))
+  }
 
   // comments.xml: drop deleted comments, add new ones. Comments from the file stay as they were.
   const root = comments.documentElement
@@ -450,31 +553,36 @@ export async function writeComments(bytes: Uint8Array, threads: readonly Thread[
   }
 
   // Word 2016+ also keeps durable ids per comment; drop the entries of deleted ones.
-  const kept = new Set(notes.map((n) => n.paraId))
-  const idsPath = Object.keys(zip.files).find((f) => /^word\/commentsIds\.xml$/i.test(f))
-  if (idsPath && deleted.size) {
-    const ids = (await readPart(zip, idsPath))!
-    const durable = new Set<string>()
-    for (const c of Array.from(ids.documentElement.children)) {
-      const paraId = Array.from(c.attributes).find((a) => a.localName === 'paraId')?.value ?? ''
-      if (kept.has(paraId)) durable.add(Array.from(c.attributes).find((a) => a.localName === 'durableId')?.value ?? '')
-      else c.remove()
+  if (deleted.size) {
+    let idsPath: string | undefined
+    let extensiblePath: string | undefined
+    for (const f in zip.files) {
+      if (!idsPath && /^word\/commentsIds\.xml$/i.test(f)) idsPath = f
+      else if (!extensiblePath && /^word\/commentsExtensible\.xml$/i.test(f)) extensiblePath = f
     }
-    zip.file(idsPath, serialize(ids))
-    const extensiblePath = Object.keys(zip.files).find((f) => /^word\/commentsExtensible\.xml$/i.test(f))
-    const extensible = extensiblePath ? await readPart(zip, extensiblePath) : null
-    if (extensiblePath && extensible) {
-      for (const c of Array.from(extensible.documentElement.children)) {
-        const id = Array.from(c.attributes).find((a) => a.localName === 'durableId')?.value
-        if (id && !durable.has(id)) c.remove()
+    if (idsPath) {
+      const kept = new Set(notes.map((n) => n.paraId))
+      const ids = (await readPart(zip, idsPath))!
+      const durable = new Set<string>()
+      for (const c of Array.from(ids.documentElement.children)) {
+        const paraId = attrLocal(c, 'paraId')
+        if (kept.has(paraId)) durable.add(attrLocal(c, 'durableId'))
+        else c.remove()
       }
-      zip.file(extensiblePath, serialize(extensible))
+      zip.file(idsPath, serialize(ids))
+      const extensible = extensiblePath ? await readPart(zip, extensiblePath) : null
+      if (extensiblePath && extensible) {
+        for (const c of Array.from(extensible.documentElement.children)) {
+          const id = attrLocal(c, 'durableId')
+          if (id && !durable.has(id)) c.remove()
+        }
+        zip.file(extensiblePath, serialize(extensible))
+      }
     }
   }
 
   ensurePart(rels, types, COMMENTS_TYPE, commentsPath.replace(/^word\//, ''), COMMENTS_CT)
   ensurePart(rels, types, COMMENTS_EX_TYPE, exPath.replace(/^word\//, ''), COMMENTS_EX_CT)
-  zip.file('word/document.xml', serialize(doc))
   zip.file(commentsPath, serialize(comments))
   zip.file(exPath, serialize(ex))
   zip.file('word/_rels/document.xml.rels', serialize(rels))
