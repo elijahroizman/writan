@@ -389,6 +389,10 @@ impl Shape {
         };
         let point = if decimal_comma { ',' } else { '.' };
         let (int, decimals) = t.split_once(point).unwrap_or((t, ""));
+        // `5.` has a point but no decimals for the shape to write.
+        if t.ends_with(point) {
+            return None;
+        }
         let group = int.chars().find(|c| !c.is_ascii_digit());
         // Groups of three after the first, which has one to three digits: what the shape writes.
         let grouped = |g: char| {
@@ -396,6 +400,7 @@ impl Shape {
             groups.next().is_some_and(|first| (1..=3).contains(&first.len())) && groups.all(|part| part.len() == 3)
         };
         let int_ok = int.starts_with(|c: char| c.is_ascii_digit())
+            && !(int.starts_with('0') && int.len() > 1)
             && int.chars().all(|c| c.is_ascii_digit() || Some(c) == group)
             && group.is_none_or(|g| (g == if decimal_comma { '.' } else { ',' } || typed::SPACES.contains(&g)) && grouped(g));
         if !int_ok || !decimals.bytes().all(|b| b.is_ascii_digit()) || decimals.len() > 15 {
@@ -995,6 +1000,46 @@ mod tests {
         assert_eq!(row[..3], [Value::Number(1.0), Value::Number(1.0), Value::Number(12345.0)]);
         assert_eq!(row[4], Value::Text("1 2".into()));
         assert_eq!(row[5], Value::Number(1234.0));
+        let doc = round_trip(b"0 000,0 123,0\n");
+        assert_eq!(values(&doc, 0), [Value::Text("0 000".into()), Value::Text("0 123".into()), Value::Number(0.0)]);
+    }
+
+    /// Every field up to `len` characters long made of what amounts are made of: each that reads
+    /// as a value must write back as it was, in both conventions.
+    fn every_short_field_writes_back(len: u32) {
+        let alphabet: Vec<char> = "01 ,.$€%()+-\u{a0}/".chars().collect();
+        for n in 1..=len {
+            for mut i in 0..(alphabet.len() as u64).pow(n) {
+                let field: String = (0..n)
+                    .map(|_| {
+                        let c = alphabet[(i % alphabet.len() as u64) as usize];
+                        i /= alphabet.len() as u64;
+                        c
+                    })
+                    .collect();
+                for (decimal_comma, day_first) in [(false, false), (true, true)] {
+                    let mut shapes = Shapes { decimal_comma, day_first, by_key: HashMap::new(), key: String::new(), text: String::new() };
+                    let Some((value, show)) = typed_field(&field, decimal_comma, day_first) else { continue };
+                    if show.is_none() && shapes.plain(&value, &field) {
+                        continue;
+                    }
+                    let origin = shapes.origin(field.clone(), &value, show);
+                    let cell = SheetCell { value, origin, ..Default::default() };
+                    assert_eq!(field_text(&cell).as_deref(), Some(field.as_str()), "{field:?} {decimal_comma}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_short_amount_writes_back() {
+        every_short_field_writes_back(4);
+    }
+
+    #[test]
+    #[ignore = "slow in a debug build"]
+    fn every_longer_amount_writes_back() {
+        every_short_field_writes_back(6);
     }
 
     #[test]
