@@ -408,9 +408,14 @@ impl<'a> Engine<'a> {
         } else {
             (x, 1.)
         };
-        // A short resized row can cut through the glyphs even when the width fits.
+        // The layout box covers the background. Check the painted glyphs separately.
         let clip = cell.filter(|&[cx, cy, cw, ch]| {
-            x < cx || x + width.max(shaped.width * sx) > cx + cw || baseline - ascent < cy || baseline + descent > cy + ch
+            style.decoration.is_some()
+                || x < cx
+                || x + width.max(shaped.width * sx) > cx + cw
+                || baseline - ascent < cy
+                || baseline + descent > cy + ch
+                || !self.fonts.ink_fits(&shaped, [draw_x, baseline, sx], [cx, cy, cw, ch])
         });
         let isolate = cell.is_none() || clip.is_some() || color.alpha() != 1. || style.decoration.is_some();
         if isolate {

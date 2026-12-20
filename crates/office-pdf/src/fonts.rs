@@ -311,6 +311,7 @@ pub(crate) struct Fonts<'a> {
 #[derive(Clone, Copy)]
 struct Glyph {
     encoding: usize,
+    gid: GlyphId,
     cid: u16,
     x: f64,
     y: f64,
@@ -736,6 +737,27 @@ impl<'a> Fonts<'a> {
         Ok(shaped)
     }
 
+    /// Advance widths omit side bearings and marks can sit beyond the line metrics.
+    pub fn ink_fits(&self, shaped: &ShapedText, [x, baseline, sx]: [f64; 3], [cx, cy, cw, ch]: [f64; 4]) -> bool {
+        shaped.clusters.iter().all(|cluster| {
+            let FontSlot::Loaded(font) = &self.slots[cluster.font] else {
+                return false;
+            };
+            let unit = cluster.size / f64::from(font.face.units_per_em());
+            shaped.glyphs[cluster.glyphs.clone()].iter().all(|glyph| {
+                let Some(bounds) = font.face.glyph_bounding_box(glyph.gid) else {
+                    return false;
+                };
+                let gx = x + glyph.x * sx;
+                let gy = baseline + glyph.y;
+                gx + f64::from(bounds.x_min) * unit * sx >= cx
+                    && gx + f64::from(bounds.x_max) * unit * sx <= cx + cw
+                    && gy - f64::from(bounds.y_max) * unit >= cy
+                    && gy - f64::from(bounds.y_min) * unit <= cy + ch
+            })
+        })
+    }
+
     fn shape_run(&mut self, text: &str, run: Run, size: f64, rtl: bool, spacing: f64, shaped: &mut ShapedText) {
         let FontSlot::Loaded(font) = &mut self.slots[run.style.font] else {
             unreachable!("shape_run called for unloaded font slot");
@@ -813,6 +835,7 @@ impl<'a> Fonts<'a> {
                 let encoding = font.map_unicode(cid, mapping);
                 let adv = f64::from(advance) * unit;
                 glyphs.push(Glyph {
+                    gid: GlyphId(gid),
                     encoding,
                     cid,
                     x: *cursor + f64::from(pos.x_offset) * unit,

@@ -219,13 +219,14 @@ fn embed_png(pdf: &mut Pdf, next: &mut Ref, bytes: &[u8]) -> Result<Ref, String>
     embed_png_decoded(pdf, next, bytes)
 }
 
-/// An opaque, 8-bit, non-interlaced grey, colour or palette PNG. A PDF's FlateDecode with PNG
+/// An opaque, non-interlaced 8-bit PNG or 1-bit grey scan. A PDF's FlateDecode with PNG
 /// predictors reads its compressed rows exactly as a PNG decoder does, so they're copied into the
 /// PDF as they are instead of being decoded and compressed again.
 struct OpaquePng<'a> {
     width: u32,
     height: u32,
-    /// Bytes a pixel: 1 for grey and palette indices, 3 for colour.
+    depth: u8,
+    /// Components per pixel: 1 for grey and palette indices, 3 for colour.
     colors: u8,
     /// The palette's RGB entries, for a palette image.
     palette: Option<&'a [u8]>,
@@ -278,7 +279,7 @@ impl<'a> OpaquePng<'a> {
             3 => (1, 3),
             _ => return Ok(None),
         };
-        if depth != 8 || compression != 0 || filter != 0 || interlace != 0 {
+        if (depth != 8 && !(color_type == 0 && depth == 1)) || compression != 0 || filter != 0 || interlace != 0 {
             return Ok(None);
         }
         // The same limit as decoding: a palette image decodes to colour.
@@ -311,11 +312,11 @@ impl<'a> OpaquePng<'a> {
         if color_type == 3 && palette.is_none() {
             return Ok(None);
         }
-        let row = u64::from(width) * u64::from(colors) + 1;
+        let row = (u64::from(width) * u64::from(colors) * u64::from(depth)).div_ceil(8) + 1;
         if !rows_inflate(&data, row, u64::from(height)) {
             return Ok(None);
         }
-        Ok(Some(Self { width, height, colors, palette: palette.filter(|_| color_type == 3), data }))
+        Ok(Some(Self { width, height, depth, colors, palette: palette.filter(|_| color_type == 3), data }))
     }
 
     fn embed(self, pdf: &mut Pdf, next: &mut Ref) -> Ref {
@@ -326,9 +327,9 @@ impl<'a> OpaquePng<'a> {
             .decode_parms()
             .predictor(Predictor::PngOptimum)
             .colors(i32::from(self.colors))
-            .bits_per_component(8)
+            .bits_per_component(i32::from(self.depth))
             .columns(self.width as i32);
-        image.width(self.width as i32).height(self.height as i32).bits_per_component(8);
+        image.width(self.width as i32).height(self.height as i32).bits_per_component(i32::from(self.depth));
         match self.palette {
             Some(palette) => {
                 // Indices past the palette's end are black, as the PNG decoder draws them.
@@ -536,7 +537,8 @@ mod tests {
     fn unfiltered(stream: &lopdf::Stream, bpp: usize) -> Vec<u8> {
         let parms = decode_parms(stream).unwrap();
         let columns = parms.get(b"Columns").unwrap().as_i64().unwrap() as usize;
-        let row = columns * bpp;
+        let bits = parms.get(b"BitsPerComponent").unwrap().as_i64().unwrap() as usize;
+        let row = (columns * bpp * bits).div_ceil(8);
         let mut raw = Vec::new();
         std::io::Read::read_to_end(&mut flate2::read::ZlibDecoder::new(&stream.content[..]), &mut raw).unwrap();
         let mut out: Vec<u8> = Vec::new();
@@ -593,6 +595,15 @@ mod tests {
             assert_eq!(decoded.decompressed_content().unwrap(), pixels);
             assert!(out.len() < again.len(), "{} bytes as they are, {} decoded", out.len(), again.len());
         }
+    }
+
+    #[test]
+    fn bilevel_scans_keep_packed_rows_and_padding() {
+        let pixels = [0xaa, 0x80, 0x55, 0x00];
+        let bytes = encode(9, 2, ColorType::Grayscale, png::BitDepth::One, &pixels, |_| {});
+        let (_, stream) = embedded(&bytes, false);
+        assert_eq!(stream.dict.get(b"BitsPerComponent").unwrap().as_i64().unwrap(), 1);
+        assert_eq!(unfiltered(&stream, 1), pixels);
     }
 
     #[test]
