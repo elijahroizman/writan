@@ -1703,3 +1703,46 @@ fn sol_review_excel_regressions() {
         assert_eq!(v.cell_info(0, CellRef::new(0, 4)).display, "7");
     }
 }
+
+#[test]
+fn formulas_that_give_dates_show_and_save_as_dates() {
+    let src = b"Date,Amount\r\n03/15/2026,4250.00\r\n03/16/2026,-62.30\r\n";
+    let mut v = SheetsView::open(src, "bank.csv").unwrap();
+    v.set_input(0, CellRef::new(1, 2), "=A2+30");
+    v.set_input(0, CellRef::new(1, 3), "=DATE(2026,12,31)");
+    v.set_input(0, CellRef::new(1, 4), "=A3-A2");
+    v.set_input(0, CellRef::new(1, 5), "=YEAR(A2)");
+    v.set_input(0, CellRef::new(1, 6), "=B2+1");
+    let shown: Vec<String> = (2..7).map(|c| v.cell_info(0, CellRef::new(1, c)).display).collect();
+    assert_eq!(shown, ["4/14/2026", "12/31/2026", "1", "2026", "4251"]);
+    let out = String::from_utf8(v.save().unwrap()).unwrap();
+    assert!(out.contains("03/15/2026,4250.00,4/14/2026,12/31/2026,1,2026,4251\r\n"), "{out}");
+    // Opened again, the dates are dates.
+    let mut back = SheetsView::open(out.as_bytes(), "bank.csv").unwrap();
+    back.set_input(0, CellRef::new(5, 0), "=C2-A2");
+    assert_eq!(back.cell_info(0, CellRef::new(5, 0)).display, "30");
+
+    // A German file's dates come back in its own order.
+    let mut v = SheetsView::open("Datum;Betrag\r\n01.07.2026;1,50\r\n".as_bytes(), "de.csv").unwrap();
+    v.set_input(0, CellRef::new(1, 2), "=A2+1");
+    assert!(String::from_utf8(v.save().unwrap()).unwrap().contains("01.07.2026;1,50;02.07.2026\r\n"));
+
+    // The Chromium test's French statement: euro signs after amounts, narrow spaces between
+    // thousands, day-first dates.
+    let fr = "Date;Libellé;Montant;Solde\r\n31/07/2026;Boulangerie;-62,30 €;1\u{202f}240,00 €\r\n01/08/2026;Salaire;2 500,00 €;3\u{202f}740,00 €\r\n";
+    let mut v = SheetsView::open(fr.as_bytes(), "releve.csv").unwrap();
+    assert_eq!(v.save().unwrap(), fr.as_bytes());
+    v.set_input(0, CellRef::new(3, 2), "=SUM(C2:C3)");
+    v.set_input(0, CellRef::new(3, 0), "=A2+1");
+    assert_eq!(
+        (v.cell_info(0, CellRef::new(3, 2)).display, v.cell_info(0, CellRef::new(3, 0)).display),
+        ("2437.7".into(), "01/08/2026".into())
+    );
+    assert!(String::from_utf8(v.save().unwrap()).unwrap().ends_with("01/08/2026;;2437,7\r\n"));
+
+    // A workbook's dates go to CSV as dates too.
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.set_input(0, CellRef::new(0, 0), "2026-03-15");
+    v.set_input(0, CellRef::new(0, 1), "=A1+1");
+    assert_eq!(v.export_csv().unwrap().unwrap(), b"\xef\xbb\xbf2026-03-15,2026-03-16\r\n");
+}

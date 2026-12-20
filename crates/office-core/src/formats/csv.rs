@@ -146,6 +146,12 @@ pub fn read(bytes: &[u8], sheet_name: &str, tab_hint: bool) -> Result<Document> 
 /// Writes the document's first visible sheet as CSV, in the document's dialect if it was read
 /// from CSV, else [`Dialect::default`]. Formulas write their last result.
 pub fn write(doc: &Document) -> Result<Vec<u8>> {
+    write_with(doc, &mut |_| None)
+}
+
+/// [`write`], with `shown` giving the text of a number that wasn't read from a field, such as
+/// a date in its number format (`3/16/2026`), where `None` writes the number itself.
+pub fn write_with(doc: &Document, shown: &mut dyn FnMut(&SheetCell) -> Option<String>) -> Result<Vec<u8>> {
     let Body::Workbook { sheets } = &doc.body else {
         return Err(Error::Invalid("only a workbook can be saved as CSV".into()));
     };
@@ -193,7 +199,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>> {
             let text = match cells.next_if(|cell| cell.col as usize == c) {
                 Some(cell) => {
                     field.clear();
-                    cell_field(cell, &dialect, &mut field);
+                    cell_field(cell, &dialect, shown, &mut field);
                     &field
                 }
                 None => "",
@@ -209,7 +215,7 @@ pub fn write(doc: &Document) -> Result<Vec<u8>> {
 
 /// A cell's field: as the file had it if it was read from one and holds the value it read as,
 /// else its value.
-fn cell_field(cell: &SheetCell, dialect: &Dialect, out: &mut String) {
+fn cell_field(cell: &SheetCell, dialect: &Dialect, shown: &mut dyn FnMut(&SheetCell) -> Option<String>, out: &mut String) {
     if let Some(el) = csv_origin(cell) {
         if let Some(shape) = el.attr("shape").and_then(Shape::parse) {
             // A shape writes only a value it holds exactly.
@@ -226,6 +232,7 @@ fn cell_field(cell: &SheetCell, dialect: &Dialect, out: &mut String) {
     }
     match &cell.value {
         Value::Text(t) => out.push_str(t),
+        Value::Number(_) if let Some(text) = shown(cell) => out.push_str(&text),
         Value::Number(n) => {
             crate::model::write_number(*n, out);
             if dialect.decimal_comma {
@@ -252,7 +259,7 @@ fn write_field(out: &mut String, text: &str, d: &Dialect) {
 const SOURCE: &str = "csv";
 
 /// How a CSV file's fields were written, kept as their cells' origins. Fields of one shape
-/// share an origin, `<csv shape="n2g"/>` for every `1,234.50` (see [`Shape`]); any other field
+/// share an origin, `<csv shape="n2g,"/>` for every `1,234.50` (see [`Shape`]); any other field
 /// (`.5`, `1e5`) keeps its own text, `<csv>.5</csv>`. `show` is the number format the cell
 /// shows, as typing the field would give it.
 struct Shapes {
@@ -326,14 +333,30 @@ impl Shapes {
 }
 
 /// How a field writes its value, as a short code. A number is `n`, its decimals, then flags:
-/// `g` thousands separators, `%` a percentage, `+` a plus sign, `(` negatives in parentheses,
-/// `$`, `€` or `£` before it, `c` a decimal comma (`n2gc` writes `1.234,50`). A date is `d`,
+/// `g` and the character that groups thousands, `%` a percentage, `+` a plus sign, `(`
+/// negatives in parentheses, `$`, `€` or `£` before it, `a`, the space or `_` for none and the
+/// sign for a currency sign after it, `c` a decimal comma (`n2g.ca €` writes `1.234,50 €`). A date is `d`,
 /// its order (`y` year first, `m` month first, `d` day first), its separator, then `2` or `1`
 /// for the digits of its month and of its day (`dm/22` writes `03/05/2026`).
 #[derive(Clone, Copy)]
 enum Shape {
-    Number { decimals: usize, grouped: bool, percent: bool, plus: bool, parens: bool, currency: Option<char>, comma: bool },
-    Date { order: u8, sep: char, month: usize, day: usize },
+    Number {
+        decimals: usize,
+        group: Option<char>,
+        percent: bool,
+        plus: bool,
+        parens: bool,
+        currency: Option<char>,
+        /// A currency sign after the amount, and the space before it if any.
+        after: Option<(Option<char>, char)>,
+        comma: bool,
+    },
+    Date {
+        order: u8,
+        sep: char,
+        month: usize,
+        day: usize,
+    },
 }
 
 impl Shape {
@@ -351,20 +374,35 @@ impl Shape {
             c @ ('$' | '€' | '£') => (&t[c.len_utf8()..], Some(c)),
             _ => (t, None),
         };
+        let after = match typed::currency_after(t) {
+            (rest, Some(c)) => {
+                let gap = t[rest.len()..t.len() - c.len_utf8()].chars().next();
+                Some((rest, gap, c))
+            }
+            _ => None,
+        };
+        let t = after.map_or(t, |(rest, ..)| rest);
+        let after = after.map(|(_, gap, c)| (gap, c));
         let (t, percent) = match t.strip_suffix('%') {
             Some(t) => (t, true),
             None => (t, false),
         };
-        let (point, group) = if decimal_comma { (',', '.') } else { ('.', ',') };
+        let point = if decimal_comma { ',' } else { '.' };
         let (int, decimals) = t.split_once(point).unwrap_or((t, ""));
-        let int_ok = int.starts_with(|c: char| c.is_ascii_digit()) && int.chars().all(|c| c.is_ascii_digit() || c == group);
+        let group = int.chars().find(|c| !c.is_ascii_digit());
+        let int_ok = int.starts_with(|c: char| c.is_ascii_digit())
+            && int.chars().all(|c| c.is_ascii_digit() || Some(c) == group)
+            && group.is_none_or(|g| g == if decimal_comma { '.' } else { ',' } || typed::SPACES.contains(&g));
         if !int_ok || !decimals.bytes().all(|b| b.is_ascii_digit()) || decimals.len() > 15 {
             return None;
         }
-        let grouped = int.contains(group);
         key.push('n');
         key.push_str(itoa::Buffer::new().format(decimals.len()));
-        for (on, flag) in [(grouped, 'g'), (percent, '%'), (plus, '+'), (parens, '('), (decimal_comma, 'c')] {
+        if let Some(g) = group {
+            key.push('g');
+            key.push(g);
+        }
+        for (on, flag) in [(percent, '%'), (plus, '+'), (parens, '('), (decimal_comma, 'c')] {
             if on {
                 key.push(flag);
             }
@@ -372,7 +410,12 @@ impl Shape {
         if let Some(c) = currency {
             key.push(c);
         }
-        Some(Shape::Number { decimals: decimals.len(), grouped, percent, plus, parens, currency, comma: decimal_comma })
+        if let Some((gap, c)) = after {
+            key.push('a');
+            key.push(gap.unwrap_or('_'));
+            key.push(c);
+        }
+        Some(Shape::Number { decimals: decimals.len(), group, percent, plus, parens, currency, after, comma: decimal_comma })
     }
 
     /// The shape of a date field (`03/15/2026`, `2026-3-15`, `1.7.2026`), its code put in `key`.
@@ -405,16 +448,34 @@ impl Shape {
                 let rest = chars.as_str();
                 let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
                 let decimals = rest[..digits].parse().ok()?;
-                let flags = &rest[digits..];
-                Some(Shape::Number {
+                let mut shape = Shape::Number {
                     decimals,
-                    grouped: flags.contains('g'),
-                    percent: flags.contains('%'),
-                    plus: flags.contains('+'),
-                    parens: flags.contains('('),
-                    currency: flags.chars().find(|c| matches!(c, '$' | '€' | '£')),
-                    comma: flags.contains('c'),
-                })
+                    group: None,
+                    percent: false,
+                    plus: false,
+                    parens: false,
+                    currency: None,
+                    after: None,
+                    comma: false,
+                };
+                let Shape::Number { group, percent, plus, parens, currency, after, comma, .. } = &mut shape else { unreachable!() };
+                let mut flags = rest[digits..].chars();
+                while let Some(flag) = flags.next() {
+                    match flag {
+                        'g' => *group = Some(flags.next()?),
+                        '%' => *percent = true,
+                        '+' => *plus = true,
+                        '(' => *parens = true,
+                        'c' => *comma = true,
+                        'a' => {
+                            let gap = flags.next()?;
+                            *after = Some(((gap != '_').then_some(gap), flags.next()?));
+                        }
+                        c @ ('$' | '€' | '£') => *currency = Some(c),
+                        _ => return None,
+                    }
+                }
+                Some(shape)
             }
             'd' => {
                 let (order, sep, month, day) = (chars.next()?, chars.next()?, chars.next()?, chars.next()?);
@@ -430,7 +491,7 @@ impl Shape {
     fn write(self, value: &Value, out: &mut String) -> bool {
         let Value::Number(n) = *value else { return false };
         match self {
-            Shape::Number { decimals, grouped, percent, plus, parens, currency, comma } => {
+            Shape::Number { decimals, group, percent, plus, parens, currency, after, comma } => {
                 let shown = if percent { n * 100.0 } else { n };
                 let mut buf = Digits { bytes: [0; 40], len: 0 };
                 if std::fmt::Write::write_fmt(&mut buf, format_args!("{:.*}", decimals, shown.abs())).is_err() {
@@ -453,10 +514,10 @@ impl Shape {
                     out.push(c);
                 }
                 let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
-                let (point, group) = if comma { (',', '.') } else { ('.', ',') };
+                let point = if comma { ',' } else { '.' };
                 for (i, d) in int.chars().enumerate() {
-                    if grouped && i > 0 && (int.len() - i).is_multiple_of(3) {
-                        out.push(group);
+                    if let Some(g) = group.filter(|_| i > 0 && (int.len() - i).is_multiple_of(3)) {
+                        out.push(g);
                     }
                     out.push(d);
                 }
@@ -466,6 +527,10 @@ impl Shape {
                 }
                 if percent {
                     out.push('%');
+                }
+                if let Some((gap, c)) = after {
+                    out.extend(gap);
+                    out.push(c);
                 }
                 if negative && parens {
                     out.push(')');
@@ -904,6 +969,20 @@ mod tests {
     }
 
     #[test]
+    fn currency_signs_after_amounts_and_spaces_between_thousands() {
+        let src = "Date;Montant;Solde;Frais\n31/07/2026;-62,30 €;1\u{202f}240,00 €;1,50€\n01/08/2026;1.240,00 €;12\u{a0}345,67;(4 €)\n"
+            .as_bytes();
+        let doc = round_trip(src);
+        assert!(doc.extensions.get::<Dialect>().unwrap().decimal_comma);
+        assert_eq!(values(&doc, 1)[1..], [Value::Number(-62.3), Value::Number(1240.0), Value::Number(1.5)]);
+        assert_eq!(values(&doc, 2)[1..], [Value::Number(1240.0), Value::Number(12345.67), Value::Number(-4.0)]);
+        let Body::Workbook { sheets } = &doc.body else { unreachable!() };
+        assert_eq!(shown_format(&sheets[0].rows[1].cells[1]), Some("#,##0.00\" €\""));
+        let doc = round_trip(b"Amount,Fee,Total\n12.50 $,$1.00,1 240.00\n");
+        assert_eq!(values(&doc, 1), [Value::Number(12.5), Value::Number(1.0), Value::Number(1240.0)]);
+    }
+
+    #[test]
     fn slashed_dates_put_the_day_first_when_the_file_does() {
         let doc = round_trip(b"31/01/2026,03/02/2026\n");
         assert!(doc.extensions.get::<Dialect>().unwrap().day_first);
@@ -933,9 +1012,10 @@ mod tests {
                     (0..int_digits).map(|i| char::from(b'0' + if i == 0 { 1 + next(9) } else { next(10) } as u8)).collect();
                 if next(2) == 0 && int.len() > 3 {
                     let mut grouped = String::new();
+                    let group = [if comma { '.' } else { ',' }, ' ', '\u{a0}', '\u{202f}'][next(4) as usize];
                     for (i, c) in int.chars().enumerate() {
                         if i > 0 && (int.len() - i).is_multiple_of(3) {
-                            grouped.push(if comma { '.' } else { ',' });
+                            grouped.push(group);
                         }
                         grouped.push(c);
                     }
@@ -943,14 +1023,17 @@ mod tests {
                 }
                 let frac: String = (0..decimals).map(|_| char::from(b'0' + next(10) as u8)).collect();
                 let mut field = if frac.is_empty() { int } else { format!("{int}{}{frac}", if comma { ',' } else { '.' }) };
-                field = match next(6) {
+                field = match next(9) {
                     0 => format!("-{field}"),
                     1 => format!("${field}"),
                     2 => format!("-€{field}"),
                     3 => format!("({field})"),
+                    5 => format!("{field} €"),
+                    6 => format!("-{field}\u{a0}$"),
+                    7 => format!("({field}£)"),
                     4 => {
                         // `+` and eight or more digits is a phone number, kept as text.
-                        phones += usize::from(!field.contains(['.', ',']) && field.len() >= 8);
+                        phones += usize::from(!field.contains(['.', ',']) && field.chars().filter(char::is_ascii_digit).count() >= 8);
                         format!("+{field}")
                     }
                     _ => field,
@@ -1007,7 +1090,7 @@ mod tests {
         let date = sheets[0].rows[1].cells[0].origin.get().unwrap();
         assert_eq!((date.attr("show"), date.attr("shape")), (Some("dd/mm/yyyy"), Some("dd/22")));
         let amount = sheets[0].rows[1].cells[1].origin.get().unwrap();
-        assert_eq!(amount.attr("shape"), Some("n2gc"));
+        assert_eq!(amount.attr("shape"), Some("n2g.c"));
     }
 
     #[test]

@@ -417,15 +417,17 @@ impl SheetsView {
     fn put_input(&mut self, sheet: usize, at: CellRef, input: &str) {
         let trimmed = input.trim();
         let system = crate::excel(&self.doc).map(|x| x.date_system).unwrap_or_default();
-        let mut format: Option<&str> = None;
+        let mut format: Option<Cow<'static, str>> = None;
         let (value, formula) = if let Some(f) = trimmed.strip_prefix('=').filter(|f| !f.is_empty()) {
-            (Value::Empty, Some(crate::formula::close_brackets(f)))
+            let f = crate::formula::close_brackets(f);
+            format = self.formula_date_format(sheet, &f);
+            (Value::Empty, Some(f))
         } else if trimmed.is_empty() {
             (Value::Empty, None)
         } else if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             (Value::Bool(trimmed.eq_ignore_ascii_case("true")), None)
         } else if let Some((n, fmt)) = office_core::formats::typed::parse(trimmed, system) {
-            format = fmt;
+            format = fmt.map(Cow::Borrowed);
             (Value::Number(n), None)
         } else {
             (Value::Text(input.into()), None)
@@ -443,7 +445,37 @@ impl SheetsView {
         cell.value = value;
         cell.formula = formula.map(Box::new);
         cell.origin = origin;
-        self.set_general_format(sheet, at, format);
+        self.set_general_format(sheet, at, format.as_deref());
+    }
+
+    /// The date format a formula's result shows in, as Excel gives one to a cell formatted
+    /// General: a date function's (`=DATE(2026,3,15)`, `=TODAY()+7`), or, for adding to or
+    /// taking from a cell (`=A2+1`), that cell's when it shows a date. A difference of two dates
+    /// is a number of days, and other functions' results aren't dates.
+    fn formula_date_format(&self, sheet: usize, formula: &str) -> Option<Cow<'static, str>> {
+        use crate::formula::{Expr, Op};
+        fn walk(v: &SheetsView, sheet: usize, e: &Expr) -> Option<Cow<'static, str>> {
+            match e {
+                Expr::Call(name, _) => match name.as_str() {
+                    "DATE" | "DATEVALUE" | "TODAY" | "EDATE" | "EOMONTH" | "WORKDAY" | "WORKDAY.INTL" => Some(Cow::Borrowed("m/d/yyyy")),
+                    "NOW" => Some(Cow::Borrowed("m/d/yyyy h:mm")),
+                    _ => None,
+                },
+                Expr::Ref(r) if r.end.is_none() => {
+                    let s = match &r.sheet {
+                        Some(name) => v.sheets().iter().position(|s| s.name.eq_ignore_ascii_case(name))?,
+                        None => sheet,
+                    };
+                    let at = CellRef::new(r.start.row?, r.start.col?);
+                    let code = format_of(&v.doc, s, at).number_format;
+                    crate::numfmt::is_date_format(&code).then_some(Cow::Owned(code))
+                }
+                Expr::Binary(Op::Add, a, b) => walk(v, sheet, a).or_else(|| walk(v, sheet, b)),
+                Expr::Binary(Op::Sub, a, b) if walk(v, sheet, b).is_none() => walk(v, sheet, a),
+                _ => None,
+            }
+        }
+        walk(self, sheet, &crate::formula::parse(formula).ok()?)
     }
 
     fn set_general_format(&mut self, sheet: usize, at: CellRef, format: Option<&str>) {
