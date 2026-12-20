@@ -1,8 +1,9 @@
 // Crash recovery: a moment after each edit, unsaved changes go into the webview's IndexedDB so a
-// crash or a reload of the window doesn't lose them. Office documents (Word, Slides, Sheets) keep
-// a base snapshot in `writan-recovery` and append tiny op-log deltas to `writan-recovery-wal`
-// without re-serializing multi-MB OOXML archives on the main thread; other editors write full
-// snapshots. A per-base `walGen` token makes compaction and adoption crash-safe across both DBs.
+// crash or a reload of the window doesn't lose them. Office documents (Word, Slides, Sheets) and
+// PDFs keep a base snapshot in `writan-recovery` and append tiny op-log deltas to
+// `writan-recovery-wal` without re-serializing multi-MB archives or PDFs on every edit; other
+// editors write full snapshots. A per-base `walGen` token makes compaction and adoption crash-safe
+// across both DBs.
 
 import * as platform from './platform'
 import type { RecoveredDoc } from '../state/workspace'
@@ -15,6 +16,9 @@ const MAX_WAIT = 10_000
 /** Compact a tab's WAL back into a base snapshot while idle after this many ops or bytes. */
 const COMPACT_OP_LIMIT = 64
 const COMPACT_BYTE_LIMIT = 512 * 1024
+
+/** Document kinds whose editors support op-log WAL deltas. */
+const WAL_KINDS = new Set<RecoveredDoc['kind']>(['docx', 'pptx', 'xlsx', 'pdf'])
 
 const DB_NAME = 'writan-recovery'
 const STORE = 'docs'
@@ -101,9 +105,8 @@ function walRangeFor(docId: string): IDBKeyRange {
 }
 
 async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(bytes.byteLength)
-  copy.set(bytes)
-  const buf = await crypto.subtle.digest('SHA-256', copy)
+  const input = bytes.buffer instanceof ArrayBuffer ? (bytes as Uint8Array<ArrayBuffer>) : new Uint8Array(bytes)
+  const buf = await crypto.subtle.digest('SHA-256', input)
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
@@ -344,8 +347,8 @@ async function store(tabId: string, asRecovered = false) {
 async function storeLocked(tabId: string, asRecovered: boolean) {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   if (!tab?.dirty) return
-  // Only bypass the editor when raw recovered bytes are still intact (not released and no unapplied WAL ops).
-  const useRawRecovered = asRecovered && tab.recovered && tab.bytes !== null && !tab.recoveryOps?.length
+  // Only bypass the editor when raw recovered bytes are still intact (not released and no WAL ops on top of them).
+  const useRawRecovered = asRecovered && tab.recovered && tab.bytes !== null && !tab.recoveryOps?.length && !(walState.get(tabId)?.count)
   const editor = useRawRecovered ? undefined : getEditor(tabId)
   // Recovered changes not yet replayed into an editor: the tab's bytes alone would drop them.
   if (!editor && tab.recoveryOps?.length) return
@@ -402,9 +405,10 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
     }
   }
 
-  // Fast path B: first edit on a clean disk-backed Office tab — establish the base snapshot by
-  // reading the unmodified file asynchronously from disk (verifying SHA-256) so even Edit 1 never
-  // blocks the main thread with a multi-MB OOXML zip serialization.
+  // Fast path B: first edit on a clean disk-backed WAL tab — establish the base snapshot from
+  // unmodified bytes (reusing `tab.bytes` when still resident and matching `base`, otherwise
+  // reading asynchronously from disk) so even Edit 1 never blocks with a multi-MB OOXML zip or
+  // PDFium FPDF_SaveAsCopy serialization.
   if (
     editor?.takeRecoveryDelta &&
     !walState.has(tabId) &&
@@ -416,12 +420,17 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
     base
   ) {
     try {
-      const diskBytes = await platform.readFile(tab.path)
-      const actualDigest = await sha256Hex(diskBytes)
+      let diskBytes: Uint8Array | null = null
+      if (tab.bytes && (await sha256Hex(tab.bytes)) === base) {
+        diskBytes = tab.bytes
+      } else {
+        const read = await platform.readFile(tab.path)
+        if ((await sha256Hex(read)) === base) diskBytes = read
+      }
       const { tabs } = useWorkspace.getState()
       const now = tabs.find((t) => t.id === tabId)
       if (!now?.dirty || stopped()) return
-      if (actualDigest === base && now.path === tab.path && getEditor(tabId) === editor) {
+      if (diskBytes && now.path === tab.path && getEditor(tabId) === editor) {
         // Capture revision synchronously at the exact point the journal is drained so edits made
         // while IndexedDB writes are in flight are never marked as already stored.
         const revAtDrain = editor.getRevision?.()
@@ -527,7 +536,7 @@ function adopt(pairs: [string, string][]) {
     const tab = tabs.find((t) => t.id === tabId)
     const index = tab ? tabs.indexOf(tab) : doc.index
     const { ops, ...baseDoc } = doc
-    const gen = baseDoc.walGen ?? (doc.kind === 'docx' || doc.kind === 'pptx' || doc.kind === 'xlsx' ? newWalGen() : undefined)
+    const gen = baseDoc.walGen ?? (WAL_KINDS.has(doc.kind) ? newWalGen() : undefined)
     const nextDoc: RecoveredDoc = {
       ...baseDoc,
       id: tabId,
