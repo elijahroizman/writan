@@ -998,7 +998,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           const saveAsPpt = tab.kind === 'pptx' && !opts?.to && !!path && path.toLowerCase().endsWith('.ppt')
           let normalizedPpt = false
           if (!path || opts?.saveAs || saveAsPpt) {
-            path = await platform.pickSavePath(tab.title, tab.kind)
+            path = await platform.pickSavePath(tab.title, tab.kind, tab.path)
             if (!path) return false
           }
           if (tab.kind === 'pptx' && path.toLowerCase().endsWith('.ppt')) {

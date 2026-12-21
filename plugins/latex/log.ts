@@ -32,6 +32,8 @@ export function parseLog(log: string, file: string, source = ''): Problem[] {
   const seen = new Set<string>()
   const add = (problem: Problem) => {
     if (NOISE.test(problem.message)) return
+    // Writan runs Biber itself, and says so when it can't.
+    if (/^Please \(re\)run Biber/.test(problem.message)) return
     if (!problem.file) problem.line = askingLine(problem, source)
     const key = `${problem.severity}:${problem.line}:${problem.file}:${problem.message}`
     if (seen.has(key)) return
@@ -96,6 +98,29 @@ function followFiles(text: string, open: (string | null)[]) {
       if (file) i += file[0].length - 1
     }
   }
+}
+
+/**
+ * What a compile that came up short may lack: the file or program its errors name and, since TeX
+ * stops at the first missing package, every other package the document asks for.
+ */
+export function wantedFiles(problems: Problem[], source: string): string[] {
+  const wanted = new Set<string>()
+  let packages = false
+  for (const { message } of problems) {
+    const file = /File [`']([^']+\.(?:sty|cls|def|fd|ldf))' not found/.exec(message)
+    if (file) wanted.add(file[1])
+    if (file && /\.(?:sty|cls)$/.test(file[1])) packages = true
+    const program = /^Your TeX doesn't have (\w+),/.exec(message)
+    if (program) wanted.add(program[1])
+  }
+  if (packages) {
+    const code = source.replace(/(^|[^\\])%.*/gm, '$1')
+    for (const [, names] of code.matchAll(/\\(?:usepackage|RequirePackage)\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}/g)) {
+      for (const name of names.split(',')) if (name.trim()) wanted.add(`${name.trim()}.sty`)
+    }
+  }
+  return [...wanted]
 }
 
 /** The last line TeX quotes after an error: `l.12 …`, and the rest of that line under it. */

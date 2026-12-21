@@ -9,11 +9,12 @@ import { ownSpelling, spellingService } from './spelling'
 
 /**
  * Standard prose editor extensions shared by the Markdown and plain-text editors. `prose` leaves
- * what isn't prose out of spell checking where Writan checks it itself (Linux).
+ * what isn't prose out of spell checking where Writan checks it itself (Linux). `code` is for a file
+ * that isn't prose at all, which nothing checks or corrects.
  */
-export function baseCodeMirrorExtensions(placeholderText = 'Start typing…', prose?: ProseMask): Extension[] {
+export function baseCodeMirrorExtensions(placeholderText = 'Start typing…', prose?: ProseMask, code = false): Extension[] {
   return [
-    ownSpelling() ? spellcheck(spellingService, prose) : [],
+    ownSpelling() && !code ? spellcheck(spellingService, prose) : [],
     history(),
     drawSelection(),
     highlightActiveLine(),
@@ -21,7 +22,7 @@ export function baseCodeMirrorExtensions(placeholderText = 'Start typing…', pr
     keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
     EditorView.lineWrapping,
     placeholder(placeholderText),
-    EditorView.contentAttributes.of({ spellcheck: 'true', autocorrect: 'on', autocapitalize: 'sentences' }),
+    EditorView.contentAttributes.of(code ? { spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off' } : { spellcheck: 'true', autocorrect: 'on', autocapitalize: 'sentences' }),
   ]
 }
 

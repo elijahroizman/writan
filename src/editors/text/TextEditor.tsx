@@ -12,6 +12,7 @@ import { TextFile } from '../../lib/textcodec'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentReady } from '../../lib/analytics/documents'
 import { schedulePrintCleanup } from '../../lib/print'
+import { useTexJump } from '../../plugins/synctex'
 import './text.css'
 
 /** Plain .txt files: a wrapping text editor with nothing else around it. */
@@ -37,7 +38,8 @@ export default function TextEditor({ tab, active }: EditorProps) {
       state: EditorState.create({
         doc: initial,
         extensions: [
-          ...baseCodeMirrorExtensions(),
+          // A bibliography or a LaTeX package is code, not prose.
+          ...baseCodeMirrorExtensions(undefined, undefined, /\.(bib|sty|cls)$/i.test(tab.path ?? '')),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) {
               file.update(u.changes)
@@ -72,6 +74,17 @@ export default function TextEditor({ tab, active }: EditorProps) {
     if (canAutoFocusEditor()) focus()
     return registerActiveEditorFocus(focus)
   }, [active])
+
+  // An error in a LaTeX document's bibliography or package opens it at the line.
+  const jump = useTexJump((s) => (s.jump?.id === tab.id ? s.jump : null))
+  useEffect(() => {
+    const view = viewRef.current
+    if (!jump || !active || !view || !('line' in jump)) return
+    const at = view.state.doc.line(Math.min(jump.line, view.state.doc.lines)).from
+    view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) })
+    view.focus()
+    useTexJump.setState({ jump: null })
+  }, [jump, active])
 
   useEffect(
     () =>
