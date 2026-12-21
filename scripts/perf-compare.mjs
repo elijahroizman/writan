@@ -123,7 +123,7 @@ const ALL_SCENARIOS = [
   // Spreadsheets: normal, large, formula cascades, PDF and CSV exports, and Copy as Markdown
   { name: 'normal workbook', type: 'xlsx', file: 'normal-sheet.xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'large sheet', type: 'xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 15), ...mt, ...mem] },
-  { name: 'Excel-saved workbook', type: 'excel-xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'Excel-saved workbook', type: 'excel-xlsx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('medianKeyMs', 1), ms('p99KeyMs', 2, 1.35), ms('editPaintMs', 2), ms('scrollPaintMs', 10, 1.35), ms('scrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'undo and redo a 20,000-row paste', type: 'xlsx-undo', weight: 2, metrics: [ms('pasteMs', 8), ms('undoMs', 5), ms('redoMs', 5), ...mt, ...mem] },
   { name: 'look up and skip shared formulas during replacement', type: 'xlsx-groups', weight: 3, metrics: [ms('lookupMs', 4), ms('replaceMs', 5), ...mt, ...mem] },
   { name: '50,000 shared formulas', type: 'shared-xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ...mt, ...mem] },
