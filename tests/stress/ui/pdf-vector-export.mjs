@@ -150,11 +150,11 @@ function frame(prefix, id, x, y, w, h) {
 }
 
 function slides() {
-  const shape = (text) => `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title ellipse"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+  const shape = (text, linked) => `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title ellipse"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
     <p:spPr><a:xfrm><a:off x="457200" y="457200"/><a:ext cx="5334000" cy="1143000"/></a:xfrm>
       <a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFCC00"/></a:solidFill>
     </p:spPr><p:txBody><a:bodyPr anchor="ctr"/><a:lstStyle/><a:p><a:pPr algn="ctr"/>
-      <a:r><a:rPr sz="3000"/><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`
+      <a:r><a:rPr sz="3000">${linked ? '<a:hlinkClick r:id="site"/>' : ''}</a:rPr><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`
   const picture = `<p:pic><p:nvPicPr><p:cNvPr id="3" name="Sample PNG"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>
     <p:blipFill><a:blip r:embed="picture"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
     <p:spPr><a:xfrm><a:off x="9144000" y="457200"/><a:ext cx="1219200" cy="914400"/></a:xfrm>
@@ -168,11 +168,17 @@ function slides() {
     ...labels.map((label, i) => [`ppt/slides/slide${i + 1}.xml`, `<p:sld xmlns:p="${presentationNs}"
       xmlns:a="${drawingNs}/main" xmlns:r="${relNs}"${i === 1 ? ' show="0"' : ''}>
       <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
-        <p:grpSpPr/>${shape(label)}${i === 0 ? picture + frame('p', 'chart', 457200, 1828800, 6096000, 3810000) : ''}
+        <p:grpSpPr/>${shape(label, i === 2)}${picture}${i === 0 ? frame('p', 'chart', 457200, 1828800, 6096000, 3810000) : ''}
       </p:spTree></p:cSld></p:sld>`, 'presentationml.slide']),
     ['ppt/slides/_rels/slide1.xml.rels', relationships([
       ['picture', 'image', '../media/chart.png'], ['chart', 'chart', '../charts/chart1.xml'],
     ])],
+    ['ppt/slides/_rels/slide2.xml.rels', relationships([['picture', 'image', '../media/hidden.png']])],
+    ['ppt/slides/_rels/slide3.xml.rels', relationships([
+      ['site', 'hyperlink', 'https://writan.app', true], ['picture', 'image', '../media/icon.svg'],
+    ])],
+    ['ppt/media/hidden.png', png],
+    ['ppt/media/icon.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="24"><rect width="32" height="24" fill="#00cc99"/></svg>'],
     ['ppt/media/chart.png', png],
     ['ppt/charts/chart1.xml', chart('Slide volume chart'), 'drawingml.chart'],
   ])
@@ -731,6 +737,53 @@ try {
         checkPngImage(images)
         assert.deepEqual([tile.width, tile.height], [1760, 368], 'Expected a 4x render crop')
         assert.ok(tile.ink > 500 && tile.gold > 10000 && tile.white > 10000, `Missing text, ellipse fill, or background at 4x: ${JSON.stringify(tile)}`)
+      },
+    },
+    {
+      name: 'Edited PowerPoint matches saved bytes while text is selected',
+      sizes: [wideSlide, wideSlide], expected: [['東京', 'Slide volume chart', 'Harbor', 'Summit'], [slideLabels[1]]],
+      absent: ['Hidden slide sentinel', 'Later edit'], imageCount: 2, smaskCount: 1,
+      async export() {
+        await openFixture(page, 'editing.pptx', await deck)
+        await page.evaluate(async () => {
+          const { convert, exporter } = await window.__loadPdfOcrTestApi()
+          const ws = window.__workspace.useWorkspace.getState()
+          const tab = ws.tabs.find((t) => t.id === ws.activeId)
+          const editor = window.__workspace.getEditor(tab.id)
+          const engine = window.__slides
+          engine.run({ cmd: 'beginEdit', id: 2, x: null, y: null })
+          engine.run({ cmd: 'insertText', text: '東京' })
+          engine.run({ cmd: 'selectAllText' })
+          const selected = engine.doc.state()
+          if (editor.slidesPdfSnapshot().media.size !== 2) throw Error('Expected only the visible PNG and SVG')
+          const saved = await editor.getBytes()
+          const getBytes = editor.getBytes
+          editor.getBytes = () => { throw Error('Live export saved the presentation') }
+          try {
+            const pending = convert.tabToPdf(tab, 'Quarterly review')
+            if (!engine.state.editing || engine.doc.state() !== selected) throw Error('Export changed the text selection')
+            engine.run({ cmd: 'insertText', text: 'Later edit' })
+            const live = await pending
+            const reopened = await exporter.exportSlidesToPdf(saved, 'Quarterly review')
+            if (live.length !== reopened.length || live.some((byte, i) => byte !== reopened[i])) {
+              throw Error(`Live and reopened PDFs differ (${live.length} and ${reopened.length} bytes)`)
+            }
+            engine.run({ cmd: 'toggleHidden', indexes: [0, 2] })
+            const error = await convert.tabToPdf(tab).then(() => null, (e) => e.message)
+            if (error !== 'This presentation has no visible slides.') throw Error('Expected all slides to be hidden')
+            ws.openUnsaved(live, 'editing.pdf')
+          } finally {
+            editor.getBytes = getBytes
+            editor.markSaved()
+          }
+        })
+      },
+      check({ bytes, images, content }) {
+        checkPngImage(images.filter(({ dict }) => dict.includes('/DeviceRGB')))
+        assert.match(content, /\b3 Tr\b/, 'Missing searchable text under the CJK mask')
+        assert.match(content, /0 0\.8 0\.6 rg/, 'Missing vector SVG on the last slide')
+        assert.match(bytes.toString('latin1'), /\/Title\s*\(Quarterly review\)/)
+        assert.match(bytes.toString('latin1'), /\/Creator\s*\(Writan\)/)
       },
     },
     {

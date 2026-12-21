@@ -1,5 +1,7 @@
 import type { PaintItem, PaintStyle, StyleSheet } from '../../engine/paint'
 import type { ChartView, PictureView, SheetsEngine } from '../../engine/sheets/engine'
+import type { SlidesEngine } from '../../engine/slides/engine'
+import type { SlidesPdfSnapshot } from '../../engine/slides/pdf'
 import type { WordEngine } from '../../engine/word/engine'
 import type { WordPdfSnapshot } from '../../engine/word/pdf'
 import { decodePicture, drawPicture, encodeCanvas, isOpaqueRgba } from '../images/decode'
@@ -1068,23 +1070,41 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
   }
 }
 
-export async function exportSlidesToPdf(bytes: Uint8Array, title?: string, signal?: AbortSignal): Promise<Uint8Array> {
-  const { SlidesEngine } = await import('../../engine/slides/engine')
-  const engine = await SlidesEngine.open(bytes.length ? bytes : null)
+export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, title?: string, signal?: AbortSignal): Promise<Uint8Array> {
+  signal?.throwIfAborted()
+  let engine: SlidesPdfSnapshot | SlidesEngine
+  if ('pages' in source) {
+    engine = source
+  } else {
+    const { SlidesEngine } = await import('../../engine/slides/engine')
+    engine = await SlidesEngine.open(source.length ? source : null)
+  }
   try {
-    const visible = engine.slides.map((s, i) => ({ s, i })).filter(({ s }) => !s.hidden)
-    if (!visible.length) throw new Error('This presentation has no visible slides.')
     const ctx: CollectContext = { usedStyleIds: new Set(), texts: [], mediaKeys: new Set(), hasSvg: false }
     const extraMedia = new Map<string, Uint8Array>()
     const overlayCache = new Map<string, TextOverlayMeta>()
     const wPt = engine.width * PX_TO_PT
     const hPt = engine.height * PX_TO_PT
     const pages: PdfPageInput[] = []
-    for (const { i } of visible) {
-      signal?.throwIfAborted?.()
-      const rawItems = engine.paintItems(i)
+    const count = 'pages' in engine ? engine.pages.length : engine.slides.length
+    let lastYield = performance.now()
+    for (let i = 0; i < count; i++) {
+      if ('slides' in engine && engine.slides[i].hidden) continue
+      if (performance.now() - lastYield > 10) {
+        await yieldToMain()
+        lastYield = performance.now()
+      }
+      signal?.throwIfAborted()
+      const rawItems = 'pages' in engine ? engine.pages[i] : engine.paintItems(i)
+      const firstText = ctx.texts.length
       walkItems(rawItems, ctx)
-      const items = await prepareTextOverlays(rawItems, engine.styles, ctx, extraMedia, overlayCache, signal)
+      // Keep the original display list and nested groups unless this slide needs text masks.
+      let items: PdfPaintItem[] = rawItems
+      for (let j = firstText; j < ctx.texts.length; j++) {
+        if (!RASTER_TEXT_RE.test(ctx.texts[j])) continue
+        items = await prepareTextOverlays(rawItems, engine.styles, ctx, extraMedia, overlayCache, signal)
+        break
+      }
       pages.push({
         widthPt: wPt,
         heightPt: hPt,
@@ -1096,11 +1116,13 @@ export async function exportSlidesToPdf(bytes: Uint8Array, title?: string, signa
         svgs: [],
       })
     }
+    if (!pages.length) throw new Error('This presentation has no visible slides.')
     const { all: styles, used } = buildStyleTable(engine.styles, ctx.usedStyleIds)
     const [{ pack: mediaPack, hasSvg }, fontPack] = await Promise.all([
       resolveMediaPack(
         ctx.mediaKeys,
         (id) => {
+          if ('pages' in engine) return engine.media.get(id) ?? null
           const b = engine.doc.media(id)
           return b ? { bytes: b, type: engine.doc.mediaType(id) ?? '' } : null
         },
@@ -1115,9 +1137,9 @@ export async function exportSlidesToPdf(bytes: Uint8Array, title?: string, signa
       styles,
       metadata: { title: title || undefined, creator: 'Writan' },
     })
-    return await pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
+    return pdfEngineClient.renderDocument(docJson, mediaPack, finalFontPack, signal)
   } finally {
-    engine.dispose()
+    if ('dispose' in engine) engine.dispose()
   }
 }
 

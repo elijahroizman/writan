@@ -151,7 +151,7 @@ impl SlidesDoc {
     }
 
     /// Draws a slide: `{ width, height, items, styles }` (styles: paint styles not sent before).
-    pub fn paint(&mut self, index: usize) -> String {
+    pub fn paint(&mut self, index: usize, standalone: Option<bool>) -> String {
         #[derive(serde::Serialize)]
         struct SlidePaintOut<'a> {
             width: f64,
@@ -160,7 +160,7 @@ impl SlidesDoc {
             styles: &'a [office_engine::style::PaintStyle],
         }
         let mut m = JsMeasurer(&self.host);
-        let p = self.view.paint(&mut m, index);
+        let p = if standalone.unwrap_or(false) { self.view.paint_standalone(&mut m, index) } else { self.view.paint(&mut m, index) };
         let styles = self.view.new_styles();
         json(&SlidePaintOut { width: p.width, height: p.height, items: &p.items, styles: &styles })
     }

@@ -1,5 +1,5 @@
 // Presenting and printing first leave text editing, so the empty bullet under the caret stays out of both.
-import { launch, start, check, done } from './harness.mjs'
+import { ENGINE, launch, start, check, done } from './harness.mjs'
 
 const countBullets = (text) => (text.match(/•/g) ?? []).length
 
@@ -21,6 +21,23 @@ try {
   await run({ cmd: 'enter' })
   await page.waitForFunction(() => (document.querySelector('.deck-stage .slide-surface')?.textContent.match(/•/g) ?? []).length === 2)
   check('the caret shows the empty second bullet while editing', (await editing()) === box && (await editorBulletCount()) === 2)
+
+  const text = await page.evaluate(async () => {
+    const { convert, PdfEngine, pdfText } = await window.__loadPdfOcrTestApi()
+    const ws = window.__workspace.useWorkspace.getState()
+    const tab = ws.tabs.find((t) => t.id === ws.activeId)
+    const pdf = await convert.tabToPdf(tab)
+    const reader = await PdfEngine.create()
+    try {
+      const { pages: [first] } = await reader.call('open', [pdf.buffer, ''])
+      const glyphs = await reader.call('glyphs', [first.key])
+      return pdfText.textOf(pdfText.buildPageText(glyphs, [], first.width, first.height))
+    } finally {
+      reader.destroy()
+    }
+  })
+  check('PDF export omits the empty bullet', text.includes('First') && countBullets(text) === 1, text)
+  check('PDF export keeps the caret and empty bullet in the editor', (await editing()) === box && (await editorBulletCount()) === 2)
 
   const printed = await page.evaluate(async () => {
     const originalPrint = window.print
@@ -59,7 +76,9 @@ try {
   }))
   check('presenting leaves text editing', presented.editing === null, JSON.stringify(presented.editing))
   check('presenting does not render the empty caret bullet', countBullets(presented.text) === 1, `bullets=${countBullets(presented.text)}`)
-  await page.keyboard.press('Escape')
+  // WebKit can consume Escape before it reaches the slideshow during cleanup.
+  if (ENGINE === 'webkit') await page.locator('.present').dispatchEvent('keydown', { key: 'Escape' })
+  else await page.keyboard.press('Escape')
   await page.locator('.present').waitFor({ state: 'detached' })
 } finally {
   await done(browser, logs)

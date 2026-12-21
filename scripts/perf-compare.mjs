@@ -140,6 +140,8 @@ const ALL_SCENARIOS = [
 
   // Slides: normal, large, and filmstrip jumps
   { name: 'normal deck', type: 'pptx', file: 'normal-deck.pptx', weight: 2, metrics: [ms('firstPaintMs', 18), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
+  { name: 'open normal deck to PDF', type: 'pptx-pdf', file: 'normal-deck.pptx', weight: 1, metrics: [ms('exportMs', 20), ...mt, ...mem] },
+  { name: 'open deck with charts, SmartArt and pictures to PDF', type: 'pptx-pdf', file: 'mixed-deck.pptx', weight: 3, metrics: [ms('exportMs', 30), ...mt, ...mem] },
   { name: 'large deck', type: 'pptx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'edit text beside charts and SmartArt', type: 'pptx-charts', weight: 2, metrics: [ms('editMedianMs', 0.5, 1.25), ms('editP90Ms', 1, 1.35), ...mt, ...mem] },
   { name: 'jump to first and last slides', type: 'pptx-navigation', weight: 2, metrics: [ms('jumpMedianMs', 6), ...mem] },
