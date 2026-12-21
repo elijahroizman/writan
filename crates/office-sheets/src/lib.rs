@@ -479,19 +479,23 @@ fn shared(origin: &Origin) -> Option<(&str, Option<&str>)> {
 /// Excel stores a copied formula once, and the others say only that they share it.
 pub fn formula(doc: &Document, sheet_index: usize, at: CellRef) -> Option<String> {
     let s = sheet(doc, sheet_index)?;
-    let cell = s.cell(at)?;
+    let i = s.rows.binary_search_by_key(&at.row, |r| r.index).ok()?;
+    let cells = &s.rows[i].cells;
+    let cell = &cells[cells.binary_search_by_key(&at.col, |c| c.col).ok()?];
     if let Some(f) = &cell.formula {
         return Some((**f).clone());
     }
     let (group, _) = shared(&cell.origin)?;
-    // The group's first cell has the text; this one is that text copied here.
-    for row in &s.rows {
-        for c in &row.cells {
-            if let (Some(text), Some((g, Some(_)))) = (&c.formula, shared(&c.origin)) {
-                if g == group {
-                    return formula::shift(text, at.row as i64 - row.index as i64, at.col as i64 - c.col as i64).ok();
-                }
-            }
+    // A short group usually starts nearby. A whole column often starts just below
+    // the header. Search from both ends so neither needs a walk through the sheet.
+    let mut above = s.rows[..=i].iter();
+    let nearby = (0..=i).filter_map(|n| if n % 2 == 0 { above.next_back() } else { above.next() });
+    for row in nearby.chain(&s.rows[i + 1..]) {
+        let leader = |c: &&SheetCell| c.formula.is_some() && matches!(shared(&c.origin), Some((g, Some(_))) if g == group);
+        let same_col = row.cells.binary_search_by_key(&at.col, |c| c.col).ok().map(|j| &row.cells[j]);
+        if let Some(c) = same_col.filter(leader).or_else(|| row.cells.iter().find(leader)) {
+            return formula::shift(c.formula.as_deref()?, i64::from(at.row) - i64::from(row.index), i64::from(at.col) - i64::from(c.col))
+                .ok();
         }
     }
     None

@@ -381,11 +381,8 @@ impl SheetsView {
         self.note_step_formulas(step);
         match step {
             CStep::Cells { sheet, cells } => {
-                for (at, old, new) in cells {
-                    let target = if undo { old } else { new };
-                    if let Some(s) = self.sheets_mut().get_mut(*sheet) {
-                        put_cell(s, *at, target.clone());
-                    }
+                if let Some(s) = self.sheets_mut().get_mut(*sheet) {
+                    put_cells_batch(s, cells, undo);
                 }
             }
             CStep::SheetMeta { sheet, before_origin, after_origin, before_size, after_size } => {
@@ -1244,14 +1241,18 @@ impl SheetsView {
         }
         let mut replaced = 0usize;
         self.history.begin_group(self.sel);
-        for (sheet, cells) in by_sheet {
-            let (q, b) = (query.to_string(), by.to_string());
+        for (sheet, mut cells) in by_sheet {
+            let Some(s) = self.sheets().get(sheet) else { continue };
+            // Resolve shared followers before borrowing the sheet for edits.
+            let mut reader = crate::SheetFormulas::new(s);
+            cells.retain(|&at| s.cell(at).and_then(|c| reader.read_cow(at, c)).is_none());
             self.change_cells(sheet, &cells, |v, at| {
-                if crate::formula(&v.doc, sheet, at).is_some() {
+                // An earlier match at this address may have written a formula.
+                if v.sheets()[sheet].cell(at).is_some_and(|c| c.formula.is_some()) {
                     return;
                 }
                 let text = v.cell_info(sheet, at).input;
-                let (next, any) = office_engine::text::replace_ci(&text, &q, &b);
+                let (next, any) = office_engine::text::replace_ci(&text, query, by);
                 if any && next != text {
                     v.put_input(sheet, at, &next);
                     replaced += 1;
@@ -1327,6 +1328,72 @@ fn sheet_changes_values(before: &Sheet, after: &Sheet) -> bool {
         if cell_changes_values(old, new) {
             return true;
         }
+    }
+}
+
+type CellChange = (CellRef, Option<SheetCell>, Option<SheetCell>);
+
+/// Replay in row order. For repeated addresses the last target wins, as in sequential replay.
+fn put_cells_batch(s: &mut Sheet, cells: &[CellChange], undo: bool) {
+    if let [(at, old, new)] = cells {
+        return put_cell(s, *at, if undo { old } else { new }.clone());
+    }
+    let mut edits: Vec<_> = cells.iter().map(|(at, old, new)| (*at, if undo { old } else { new })).collect();
+    if !edits.is_sorted_by_key(|e| e.0) {
+        edits.sort_by_key(|e| e.0);
+    }
+    let rows = edits.chunk_by(|a, b| a.0.row == b.0.row).map(|row| (row[0].0.row, row));
+    patch_sorted(
+        &mut s.rows,
+        |row| row.index,
+        rows,
+        |index, changes, row| {
+            let mut row = row.unwrap_or_else(|| SheetRow { index, ..Default::default() });
+            let columns = changes.chunk_by(|a, b| a.0.col == b.0.col).map(|col| (col[0].0.col, col.last().unwrap().1));
+            patch_sorted(&mut row.cells, |c| c.col, columns, |_, target, _| target.clone());
+            (!row.cells.is_empty() || row.origin.get().is_some()).then_some(row)
+        },
+    );
+}
+
+/// Apply one change per key in increasing order. Compact deletions once, and append
+/// new entries beyond the original slice so inserts never shift the remaining entries.
+fn patch_sorted<T: Default, C>(
+    items: &mut Vec<T>,
+    key: impl Fn(&T) -> u32,
+    changes: impl Iterator<Item = (u32, C)>,
+    mut apply: impl FnMut(u32, C, Option<T>) -> Option<T>,
+) {
+    let end = items.len();
+    let mut read = 0;
+    let mut write = 0;
+    let mut reorder = false;
+    for (k, change) in changes {
+        // Skip unchanged spans by binary search until a deletion leaves a gap.
+        if read == write && read < end && key(&items[read]) < k {
+            read += items[read..end].partition_point(|item| key(item) < k);
+            write = read;
+        }
+        while read < end && key(&items[read]) < k {
+            items.swap(read, write);
+            read += 1;
+            write += 1;
+        }
+        if read < end && key(&items[read]) == k {
+            let old = std::mem::take(&mut items[read]);
+            if let Some(new) = apply(k, change, Some(old)) {
+                items[write] = new;
+                write += 1;
+            }
+            read += 1;
+        } else if let Some(new) = apply(k, change, None) {
+            reorder |= read < end;
+            items.push(new);
+        }
+    }
+    items.drain(write..read);
+    if reorder {
+        items.sort_unstable_by_key(key);
     }
 }
 
