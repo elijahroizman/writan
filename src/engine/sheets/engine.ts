@@ -20,8 +20,15 @@ export interface GridInfo {
   defaultHeight: number
   widths: [number, number][]
   heights: [number, number][]
+  /** How many rows at the top and columns at the left are frozen. */
   frozen: [number, number]
 }
+
+/** The size of the grid's row and column headings, in pixels at any zoom. */
+export const HEAD_W = 46
+export const HEAD_H = 22
+/** The least room frozen rows and columns leave for the rest, in pixels. */
+const MIN_SCROLLED = 40
 
 const EMPTY_U32 = new Uint32Array(0)
 const EMPTY_F64 = new Float64Array(0)
@@ -167,6 +174,14 @@ export class Geometry {
   }
   rowAt(y: number) {
     return this.rowAxis.indexAt(y)
+  }
+  /** The rows and columns that stay put in a view of `w` by `h` pixels: the frozen ones, unless
+   * they'd leave the rest no room to scroll in. */
+  pinned(w: number, h: number, zoom: number, [rows, cols] = this.info.frozen): [number, number] {
+    return [
+      rows && this.y(rows) * zoom + HEAD_H + MIN_SCROLLED <= h ? rows : 0,
+      cols && this.x(cols) * zoom + HEAD_W + MIN_SCROLLED <= w ? cols : 0,
+    ]
   }
 }
 

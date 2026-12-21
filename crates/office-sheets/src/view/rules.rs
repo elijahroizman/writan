@@ -82,7 +82,7 @@ pub fn valid_table_name(name: &str) -> bool {
 }
 
 impl SheetsView {
-    fn editable_rules(&self) -> Result<(), String> {
+    pub(super) fn editable_rules(&self) -> Result<(), String> {
         if self.kind == Kind::Csv {
             return Err("CSV files hold only cells. Save as an Excel workbook first.".into());
         }
@@ -90,7 +90,7 @@ impl SheetsView {
     }
 
     /// Changes a sheet's markup through `f`, as one step. Nothing is recorded if `f` refuses.
-    fn change_rules(&mut self, sheet: usize, f: impl FnOnce(&mut Element) -> Result<(), &'static str>) -> Result<(), String> {
+    pub(super) fn change_rules(&mut self, sheet: usize, f: impl FnOnce(&mut Element) -> Result<(), &'static str>) -> Result<(), String> {
         self.editable_rules()?;
         let Some(s) = self.sheets().get(sheet) else { return Err("That sheet is gone".into()) };
         let before_origin = s.origin.clone();
