@@ -650,6 +650,8 @@ fn deleted_objects_survive_save_and_resolve_independently() {
     caret(&mut v, 0, 1);
     v.insert_image(vec![1, 2, 3], "image/png", 40., 20.);
     v.page_break();
+    // Back in one paragraph, so the three objects are next to each other.
+    v.backspace(false);
     v.insert_page_field("PAGE");
     v.set_tracking(true);
     select(&mut v, 0, 1, 8);

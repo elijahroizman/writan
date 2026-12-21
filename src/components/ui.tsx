@@ -337,6 +337,7 @@ export function SelectField({
   value,
   options,
   onChange,
+  onPicked,
   disabled,
   placeholder,
 }: {
@@ -344,15 +345,19 @@ export function SelectField({
   value: string | null
   options: { value: string; label: string }[]
   onChange: (value: string) => void
+  /** After a choice is made, to hand the keyboard back to the document. Not called while arrow keys step through a closed list. */
+  onPicked?: () => void
   disabled?: boolean
   placeholder?: string
 }) {
   const known = value != null && options.some((o) => o.value === value)
   const select = useRef<HTMLSelectElement>(null)
+  const stepping = useRef(false)
   return (
     <label
       className="field"
       onMouseDown={(e) => {
+        stepping.current = false
         // A click on the label beside the list should open it, not just focus it.
         const el = select.current
         if (!el || disabled || e.target === el) return
@@ -366,7 +371,18 @@ export function SelectField({
       }}
     >
       {label && <span className="field-label">{label}</span>}
-      <select ref={select} value={known ? value! : ''} disabled={disabled} onChange={(e) => onChange(e.currentTarget.value)}>
+      <select
+        ref={select}
+        value={known ? value! : ''}
+        disabled={disabled}
+        onKeyDown={(e) => {
+          stepping.current = /^(Arrow|Page|Home|End)/.test(e.key)
+        }}
+        onChange={(e) => {
+          onChange(e.currentTarget.value)
+          if (!stepping.current) onPicked?.()
+        }}
+      >
         {!known && <option value="">{value ?? placeholder ?? '—'}</option>}
         {options.map((o) => (
           <option key={o.value} value={o.value}>

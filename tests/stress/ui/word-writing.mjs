@@ -1,0 +1,97 @@
+// Everyday writing in Word documents, driven through the real controls: typing after choosing a
+// style, page breaks, going to a heading from the Outline, printed headers, and the font that new
+// tables and headers start in.
+import JSZip from 'jszip'
+import { BASE, check as report, done, launch } from './harness.mjs'
+
+// Details (often the saved XML) are only worth reading when a check fails.
+const check = (name, ok, detail) => report(name, ok, ok ? '' : detail)
+
+const { browser, page, logs } = await launch({ timezoneId: 'America/New_York', locale: 'en-US' })
+const run = (cmd) => page.evaluate((c) => window.__docxEditor.run(c), cmd)
+const section = (name) => page.locator('section.section', { has: page.getByText(name, { exact: true }) }).first()
+const act = (label) => page.locator('.act', { hasText: label }).first()
+const state = () => page.evaluate(() => window.__docxEditor.state)
+
+async function newDocument() {
+  await page.goto(BASE)
+  await page.waitForSelector('.home', { timeout: 30000 })
+  await page.getByRole('button', { name: 'New document', exact: true }).first().click()
+  await page.waitForFunction(() => window.__docxEditor?.sizes.length)
+  await page.locator('.docx-page').first().click({ position: { x: 300, y: 200 } })
+}
+
+async function savedXml(part = 'word/document.xml') {
+  const bytes = await page.evaluate(async () => {
+    const s = window.__workspace.useWorkspace.getState()
+    return [...(await window.__workspace.getEditor(s.activeId).getBytes())]
+  })
+  const file = (await JSZip.loadAsync(Uint8Array.from(bytes))).file(part)
+  return file ? file.async('string') : ''
+}
+
+try {
+  // Choosing a style or font from a list hands the keyboard back to the document.
+  await newDocument()
+  const lists = section('Text').locator('select')
+  await lists.nth(0).focus()
+  await lists.nth(0).selectOption({ label: 'Heading 1' })
+  await page.keyboard.type('Typed after the style')
+  let xml = await savedXml()
+  check('typing after choosing a style goes into the document', xml.includes('Typed after the style'), xml.slice(-600))
+  check('and the paragraph has the style chosen', (await state()).style === 'Heading1', JSON.stringify((await state()).style))
+
+  // A page break starts a new paragraph, so styling what follows leaves what came before alone.
+  await newDocument()
+  await page.keyboard.type('Title page')
+  await act('Page break').click()
+  await page.keyboard.type('Introduction')
+  await run({ cmd: 'style', id: 'Heading1' })
+  xml = await savedXml()
+  const paras = xml.match(/<w:p[ >].*?<\/w:p>/gs) ?? []
+  const intro = paras.find((p) => p.includes('Introduction')) ?? ''
+  check('the text after a page break is its own paragraph', intro && !intro.includes('Title page'), xml.slice(-900))
+  check('styling it leaves the text before the break alone', intro.includes('Heading1') && !(paras.find((p) => p.includes('Title page')) ?? '').includes('Heading1'), xml.slice(-900))
+  check('and it is on the second page', (await page.evaluate(() => window.__docxEditor.overlay.caret?.[0])) === 1)
+
+  // Going to a heading from the Outline scrolls there at once.
+  await newDocument()
+  for (let i = 0; i < 3; i++) {
+    await run({ cmd: 'style', id: 'Heading1' })
+    await page.keyboard.type(`Part ${i + 1}`)
+    await page.keyboard.press('Enter')
+    await run({ cmd: 'pageBreak' })
+  }
+  await page.waitForTimeout(500)
+  const top = () => page.evaluate(() => document.querySelector('.docx-viewport').scrollTop)
+  const end = await top()
+  await page.locator('.outline-item').first().click()
+  await page.waitForTimeout(300)
+  check('clicking a heading in the Outline scrolls to it', (await top()) < end - 300, `${end} -> ${await top()}`)
+
+  // Headers are pale on screen and black on paper.
+  await newDocument()
+  await act('Header').click()
+  await page.keyboard.type('Running head')
+  await run({ cmd: 'exitHeaderFooter' })
+  await page.waitForTimeout(200)
+  const opacity = () => page.evaluate(() => getComputedStyle(document.querySelector('.docx-page-content .gr.dim')).opacity)
+  check('the header is pale while the body is edited', (await opacity()) === '0.5', await opacity())
+  await page.emulateMedia({ media: 'print' })
+  check('the header prints in full color', (await opacity()) === '1', await opacity())
+  await page.emulateMedia({ media: 'screen' })
+
+  // A new table and header start in the font of the text around them.
+  await newDocument()
+  await run({ cmd: 'font', family: 'Times New Roman' })
+  await run({ cmd: 'size', halfPoints: 24 })
+  await page.keyboard.type('Body text')
+  await run({ cmd: 'insertTable', rows: 2, cols: 2 })
+  let s = await state()
+  check('a new table starts in the document’s font', s.font === 'Times New Roman' && s.size === 24, JSON.stringify([s.font, s.size]))
+  await act('Header').click()
+  s = await state()
+  check('a new header starts in the document’s font', s.font === 'Times New Roman' && s.size === 24, JSON.stringify([s.font, s.size]))
+} finally {
+  await done(browser, logs)
+}
