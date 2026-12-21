@@ -195,9 +195,13 @@ Writan follows a paragraph by its Word paragraph id, and gives every paragraph o
 
 Every save from the last hour is kept, then one per ten minutes for a day, one per day for a month and one per week after that. Identical versions are stored once. The copies live in Writan's own data folder on this computer, not next to your files. The first time Writan saves over a file, it also keeps the file as it was. **Settings › Version history** turns version history off, shows how much space it takes, and can delete it all. A file that's moved or renamed outside Writan starts a new history.
 
+## Your name
+
+Writan asks for your name once, the first time something needs it: posting a comment, tracking changes in Word, or sharing or joining a document. It signs your comments and tracked changes, in the saved .docx too, and shows to the people you share with. Change it in **Settings › General › Your name**. The new name signs what you do from then on, and people you're sharing with see it straight away. A name you gave an earlier version is kept.
+
 ## Sharing
 
-Several people can edit a Word document, presentation or workbook at the same time, from wherever they are. Click the people button at the right of the title bar (or **Share…** in the command palette or a tab's right-click menu), type the name others will see, and press **Share**. A document that isn't saved yet is saved first (**Save and Share**), since everyone edits the file with you. On a Mac, macOS asks the first time whether Writan may find devices on your local network; choose **Allow**. The panel shows a six-digit code. Give it to the others. They click the people button on Home (or **Join a shared document…** in the command palette), type the code and press **Join**. The document opens in a new tab on their computer.
+Several people can edit a Word document, presentation or workbook at the same time, from wherever they are. Click the people button at the right of the title bar (or **Share…** in the command palette or a tab's right-click menu), and press **Share**. The first time, Writan asks for [your name](#your-name), which the others see. A document that isn't saved yet is saved first (**Save and Share**), since everyone edits the file with you. On a Mac, macOS asks the first time whether Writan may find devices on your local network; choose **Allow**. The panel shows a six-digit code. Give it to the others. They click the people button on Home (or **Join a shared document…** in the command palette), type the code and press **Join**. The document opens in a new tab on their computer.
 
 Nobody gets in by the code alone. A note pops up in the top right corner for each person who types it, and they join once you click **Let in**. What's sent between the computers is encrypted. A code works in one of two ways, and the panel's heading says which.
 

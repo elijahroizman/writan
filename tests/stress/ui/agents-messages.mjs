@@ -7,7 +7,7 @@
 // Needs two standalone relays, one per person, both with MCP on:
 //   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
 //   cd src-tauri && cargo run --example collab_relay -- --port 47813 --mcp agents-test-token-2 --bridge agents-test-key-2
-import { launch, start, check, done, shot } from './harness.mjs'
+import { launch, start, check, done, shot, giveName } from './harness.mjs'
 
 const MCP_A = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
 const MCP_B = process.env.MCP_URL_2 ?? 'http://127.0.0.1:47813/mcp/agents-test-token-2'
@@ -78,16 +78,16 @@ try {
   await a.page.keyboard.type('Budget for the budget review.')
   await a.page.getByRole('button', { name: 'Share on your network' }).click()
   const panel = a.page.getByRole('dialog', { name: 'Share on your network' })
-  await panel.getByLabel('Your name').fill('Ada')
   await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
-  const invite = await a.page.getByLabel('Invite link').inputValue()
+  await giveName(a.page, 'Ada')
+  const invite = await a.page.getByLabel('Invite link', { exact: true }).inputValue()
   await a.page.keyboard.press('Escape')
   await b.page.getByRole('tab', { name: 'Home' }).click()
   await b.page.getByRole('button', { name: 'Join a shared document…' }).click()
   const dialog = b.page.getByRole('dialog', { name: 'Join a shared document' })
   await dialog.getByLabel('Code or link').fill(invite)
-  await dialog.getByLabel('Your name').fill('Bo')
   await dialog.getByRole('button', { name: 'Join' }).click()
+  await giveName(b.page, 'Bo')
   await dialog.waitFor({ state: 'detached' })
   await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('budget review'))
 

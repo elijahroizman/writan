@@ -12,7 +12,7 @@
 // The test starts the relay itself on port 47812. SHOTS=dir saves cropped screenshots.
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { launch, start, check, done } from './harness.mjs'
+import { launch, start, check, done, giveName } from './harness.mjs'
 
 const WEB = process.env.WEB_URL ?? 'http://localhost:4311/'
 const shots = process.env.SHOTS
@@ -42,9 +42,9 @@ b.page.on('pageerror', (e) => logs.push(`[pageerror web] ${e.message}`))
 async function share(page, name) {
   await page.getByRole('button', { name: 'Share on your network' }).click()
   const panel = page.getByRole('dialog', { name: 'Share on your network' })
-  await panel.getByLabel('Your name').fill(name)
   await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
-  await page.getByLabel('Invite link').waitFor()
+  await giveName(page, name)
+  await page.getByLabel('Invite link', { exact: true }).waitFor()
   await page.keyboard.press('Escape')
 }
 

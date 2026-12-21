@@ -23,6 +23,7 @@ import { canShare } from './components/ShareButton'
 import { startFolderPalette } from './lib/folderFiles'
 import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind } from './lib/convertMeta'
 import { Dialogs } from './components/Dialogs'
+import { NameDialog } from './components/NameDialog'
 import { FloatingMenuHost } from './components/FloatingMenu'
 import { TitleBar } from './components/TitleBar'
 import { EditorSlot, loadEditor, OFFICE_KINDS } from './components/EditorSlot'
@@ -43,6 +44,7 @@ import { dimming, useFocus } from './state/focus'
 import { chooseFolder, useFolder } from './state/folder'
 import { useSettings } from './state/settings'
 import { useRenderReport } from './state/renderReport'
+import { useName } from './state/name'
 import { useSetup } from './state/setup'
 import { useTex } from './state/tex'
 import { syncMenu } from './state/shortcuts'
@@ -938,7 +940,7 @@ export default function App() {
     window.addEventListener('keydown', preload, true)
     const stop = listenForShortcuts({
       tabId: () => useWorkspace.getState().activeId,
-      paused: () => useSettings.getState().open || useSetup.getState().open || useNewFile.getState().open || !!useVersionHistory.getState().tabId || useSharePanel.getState().joining,
+      paused: () => useSettings.getState().open || useSetup.getState().open || useNewFile.getState().open || !!useVersionHistory.getState().tabId || useSharePanel.getState().joining || !!useName.getState().asking,
       paletteOpen: () => usePalette.getState().open,
       goToTab: (index) => {
         const ws = useWorkspace.getState()
@@ -1066,6 +1068,7 @@ export default function App() {
       <ArrivalsHost />
       <AskHost />
       <FloatingMenuHost />
+      <NameDialog />
       <Dialogs />
       {dropHover && (
         <div className="drop-overlay">

@@ -2,8 +2,9 @@ import type { CommentEditor as Editor, HighlightRange } from '../../engine/word/
 import { Check, MessageSquarePlus, RotateCcw, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Button, IconButton, Section, TextField } from '../../components/ui'
+import { Button, IconButton, Section } from '../../components/ui'
 import { Count } from '../blocks'
+import { askName } from '../../state/name'
 import { withKeys } from '../../state/shortcuts'
 import type { Anchor, Note, Thread } from './commentXml'
 import { initialsOf, nearest, newParaId, readComments, writeComments } from './commentXml'
@@ -11,8 +12,6 @@ import { initialsOf, nearest, newParaId, readComments, writeComments } from './c
 type Paragraphs = readonly { paraId?: string; blockId?: string; text: string }[]
 
 const MAX_CACHED_PARAGRAPHS = 50_000
-const NAME_KEY = 'workspace.authorName'
-export const authorName = () => localStorage.getItem(NAME_KEY) ?? ''
 
 function buildIndexOf(paragraphs: Paragraphs) {
   const indexOf = new Map<string | undefined, number>()
@@ -819,17 +818,15 @@ function when(date: string) {
 /** A box to write a comment or reply in. ⌘↩ posts it, Escape cancels. */
 function Composer({ placeholder, submitLabel, onSubmit, onCancel, autoFocus }: { placeholder: string; submitLabel: string; onSubmit: (text: string, author: string) => void; onCancel?: () => void; autoFocus?: boolean }) {
   const [text, setText] = useState('')
-  const [name, setName] = useState(authorName)
-  const needsName = !authorName()
-  const submit = () => {
-    if (!text.trim() || !name.trim()) return
-    localStorage.setItem(NAME_KEY, name.trim())
-    onSubmit(text, name.trim())
+  const submit = async () => {
+    if (!text.trim()) return
+    const name = await askName('Your comments are signed with it.')
+    if (!name) return
+    onSubmit(text, name)
     setText('')
   }
   return (
     <div className="comment-composer" onClick={(e) => e.stopPropagation()}>
-      {needsName && <TextField value={name} placeholder="Your name" onChange={(e) => setName(e.currentTarget.value)} />}
       <textarea
         className="comment-input"
         value={text}
@@ -840,7 +837,7 @@ function Composer({ placeholder, submitLabel, onSubmit, onCancel, autoFocus }: {
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
             e.preventDefault()
-            submit()
+            void submit()
           } else if (e.key === 'Escape' && onCancel) {
             e.preventDefault()
             onCancel()
@@ -848,7 +845,7 @@ function Composer({ placeholder, submitLabel, onSubmit, onCancel, autoFocus }: {
         }}
       />
       <div className="row">
-        <Button variant="primary" disabled={!text.trim() || !name.trim()} onClick={submit}>
+        <Button variant="primary" disabled={!text.trim()} onClick={() => void submit()}>
           {submitLabel}
         </Button>
         {onCancel && <Button onClick={onCancel}>Cancel</Button>}

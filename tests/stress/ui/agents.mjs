@@ -4,7 +4,7 @@
 // Needs the standalone relay running with MCP on, which the browser version shares through:
 //   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
 // SHOTS=dir saves screenshots.
-import { launch, start, check, done } from './harness.mjs'
+import { launch, start, check, done, giveName } from './harness.mjs'
 
 const MCP = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
 const shots = process.env.SHOTS
@@ -58,9 +58,9 @@ const bodyText = (page) => page.locator('.docx-pages').innerText()
 async function shareActive(page, name) {
   await page.getByRole('button', { name: 'Share on your network' }).click()
   const panel = page.getByRole('dialog', { name: 'Share on your network' })
-  await panel.getByLabel('Your name').fill(name)
   await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
-  const invite = page.getByLabel('Invite link')
+  await giveName(page, name)
+  const invite = page.getByLabel('Invite link', { exact: true })
   await invite.waitFor()
   const link = await invite.inputValue()
   await page.keyboard.press('Escape')
@@ -72,8 +72,8 @@ async function joinFrom(page, invite, name) {
   await page.getByRole('button', { name: 'Join a shared document…' }).click()
   const dialog = page.getByRole('dialog', { name: 'Join a shared document' })
   await dialog.getByLabel('Code or link').fill(invite)
-  await dialog.getByLabel('Your name').fill(name)
   await dialog.getByRole('button', { name: 'Join' }).click()
+  await giveName(page, name)
   await dialog.waitFor({ state: 'detached' })
 }
 
