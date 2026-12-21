@@ -40,7 +40,7 @@ import { usePdfToWord } from '../../state/pdfToWord'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
 import { isCancelled, PdfEngine, Priority } from './engine/client'
-import { matchIds, type Annot, type Box, type DocMeta, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
+import { fieldFilled, fillable, matchIds, type Annot, type Box, type DocMeta, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
 import { DocStore, drawBitmap } from './engine/store'
 import { History } from './history'
 import { encodeWalImage, locatorForAnnot, PdfRecoveryJournal, replayPdfWal, uniqueAnnotMatch } from './recoveryWal'
@@ -983,100 +983,54 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   // ── Forms
 
-  type CachedFormField = { annot: Annot; groupName: string; filled: boolean }
-  const formSummaryRef = useRef(new Map<number, { rev: number; fields: CachedFormField[] }>())
-  useEffect(() => {
-    formSummaryRef.current.clear()
-  }, [store])
-
-  const isFilled = (a: Annot) => {
-    const f = a.field!
-    if (f.kind === 'checkbox' || f.kind === 'radio') return f.checked
-    if (f.kind === 'combo' || f.kind === 'list') return f.options.some((o) => o.selected)
-    if (f.kind === 'signature') return false
-    return !!f.value.trim()
-  }
-
-  const pageFormFields = async (s: DocStore, i: number): Promise<CachedFormField[]> => {
-    const p = s.pages[i]
-    if (!p) return []
-    const rev = s.rev(p.key)
-    const cached = formSummaryRef.current.get(p.key)
-    if (cached && cached.rev === rev) return cached.fields
-    const fields: CachedFormField[] = []
-    for (const a of await s.getAnnotations(i)) {
-      const f = a.field
-      if (f && !f.readOnly && f.kind !== 'button' && f.kind !== 'other') {
-        fields.push({ annot: a, groupName: f.name || a.id, filled: isFilled(a) })
-      }
-    }
-    formSummaryRef.current.set(p.key, { rev, fields })
-    return fields
-  }
-
   const [formStats, setFormStats] = useState<{ total: number; filled: number } | null>(null)
   const revTick = useSyncExternalStore(
     useCallback((cb) => (store ? store.subscribeRev(cb) : () => {}), [store]),
     useCallback(() => store?.revTick() ?? 0, [store]),
   )
-  // Recount after each change; radio groups count once.
+  // Recount after each change; a field's widgets and a radio group's buttons count once. Only
+  // pages that changed are read again (DocStore.formFields).
   useEffect(() => {
     if (!hasForm || !store) return
-    let live = true
-    void (async () => {
-      const groups = new Map<string, boolean>()
-      for (let i = 0; i < store.pages.length; i++) {
-        if (!live) return
-        for (const item of await pageFormFields(store, i)) {
-          if (item.annot.field!.kind === 'signature') continue
-          groups.set(item.groupName, (groups.get(item.groupName) ?? false) || item.filled)
-        }
-      }
-      if (!live) return
-      let filled = 0
-      for (const v of groups.values()) if (v) filled++
-      setFormStats({ total: groups.size, filled })
-    })()
-    return () => {
-      live = false
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const job = new AbortController()
+    store
+      .formFields(store.pages.map((_, i) => i), job.signal)
+      .then((pages) => {
+        if (job.signal.aborted) return
+        const groups = new Map<string, boolean>()
+        for (const fields of pages) for (const f of fields) groups.set(f.group, (groups.get(f.group) ?? false) || f.filled)
+        let filled = 0
+        for (const v of groups.values()) if (v) filled++
+        setFormStats({ total: groups.size, filled })
+      })
+      .catch((err) => {
+        if (!isCancelled(err)) console.warn(err)
+      })
+    return () => job.abort()
   }, [hasForm, store, pages, revTick])
 
-  /** Go to the next field after the current page that's still empty, and put the cursor in it. */
+  /**
+   * Go to the first empty field on the current page or the next page that has one, and put the
+   * cursor in it. Picking the select tool leaves any field first, so the search doesn't skip it.
+   */
   const nextEmptyField = async () => {
     selectTool('select')
     const s = storeRef.current
     if (!s || !s.pages.length) return
-    const focused = document.activeElement
-    const focusedAnnotId = focused instanceof HTMLElement ? focused.getAttribute('data-annot') : null
-    let next: { index: number; annot: Annot } | null = null
-    let firstWrap: { index: number; annot: Annot } | null = null
-    for (let offset = 0; offset < s.pages.length; offset++) {
-      const i = (page + offset) % s.pages.length
-      const fields = await pageFormFields(s, i)
-      for (const item of fields) {
-        if (item.filled || item.annot.field!.kind === 'signature') continue
-        const match = { index: i, annot: item.annot }
-        if (i === page && item.annot.id === focusedAnnotId) {
-          firstWrap ??= match
-          continue
-        }
-        if (i >= page) {
-          next = match
-          break
-        }
-        firstWrap ??= match
-      }
-      if (next) break
-    }
-    const target = next ?? firstWrap
+    const order = s.pages.map((_, offset) => (page + offset) % s.pages.length)
+    const forms = await s.formFields(order)
+    const at = forms.findIndex((fields) => fields.some((f) => !f.filled))
+    if (at === -1) return
+    const index = order[at]
+    // Scroll there now, so the page draws while its annotations, which focusing needs, come.
+    viewer.current?.reveal(index, forms[at].find((f) => !f.filled)!.box)
+    const target = (await s.getAnnotations(index, undefined, Priority.action)).find((a) => fillable(a.field) && !fieldFilled(a.field))
     if (!target) return
-    viewer.current?.reveal(target.index, target.annot.box)
+    viewer.current?.reveal(index, target.box)
     // The page's fields appear once it's drawn.
-    for (let tries = 0; tries < 20; tries++) {
-      await new Promise((r) => setTimeout(r, 60))
-      const el = stageRef.current?.querySelector<HTMLElement>(`[data-annot="${CSS.escape(target.annot.id)}"]`)
+    for (let tries = 0; tries < 75; tries++) {
+      await new Promise((r) => setTimeout(r, 16))
+      const el = stageRef.current?.querySelector<HTMLElement>(`[data-annot="${CSS.escape(target.id)}"]`)
       if (el) {
         el.focus({ preventScroll: true })
         return

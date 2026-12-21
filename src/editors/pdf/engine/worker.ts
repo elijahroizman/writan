@@ -14,7 +14,7 @@ import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { ALIAS, joinFields, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
-import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response } from './protocol'
+import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
 
@@ -1690,6 +1690,149 @@ async function annotations(key: number): Promise<Annot[]> {
   return out
 }
 
+/** A UTF-16 string PDFium writes into a buffer and returns the byte length of, like a field's name. */
+function wide(read: (buf: number, len: number) => number): string {
+  const len = read(0, 0)
+  if (len <= 2) return ''
+  const buf = scratch(len)
+  try {
+    read(buf, len)
+    return mod.pdfium.UTF16ToString(buf)
+  } finally {
+    free(buf)
+  }
+}
+
+/**
+ * An annotation's string entry, or '' when it has none. Unlike `wide`, PDFium's length here
+ * leaves out the terminating zero, as the annotation reader expects.
+ */
+function annotString(annot: number, key: string): string {
+  const len = mod.FPDFAnnot_GetStringValue(annot, key, 0, 0)
+  if (!len) return ''
+  const bytes = (len + 1) * 2
+  const buf = scratch(bytes)
+  try {
+    mod.FPDFAnnot_GetStringValue(annot, key, buf, bytes)
+    return mod.pdfium.UTF16ToString(buf)
+  } finally {
+    free(buf)
+  }
+}
+
+/** A check box or radio button's own "on" value, which the field's value names when it's picked. */
+function exportValue(annot: number): string {
+  const len = mod.EPDFAnnot_GetButtonExportValue(annot, 0, 0)
+  if (!len) return ''
+  const bytes = (len + 1) * 2
+  const buf = scratch(bytes)
+  try {
+    mod.EPDFAnnot_GetButtonExportValue(annot, buf, bytes)
+    return mod.pdfium.UTF16ToString(buf)
+  } finally {
+    free(buf)
+  }
+}
+
+/** The annotation flag that makes a widget read-only, whatever its field says. */
+const ANNOT_READ_ONLY = 64
+
+/** An annotation's box as `annotations` gives it (the engine's own conversion), with `rect` 16 bytes of scratch. */
+function annotBox(p: PdfPageObject, annot: number, rect: number): Box {
+  const [l, t, r, b] = mod.EPDFAnnot_GetRect(annot, rect) ? [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)] : [0, 0, 0, 0]
+  const { x, y } = internals.convertPagePointToDevicePoint(doc!, p, { x: l, y: t })
+  return { x, y, w: Math.abs(r - l), h: Math.abs(t - b) }
+}
+
+/**
+ * The page's fillable fields, read straight from its widgets: the same answer `annotations`
+ * gives the Form section (see PdfEditor), without reading every annotation's appearance, colors
+ * and text, and without copying them to the editor. `formHandle` gives a form environment for
+ * the document, which reading a page's fields needs: opening one reads the whole form, so a
+ * batch of pages shares one.
+ */
+function pageFormFields(key: number, formHandle: () => number): FormFieldState[] {
+  const p = page(key)
+  const pc = ctx().acquirePage(p.index)
+  let loaded = false
+  const out: FormFieldState[] = []
+  const rect = scratch(16)
+  try {
+    const count = mod.FPDFPage_GetAnnotCount(pc.pagePtr)
+    for (let i = 0; i < count; i++) {
+      const annot = mod.FPDFPage_GetAnnot(pc.pagePtr, i)
+      if (!annot) continue
+      try {
+        if (mod.FPDFAnnot_GetSubtype(annot) !== PdfAnnotationSubtype.WIDGET) continue
+        const h = formHandle()
+        let type = mod.FPDFAnnot_GetFormFieldType(h, annot)
+        // The form knows the fields its /AcroForm lists. One it doesn't, it finds once the page is
+        // loaded into it, which costs more, so only then.
+        if (type <= 0 && !loaded) {
+          mod.FORM_OnAfterLoadPage(pc.pagePtr, h)
+          loaded = true
+          type = mod.FPDFAnnot_GetFormFieldType(h, annot)
+        }
+        const kind = fieldKind[type] ?? 'other'
+        if (kind === 'button' || kind === 'other' || kind === 'signature') continue
+        if (mod.FPDFAnnot_GetFormFieldFlags(h, annot) & PDF_FORM_FIELD_FLAG.READONLY || mod.FPDFAnnot_GetFlags(annot) & ANNOT_READ_ONLY) continue
+        let filled: boolean
+        if (kind === 'combo' || kind === 'list') {
+          filled = false
+          for (let o = mod.FPDFAnnot_GetOptionCount(h, annot) - 1; o >= 0 && !filled; o--) filled = !!mod.FPDFAnnot_IsOptionSelected(h, annot, o)
+        } else {
+          const value = wide((buf, len) => mod.EPDFAnnot_GetFormFieldRawValue(h, annot, buf, len))
+          filled = kind === 'text' ? !!value.trim() : !!value && value !== 'Off' && value === exportValue(annot)
+        }
+        // An unnamed widget is its own group. Reading its annotations gives it an id (/NM) when it
+        // has none, so a new one never matches another's.
+        const group = wide((buf, len) => mod.FPDFAnnot_GetFormFieldName(h, annot, buf, len)) || annotString(annot, 'NM') || `\0${key}:${i}`
+        out.push({ group, filled, box: annotBox(p, annot, rect) })
+      } finally {
+        mod.FPDFPage_CloseAnnot(annot)
+      }
+    }
+  } finally {
+    if (loaded) mod.FORM_OnBeforeClosePage(pc.pagePtr, formHandle())
+    free(rect)
+    pc.release()
+  }
+  return out
+}
+
+/**
+ * How long one batch of form fields may keep the worker. Shorter than BATCH_BUDGET_MS: the Form
+ * section counts while the first pages draw, at the priority of their text.
+ */
+const FORM_BUDGET_MS = 10
+
+/** Form fields on the first of `keys`, and on as many after it as fit in FORM_BUDGET_MS. */
+function formFields(keys: number[]): FormFieldState[][] {
+  const started = performance.now()
+  const out: FormFieldState[][] = []
+  // Opened when a page first has a widget.
+  const env = { info: 0, handle: 0 }
+  const formHandle = () => {
+    if (!env.handle) {
+      env.info = mod.PDFiumExt_OpenFormFillInfo()
+      env.handle = mod.PDFiumExt_InitFormFillEnvironment(ctx().docPtr, env.info)
+    }
+    return env.handle
+  }
+  try {
+    for (const key of keys) {
+      if (out.length && performance.now() - started > FORM_BUDGET_MS) break
+      out.push(pageFormFields(key, formHandle))
+    }
+  } finally {
+    if (env.handle) {
+      mod.PDFiumExt_ExitFormFillEnvironment(env.handle)
+      mod.PDFiumExt_CloseFormFillInfo(env.info)
+    }
+  }
+  return out
+}
+
 /** Stamps read back from PDFium carry `name: -1`; writing that back wipes the stamp's image. */
 function clean(annot: PdfAnnotationObject, index: number): PdfAnnotationObject {
   const a = { ...annot, pageIndex: index } as PdfAnnotationObject & { name?: unknown; icon?: unknown }
@@ -2396,6 +2539,7 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
   documentTextStats,
   layout,
   annotations,
+  formFields,
   createAnnotation,
   updateAnnotation,
   removeAnnotation,

@@ -1343,6 +1343,95 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, recovery: recoveryMT })
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, ...stats, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-form') {
+    // Opens an 80-page form whose pages also hold links, highlights, notes and ink, and times the
+    // Form section's "filled" count, Next empty, and the recount after filling fields in. Counts
+    // the requests the PDF worker gets for them.
+    const file = target ?? `${root}generated/form-document.pdf`
+    const count = (filled) => `${filled} of 751 filled`
+    await page.evaluate(() => {
+      const s = window.__workspace.useWorkspace.getState()
+      if (!s.rightOpen.pdf) s.toggleRight('pdf')
+      const requests = {}
+      // Requests the worker hasn't answered, and when it last answered one.
+      const pending = new Set()
+      let answeredAt = performance.now()
+      const post = Worker.prototype.postMessage
+      Worker.prototype.postMessage = function (msg, ...rest) {
+        if (msg && typeof msg === 'object' && typeof msg.method === 'string') {
+          requests[msg.method] = (requests[msg.method] ?? 0) + 1
+          pending.add(msg.id)
+          if (!this.__perfWatched) {
+            this.__perfWatched = true
+            this.addEventListener('message', (e) => {
+              if (pending.delete(e.data?.id)) answeredAt = performance.now()
+            })
+          }
+        }
+        if (msg && typeof msg === 'object' && 'cancel' in msg) pending.delete(msg.cancel)
+        return post.call(this, msg, ...rest)
+      }
+      // When the count first reads each value, and when a field was last left.
+      const seen = {}
+      const watch = () => {
+        const text = document.querySelector('.view[data-active="true"] .block-count')?.textContent
+        if (text && seen[text] === undefined) seen[text] = { at: performance.now(), requests: { ...requests } }
+      }
+      new MutationObserver(watch).observe(document, { childList: true, subtree: true, characterData: true })
+      document.addEventListener('blur', (e) => { if (e.target?.classList?.contains('form-field')) window.__fieldLeftAt = performance.now() }, true)
+      window.__pdfForm = { requests, seen, idleMs: () => (pending.size ? 0 : performance.now() - answeredAt) }
+    })
+    await resetProbe(page)
+    const opened = await page.evaluate((path) => {
+      window.__pdfForm.openedAt = performance.now()
+      void window.__workspace.useWorkspace.getState().openPaths([path])
+      return window.__pdfForm.openedAt
+    }, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"][data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const firstPaintMs = await page.evaluate((t) => performance.now() - t, opened)
+    await page.waitForFunction((text) => window.__pdfForm.seen[text], count(451), { timeout: 60000 })
+    const ready = await page.evaluate((text) => window.__pdfForm.seen[text], count(451))
+    const formReadyMs = ready.at - opened
+    const formRequests = (ready.requests.annotations ?? 0) + (ready.requests.formFields ?? 0)
+    const openMT = await finishProbe(page)
+
+    await resetProbe(page)
+    const nextEmptyMs = await page.evaluate(async () => {
+      const button = [...document.querySelectorAll('.view[data-active="true"] button')].find((b) => b.textContent?.trim() === 'Next empty')
+      if (!button) throw Error('Missing Next empty')
+      const start = performance.now()
+      button.click()
+      const deadline = start + 15000
+      const arrived = () => document.activeElement?.classList.contains('form-field') && document.activeElement.closest('.page[data-page-number="51"]')
+      while (!arrived()) {
+        if (performance.now() > deadline) throw Error('Next empty did not reach page 51')
+        await new Promise((r) => requestAnimationFrame(r))
+      }
+      return performance.now() - start
+    })
+    // Fill five text fields on page 51 in turn (Tab leaves each one and saves it). Each recount
+    // is timed on its own, once page 51 has drawn and the worker has finished what it had. The
+    // page's redraw and its annotations, which the count waits for, reach the worker together and
+    // run in either order, so the fastest of the five is the recount's own time.
+    await page.waitForSelector('.view[data-active="true"] .page[data-page-number="51"][data-loaded="true"] canvas.page-base', { timeout: 15000 })
+    const before = await page.evaluate(() => ({ ...window.__pdfForm.requests }))
+    const recounts = []
+    let after = before
+    for (let k = 0; k < 5; k++) {
+      await page.waitForFunction(() => window.__pdfForm.idleMs() > 200, null, { timeout: 20000 })
+      await page.keyboard.type(`Filled in by the benchmark ${k + 1}`)
+      await page.keyboard.press('Tab')
+      await page.waitForFunction((text) => window.__pdfForm.seen[text], count(452 + k), { timeout: 30000 })
+      const seen = await page.evaluate((text) => ({ ms: window.__pdfForm.seen[text].at - window.__fieldLeftAt, requests: window.__pdfForm.seen[text].requests }), count(452 + k))
+      recounts.push(seen.ms)
+      after = seen.requests
+    }
+    const recountMs = Math.min(...recounts)
+    const recountRequests = (after.annotations ?? 0) + (after.formFields ?? 0) - (before.annotations ?? 0) - (before.formFields ?? 0)
+    const editMT = await finishProbe(page)
+    const mainThread = summarizeMainThread({ open: openMT, edit: editMT })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, formReadyMs, formRequests, nextEmptyMs, recountMs, recounts, recountRequests, requests: await page.evaluate(() => window.__pdfForm.requests), mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-zoom') {
     // Above the whole-page resolution, zoom stretches the old drawing until sharp tiles arrive.
     const file = target ?? `${root}generated/normal-paper.pdf`
