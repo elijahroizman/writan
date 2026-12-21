@@ -77,16 +77,13 @@ trait Speller {
     fn learn(&mut self, word: &str);
 }
 
-// ---- macOS: NSSpellChecker, batched into newline-joined NSStrings on the main thread.
-
-/// Maximum words per `NSString` batch dispatched to the macOS main thread, keeping individual
-/// main-thread hops well under a frame budget while avoiding per-word ObjC/XPC round-trips.
-#[cfg(any(target_os = "macos", test))]
-const MAC_BATCH_WORDS: usize = 128;
+/// Limit the work per macOS main-thread dispatch and Windows COM call.
+#[cfg(any(target_os = "macos", windows, test))]
+const BATCH_WORDS: usize = 128;
 
 /// A batch of words packed into a single newline-delimited string with UTF-16 `(start, end, idx)`
 /// spans, plus indices of any words containing whitespace that must be checked individually.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 #[derive(Debug, PartialEq, Eq)]
 struct PackedBatch {
     text: String,
@@ -95,15 +92,15 @@ struct PackedBatch {
     fallback: Vec<usize>,
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn pack_word_batch(words: &[String]) -> PackedBatch {
+#[cfg(any(target_os = "macos", windows, test))]
+fn pack_word_batch(words: &[String], include: impl Fn(&str) -> bool) -> PackedBatch {
     let mut text = String::new();
     let mut spans = Vec::with_capacity(words.len());
     let mut fallback = Vec::new();
     let mut utf16 = 0usize;
 
     for (idx, word) in words.iter().enumerate() {
-        if word.is_empty() {
+        if word.is_empty() || !include(word) {
             continue;
         }
         if word.chars().any(char::is_whitespace) {
@@ -129,13 +126,15 @@ fn pack_word_batch(words: &[String]) -> PackedBatch {
 }
 
 /// Finds the span index in `spans` covering UTF-16 offset `location`, if any.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn find_span_at(spans: &[(usize, usize, usize)], location: usize) -> Option<usize> {
     let pos = spans.partition_point(|&(start, _, _)| start <= location);
     let idx = pos.checked_sub(1)?;
     let (start, end, _) = spans[idx];
     (location >= start && location < end).then_some(idx)
 }
+
+// ---- macOS: NSSpellChecker on the main thread.
 
 #[cfg(target_os = "macos")]
 async fn run<R: Runtime, T: Send + Default + 'static>(
@@ -157,7 +156,7 @@ mod mac {
     use objc2_foundation::{NSInteger, NSNotFound, NSRange, NSString};
     use tauri::{AppHandle, Runtime};
 
-    use super::{find_span_at, pack_word_batch, MAC_BATCH_WORDS};
+    use super::{find_span_at, pack_word_batch, BATCH_WORDS};
 
     pub struct Mac;
 
@@ -166,7 +165,7 @@ mod mac {
         words: Vec<String>,
     ) -> Result<Vec<String>, String> {
         let mut out = Vec::new();
-        for chunk in words.chunks(MAC_BATCH_WORDS) {
+        for chunk in words.chunks(BATCH_WORDS) {
             let chunk_vec = chunk.to_vec();
             let (tx, rx) = tokio::sync::oneshot::channel();
             app.run_on_main_thread(move || {
@@ -181,7 +180,7 @@ mod mac {
 
     fn check_chunk(words: &[String]) -> Vec<String> {
         let checker = NSSpellChecker::sharedSpellChecker();
-        let batch = pack_word_batch(words);
+        let batch = pack_word_batch(words, |_| true);
         let mut flagged = vec![false; words.len()];
 
         if !batch.text.is_empty() {
@@ -323,6 +322,7 @@ fn windows_language_candidates(
 
 #[cfg(windows)]
 mod win {
+    use super::{find_span_at, pack_word_batch, BATCH_WORDS};
     use std::sync::{mpsc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -330,7 +330,7 @@ mod win {
     use windows::Win32::Foundation::S_FALSE;
     use windows::Win32::Globalization::{
         GetUserDefaultLocaleName, GetUserPreferredUILanguages, ISpellChecker, ISpellCheckerFactory,
-        SpellCheckerFactory, MUI_LANGUAGE_NAME,
+        SpellCheckerFactory, CORRECTIVE_ACTION_DELETE, MUI_LANGUAGE_NAME,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -451,20 +451,27 @@ mod win {
                 return Vec::new();
             }
             let mut out = Vec::new();
-            for w in words {
-                let first = match self.cached.as_mut() {
-                    Some(checker) => checker.check_word(w),
-                    None => break,
+            for chunk in words.chunks(BATCH_WORDS) {
+                let Some(checker) = self.cached.as_mut() else {
+                    break;
                 };
-                match first {
-                    Ok(true) => out.push(w.clone()),
-                    Ok(false) => {}
+                match checker.check_chunk(chunk) {
+                    Ok(flags) => out.extend(
+                        chunk
+                            .iter()
+                            .zip(flags)
+                            .filter(|(_, bad)| *bad)
+                            .map(|(word, _)| word.clone()),
+                    ),
                     Err(_) => {
-                        // Recreate the COM checker once and retry just this word, preserving
-                        // every already-classified word in the batch.
-                        if let Some(checker) = self.recreate() {
-                            if let Ok(true) = checker.check_word(w) {
-                                out.push(w.clone());
+                        // A provider can reject the whole string. Retry this chunk word by
+                        // word so one bad input cannot discard the other results.
+                        let Some(checker) = self.recreate() else {
+                            break;
+                        };
+                        for word in chunk {
+                            if checker.check_word(word).unwrap_or(false) {
+                                out.push(word.clone());
                             }
                         }
                     }
@@ -596,8 +603,45 @@ mod win {
             PCWSTR(self.utf16.as_ptr())
         }
 
+        fn can_check(&self, word: &str) -> bool {
+            !word.contains('\0') && super::can_judge(&self.lang, word)
+        }
+
+        fn check_chunk(&mut self, words: &[String]) -> windows::core::Result<Vec<bool>> {
+            let mut batch = pack_word_batch(words, |word| self.can_check(word));
+            let mut flags = vec![false; words.len()];
+            if !batch.text.is_empty() {
+                let ptr = self.fill_utf16(&batch.text);
+                let errors = unsafe { self.checker.Check(ptr)? };
+                loop {
+                    let mut error = None;
+                    let hr = unsafe { errors.Next(&mut error) };
+                    hr.ok()?;
+                    if hr == S_FALSE {
+                        break;
+                    }
+                    let Some(error) = error else { break };
+                    let start = unsafe { error.StartIndex()? } as usize;
+                    if let Some(i) = find_span_at(&batch.spans, start) {
+                        let idx = batch.spans[i].2;
+                        // Windows can suggest deleting a repeated word across a newline.
+                        // Only count it if the word is also wrong on its own.
+                        if unsafe { error.CorrectiveAction()? } == CORRECTIVE_ACTION_DELETE {
+                            batch.fallback.push(idx);
+                        } else {
+                            flags[idx] = true;
+                        }
+                    }
+                }
+            }
+            for idx in batch.fallback {
+                flags[idx] = self.check_word(&words[idx])?;
+            }
+            Ok(flags)
+        }
+
         fn check_word(&mut self, word: &str) -> windows::core::Result<bool> {
-            if word.is_empty() || word.contains('\0') || !super::can_judge(&self.lang, word) {
+            if word.is_empty() || !self.can_check(word) {
                 return Ok(false);
             }
             let ptr = self.fill_utf16(word);
@@ -643,6 +687,92 @@ mod win {
             let ptr = self.fill_utf16(word);
             unsafe { self.checker.Add(ptr) }
         }
+    }
+
+    #[test]
+    fn batched_windows_spelling_matches_individual_checks() -> windows::core::Result<()> {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        let _com = ComGuard(true);
+        let factory: ISpellCheckerFactory =
+            unsafe { CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER)? };
+        let mut candidates = current_language_candidates();
+        candidates.insert(0, "en-US".to_owned());
+        let mut supported = None;
+        for tag in &candidates {
+            if unsafe { factory.IsSupported(&HSTRING::from(tag.as_str()))? }.as_bool() {
+                supported = Some(tag);
+                break;
+            }
+        }
+        let Some(tag) = supported else {
+            eprintln!("Skipping Windows spelling parity: no dictionary for {candidates:?}");
+            return Ok(());
+        };
+        let mut checker = Win::new_with_candidates(vec![tag.clone()])
+            .expect("Windows advertised a dictionary but failed to create its spell checker");
+
+        let mut compare = |words: &[String]| -> windows::core::Result<()> {
+            let count = words.len();
+            let start = Instant::now();
+            let individual = words
+                .iter()
+                .map(|word| checker.check_word(word))
+                .collect::<windows::core::Result<Vec<_>>>()?;
+            let individual_time = start.elapsed();
+
+            let start = Instant::now();
+            let mut batched = Vec::with_capacity(count);
+            for chunk in words.chunks(BATCH_WORDS) {
+                batched.extend(checker.check_chunk(chunk)?);
+            }
+            let batch_time = start.elapsed();
+            assert_eq!(batched.len(), count);
+            for (i, word) in words.iter().enumerate() {
+                assert_eq!(
+                    batched[i], individual[i],
+                    "batched vs individual for {tag} at {i}: {word:?}"
+                );
+            }
+            println!(
+                "Windows ISpellChecker {tag}: {count}/{count} match, \
+                 individual {individual_time:?}, batched {batch_time:?}"
+            );
+            Ok(())
+        };
+
+        let mut cases: Vec<_> = "hello hello world mispellled mispellled world world \
+            HELLO Hello TitleCase mixedCase MISPELLLED London london \
+            word, (word) hello! don't it's well-known foo-baarrr \
+            café naïve résumé 😀hello qzxvqq world😀 😀qzxvqq שלום مرحبا 中文 hello"
+            .split_whitespace()
+            .chain([
+                "a\0b",
+                "",
+                "two words",
+                "bad\tqzxvqq",
+                "word word",
+                "two\nlines",
+                "qzxvqq",
+            ])
+            .map(str::to_owned)
+            .collect();
+        cases.resize_with(267, || "word".to_owned());
+        for i in [126, 127, 128, 255, 256, 266] {
+            cases[i] = "qzxvqq".to_owned();
+        }
+        compare(&cases)?;
+
+        let passage = "The quick brown fox jumps over the lazy dog and finds a spelling errror in the document";
+        for count in [256, 1000] {
+            let words: Vec<_> = passage
+                .split_whitespace()
+                .cycle()
+                .take(count)
+                .map(str::to_owned)
+                .collect();
+            compare(&words)?;
+        }
+        Ok(())
     }
 }
 
@@ -889,7 +1019,16 @@ async fn run<R: Runtime, T: Send + Default + 'static>(
 
 #[cfg(test)]
 mod batch_tests {
-    use super::{find_span_at, pack_word_batch, MAC_BATCH_WORDS};
+    use super::{find_span_at, pack_word_batch, BATCH_WORDS};
+
+    #[test]
+    fn excluded_words_do_not_shift_indices_or_enter_the_fallback() {
+        let words = ["a\0b", "hello", "x\0 y", "two words", "world"].map(str::to_owned);
+        let batch = pack_word_batch(&words, |word| !word.contains('\0'));
+        assert_eq!(batch.text, "hello\nworld");
+        assert_eq!(batch.spans, [(0, 5, 1), (6, 11, 4)]);
+        assert_eq!(batch.fallback, [3]);
+    }
 
     #[test]
     fn packs_ascii_unicode_and_surrogate_pair_utf16_spans() {
@@ -897,7 +1036,7 @@ mod batch_tests {
             .iter()
             .map(|s| (*s).to_string())
             .collect();
-        let batch = pack_word_batch(&words);
+        let batch = pack_word_batch(&words, |_| true);
         assert_eq!(batch.text, "hello\ncafé\na😀b\ndon't");
         // "hello" = 5, \n = 1 -> "café" at 6..10, \n = 1 -> "a😀b" (1+2+1=4 UTF-16 units) at 11..15, \n = 1 -> "don't" at 16..21
         assert_eq!(
@@ -906,7 +1045,7 @@ mod batch_tests {
         );
         assert_eq!(batch.total_utf16, 21);
         assert_eq!(batch.fallback, vec![4]);
-        const { assert!(MAC_BATCH_WORDS >= 64) };
+        const { assert!(BATCH_WORDS >= 64) };
 
         // Exact boundaries and interior offsets map back to the right word; newlines map to None.
         assert_eq!(find_span_at(&batch.spans, 0), Some(0));

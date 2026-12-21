@@ -586,6 +586,7 @@ jobs:
       # original, which once kept shared documents from connecting at all. And HEIC photos
       # through WIC (src/heic), when the runner has the HEIF and HEVC extensions.
       - run: cargo test --lib -- collab heic
+      - run: cargo test --lib spelling -- --nocapture
       # Windows' OCR reads the scans in tests/fixtures/ocr, and prints how well and how fast.
       - run: cargo test --lib system_ocr -- --nocapture
 
