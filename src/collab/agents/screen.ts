@@ -2,7 +2,7 @@
 // Writan's window, it gets a screenshot of just that part (lib/capture.ts), as people see it.
 // Otherwise view_document draws it from the layout (slides.ts, word.ts, sheets.ts).
 
-import type { SheetsEngine } from '../../engine/sheets/engine'
+import { HEAD_H, HEAD_W, type SheetsEngine } from '../../engine/sheets/engine'
 import type { Element as Shape, SlidesEngine } from '../../engine/slides/engine'
 import type { WordEngine } from '../../engine/word/engine'
 import { canScreenshot, capture, type Area } from '../../lib/capture'
@@ -182,10 +182,6 @@ async function pageShot(tab: string, e: WordEngine, args: Args): Promise<Answer 
   return { text: `Page ${n} of ${total}, ${canvas.width} × ${canvas.height}. ${SCREENSHOT}${which}`, pictures: [await canvasPicture(canvas)] }
 }
 
-/** The row and column headings stay put over the cells (src/engine/sheets/Grid.tsx). */
-const HEAD_W = 46
-const HEAD_H = 22
-
 async function cellsShot(tab: string, shown: SheetsEngine, e: SheetsEngine, args: Args): Promise<Answer | null> {
   const s = sheetIndex(e, str(args, 'sheet'))
   const chart = int(args, 'chart')
@@ -202,22 +198,33 @@ async function cellsShot(tab: string, shown: SheetsEngine, e: SheetsEngine, args
     const cells = areaOf(cellsEl)
     const z = cells.width / g.width
     const client = within(clientArea(scrollEl), windowArea())
-    // Cells under the headings are hidden by them.
+    // The headings hide the cells under them, and so do frozen rows and columns
+    // (src/engine/sheets/Grid.tsx).
+    const [rows, cols] = g.pinned(scrollEl.clientWidth, scrollEl.clientHeight, z)
     const open = { x: client.x + HEAD_W, y: client.y + HEAD_H, width: client.width - HEAD_W, height: client.height - HEAD_H }
-    let area: Area
-    if (c) area = { x: cells.x + (c.x - 8) * z, y: cells.y + (c.y - 8) * z, width: (c.w + 16) * z, height: (c.h + 16) * z }
-    else if (r) area = { x: cells.x + g.x(r.c0) * z, y: cells.y + g.y(r.r0) * z, width: (g.x(r.c1 + 1) - g.x(r.c0)) * z, height: (g.y(r.r1 + 1) - g.y(r.r0)) * z }
+    const [pinW, pinH] = [g.x(cols) * z, g.y(rows) * z]
+    /** Where a box in grid pixels shows, or null while some of it is scrolled under a frozen part. */
+    const shownAt = (x: number, y: number, w: number, h: number): Area | null => {
+      const [fixedX, fixedY] = [(x + w) * z <= pinW + 0.5, (y + h) * z <= pinH + 0.5]
+      if ((!fixedX && x * z < scrollEl.scrollLeft + pinW - 0.5 && scrollEl.scrollLeft > 0) || (!fixedY && y * z < scrollEl.scrollTop + pinH - 0.5 && scrollEl.scrollTop > 0)) return null
+      return { x: (fixedX ? open.x : cells.x) + x * z, y: (fixedY ? open.y : cells.y) + y * z, width: w * z, height: h * z }
+    }
+    let area: Area | null
+    if (c) area = shownAt(c.x - 8, c.y - 8, c.w + 16, c.h + 16)
+    else if (r) area = shownAt(g.x(r.c0), g.y(r.r0), g.x(r.c1 + 1) - g.x(r.c0), g.y(r.r1 + 1) - g.y(r.r0))
     else {
       // The cells on screen, with their row and column headings.
       area = client
-      const c0 = g.colAt(Math.max(0, (open.x - cells.x) / z))
-      const r0 = g.rowAt(Math.max(0, (open.y - cells.y) / z))
+      const c0 = g.colAt(Math.max(0, (open.x + pinW - cells.x) / z))
+      const r0 = g.rowAt(Math.max(0, (open.y + pinH - cells.y) / z))
       const c1 = g.colAt((open.x + open.width - cells.x) / z)
       const r1 = g.rowAt((open.y + open.height - cells.y) / z)
       what = `the cells on screen, about ${refName(r0, c0)}:${refName(r1, c1)}`
+      const frozen = [rows && `the first ${rows === 1 ? 'row' : `${rows} rows`}`, cols && `the first ${cols === 1 ? 'column' : `${cols} columns`}`].filter(Boolean).join(' and ')
+      if (frozen) what += `, and ${frozen}, which are frozen`
       return { area, shows: `${tab} ${s} ${what}` }
     }
-    return inside(area, open) ? { area, shows: `${tab} ${s}` } : null
+    return area && inside(area, open) ? { area, shows: `${tab} ${s}` } : null
   }
   const canvas = await steady(tab, locate, Math.min(2400, Math.max(200, num(args, 'width') ?? 1400)))
   if (!canvas) return null

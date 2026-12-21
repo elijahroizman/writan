@@ -7,6 +7,7 @@ mod autofill;
 mod charts;
 mod collab;
 mod commands;
+mod freeze;
 pub mod history;
 mod print;
 mod rules;
@@ -390,7 +391,7 @@ pub struct Grid {
     pub widths: Vec<(u32, f64)>,
     /// Rows with their own height: (row, pixels).
     pub heights: Vec<(u32, f64)>,
-    /// Frozen rows and columns at the top left.
+    /// How many rows at the top and columns at the left are frozen.
     pub frozen: (u32, u32),
     #[serde(skip)]
     pub(crate) col_axis: SparseAxis,
@@ -1131,15 +1132,8 @@ impl SheetsView {
                 }
             }
         }
-        let pane = origin.and_then(|o| o.descendant(ns::X, "pane")).filter(|p| p.attr("state").is_some_and(|s| s.starts_with("frozen")));
-        let frozen = pane
-            .map(|p| {
-                (
-                    p.attr("ySplit").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) as u32,
-                    p.attr("xSplit").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) as u32,
-                )
-            })
-            .unwrap_or((0, 0));
+        let frozen = freeze::frozen(&s.origin);
+        let frozen = (frozen.0.min(rows), frozen.1.min(cols));
         let widths = normalize_custom_sizes(widths, cols);
         let heights = normalize_custom_sizes(heights, rows);
         let col_axis = SparseAxis::from_sorted_unique(cols, default_width, &widths);
