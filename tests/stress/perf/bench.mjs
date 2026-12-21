@@ -553,6 +553,29 @@ try {
     const convertMs = await command('convert-file', '.convert-dialog', '.convert-dialog [role="listbox"]:focus')
     const focusMs = await command('focus-mode', '.focus-hud')
     console.log(JSON.stringify({ type, appMs, historyMs, convertMs, focusMs, errors: logs }))
+  } else if (type === 'shared-xlsx' || type === 'structured-xlsx') {
+    const shared = type === 'shared-xlsx'
+    const file = target ?? `${root}generated/${shared ? 'shared' : 'structured'}.xlsx`
+    await resetProbe(page)
+    const start = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
+    const firstPaintMs = performance.now() - start
+    const openMT = await finishProbe(page)
+    const edits = await page.evaluate((row) => window.__perfProbe.measure(() => {
+      const e = window.__sheets
+      const times = []
+      for (let qty = 3; qty <= 7; qty++) {
+        const t = performance.now()
+        e.run({ cmd: 'input', sheet: 0, row, col: 0, text: String(qty) })
+        times.push(performance.now() - t)
+        const amount = JSON.parse(e.doc.cell(0, row, 1)).display
+        if (amount !== String(2 * qty)) throw Error(`Stale amount: ${amount}`)
+      }
+      return times.sort((a, b) => a - b)[2]
+    }), shared ? 50000 : 5000)
+    const mainThread = summarizeMainThread({ open: openMT, edits: edits.mainThread })
+    console.log(JSON.stringify({ type, file, firstPaintMs, editMedianMs: edits.result, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'sales-xlsx') {
     const file = target ?? `${root}generated/sales.xlsx`
     await resetProbe(page)

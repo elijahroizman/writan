@@ -541,6 +541,11 @@ impl<'a> SheetFormulas<'a> {
         if let Some(text) = &cell.formula {
             return Some(Cow::Borrowed(text.as_str()));
         }
+        let (leader, text) = self.leader(cell)?;
+        formula::shift(text, i64::from(at.row) - i64::from(leader.row), i64::from(at.col) - i64::from(leader.col)).ok().map(Cow::Owned)
+    }
+
+    fn leader(&mut self, cell: &SheetCell) -> Option<(CellRef, &'a str)> {
         let (group, _) = shared(&cell.origin)?;
         let leaders = self.leaders.get_or_insert_with(|| {
             self.sheet
@@ -555,8 +560,7 @@ impl<'a> SheetFormulas<'a> {
                 })
                 .collect()
         });
-        let (leader, text) = leaders.get(group)?;
-        formula::shift(text, i64::from(at.row) - i64::from(leader.row), i64::from(at.col) - i64::from(leader.col)).ok().map(Cow::Owned)
+        leaders.get(group).copied()
     }
 }
 
