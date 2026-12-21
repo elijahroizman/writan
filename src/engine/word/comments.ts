@@ -139,7 +139,7 @@ export function commentEditor(engine: WordEngine): CommentEditor {
     },
     scrollToAnchor: ({ paraId }) => {
       const p = paragraphs().find((x) => x.paraId === paraId)
-      if (p) engine.run({ cmd: 'goTo', path: pathOf(p.blockId) })
+      if (p) engine.runAndReveal({ cmd: 'goTo', path: pathOf(p.blockId) })
     },
   }
   return editor

@@ -89,6 +89,7 @@ const all = [
   'tests/stress/ui/word-spelling.mjs',
   'tests/stress/ui/word-comments.mjs',
   'tests/stress/ui/word-page-size.mjs',
+  'tests/stress/ui/word-writing.mjs',
   'tests/stress/ui/spelling-everywhere.mjs',
   'tests/stress/ui/editor-subscriptions.mjs',
   'tests/stress/ui/markdown-preview.mjs',

@@ -1024,15 +1024,43 @@ impl WordView {
         self.apply_edit(e, None);
     }
 
+    /// A page break, with what follows it in a paragraph of its own (as Word does), so styling
+    /// that leaves the text before the break alone. In a table the break stays in its paragraph.
     pub fn page_break(&mut self) {
         if self.story != StoryId::Body {
             return;
         }
-        let sel = self.sel.clone();
-        let e = self.replace_sel(&sel, |root, at| {
-            edit::insert_inline(root, at, Inline::Break { kind: office_core::model::BreakKind::Page, origin: Default::default() })
-        });
-        self.apply_edit(e, None);
+        let page_break = || Inline::Break { kind: office_core::model::BreakKind::Page, origin: Default::default() };
+        self.history.seal();
+        self.begin_group();
+        if !self.sel.is_collapsed() {
+            let sel = self.sel.clone();
+            let e = self.delete_sel(&sel);
+            self.apply_nonempty(e, None);
+        }
+        let at = self.sel.focus.clone();
+        let sel = Selection::caret(at.clone());
+        let in_cell = at.path.cell().is_some();
+        let before_text = at.offset == 0 && pos::para(self.blocks(self.story), &at.path).is_some_and(|p| text::len(p) > 0);
+        if before_text && !in_cell {
+            // The break goes in a plain paragraph before this one, which would otherwise leave an
+            // empty heading or a list number with it.
+            let e = self.replace_sel(&sel, |root, at| {
+                let at = &at.focus;
+                let mark = pos::para(root, &at.path).and_then(|p| p.mark.clone());
+                let p = Paragraph { content: vec![page_break()], mark, ..Default::default() };
+                let s = edit::replace(root, at.path.container(), at.path.block(), 0, vec![Block::Paragraph(p)]);
+                Edit { splices: vec![s], selection: Some(Selection::caret(Pos::new(at.path.sibling(at.path.block() + 1), 0))) }
+            });
+            self.apply_edit(e, None);
+        } else {
+            let e = self.replace_sel(&sel, |root, at| edit::insert_inline(root, at, page_break()));
+            self.apply_edit(e, None);
+            if !in_cell {
+                self.enter();
+            }
+        }
+        self.end_group();
     }
 
     /// Tab: the next cell in a table (a new row at the end), deeper in a list, or a tab character.
@@ -1179,6 +1207,84 @@ impl WordView {
             Some(w) => w.styles.resolve_run(&p.props, &RunProps::default(), self.doc.theme.as_ref()),
             None => RunProps::default(),
         }
+    }
+
+    /// The font and size of the text at the caret, or of most of the document's text when the
+    /// caret is in a heading: what a new table starts in.
+    fn look_here(&self) -> Option<Box<RunProps>> {
+        let p = pos::para(self.blocks(self.story), &self.sel.start().path)?;
+        if self.is_heading(p) {
+            return self.document_look();
+        }
+        let direct = self.pending.clone().unwrap_or_else(|| text::props_at(p, self.sel.start().offset));
+        self.look_beside_default(&self.look_of(p, &direct))
+    }
+
+    /// The font and size most of the document's body text has, which a new header or footer
+    /// starts in.
+    fn document_look(&self) -> Option<Box<RunProps>> {
+        let blocks = self.blocks(StoryId::Body);
+        let mut looks: Vec<(RunProps, usize)> = Vec::new();
+        let mut at = pos::story_start(blocks).map(|p| p.path);
+        let mut read = 0;
+        while let Some(path) = at {
+            if let Some(p) = pos::para(blocks, &path).filter(|p| !self.is_heading(p)) {
+                for r in p.runs() {
+                    let n = r.text.chars().filter(|c| !c.is_whitespace()).count();
+                    if n > 0 {
+                        super::state::add_count(&mut looks, self.look_of(p, &r.props), n);
+                    }
+                }
+            }
+            read += 1;
+            // Enough to tell; a book's worth of paragraphs would only take longer.
+            if read > 2000 {
+                break;
+            }
+            at = pos::next_para(blocks, &path);
+        }
+        let look = looks.into_iter().max_by_key(|(_, n)| *n).map(|(l, _)| l).or_else(|| {
+            // Nothing written yet: the font chosen for the first paragraph.
+            let p = pos::story_start(blocks).and_then(|s| pos::para(blocks, &s.path))?;
+            Some(self.look_of(p, &text::props_at(p, 0)))
+        })?;
+        self.look_beside_default(&look)
+    }
+
+    fn is_heading(&self, p: &Paragraph) -> bool {
+        let style = p.props.style.as_ref().and_then(|id| word(&self.doc)?.styles.get(id));
+        style.is_some_and(|s| {
+            let name = s.name.to_ascii_lowercase();
+            name.starts_with("heading ") || name == "title" || name == "subtitle"
+        })
+    }
+
+    /// The font and size text in `p` with `direct` formatting shows in, its style included.
+    fn look_of(&self, p: &Paragraph, direct: &RunProps) -> RunProps {
+        let r = match word(&self.doc) {
+            Some(w) => w.styles.resolve_run(&p.props, direct, self.doc.theme.as_ref()),
+            None => direct.clone(),
+        };
+        only_look(&r)
+    }
+
+    /// What of `look` has to be set on a paragraph in the default style for it to look like that.
+    fn look_beside_default(&self, look: &RunProps) -> Option<Box<RunProps>> {
+        let plain = self.look_of(&Paragraph::default(), &RunProps::default());
+        let mut set = look.clone();
+        if set.font == plain.font {
+            set.font = None;
+        }
+        if set.font_complex == plain.font_complex {
+            set.font_complex = None;
+        }
+        if set.size == plain.size {
+            set.size = None;
+        }
+        if set.size_complex == plain.size_complex {
+            set.size_complex = None;
+        }
+        (!set.is_empty()).then(|| Box::new(set))
     }
 
     /// `""` takes the font set on the text away, so it has its style's.
@@ -1827,14 +1933,11 @@ impl WordView {
             .with_child(Element::new(ns::W, "tblW").with_attr(ns::W, "w", "0").with_attr(ns::W, "type", "auto"))
             .with_child(borders)
             .with_child(Element::new(ns::W, "tblLook").with_attr(ns::W, "val", "04A0"));
+        // The cells start in the font of the text around the table.
+        let mark = self.look_here();
         let table = Table {
             columns: vec![col; cols],
-            rows: (0..rows)
-                .map(|_| Row {
-                    cells: (0..cols).map(|_| Cell { blocks: vec![Block::Paragraph(Paragraph::default())], ..Default::default() }).collect(),
-                    ..Default::default()
-                })
-                .collect(),
+            rows: (0..rows).map(|_| Row { cells: (0..cols).map(|_| empty_cell(mark.clone())).collect(), ..Default::default() }).collect(),
             style: None,
             origin: Origin::new(Element::new(ns::W, "tbl").with_child(tbl_pr)),
         };
@@ -1879,7 +1982,7 @@ impl WordView {
                 let at = if below { row + t.rows[row].cells[col].row_span.max(1) as usize } else { row };
                 let cols = t.columns.len().max(t.rows[row].cells.len());
                 let mut new = Row {
-                    cells: (0..cols).map(|_| Cell { blocks: vec![Block::Paragraph(Paragraph::default())], ..Default::default() }).collect(),
+                    cells: (0..cols).map(|c| empty_cell(t.rows[row].cells.get(c).and_then(cell_look))).collect(),
                     ..Default::default()
                 };
                 // Inside a cell spanning down, the new row is covered there and the span grows.
@@ -1945,7 +2048,8 @@ impl WordView {
                         t.rows[r].cells.insert(at, Cell { covered: true, ..Default::default() });
                     } else {
                         let pos = at.min(t.rows[r].cells.len());
-                        t.rows[r].cells.insert(pos, Cell { blocks: vec![Block::Paragraph(Paragraph::default())], ..Default::default() });
+                        let mark = t.rows[r].cells.get(col).and_then(cell_look);
+                        t.rows[r].cells.insert(pos, empty_cell(mark));
                     }
                 }
                 caret = (row, at);
@@ -2499,14 +2603,17 @@ impl WordView {
         let existing = if kind == StoryKind::Header { p.header } else { p.footer };
         let story = match existing {
             Some(i) => i,
-            None => match self.add_story(p.section, kind) {
-                Some(i) => {
-                    let name = if kind == StoryKind::Footer { "footer" } else { "header" };
-                    self.shared_extra(serde_json::json!({ "story": i, "section": p.section, "kind": name }));
-                    i
+            None => {
+                let mark = self.document_look();
+                match self.add_story(p.section, kind, mark.clone()) {
+                    Some(i) => {
+                        let name = if kind == StoryKind::Footer { "footer" } else { "header" };
+                        self.shared_extra(serde_json::json!({ "story": i, "section": p.section, "kind": name, "mark": mark }));
+                        i
+                    }
+                    None => return false,
                 }
-                None => return false,
-            },
+            }
         };
         self.story = StoryId::Story(story);
         self.story_page = page;
@@ -2595,8 +2702,9 @@ impl WordView {
         self.end_group();
     }
 
-    /// Makes a header or footer for section `si`, referenced as its default one.
-    pub(crate) fn add_story(&mut self, si: usize, kind: StoryKind) -> Option<usize> {
+    /// Makes a header or footer for section `si`, referenced as its default one. `mark` is the
+    /// formatting its text starts with.
+    pub(crate) fn add_story(&mut self, si: usize, kind: StoryKind, mark: Option<Box<RunProps>>) -> Option<usize> {
         let (local, rel_kind, ty) = match kind {
             StoryKind::Header => {
                 ("hdr", crate::stories::HEADER, "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml")
@@ -2645,9 +2753,9 @@ impl WordView {
         }
         self.revisions_changed();
         let w = word_mut(&mut self.doc);
-        let story = crate::Story { kind, part, blocks: vec![Block::Paragraph(Paragraph::default())] };
-        w.read.0.push(story.clone());
-        w.headers.push(story);
+        // The part was just written without the formatting, so saving writes it again with it.
+        w.read.0.push(crate::Story { kind, part: part.clone(), blocks: vec![Block::Paragraph(Paragraph::default())] });
+        w.headers.push(crate::Story { kind, part, blocks: vec![Block::Paragraph(Paragraph { mark, ..Default::default() })] });
         self.story_cache.clear();
         self.dirty = super::Dirty::Full;
         self.stale = true;
@@ -2677,6 +2785,28 @@ pub enum BorderScope {
     All,
     Outside,
     None,
+}
+
+/// The font and size of `r`, and nothing else.
+fn only_look(r: &RunProps) -> RunProps {
+    RunProps {
+        font: r.font.clone(),
+        font_complex: r.font_complex.clone(),
+        size: r.size,
+        size_complex: r.size_complex,
+        ..Default::default()
+    }
+}
+
+/// The font and size set on the text a table cell starts with, for a new cell beside it.
+fn cell_look(cell: &Cell) -> Option<Box<RunProps>> {
+    let Some(Block::Paragraph(p)) = cell.blocks.first() else { return None };
+    let look = only_look(&text::props_at(p, 0));
+    (!look.is_empty()).then(|| Box::new(look))
+}
+
+fn empty_cell(mark: Option<Box<RunProps>>) -> Cell {
+    Cell { blocks: vec![Block::Paragraph(Paragraph { mark, ..Default::default() })], ..Default::default() }
 }
 
 /// The character before or after a position, across paragraphs.

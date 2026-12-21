@@ -568,7 +568,7 @@ export function slotCommand(engine: WordEngine | null, slot: Slot) {
       return { isActive: !!s && s.rtl === rtl, isEnabled: !!s, execute: run({ cmd: 'direction', rtl }) }
     }
     case 'insert.pageBreak':
-      return { isActive: false, isEnabled: !!s && inBody, execute: run({ cmd: 'pageBreak' }) }
+      return { isActive: false, isEnabled: !!s && inBody, execute: () => void engine?.runAndReveal({ cmd: 'pageBreak' }) }
   }
 }
 
@@ -707,7 +707,7 @@ export function useDocumentOutline() {
     isEmpty: !items.length,
     selectedBlockId,
     goTo: (blockId: string) => {
-      engine?.run({ cmd: 'goTo', path: blockId.split('.').map(Number) })
+      engine?.runAndReveal({ cmd: 'goTo', path: blockId.split('.').map(Number) }, 'top')
       engine?.focus?.()
     },
   }
