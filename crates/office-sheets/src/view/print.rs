@@ -33,10 +33,7 @@ impl SheetsView {
         }
         // Conditional formats can add fills, bars and icons (non-cell items) and expensive
         // expression evaluation; leave those sheets to the full path.
-        if !self.cf_cache.contains_key(&sheet) {
-            let rules = crate::conditional::Rules::read(&self.doc, sheet, self.now);
-            self.cf_cache.insert(sheet, rules);
-        }
+        self.ensure_cf_rules(sheet);
         if !self.cf_cache[&sheet].is_empty() {
             return None;
         }
@@ -62,11 +59,9 @@ impl SheetsView {
                 }
                 let low = g.y(first) - 25.0;
                 let high = g.y(end) + 25.0;
-                let n = (rows as usize + 1).min(g.row_y.len());
-                let ys = &g.row_y[..n];
-                for &y in ys[ys.partition_point(|&y| y < low)..].iter().take_while(|&&y| y <= high) {
+                g.for_each_row_y_in(rows, low, high, |y| {
                     line([0.0, y, g.x(cols), y]);
-                }
+                });
             }
             cols
         };

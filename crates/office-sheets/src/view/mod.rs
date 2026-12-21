@@ -171,6 +171,211 @@ impl Step for CStep {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct AxisEntry {
+    index: u32,
+    size: f64,
+    /// Exact start pixel of `index` (`index * default_size + cum_delta_before`).
+    start: f64,
+    /// Cumulative `(size - default_size)` through and including this entry.
+    cum_delta_after: f64,
+}
+
+/// Sparse pixel-coordinate mapping for a sheet's rows or columns.
+/// Stores only entries whose size differs from `default_size` (including hidden rows/cols with
+/// size `0.0`), giving O(log k) position and hit-test lookups and O(k) memory where `k` is the
+/// number of customized entries.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SparseAxis {
+    count: u32,
+    default_size: f64,
+    entries: Vec<AxisEntry>,
+    total: f64,
+}
+
+impl SparseAxis {
+    pub(crate) fn from_sorted_unique(count: u32, default_size: f64, custom: &[(u32, f64)]) -> Self {
+        let mut entries = Vec::with_capacity(custom.len());
+        let mut cum_delta = 0.0;
+        for &(index, size) in custom {
+            if index >= count || !size.is_finite() || size < 0.0 {
+                continue;
+            }
+            let start = f64::from(index) * default_size + cum_delta;
+            cum_delta += size - default_size;
+            entries.push(AxisEntry { index, size, start, cum_delta_after: cum_delta });
+        }
+        let total = f64::from(count) * default_size + cum_delta;
+        Self { count, default_size, entries, total }
+    }
+
+    pub(crate) fn pos(&self, index: u32) -> f64 {
+        if self.entries.is_empty() {
+            return f64::from(index) * self.default_size;
+        }
+        let j = self.entries.partition_point(|e| e.index < index);
+        let delta = if j == 0 { 0.0 } else { self.entries[j - 1].cum_delta_after };
+        f64::from(index) * self.default_size + delta
+    }
+
+    pub(crate) fn size(&self, index: u32) -> f64 {
+        if self.entries.is_empty() {
+            return self.default_size;
+        }
+        match self.entries.binary_search_by_key(&index, |e| e.index) {
+            Ok(j) => self.entries[j].size,
+            Err(_) => self.default_size,
+        }
+    }
+
+    pub(crate) fn total(&self) -> f64 {
+        self.total
+    }
+
+    /// Largest index in `0..self.count` whose start pixel is `<= v` (or `0` when empty or `v < 0`).
+    pub(crate) fn index_at(&self, v: f64) -> u32 {
+        if self.count == 0 || v.is_nan() || v < 0.0 {
+            return 0;
+        }
+        if v.is_infinite() {
+            return self.count - 1;
+        }
+        let k = self.entries.len();
+        if k == 0 {
+            return self.step_in_default_run(0, 0.0, 0.0, self.count, v);
+        }
+        let j = self.entries.partition_point(|e| e.start <= v);
+        if j == 0 {
+            return self.step_in_default_run(0, 0.0, 0.0, self.entries[0].index, v);
+        }
+        let prev = &self.entries[j - 1];
+        let hi_excl = if j < k { self.entries[j].index } else { self.count };
+        let next_idx = prev.index + 1;
+        if next_idx >= hi_excl {
+            return prev.index;
+        }
+        let after_prev = prev.start + prev.size;
+        if after_prev > v {
+            return prev.index;
+        }
+        self.step_in_default_run(next_idx, after_prev, prev.cum_delta_after, hi_excl, v)
+    }
+
+    fn step_in_default_run(&self, base_idx: u32, base_pos: f64, delta: f64, hi_excl: u32, v: f64) -> u32 {
+        debug_assert!(base_idx < hi_excl);
+        if self.default_size <= 0.0 {
+            return hi_excl - 1;
+        }
+        let max_offset = hi_excl - 1 - base_idx;
+        let offset = ((v - base_pos) / self.default_size).floor().clamp(0.0, f64::from(max_offset)) as u32;
+        let mut i = base_idx + offset;
+        while i + 1 < hi_excl && f64::from(i + 1) * self.default_size + delta <= v {
+            i += 1;
+        }
+        while i > base_idx && f64::from(i) * self.default_size + delta > v {
+            i -= 1;
+        }
+        i
+    }
+
+    /// The index and start pixel holding `v`, extending past `self.count` by `default_size`.
+    pub(crate) fn locate(&self, v: f64) -> (u32, f64) {
+        if !v.is_finite() || v <= 0.0 {
+            return (0, 0.0);
+        }
+        if v >= self.total && self.default_size > 0.0 {
+            let extra = ((v - self.total) / self.default_size).floor();
+            let idx = self.count.saturating_add(extra.min(f64::from(u32::MAX)) as u32);
+            return (idx, self.total + extra * self.default_size);
+        }
+        let idx = self.index_at(v);
+        (idx, self.pos(idx))
+    }
+
+    /// Smallest index `r` in `0..=limit` with `self.pos(r) >= v`, or `limit + 1` if none.
+    pub(crate) fn first_index_ge(&self, v: f64, max_idx: u32) -> u32 {
+        if !v.is_finite() || v <= 0.0 {
+            return 0;
+        }
+        let limit = max_idx.min(self.count);
+        let past = limit.saturating_add(1);
+        if self.pos(limit) < v {
+            return past;
+        }
+        let j = self.entries.partition_point(|e| e.start < v);
+        let (base_idx, base_pos, delta) = if j == 0 {
+            (0, 0.0, 0.0)
+        } else {
+            let prev = &self.entries[j - 1];
+            (prev.index + 1, prev.start + prev.size, prev.cum_delta_after)
+        };
+        let hi_excl = self.entries.get(j).map_or(past, |e| e.index.min(past));
+        if base_idx >= hi_excl || base_pos >= v {
+            return base_idx.min(hi_excl);
+        }
+        if self.default_size <= 0.0 {
+            return hi_excl;
+        }
+        let max_off = hi_excl - base_idx;
+        let off = ((v - base_pos) / self.default_size).ceil().clamp(0.0, f64::from(max_off)) as u32;
+        let mut r = base_idx + off;
+        while r > base_idx && f64::from(r - 1) * self.default_size + delta >= v {
+            r -= 1;
+        }
+        while r < hi_excl && f64::from(r) * self.default_size + delta < v {
+            r += 1;
+        }
+        r
+    }
+
+    /// Calls `f(pos(r))` for every `r` in `0..=max_idx` whose `pos(r)` lies in `[low, high]`.
+    pub(crate) fn for_each_pos_in(&self, max_idx: u32, low: f64, high: f64, mut f: impl FnMut(f64)) {
+        if !high.is_finite() || low > high {
+            return;
+        }
+        let limit = max_idx.min(self.count);
+        let mut r = self.first_index_ge(low, limit);
+        if r > limit {
+            return;
+        }
+        let mut entry_idx = self.entries.partition_point(|e| e.index < r);
+        let mut delta = if entry_idx == 0 { 0.0 } else { self.entries[entry_idx - 1].cum_delta_after };
+        while r <= limit {
+            let y = f64::from(r) * self.default_size + delta;
+            if y > high {
+                break;
+            }
+            f(y);
+            if entry_idx < self.entries.len() && self.entries[entry_idx].index == r {
+                delta = self.entries[entry_idx].cum_delta_after;
+                entry_idx += 1;
+            }
+            r += 1;
+        }
+    }
+}
+
+fn normalize_custom_sizes(mut raw: Vec<(u32, f64)>, count: u32) -> Vec<(u32, f64)> {
+    raw.retain(|&(i, s)| i < count && s.is_finite() && s >= 0.0);
+    if raw.len() <= 1 || raw.windows(2).all(|w| w[0].0 < w[1].0) {
+        return raw;
+    }
+    // Preserve last-wins semantics for overlapping `<col>` ranges.
+    let mut indexed: Vec<(u32, usize, f64)> = raw.into_iter().enumerate().map(|(ord, (i, s))| (i, ord, s)).collect();
+    indexed.sort_unstable_by_key(|&(i, ord, _)| (i, ord));
+    let mut out: Vec<(u32, f64)> = Vec::with_capacity(indexed.len());
+    for (i, _, s) in indexed {
+        if let Some(last) = out.last_mut() {
+            if last.0 == i {
+                last.1 = s;
+                continue;
+            }
+        }
+        out.push((i, s));
+    }
+    out
+}
+
 /// A sheet's columns and rows: each one's size in pixels, for a grid big enough to scroll.
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -188,30 +393,46 @@ pub struct Grid {
     /// Frozen rows and columns at the top left.
     pub frozen: (u32, u32),
     #[serde(skip)]
-    pub col_x: Vec<f64>,
+    pub(crate) col_axis: SparseAxis,
     #[serde(skip)]
-    pub row_y: Vec<f64>,
+    pub(crate) row_axis: SparseAxis,
 }
 
 impl Grid {
     pub fn x(&self, col: u32) -> f64 {
-        self.col_x.get(col as usize).copied().unwrap_or_else(|| {
-            self.col_x.last().copied().unwrap_or(0.0) + (col as usize + 1 - self.col_x.len()) as f64 * self.default_width
-        })
+        self.col_axis.pos(col)
     }
 
     pub fn y(&self, row: u32) -> f64 {
-        self.row_y.get(row as usize).copied().unwrap_or_else(|| {
-            self.row_y.last().copied().unwrap_or(0.0) + (row as usize + 1 - self.row_y.len()) as f64 * self.default_height
-        })
+        self.row_axis.pos(row)
     }
 
     pub fn width(&self, col: u32) -> f64 {
-        self.x(col + 1) - self.x(col)
+        self.col_axis.size(col)
     }
 
     pub fn height(&self, row: u32) -> f64 {
-        self.y(row + 1) - self.y(row)
+        self.row_axis.size(row)
+    }
+
+    pub fn col_at(&self, x: f64) -> u32 {
+        self.col_axis.index_at(x)
+    }
+
+    pub fn row_at(&self, y: f64) -> u32 {
+        self.row_axis.index_at(y)
+    }
+
+    pub fn total_width(&self) -> f64 {
+        self.col_axis.total()
+    }
+
+    pub fn total_height(&self) -> f64 {
+        self.row_axis.total()
+    }
+
+    pub(crate) fn for_each_row_y_in(&self, max_row: u32, low: f64, high: f64, f: impl FnMut(f64)) {
+        self.row_axis.for_each_pos_in(max_row, low, high, f);
     }
 }
 
@@ -304,6 +525,11 @@ pub struct CellInfo {
 /// The corner mark on a formula that kept the file's result: quiet, and readable on light and
 /// dark fills.
 const KEPT_MARK: &str = "#8a8f98";
+
+/// Cap cached per-sheet grids and parsed CF rule sets so flipping through large multi-sheet
+/// workbooks stays bounded in memory.
+const MAX_GRID_CACHE_SHEETS: usize = 32;
+const MAX_CF_CACHE_SHEETS: usize = 16;
 
 /// Excel's default font and size, when the style sheet says nothing.
 const DEFAULT_FONT: &str = "Calibri";
@@ -518,6 +744,8 @@ impl SheetsView {
             return;
         }
         self.now = Some(serial);
+        // Conditional formatting rules capture `now` for TODAY()/NOW() evaluation.
+        self.cf_cache.clear();
         if !self.has_formulas {
             return;
         }
@@ -661,6 +889,7 @@ impl SheetsView {
         self.circular = circular;
         self.calc = if self.has_formulas { Some(calc) } else { None };
         self.note_kept();
+        self.invalidate_cf_values_all();
     }
 
     /// Incrementally recalculates only formulas affected by `changed_cells` (plus volatiles/dynamic
@@ -678,11 +907,14 @@ impl SheetsView {
             self.circular.clear();
             return;
         }
-        let circular = calc.evaluate_incremental(&mut self.doc, self.now, changed_cells, &self.circular);
+        let (circular, dirty) = calc.evaluate_incremental(&mut self.doc, self.now, changed_cells, &self.circular);
         self.has_formulas = calc.formula_count() > 0;
         self.circular = circular;
         self.calc = if self.has_formulas { Some(calc) } else { None };
         self.note_kept();
+        if !dirty.is_empty() && self.cf_cache.values().any(crate::conditional::Rules::has_populated_value_caches) {
+            self.invalidate_cf_values_for_keys(&dirty);
+        }
     }
 
     pub fn doc(&self) -> &Document {
@@ -694,6 +926,8 @@ impl SheetsView {
     pub fn doc_mut(&mut self) -> &mut Document {
         self.has_formulas = true;
         self.calc = None;
+        self.cf_cache.clear();
+        self.grids.clear();
         &mut self.doc
     }
 
@@ -718,32 +952,111 @@ impl SheetsView {
     /// The sheet's columns and rows, worked out once per change.
     pub fn grid(&mut self, sheet: usize) -> &Grid {
         if !self.grids.contains_key(&sheet) {
+            if self.grids.len() >= MAX_GRID_CACHE_SHEETS {
+                self.grids.clear();
+            }
             let g = self.make_grid(sheet);
             self.grids.insert(sheet, g);
         }
         &self.grids[&sheet]
     }
 
+    pub(crate) fn ensure_cf_rules(&mut self, sheet: usize) {
+        if !self.cf_cache.contains_key(&sheet) {
+            if self.cf_cache.len() >= MAX_CF_CACHE_SHEETS {
+                self.cf_cache.clear();
+            }
+            let r = crate::conditional::Rules::read(&self.doc, sheet, self.now);
+            self.cf_cache.insert(sheet, r);
+        }
+    }
+
     pub(crate) fn changed(&mut self, sheet: Option<usize>) {
         match sheet {
             Some(s) => {
                 self.grids.remove(&s);
+                self.cf_cache.remove(&s);
+                for (&other, rules) in &mut self.cf_cache {
+                    if other != s {
+                        rules.invalidate_cross_sheet_values();
+                    }
+                }
             }
-            None => self.grids.clear(),
+            None => {
+                self.grids.clear();
+                self.cf_cache.clear();
+            }
         }
-        self.cf_cache.clear();
         self.revision += 1;
         self.grid_revision += 1;
     }
 
     pub(crate) fn cells_changed(&mut self, sheet: usize, cells: &[CellRef]) {
-        self.cf_cache.clear();
+        for (&cached_sheet, rules) in &mut self.cf_cache {
+            if cached_sheet == sheet {
+                rules.invalidate_cells_and_ranges(cells, &[]);
+            } else {
+                rules.invalidate_cross_sheet_values();
+            }
+        }
         self.revision += 1;
         if let Some(g) = self.grids.get(&sheet) {
             let needs_grid = cells.iter().any(|at| at.row >= g.content.0 || at.col >= g.content.1);
             if needs_grid {
                 self.grids.remove(&sheet);
                 self.grid_revision += 1;
+            }
+        }
+    }
+
+    fn invalidate_cf_values_all(&mut self) {
+        for rules in self.cf_cache.values_mut() {
+            rules.invalidate_all_values();
+        }
+    }
+
+    fn invalidate_cf_values_for_keys(&mut self, keys: &[crate::CellKey]) {
+        if self.cf_cache.is_empty() {
+            return;
+        }
+        // Large cascades clear value caches per touched sheet rather than scanning every cell.
+        if keys.len() > 256 {
+            let mut touched_sheets = crate::FxHashSet::default();
+            for &(s, _, _) in keys {
+                touched_sheets.insert(s);
+            }
+            for (&s, rules) in &mut self.cf_cache {
+                if touched_sheets.contains(&s) {
+                    rules.invalidate_all_values();
+                } else {
+                    rules.invalidate_cross_sheet_values();
+                }
+            }
+            return;
+        }
+        let mut by_sheet: HashMap<usize, (Vec<CellRef>, Vec<Range>)> = HashMap::new();
+        let sheets = self.sheets();
+        for &(s, r, c) in keys {
+            let at = CellRef::new(r, c);
+            let entry = by_sheet.entry(s).or_default();
+            entry.0.push(at);
+            if let Some(range) = sheets
+                .get(s)
+                .and_then(|sh| sh.cell(at))
+                .and_then(|cell| cell.origin.get())
+                .and_then(|o| o.child(ns::X, "f"))
+                .filter(|f| f.attr("t") == Some("array"))
+                .and_then(|f| f.attr("ref"))
+                .and_then(Range::parse)
+            {
+                entry.1.push(range);
+            }
+        }
+        for (&s, rules) in &mut self.cf_cache {
+            if let Some((cells, ranges)) = by_sheet.get(&s) {
+                rules.invalidate_cells_and_ranges(cells, ranges);
+            } else {
+                rules.invalidate_cross_sheet_values();
             }
         }
     }
@@ -827,21 +1140,11 @@ impl SheetsView {
                 )
             })
             .unwrap_or((0, 0));
-        let mut col_x = Vec::with_capacity(cols as usize + 1);
-        let mut x = 0.0;
-        let wmap: HashMap<u32, f64> = widths.iter().copied().collect();
-        for c in 0..=cols {
-            col_x.push(x);
-            x += wmap.get(&c).copied().unwrap_or(default_width);
-        }
-        let hmap: HashMap<u32, f64> = heights.iter().copied().collect();
-        let mut row_y = Vec::with_capacity(rows as usize + 1);
-        let mut y = 0.0;
-        for rr in 0..=rows {
-            row_y.push(y);
-            y += hmap.get(&rr).copied().unwrap_or(default_height);
-        }
-        Grid { rows, cols, content, default_width, default_height, widths, heights, frozen, col_x, row_y }
+        let widths = normalize_custom_sizes(widths, cols);
+        let heights = normalize_custom_sizes(heights, rows);
+        let col_axis = SparseAxis::from_sorted_unique(cols, default_width, &widths);
+        let row_axis = SparseAxis::from_sorted_unique(rows, default_height, &heights);
+        Grid { rows, cols, content, default_width, default_height, widths, heights, frozen, col_axis, row_axis }
     }
 
     fn style_of(&mut self, f: &CellFormat) -> para::StyleId {
@@ -878,10 +1181,7 @@ impl SheetsView {
     ) -> GridPaint {
         let (r0, mut r1, c0, mut c1) = (rows.start, rows.end, cols.start, cols.end);
         self.grid(sheet);
-        if !self.cf_cache.contains_key(&sheet) {
-            let r = crate::conditional::Rules::read(&self.doc, sheet, self.now);
-            self.cf_cache.insert(sheet, r);
-        }
+        self.ensure_cf_rules(sheet);
         let SheetsView { doc, measure, styles, cache, grids, cf_cache, calc, .. } = self;
         let kept = calc.as_ref().map(|c| &c.kept).filter(|k| !k.is_empty());
         let doc: &Document = doc;
@@ -969,7 +1269,22 @@ impl SheetsView {
         let date_system = excel_opt.map(|x| x.date_system).unwrap_or_default();
         // Reuse a single Stored evaluation context across all visible cells so conditional
         // formatting expression rules (COUNTIF/SUMIF/VLOOKUP) share their range indexes.
-        let mut cf_book = (!rules.is_empty()).then(|| rules.book(doc));
+        // Skip constructing Stored altogether when no CF rule overlaps any cell we are about to draw
+        // (including merged anchors above/left of the viewport and left-spilling neighbors).
+        let cf_needed = !rules.is_empty() && {
+            let mut cf_r0 = r0;
+            let mut cf_r1 = r1;
+            let mut cf_c0 = c0;
+            let mut cf_c1 = c1;
+            for &(at, _, _) in &cells {
+                cf_r0 = cf_r0.min(at.row);
+                cf_r1 = cf_r1.max(at.row.saturating_add(1));
+                cf_c0 = cf_c0.min(at.col);
+                cf_c1 = cf_c1.max(at.col.saturating_add(1));
+            }
+            rules.intersects_rect(cf_r0, cf_r1, cf_c0, cf_c1)
+        };
+        let mut cf_book = cf_needed.then(|| rules.book(doc));
         for (at, row_ref, cell_ref) in cells {
             let merge = covered(at);
             if merge.is_some_and(|m| m.start != at) {
