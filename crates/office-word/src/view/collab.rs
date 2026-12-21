@@ -443,6 +443,8 @@ impl WordView {
             self.spell_dirty.note(&s, false);
         }
         self.unrecorded = false;
+        self.note_revisions(&s);
+        self.revisions_unchecked = false;
         Some(WStep::Text(story, s))
     }
 
@@ -466,6 +468,8 @@ impl WordView {
             self.spell_dirty.note(&s, false);
         }
         self.unrecorded = false;
+        self.note_revisions(&s);
+        self.revisions_unchecked = false;
         Some(WStep::Text(story, s))
     }
 
@@ -550,6 +554,7 @@ impl Shared for WordView {
         self.undo_step(step);
         self.note_step(step, true);
         self.unrecorded = false;
+        self.revisions_unchecked = false;
         self.stale = true;
     }
 
@@ -609,6 +614,7 @@ impl Shared for WordView {
         if changed {
             // Only another copy's change does anything here: this copy's own was done already.
             self.others_changed = true;
+            self.revisions_changed();
             self.extras = super::read_extras(&self.doc);
             self.specs.clear();
             self.story_cache.clear();
@@ -1592,5 +1598,50 @@ mod tests {
         assert_eq!(room.texts(0)[1], "Target!");
         assert_eq!(room.views[0].collab_lost(), json!([]));
         assert_eq!(room.views[1].collab_lost().as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn revisions_version_follows_changes_from_other_copies() {
+        let mut room = Room::new(&["Alpha beta", "Gamma"], 2);
+        let start = room.views[1].revisions_version();
+        // Plain typing from another copy leaves the version.
+        caret(&mut room.views[0], 1, 5);
+        room.views[0].insert_text("!");
+        room.sync();
+        assert_eq!(room.agree(), ["Alpha beta", "Gamma!"]);
+        assert_eq!(room.views[1].revisions_version(), start);
+        // Their tracked typing changes it, and the list matches theirs.
+        room.views[0].set_author("Ann");
+        room.views[0].set_tracking(true);
+        caret(&mut room.views[0], 0, 5);
+        room.views[0].insert_text(" new");
+        room.sync();
+        let tracked = room.views[1].revisions_version();
+        assert_ne!(tracked, start);
+        assert_eq!(room.views[1].revisions(), room.views[0].revisions());
+        assert_eq!(room.views[1].revisions().len(), 1);
+        // Typing here, untracked, after their change leaves it.
+        room.views[1].set_tracking(false);
+        room.sync();
+        caret(&mut room.views[1], 1, 6);
+        room.views[1].insert_text("?");
+        assert_eq!(room.views[1].revisions_version(), tracked);
+        // Their accepting it, and undoing that, change it each time.
+        room.views[0].resolve_revisions(true);
+        room.sync();
+        let accepted = room.views[1].revisions_version();
+        assert_ne!(accepted, tracked);
+        assert!(room.views[1].revisions().is_empty());
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_ne!(room.views[1].revisions_version(), accepted);
+        assert_eq!(room.views[1].revisions(), room.views[0].revisions());
+        assert_eq!(room.views[1].revisions().len(), 1);
+        // Undo here, shared, goes through the replica.
+        assert!(room.views[1].undo());
+        room.sync();
+        assert_eq!(room.views[0].revisions(), room.views[1].revisions());
+        room.views[0].check_revisions_version();
+        room.views[1].check_revisions_version();
     }
 }

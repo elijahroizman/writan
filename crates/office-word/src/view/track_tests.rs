@@ -881,3 +881,178 @@ fn reviewing_the_only_row_assigns_the_replacement_paragraph_id_before_redo() {
     assert!(v.redo());
     assert_eq!(v.paragraph_states(), after);
 }
+
+/// Watches `revisions_version` against a fresh `revisions()` after each step.
+struct Watch {
+    version: u64,
+    list: Vec<crate::Revision>,
+}
+
+impl Watch {
+    fn new(v: &mut WordView) -> Watch {
+        Watch { version: v.revisions_version(), list: v.revisions() }
+    }
+
+    /// Checks the version went up if the list changed; returns whether the version went up.
+    fn step(&mut self, v: &mut WordView, what: &str) -> bool {
+        let list = v.revisions();
+        let version = v.revisions_version();
+        if list != self.list {
+            assert_ne!(version, self.version, "{what}: the list changed but the version stayed");
+        }
+        let bumped = version != self.version;
+        (self.version, self.list) = (version, list);
+        bumped
+    }
+
+    fn same(&mut self, v: &mut WordView, what: &str) {
+        assert!(!self.step(v, what), "{what}: the version went up though nothing tracked changed");
+    }
+
+    fn changed(&mut self, v: &mut WordView, what: &str) {
+        assert!(self.step(v, what), "{what}: the version should have gone up");
+    }
+}
+
+#[test]
+fn revisions_version_stays_while_a_document_without_changes_is_edited() {
+    let mut v = WordView::open(&doc_bytes(&["Alpha beta", "Gamma delta"])).unwrap();
+    let mut host = FixedMeasurer::default();
+    v.layout(&mut host);
+    let mut w = Watch::new(&mut v);
+    caret(&mut v, 0, 5);
+    w.same(&mut v, "caret");
+    for c in ["x", "y", "z"] {
+        v.insert_text(c);
+        v.layout(&mut host);
+        w.same(&mut v, "typing");
+    }
+    select(&mut v, 1, 0, 5);
+    w.same(&mut v, "selecting");
+    v.toggle(Toggle::Bold);
+    w.same(&mut v, "bold");
+    v.backspace(false);
+    w.same(&mut v, "deleting");
+    v.enter();
+    w.same(&mut v, "enter");
+    v.paste("one\ntwo", None);
+    w.same(&mut v, "paste");
+    assert!(v.undo());
+    w.same(&mut v, "undo");
+    assert!(v.redo());
+    w.same(&mut v, "redo");
+    v.layout(&mut host);
+    w.same(&mut v, "layout");
+    assert!(v.revisions().is_empty());
+}
+
+#[test]
+fn revisions_version_follows_every_change_to_tracked_changes() {
+    let mut v = tracked(&["Alpha beta gamma", "Second paragraph", "Third"]);
+    let mut host = FixedMeasurer::default();
+    v.layout(&mut host);
+    let mut w = Watch::new(&mut v);
+
+    // Tracked typing, deleting and formatting.
+    caret(&mut v, 0, 5);
+    v.insert_text(" one");
+    w.changed(&mut v, "tracked insert");
+    v.insert_text("!");
+    w.changed(&mut v, "typing more into the insertion");
+    select(&mut v, 0, 11, 16);
+    v.backspace(false);
+    w.changed(&mut v, "tracked delete");
+    select(&mut v, 1, 0, 6);
+    v.toggle(Toggle::Bold);
+    w.changed(&mut v, "tracked bold");
+    caret(&mut v, 2, 5);
+    v.paste("pasted", None);
+    w.changed(&mut v, "tracked paste");
+    v.enter();
+    w.changed(&mut v, "tracked enter");
+    v.layout(&mut host);
+    w.same(&mut v, "layout");
+
+    // Caret moves, selections and showing markup leave it.
+    caret(&mut v, 1, 2);
+    w.same(&mut v, "caret");
+    select(&mut v, 0, 0, 3);
+    w.same(&mut v, "selection");
+    v.show_markup(false);
+    w.same(&mut v, "no markup");
+    v.show_markup(true);
+    w.same(&mut v, "all markup");
+
+    // Tracking off: edits away from any change, even in a paragraph holding one, leave it.
+    v.set_tracking(false);
+    w.same(&mut v, "tracking off");
+    caret(&mut v, 0, 0);
+    v.insert_text("Before ");
+    w.same(&mut v, "typing before a change in its paragraph");
+    caret(&mut v, 1, 16);
+    v.insert_text(" end");
+    w.same(&mut v, "typing after a change in its paragraph");
+    v.backspace(false);
+    w.same(&mut v, "deleting untracked text");
+    // Typing inside an insertion with tracking off splits it: the list changes.
+    let at = v.revisions()[0].text.len() as u32;
+    assert_eq!(v.revisions()[0].text, " one!");
+    caret(&mut v, 0, 7 + 5 + at / 2);
+    v.insert_text("X");
+    w.step(&mut v, "typing inside an insertion");
+    // Deleting a tracked change's text outright with tracking off.
+    select(&mut v, 1, 0, 6);
+    v.backspace(false);
+    w.step(&mut v, "deleting formatted text");
+    v.set_tracking(true);
+    w.same(&mut v, "tracking on");
+
+    // Undo and redo of all of it.
+    while v.undo() {
+        w.step(&mut v, "undo");
+    }
+    assert!(v.revisions().is_empty());
+    while v.redo() {
+        w.step(&mut v, "redo");
+    }
+    assert!(!v.revisions().is_empty());
+
+    // Resolving one, then all, both ways.
+    let n = v.revisions().len();
+    v.resolve_revision(0, true);
+    w.changed(&mut v, "accept one");
+    v.resolve_revision(0, false);
+    w.changed(&mut v, "reject one");
+    assert!(v.undo());
+    w.changed(&mut v, "undo reject one");
+    v.resolve_revisions(true);
+    w.changed(&mut v, "accept all");
+    assert!(v.revisions().is_empty());
+    assert!(v.undo());
+    w.changed(&mut v, "undo accept all");
+    assert!(!v.revisions().is_empty() && v.revisions().len() < n);
+    v.resolve_revisions(false);
+    w.changed(&mut v, "reject all");
+    assert!(v.undo());
+    w.changed(&mut v, "undo reject all");
+    assert!(v.redo());
+    w.changed(&mut v, "redo reject all");
+    assert!(v.revisions().is_empty());
+}
+
+#[test]
+fn revisions_version_follows_page_setup_and_opened_changes() {
+    let body = r#"<w:p><w:r><w:t xml:space="preserve">Keep </w:t></w:r><w:ins w:id="7" w:author="Bob"><w:r><w:t>new</w:t></w:r></w:ins></w:p><w:p><w:r><w:t>Plain</w:t></w:r></w:p>"#;
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    let mut w = Watch::new(&mut v);
+    assert_eq!(v.revisions().len(), 1);
+    caret(&mut v, 1, 5);
+    v.insert_text(" more");
+    w.same(&mut v, "untracked typing in another paragraph");
+    v.set_page_setup(&|s| s.landscape = !s.landscape);
+    w.step(&mut v, "page setup");
+    assert!(v.undo());
+    w.step(&mut v, "undo page setup");
+    v.resolve_revisions(true);
+    w.changed(&mut v, "accept all");
+}
