@@ -907,20 +907,13 @@ impl SheetsView {
             self.circular.clear();
             return;
         }
-        let dirty_for_cf = self
-            .cf_cache
-            .values()
-            .any(crate::conditional::Rules::has_populated_value_caches)
-            .then(|| calc.collect_dirty(changed_cells, &self.circular).0);
-        let circular = calc.evaluate_incremental(&mut self.doc, self.now, changed_cells, &self.circular);
+        let (circular, dirty) = calc.evaluate_incremental(&mut self.doc, self.now, changed_cells, &self.circular);
         self.has_formulas = calc.formula_count() > 0;
         self.circular = circular;
         self.calc = if self.has_formulas { Some(calc) } else { None };
         self.note_kept();
-        if let Some(dirty) = dirty_for_cf {
-            if !dirty.is_empty() {
-                self.invalidate_cf_values_for_keys(&dirty);
-            }
+        if !dirty.is_empty() && self.cf_cache.values().any(crate::conditional::Rules::has_populated_value_caches) {
+            self.invalidate_cf_values_for_keys(&dirty);
         }
     }
 

@@ -132,6 +132,8 @@ fn expr_may_reference_other_sheet(expr: &Expr) -> bool {
         match node {
             Expr::Ref(r) if r.sheet.is_some() => return true,
             Expr::Name(_) => return true,
+            // A structured reference names a table, and the table can live on any sheet.
+            Expr::Table(_) => return true,
             Expr::Call(name, args) => {
                 if name.eq_ignore_ascii_case("INDIRECT") || name.eq_ignore_ascii_case("OFFSET") {
                     return true;
@@ -1640,6 +1642,21 @@ pub(crate) mod tests {
 
     const GREEN: &str = r#"<dxf><fill><patternFill><bgColor rgb="FF00B050"/></patternFill></fill></dxf>"#;
     const RED: &str = r#"<dxf><fill><patternFill><bgColor rgb="FFFF0000"/></patternFill></fill></dxf>"#;
+
+    #[test]
+    fn table_references_in_formula_thresholds_count_as_cross_sheet() {
+        let parsed = |text: &str| formula::parse(text).unwrap();
+        assert!(expr_may_reference_other_sheet(&parsed("SUM(Table1[Amount])")));
+        assert!(expr_may_reference_other_sheet(&parsed("1+MAX(Table1[[#Data],[Qty]])")));
+        assert!(!expr_may_reference_other_sheet(&parsed("SUM($A$1:$A$3)")));
+
+        // A table can live on any sheet, so editing another sheet must clear this rule's threshold.
+        let rules = r#"<conditionalFormatting sqref="A1:A2"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="num" val="0"/><cfvo type="formula" val="SUM(Table1[Amount])"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule></conditionalFormatting>"#;
+        let doc = book(&row(1, &[n("A1", 25.0)]), rules, "", "");
+        let read = Rules::read(&doc, 0, None);
+        assert_eq!(read.rules.len(), 1);
+        assert!(read.rules[0].has_cross_sheet_formula_cfvo);
+    }
 
     #[test]
     fn stored_criteria_respect_validation_overrides_and_cache_limits() {

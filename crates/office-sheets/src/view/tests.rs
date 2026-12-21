@@ -2755,3 +2755,57 @@ fn targeted_cf_invalidation_keeps_parsed_rules_and_updates_affected_ranges_and_f
     assert!(v.undo());
     assert_eq!(cell_fill(&mut v, &mut host, 0, 2).as_deref(), Some("#808080"));
 }
+
+/// Saves `v`, puts `rules` after the `<sheetData>` of `part`, and opens the result.
+fn reopen_with_cf(mut v: SheetsView, part: &str, rules: &str) -> SheetsView {
+    let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+    let text = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+    let text = text.replace("<sheetData/>", "<sheetData></sheetData>");
+    let at = text.find("</sheetData>").unwrap() + "</sheetData>".len();
+    let text = format!("{}{rules}{}", &text[..at], &text[at..]);
+    pkg.replace(part, text.into_bytes()).unwrap();
+    SheetsView::open(&pkg.to_bytes().unwrap(), "cf_table.xlsx").unwrap()
+}
+
+fn cf_fill(v: &mut SheetsView, host: &mut FixedMeasurer, sheet: usize, at: &str) -> Option<String> {
+    let at = CellRef::parse(at).unwrap();
+    let p = v.paint(host, sheet, 0, 6, 0, 6);
+    let g = v.grid(sheet);
+    let (tx, ty) = (g.x(at.col), g.y(at.row));
+    p.items.iter().find_map(|i| match i {
+        Item::Rect { x, y, fill: Some(f), .. } if (*x - tx).abs() < 0.5 && (*y - ty).abs() < 0.5 => Some(f.clone()),
+        _ => None,
+    })
+}
+
+const GRAY_SCALE: &str = r#"<color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule></conditionalFormatting>"#;
+
+#[test]
+fn cf_range_holding_a_table_formula_follows_edits_to_the_table() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SheetsView::blank(Kind::Sheets);
+    for (at, text) in [("A1", "Qty"), ("A2", "10"), ("A3", "30"), ("C1", "0"), ("C2", "=SUM(Table1[Qty])"), ("C3", "80")] {
+        v.set_input(0, CellRef::parse(at).unwrap(), text);
+    }
+    assert_eq!(v.create_table(0, Range::parse("A1:A3").unwrap()).unwrap(), "Table1");
+    let rules = format!(
+        r#"<conditionalFormatting sqref="C1:C3"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="max"/>{GRAY_SCALE}"#
+    );
+    let mut v = reopen_with_cf(v, "xl/worksheets/sheet1.xml", &rules);
+
+    // C2 = 40 in [0, 80] is half way.
+    assert_eq!(v.cell_info(0, CellRef::parse("C2").unwrap()).display, "40");
+    assert_eq!(cf_fill(&mut v, &mut host, 0, "C2").as_deref(), Some("#808080"));
+    assert!(v.cf_cache[&0].has_populated_value_caches());
+
+    // A3 is outside C1:C3, but the table dependency recalculates C2 to 160, the new maximum,
+    // so C3 = 80 drops to half way and C2 is white.
+    v.set_input(0, CellRef::parse("A3").unwrap(), "150");
+    assert_eq!(v.cell_info(0, CellRef::parse("C2").unwrap()).display, "160");
+    assert_eq!(cf_fill(&mut v, &mut host, 0, "C2").as_deref(), Some("#ffffff"));
+    assert_eq!(cf_fill(&mut v, &mut host, 0, "C3").as_deref(), Some("#808080"));
+
+    assert!(v.undo());
+    assert_eq!(cf_fill(&mut v, &mut host, 0, "C2").as_deref(), Some("#808080"));
+    assert_eq!(cf_fill(&mut v, &mut host, 0, "C3").as_deref(), Some("#ffffff"));
+}
