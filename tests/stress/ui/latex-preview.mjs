@@ -22,6 +22,21 @@ writeFileSync(tex, '\\documentclass{article}\n\\begin{document}\nProblem Set 1\n
 writeFileSync(broken, '\\documentclass{article}\n\\begin{document}\n\\oops\n\\end{document}\n')
 const pdfs = [readFileSync(join(SAMPLES, 'S1-pdf-evil-links.pdf')).toString('base64'), readFileSync(join(SAMPLES, 'dark-pages.pdf')).toString('base64')]
 
+/** A PDF of blank A4 pages. */
+function blankPdf(count) {
+  const objects = ['<</Type/Catalog/Pages 2 0 R>>', `<</Type/Pages/Count ${count}/Kids[${Array.from({ length: count }, (_, i) => `${i + 3} 0 R`).join(' ')}]>>`]
+  for (let i = 0; i < count; i++) objects.push('<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>')
+  let out = '%PDF-1.4\n'
+  const at = objects.map((body, i) => {
+    const offset = out.length
+    out += `${i + 1} 0 obj${body}endobj\n`
+    return offset
+  })
+  const xref = out.length
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${at.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}`
+  return Buffer.from(`${out}trailer<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF`).toString('base64')
+}
+
 const { browser, page, logs } = await launch({
   init: () => {
     localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false }, previewDelay: 1 }))
@@ -173,6 +188,51 @@ try {
   await active.getByRole('button', { name: 'Show in PDF' }).click()
   await active.locator('.tex-status').filter({ hasText: 'No SyncTeX match' }).waitFor()
   check('an empty build drops the old sync map', await page.evaluate(() => window.__syncQueries.length === 3))
+
+  // An error can end the document early. The preview goes back to the reader's place once it's whole.
+  const notes = join(dir, 'Notes.tex')
+  mkdirSync(join(dir, 'chapters'), { recursive: true })
+  writeFileSync(join(dir, 'chapters/sums.tex'), 'One.\nTwo.\n\\oops three.\n')
+  writeFileSync(notes, '\\documentclass{article}\n\\begin{document}\n\\input{chapters/sums}\n\\end{document}\n')
+  await page.evaluate(([whole, short]) => {
+    const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+    window.__texFake.compile = async (source) => ({
+      pdf: bytes(source.includes('% short') ? short : whole),
+      file: '/build/Notes.tex',
+      log: '(/build/Notes.tex (./chapters/sums.tex\n./chapters/sums.tex:3: Undefined control sequence.\nl.3 \\oops\n        three.\n) )',
+    })
+  }, [blankPdf(8), blankPdf(2)])
+  await open(page, notes)
+  await active.locator('.tex-pdf [data-page-number="1"]').waitFor()
+  await page.evaluate(() => {
+    const w = window.__workspace
+    w.getEditor(w.useWorkspace.getState().activeId).viewMode('split')
+  })
+  const pane = active.locator('.pdf-container')
+  // Resizing the window at the top of the document must not send a later compile back up there.
+  await page.waitForTimeout(500)
+  const window0 = page.viewportSize()
+  await page.setViewportSize({ width: window0.width, height: window0.height - 60 })
+  await page.waitForTimeout(500)
+  await pane.evaluate((el) => (el.scrollTop = el.scrollHeight * 0.7))
+  await page.waitForTimeout(200)
+  const place = await pane.evaluate((el) => el.scrollTop)
+  const height = await pane.evaluate((el) => el.scrollHeight)
+  await active.locator('.cm-line').first().click()
+  await page.keyboard.press('End')
+  await page.keyboard.insertText('% short')
+  await page.waitForFunction((h) => document.querySelector('.view[data-active=true] .pdf-container').scrollHeight < h / 2, height)
+  check('a build that stops early shows what there is', (await pane.evaluate((el) => el.scrollTop)) < place)
+  for (let i = 0; i < 7; i++) await page.keyboard.press('Backspace')
+  await page.waitForFunction((h) => document.querySelector('.view[data-active=true] .pdf-container').scrollHeight === h, height)
+  await page.waitForTimeout(200)
+  const back = await pane.evaluate((el) => el.scrollTop)
+  check('the preview goes back to the same place once the document is whole', Math.abs(back - place) < 2, `${place} → ${back}`)
+
+  // An error in an included file opens that file at its line.
+  await active.locator('.sp-side-item').filter({ hasText: 'sums.tex, line 3' }).click()
+  await active.locator('.cm-activeLine').filter({ hasText: 'oops three.' }).waitFor()
+  check('an error in an included file opens it at the line', true)
 } catch (err) {
   check('latex previews', false, err.message)
 } finally {
