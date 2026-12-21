@@ -410,6 +410,10 @@ impl WordView {
             }
             self.unrecorded = false;
         }
+        for s in &splices {
+            self.note_revisions(s);
+        }
+        self.revisions_unchecked = false;
         let steps: Vec<WStep> = splices.into_iter().map(|s| WStep::Text(story, s)).collect();
         self.shared_made(&steps);
         self.history.record(steps, before, (self.story, self.sel.clone()), kind);
@@ -572,6 +576,7 @@ impl WordView {
         }
         self.external_steps = external;
         self.unrecorded = false;
+        self.revisions_unchecked = false;
         self.story = e.before.0;
         self.sel = self.clamp(e.before.1);
         self.stale = true;
@@ -606,6 +611,7 @@ impl WordView {
         }
         self.external_steps = external;
         self.unrecorded = false;
+        self.revisions_unchecked = false;
         self.story = e.after.0;
         self.sel = self.clamp(e.after.1);
         self.stale = true;
@@ -631,12 +637,17 @@ impl WordView {
     /// Notes what an undone or redone step changed in the body.
     pub(crate) fn note_step(&mut self, step: &WStep, undo: bool) {
         match step {
-            WStep::Text(StoryId::Body, s) => {
-                self.dirty.note(s, undo);
-                self.spell_dirty.note(s, undo);
+            WStep::Text(story, s) => {
+                if *story == StoryId::Body {
+                    self.dirty.note(s, undo);
+                    self.spell_dirty.note(s, undo);
+                }
+                self.note_revisions(s);
             }
-            WStep::Text(..) => {}
-            WStep::Origin { .. } => self.dirty = super::Dirty::Full,
+            WStep::Origin { .. } => {
+                self.dirty = super::Dirty::Full;
+                self.revisions_changed();
+            }
             WStep::External(_) => {}
         }
     }
@@ -644,6 +655,7 @@ impl WordView {
     fn set_origin(&mut self, block: Option<u32>, origin: Origin) {
         self.stale = true;
         self.dirty = super::Dirty::Full;
+        self.revisions_changed();
         match block {
             None => self.doc.origin = origin,
             Some(i) => {
@@ -1608,6 +1620,49 @@ impl WordView {
         self.stories().flat_map(|story| crate::revisions::list_in(self.blocks(story))).collect()
     }
 
+    /// Goes up whenever [`Self::revisions`] may list something different, so the host can keep
+    /// the list it has. Typing, moving the caret and other changes that leave every tracked
+    /// change as it was don't change it.
+    pub fn revisions_version(&mut self) -> u64 {
+        self.settle_revisions();
+        #[cfg(test)]
+        self.check_revisions_version();
+        self.revisions_version
+    }
+
+    /// Counts a story change no splice accounted for as a change to the tracked changes.
+    pub(crate) fn settle_revisions(&mut self) {
+        if self.revisions_unchecked {
+            self.revisions_unchecked = false;
+            self.revisions_version += 1;
+        }
+    }
+
+    /// Notes that something other than a splice changed the tracked changes, or may have.
+    pub(crate) fn revisions_changed(&mut self) {
+        self.revisions_version += 1;
+    }
+
+    /// Notes a splice done or undone. The list is each block's tracked changes in order, so it
+    /// changed only if the blocks the splice took out list different ones from those it put in.
+    pub(crate) fn note_revisions(&mut self, splice: &Splice) {
+        if crate::revisions::list_in(&splice.removed) != crate::revisions::list_in(&splice.inserted) {
+            self.revisions_version += 1;
+        }
+    }
+
+    /// Tests: an unchanged version means an unchanged list.
+    #[cfg(test)]
+    pub(crate) fn check_revisions_version(&mut self) {
+        let now = self.revisions();
+        if let Some((version, seen)) = &self.revisions_seen {
+            if *version == self.revisions_version {
+                assert_eq!(seen, &now, "revisions() changed but revisions_version stayed {version}");
+            }
+        }
+        self.revisions_seen = Some((self.revisions_version, now));
+    }
+
     /// Resolve every story as one undoable change.
     pub fn resolve_revisions(&mut self, accept: bool) -> usize {
         self.review(None, accept)
@@ -1658,6 +1713,9 @@ impl WordView {
                 self.note_step(step, false);
             }
             self.unrecorded = false;
+            // Resolving can change the document's other parts too (see `resolve_in`).
+            self.revisions_unchecked = false;
+            self.revisions_changed();
             self.sel = self.clamp(self.sel.clone());
             self.shared_made(&steps);
             self.history.record(steps, before, (self.story, self.sel.clone()), None);
@@ -2409,6 +2467,7 @@ impl WordView {
             let block = place.map(|b| b as u32);
             let before = self.origin_of(block);
             crate::set_section(&mut self.doc, i, &s);
+            self.revisions_changed();
             let after = self.origin_of(block);
             steps.push(WStep::Origin { block, before, after });
         }
@@ -2584,6 +2643,7 @@ impl WordView {
                 }
             }
         }
+        self.revisions_changed();
         let w = word_mut(&mut self.doc);
         let story = crate::Story { kind, part, blocks: vec![Block::Paragraph(Paragraph::default())] };
         w.read.0.push(story.clone());

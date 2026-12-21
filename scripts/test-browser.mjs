@@ -69,6 +69,7 @@ const all = [
   'tests/stress/ui/remote-files.mjs',
   'tests/stress/ui/frontend.mjs',
   'tests/stress/ui/tracked-changes.mjs',
+  'tests/stress/ui/tracked-changes-reads.mjs',
   'tests/stress/ui/slides-keyboard.mjs',
   'tests/stress/ui/slides-empty-bullet-output.mjs',
   'tests/stress/ui/updater-linux.mjs',

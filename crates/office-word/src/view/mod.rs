@@ -215,6 +215,15 @@ pub struct WordView {
     pub(crate) settings_changed: bool,
     /// The id the next tracked change gets, once worked out (0 before).
     pub(crate) next_change_id: std::cell::Cell<u64>,
+    /// Goes up whenever [`WordView::revisions`] may list something different (see
+    /// [`WordView::revisions_version`]).
+    pub(crate) revisions_version: u64,
+    /// A story was handed out for changing and the change hasn't been checked for tracked
+    /// changes yet: the next [`WordView::revisions_version`] or layout counts it as one.
+    pub(crate) revisions_unchecked: bool,
+    /// Tests only: the list the current `revisions_version` stood for, to check it.
+    #[cfg(test)]
+    pub(crate) revisions_seen: Option<(u64, Vec<crate::Revision>)>,
 }
 
 /// Single-cell edit hint inside one top-level table, allowing incremental table relayout.
@@ -722,6 +731,10 @@ impl WordView {
             now: None,
             settings_changed: false,
             next_change_id: Default::default(),
+            revisions_version: 0,
+            revisions_unchecked: false,
+            #[cfg(test)]
+            revisions_seen: None,
         };
         if let Some(start) = pos::story_start(v.blocks(StoryId::Body)) {
             v.sel = Selection::caret(start);
@@ -765,6 +778,7 @@ impl WordView {
     pub(crate) fn blocks_mut(&mut self, story: StoryId) -> &mut Vec<Block> {
         self.stale = true;
         self.revision += 1;
+        self.revisions_unchecked = true;
         match story {
             StoryId::Body => {
                 self.unrecorded = true;
@@ -827,6 +841,10 @@ impl WordView {
         }
         self.stale = false;
         self.revision += 1;
+        self.settle_revisions();
+        // Tests: every layout also checks the tracked changes' version against a fresh list.
+        #[cfg(test)]
+        self.check_revisions_version();
         let t0 = timing::now();
         self.cache.next_pass();
         self.specs.next_pass();

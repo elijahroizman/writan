@@ -710,6 +710,12 @@ impl WordDoc {
         office_word::word(&self.view.doc).is_some_and(|w| !w.comments.is_empty())
     }
 
+    /// Goes up whenever `revisions` may give a different list, so the host can keep the one it has.
+    #[wasm_bindgen(js_name = revisionsVersion)]
+    pub fn revisions_version(&mut self) -> f64 {
+        self.view.revisions_version() as f64
+    }
+
     /// The document's tracked changes: `[{ kind, author, date?, text, color }]`, `color` being the
     /// author's on the page.
     pub fn revisions(&mut self) -> String {
