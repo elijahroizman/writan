@@ -1029,6 +1029,33 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'xlsx-close') {
+    // What the page still holds once a formula-heavy workbook's tab is closed and the engine has
+    // stopped. Nothing here forces a collection, since nothing does in the app.
+    const file = target ?? `${root}generated/formula-markup.xlsx`
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForFunction(() => window.__sheets, null, { timeout: 60000 })
+    await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    const mainThread = summarizeMainThread({ open: await finishProbe(page) })
+    const openMb = pageMemoryMb()
+    // Skip the engine's idle wait: timers from here on follow this clock.
+    await page.clock.install()
+    await page.evaluate(() => {
+      const s = window.__workspace.useWorkspace.getState()
+      return s.closeTab(s.activeId)
+    })
+    await page.waitForFunction(() => !window.__sheets)
+    await page.clock.runFor(31_000)
+    let closedMb
+    for (let i = 0; i < 4; i++) {
+      await page.waitForTimeout(1000)
+      await page.clock.runFor(5000)
+      closedMb = pageMemoryMb()
+    }
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, openMb, closedMb, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'pptx-replace') {
     await open(page, `${root}generated/replace-deck.pptx`)
     await page.waitForSelector('.view[data-active="true"] .sc-slide .slide-surface > *')

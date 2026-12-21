@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::formats::common::{expect_root, read_theme, rel_attr, shell, PartRels};
+use crate::fx::FxHashMap;
 use crate::model::{Body, CellRef, Document, Fingerprint, InlineFlag, Kind, Origin, Range, Sheet, SheetCell, SheetRow, Value};
 use crate::opc::{rels::kind, Package, Properties};
 use crate::xml::{ns, stream, Attr, Element, Name, Node};
@@ -306,10 +307,38 @@ fn cell_needs_origin(c: &Element) -> bool {
     let plain_children = c.elements().all(|e| match e.local.as_str() {
         // An empty `v`: a formula nobody has calculated, which the writer keeps.
         "v" => !e.text().is_empty() && e.attrs.is_empty(),
-        "f" => e.attrs.is_empty(),
+        "f" => e.attrs.is_empty() || (is_default_aca(e) && !e.text().is_empty()),
         _ => false,
     });
     !(plain_attrs && plain_type && plain_children)
+}
+
+/// Whether an `f`'s only attribute is `aca="false"`, which LibreOffice writes on every formula.
+/// That's what leaving it out means, so it isn't worth keeping each cell's markup for.
+fn is_default_aca(f: &Element) -> bool {
+    matches!(f.attrs.as_slice(), [a] if a.ns.is_none() && a.prefix.is_none() && a.local == "aca" && a.value == "false")
+}
+
+/// A cell's origin without what the model holds and the writer always writes again: the address,
+/// the style and the value. Only whether there is a value matters then, so any value is `0`.
+/// A shared string keeps its index, which the writer looks for. Shared formulas' other cells
+/// then become the same few elements, which [`ShellNames::bare_formula`] shares between them.
+fn compact_origin(c: &Element) -> Element {
+    let mut c = c.clone();
+    for local in ["r", "s"] {
+        if let Some(a) = c.attrs.iter_mut().find(|a| a.ns.is_none() && a.local == local) {
+            a.value = String::new();
+        }
+    }
+    if c.attr("t") != Some("s") {
+        for n in &mut c.children {
+            let Node::Element(v) = n else { continue };
+            if v.is(ns::X, "v") && !v.text().is_empty() && v.children.iter().all(|n| matches!(n, Node::Text(_))) {
+                v.children = vec![Node::Text("0".into())];
+            }
+        }
+    }
+    c
 }
 
 fn read_cell(c: &Element, col: u32, strings: &[Value], duplicate: &[bool], budget: &mut TextBudget) -> Result<SheetCell, String> {
@@ -332,7 +361,7 @@ fn read_cell(c: &Element, col: u32, strings: &[Value], duplicate: &[bool], budge
             || (c.attr("t") == Some("s")
                 && c.child(ns::X, "v").and_then(|v| v.text().trim().parse::<usize>().ok()).and_then(|i| duplicate.get(i)) == Some(&true))
         {
-            Origin::new(c.clone())
+            Origin::new(compact_origin(c))
         } else {
             Origin::default()
         },
@@ -753,9 +782,10 @@ fn try_scan_plain_row(
             continue;
         }
         let mut formula: Option<Box<String>> = None;
-        let mut shared = None;
-        if b[p..].starts_with(b"<f>") {
-            p += 3;
+        let mut bare = None;
+        let default_aca = b[p..].starts_with(DEFAULT_ACA);
+        if default_aca || b[p..].starts_with(b"<f>") {
+            p += if default_aca { DEFAULT_ACA.len() } else { 3 };
             let fs = p;
             while p < len && !matches!(b[p], b'<' | b'\r') {
                 p += 1;
@@ -768,14 +798,16 @@ fn try_scan_plain_row(
                 // an escaped operator does not send the entire row back through the cursor.
                 let text = unescape_with(&content[fs..p], resolve_xml_entity).ok()?;
                 formula = Some(Box::new(text.into_owned()));
+            } else if default_aca {
+                return None;
             }
             p += 4;
         } else if b[p..].starts_with(b"<f/>") {
             p += 4;
         } else if b[p..].starts_with(b"<f ") {
-            // A shared formula's other cell, `<f t="shared" si="0"/>`, which keeps its markup.
-            let (f, end) = scan_shared_follower(b, p)?;
-            shared = Some(f);
+            // A formula without text (a shared formula's other cell), which keeps its markup.
+            let end = scan_empty_formula(b, p)?;
+            bare = Some(&content[p..end]);
             p = end;
         }
         let v_slice = if b[p..].starts_with(b"<v>") {
@@ -823,8 +855,8 @@ fn try_scan_plain_row(
             (b'S', Some(v)) => Value::Text(if v.contains("_x") { Arc::from(super::props::unescape(v)) } else { Arc::from(v) }),
             _ => return None,
         };
-        let origin = match shared {
-            Some(f) => Origin::new(follower_from_spans(names, content, cell_start, &f, v_slice)?),
+        let origin = match bare {
+            Some(f) => bare_formula_origin(names, table.scope, &content[cell_start..p], f, v_slice)?,
             None => Origin::default(),
         };
         next_col = col.saturating_add(1);
@@ -832,73 +864,57 @@ fn try_scan_plain_row(
     }
 }
 
-/// `f`'s attribute names (`si` as `i`) and value spans in a shared formula's other cell.
-type FollowerSpans = [(u8, usize, usize); 2];
+/// A formula's start tag as LibreOffice writes it (see [`is_default_aca`]).
+const DEFAULT_ACA: &[u8] = b"<f aca=\"false\">";
 
-/// `<f t="shared" si="N"/>` at `p`, with its attributes' names (`si` as `i`) and value spans in
-/// order, and where it ends; `None` for any other `f`.
+/// Where the `<f …/>` at `p` ends, if it has only plain double-quoted attributes.
 #[cold]
 #[inline(never)]
-fn scan_shared_follower(b: &[u8], mut p: usize) -> Option<(FollowerSpans, usize)> {
-    let len = b.len();
+fn scan_empty_formula(b: &[u8], mut p: usize) -> Option<usize> {
     p += 2;
-    let mut f: FollowerSpans = [(0, 0, 0); 2];
-    let mut n = 0;
     loop {
         let ws = p;
-        while p < len && b[p] == b' ' {
+        while b.get(p) == Some(&b' ') {
             p += 1;
         }
-        if n == 2 && b[p..].starts_with(b"/>") {
-            return Some((f, p + 2));
+        if b[p..].starts_with(b"/>") {
+            return Some(p + 2);
         }
-        let (key, skip) = match &b[p..] {
-            _ if p == ws || n == 2 => return None,
-            rest if rest.starts_with(b"t=\"") => (b't', 3),
-            rest if rest.starts_with(b"si=\"") => (b'i', 4),
-            _ => return None,
-        };
-        if n == 1 && f[0].0 == key {
-            return None;
-        }
-        p += skip;
-        let vs = p;
-        while p < len && b[p].is_ascii_alphanumeric() {
+        let name = p;
+        while b.get(p).is_some_and(u8::is_ascii_alphabetic) {
             p += 1;
         }
-        let value = &b[vs..p];
-        let ok = if key == b't' { value == b"shared" } else { !value.is_empty() && value.iter().all(u8::is_ascii_digit) };
-        if !ok || p >= len || b[p] != b'"' {
+        if name == ws || name == p || !b[p..].starts_with(b"=\"") {
             return None;
         }
-        f[n] = (key, vs, p);
-        n += 1;
+        p += 2;
+        while b.get(p).is_some_and(|c| !matches!(c, b'"' | b'<' | b'&' | b'\t' | b'\r' | b'\n')) {
+            p += 1;
+        }
+        if b.get(p) != Some(&b'"') {
+            return None;
+        }
         p += 1;
     }
 }
 
-/// [`ShellNames::follower`] for the scanner: the cell whose start tag (which the scanner has
-/// checked holds only `r`, `s` and `t`, double-quoted) begins at `cell_start`, `f`'s attribute
-/// spans, and `v`'s text.
+/// [`ShellNames::bare_formula`] for the scanner, which has checked that the cell's start tag
+/// holds only `r`, `s` and `t`, once each and double-quoted.
 #[cold]
 #[inline(never)]
-fn follower_from_spans(
-    names: &ShellNames,
-    content: &str,
-    cell_start: usize,
-    f: &[(u8, usize, usize); 2],
-    v: Option<&str>,
-) -> Option<Element> {
-    let tag_end = cell_start + content[cell_start..].find('>')?;
-    let mut cell = Vec::with_capacity(3);
-    let mut rest = &content[cell_start + 2..tag_end];
+fn bare_formula_origin(names: &mut ShellNames, scope: &[Attr], cell: &str, f: &str, v: Option<&str>) -> Option<Origin> {
+    let (mut order, mut kind) = (String::with_capacity(3), "");
+    let mut rest = &cell[2..cell.find('>')?];
     while let Some((name, after)) = rest.split_once("=\"") {
         let (value, after) = after.split_once('"')?;
-        cell.push((name.trim().as_bytes().first().copied()?, value));
+        let name = name.trim();
+        order.push_str(name);
+        if name == "t" {
+            kind = value;
+        }
         rest = after;
     }
-    let span = |&(key, from, to): &(u8, usize, usize)| (key, &content[from..to]);
-    names.follower(&cell, &f.each_ref().map(span), v, false)
+    names.bare_formula(scope, cell, &order, kind, f, v, false)
 }
 
 #[inline]
@@ -960,17 +976,21 @@ type AttrName = (Option<Name>, Name, Option<Arc<str>>);
 /// each row the same few attributes.
 struct ShellNames {
     row: Name,
-    /// A cell's names, for the origins of a shared formula's other cells: `c`, `f`, `v`, and the
-    /// attributes `r`, `s`, `t` and `si`.
-    cell: [Name; 7],
     /// The default namespace, which unprefixed rows are in.
     ns: Option<Arc<str>>,
     /// Each attribute name seen, with its prefix, local name and namespace, or `None` when the
     /// element parser should read it.
     attrs: Vec<(Box<str>, Option<AttrName>)>,
+    /// The origins of cells whose formula has no text of its own, by what sets them apart (see
+    /// [`ShellNames::bare_formula`]).
+    formulas: FxHashMap<Box<str>, Origin>,
 }
 
 impl ShellNames {
+    /// How many formula origins to share. They're dropped once the sheet is read; past this, a
+    /// cell gets its own.
+    const MAX_FORMULAS: usize = 65_536;
+
     /// How many attribute names to remember. Excel writes about six; a file with more distinct
     /// names than this has its others looked up each time.
     const MAX: usize = 32;
@@ -982,46 +1002,46 @@ impl ShellNames {
             .find(|a| a.prefix.is_none() && a.local == "xmlns")
             .filter(|a| !a.value.is_empty())
             .map(|a| Arc::from(&*a.value));
-        let cell = ["c", "f", "v", "r", "s", "t", "si"].map(Name::from);
-        ShellNames { row: Name::from("row"), cell, ns, attrs: Vec::new() }
+        ShellNames { row: Name::from("row"), ns, attrs: Vec::new(), formulas: FxHashMap::default() }
     }
 
-    /// The element a shared formula's other cell (`<c r s t><f t="shared" si/><v/></c>`) is
-    /// as the element parser reads it: the cell's attributes (`r`, `s`, `t`) and `f`'s (`t`,
-    /// `si` as `i`) in order, `v`'s text if it has one, and whether `v` comes first.
+    /// The origin of a cell whose formula has no text of its own: a shared formula's other cells
+    /// (`<c r s t><f t="shared" si/><v/></c>`), and those an array or data table fills. A
+    /// workbook can have hundreds of thousands, and [`compact_origin`] makes them alike but for
+    /// `f`, so cells written the same way share one. `cell` is the cell's source, `order` its
+    /// attribute names (only `r`, `s` and `t`), `kind` its type, `f` the formula's tag, and
+    /// `v_first` whether the value comes before it. `None` when the element path should read it.
+    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    fn follower(&self, cell: &[(u8, &str)], f: &[(u8, &str)], v: Option<&str>, v_first: bool) -> Option<Element> {
-        let ns = self.ns.as_ref()?;
-        let [c_name, f_name, v_name, r, s, t, si] = &self.cell;
-        let attr = |&(key, value): &(u8, &str)| Attr {
-            prefix: None,
-            local: match key {
-                b'r' => r,
-                b's' => s,
-                b't' => t,
-                _ => si,
-            }
-            .clone(),
-            ns: None,
-            value: value.to_string(),
-        };
-        let el = |local: &Name, attrs: Vec<Attr>, children: Vec<Node>| Element {
-            prefix: None,
-            local: local.clone(),
-            ns: Some(Arc::clone(ns)),
-            attrs,
-            children,
-        };
-        let mut children = vec![Node::Element(el(f_name, f.iter().map(attr).collect(), Vec::new()))];
-        if let Some(v) = v {
-            let v = Node::Element(el(v_name, Vec::new(), vec![Node::Text(v.to_string())]));
-            if v_first {
-                children.insert(0, v);
-            } else {
-                children.push(v);
-            }
+    fn bare_formula(
+        &mut self,
+        scope: &[Attr],
+        cell: &str,
+        order: &str,
+        kind: &str,
+        f: &str,
+        v: Option<&str>,
+        v_first: bool,
+    ) -> Option<Origin> {
+        // A repeated attribute's second value isn't in the key.
+        if order.bytes().enumerate().any(|(i, k)| order.as_bytes()[..i].contains(&k)) {
+            return None;
         }
-        Some(el(c_name, cell.iter().map(attr).collect(), children))
+        let read = || stream::parse_in(cell, scope).ok().map(|c| Origin::new(compact_origin(&c)));
+        // A shared string keeps its index, so its cells aren't alike.
+        if kind == "s" {
+            return read();
+        }
+        let value = v.map_or('-', |v| if v.is_empty() { '0' } else { '1' });
+        let key = format!("{order} {kind} {value}{} {f}", u8::from(v_first));
+        if let Some(origin) = self.formulas.get(key.as_str()) {
+            return Some(origin.clone());
+        }
+        let origin = read()?;
+        if self.formulas.len() < Self::MAX_FORMULAS {
+            self.formulas.insert(key.into(), origin.clone());
+        }
+        Some(origin)
     }
 
     /// An attribute's name as the element parser makes it where `scope`'s declarations are in
@@ -1146,7 +1166,8 @@ fn fast_row(
                         Event::Empty(c) => (c, true),
                         _ => unreachable!(),
                     };
-                    let fast = if c.name().as_ref() == "c" { fast_cell(cur, &c, empty, next_col, table, names, budget)? } else { None };
+                    let fast =
+                        if c.name().as_ref() == "c" { fast_cell(cur, &c, empty, start, next_col, table, names, budget)? } else { None };
                     let cell = match fast {
                         Some(cell) => cell,
                         None => {
@@ -1213,13 +1234,15 @@ fn fast_row(
 /// A plain cell, or `None` when it has markup the writer couldn't make again (an inline string,
 /// other attributes or children, a duplicate shared string), which the element path keeps.
 /// The cursor is anywhere inside the cell then.
+#[allow(clippy::too_many_arguments)]
 fn fast_cell(
     cur: &mut Cursor,
     c: &BytesStart,
     empty: bool,
+    start: usize,
     next_col: u32,
     table: &Table,
-    names: &ShellNames,
+    names: &mut ShellNames,
     budget: &mut TextBudget,
 ) -> Result<Option<SheetCell>, String> {
     let (strings, duplicate) = (table.strings, table.duplicate);
@@ -1299,9 +1322,9 @@ fn fast_cell(
         }));
     }
     let (mut v, mut f): (Option<Cow<str>>, Option<Cow<str>>) = (None, None);
-    // A shared formula's other cell (`<f t="shared" si="0"/>`) keeps its markup: `f`'s attributes,
+    // A formula without text (a shared formula's other cell) keeps its markup: `f`'s source,
     // whether `v` came first, and whether any text lay between the children.
-    let mut shared: Option<[(u8, String); 2]> = None;
+    let mut bare: Option<String> = None;
     let (mut v_first, mut text) = (false, false);
     if !empty {
         loop {
@@ -1312,10 +1335,12 @@ fn fast_cell(
                         "f" if f.is_none() => (&mut f, "f"),
                         _ => return Ok(None),
                     };
-                    if e.attributes().next().is_some() {
+                    let default_aca = name == "f" && tag_has_default_aca(&e);
+                    if !default_aca && e.attributes().next().is_some() {
                         return Ok(None);
                     }
                     match text_until_end(cur, name)? {
+                        Some(text) if default_aca && text.is_empty() => return Ok(None),
                         Some(text) => *slot = Some(text),
                         None => return Ok(None),
                     }
@@ -1325,8 +1350,7 @@ fn fast_cell(
                     f = Some(Cow::Borrowed(""))
                 }
                 Event::Empty(e) if e.name().as_ref() == "f" && f.is_none() => {
-                    let Some(attrs) = shared_follower(&e)? else { return Ok(None) };
-                    shared = Some(attrs);
+                    bare = Some(e.to_string());
                     v_first = v.is_some();
                     f = Some(Cow::Borrowed(""));
                 }
@@ -1346,13 +1370,20 @@ fn fast_cell(
     if t == "s" && v.as_deref().and_then(|v| v.trim().parse::<usize>().ok()).and_then(|i| duplicate.get(i)) == Some(&true) {
         return Ok(None);
     }
-    let origin = match &shared {
+    let origin = match &bare {
         // Text between the children stays in the element path's origin.
         Some(_) if text => return Ok(None),
-        Some(f_attrs) => match follower_from_tag(names, c, f_attrs, v.as_deref(), v_first)? {
-            Some(el) => Origin::new(el),
-            None => return Ok(None),
-        },
+        Some(f) => {
+            let mut order = String::with_capacity(3);
+            for a in c.attributes().with_checks(false) {
+                order.push_str(a.map_err(|e| e.to_string())?.key.as_ref());
+            }
+            let cell = &cur.content[start..cur.pos()];
+            match names.bare_formula(table.scope, cell, &order, t, f, v.as_deref(), v_first) {
+                Some(origin) => origin,
+                None => return Ok(None),
+            }
+        }
         None => Origin::default(),
     };
     Ok(Some(SheetCell {
@@ -1365,45 +1396,11 @@ fn fast_cell(
     }))
 }
 
-/// [`ShellNames::follower`] for the cursor path: the cell's start tag `c` (whose attributes
-/// `fast_cell` has checked), `f`'s attributes, `v`'s text, and whether `v` came first.
-#[cold]
-#[inline(never)]
-fn follower_from_tag(
-    names: &ShellNames,
-    c: &BytesStart,
-    f: &[(u8, String); 2],
-    v: Option<&str>,
-    v_first: bool,
-) -> Result<Option<Element>, String> {
-    let mut cell = Vec::with_capacity(3);
-    for a in c.attributes().with_checks(false) {
-        let a = a.map_err(|e| e.to_string())?;
-        cell.push((a.key.as_ref().as_bytes()[0], a.value));
-    }
-    let cell: Vec<(u8, &str)> = cell.iter().map(|(k, v)| (*k, &**v)).collect();
-    Ok(names.follower(&cell, &f.each_ref().map(|(k, v)| (*k, v.as_str())), v, v_first))
-}
-
-/// `f`'s attributes when it's a shared formula's other cell's, `t="shared"` and a numeric `si`
-/// in either order and nothing else, with `si` as `i`.
-#[cold]
-#[inline(never)]
-fn shared_follower(f: &BytesStart) -> Result<Option<[(u8, String); 2]>, String> {
-    let mut found: Vec<(u8, String)> = Vec::with_capacity(2);
-    for a in f.attributes().with_checks(false) {
-        let a = a.map_err(|e| e.to_string())?;
-        let key = match (a.key.as_ref(), &*a.value) {
-            ("t", "shared") => b't',
-            ("si", si) if !si.is_empty() && si.bytes().all(|b| b.is_ascii_digit()) => b'i',
-            _ => return Ok(None),
-        };
-        if found.iter().any(|(k, _)| *k == key) {
-            return Ok(None);
-        }
-        found.push((key, a.value.into_owned()));
-    }
-    Ok(found.try_into().ok())
+/// [`is_default_aca`] for the cursor path.
+fn tag_has_default_aca(f: &BytesStart) -> bool {
+    let mut attrs = f.attributes();
+    let attrs = attrs.with_checks(false);
+    matches!((attrs.next(), attrs.next()), (Some(Ok(a)), None) if a.key.as_ref() == "aca" && &*a.value == "false")
 }
 
 /// Whether a value has a token like `p:x` with `p` a prefix in scope. The element parser takes it
@@ -1645,6 +1642,25 @@ mod tests {
         r#"<c r="I{r}" cm="1"><f t="shared" si="0"/><v>4</v></c>"#,
         r#"<c r="I{r}"><f t="shared" si="0"><!-- c --></f><v>4</v></c>"#,
         r#"<c r="I{r}"><x:f t="shared" si="0"/><v>4</v></c>"#,
+        // Other formulas without text: cells of volatile formulas, arrays and data tables.
+        r#"<c r="I{r}" s="3"><f ca="1"/><v>4</v></c>"#,
+        r#"<c r="I{r}"><f ca="1"/><v>4</v></c>"#,
+        r#"<c r="I{r}" t="e"><f t="shared" ca="1" si="0"/><v>#N/A</v></c>"#,
+        r#"<c r="I{r}" t="str" s="3"><f t="shared" ca="1" si="0"/><v></v></c>"#,
+        r#"<c r="I{r}" t="s"><f ca="1"/><v>3</v></c>"#,
+        r#"<c r="I{r}"><f xmlns="urn:other" ca="1"/><v>4</v></c>"#,
+        r#"<c r="I{r}"><f ca="p:x"/><v>4</v></c>"#,
+        r#"<c r="I{r}" r="J{r}"><f ca="1"/><v>4</v></c>"#,
+        r#"<c r="I{r}" s="1" s="2"><f ca="1"/><v>4</v></c>"#,
+        // LibreOffice's formulas.
+        r#"<c r="H{r}"><f aca="false">SUM(A1:B1)</f><v>3</v></c>"#,
+        r#"<c r="H{r}" s="4" t="str"><f aca="false">A1&amp;"x"</f><v>ax</v></c>"#,
+        r#"<c r="H{r}"><f aca="false"></f><v>3</v></c>"#,
+        r#"<c r="H{r}"><f aca="false"/><v>3</v></c>"#,
+        r#"<c r="H{r}"><f aca="true">NOW()</f><v>3</v></c>"#,
+        r#"<c r="H{r}"><f aca="false" ca="1">NOW()</f><v>3</v></c>"#,
+        r#"<c r="H{r}"><f aca='false'>A1</f><v>3</v></c>"#,
+        r#"<c r="H{r}"><f aca="f&#97;lse">A1</f><v>3</v></c>"#,
         // A row's own children besides cells.
         r#"<extLst><ext uri="{{1}}" xmlns:x14="urn:x14"><x14:a/></ext></extLst>"#,
         "<x14ac:note/>",
@@ -1790,6 +1806,24 @@ mod tests {
         assert_eq!(vec![row.clone()], by_elements(content, &scope, &strings, &[false]).unwrap());
         assert_eq!(origins(std::slice::from_ref(&row)), origins(&by_elements(content, &scope, &strings, &[false]).unwrap()));
         assert!(row.origin.get().unwrap().child(ns::X, "extLst").is_some());
+    }
+
+    #[test]
+    fn formulas_without_text_share_their_markup() {
+        let scope = [Attr { prefix: None, local: "xmlns".into(), ns: Some(ns::XMLNS.into()), value: ns::X.into() }];
+        // The second row's comment sends it to the cursor path.
+        let content = concat!(
+            r#"<row r="1"><c r="A1" s="1"><f t="shared" ca="1" si="0"/><v>1</v></c><c r="B1" s="2"><f t="shared" ca="1" si="0"/><v>2</v></c></row>"#,
+            r#"<row r="2"><c r="A2" s="1"><f t="shared" ca="1" si="0"/><v>3</v></c><!-- --><c r="B2" s="1"><f t="shared" ca="1" si="1"/><v>4</v></c></row>"#,
+            r#"<row r="3"><c r="A3"><f aca="false">A1+1</f><v>2</v></c></row>"#,
+        );
+        let rows = read_rows(content, &scope, &[], &[], &mut TextBudget(MAX_SHARED_TEXT)).unwrap();
+        let id = |r: usize, c: usize| rows[r].cells[c].origin.id();
+        assert!(id(0, 0) != 0 && id(0, 0) == id(0, 1));
+        // Another group's cell differs, and so does a formula LibreOffice wrote plain.
+        assert_ne!(id(0, 0), id(1, 1));
+        assert_eq!(id(2, 0), 0);
+        assert_eq!(rows[2].cells[0].formula.as_deref().map(String::as_str), Some("A1+1"));
     }
 
     #[test]
