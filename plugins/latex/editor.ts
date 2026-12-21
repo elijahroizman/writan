@@ -14,7 +14,7 @@ import { spellcheck } from '../../src/lib/cmSpelling'
 import { latexAutocomplete } from './complete'
 import css from './latex.css?inline'
 import type { Problem } from './log'
-import { parseLog } from './log'
+import { askingLine, basename, parseLog } from './log'
 import { guessEngine, magicEngine, outline } from './outline'
 import { latexProse } from './prose'
 
@@ -166,7 +166,14 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       if (destroyed || docVersion !== versionAtStart) return
       lastCompiled = text
       compiledAt = Date.now()
-      problems = parseLog(result.log, result.file)
+      problems = await Promise.all(
+        parseLog(result.log, result.file, text).map(async (p) => {
+          // A missing file named in an included file: the line that names it is in there.
+          const source = p.file && / not found/.test(p.message) ? await tex.readInput?.(p.file).catch(() => null) : null
+          return source ? { ...p, line: askingLine(p, source) } : p
+        }),
+      )
+      if (destroyed) return
       // A new document's body is empty, which makes no pages: nothing has gone wrong yet.
       const empty = !result.pdf && !problems.some((p) => p.severity === 'error') && /no pages of output/i.test(result.log)
       if (empty) {
@@ -325,8 +332,12 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       ...all.slice(0, 200).map((p) =>
         sidebarItem(p.message, {
           tone: p.severity,
-          detail: p.line ? `Line ${p.line}` : p.file,
-          onClick: () => p.line && kit.goToLine(p.line),
+          detail: p.file ? basename(p.file) + (p.line ? `, line ${p.line}` : '') : p.line ? `Line ${p.line}` : undefined,
+          onClick: () => {
+            if (!p.line) return
+            if (p.file) void tex?.openInput?.(p.file, p.line)
+            else kit.goToLine(p.line)
+          },
         }),
       ),
     )

@@ -1,6 +1,9 @@
 import { invoke } from '@tauri-apps/api/core'
 import { create } from 'zustand'
+import { kindFromPath } from '../lib/kinds'
+import { joinPath } from '../lib/platform'
 import { useWorkspace } from '../state/workspace'
+import { pluginForKind } from './catalog'
 
 export interface PdfPoint {
   page: number
@@ -45,15 +48,32 @@ export async function showSource(id: string, point: PdfPoint) {
   if (!build) return
   const source = await lookup<Source>(id, build, point)
   if (!source || useWorkspace.getState().activeId !== id) return
-  const { path, line } = source
-  if (path) {
-    await useWorkspace.getState().openPaths([path])
-    const { tabs, activeId } = useWorkspace.getState()
-    if (!tabs.some((t) => t.id === activeId && t.path === path)) return
-    lastInput = { id, path }
-    id = activeId
-  }
-  useTexJump.setState({ jump: { id, line, included: !!path } })
+  if (source.path) await showInput(id, source.path, source.line)
+  else useTexJump.setState({ jump: { id, line: source.line, included: false } })
+}
+
+/** Opens a file the document in tab `id` includes, at a line. */
+async function showInput(id: string, path: string, line: number) {
+  await useWorkspace.getState().openPaths([path])
+  const { tabs, activeId } = useWorkspace.getState()
+  const tab = tabs.find((t) => t.id === activeId && t.path === path)
+  if (!tab) return false
+  lastInput = { id, path }
+  useTexJump.setState({ jump: { id: tab.id, line, included: true } })
+  return true
+}
+
+/** The log names a document's own files from its folder, `dir`, and TeX's by their full path. */
+export const inputPath = (dir: string, file: string) => (/^([\\/]|[A-Za-z]:)/.test(file) ? file : joinPath(dir, file))
+
+/** Opens the file an error is in. */
+export async function openInput(id: string, dir: string, file: string, line: number) {
+  const path = inputPath(dir, file)
+  // An absolute path outside the folder is one of TeX's own (`tikz.code.tex`), not to be edited.
+  if (path === file && !/^[\\/]/.test(file.startsWith(dir) ? file.slice(dir.length) : '')) return false
+  const kind = kindFromPath(path)
+  if (!kind || pluginForKind(kind).id !== 'latex') return false
+  return showInput(id, path, line)
 }
 
 export async function showInPdf(id: string, line: number) {

@@ -49,6 +49,11 @@ interface Props {
    * same key mounts again (a PDF reloaded in place, like a LaTeX build opened in its own tab).
    */
   positionKey?: string
+  /**
+   * New pages are the same document built again. A build that stops early is shorter for a while;
+   * the view then goes back to the reader's place once the pages are there again.
+   */
+  rebuilt?: boolean
 }
 
 type Anchor = { index: number; u: number; v: number; px: number; py: number }
@@ -57,7 +62,7 @@ type Anchor = { index: number; u: number; v: number; px: number; py: number }
 const positions = new Map<string, { index: number; v: number; zoom: number }>()
 
 /** Scrolling, virtualized list of pages with pinch zoom. Only pages near the window exist in the DOM. */
-export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, pages, awake, className, onPageChange, onZoomChange, renderPage, positionKey }, ref) {
+export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, pages, awake, className, onPageChange, onZoomChange, renderPage, positionKey, rebuilt }, ref) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const [viewport, setViewport] = useState({ width: 0, height: 0 })
@@ -74,6 +79,11 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
   /** Where to put the view after the next layout (zoom origin, or the spot at the top before an edit). */
   const pendingAnchor = useRef<Anchor | null>(null)
   const topAnchor = useRef<Anchor | null>(null)
+  /** The one a resize asked for. */
+  const resized = useRef<Anchor | null>(null)
+  /** The reader's place when a rebuilt document got too short for it, and where the view stopped instead. */
+  const lost = useRef<{ anchor: Anchor; top: number } | null>(null)
+  const rebuilding = useRef(false)
   const listeners = useRef(new Set<() => void>())
   const currentRef = useRef(0)
   /** A page the user just edited or went to stays current until they scroll or click. */
@@ -90,6 +100,8 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
     const l = layoutRef.current
     if (!el || !l.tops.length) return
     const top = el.scrollTop
+    // They moved on. (Held at the end, the view moves by itself when the window is resized.)
+    if (lost.current && Math.abs(top - lost.current.top) > 1 && top + el.clientHeight < el.scrollHeight - 1) lost.current = null
     const bottom = top + el.clientHeight
     // Jumping between matches can otherwise allocate whole off-screen pages for each hit.
     // Keep a margin around the destination and restore full prefetch for manual scrolling.
@@ -125,10 +137,14 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
       revealing.current = false
     }
     for (const type of ['wheel', 'pointerdown', 'keydown', 'touchstart']) el.addEventListener(type, release, { passive: true })
+    let size = { width: 0, height: 0 }
     const resize = new ResizeObserver(() => {
       if (!el.clientWidth) return // hidden
-      pendingAnchor.current ??= topAnchor.current
-      setViewport((v) => (v.width === el.clientWidth && v.height === el.clientHeight ? v : { width: el.clientWidth, height: el.clientHeight }))
+      // Shown again at the size it had: nothing is laid out anew, so there's no spot to put back.
+      if (size.width === el.clientWidth && size.height === el.clientHeight) return
+      size = { width: el.clientWidth, height: el.clientHeight }
+      if (!pendingAnchor.current) pendingAnchor.current = resized.current = topAnchor.current
+      setViewport(size)
     })
     resize.observe(el)
     return () => {
@@ -160,8 +176,20 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
       }
     }
     if (a) scrollToAnchor(el, layout, a)
+    if (rebuilding.current) {
+      rebuilding.current = false
+      const short = a && layout.tops.length && (a.index >= layout.tops.length || el.scrollTop < layout.tops[a.index] + a.v * layout.heights[a.index] - a.py - 1)
+      lost.current = short ? { anchor: a!, top: el.scrollTop } : null
+    }
     update()
   }, [layout, update])
+
+  // A resize that left the layout as it was (only the height changed) has nothing to put back. Kept,
+  // the spot would send the view back there the next time the pages change.
+  useLayoutEffect(() => {
+    if (pendingAnchor.current === resized.current) pendingAnchor.current = null
+    resized.current = null
+  }, [viewport])
 
   // A zoom that left the layout as it was (already at 800%, the same fit) stays where it is, but
   // Fit page still brings the page's top into view. Runs after the effect above, so a real change
@@ -176,6 +204,10 @@ export const Viewer = forwardRef<ViewerHandle, Props>(function Viewer({ store, p
   const prevPages = useRef(pages)
   if (prevPages.current !== pages) {
     prevPages.current = pages
+    if (rebuilt && !pendingAnchor.current) {
+      rebuilding.current = true
+      pendingAnchor.current = lost.current?.anchor ?? topAnchor.current
+    }
     pendingAnchor.current ??= topAnchor.current
   }
 
