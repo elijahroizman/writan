@@ -86,7 +86,7 @@ Bug reports and ideas are welcome in [issues](https://github.com/elijahroizman/w
 
 - Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you open a pull request.
 - Build from source with the [development guide](./docs/internals/development.md).
-- AI agents must follow [AGENTS.md](./AGENTS.md), which lists the models allowed to open a pull request.
+- AI agents must also follow [AGENTS.md](./AGENTS.md).
 
 ## License
 
