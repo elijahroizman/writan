@@ -6,7 +6,7 @@ import type { PdfEngine } from './client'
 import { Cancelled, isCancelled, Priority } from './client'
 import type { PageOcrText } from '../ocr'
 import { fold } from '../ocr'
-import type { Annot, Bitmap, Box, PageInfo } from './protocol'
+import { formFieldsOf, type Annot, type Bitmap, type Box, type FormFieldState, type PageInfo } from './protocol'
 import { buildPageText, type PageText } from '../text/model'
 import { pdfDarkPage } from '../../../engine/pageColors'
 
@@ -57,6 +57,18 @@ class Lru<V> {
   get size() {
     return this.map.size
   }
+}
+
+/** Pages' form fields kept (see DocStore.formFields): about 120 bytes and the name for each field. */
+const FORM_MAX_PAGES = 4000
+const FORM_MAX_BYTES = 4 * 1024 * 1024
+/** Pages per request for form fields; the worker answers for fewer when they take long. */
+const FORM_BATCH = 256
+
+function estimateFormBytes(fields: FormFieldState[]): number {
+  let bytes = 64
+  for (const f of fields) bytes += 120 + f.group.length * 2
+  return bytes
 }
 
 const OCR_MAX_PAGES = 1000
@@ -111,6 +123,10 @@ export class DocStore {
   private text = new Lru<Promise<PageText>>(48, Infinity, (_, id) => this.textNow.delete(id))
   private textNow = new Map<string, PageText>()
   private annots = new Lru<Promise<Annot[]>>(48)
+  /** Each page's fillable form fields by key, with the page's rev they were read at. */
+  private forms = new Lru<{ rev: number; fields: FormFieldState[] }>(FORM_MAX_PAGES, FORM_MAX_BYTES)
+  /** Bumped when `forms` is cleared, so an answer asked for before then isn't kept. */
+  private formsGen = 0
   /** Text and annotation requests still running, by cache and id. */
   private jobs = new Map<Lru<Promise<unknown>>, Map<string, SharedJob>>()
   /** Text recognized on scanned pages, by `key:rotation`, bounded by page count and byte budget. */
@@ -213,6 +229,7 @@ export class DocStore {
       this.ocrFolded.clear()
       this.ocrRecognized.clear()
       this.annots.clear()
+      this.clearForms()
       this.thumbs.clear()
       this.revs.clear()
       this.ocrRevs.clear()
@@ -229,6 +246,7 @@ export class DocStore {
     this.ocrFolded.clear()
     this.ocrRecognized.clear()
     this.annots.clear()
+    this.clearForms()
     this.thumbs.clear()
     this.ocrRevs.clear()
     // Revs only go up, so pages that keep their key still redraw.
@@ -375,10 +393,59 @@ export class DocStore {
     return page && this.textNow.get(`${page.key}:${page.rotation}`)
   }
 
-  getAnnotations(index: number, signal?: AbortSignal): Promise<Annot[]> {
+  /** The page's annotations, asked for at `priority` unless another caller already asked. */
+  getAnnotations(index: number, signal?: AbortSignal, priority: number = Priority.text): Promise<Annot[]> {
     const page = this.pages[index]
     const id = `${page.key}:${page.rotation}:${this.rev(page.key)}`
-    return this.shared(this.annots, id, signal, (cancel) => this.engine.call('annotations', [page.key], { priority: Priority.text, signal: cancel }))
+    return this.shared(this.annots, id, signal, (cancel) => this.engine.call('annotations', [page.key], { priority, signal: cancel }))
+  }
+
+  /**
+   * The fillable form fields on the pages at `indices`, in that order. A page that changed since
+   * it was last read is read again: from its annotations when the page view is already reading
+   * them (a page just edited), otherwise in the worker, in short batches behind the drawing of
+   * the pages in view. The rest come from what's kept. Rejects when `signal` aborts.
+   */
+  async formFields(indices: number[], signal?: AbortSignal): Promise<FormFieldState[][]> {
+    const pages = indices.map((i) => this.pages[i])
+    const out: FormFieldState[][] = pages.map(() => [])
+    const gen = this.formsGen
+    const keep = (i: number, rev: number, fields: FormFieldState[]) => {
+      out[i] = fields
+      const key = pages[i].key
+      if (gen === this.formsGen && !this.destroyed) this.forms.set(String(key), { rev, fields }, estimateFormBytes(fields))
+    }
+    let todo: number[] = []
+    const reading: Promise<void>[] = []
+    pages.forEach((page, i) => {
+      if (!page) return
+      const rev = this.rev(page.key)
+      const kept = this.forms.get(String(page.key))
+      if (kept && kept.rev === rev) {
+        out[i] = kept.fields
+        return
+      }
+      const annots = this.annots.peek(`${page.key}:${page.rotation}:${rev}`)
+      if (!annots) return void todo.push(i)
+      reading.push(annots.then((list) => keep(i, rev, formFieldsOf(list)), () => void todo.push(i)))
+    })
+    await Promise.all(reading)
+    if (signal?.aborted) throw new Cancelled()
+    todo.sort((a, b) => a - b)
+    while (todo.length) {
+      const batch = todo.slice(0, FORM_BATCH)
+      const revs = batch.map((i) => this.rev(pages[i].key))
+      const got = await this.engine.call('formFields', [batch.map((i) => pages[i].key)], { priority: Priority.text, signal })
+      if (!got.length) throw new Error('No form fields came back')
+      got.forEach((fields, j) => keep(batch[j], revs[j], fields))
+      todo = todo.slice(got.length)
+    }
+    return out
+  }
+
+  private clearForms() {
+    this.forms.clear()
+    this.formsGen++
   }
 
   /** The freshest thumbnail we have for a page, even if it's from before a rotation. */
@@ -493,6 +560,7 @@ export class DocStore {
     this.ocrFolded.clear()
     this.ocrRecognized.clear()
     this.annots.clear()
+    this.clearForms()
     this.listeners.clear()
     this.revListeners.clear()
     this.keyListeners.clear()
