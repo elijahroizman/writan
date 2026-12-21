@@ -7,10 +7,12 @@ mod autofill;
 mod charts;
 mod collab;
 mod commands;
+pub(crate) mod filter;
 mod freeze;
 pub mod history;
 mod print;
 mod rules;
+mod sort;
 
 use std::collections::HashMap;
 
@@ -33,7 +35,9 @@ use crate::{format_of, CellFormat, Sheets};
 pub use charts::{ChartPatch, ChartView, PictureView, SeriesView};
 pub(crate) use commands::parse_typed_date;
 pub use commands::{ClipboardRange, FormatPatch};
+pub use filter::{Condition, FilterColumn, FilterItem, FilterView};
 pub use rules::{valid_table_name, TableView};
+pub use sort::{SortKey, SortPlan};
 
 /// A picked range: where it started and where it's been extended to.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default, Serialize)]
@@ -393,6 +397,9 @@ pub struct Grid {
     pub heights: Vec<(u32, f64)>,
     /// How many rows at the top and columns at the left are frozen.
     pub frozen: (u32, u32),
+    /// The sheet's filters: their header cells and rows.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<FilterView>,
     #[serde(skip)]
     pub(crate) col_axis: SparseAxis,
     #[serde(skip)]
@@ -1138,7 +1145,19 @@ impl SheetsView {
         let heights = normalize_custom_sizes(heights, rows);
         let col_axis = SparseAxis::from_sorted_unique(cols, default_width, &widths);
         let row_axis = SparseAxis::from_sorted_unique(rows, default_height, &heights);
-        Grid { rows, cols, content, default_width, default_height, widths, heights, frozen, col_axis, row_axis }
+        Grid {
+            rows,
+            cols,
+            content,
+            default_width,
+            default_height,
+            widths,
+            heights,
+            frozen,
+            filters: filter::views(&self.doc, s),
+            col_axis,
+            row_axis,
+        }
     }
 
     fn style_of(&mut self, f: &CellFormat) -> para::StyleId {
@@ -1197,6 +1216,10 @@ impl SheetsView {
                 items.push(Item::Line { x1: r(x), y1: r(y0), x2: r(x), y2: r(y1), color: "#e1e1e1".into(), w: 1.0, dash: "solid" });
             }
             for rr in r0..=r1 {
+                // Rows a filter hides would each draw the same line again.
+                if rr > r0 && rr < r1 && grid.height(rr) <= 0.0 {
+                    continue;
+                }
                 let y = grid.y(rr);
                 items.push(Item::Line { x1: r(x0), y1: r(y), x2: r(x1), y2: r(y), color: "#e1e1e1".into(), w: 1.0, dash: "solid" });
             }
@@ -1227,7 +1250,7 @@ impl SheetsView {
                 (at, row_ref, cell_ref)
             })
             .collect();
-        for row in s.rows[start..].iter().take_while(|row| row.index < r1) {
+        for row in s.rows[start..].iter().take_while(|row| row.index < r1).filter(|row| grid.height(row.index) > 0.0) {
             // Text running into the block from the cell to its left: start a column early.
             let lo = row.cells.partition_point(|c| c.col < c0);
             let from = lo.saturating_sub(1);
@@ -1241,6 +1264,9 @@ impl SheetsView {
             let mut blank = Vec::new();
             for range in rules.blank_ranges() {
                 for row in range.start.row.max(r0)..=range.end.row.min(r1.saturating_sub(1)) {
+                    if grid.height(row) <= 0.0 {
+                        continue;
+                    }
                     for col in range.start.col.max(c0)..=range.end.col.min(c1.saturating_sub(1)) {
                         let at = CellRef::new(row, col);
                         if !have.contains(&at) {

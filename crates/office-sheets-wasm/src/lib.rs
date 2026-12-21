@@ -6,7 +6,7 @@ use office_core::model::ChartKind;
 use office_core::model::{CellRef, Kind, Range};
 use office_sheets::eval::DateOrder;
 use office_sheets::rules::{RuleSpec, ValidationSpec};
-use office_sheets::view::{ChartPatch, FormatPatch, SheetsView};
+use office_sheets::view::{ChartPatch, Condition, FormatPatch, SheetsView, SortKey};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
 
@@ -37,17 +37,19 @@ impl R {
     }
 }
 
+/// `visible` in `Clear` and `Format` leaves the rows a filter hides as they are.
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Cmd {
     Select { sheet: usize, anchor: (u32, u32), focus: (u32, u32) },
     Input { sheet: usize, row: u32, col: u32, text: String },
-    Clear { sheet: usize, range: R },
+    Clear { sheet: usize, range: R, visible: Option<bool> },
     Cut { sheet: usize, range: R, move_id: String },
-    Format { sheet: usize, range: R, patch: FormatPatch },
+    Format { sheet: usize, range: R, patch: FormatPatch, visible: Option<bool> },
     ColumnWidth { sheet: usize, col: u32, px: Option<f64> },
     RowHeight { sheet: usize, row: u32, px: Option<f64> },
     ShiftRows { sheet: usize, at: u32, n: i64 },
+    DeleteVisibleRows { sheet: usize, from: u32, to: u32 },
     ShiftCols { sheet: usize, at: u32, n: i64 },
     Freeze { sheet: usize, rows: u32, cols: u32 },
     SheetSize { sheet: usize, rows: u32, cols: u32 },
@@ -73,6 +75,11 @@ enum Cmd {
     DeleteConditional { sheet: usize, id: String },
     SetValidation { sheet: usize, range: R, rule: ValidationSpec },
     ClearValidation { sheet: usize, range: R },
+    Sort { sheet: usize, range: R, keys: Vec<SortKey>, header: Option<bool> },
+    ToggleFilter { sheet: usize, range: R },
+    SetFilter { sheet: usize, row: u32, col: u32, off: Option<Vec<String>>, condition: Option<Condition> },
+    ClearFilter { sheet: usize, row: u32, col: u32 },
+    ReapplyFilter { sheet: usize, row: u32, col: u32 },
     CreateTable { sheet: usize, range: R },
     RenameTable { name: String, to: String },
 }
@@ -242,6 +249,21 @@ impl SheetsDoc {
         json(&self.view.check_cells(sheet, limit))
     }
 
+    /// What the filter menu shows for a header cell (see `FilterColumn`), or `null` if it has none.
+    #[wasm_bindgen(js_name = filterColumn)]
+    pub fn filter_column(&self, sheet: usize, row: u32, col: u32) -> String {
+        json(&self.view.filter_column(sheet, CellRef::new(row, col)))
+    }
+
+    /// What sorting a range would sort: `{ range, header, columns }`, or `{ error }`.
+    #[wasm_bindgen(js_name = sortPlan)]
+    pub fn sort_plan(&self, sheet: usize, r0: u32, c0: u32, r1: u32, c1: u32) -> String {
+        match self.view.sort_plan(sheet, cells(r0, c0, r1, c1)) {
+            Ok(plan) => json(&plan),
+            Err(e) => json(&serde_json::json!({ "error": e })),
+        }
+    }
+
     /// Why typing `text` into a cell would be refused by its data validation, as
     /// `{ style, title, message }`, or `null` when it's taken.
     pub fn validate(&self, sheet: usize, row: u32, col: u32, text: &str) -> String {
@@ -305,12 +327,15 @@ impl SheetsDoc {
         match cmd {
             Cmd::Select { sheet, anchor, focus } => v.select(sheet, anchor, focus),
             Cmd::Input { sheet, row, col, text } => v.set_input(sheet, CellRef::new(row, col), &text),
-            Cmd::Clear { sheet, range } => v.clear(sheet, range.range()),
+            Cmd::Clear { sheet, range, visible: Some(true) } => v.clear_visible(sheet, range.range()),
+            Cmd::Clear { sheet, range, .. } => v.clear(sheet, range.range()),
             Cmd::Cut { sheet, range, move_id } => v.cut(sheet, range.range(), move_id),
-            Cmd::Format { sheet, range, patch } => v.format(sheet, range.range(), &patch),
+            Cmd::Format { sheet, range, patch, visible: Some(true) } => v.format_visible(sheet, range.range(), &patch),
+            Cmd::Format { sheet, range, patch, .. } => v.format(sheet, range.range(), &patch),
             Cmd::ColumnWidth { sheet, col, px } => v.set_column_width(sheet, col, px),
             Cmd::RowHeight { sheet, row, px } => v.set_row_height(sheet, row, px),
             Cmd::ShiftRows { sheet, at, n } => v.shift_rows(sheet, at, n),
+            Cmd::DeleteVisibleRows { sheet, from, to } => v.delete_visible_rows(sheet, from..=to),
             Cmd::ShiftCols { sheet, at, n } => v.shift_cols(sheet, at, n),
             Cmd::Freeze { sheet, rows, cols } => out = refused(v.freeze(sheet, rows, cols)),
             Cmd::SheetSize { sheet, rows, cols } => v.set_sheet_size(sheet, rows, cols),
@@ -353,6 +378,13 @@ impl SheetsDoc {
             Cmd::DeleteConditional { sheet, id } => out = refused(v.delete_conditional(sheet, &id)),
             Cmd::SetValidation { sheet, range, rule } => out = refused(v.set_validation(sheet, range.range(), &rule)),
             Cmd::ClearValidation { sheet, range } => out = refused(v.clear_validation(sheet, range.range())),
+            Cmd::Sort { sheet, range, keys, header } => out = refused(v.sort(sheet, range.range(), &keys, header)),
+            Cmd::ToggleFilter { sheet, range } => out = refused(v.toggle_filter(sheet, range.range())),
+            Cmd::SetFilter { sheet, row, col, off, condition } => {
+                out = refused(v.set_filter(sheet, CellRef::new(row, col), &off.unwrap_or_default(), condition.as_ref()))
+            }
+            Cmd::ClearFilter { sheet, row, col } => out = refused(v.clear_filter(sheet, CellRef::new(row, col))),
+            Cmd::ReapplyFilter { sheet, row, col } => out = refused(v.reapply_filter(sheet, CellRef::new(row, col))),
             Cmd::CreateTable { sheet, range } => {
                 out = match v.create_table(sheet, range.range()) {
                     Ok(name) => serde_json::json!({ "name": name }),

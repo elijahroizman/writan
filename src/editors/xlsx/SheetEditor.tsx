@@ -39,7 +39,7 @@ import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, ColorField, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
-import type { ChartKind, ChartView } from '../../engine/sheets/engine'
+import type { ChartKind, ChartView, SortPlan } from '../../engine/sheets/engine'
 import { columnName, SheetsEngine } from '../../engine/sheets/engine'
 import { a1, callAt, canPointAt, nameAt, quoteSheet, REF_COLORS, refsIn } from '../../engine/sheets/formula'
 import type { SheetFunction } from '../../engine/sheets/functions'
@@ -51,6 +51,7 @@ import { useFieldSpelling } from '../../lib/fieldSpelling'
 import { usePinchZoom } from '../../lib/pinch'
 import { FormulaHelp } from './FormulaHelp'
 import { ConditionalSection, TableSection, ValidationSection } from './RulesPanel'
+import { FilterMenu, SortDialog, SortFilterSection, type SortFilterActions } from './SortFilter'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady } from '../../lib/analytics/documents'
 import { registerOpenWorkbook, updateOpenWorkbookMeta } from '../../links/excelLinks'
@@ -160,6 +161,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   const draft = useRef<{ text: string; original: string; sheet: number; row: number; col: number } | null>(null)
   const [zoom, setZoom] = useState(1)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
+  const [filterMenu, setFilterMenu] = useState<{ row: number; col: number; anchor: { x: number; y: number } } | null>(null)
+  const [sortPlan, setSortPlan] = useState<{ plan: SortPlan; col: number } | null>(null)
   const [renamingSheet, setRenamingSheet] = useState<number | null>(null)
   const restoreSheetFocus = useRef<number | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
@@ -261,7 +264,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     [engine],
   )
   const format = useCallback(
-    (patch: Record<string, unknown>) => run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, patch }),
+    (patch: Record<string, unknown>) => run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch }),
     [engine, run],
   )
 
@@ -273,7 +276,10 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     draft.current = null
     setEditing(null)
     pointer.current = null
-    const next: [number, number] = move === 'down' ? [r + 1, c] : move === 'up' ? [Math.max(0, r - 1), c] : move === 'right' ? [r, c + 1] : move === 'left' ? [r, Math.max(0, c - 1)] : [r, c]
+    // On to the next cell that shows, past hidden rows and columns.
+    const g = engine.geometryOf(targetSheet)
+    const next: [number, number] =
+      move === 'down' ? [g.shownRow(r + 1, 1) ?? r, c] : move === 'up' ? [g.shownRow(r - 1, -1) ?? r, c] : move === 'right' ? [r, g.shownCol(c + 1, 1) ?? c] : move === 'left' ? [r, g.shownCol(c - 1, -1) ?? c] : [r, c]
     const put = () => {
       engine.run({ cmd: 'input', sheet: targetSheet, row: r, col: c, text })
       // Back on the cell's sheet, if a reference took the view to another.
@@ -531,9 +537,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         replace: () => setFindOpen('replace'),
         zoom: (dir) => zoomStep(dir),
         actions: {
-          'text.bold': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, patch: { bold: !engine.cell?.bold } }),
-          'text.italic': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, patch: { italic: !engine.cell?.italic } }),
-          'text.underline': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, patch: { underline: !engine.cell?.underline } }),
+          'text.bold': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { bold: !engine.cell?.bold } }),
+          'text.italic': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { italic: !engine.cell?.italic } }),
+          'text.underline': () => void engine.run({ cmd: 'format', sheet: engine.state.sheet, range: engine.range, visible: true, patch: { underline: !engine.cell?.underline } }),
         },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -558,6 +564,36 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         { label: 'Delete sheet', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, disabled: engine.sheets.length <= 1, onSelect: () => run({ cmd: 'deleteSheet', sheet: index }) },
       ],
     })
+
+  // ── Sort and filter
+  /** Runs a command that can refuse, and says why if it does. */
+  const tell = (title: string, cmd: Record<string, unknown> & { cmd: string }) => {
+    const out = run<{ error?: string } | null>(cmd)
+    if (out?.error) void showDialog({ kind: 'info', title, message: out.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+  }
+  const focusCells = () => gridRef.current?.querySelector<HTMLElement>('.sg-input')?.focus({ preventScroll: true })
+  const sortFilter: SortFilterActions = {
+    sort: (keys, { header, row }: { header?: boolean; row?: number } = {}) => {
+      const { r0, r1, c0, c1 } = engine.range
+      const inside = keys.every((k) => k.col >= c0 && k.col <= c1)
+      const range = row !== undefined ? { r0: row, c0: keys[0].col, r1: row, c1: keys[0].col } : inside ? { r0, c0, r1, c1 } : { r0, c0: keys[0].col, r1, c1: keys[0].col }
+      tell('Can’t sort these cells', { cmd: 'sort', sheet: engine.state.sheet, range, keys, header: header ?? null })
+    },
+    openSort: () => {
+      flushDraft()
+      const plan = engine.sortPlan()
+      if ('error' in plan) void showDialog({ kind: 'info', title: 'Can’t sort these cells', message: plan.error, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+      else setSortPlan({ plan, col: engine.state.anchor[1] })
+    },
+    toggleFilter: () => tell('Can’t filter these cells', { cmd: 'toggleFilter', sheet: engine.state.sheet, range: engine.range }),
+    clearFilter: (row, col) => tell('Can’t clear the filter', { cmd: 'clearFilter', sheet: engine.state.sheet, row, col }),
+    reapplyFilter: (row, col) => tell('Can’t filter again', { cmd: 'reapplyFilter', sheet: engine.state.sheet, row, col }),
+    setFilter: (row, col, off, condition) => tell('Can’t filter this column', { cmd: 'setFilter', sheet: engine.state.sheet, row, col, off, condition }),
+  }
+  const openFilter = (row: number, col: number, button: DOMRect) => {
+    flushDraft()
+    setFilterMenu({ row, col, anchor: { x: button.left, y: button.bottom + 4 } })
+  }
 
   /** Freezes the first `rows` rows and `cols` columns, or says why that wouldn't work. */
   const freeze = (rows: number, cols: number) => {
@@ -602,7 +638,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       items: [
         { label: 'Insert row above', icon: <ArrowUpToLine size={14} />, onSelect: () => run({ cmd: 'shiftRows', sheet, at: range.r0, n: 1 }) },
         { label: 'Insert column left', icon: <ArrowLeftToLine size={14} />, onSelect: () => run({ cmd: 'shiftCols', sheet, at: range.c0, n: 1 }) },
-        { label: 'Delete rows', icon: <Minus size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'shiftRows', sheet, at: range.r0, n: -(range.r1 - range.r0 + 1) }) },
+        { label: 'Delete rows', icon: <Minus size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'deleteVisibleRows', sheet, from: range.r0, to: range.r1 }) },
         { label: 'Delete columns', icon: <Minus size={14} />, onSelect: () => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -(range.c1 - range.c0 + 1) }) },
         { label: cell?.merged ? 'Unmerge' : 'Merge cells', icon: <Merge size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'merge', sheet, range }) },
         ...(engine.state.csv ? [] : [isFrozen() ? { label: 'Unfreeze panes', icon: <Snowflake size={14} />, onSelect: () => freeze(0, 0) } : { ...freezeItem(), icon: <Snowflake size={14} /> }]),
@@ -616,7 +652,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             if (name) showPartHistory(tab.id, { kind: 'range', sheet: name, ...range })
           },
         },
-        { label: 'Clear', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => run({ cmd: 'clear', sheet, range }) },
+        { label: 'Clear', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, onSelect: () => run({ cmd: 'clear', sheet, range, visible: true }) },
       ],
     })
   }
@@ -632,6 +668,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     chartMenu,
     chartTypeMenu,
     freezeMenu,
+    sortFilter,
+    openFilter,
     openSheet,
     sheetMenu,
     finishSheetRename,
@@ -649,6 +687,8 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     chartMenu,
     chartTypeMenu,
     freezeMenu,
+    sortFilter,
+    openFilter,
     openSheet,
     sheetMenu,
     finishSheetRename,
@@ -669,6 +709,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         onKeyDown: (e: React.KeyboardEvent) => actionsRef.current.editorHooks.onKeyDown(e),
       } satisfies EditorHooks,
       onChartMenu: (index: number, x: number, y: number) => actionsRef.current.chartMenu(index, x, y),
+      onFilter: (row: number, col: number, button: DOMRect) => actionsRef.current.openFilter(row, col, button),
     }),
     [],
   )
@@ -710,6 +751,14 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
           ],
         }),
       onChartChange: (patch: Record<string, unknown>) => actionsRef.current.setChart(patch),
+      sortFilter: {
+        sort: (keys, how) => actionsRef.current.sortFilter.sort(keys, how),
+        openSort: () => actionsRef.current.sortFilter.openSort(),
+        toggleFilter: () => actionsRef.current.sortFilter.toggleFilter(),
+        clearFilter: (row, col) => actionsRef.current.sortFilter.clearFilter(row, col),
+        reapplyFilter: (row, col) => actionsRef.current.sortFilter.reapplyFilter(row, col),
+        setFilter: (row, col, off, condition) => actionsRef.current.sortFilter.setFilter(row, col, off, condition),
+      } satisfies SortFilterActions,
     }),
     [format, run],
   )
@@ -754,6 +803,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             onRun={stableInspector.onRun}
             onOpenChartTypeMenu={stableInspector.onOpenChartTypeMenu}
             onOpenFreezeMenu={stableInspector.onOpenFreezeMenu}
+            sortFilter={stableInspector.sortFilter}
             onOpenBordersMenu={stableInspector.onOpenBordersMenu}
           />
         )
@@ -788,6 +838,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             selectedChart={chartSel}
             onSelectChart={setChartSel}
             onChartMenu={stableGrid.onChartMenu}
+            onFilter={stableGrid.onFilter}
             workbookSource={workbookSource}
           />
         </div>
@@ -812,6 +863,35 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         placeholder="Find in cells"
       />
       <SheetCanvasBar engine={engine} zoom={zoom} onRun={run} onZoomStep={stableZoomStep} />
+      {filterMenu && (
+        <FilterMenu
+          key={`${filterMenu.row},${filterMenu.col}`}
+          engine={engine}
+          row={filterMenu.row}
+          col={filterMenu.col}
+          anchor={filterMenu.anchor}
+          actions={stableInspector.sortFilter}
+          onClose={() => {
+            setFilterMenu(null)
+            focusCells()
+          }}
+        />
+      )}
+      {sortPlan && (
+        <SortDialog
+          plan={sortPlan.plan}
+          col={sortPlan.col}
+          onClose={() => {
+            setSortPlan(null)
+            focusCells()
+          }}
+          onSort={(keys, header) => {
+            setSortPlan(null)
+            focusCells()
+            sortFilter.sort(keys, { header })
+          }}
+        />
+      )}
       {menu && <PopoverMenu anchor={menu} items={menu.items} onClose={() => setMenu(null)} />}
       {editing !== null && active && editorEl.current?.isConnected && (suggestions.length > 0 || callFn) && (
         <FormulaHelp
@@ -1045,6 +1125,7 @@ const SheetInspector = memo(function SheetInspector({
   onRun,
   onOpenChartTypeMenu,
   onOpenFreezeMenu,
+  sortFilter,
   onOpenBordersMenu,
 }: {
   engine: SheetsEngine
@@ -1054,6 +1135,7 @@ const SheetInspector = memo(function SheetInspector({
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
   onOpenChartTypeMenu: (x: number, y: number) => void
   onOpenFreezeMenu: (x: number, y: number) => void
+  sortFilter: SortFilterActions
   onOpenBordersMenu: (x: number, y: number) => void
 }) {
   const csv = useEngineSelector(engine, (e) => e.state.csv, false)
@@ -1067,6 +1149,7 @@ const SheetInspector = memo(function SheetInspector({
           </CellNumberFormatSection>
         ),
         alignment: <CellAlignSection engine={engine} onFormat={onFormat} onRun={onRun} onOpenBordersMenu={onOpenBordersMenu} />,
+        'sort-filter': <SortFilterSection engine={engine} actions={sortFilter} />,
         chart: (
           <Section title="Chart">
             <ActGrid columns={1}>
@@ -1311,7 +1394,7 @@ const DeleteLinesActs = memo(function DeleteLinesActs({ engine, onRun }: { engin
   )
   return (
     <>
-      <Act icon={<Minus size={15} />} label={manyRows ? 'Delete rows' : 'Delete row'} onClick={() => { const r = engine.range; onRun({ cmd: 'shiftRows', sheet: engine.state.sheet, at: r.r0, n: -(r.r1 - r.r0 + 1) }) }} />
+      <Act icon={<Minus size={15} />} label={manyRows ? 'Delete rows' : 'Delete row'} onClick={() => { const r = engine.range; onRun({ cmd: 'deleteVisibleRows', sheet: engine.state.sheet, from: r.r0, to: r.r1 }) }} />
       <Act icon={<Minus size={15} />} label={manyCols ? 'Delete columns' : 'Delete column'} onClick={() => { const r = engine.range; onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: r.c0, n: -(r.c1 - r.c0 + 1) }) }} />
     </>
   )
