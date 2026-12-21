@@ -131,6 +131,12 @@ try {
   check('a sheet chart keeps its white', (await view.locator('.sg-chart-svg rect').first().getAttribute('fill')) === '#fff')
   await page.screenshot({ path: join(TMP, 'dark-pages-sheets.png') })
 
+  const sheetText = await view.locator('.sg-cells span').first().elementHandle()
+  await page.getByRole('button', { name: 'Real page colors' }).click()
+  check('the sheet restores its pale fill', (await view.locator('.sg-cells').innerHTML()).includes('#fce4d6'))
+  await page.getByRole('button', { name: 'Dark pages' }).click()
+  check('the sheet remaps its fills and retains the text', !(await view.locator('.sg-cells').innerHTML()).includes('#fce4d6') && await sheetText.evaluate((el) => el.isConnected))
+
   // ── PDF: the worker turns the pixels over, but not the picture's.
   await open(page, sample('pdf'))
   await view.locator('.page[data-loaded=true] canvas.page-base').first().waitFor({ timeout: 20000 })

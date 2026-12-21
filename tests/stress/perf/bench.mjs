@@ -1873,15 +1873,50 @@ try {
       const st = e.state
       const g = e.geometryOf(st.sheet)
       const nextTick = () => new Promise((r) => setTimeout(r, 0))
+      // Time the styled sheet through the grid commit and layout. The synchronous
+      // command alone ends before React has painted the changed cell.
+      const cells = document.querySelector('.view[data-active="true"] .sg-cells')
+      const painted = (expected) => new Promise((resolve, reject) => {
+        const observer = new MutationObserver(() => {
+          if (!cells.textContent.includes(expected)) return
+          observer.disconnect()
+          clearTimeout(timeout)
+          cells.getBoundingClientRect()
+          resolve(performance.now())
+        })
+        const timeout = setTimeout(() => {
+          observer.disconnect()
+          reject(Error(`Grid did not paint ${expected}`))
+        }, 5000)
+        observer.observe(cells, { childList: true, characterData: true, subtree: true })
+      })
+      const edits = []
       const typingPhase = await probe.measure(async () => {
         const runs = []
         for (let i = 0; i < 30; i++) {
+          const commit = excel && painted(`Note ${i}`)
           const t = performance.now()
           e.run({ cmd: 'input', sheet: st.sheet, row: st.focus[0], col: st.focus[1], text: excel ? `Note ${i}` : '1' })
           runs.push(performance.now() - t)
+          if (commit) edits.push((await commit) - t)
           await nextTick()
         }
         return runs.sort((a, b) => a - b)
+      })
+      // Move past the buffer on every step. Wait for a new order number near
+      // the bottom of the viewport before starting the next scroll.
+      const rapid = excel && await probe.measure(async () => {
+        const box = cells.closest('.sg-scroller')
+        const times = []
+        for (let row = 32; row <= 384; row += 32) {
+          const top = g.y(row)
+          const last = g.rowAt(top + box.clientHeight)
+          const commit = painted(`SO-${String(last).padStart(6, '0')}`)
+          const t = performance.now()
+          box.scrollTop = top
+          times.push((await commit) - t)
+        }
+        return times.sort((a, b) => a - b)
       })
       const scrollPhase = await probe.measure(async () => {
         const box = document.querySelector('.view[data-active="true"] .sg-scroller')
@@ -1894,6 +1929,10 @@ try {
       const savePhase = await probe.measure(() => e.save())
       const runs = typingPhase.result
       return {
+        ...(excel && {
+          editPaintMs: edits.sort((a, b) => a - b)[Math.floor(edits.length / 2)],
+          scrollPaintMs: rapid.result[Math.floor(rapid.result.length / 2)],
+        }),
         rows: g.info.rows,
         cols: g.info.cols,
         medianKeyMs: runs[Math.floor(runs.length / 2)],
@@ -1904,6 +1943,7 @@ try {
         savedBytes: savePhase.result.byteLength,
         heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
         phases: {
+          ...(excel && { rapidScroll: rapid.mainThread }),
           typing: typingPhase.mainThread,
           scroll: scrollPhase.mainThread,
           save: savePhase.mainThread,

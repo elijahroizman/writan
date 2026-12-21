@@ -81,6 +81,49 @@ fn export_markdown_bounds_all_visible_rectangles() {
 }
 
 #[test]
+fn grid_measures_only_text_that_needs_an_advance() {
+    use office_engine::measure::{Font, Metrics};
+
+    #[derive(Default)]
+    struct Host(Vec<String>);
+    impl Measurer for Host {
+        fn width(&mut self, font: &Font, text: &str) -> f64 {
+            self.0.push(text.to_owned());
+            FixedMeasurer::default().width(font, text)
+        }
+
+        fn metrics(&mut self, font: &Font) -> Metrics {
+            FixedMeasurer::default().metrics(font)
+        }
+    }
+
+    let mut view = SheetsView::blank(Kind::Sheets);
+    for (row, text) in ["left", "a long label that spills", "123456789", "center", "right", "wrap these words"].iter().enumerate() {
+        view.set_input(0, CellRef::new(row as u32, 0), text);
+    }
+    view.set_column_width(0, 0, Some(42.0));
+    for (row, align) in [(3, Some("center")), (4, Some("right")), (5, None)] {
+        let at = CellRef::new(row, 0);
+        view.format(
+            0,
+            Range { start: at, end: at },
+            &FormatPatch { align: align.map(str::to_owned), wrap: Some(row == 5), ..Default::default() },
+        );
+    }
+
+    let mut host = Host::default();
+    let json = view.paint_grid(&mut host, 0, 0..6, 0..4, "s");
+    let measured = |text: &str| host.0.iter().any(|t| t == text);
+    assert!(!measured("left") && !measured("a long label that spills") && !measured("wrap these words"), "{:?}", host.0);
+    assert!(measured("123456789") && measured("center") && measured("right"));
+    assert!(json.contains("###"));
+    let display = view.paint(&mut host, 0, 0, 6, 0, 4);
+    assert!(host.0.iter().any(|s| s == "left"));
+    assert!(display.items.iter().any(|item| matches!(item, Item::Group { items, .. }
+        if matches!(items.as_slice(), [Item::Text { text, w, .. }] if text == "left" && *w > 0.0))));
+}
+
+#[test]
 fn csv_opens_draws_edits_and_saves() {
     let mut host = FixedMeasurer::default();
     let mut v = SheetsView::open(b"name,qty\nApple,3\nPear,4\n", "fruit.csv").unwrap();
