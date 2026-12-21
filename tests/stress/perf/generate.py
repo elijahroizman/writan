@@ -2033,6 +2033,129 @@ def build_jpeg_album():
     return pdf_pages(objs, pages)
 
 
+def build_form_pdf(num_pages=80, filled_pages=50):
+    # An 80-page application form for counting and filling fields. Each page has six text fields,
+    # a check box, a combo box and a list box, which the Form section counts, and a push button and
+    # a read-only field, which it doesn't. One "applicant" field has a widget on every page and
+    # counts once. Links, highlights, notes, squares and ink sit beside the fields. The first
+    # `filled_pages` pages are filled in. The rest are empty and add a group of three radio
+    # buttons, whose unpicked buttons Next empty stops at. The last page has a signature field.
+    # The Form section reads "451 of 751 filled".
+    objs = [None, None, None]
+    objs[2] = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+
+    def add(body):
+        objs.append(body if isinstance(body, bytes) else body.encode("latin-1"))
+        return len(objs)
+
+    def stream(content):
+        data = content.encode("latin-1")
+        return b"<< /Length %d >>\nstream\n" % len(data) + data + b"\nendstream"
+
+    box_off = add(stream("0.5 w 1 1 16 16 re S"))
+    box_on = add(stream("0.5 w 1 1 16 16 re S 4 4 m 14 14 l 14 4 m 4 14 l S"))
+    dot_on = add(stream("0.5 w 9 9 7 0 360 re S 6 6 6 6 re f"))
+    applicant = add("")  # filled in once its widgets exist
+    fields = [applicant]
+    applicant_kids = []
+    page_nums = []
+    states = ["Alberta", "British Columbia", "Manitoba", "Ontario", "Quebec"]
+    tags = ["Urgent", "Review", "Archive", "Follow up"]
+    for p in range(1, num_pages + 1):
+        filled = p <= filled_pages
+        content = add(stream(
+            f"BT /F1 16 Tf 48 744 Td (Application form, page {p} of {num_pages}) Tj ET\n"
+            + "".join(f"BT /F1 10 Tf 48 {700 - k * 34} Td (Answer {k + 1}) Tj ET\n" for k in range(6))
+            + f"BT /F1 9 Tf 48 60 Td (See https://example.com/form/{p} and the notes beside each field.) Tj ET"
+        ))
+        page = add("")
+        page_nums.append(page)
+        annots = []
+        ref = f"/P {page} 0 R"
+        kid = add(f"<< /Type /Annot /Subtype /Widget /Parent {applicant} 0 R /Rect [360 740 560 760] {ref} /F 4 >>")
+        applicant_kids.append(kid)
+        annots.append(kid)
+        for k in range(6):
+            value = f"Answer {k + 1} on page {p}" if filled else ""
+            n = add(f"<< /Type /Annot /Subtype /Widget /FT /Tx /T (p{p}.answer{k}) /V ({value}) /DA (/F1 10 Tf 0 g) "
+                    f"/Rect [140 {694 - k * 34} 420 {714 - k * 34}] {ref} /F 4 >>")
+            fields.append(n)
+            annots.append(n)
+        on = "/Yes" if filled else "/Off"
+        n = add(f"<< /Type /Annot /Subtype /Widget /FT /Btn /T (p{p}.agree) /V {on} /AS {on} "
+                f"/AP << /N << /Yes {box_on} 0 R /Off {box_off} 0 R >> >> /Rect [440 694 458 712] {ref} /F 4 >>")
+        fields.append(n)
+        annots.append(n)
+        if not filled:
+            radio = add("")
+            fields.append(radio)
+            kids = []
+            for c, name in enumerate(("A", "B", "C")):
+                state = "/Off"
+                kid_num = add(f"<< /Type /Annot /Subtype /Widget /Parent {radio} 0 R /AS {state} "
+                              f"/AP << /N << /{name} {dot_on} 0 R /Off {box_off} 0 R >> >> "
+                              f"/Rect [{440 + c * 24} 660 {458 + c * 24} 678] {ref} /F 4 >>")
+                kids.append(kid_num)
+                annots.append(kid_num)
+            objs[radio - 1] = (f"<< /FT /Btn /Ff 49152 /T (p{p}.choice) /V /Off "
+                               f"/Kids [{' '.join(f'{k} 0 R' for k in kids)}] >>").encode("latin-1")
+        opts = " ".join(f"({s})" for s in states)
+        value = f"/V ({states[p % len(states)]}) " if filled else ""
+        n = add(f"<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (p{p}.province) {value}/Opt [{opts}] "
+                f"/DA (/F1 10 Tf 0 g) /Rect [440 620 560 640] {ref} /F 4 >>")
+        fields.append(n)
+        annots.append(n)
+        opts = " ".join(f"({s})" for s in tags)
+        value = f"/V ({tags[p % len(tags)]}) " if filled else ""
+        n = add(f"<< /Type /Annot /Subtype /Widget /FT /Ch /T (p{p}.tags) {value}/Opt [{opts}] "
+                f"/DA (/F1 10 Tf 0 g) /Rect [440 540 560 610] {ref} /F 4 >>")
+        fields.append(n)
+        annots.append(n)
+        n = add(f"<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (p{p}.reset) /Rect [440 500 520 520] {ref} /F 4 >>")
+        fields.append(n)
+        annots.append(n)
+        n = add(f"<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 1 /T (p{p}.reference) /V () /DA (/F1 10 Tf 0 g) "
+                f"/Rect [140 470 420 490] {ref} /F 4 >>")
+        fields.append(n)
+        annots.append(n)
+        if p == num_pages:
+            n = add(f"<< /Type /Annot /Subtype /Widget /FT /Sig /T (signature) /Rect [140 400 420 450] {ref} /F 4 >>")
+            fields.append(n)
+            annots.append(n)
+        for k in range(3):
+            annots.append(add(f"<< /Type /Annot /Subtype /Link /Rect [{48 + k * 120} 56 {160 + k * 120} 70] /Border [0 0 0] "
+                              f"/A << /S /URI /URI (https://example.com/form/{p}/{k}) >> >>"))
+        for k in range(2):
+            y = 700 - k * 34
+            annots.append(add(f"<< /Type /Annot /Subtype /Highlight /Rect [46 {y - 2} 110 {y + 12}] /C [1 1 0] /F 4 "
+                              f"/QuadPoints [46 {y + 12} 110 {y + 12} 46 {y - 2} 110 {y - 2}] /Contents (Check answer {k + 1}) >>"))
+        annots.append(add(f"<< /Type /Annot /Subtype /Text /Rect [570 740 590 760] /Contents (Note for page {p}) /F 4 /Open false >>"))
+        annots.append(add(f"<< /Type /Annot /Subtype /Square /Rect [36 30 576 780] /C [0.8 0.8 0.8] /F 4 >>"))
+        annots.append(add(f"<< /Type /Annot /Subtype /Ink /Rect [430 420 560 460] /C [0 0 1] /F 4 "
+                          f"/InkList [[432 430 470 455 510 425 558 450]] >>"))
+        objs[page - 1] = (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> "
+                          f"/Contents {content} 0 R /Annots [{' '.join(f'{a} 0 R' for a in annots)}] >>").encode("latin-1")
+    objs[applicant - 1] = (f"<< /FT /Tx /T (applicant) /V (Jordan Rivera) /DA (/F1 10 Tf 0 g) "
+                           f"/Kids [{' '.join(f'{k} 0 R' for k in applicant_kids)}] >>").encode("latin-1")
+    objs[0] = (f"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{' '.join(f'{n} 0 R' for n in fields)}] "
+               f"/NeedAppearances true /DA (/F1 10 Tf 0 g) /DR << /Font << /F1 3 0 R >> >> >> >>").encode("latin-1")
+    kids = " ".join(f"{n} 0 R" for n in page_nums)
+    objs[1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_nums)} >>".encode("ascii")
+    body = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for i, o in enumerate(objs, 1):
+        offsets.append(len(body))
+        body += f"{i} 0 obj\n".encode("ascii") + o + b"\nendobj\n"
+    xref_pos = len(body)
+    body += f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii")
+    for off in offsets:
+        body += f"{off:010d} 00000 n \n".encode("ascii")
+    body += f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
+    return bytes(body)
+
+
+with open(os.path.join(out, "form-document.pdf"), "wb") as f:
+    f.write(build_form_pdf())
 with open(os.path.join(out, "dense-grid.pdf"), "wb") as f:
     f.write(build_dense_grid())
 with open(os.path.join(out, "jpeg-album.pdf"), "wb") as f:

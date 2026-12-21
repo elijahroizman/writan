@@ -1343,6 +1343,69 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, recovery: recoveryMT })
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, ...stats, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pdf-form') {
+    // Opens an 80-page form whose pages also hold links, highlights, notes and ink, and times the
+    // Form section's "filled" count, Next empty, and the recount after filling that field in.
+    // Counts the requests the PDF worker gets while it counts.
+    const file = target ?? `${root}generated/form-document.pdf`
+    const count = (filled) => `${filled} of 751 filled`
+    await page.evaluate(() => {
+      const s = window.__workspace.useWorkspace.getState()
+      if (!s.rightOpen.pdf) s.toggleRight('pdf')
+      const requests = {}
+      const post = Worker.prototype.postMessage
+      Worker.prototype.postMessage = function (msg, ...rest) {
+        if (msg && typeof msg === 'object' && typeof msg.method === 'string') requests[msg.method] = (requests[msg.method] ?? 0) + 1
+        return post.call(this, msg, ...rest)
+      }
+      // When the count first reads each value, and when a field was last left.
+      const seen = {}
+      const watch = () => {
+        const text = document.querySelector('.view[data-active="true"] .block-count')?.textContent
+        if (text && seen[text] === undefined) seen[text] = { at: performance.now(), requests: { ...requests } }
+      }
+      new MutationObserver(watch).observe(document, { childList: true, subtree: true, characterData: true })
+      document.addEventListener('blur', (e) => { if (e.target?.classList?.contains('form-field')) window.__fieldLeftAt = performance.now() }, true)
+      window.__pdfForm = { requests, seen }
+    })
+    await resetProbe(page)
+    const opened = await page.evaluate((path) => {
+      window.__pdfForm.openedAt = performance.now()
+      void window.__workspace.useWorkspace.getState().openPaths([path])
+      return window.__pdfForm.openedAt
+    }, file)
+    await page.waitForSelector('.view[data-active="true"] .page[data-page-number="1"][data-loaded="true"] canvas.page-base', { timeout: 60000 })
+    const firstPaintMs = await page.evaluate((t) => performance.now() - t, opened)
+    await page.waitForFunction((text) => window.__pdfForm.seen[text], count(451), { timeout: 60000 })
+    const ready = await page.evaluate((text) => window.__pdfForm.seen[text], count(451))
+    const formReadyMs = ready.at - opened
+    const formRequests = (ready.requests.annotations ?? 0) + (ready.requests.formFields ?? 0)
+    const openMT = await finishProbe(page)
+
+    await resetProbe(page)
+    const nextEmptyMs = await page.evaluate(async () => {
+      const button = [...document.querySelectorAll('.view[data-active="true"] button')].find((b) => b.textContent?.trim() === 'Next empty')
+      if (!button) throw Error('Missing Next empty')
+      const start = performance.now()
+      button.click()
+      const deadline = start + 15000
+      const arrived = () => document.activeElement?.classList.contains('form-field') && document.activeElement.closest('.page[data-page-number="51"]')
+      while (!arrived()) {
+        if (performance.now() > deadline) throw Error('Next empty did not reach page 51')
+        await new Promise((r) => requestAnimationFrame(r))
+      }
+      return performance.now() - start
+    })
+    const before = await page.evaluate(() => ({ ...window.__pdfForm.requests }))
+    await page.keyboard.type('Filled in by the benchmark')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction((text) => window.__pdfForm.seen[text], count(452), { timeout: 30000 })
+    const recount = await page.evaluate((text) => ({ ms: window.__pdfForm.seen[text].at - window.__fieldLeftAt, requests: window.__pdfForm.seen[text].requests }), count(452))
+    const recountRequests = (recount.requests.annotations ?? 0) + (recount.requests.formFields ?? 0) - (before.annotations ?? 0) - (before.formFields ?? 0)
+    const editMT = await finishProbe(page)
+    const mainThread = summarizeMainThread({ open: openMT, edit: editMT })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, formReadyMs, formRequests, nextEmptyMs, recountMs: recount.ms, recountRequests, requests: await page.evaluate(() => window.__pdfForm.requests), mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'pdf-zoom') {
     // Above the whole-page resolution, zoom stretches the old drawing until sharp tiles arrive.
     const file = target ?? `${root}generated/normal-paper.pdf`

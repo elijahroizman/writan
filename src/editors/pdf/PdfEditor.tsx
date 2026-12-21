@@ -40,7 +40,7 @@ import { usePdfToWord } from '../../state/pdfToWord'
 import { registerEditor, useWorkspace } from '../../state/workspace'
 import { documentFailed, documentReady, documentWaiting } from '../../lib/analytics/documents'
 import { isCancelled, PdfEngine, Priority } from './engine/client'
-import { matchIds, type Annot, type Box, type DocMeta, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
+import { fieldFilled, fillable, matchIds, type Annot, type Box, type DocMeta, type Match, type OutlineItem, type PageInfo } from './engine/protocol'
 import { DocStore, drawBitmap } from './engine/store'
 import { History } from './history'
 import { encodeWalImage, locatorForAnnot, PdfRecoveryJournal, replayPdfWal, uniqueAnnotMatch } from './recoveryWal'
@@ -983,64 +983,30 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   // ── Forms
 
-  type CachedFormField = { annot: Annot; groupName: string; filled: boolean }
-  const formSummaryRef = useRef(new Map<number, { rev: number; fields: CachedFormField[] }>())
-  useEffect(() => {
-    formSummaryRef.current.clear()
-  }, [store])
-
-  const isFilled = (a: Annot) => {
-    const f = a.field!
-    if (f.kind === 'checkbox' || f.kind === 'radio') return f.checked
-    if (f.kind === 'combo' || f.kind === 'list') return f.options.some((o) => o.selected)
-    if (f.kind === 'signature') return false
-    return !!f.value.trim()
-  }
-
-  const pageFormFields = async (s: DocStore, i: number): Promise<CachedFormField[]> => {
-    const p = s.pages[i]
-    if (!p) return []
-    const rev = s.rev(p.key)
-    const cached = formSummaryRef.current.get(p.key)
-    if (cached && cached.rev === rev) return cached.fields
-    const fields: CachedFormField[] = []
-    for (const a of await s.getAnnotations(i)) {
-      const f = a.field
-      if (f && !f.readOnly && f.kind !== 'button' && f.kind !== 'other') {
-        fields.push({ annot: a, groupName: f.name || a.id, filled: isFilled(a) })
-      }
-    }
-    formSummaryRef.current.set(p.key, { rev, fields })
-    return fields
-  }
-
   const [formStats, setFormStats] = useState<{ total: number; filled: number } | null>(null)
   const revTick = useSyncExternalStore(
     useCallback((cb) => (store ? store.subscribeRev(cb) : () => {}), [store]),
     useCallback(() => store?.revTick() ?? 0, [store]),
   )
-  // Recount after each change; radio groups count once.
+  // Recount after each change; a field's widgets and a radio group's buttons count once. Only
+  // pages that changed are read again (DocStore.formFields).
   useEffect(() => {
     if (!hasForm || !store) return
-    let live = true
-    void (async () => {
-      const groups = new Map<string, boolean>()
-      for (let i = 0; i < store.pages.length; i++) {
-        if (!live) return
-        for (const item of await pageFormFields(store, i)) {
-          if (item.annot.field!.kind === 'signature') continue
-          groups.set(item.groupName, (groups.get(item.groupName) ?? false) || item.filled)
-        }
-      }
-      if (!live) return
-      let filled = 0
-      for (const v of groups.values()) if (v) filled++
-      setFormStats({ total: groups.size, filled })
-    })()
-    return () => {
-      live = false
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    const job = new AbortController()
+    store
+      .formFields(store.pages.map((_, i) => i), job.signal)
+      .then((pages) => {
+        if (job.signal.aborted) return
+        const groups = new Map<string, boolean>()
+        for (const fields of pages) for (const f of fields) groups.set(f.group, (groups.get(f.group) ?? false) || f.filled)
+        let filled = 0
+        for (const v of groups.values()) if (v) filled++
+        setFormStats({ total: groups.size, filled })
+      })
+      .catch((err) => {
+        if (!isCancelled(err)) console.warn(err)
+      })
+    return () => job.abort()
   }, [hasForm, store, pages, revTick])
 
   /** Go to the next field after the current page that's still empty, and put the cursor in it. */
@@ -1050,15 +1016,19 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     if (!s || !s.pages.length) return
     const focused = document.activeElement
     const focusedAnnotId = focused instanceof HTMLElement ? focused.getAttribute('data-annot') : null
+    const order = s.pages.map((_, offset) => (page + offset) % s.pages.length)
+    // Only a page with an empty field can hold the next one, so only those pages' annotations are read.
+    const forms = await s.formFields(order)
     let next: { index: number; annot: Annot } | null = null
     let firstWrap: { index: number; annot: Annot } | null = null
-    for (let offset = 0; offset < s.pages.length; offset++) {
-      const i = (page + offset) % s.pages.length
-      const fields = await pageFormFields(s, i)
-      for (const item of fields) {
-        if (item.filled || item.annot.field!.kind === 'signature') continue
-        const match = { index: i, annot: item.annot }
-        if (i === page && item.annot.id === focusedAnnotId) {
+    for (let offset = 0; offset < order.length; offset++) {
+      if (forms[offset].every((f) => f.filled)) continue
+      const i = order[offset]
+      for (const annot of await s.getAnnotations(i)) {
+        const f = annot.field
+        if (!fillable(f) || fieldFilled(f)) continue
+        const match = { index: i, annot }
+        if (i === page && annot.id === focusedAnnotId) {
           firstWrap ??= match
           continue
         }
