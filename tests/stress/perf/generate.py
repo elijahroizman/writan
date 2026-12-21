@@ -458,6 +458,41 @@ def build_annotated_report():
 with open(os.path.join(out, "annotated-report.docx"), "wb") as f:
     f.write(build_annotated_report())
 
+
+def build_tracked_report():
+    """A 40-page reviewed Word report: 320 paragraphs of the long document's prose, with tracked
+    insertions, deletions and formatting changes by three reviewers (about 200 in all), for typing
+    and moving the caret while the Tracked changes list is open."""
+    authors = ["Ann Reviewer", "Bob Editor", "Cy Counsel"]
+    date = "2026-11-02T10:00:00Z"
+    paras = []
+    for i in range(320):
+        words = [vocabulary[(i * 7 + k * 3) % len(vocabulary)] for k in range(18)]
+        words[4] = f"clause{i:03d}"
+        head, tail = " ".join(words[:9]) + " ", " ".join(words[9:])
+        a = authors[i % 3]
+        rid = 1000 + i * 4
+        runs = f'<w:r><w:t xml:space="preserve">{head}</w:t></w:r>'
+        if i % 3 == 1:
+            runs += f'<w:ins w:id="{rid}" w:author="{a}" w:date="{date}"><w:r><w:t xml:space="preserve">added term {i} </w:t></w:r></w:ins>'
+        if i % 4 == 2:
+            runs += f'<w:del w:id="{rid + 1}" w:author="{a}" w:date="{date}"><w:r><w:delText xml:space="preserve">old wording {i} </w:delText></w:r></w:del>'
+        if i % 5 == 3:
+            runs += (
+                f'<w:r><w:rPr><w:b/><w:rPrChange w:id="{rid + 2}" w:author="{a}" w:date="{date}"><w:rPr/></w:rPrChange></w:rPr>'
+                f'<w:t xml:space="preserve">{tail}</w:t></w:r>'
+            )
+        else:
+            runs += f'<w:r><w:t xml:space="preserve">{tail}</w:t></w:r>'
+        if i % 8 == 7 and i < 319:
+            runs += '<w:r><w:br w:type="page"/></w:r>'
+        paras.append(f"<w:p>{runs}</w:p>")
+    return docx("".join(paras))
+
+
+with open(os.path.join(out, "tracked-report.docx"), "wb") as f:
+    f.write(build_tracked_report())
+
 # A large numeric/text grid for the spreadsheet viewport and input path.
 rows = []
 for r in range(1, 20_001):
