@@ -40,6 +40,7 @@ pub mod system_ocr;
 mod tex;
 mod themes;
 mod update;
+mod window_state;
 
 use std::sync::Mutex;
 use std::time::Instant;
@@ -257,11 +258,6 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init());
-    let builder = if perf_startup_file.is_none() && !headless {
-        builder.plugin(tauri_plugin_window_state::Builder::default().build())
-    } else {
-        builder
-    };
     let perf_for_page_load = perf_startup_file.clone();
     let perf_for_setup = perf_startup_file.is_some();
     let app = builder
@@ -344,15 +340,16 @@ pub fn run() {
                 quit::install(app.handle());
                 services::install(app.handle());
             }
+            let window = window_state::create(app.handle())?;
             #[cfg(windows)]
-            if let Some(window) = app.get_webview_window("main") {
+            {
                 configure_webview2(&window);
                 // The tab strip carries the menus and the window buttons, so the window is one
                 // strip tall at the top. Tauri keeps the shadow and the resize edges.
                 let _ = window.set_decorations(false);
             }
             #[cfg(target_os = "linux")]
-            if let Some(window) = app.get_webview_window("main") {
+            {
                 // Linux has no system menu bar, so the native menu otherwise takes a second strip
                 // over the tab bar. The tab strip carries the window controls itself.
                 let _ = window.set_decorations(false);
@@ -361,6 +358,12 @@ pub fn run() {
                     let _ = window.set_min_size(Some(tauri::LogicalSize::new(width, height)));
                 }
             }
+            // Hyprland tiles windows without Omarchy too.
+            #[cfg(target_os = "linux")]
+            let tiled = tiled || std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some();
+            #[cfg(not(target_os = "linux"))]
+            let tiled = false;
+            window_state::show(&window, !perf_for_setup, tiled)?;
             Ok(())
         })
         .on_menu_event(|app, event| {
@@ -528,6 +531,7 @@ pub fn run() {
         }
         // Quitting ends what's shared, as stopping would, and lets the last usage events go.
         RunEvent::Exit => {
+            window_state::save_on_exit(app);
             command::app_quit();
             remote::client::shutdown();
             collab::end_on_exit();
