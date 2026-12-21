@@ -377,6 +377,29 @@ fn block_may_have_raw(block: &Block) -> bool {
     }
 }
 
+/// Whether a note reference of either kind sits in `el` or below it.
+fn has_note_ref(el: &Element) -> bool {
+    el.is(ns::W, FOOTNOTE) || el.is(ns::W, "endnoteReference") || el.elements().any(has_note_ref)
+}
+
+/// Whether a block references a footnote or an endnote, at any depth.
+pub(super) fn block_has_note_ref(block: &Block) -> bool {
+    match block {
+        Block::Paragraph(p) => p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if has_note_ref(xml))),
+        Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).any(block_has_note_ref),
+        Block::Raw { .. } => false,
+    }
+}
+
+/// Updates `cache.block_endnote_refs` for a body edit to blocks `span` (as for
+/// [`collect_endnotes`]) when the pages were kept and pagination didn't run.
+pub(super) fn refresh_endnote_refs(doc: &Document, cache: &mut PaginationCache, span: (u32, u32, i64)) {
+    if cache.endnote_refs_valid {
+        let old = std::mem::take(&mut cache.block_endnote_refs);
+        cache.block_endnote_refs = endnote_block_refs(doc, old, true, Some(span), true);
+    }
+}
+
 /// Computes the ordered unique list of referenced endnotes in the body, updating
 /// `block_endnote_refs` incrementally over `body_dirty_span` when `can_reuse` holds.
 fn collect_endnotes(
@@ -386,9 +409,31 @@ fn collect_endnotes(
     body_dirty_span: Option<(u32, u32, i64)>,
     can_reuse: bool,
 ) -> (Vec<usize>, Vec<(u32, Vec<usize>)>) {
+    let block_refs = endnote_block_refs(doc, old_refs, old_valid, body_dirty_span, can_reuse);
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (_, refs) in &block_refs {
+        for &n in refs {
+            if seen.insert(n) {
+                out.push(n);
+            }
+        }
+    }
+    (out, block_refs)
+}
+
+/// The sparse sorted `(top_level_block_idx, endnote_indices)` list for the body, updated over
+/// `body_dirty_span` from `old_refs` when `can_reuse` and `old_valid` hold, else rebuilt.
+fn endnote_block_refs(
+    doc: &Document,
+    old_refs: Vec<(u32, Vec<usize>)>,
+    old_valid: bool,
+    body_dirty_span: Option<(u32, u32, i64)>,
+    can_reuse: bool,
+) -> Vec<(u32, Vec<usize>)> {
     let has_endnote_defs = word(doc).is_some_and(|w| w.notes.iter().any(|n| n.kind == NoteKind::Endnote));
     if !has_endnote_defs {
-        return (Vec::new(), Vec::new());
+        return Vec::new();
     }
     let body: &[Block] = match &doc.body {
         Body::Flow { blocks } => blocks,
@@ -400,7 +445,7 @@ fn collect_endnotes(
             .unwrap_or_default()
     };
 
-    let block_refs = if can_reuse && old_valid {
+    if can_reuse && old_valid {
         if let Some((d_first, d_end, d_delta)) = body_dirty_span {
             let old_end = (d_end as i64 - d_delta).max(0) as u32;
             let lo = (d_first as usize).min(body.len());
@@ -464,18 +509,7 @@ fn collect_endnotes(
             }
         }
         next
-    };
-
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for (_, refs) in &block_refs {
-        for &n in refs {
-            if seen.insert(n) {
-                out.push(n);
-            }
-        }
     }
-    (out, block_refs)
 }
 
 fn non_body_checkpoint(total_blocks: usize, carry_in: Vec<(usize, f64)>, carry_out: Vec<(usize, f64)>) -> PageCheckpoint {
@@ -1978,5 +2012,159 @@ mod tests {
         view.exit_header_footer();
         verify_incremental_matches_full(&mut view, &mut host, "endnote-text-edited");
         assert!(view.story_cache.note_misses > note_misses_init, "editing endnote text must invalidate its cached flow");
+    }
+
+    /// 90 body paragraphs, each referencing the note `id` of `kind` listed for it in `refs` at
+    /// its end. Every note is `lines` paragraphs long.
+    fn note_ref_view(kind: NoteKind, refs: &[(usize, &str)], lines: usize) -> WordView {
+        use crate::Note;
+        use office_core::model::{Kind, Paragraph, Run};
+
+        let local = if kind == NoteKind::Endnote { "endnoteReference" } else { FOOTNOTE };
+        let mut doc = Document::new(Kind::Word);
+        let blocks = (0..90)
+            .map(|i| {
+                let mut content = vec![Inline::Text(Run::new(format!(
+                    "Body paragraph {i}: enough text across lines so the document has several body pages before trailing notes."
+                )))];
+                if let Some((_, id)) = refs.iter().find(|(at, _)| *at == i) {
+                    let mut r = Element::new(ns::W, local);
+                    r.set_attr(ns::W, "id", *id);
+                    content.push(Inline::Raw { xml: r });
+                }
+                Block::Paragraph(Paragraph { content, ..Default::default() })
+            })
+            .collect();
+        doc.body = Body::Flow { blocks };
+        let layer = crate::word_mut(&mut doc);
+        for (_, id) in refs {
+            layer.notes.push(Note {
+                id: id.to_string(),
+                kind,
+                blocks: (0..lines)
+                    .map(|k| Block::Paragraph(Paragraph::text(format!("Note {id} line {k}: detailed citation text."))))
+                    .collect(),
+            });
+        }
+        WordView::from_document(doc)
+    }
+
+    /// Selects the note reference at the end of body paragraph `block` and types `x` over it,
+    /// which leaves the paragraph's height and line breaks as they were.
+    fn replace_note_ref(view: &mut WordView, block: u32) {
+        use office_engine::pos::{Path, Pos, Selection};
+        let Some(Block::Paragraph(p)) = view.body().get(block as usize) else { panic!("paragraph {block}") };
+        let at: u32 = p.content.iter().take_while(|i| !matches!(i, Inline::Raw { .. })).map(office_engine::text::inline_len).sum();
+        let mark = p.content.iter().find(|i| matches!(i, Inline::Raw { .. })).map_or(0, office_engine::text::inline_len);
+        let geometry = |view: &WordView| match &view.sections[0].flow.blocks[block as usize] {
+            BlockBox::Para(b) => (b.layout.height, b.layout.lines.iter().map(|l| (l.top, l.height, l.ends)).collect::<Vec<_>>()),
+            _ => panic!("paragraph {block} box"),
+        };
+        let before = geometry(view);
+        view.set_selection(Selection { anchor: Pos::new(Path::top(block), at), focus: Pos::new(Path::top(block), at + mark) });
+        view.insert_text("x");
+        view.layout(&mut office_engine::measure::FixedMeasurer::default());
+        assert_eq!(geometry(view), before, "replacing the reference must keep paragraph {block}'s geometry");
+    }
+
+    /// The notes on the pages, in order, without repeats from a note continuing.
+    fn page_notes(view: &WordView, endnotes: bool) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        for page in &view.pages {
+            for slice in if endnotes { &page.endnotes } else { &page.footnotes } {
+                if out.last() != Some(&slice.note) {
+                    out.push(slice.note);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn replacing_an_endnote_reference_in_place_drops_the_endnote() {
+        use office_engine::measure::FixedMeasurer;
+        use office_engine::pos::{Path, Pos, Selection};
+
+        let mut view = note_ref_view(NoteKind::Endnote, &[(10, "1"), (30, "2"), (60, "3")], 12);
+        let mut host = FixedMeasurer::default();
+        verify_incremental_matches_full(&mut view, &mut host, "endnote-in-place-init");
+        assert_eq!(page_notes(&view, true), [0, 1, 2]);
+
+        replace_note_ref(&mut view, 30);
+        verify_incremental_matches_full(&mut view, &mut host, "endnote-in-place-replaced");
+        assert_eq!(page_notes(&view, true), [0, 2], "endnote 2 must be gone once its reference is");
+
+        // Later edits that repaginate update only their own blocks' endnote references.
+        for step in 0..3 {
+            view.set_selection(Selection::caret(Pos::new(Path::top(5), 0)));
+            view.enter();
+            view.insert_text(&format!("Inserted paragraph {step} near the top."));
+            verify_incremental_matches_full(&mut view, &mut host, &format!("endnote-in-place-later-edit-{step}"));
+            assert_eq!(page_notes(&view, true), [0, 2]);
+        }
+    }
+
+    #[test]
+    fn replacing_the_last_endnote_reference_in_place_removes_the_endnotes() {
+        use office_engine::measure::FixedMeasurer;
+        use office_engine::pos::{Path, Pos, Selection};
+
+        let mut view = note_ref_view(NoteKind::Endnote, &[(30, "1")], 40);
+        let mut host = FixedMeasurer::default();
+        verify_incremental_matches_full(&mut view, &mut host, "last-endnote-init");
+        assert_eq!(page_notes(&view, true), [0]);
+        let with_endnote = view.page_count();
+
+        replace_note_ref(&mut view, 30);
+        verify_incremental_matches_full(&mut view, &mut host, "last-endnote-replaced");
+        assert!(page_notes(&view, true).is_empty(), "no endnote is referenced any more");
+        assert!(view.page_count() < with_endnote, "the endnote's pages must go");
+
+        view.set_selection(Selection::caret(Pos::new(Path::top(5), 0)));
+        view.enter();
+        view.insert_text("Inserted paragraph near the top.");
+        verify_incremental_matches_full(&mut view, &mut host, "last-endnote-later-edit");
+        assert!(page_notes(&view, true).is_empty());
+
+        for step in 0..2 {
+            assert!(view.undo());
+            verify_incremental_matches_full(&mut view, &mut host, &format!("last-endnote-later-edit-undone-{step}"));
+            assert!(page_notes(&view, true).is_empty());
+        }
+
+        // Undoing the replacement brings the reference, and its endnote, back.
+        assert!(view.undo());
+        verify_incremental_matches_full(&mut view, &mut host, "last-endnote-restored");
+        assert_eq!(page_notes(&view, true), [0]);
+    }
+
+    #[test]
+    fn replacing_a_footnote_reference_in_place_drops_the_footnote() {
+        use office_engine::measure::FixedMeasurer;
+        use office_engine::pos::{Path, Pos, Selection};
+
+        let mut view = note_ref_view(NoteKind::Footnote, &[(10, "1"), (30, "2"), (60, "3")], 12);
+        let mut host = FixedMeasurer::default();
+        verify_incremental_matches_full(&mut view, &mut host, "footnote-in-place-init");
+        assert_eq!(page_notes(&view, false), [0, 1, 2]);
+
+        replace_note_ref(&mut view, 30);
+        verify_incremental_matches_full(&mut view, &mut host, "footnote-in-place-replaced");
+        assert_eq!(page_notes(&view, false), [0, 2], "footnote 2 must be gone once its reference is");
+
+        view.set_selection(Selection::caret(Pos::new(Path::top(5), 0)));
+        view.enter();
+        view.insert_text("Inserted paragraph near the top.");
+        verify_incremental_matches_full(&mut view, &mut host, "footnote-in-place-later-edit");
+        assert_eq!(page_notes(&view, false), [0, 2]);
+
+        for step in 0..2 {
+            assert!(view.undo());
+            verify_incremental_matches_full(&mut view, &mut host, &format!("footnote-in-place-later-edit-undone-{step}"));
+            assert_eq!(page_notes(&view, false), [0, 2]);
+        }
+        assert!(view.undo());
+        verify_incremental_matches_full(&mut view, &mut host, "footnote-in-place-restored");
+        assert_eq!(page_notes(&view, false), [0, 1, 2]);
     }
 }
