@@ -66,12 +66,37 @@ export interface Revision {
   color: string
 }
 
+/** (page, x, y, width, height, set, id) */
+export type OverlayMark = [number, number, number, number, number, string, string]
+
+const EMPTY_MARKS: OverlayMark[] = []
+
+class OverlayView implements Overlay {
+  caret?: [number, number, number, number]
+  rects: [number, number, number, number, number][]
+  image?: [number, number, number, number, number]
+  paragraph?: [number, number, number, number, number][]
+  private readonly readMarks: () => OverlayMark[] | undefined
+
+  constructor(raw: Omit<Overlay, 'marks'>, readMarks: () => OverlayMark[] | undefined) {
+    this.caret = raw.caret
+    this.rects = raw.rects
+    this.image = raw.image
+    this.paragraph = raw.paragraph
+    this.readMarks = readMarks
+  }
+
+  get marks(): OverlayMark[] | undefined {
+    return this.readMarks()
+  }
+}
+
 export interface Overlay {
   caret?: [number, number, number, number]
   rects: [number, number, number, number, number][]
   image?: [number, number, number, number, number]
   /** (page, x, y, width, height, set, id) */
-  marks?: [number, number, number, number, number, string, string][]
+  marks?: OverlayMark[]
   /** The paragraph holding the caret, one box per page: (page, x, y, width, height). */
   paragraph?: [number, number, number, number, number][]
 }
@@ -129,6 +154,10 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   private progressive = false
   private cancelProgressive: (() => void) | null = null
   private lastPaginationVersion = -1
+  private marksKey: string | null = null
+  private markWindow: { key: string; from: number; to: number; marks: OverlayMark[] } | null = null
+  private allMarksCache: { key: string; marks: OverlayMark[] } | null = null
+  private readonly readAllMarks = (): OverlayMark[] | undefined => this.allMarks()
 
   /** Lays the document out again once the math font arrives. */
   private readonly mathFontArrived = () => {
@@ -224,10 +253,57 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     return out
   }
 
+  /** Fetches caret, selection, picture frame, and focus band without serializing body marks. */
+  private loadOverlay() {
+    const raw = JSON.parse(this.doc.overlayCore()) as Omit<Overlay, 'marks'> & { marksKey?: string }
+    const key = raw.marksKey ?? null
+    if (key !== this.marksKey) {
+      this.marksKey = key
+      this.markWindow = null
+      this.allMarksCache = null
+    }
+    this.overlay = new OverlayView(raw, this.readAllMarks)
+  }
+
+  /** Body marks intersecting pages `[from, to]` (0-based), cached by `(marksKey, from, to)`. */
+  marksInWindow(from: number, to: number): OverlayMark[] {
+    if (!this.marksKey || this.disposed || !this.sizes.length) return EMPTY_MARKS
+    const lo = Math.max(0, from)
+    const hi = Math.max(lo, Math.min(to, this.sizes.length - 1))
+    if (this.markWindow && this.markWindow.key === this.marksKey && this.markWindow.from === lo && this.markWindow.to === hi) {
+      return this.markWindow.marks
+    }
+    const marks = JSON.parse(this.doc.marksInPages(lo, hi)) as OverlayMark[]
+    this.markWindow = { key: this.marksKey, from: lo, to: hi, marks }
+    return marks
+  }
+
+  /** Body marks covering `page` (0-based), reusing the active page window cache when in range. */
+  marksOnPage(page: number): OverlayMark[] {
+    if (!this.marksKey || this.disposed || !this.sizes.length) return EMPTY_MARKS
+    if (this.markWindow && this.markWindow.key === this.marksKey && page >= this.markWindow.from && page <= this.markWindow.to) {
+      return this.markWindow.marks
+    }
+    if (this.allMarksCache && this.allMarksCache.key === this.marksKey) {
+      return this.allMarksCache.marks
+    }
+    return JSON.parse(this.doc.marksInPages(page, page)) as OverlayMark[]
+  }
+
+  /** Lazy full-document marks list for `overlay.marks` consumers; avoided on hot render paths. */
+  private allMarks(): OverlayMark[] | undefined {
+    if (!this.marksKey || this.disposed) return undefined
+    if (this.allMarksCache && this.allMarksCache.key === this.marksKey) return this.allMarksCache.marks
+    const lastPage = Math.max(0, this.sizes.length - 1)
+    const marks = JSON.parse(this.doc.marksInPages(0, lastPage)) as OverlayMark[]
+    this.allMarksCache = { key: this.marksKey, marks }
+    return marks
+  }
+
   /** Marks changed without altering layout, pages, selection, or toolbar state. */
   private refreshOverlay() {
     if (this.disposed) return
-    this.overlay = JSON.parse(this.doc.overlay())
+    this.loadOverlay()
     this.notify()
   }
 
@@ -292,7 +368,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     }
     // An equation came in without the math font (typed, pasted, from a collaborator): send it.
     sendMathFontIfWanted(this.module, this.mathFontArrived)
-    this.overlay = JSON.parse(this.doc.overlay())
+    this.loadOverlay()
     const state = JSON.parse(this.doc.state()) as WordState & { pages: number }
     // The page the caret (or selected picture) is on.
     const page = this.overlay.caret?.[0] ?? this.overlay.image?.[0] ?? this.overlay.rects[0]?.[0] ?? this.state.page.current - 1
@@ -431,5 +507,8 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   protected override beforeDispose() {
     this.cancelProgressive?.()
     this.visiblePageListeners.clear()
+    this.marksKey = null
+    this.markWindow = null
+    this.allMarksCache = null
   }
 }

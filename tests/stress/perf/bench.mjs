@@ -192,7 +192,7 @@ const init =
             localStorage.setItem('workspace.engineTiming', '1')
             localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 60, kinds: {} } }))
           }
-        : type === 'docx-comments'
+        : type === 'docx-comments' || type === 'docx-annotated'
           ? () => {
               localStorage.setItem('workspace.engineTiming', '1')
               localStorage.setItem('workspace.authorName', 'Bench')
@@ -515,6 +515,146 @@ try {
     const { saveMT, ...saveMetrics } = saveStats
     const mainThread = summarizeMainThread({ open: openMT, typing: typingMT, relocate: relocateMT, save: saveMT })
     console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, commentsReadyMs, ...editMetrics, ...saveMetrics, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'docx-annotated') {
+    // Opens a ~60-page Word report with headers (PAGE/NUMPAGES), footers, 25 footnotes, 25 endnotes,
+    // 80 comment threads, and ~480 Find matches to measure caret moves, typing, repaginating Enters,
+    // Find updates, and scrolling across body and trailing endnote pages.
+    const file = target ?? `${root}generated/annotated-report.docx`
+    if (warm) await page.waitForTimeout(3000)
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
+    const firstPaintMs = performance.now() - tOpen
+    await page.waitForFunction(
+      () =>
+        !window.__docxEditor?.progressive &&
+        document.querySelectorAll('.view[data-active="true"] .comment').length >= 80,
+      null,
+      { timeout: 60000 },
+    )
+    const fullLayoutMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+
+    const stats = await page.evaluate(async () => {
+      const e = window.__docxEditor
+      const probe = window.__perfProbe
+      const nextTick = () => new Promise((r) => setTimeout(r, 0))
+      const raf2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+
+      // Populate ~480 Find highlights across all ~60 pages alongside the 80 comment marks.
+      const found = e.run({ cmd: 'find', query: 'quarterly', matchCase: false, wholeWord: false })
+      if (!found || found.count < 400) throw Error(`Expected >= 400 Find matches, got ${JSON.stringify(found)}`)
+      await raf2()
+
+      // Caret movement burst across page 1 with >550 active marks across the document.
+      e.run({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
+      await raf2()
+      const caretPhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 40; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'move', to: i % 8 === 7 ? 'down' : 'right', extend: false })
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        const totalMs = runs.reduce((a, b) => a + b, 0)
+        return { runs: runs.sort((a, b) => a - b), totalMs }
+      })
+
+      // Character typing on page 1.
+      e.run({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
+      const typingPhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 25; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'insertText', text: 'a' })
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        return runs.sort((a, b) => a - b)
+      })
+
+      // Repaginating Enter + insertText edits (exercising cached headers/footers/footnotes + endnote reuse).
+      e.run({ cmd: 'select', anchor: [[1], 0], focus: [[1], 0] })
+      const enterPhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 12; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'enter' })
+          e.run({ cmd: 'insertText', text: 'Inserted review line causing repagination across pages.' })
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        return runs.sort((a, b) => a - b)
+      })
+
+      // Re-run Find with a new query to measure mark update and windowed rendering.
+      const findPhase = await probe.measure(async () => {
+        const res = e.run({ cmd: 'find', query: 'metric', matchCase: false, wholeWord: false })
+        if (!res || res.count < 400) throw Error(`Expected >= 400 metric matches, got ${JSON.stringify(res)}`)
+        await raf2()
+        return res.count
+      })
+
+      // Scroll to middle and into the trailing endnote pages, verifying rendered pages and windowed marks.
+      const scroller = document.querySelector('.view[data-active="true"] .docx-viewport')
+      const scrollPhase = await probe.measure(async () => {
+        if (!scroller) return null
+        const waitVisibleDrawn = async () => {
+          const view = scroller.getBoundingClientRect()
+          const drawn = () =>
+            [...scroller.querySelectorAll('.docx-page')].some((p) => {
+              const r = p.getBoundingClientRect()
+              return r.bottom > view.top && r.top < view.bottom && p.querySelector('.docx-page-content span')
+            })
+          const deadline = performance.now() + 5000
+          while (!drawn() && performance.now() < deadline) await new Promise((r) => requestAnimationFrame(r))
+          return drawn()
+        }
+        const t = performance.now()
+        scroller.scrollTop = scroller.scrollHeight * 0.5
+        if (!(await waitVisibleDrawn())) return null
+        scroller.scrollTop = scroller.scrollHeight * 0.96
+        if (!(await waitVisibleDrawn())) return null
+        return performance.now() - t
+      })
+
+      const caretRuns = caretPhase.result.runs
+      const typeRuns = typingPhase.result
+      const enterRuns = enterPhase.result
+      return {
+        pages: e.state.page.total,
+        findMatches: findPhase.result,
+        caretMovesMs: caretPhase.result.totalMs,
+        caretMoveMedianMs: caretRuns[Math.floor(caretRuns.length / 2)],
+        caretMoveP95Ms: caretRuns[Math.min(caretRuns.length - 1, Math.floor(caretRuns.length * 0.95))],
+        typingMedianMs: typeRuns[Math.floor(typeRuns.length / 2)],
+        typingP95Ms: typeRuns[Math.min(typeRuns.length - 1, Math.floor(typeRuns.length * 0.95))],
+        enterMedianMs: enterRuns[Math.floor(enterRuns.length / 2)],
+        enterP95Ms: enterRuns[Math.min(enterRuns.length - 1, Math.floor(enterRuns.length * 0.95))],
+        findMs: findPhase.ms,
+        scrollMs: scrollPhase.result,
+        heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        dom: {
+          pageFrames: document.querySelectorAll('.view[data-active="true"] .docx-page').length,
+          marks: document.querySelectorAll('.view[data-active="true"] .wp-mark').length,
+        },
+        phases: {
+          caret: caretPhase.mainThread,
+          typing: typingPhase.mainThread,
+          enter: enterPhase.mainThread,
+          find: findPhase.mainThread,
+          scroll: scrollPhase.mainThread,
+        },
+      }
+    })
+    if (stats.scrollMs == null) failures.push('the annotated report did not scroll or draw visible pages')
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
+    console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, fullLayoutMs, ...rest, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
   } else if (type === 'startup' || type === 'startup-multi-recent') {
     await page.waitForTimeout(2600)
