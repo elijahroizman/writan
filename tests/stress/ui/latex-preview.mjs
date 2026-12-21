@@ -233,6 +233,39 @@ try {
   await active.locator('.sp-side-item').filter({ hasText: 'sums.tex, line 3' }).click()
   await active.locator('.cm-activeLine').filter({ hasText: 'oops three.' }).waitFor()
   check('an error in an included file opens it at the line', true)
+
+  // An error in the bibliography opens the .bib file, which is text to edit.
+  writeFileSync(join(dir, 'refs.bib'), '@book{a,\n  title = {One}\n  year = {1984}\n}\n')
+  await page.evaluate(() => {
+    window.__texFake.compile = async () => ({ pdf: null, file: '/build/Notes.tex', log: '(/build/Notes.tex)\nrefs.bib:3: I was expecting a comma\n' })
+  })
+  await open(page, notes)
+  await active.getByRole('button', { name: 'Compile now' }).click()
+  await active.locator('.sp-side-item').filter({ hasText: 'refs.bib, line 3' }).click()
+  await active.locator('.txt-editor .cm-activeLine').filter({ hasText: 'year = {1984}' }).waitFor()
+  check('an error in the bibliography opens the .bib file at the line', (await active.locator('.cm-content').getAttribute('spellcheck')) === 'false')
+
+  // A missing package is offered, installed only after a yes, and the document compiled again.
+  await page.evaluate(() => {
+    const inner = window.__TAURI_INTERNALS__.invoke
+    window.__installs = []
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+      if (cmd === 'tex_missing_files') return { files: window.__installs.length ? [] : args.files.filter((f) => f === 'siunitx.sty'), installable: true }
+      if (cmd === 'tex_install_files') return void window.__installs.push(args.files)
+      return inner(cmd, args, opts)
+    }
+    window.__texFake.compile = async () => ({ pdf: null, file: '/build/Notes.tex', log: window.__installs.length ? 'No pages of output.' : "! LaTeX Error: File `siunitx.sty' not found.\n\nl.2 \\begin\n" })
+  })
+  await open(page, notes)
+  await active.getByRole('button', { name: 'Compile now' }).click()
+  const offer = active.getByRole('button', { name: 'Install siunitx…' })
+  await offer.click()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  check('a missing package isn’t installed without a yes', await page.evaluate(() => !window.__installs.length))
+  await offer.click()
+  await page.getByRole('button', { name: 'Install', exact: true }).click()
+  await active.locator('.tex-missing').waitFor({ state: 'detached' })
+  check('a yes installs the package and compiles again', await page.evaluate(() => JSON.stringify(window.__installs) === '[["siunitx.sty"]]'))
 } catch (err) {
   check('latex previews', false, err.message)
 } finally {

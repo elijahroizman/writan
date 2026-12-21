@@ -354,15 +354,17 @@ export async function fileToOpened(file: File): Promise<OpenedFile> {
   return { path, name: file.name, bytes }
 }
 
-/** Ask where to save. Returns null when cancelled. */
-export async function pickSavePath(suggestedName: string, kind: DocKind): Promise<string | null> {
-  const ext = KINDS[kind].extensions[0]
+/** Ask where to save. Returns null when cancelled. `from` is the file it's a copy of, if any. */
+export async function pickSavePath(suggestedName: string, kind: DocKind, from?: string | null): Promise<string | null> {
+  const own = from?.split('.').pop()?.toLowerCase()
+  // A .bib file saved as another stays one, rather than becoming .txt.
+  const ext = kind === 'txt' && own && KINDS[kind].extensions.includes(own) ? own : KINDS[kind].extensions[0]
   const name = suggestedName.toLowerCase().endsWith('.' + ext) ? suggestedName : `${suggestedName}.${ext}`
   if (!isTauri) return `browser:/${crypto.randomUUID()}/${name}`
   const { save } = await dialog()
   const path = await save({
     defaultPath: name,
-    filters: [{ name: KINDS[kind].label, extensions: KINDS[kind].saveExtensions ?? KINDS[kind].extensions }],
+    filters: [{ name: KINDS[kind].label, extensions: kind === 'txt' ? [ext] : (KINDS[kind].saveExtensions ?? KINDS[kind].extensions) }],
   })
   if (!path) return null
   // The macOS save panel can drop the extension if the user deletes it.

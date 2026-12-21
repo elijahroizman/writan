@@ -435,6 +435,8 @@ pub fn run() {
             tex::tex_install,
             tex::tex_uninstall_method,
             tex::tex_uninstall,
+            tex::packages::tex_missing_files,
+            tex::packages::tex_install_files,
             defaults::default_apps,
             defaults::set_default_apps,
             collab::collab_share,

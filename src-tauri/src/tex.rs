@@ -12,6 +12,8 @@
     allow(dead_code, unused_imports)
 )]
 
+mod bib;
+pub mod packages;
 pub mod sync;
 
 use std::collections::HashMap;
@@ -850,6 +852,7 @@ fn clean_aux_files(build: &Path) {
         "pdf", "aux", "out", "toc", "lof", "lot", "bbl", "bcf", "nav", "snm", "vrb", "idx", "ilg",
         "ind",
     ];
+    bib::forget(build);
     let mut stack = vec![build.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -1061,11 +1064,14 @@ struct CompileCtx<'a> {
     log_path: &'a Path,
 }
 
+/// Runs LaTeX until its references settle, with BibTeX or Biber after the first run if the
+/// bibliography changed. Returns whether the last run had no errors, and what's wrong with the
+/// bibliography as log lines.
 async fn run_compile_passes(
     ctx: &CompileCtx<'_>,
     fmt_stem: Option<&Path>,
     cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
-) -> Result<bool, RunError> {
+) -> Result<(bool, String), RunError> {
     let latex = || {
         let mut cmd = command(ctx.program);
         // One message per log line, so errors can be read back (TeX Live wraps at 79 otherwise).
@@ -1095,48 +1101,33 @@ async fn run_compile_passes(
         cmd
     };
 
+    // The document may use BibTeX now: only this run's control file says it uses Biber.
+    let _ = fs::remove_file(ctx.build.join(format!("{}.bcf", ctx.job)));
     let mut bib_done = false;
     let mut last_ok = false;
+    let mut said = String::new();
     for _ in 0..MAX_RUNS {
         last_ok = run_cancellable(latex(), cancel_rx).await?;
-        let log = read_lossy(ctx.log_path);
         if !bib_done {
             bib_done = true;
-            let aux = read_lossy(&ctx.build.join(format!("{}.aux", ctx.job)));
-            let bbl = ctx.build.join(format!("{}.bbl", ctx.job));
-            let bcf = ctx.build.join(format!("{}.bcf", ctx.job));
-            let biber = bcf.is_file() && (!bbl.is_file() || log.contains("Please (re)run Biber"));
-            let bibtex = !bcf.is_file()
-                && aux.contains("\\bibdata")
-                && (!bbl.is_file() || log.contains("Citation") && log.contains("undefined"));
-            if biber || bibtex {
-                let tool = if biber { "biber" } else { "bibtex" };
-                if let Some(bib_prog) = find(tool) {
-                    let mut cmd = command(&bib_prog);
-                    if biber {
-                        cmd.current_dir(ctx.build)
-                            .arg("--input-directory")
-                            .arg(ctx.cwd)
-                            .arg(ctx.job);
-                    } else {
-                        // bibtex reads .bib files from where it runs; BIBINPUTS adds the document's folder.
-                        let sep = if cfg!(windows) { ";" } else { ":" };
-                        let mut inputs = OsString::from(ctx.cwd.as_os_str());
-                        inputs.push(sep);
-                        cmd.current_dir(ctx.build)
-                            .env("BIBINPUTS", inputs)
-                            .arg(ctx.job);
+            match bib::check(ctx) {
+                bib::Bib::Settled(last) => said = last,
+                bib::Bib::Dropped => continue,
+                bib::Bib::Run(run) => match run.command(ctx) {
+                    Ok(cmd) => {
+                        let ok = run_cancellable(cmd, cancel_rx).await?;
+                        said = run.finish(ctx, ok);
+                        continue;
                     }
-                    run_cancellable(cmd, cancel_rx).await?;
-                    continue;
-                }
+                    Err(missing) => said = missing,
+                },
             }
         }
-        if !needs_rerun(&log) {
+        if !needs_rerun(&read_lossy(ctx.log_path)) {
             break;
         }
     }
-    Ok(last_ok)
+    Ok((last_ok, said))
 }
 
 async fn compile(
@@ -1218,6 +1209,7 @@ async fn compile(
     // Precompile the preamble into a cached `.fmt` for pdflatex, with transparent fallback to full compile.
     let mut used_fmt_name: Option<String> = None;
     let mut compiled_with_fmt = false;
+    let mut bib_said = String::new();
     if let (Some(local_files), Some((preamble, body, body_line_offset))) =
         (local_files.as_deref(), preamble_split)
     {
@@ -1246,10 +1238,11 @@ async fn compile(
             padded_body.push_str(body);
             fs::write(&tex, padded_body).map_err(|e| e.to_string())?;
             match run_compile_passes(&ctx, Some(&fmt_stem), cancel_rx).await {
-                Ok(true) => {
+                Ok((true, said)) => {
                     let log = read_lossy(&log_path);
                     if pdf.is_file() && !fmt_log_has_format_error(&log) {
                         compiled_with_fmt = true;
+                        bib_said = said;
                         used_fmt_name = fmt_name;
                     } else {
                         if fmt_log_has_format_error(&log) {
@@ -1258,7 +1251,7 @@ async fn compile(
                         clean_aux_files(&build);
                     }
                 }
-                Ok(false) => {
+                Ok((false, _)) => {
                     let log = read_lossy(&log_path);
                     if fmt_log_has_format_error(&log) {
                         let _ = fs::remove_file(fmt_stem.with_extension("fmt"));
@@ -1275,7 +1268,7 @@ async fn compile(
 
     if !compiled_with_fmt {
         fs::write(&tex, source).map_err(|e| e.to_string())?;
-        run_compile_passes(&ctx, None, cancel_rx)
+        (_, bib_said) = run_compile_passes(&ctx, None, cancel_rx)
             .await
             .map_err(String::from)?;
     }
@@ -1285,7 +1278,11 @@ async fn compile(
         let _ = fs::write(&hash_path, &source_key);
     }
     maybe_prune_tex_cache(build_root, safe_tab, used_fmt_name);
-    let log = read_lossy(&log_path);
+    let mut log = read_lossy(&log_path);
+    if !bib_said.is_empty() {
+        log.push('\n');
+        log.push_str(&bib_said);
+    }
     Ok((pdf_bytes, tex, log))
 }
 
@@ -1443,6 +1440,9 @@ fn sha256_hex(path: &Path) -> Result<String, String> {
 /// A program still running after `limit` is stopped, so a package manager waiting on something
 /// can't leave Writan waiting forever.
 fn run_captured(mut cmd: Command, what: &str, limit: Duration) -> Result<String, String> {
+    // A group of its own, so that stopping it stops what it started too.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1489,6 +1489,10 @@ fn run_captured(mut cmd: Command, what: &str, limit: Duration) -> Result<String,
             break status;
         }
         if started.elapsed() > limit {
+            #[cfg(unix)]
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", "--", &format!("-{}", child.id())])
+                .status();
             let _ = child.kill();
             let _ = child.wait();
             return Err(stopped());
@@ -2023,10 +2027,16 @@ mod tests {
             "{err}"
         );
         let mut slow = Command::new("sh");
-        slow.args(["-c", "sleep 5"]);
+        // What it started stops with it, and can't go on changing things.
+        let dir = tempfile::tempdir().unwrap();
+        let went_on = dir.path().join("went-on");
+        slow.args(["-c", "(sleep 1; touch \"$0\") & wait"])
+            .arg(&went_on);
         assert!(run_captured(slow, "sh", Duration::from_millis(300))
             .unwrap_err()
             .contains("was stopped"));
+        std::thread::sleep(Duration::from_millis(1200));
+        assert!(!went_on.exists());
     }
 
     #[test]
@@ -2149,6 +2159,67 @@ mod tests {
             pdf.is_none(),
             "a fatal error makes no PDF, and the last one isn't handed back"
         );
+
+        // An edited .bib file reaches the PDF on the next compile, and so does an error in it.
+        let bib = |text: &str| fs::write(dir.join("refs.bib"), text).unwrap();
+        let mut cite = || {
+            rt.block_on(compile(
+                root.join("build"),
+                "tab-bib",
+                "\\documentclass{article}\n\\begin{document}\nSee \\cite{knuth}.\n\\bibliographystyle{plain}\\bibliography{refs}\n\\end{document}\n",
+                dir.to_str(),
+                "pdflatex",
+                "Cites",
+                &mut cancel_rx,
+            ))
+            .unwrap()
+            .2
+        };
+        let bbl = || read_lossy(&root.join("build/tab-bib/Cites.bbl"));
+        cite();
+        assert!(bbl().contains("TeXbook"));
+        bib("@book{knuth, author={Donald Knuth}, title={Another Title}, year={1984}, publisher={Addison-Wesley}}\n");
+        cite();
+        assert!(
+            bbl().contains("Another title") || bbl().contains("Another Title"),
+            "{}",
+            bbl()
+        );
+        bib("@book{knuth,\n author={Donald Knuth}\n title={Broken}, year={1984}}\n");
+        assert!(cite().contains("refs.bib:3: "));
+        assert!(
+            cite().contains("refs.bib:3: "),
+            "still said when nothing changed"
+        );
+        // A document that used Biber before goes back to BibTeX.
+        fs::write(
+            root.join("build/tab-bib/Cites.bcf"),
+            "<bcf:datasource type=\"file\">refs.bib</bcf:datasource>",
+        )
+        .unwrap();
+        bib("@book{knuth, author={Donald Knuth}, title={Back Again}, year={1984}, publisher={Addison-Wesley}}\n");
+        cite();
+        assert!(bbl().contains("Back"), "{}", bbl());
+
+        // A bibliography inside the document: an edit reaches the PDF too, and BibTeX is left
+        // alone when it's the same, though LaTeX writes the file again each time.
+        let mut inside = |title: &str| {
+            rt.block_on(compile(
+                root.join("build"),
+                "tab-inside",
+                &format!("\\begin{{filecontents}}[overwrite]{{own.bib}}\n@book{{a, author={{A. B.}}, title={{{title}}}, year={{2001}}, publisher={{P}}}}\n\\end{{filecontents}}\n\\documentclass{{article}}\n\\begin{{document}}\n\\cite{{a}}\n\\bibliographystyle{{plain}}\\bibliography{{own}}\n\\end{{document}}\n"),
+                dir.to_str(),
+                "pdflatex",
+                "Inside",
+                &mut cancel_rx,
+            ))
+            .unwrap();
+            let bbl = root.join("build/tab-inside/Inside.bbl");
+            (read_lossy(&bbl), entry_mtime(&bbl))
+        };
+        let first = inside("One");
+        assert!(first.0.contains("One") && inside("One").1 == first.1);
+        assert!(inside("Two").0.contains("Two"));
 
         // Precompiled preamble `.fmt` path: the first compile with a preamble builds no `.fmt`
         // (so it is no slower than a plain compile), the second builds and uses it, and error

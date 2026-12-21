@@ -3,7 +3,6 @@ import { create } from 'zustand'
 import { kindFromPath } from '../lib/kinds'
 import { joinPath } from '../lib/platform'
 import { useWorkspace } from '../state/workspace'
-import { pluginForKind } from './catalog'
 
 export interface PdfPoint {
   page: number
@@ -72,7 +71,7 @@ export async function openInput(id: string, dir: string, file: string, line: num
   // An absolute path outside the folder is one of TeX's own (`tikz.code.tex`), not to be edited.
   if (path === file && !/^[\\/]/.test(file.startsWith(dir) ? file.slice(dir.length) : '')) return false
   const kind = kindFromPath(path)
-  if (!kind || pluginForKind(kind).id !== 'latex') return false
+  if (kind !== 'latex' && kind !== 'txt') return false
   return showInput(id, path, line)
 }
 

@@ -106,6 +106,13 @@ export interface TexService {
   readInput?(file: string): Promise<string | null>
   /** Cancels any in-flight or queued compile for this tab. */
   cancel?(): void
+  /**
+   * Which of these files TeX doesn't have, looking in the document's folder too: packages and
+   * classes by file name (`siunitx.sty`), TeX's programs by name (`biber`).
+   */
+  missingFiles?(files: string[]): Promise<{ files: string[]; installable: boolean }>
+  /** Asks, then installs the packages with these files. Resolves false if they say no. */
+  installFiles?(files: string[]): Promise<boolean>
   /** Offers to install TeX (Writan's own dialog). Resolves with the status afterwards. */
   install(): Promise<TexStatus>
 }
