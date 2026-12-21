@@ -21,8 +21,8 @@ use crate::{MAX_COLS, MAX_ROWS};
 
 const X14: &str = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main";
 
-/// The children of `worksheet` from `sheetData` on, in schema order, for placing new ones.
-const WORKSHEET: &[&[&str]] = &[
+/// The children of `worksheet`, in schema order, for placing new ones.
+pub(crate) const WORKSHEET: &[&[&str]] = &[
     &["sheetPr"],
     &["dimension"],
     &["sheetViews"],

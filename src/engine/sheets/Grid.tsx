@@ -10,13 +10,11 @@ import { isMac } from '../../lib/platform'
 import { useEngineSelector } from '../selector'
 import { darkHtml, useDarkPage } from '../pageColors'
 import { ChartSvg } from './Chart'
-import type { ChartView, GridCell, GridNode, PictureView, SheetsEngine } from './engine'
-import { columnName } from './engine'
+import type { ChartView, Geometry, GridCell, GridNode, PictureView, SheetsEngine } from './engine'
+import { columnName, HEAD_H, HEAD_W } from './engine'
 import { EXCEL_LINK_CLIPBOARD, selectionToA1 } from '../../links/excelLinks'
 import './grid.css'
 
-const HEAD_W = 46
-const HEAD_H = 22
 // A short vertical buffer limits layout work on jumps. Small scrolls can
 // reuse overlapping rows. Keep the horizontal margin for spilling text.
 const MARGIN_ROWS = 8
@@ -62,6 +60,9 @@ export interface EditorHooks {
 type Box = { x: number; y: number; w: number; h: number }
 type CellRange = { r0: number; c0: number; r1: number; c1: number }
 type ClipboardData = { text: string; spreadsheet: string | null }
+
+/** A part of the grid: the cells that scroll, or the ones frozen above, left or both. */
+type Part = '' | 'top' | 'left' | 'topleft'
 
 type PaintedBlock = CellRange & { key: string; nodes: Map<string, Element> }
 
@@ -138,6 +139,44 @@ function patchCell(engine: SheetsEngine, cell: GridCell, node?: Element) {
   return node
 }
 
+type Dark = ReturnType<typeof useDarkPage>
+
+/** Keeps a block of cells painted in `ref`: `view` says which rows and columns show (ends
+ * excluded), and `end` the last ones the block may reach. */
+function usePaintedCells(
+  ref: React.RefObject<HTMLDivElement | null>,
+  engine: SheetsEngine,
+  sheet: number,
+  dark: Dark,
+  end: { r: number; c: number },
+  view: (first: boolean) => CellRange,
+) {
+  const drawn = useRef<PaintedBlock | null>(null)
+  // Draw again only when the viewport moves past what's drawn, or the sheet/revision changes.
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const block = drawn.current
+    const v = view(block === null)
+    const key = `${engine.styles.prefix}:${sheet}:${engine.revision}:${dark?.key ?? ''}`
+    if (block && block.key === key && v.r0 >= block.r0 && v.r1 <= block.r1 && v.c0 >= block.c0 && v.c1 <= block.c1) return
+    // Pad once around the viewport so small scrolls reuse the painted DOM block.
+    const r0 = Math.max(0, v.r0 - MARGIN_ROWS)
+    const r1 = Math.min(end.r, v.r1 + MARGIN_ROWS)
+    const c0 = Math.max(0, v.c0 - MARGIN_COLS)
+    const c1 = Math.min(end.c, v.c1 + MARGIN_COLS)
+    const nodes = patchGrid(el, engine, engine.paint(sheet, r0, r1, c0, c1), block, dark)
+    drawn.current = { key, nodes, r0, r1, c0, c1 }
+  })
+}
+
+/** The cells of a frozen part of the grid, in the same coordinates as the rest. */
+function PinnedCells({ engine, sheet, g, z, dark, end, view }: { engine: SheetsEngine; sheet: number; g: Geometry; z: number; dark: Dark; end: { r: number; c: number }; view: CellRange }) {
+  const ref = useRef<HTMLDivElement>(null)
+  usePaintedCells(ref, engine, sheet, dark, end, () => view)
+  return <div className="sg-cells" ref={ref} style={{ width: g.width, height: g.height, transform: `scale(${z})` }} />
+}
+
 const MemoChartSvg = memo(ChartSvg)
 
 const GridPictures = memo(function GridPictures({
@@ -192,7 +231,6 @@ export const Grid = memo(function Grid({
   const keyboardCut = useRef<{ data?: ClipboardData } | null>(null)
   const cellsRef = useRef<HTMLDivElement>(null)
   const [view, setView] = useState({ left: 0, top: 0, w: 800, h: 600 })
-  const drawn = useRef<PaintedBlock | null>(null)
   const drag = useRef<
     | null
     | { kind: 'cells' | 'cols' | 'rows' | 'point'; from: [number, number] }
@@ -270,37 +308,29 @@ export const Grid = memo(function Grid({
     }
   }, [])
 
+  // Frozen rows and columns stay put over the rest, which starts below and right of them.
+  const [pinR, pinC] = g.pinned(view.w, view.h, z)
+  const pinW = g.x(pinC) * z
+  const pinH = g.y(pinR) * z
+
   // The visible cell bounds in view.
-  const r0 = Math.max(0, g.rowAt(view.top / z))
+  const r0 = Math.max(0, g.rowAt((view.top + pinH) / z))
   const r1 = Math.min(g.info.rows, g.rowAt((view.top + view.h) / z))
-  const c0 = Math.max(0, g.colAt(view.left / z))
+  const c0 = Math.max(0, g.colAt((view.left + pinW) / z))
   const c1 = Math.min(g.info.cols, g.colAt((view.left + view.w) / z))
   // Dark pages in dark mode: the cells are drawn again in their colors when they change.
   const dark = useDarkPage()
-  // Draw again only when the viewport moves past what's drawn, or the sheet/revision changes.
-  useLayoutEffect(() => {
-    const el = cellsRef.current
-    if (!el) return
-    const sc = scroller.current
+  usePaintedCells(cellsRef, engine, sheet, dark, { r: g.info.rows, c: g.info.cols }, (first) => {
     // On the initial commit, measure() above has queued a state update for the real scroller size;
     // use the live dimensions directly so wide windows paint once instead of twice.
-    const liveW = drawn.current === null && sc && sc.clientWidth > 0 ? sc.clientWidth : view.w
-    const liveH = drawn.current === null && sc && sc.clientHeight > 0 ? sc.clientHeight : view.h
-    const vr0 = Math.max(0, g.rowAt(view.top / z))
-    const vr1 = Math.min(g.info.rows, g.rowAt((view.top + liveH) / z))
-    const vc0 = Math.max(0, g.colAt(view.left / z))
-    const vc1 = Math.min(g.info.cols, g.colAt((view.left + liveW) / z))
-    const key = `${engine.styles.prefix}:${sheet}:${engine.revision}:${dark?.key ?? ''}`
-    const block = drawn.current
-    const inside = block && block.key === key && vr0 >= block.r0 && vr1 <= block.r1 && vc0 >= block.c0 && vc1 <= block.c1
-    if (inside) return
-    // Pad once around the viewport so small scrolls reuse the painted DOM block.
-    const br0 = Math.max(0, vr0 - MARGIN_ROWS)
-    const br1 = Math.min(g.info.rows, vr1 + MARGIN_ROWS)
-    const bc0 = Math.max(0, vc0 - MARGIN_COLS)
-    const bc1 = Math.min(g.info.cols, vc1 + MARGIN_COLS)
-    const nodes = patchGrid(el, engine, engine.paint(sheet, br0, br1, bc0, bc1), block, dark)
-    drawn.current = { key, nodes, r0: br0, r1: br1, c0: bc0, c1: bc1 }
+    const sc = first ? scroller.current : null
+    if (!sc || sc.clientWidth === 0 || sc.clientHeight === 0) return { r0, r1, c0, c1 }
+    return {
+      r0,
+      r1: Math.min(g.info.rows, g.rowAt((view.top + sc.clientHeight) / z)),
+      c0,
+      c1: Math.min(g.info.cols, g.colAt((view.left + sc.clientWidth) / z)),
+    }
   })
 
   const range = engine.range
@@ -330,9 +360,13 @@ export const Grid = memo(function Grid({
     const y = g.y(r) * z
     const w = (g.x(c + 1) - g.x(c)) * z
     const h = (g.y(r + 1) - g.y(r)) * z
-    if (x < el.scrollLeft) el.scrollLeft = x
+    if (c < pinC) {
+      // A frozen column is always in view.
+    } else if (x < el.scrollLeft + pinW) el.scrollLeft = x - pinW
     else if (x + w > el.scrollLeft + el.clientWidth - HEAD_W) el.scrollLeft = x + w - el.clientWidth + HEAD_W
-    if (y < el.scrollTop) el.scrollTop = y
+    if (r < pinR) {
+      // So is a frozen row.
+    } else if (y < el.scrollTop + pinH) el.scrollTop = y - pinH
     else if (y + h > el.scrollTop + el.clientHeight - HEAD_H) el.scrollTop = y + h - el.clientHeight + HEAD_H
   }
 
@@ -344,9 +378,25 @@ export const Grid = memo(function Grid({
   }
 
   // ── Pointer
-  const cellAt = (e: { clientX: number; clientY: number }): [number, number] => {
+  /** The point under the pointer, in unzoomed grid pixels. A drag `from` a cell that scrolls
+   * goes on to the rows and columns scrolled out of view before it reaches the frozen ones. */
+  const pointAt = (e: { clientX: number; clientY: number }, from?: [number, number]): [number, number] => {
     const r = cellsRef.current!.getBoundingClientRect()
-    return [g.rowAt((e.clientY - r.top) / z), g.colAt((e.clientX - r.left) / z)]
+    let x = e.clientX - r.left
+    let y = e.clientY - r.top
+    if (pinR || pinC) {
+      const sc = scroller.current!
+      const box = sc.getBoundingClientRect()
+      const vx = e.clientX - box.left - HEAD_W
+      const vy = e.clientY - box.top - HEAD_H
+      if (pinC && vx < pinW) x = from && from[1] >= pinC && sc.scrollLeft > 0 ? sc.scrollLeft + pinW - 1 : vx
+      if (pinR && vy < pinH) y = from && from[0] >= pinR && sc.scrollTop > 0 ? sc.scrollTop + pinH - 1 : vy
+    }
+    return [x / z, y / z]
+  }
+  const cellAt = (e: { clientX: number; clientY: number }, from?: [number, number]): [number, number] => {
+    const [x, y] = pointAt(e, from)
+    return [g.rowAt(y), g.colAt(x)]
   }
   const onCellsDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return
@@ -415,11 +465,7 @@ export const Grid = memo(function Grid({
     setFillTarget(null)
     setFilling(true)
   }
-  const fillTargetAt = (e: { clientX: number; clientY: number }, source: CellRange, curG: typeof g, curZ: number): CellRange | null => {
-    const rect = cellsRef.current?.getBoundingClientRect()
-    if (!rect) return null
-    const px = (e.clientX - rect.left) / curZ
-    const py = (e.clientY - rect.top) / curZ
+  const fillTargetAt = ([px, py]: [number, number], source: CellRange, curG: typeof g): CellRange | null => {
     const r = Math.max(0, Math.min(curG.info.rows - 1, curG.rowAt(py)))
     const c = Math.max(0, Math.min(curG.info.cols - 1, curG.colAt(px)))
     if (r >= source.r0 && r <= source.r1 && c >= source.c0 && c <= source.c1) return null
@@ -438,15 +484,9 @@ export const Grid = memo(function Grid({
     if (c < source.c0) return { r0: source.r0, c0: c, r1: source.r1, c1: source.c1 }
     return null
   }
-  const dragCtxRef = useRef<{ z: number; sheet: number; g: typeof g; cellAt: typeof cellAt; select: typeof select; onPoint: typeof onPoint }>({
-    z,
-    sheet,
-    g,
-    cellAt,
-    select,
-    onPoint,
-  })
-  dragCtxRef.current = { z, sheet, g, cellAt, select, onPoint }
+  const dragCtx = { z, sheet, g, pinR, pinC, pinW, pinH, pointAt, cellAt, select, onPoint }
+  const dragCtxRef = useRef(dragCtx)
+  dragCtxRef.current = dragCtx
   useEffect(() => {
     let raf = 0
     let lastCell: [number, number] | null = null
@@ -458,7 +498,7 @@ export const Grid = memo(function Grid({
       const e = lastEvent
       const d = drag.current
       if (!e || !d) return
-      const { z: curZ, g: curG, cellAt: curCellAt, select: curSelect, onPoint: curOnPoint } = dragCtxRef.current
+      const { z: curZ, g: curG, cellAt: curCellAt, select: curSelect, onPoint: curOnPoint, ...pin } = dragCtxRef.current
       if (d.kind === 'fill') {
         if (!d.moved) {
           if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) < 4) return
@@ -473,9 +513,9 @@ export const Grid = memo(function Grid({
             let sy = 0
             let sx = 0
             if (e.clientY > sr.bottom - edge) sy = Math.min(48, Math.max(6, (e.clientY - (sr.bottom - edge)) * 0.45))
-            else if (e.clientY < sr.top + HEAD_H + edge) sy = -Math.min(48, Math.max(6, (sr.top + HEAD_H + edge - e.clientY) * 0.45))
+            else if (d.source.r0 >= pin.pinR && e.clientY < sr.top + HEAD_H + pin.pinH + edge) sy = -Math.min(48, Math.max(6, (sr.top + HEAD_H + pin.pinH + edge - e.clientY) * 0.45))
             if (e.clientX > sr.right - edge) sx = Math.min(48, Math.max(6, (e.clientX - (sr.right - edge)) * 0.45))
-            else if (e.clientX < sr.left + HEAD_W + edge) sx = -Math.min(48, Math.max(6, (sr.left + HEAD_W + edge - e.clientX) * 0.45))
+            else if (d.source.c0 >= pin.pinC && e.clientX < sr.left + HEAD_W + pin.pinW + edge) sx = -Math.min(48, Math.max(6, (sr.left + HEAD_W + pin.pinW + edge - e.clientX) * 0.45))
             if (sy !== 0) {
               const prev = sc.scrollTop
               sc.scrollTop = prev + sy
@@ -488,7 +528,7 @@ export const Grid = memo(function Grid({
             }
           }
         }
-        const next = fillTargetAt(e, d.source, curG, curZ)
+        const next = fillTargetAt(pin.pointAt(e, [d.source.r0, d.source.c0]), d.source, curG)
         if (!sameRange(fillTargetRef.current, next)) {
           fillTargetRef.current = next
           setFillTarget(next)
@@ -527,14 +567,14 @@ export const Grid = memo(function Grid({
         return
       }
       if (d.kind === 'point') {
-        const at = curCellAt(e)
+        const at = curCellAt(e, d.from)
         if (lastCell && lastCell[0] === at[0] && lastCell[1] === at[1]) return
         lastCell = at
         curOnPoint?.(d.from, at)
         return
       }
       if (d.kind !== 'cells' && d.kind !== 'cols' && d.kind !== 'rows') return
-      const at = curCellAt(e)
+      const at = curCellAt(e, d.from)
       if (lastCell && lastCell[0] === at[0] && lastCell[1] === at[1]) return
       lastCell = at
       if (d.kind === 'cells') curSelect(d.from, at)
@@ -665,10 +705,10 @@ export const Grid = memo(function Grid({
         step(0, e.shiftKey ? -1 : 1)
         break
       case 'PageDown':
-        step(Math.max(1, Math.floor(view.h / z / g.info.defaultHeight) - 1), 0)
+        step(Math.max(1, Math.floor((view.h - pinH) / z / g.info.defaultHeight) - 1), 0)
         break
       case 'PageUp':
-        step(-Math.max(1, Math.floor(view.h / z / g.info.defaultHeight) - 1), 0)
+        step(-Math.max(1, Math.floor((view.h - pinH) / z / g.info.defaultHeight) - 1), 0)
         break
       case 'Home':
         select([mod ? 0 : r, 0], [mod ? 0 : r, 0])
@@ -828,85 +868,122 @@ export const Grid = memo(function Grid({
     onContextMenu?.(e.clientX, e.clientY)
   }
 
-  return (
-    <div className="sg-scroller" ref={scroller} onContextMenu={(e) => {
-      // The cell being typed in keeps the web view's menu, with its spelling corrections.
-      if ((e.target as Element).closest('.sg-editor')) return
-      e.preventDefault()
-      const at = cellAt(e)
-      if (!(inSel(at[0], range.r0, range.r1) && inSel(at[1], range.c0, range.c1))) select(at, at)
-      onContextMenu?.(e.clientX, e.clientY)
-    }}>
-      <div className="sg-space" style={{ width: g.width * z + HEAD_W, height: g.height * z + HEAD_H }}>
-        <div className="sg-corner" onMouseDown={(e) => {
-          if (e.button !== 0) return
-          e.preventDefault()
-          select([0, 0], [g.info.rows - 1, g.info.cols - 1])
-        }} onContextMenu={onCornerMenu} />
-        <div className="sg-colheads" style={{ width: g.width * z }}>
-          {cols.map((c) => (
-            <div key={c} className={`sg-colhead ${inSel(c, range.c0, range.c1) ? 'on' : ''}`} style={{ left: g.x(c) * z, width: (g.x(c + 1) - g.x(c)) * z }} onMouseDown={(e) => onColHeadDown(e, c)} onContextMenu={(e) => onColHeadMenu(e, c)}>
-              {columnName(c)}
-              <span className="sg-edge" data-edge={c} />
+  const colHead = (c: number) => (
+    <div key={c} className={`sg-colhead ${inSel(c, range.c0, range.c1) ? 'on' : ''}`} style={{ left: g.x(c) * z, width: (g.x(c + 1) - g.x(c)) * z }} onMouseDown={(e) => onColHeadDown(e, c)} onContextMenu={(e) => onColHeadMenu(e, c)}>
+      {columnName(c)}
+      <span className="sg-edge" data-edge={c} />
+    </div>
+  )
+  const rowHead = (r: number) => (
+    <div key={r} className={`sg-rowhead ${inSel(r, range.r0, range.r1) ? 'on' : ''}`} style={{ top: g.y(r) * z, height: (g.y(r + 1) - g.y(r)) * z }} onMouseDown={(e) => onRowHeadDown(e, r)} onContextMenu={(e) => onRowHeadMenu(e, r)}>
+      {r + 1}
+      <span className="sg-edge" data-edge={r} />
+    </div>
+  )
+
+  // ── What's drawn over the cells
+  // Every part of the grid has the same coordinates, so what crosses a frozen edge (a selection,
+  // a chart) is drawn in each part it reaches, cut off there. What belongs to one cell (its
+  // editor, its list, the fill handle) is drawn once and may reach past the part it's in.
+  const partOf = (r: number, c: number): Part => `${r < pinR ? 'top' : ''}${c < pinC ? 'left' : ''}`
+  const reaches = (b: { x: number; y: number }, part: Part) => (!part.includes('top') || b.y * z < pinH) && (!part.includes('left') || b.x * z < pinW)
+  const pictures = engine.picturesOf(sheet)
+  const marks = (part: Part) => (
+    <>
+      <div className="sg-sel" style={{ left: selX, top: selY, width: selW, height: selH }} />
+      <div className="sg-cur" style={{ left: curX, top: curY, width: curW, height: curH }} />
+      {fillTarget && (
+        <div
+          className="sg-fill-preview"
+          data-fill-preview=""
+          style={{
+            left: g.x(fillTarget.c0) * z,
+            top: g.y(fillTarget.r0) * z,
+            width: (g.x(fillTarget.c1 + 1) - g.x(fillTarget.c0)) * z,
+            height: (g.y(fillTarget.r1 + 1) - g.y(fillTarget.r0)) * z,
+          }}
+        />
+      )}
+      {peerRanges.map(({ peers, moves, item: [pr0, pc0, pr1, pc1] }) => (
+        <PeerBox
+          key={peers[0].client}
+          peers={peers}
+          moves={moves}
+          below={pr0 === 0}
+          style={{ left: g.x(pc0) * z, top: g.y(pr0) * z, width: (g.x(pc1 + 1) - g.x(pc0)) * z, height: (g.y(pr1 + 1) - g.y(pr0)) * z }}
+        />
+      ))}
+      {refBoxes.map((b, i) => (
+        <div
+          key={`ref${i}`}
+          className="sg-ref"
+          style={{
+            left: g.x(b.c0) * z,
+            top: g.y(b.r0) * z,
+            width: (g.x(b.c1 + 1) - g.x(b.c0)) * z,
+            height: (g.y(b.r1 + 1) - g.y(b.r0)) * z,
+            '--ref': b.color,
+          } as React.CSSProperties}
+        />
+      ))}
+      {(!part || pictures.some((p) => reaches(p, part))) && <GridPictures pictures={pictures} engine={engine} z={z} />}
+      {charts.map((c, i) => {
+        const box = chartDrag?.index === i ? chartDrag.box : c
+        if (!reaches(box, part)) return null
+        const on = selectedChart === i
+        return (
+          <div
+            key={i}
+            // The copy over the cells that scroll is the one that takes focus.
+            ref={part ? undefined : (el) => {
+              chartRefs.current[i] = el
+            }}
+            aria-hidden={part ? true : undefined}
+            className={`sg-chart ${on ? 'on' : ''}`}
+            tabIndex={-1}
+            role="img"
+            aria-label={c.title ? `Chart: ${c.title}` : 'Chart'}
+            style={{ left: box.x * z, top: box.y * z, width: box.w * z, height: box.h * z }}
+            onMouseDown={(e) => onChartDown(e, i, 'move')}
+            onKeyDown={(e) => onChartKey(e, i)}
+            onContextMenu={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              onSelectChart?.(i)
+              onChartMenu?.(i, e.clientX, e.clientY)
+            }}
+          >
+            <div className="sg-chart-scale" style={{ width: box.w, height: box.h, transform: `scale(${z})` }}>
+              <MemoChartSvg chart={c} width={box.w} height={box.h} />
             </div>
-          ))}
-        </div>
-        <div className="sg-rowheads" style={{ height: g.height * z }}>
-          {rows.map((r) => (
-            <div key={r} className={`sg-rowhead ${inSel(r, range.r0, range.r1) ? 'on' : ''}`} style={{ top: g.y(r) * z, height: (g.y(r + 1) - g.y(r)) * z }} onMouseDown={(e) => onRowHeadDown(e, r)} onContextMenu={(e) => onRowHeadMenu(e, r)}>
-              {r + 1}
-              <span className="sg-edge" data-edge={r} />
-            </div>
-          ))}
-        </div>
-        <div className={`sg-body${filling ? ' filling' : ''}`} data-page-colors={dark ? '' : undefined} style={{ width: g.width * z, height: g.height * z }} onMouseDown={onCellsDown}>
-          <div className="sg-cells" ref={cellsRef} style={{ width: g.width, height: g.height, transform: `scale(${z})` }} />
-          <div className="sg-sel" style={{ left: selX, top: selY, width: selW, height: selH }} />
-          <div className="sg-cur" style={{ left: curX, top: curY, width: curW, height: curH }} />
-          {fillTarget && (
-            <div
-              className="sg-fill-preview"
-              data-fill-preview=""
-              style={{
-                left: g.x(fillTarget.c0) * z,
-                top: g.y(fillTarget.r0) * z,
-                width: (g.x(fillTarget.c1 + 1) - g.x(fillTarget.c0)) * z,
-                height: (g.y(fillTarget.r1 + 1) - g.y(fillTarget.r0)) * z,
-              }}
-            />
-          )}
-          {editing === null && !engine.readOnly && selectedChart === null && (
-            <div
-              className="sg-fill-handle"
-              data-fill-handle=""
-              aria-label="Fill handle"
-              style={{ left: selX + selW, top: selY + selH }}
-              onMouseDown={onFillHandleDown}
-            />
-          )}
-          {peerRanges.map(({ peers, moves, item: [pr0, pc0, pr1, pc1] }) => (
-            <PeerBox
-              key={peers[0].client}
-              peers={peers}
-              moves={moves}
-              below={pr0 === 0}
-              style={{ left: g.x(pc0) * z, top: g.y(pr0) * z, width: (g.x(pc1 + 1) - g.x(pc0)) * z, height: (g.y(pr1 + 1) - g.y(pr0)) * z }}
-            />
-          ))}
-          {refBoxes.map((b, i) => (
-            <div
-              key={`ref${i}`}
-              className="sg-ref"
-              style={{
-                left: g.x(b.c0) * z,
-                top: g.y(b.r0) * z,
-                width: (g.x(b.c1 + 1) - g.x(b.c0)) * z,
-                height: (g.y(b.r1 + 1) - g.y(b.r0)) * z,
-                '--ref': b.color,
-              } as React.CSSProperties}
-            />
-          ))}
-          <GridPictures pictures={engine.picturesOf(sheet)} engine={engine} z={z} />
+            {on &&
+              ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((h) => (
+                <span key={h} className={`sg-handle ${h}`} onMouseDown={(e) => onChartDown(e, i, h)} />
+              ))}
+          </div>
+        )
+      })}
+      {resize && (
+        <div
+          className="sg-resize-guide"
+          style={resize.kind === 'col' ? { left: (g.x(resize.index) + resize.size) * z, top: 0, width: 1, height: '100%' } : { top: (g.y(resize.index) + resize.size) * z, left: 0, height: 1, width: '100%' }}
+        />
+      )}
+    </>
+  )
+  const cellTools = (part: Part) => (
+    <>
+      {partOf(range.r1, range.c1) === part && editing === null && !engine.readOnly && selectedChart === null && (
+        <div
+          className="sg-fill-handle"
+          data-fill-handle=""
+          aria-label="Fill handle"
+          style={{ left: selX + selW, top: selY + selH }}
+          onMouseDown={onFillHandleDown}
+        />
+      )}
+      {partOf(fr, fc) === part && (
+        <>
           {editing === null && engine.cell?.kept && !engine.cell.validation?.prompt && (
             <div className="sg-prompt sg-kept" role="tooltip" style={{ left: curX, top: curY + curH + 4 }}>
               <span>Not recalculated. Writan can’t work out this formula or one it depends on, so it shows the value saved in the file.</span>
@@ -932,45 +1009,6 @@ export const Grid = memo(function Grid({
               onClose={() => inputRef.current?.focus({ preventScroll: true })}
             />
           )}
-          {charts.map((c, i) => {
-            const box = chartDrag?.index === i ? chartDrag.box : c
-            const on = selectedChart === i
-            return (
-              <div
-                key={i}
-                ref={(el) => {
-                  chartRefs.current[i] = el
-                }}
-                className={`sg-chart ${on ? 'on' : ''}`}
-                tabIndex={-1}
-                role="img"
-                aria-label={c.title ? `Chart: ${c.title}` : 'Chart'}
-                style={{ left: box.x * z, top: box.y * z, width: box.w * z, height: box.h * z }}
-                onMouseDown={(e) => onChartDown(e, i, 'move')}
-                onKeyDown={(e) => onChartKey(e, i)}
-                onContextMenu={(e) => {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  onSelectChart?.(i)
-                  onChartMenu?.(i, e.clientX, e.clientY)
-                }}
-              >
-                <div className="sg-chart-scale" style={{ width: box.w, height: box.h, transform: `scale(${z})` }}>
-                  <MemoChartSvg chart={c} width={box.w} height={box.h} />
-                </div>
-                {on &&
-                  ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((h) => (
-                    <span key={h} className={`sg-handle ${h}`} onMouseDown={(e) => onChartDown(e, i, h)} />
-                  ))}
-              </div>
-            )
-          })}
-          {resize && (
-            <div
-              className="sg-resize-guide"
-              style={resize.kind === 'col' ? { left: (g.x(resize.index) + resize.size) * z, top: 0, width: 1, height: '100%' } : { top: (g.y(resize.index) + resize.size) * z, left: 0, height: 1, width: '100%' }}
-            />
-          )}
           {editing !== null && editingHere && (
             <CellEditor
               hooks={editorHooks}
@@ -981,13 +1019,58 @@ export const Grid = memo(function Grid({
               onCancel={() => onEdit(null)}
             />
           )}
+        </>
+      )}
+    </>
+  )
+  const pane = (part: Exclude<Part, ''>, width: number, height: number, view: CellRange) => (
+    <div className={`sg-pane ${part}`} data-page-colors={dark ? '' : undefined} style={{ width, height }} onMouseDown={onCellsDown}>
+      <div className="sg-pane-clip">
+        <PinnedCells engine={engine} sheet={sheet} g={g} z={z} dark={dark} end={{ r: part.includes('top') ? pinR : g.info.rows, c: part.includes('left') ? pinC : g.info.cols }} view={view} />
+        {marks(part)}
+      </div>
+      {cellTools(part)}
+    </div>
+  )
+
+  return (
+    <div className="sg-scroller" ref={scroller} onContextMenu={(e) => {
+      // The cell being typed in keeps the web view's menu, with its spelling corrections.
+      if ((e.target as Element).closest('.sg-editor')) return
+      e.preventDefault()
+      const at = cellAt(e)
+      if (!(inSel(at[0], range.r0, range.r1) && inSel(at[1], range.c0, range.c1))) select(at, at)
+      onContextMenu?.(e.clientX, e.clientY)
+    }}>
+      <div className={`sg-space${pinR || pinC ? ' frozen' : ''}`} style={{ width: g.width * z + HEAD_W, height: g.height * z + HEAD_H }}>
+        <div className="sg-corner" onMouseDown={(e) => {
+          if (e.button !== 0) return
+          e.preventDefault()
+          select([0, 0], [g.info.rows - 1, g.info.cols - 1])
+        }} onContextMenu={onCornerMenu} />
+        <div className="sg-colheads" style={{ width: g.width * z }}>{cols.map(colHead)}</div>
+        <div className="sg-rowheads" style={{ height: g.height * z }}>{rows.map(rowHead)}</div>
+        <div className={`sg-body${filling ? ' filling' : ''}`} data-page-colors={dark ? '' : undefined} style={{ width: g.width * z, height: g.height * z }} onMouseDown={onCellsDown}>
+          <div className="sg-cells" ref={cellsRef} style={{ width: g.width, height: g.height, transform: `scale(${z})` }} />
+          {marks('')}
+          {cellTools('')}
         </div>
+        {(pinR > 0 || pinC > 0) && (
+          <div className={`sg-pins${filling ? ' filling' : ''}`}>
+            {pinR > 0 && pane('top', g.width * z, pinH, { r0: 0, r1: pinR, c0, c1 })}
+            {pinC > 0 && pane('left', pinW, g.height * z, { r0, r1, c0: 0, c1: pinC })}
+            {pinR > 0 && pinC > 0 && pane('topleft', pinW, pinH, { r0: 0, r1: pinR, c0: 0, c1: pinC })}
+            {pinC > 0 && <div className="sg-colheads" style={{ width: pinW }}>{Array.from({ length: pinC }, (_, c) => colHead(c))}</div>}
+            {pinR > 0 && <div className="sg-rowheads" style={{ height: pinH }}>{Array.from({ length: pinR }, (_, r) => rowHead(r))}</div>}
+          </div>
+        )}
         <textarea
           ref={inputRef}
           className="sg-input"
           data-engine-input=""
           aria-label="Cells"
-          style={{ left: curX + HEAD_W, top: curY + HEAD_H }}
+          // With a frozen cell it stays in view, so a key typed there doesn't scroll the grid to it.
+          style={{ left: curX + HEAD_W + (fc < pinC ? view.left : 0), top: curY + HEAD_H + (fr < pinR ? view.top : 0) }}
           onKeyDown={onKeyDown}
           onKeyUp={endCutGesture}
           onBlur={endCutGesture}
