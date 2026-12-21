@@ -7,6 +7,10 @@ import { expectKind, loadEngine, timer } from '../load'
 import { BASE_FONTS } from '../preload'
 import type { SheetsDoc } from '../wasm/office_sheets_wasm'
 
+/** A clipped, single-span cell, or one escaped decoration or rich group. */
+export type GridCell = [x: number, y: number, w: number, h: number, left: number, baseline: number, style: number, text: string]
+export type GridNode = GridCell | string
+
 export interface GridInfo {
   rows: number
   cols: number
@@ -358,12 +362,12 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
     return JSON.parse(this.doc.rangeSnapshot(sheet, rangeA1)) as RangeSnapshot | null
   }
 
-  /** A block of cells drawn as HTML, in grid pixels. */
+  /** The grid nodes in paint order, in grid pixels. */
   paint(sheet: number, r0: number, r1: number, c0: number, c1: number) {
-    const html = this.doc.paintHtml(sheet, r0, r1, c0, c1, this.styles.prefix)
+    const nodes = this.doc.paintGrid(sheet, r0, r1, c0, c1, this.styles.prefix)
     const newStyles = this.doc.takeNewStyles()
     if (newStyles) this.styles.add(JSON.parse(newStyles))
-    return html
+    return JSON.parse(nodes) as GridNode[]
   }
 
   /** The selection as a range (rows and columns from the top left). */
