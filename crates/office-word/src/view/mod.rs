@@ -153,6 +153,10 @@ pub struct WordView {
     pub(crate) sections: Vec<SectionFlow>,
     pub(crate) pages: Vec<Page>,
     pub(crate) pagination_cache: paginate::PaginationCache,
+    /// Top-level body blocks that referenced a footnote or an endnote at the last layout, in
+    /// order; `None` before the first. Removing a reference can leave a paragraph's height alone,
+    /// so the pages can only be kept when the edited blocks had none.
+    pub(crate) note_ref_blocks: Option<Vec<u32>>,
     pub(crate) labels: HashMap<Path, String>,
     pub(crate) story: StoryId,
     /// The page whose header or footer is being edited.
@@ -686,6 +690,7 @@ impl WordView {
             sections: Vec::new(),
             pages: Vec::new(),
             pagination_cache: paginate::PaginationCache::default(),
+            note_ref_blocks: None,
             labels: HashMap::new(),
             story: StoryId::Body,
             story_page: 0,
@@ -985,8 +990,14 @@ impl WordView {
         let mut flows = Vec::with_capacity(sections.len());
         // Pages can be kept only when the edit was to body blocks whose breaks all came out the
         // same. A header, footer or note edit clears `pagination_cache.pages` so it always repaginates.
-        let mut same_pagination =
-            reusable && !self.pages.is_empty() && !self.pagination_cache.pages.is_empty() && matches!(dirty, Dirty::Blocks { .. });
+        let body_dirty_span = match dirty {
+            Dirty::Blocks { first, end, delta, .. } => Some((first, end, delta)),
+            _ => None,
+        };
+        let mut same_pagination = reusable
+            && !self.pages.is_empty()
+            && !self.pagination_cache.pages.is_empty()
+            && body_dirty_span.is_some_and(|span| !had_note_ref(self.note_ref_blocks.as_deref(), span));
         // Progressive opening is deliberately conservative: one flowing section whose tail can
         // be appended without changes to earlier section starts. Anything more exotic lays out whole.
         let prefix = max_blocks.filter(|_| sections.len() == 1);
@@ -1050,8 +1061,20 @@ impl WordView {
             flows.push(SectionFlow { section, first, last, flow });
         }
         self.sections = flows;
+        self.note_ref_blocks = Some(match (self.note_ref_blocks.take(), body_dirty_span) {
+            (Some(mut refs), Some(span)) => {
+                splice_note_ref_blocks(&mut refs, body, span);
+                refs
+            }
+            (Some(refs), None) if dirty == Dirty::Clean => refs,
+            _ => (0..body.len() as u32).filter(|&i| paginate::block_has_note_ref(&body[i as usize])).collect(),
+        });
         let t_flow = timing::now();
-        if !same_pagination {
+        if same_pagination {
+            if let Some(span) = body_dirty_span {
+                paginate::refresh_endnote_refs(&self.doc, &mut self.pagination_cache, span);
+            }
+        } else {
             let dirty_hint: Option<Vec<paginate::SectionDirty>> = if reusable
                 && !labels_changed_outside_dirty
                 && prefix.is_none()
@@ -1079,10 +1102,6 @@ impl WordView {
                 )
             } else {
                 None
-            };
-            let body_dirty_span = match dirty {
-                Dirty::Blocks { first, end, delta, .. } => Some((first, end, delta)),
-                _ => None,
             };
             let (pages, cache) = paginate::paginate_incremental(self, host, dirty_hint.as_deref(), body_dirty_span);
             self.pages = pages;
@@ -2057,6 +2076,30 @@ fn change_bars(blocks: &[Block], flow: &FlowLayout, bar_x: f64, y: f64, rows: (f
                 });
             }
             _ => {}
+        }
+    }
+}
+
+/// Whether a body block in the old blocks of `span` (as for [`Dirty::Blocks`]) referenced a note
+/// at the last layout, by `note_ref_blocks`. Unknown counts as yes.
+fn had_note_ref(note_ref_blocks: Option<&[u32]>, (first, end, delta): (u32, u32, i64)) -> bool {
+    let Some(refs) = note_ref_blocks else { return true };
+    let old_end = (end as i64 - delta).max(first as i64) as u32;
+    matches!(refs.get(refs.partition_point(|&b| b < first)), Some(&b) if b < old_end)
+}
+
+/// Brings `refs` (see `WordView::note_ref_blocks`) up to date with an edit to `span` of `body`.
+fn splice_note_ref_blocks(refs: &mut Vec<u32>, body: &[Block], (first, end, delta): (u32, u32, i64)) {
+    let old_end = (end as i64 - delta).max(first as i64) as u32;
+    let lo = refs.partition_point(|&b| b < first);
+    let hi = refs.partition_point(|&b| b < old_end);
+    let end = (end as usize).min(body.len()) as u32;
+    let new: Vec<u32> = (first..end).filter(|&i| paginate::block_has_note_ref(&body[i as usize])).collect();
+    let after = lo + new.len();
+    refs.splice(lo..hi, new);
+    if delta != 0 {
+        for b in &mut refs[after..] {
+            *b = (*b as i64 + delta).max(0) as u32;
         }
     }
 }
