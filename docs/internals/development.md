@@ -1,6 +1,6 @@
 # Development
 
-AI agents: also read [AGENTS.md](../../AGENTS.md). It has the rules for pull requests and explains why documents on Linux show look-alike fonts.
+AI agents: also read [AGENTS.md](../../AGENTS.md).
 
 ## Setup
 
