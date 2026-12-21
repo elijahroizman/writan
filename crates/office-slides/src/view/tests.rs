@@ -1784,6 +1784,10 @@ fn enter_carries_a_bullet_on() {
     let bullets = |v: &mut SlidesView, host: &mut FixedMeasurer| texts(&v.paint(host, 0).items).iter().filter(|t| *t == "•").count();
     assert_eq!(bullets(&mut v, &mut host), 2);
     let revision = v.revisions()[0];
+    let exported = v.paint_standalone(&mut host, 0);
+    assert_eq!(texts(&exported.items).iter().filter(|t| *t == "•").count(), 1);
+    assert_eq!(bullets(&mut v, &mut host), 2);
+    assert_eq!(v.revisions()[0], revision);
     v.move_caret(&mut host, "up", false);
     v.sync_caret();
     assert_eq!(bullets(&mut v, &mut host), 1);

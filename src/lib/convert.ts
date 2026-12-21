@@ -260,6 +260,14 @@ export async function tabToPdf(tab: DocTab, title?: string, signal?: AbortSignal
     }
   }
   const docTitle = title ?? tab.title
+  if (tab.kind === 'pptx') {
+    signal?.throwIfAborted()
+    const editor = getEditor(tab.id)
+    if (editor?.slidesPdfSnapshot) editor.prepareSave?.()
+    const source = editor?.slidesPdfSnapshot?.() ?? await readTabBytes(tab)
+    const { exportSlidesToPdf } = await import('./pdf/exporter')
+    return exportSlidesToPdf(source, docTitle, signal)
+  }
   if (tab.kind === 'docx') {
     const editor = getEditor(tab.id)
     if (editor?.wordPdfSnapshot) {
@@ -277,8 +285,6 @@ export async function tabToPdf(tab: DocTab, title?: string, signal?: AbortSignal
       return bytes
     case 'docx':
       return await docxBytesToPdf(bytes, docTitle)
-    case 'pptx':
-      return await pptxBytesToPdf(bytes, docTitle)
     case 'xlsx':
     case 'csv':
       return await sheetBytesToPdf(bytes, fileNameForTab(tab), signal)
@@ -305,11 +311,6 @@ async function noteToDocx(tab: DocTab, bytes: Uint8Array, signal?: AbortSignal):
 async function docxBytesToPdf(bytes: Uint8Array, title?: string): Promise<Uint8Array> {
   const { exportWordToPdf } = await import('./pdf/exporter')
   return await exportWordToPdf(bytes, title)
-}
-
-async function pptxBytesToPdf(bytes: Uint8Array, title?: string): Promise<Uint8Array> {
-  const { exportSlidesToPdf } = await import('./pdf/exporter')
-  return await exportSlidesToPdf(bytes, title)
 }
 
 async function sheetBytesToPdf(bytes: Uint8Array, name: string, signal?: AbortSignal): Promise<Uint8Array> {
