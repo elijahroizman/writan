@@ -1218,6 +1218,9 @@ fn extract_deps(expr: &Expr, key: CellKey, sheet_names: &FxHashMap<String, usize
         out.ranges.sort_unstable();
         out.ranges.dedup();
     }
+    // One of these is kept for every formula, and a list's first push makes room for four.
+    out.cells.shrink_to_fit();
+    out.ranges.shrink_to_fit();
     out
 }
 

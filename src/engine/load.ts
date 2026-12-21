@@ -7,6 +7,7 @@
 // while something holds it (holdEngine). Once nothing has held a format's module for
 // ENGINE_IDLE_MS, its instance and memory are dropped for a fresh one started from the compiled
 // code, which stays loaded so the next document of that format opens as fast as before.
+// The browser then has to collect the old memory, which it won't do by itself (collectMemory).
 
 import { noteEngineStarted } from '../lib/analytics/documents'
 import type { EngineKind } from './kind'
@@ -105,17 +106,52 @@ export function holdEngine(kind: EngineKind): () => void {
   return () => {
     if (!held) return
     held = false
-    if (--state.holders === 0) state.idleTimer = setTimeout(() => stopEngine(kind), ENGINE_IDLE_MS)
+    if (--state.holders === 0) state.idleTimer = setTimeout(() => void stopEngine(kind), ENGINE_IDLE_MS)
   }
 }
 
-function stopEngine(kind: EngineKind) {
+async function stopEngine(kind: EngineKind) {
   const state = states[kind]
-  if (state.holders || !state.loaded) return
+  if (!state.loaded) return
+  // Once an instance runs, this only returns its exports.
+  const { memory } = await state.loaded.default()
+  if (state.holders) return
   // Every document of this format is freed, so nothing points into the old memory. A stale
   // object would throw instead of reading the new instance (the reset function checks which
   // instance made it).
   state.loaded.__wbg_reset_state()
+  const old = { collected: false }
+  oldMemories.register(memory, old)
+  void collectMemory(old)
+}
+
+/** Notes when a stopped engine's memory is gone. Asking a WeakRef would keep it: reading one while
+ * the browser is collecting spares what it points to. */
+const oldMemories = new FinalizationRegistry<{ collected: boolean }>((old) => {
+  old.collected = true
+})
+
+/**
+ * Has the browser collect a stopped engine's memory. A large workbook's can be over a gigabyte,
+ * but the browser only sees one small unused object and an idle page, so WebKit and Chromium both
+ * keep it until something else needs a full collection. There is no way to ask for one, so this
+ * does what each takes as a reason to: WebKit collects when several WebAssembly memories exist,
+ * and Chromium when the page has made large buffers. Nothing touches either, so they take
+ * address space and no real memory.
+ */
+async function collectMemory(old: { collected: boolean }) {
+  for (let tries = 0; tries < 5; tries++) {
+    // A collection takes a few seconds on an idle page.
+    await new Promise((done) => setTimeout(done, tries ? 5000 : 100))
+    if (old.collected) return
+    try {
+      // Not a plain loop: the minifier drops an ArrayBuffer nothing uses.
+      Array.from({ length: 4 }, () => new WebAssembly.Memory({ initial: 1 }))
+      Array.from({ length: 4 }, () => new ArrayBuffer(64 << 20))
+    } catch {
+      // No room for them: the browser has just collected all it could.
+    }
+  }
 }
 
 const KINDS = { word: ['word/', 'a Word document', '.docx'], slides: ['ppt/', 'a PowerPoint presentation', '.pptx'], sheets: ['xl/', 'an Excel workbook', '.xlsx'] } as const
