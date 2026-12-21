@@ -611,6 +611,7 @@ impl Shared for WordView {
             self.others_changed = true;
             self.extras = super::read_extras(&self.doc);
             self.specs.clear();
+            self.story_cache.clear();
             self.dirty = Dirty::Full;
             self.stale = true;
         }

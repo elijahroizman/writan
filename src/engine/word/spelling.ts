@@ -608,7 +608,7 @@ export function spellingAt(engine: WordEngine, clientX: number, clientY: number)
   const at = engine.pagePoint?.(clientX, clientY)
   const marks = spellingMarks.get(engine)
   if (!at || !marks) return null
-  for (const [page, x, y, w, h, set, id] of engine.overlay.marks ?? []) {
+  for (const [page, x, y, w, h, set, id] of engine.marksOnPage(at.page)) {
     if (set !== SPELLING || page !== at.page || at.x < x || at.x > x + w || at.y < y || at.y > y + h) continue
     return marks.get(id) ?? null
   }

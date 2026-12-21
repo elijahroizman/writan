@@ -116,7 +116,7 @@ export function commentEditor(engine: WordEngine): CommentEditor {
       const toClient = engine.toClient
       if (!at || !toClient) return []
       const out: { name: string; index: number; rect: { left: number; top: number; width: number; height: number } }[] = []
-      for (const m of engine.overlay.marks ?? []) {
+      for (const m of engine.marksOnPage(at.page)) {
         const [page, mx, my, mw, mh, set, id] = m
         if (page !== at.page || at.x < mx || at.x > mx + mw || at.y < my || at.y > my + mh) continue
         const tl = toClient(page, mx, my)

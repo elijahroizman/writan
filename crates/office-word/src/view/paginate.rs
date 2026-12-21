@@ -7,7 +7,6 @@
 //! soon as a downstream page boundary converges with the previous pagination.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 
 use office_core::model::{Block, Body, Document, Inline};
 use office_core::xml::{ns, Element};
@@ -59,6 +58,20 @@ pub(crate) struct PageCheckpoint {
     pub(crate) carry_out: Vec<(usize, f64)>,
     /// True for normal body-flowing pages; false for trailing notes-only or empty-section pages.
     pub(crate) is_body_page: bool,
+    /// True for trailing endnote-only pages appended after the last body/footnote page.
+    pub(crate) is_endnote_page: bool,
+}
+
+/// Cached endnote slice layout at the end of the last section, reused when referenced endnotes,
+/// width, available room on the last body page, and trailing even/odd header parity stay compatible.
+#[derive(Clone, Debug)]
+pub(crate) struct CachedEndnotes {
+    pub(crate) order: Vec<usize>,
+    pub(crate) text_w_bits: u64,
+    pub(crate) first_room: f64,
+    pub(crate) first_page_slices: Vec<NoteSlice>,
+    pub(crate) extra_pages: Vec<Vec<NoteSlice>>,
+    pub(crate) first_extra_even: bool,
 }
 
 /// Cached pagination state from the previous layout pass.
@@ -66,7 +79,14 @@ pub(crate) struct PageCheckpoint {
 pub(crate) struct PaginationCache {
     pub(crate) pages: Vec<PageCheckpoint>,
     pub(crate) section_page_counts: Vec<usize>,
-    pub(crate) had_endnotes: bool,
+    pub(crate) endnotes: Option<CachedEndnotes>,
+    /// Sparse sorted `(top_level_block_idx, endnote_indices)` for incremental endnote-reference updates.
+    pub(crate) block_endnote_refs: Vec<(u32, Vec<usize>)>,
+    pub(crate) endnote_refs_valid: bool,
+    #[cfg(test)]
+    pub(crate) endnote_slice_reuses: usize,
+    #[cfg(test)]
+    pub(crate) endnote_slice_rebuilds: usize,
 }
 
 /// Per-section dirty hint from `WordView::layout_inner` for incremental pagination.
@@ -245,90 +265,51 @@ impl UnitStream {
     }
 }
 
-/// A note's height at a width, and the top and bottom of each of its lines and rows, for
-/// splitting it across pages.
-struct NoteSize {
-    height: f64,
-    lines: Vec<(f64, f64)>,
+/// Top and bottom y-offsets of each line or table row inside a laid-out note flow.
+pub(super) fn note_flow_lines(flow: &FlowLayout) -> Vec<(f64, f64)> {
+    let mut units = Vec::new();
+    flow_units(flow, 0.0, &[], &HashMap::new(), &mut units);
+    units.into_iter().map(|u| (u.top, u.bottom)).collect()
 }
 
-impl NoteSize {
-    /// Where a stretch of the note from `from` that fits in `room` ends: after its last whole
-    /// line that fits, or `None` when not even its first line does. A cut always moves past
-    /// `from`, so a line or row with no height can't leave the note where it was.
-    fn cut(&self, from: f64, room: f64) -> Option<f64> {
-        if self.height - from <= room + 0.01 {
-            return Some(self.height);
-        }
-        let mut cut = None;
-        for (k, &(top, bottom)) in self.lines.iter().enumerate() {
-            if top < from - 0.01 {
-                continue;
-            }
-            if bottom - from > room + 0.01 {
-                break;
-            }
-            let end = self.lines.get(k + 1).map_or(self.height, |l| l.0);
-            if end > from + 1e-6 {
-                cut = Some(end);
-            }
-        }
-        cut
-    }
-}
-
-#[derive(Default)]
-struct NoteSizes(HashMap<(usize, u64), Rc<NoteSize>>);
-
-impl NoteSizes {
-    fn get(&mut self, view: &mut WordView, host: &mut dyn Measurer, note: usize, w: f64) -> Rc<NoteSize> {
-        self.0
-            .entry((note, w.to_bits()))
-            .or_insert_with(|| {
-                let Some(flow) = view.note_flow(host, note, w) else { return Rc::new(NoteSize { height: 0.0, lines: Vec::new() }) };
-                let mut units = Vec::new();
-                flow_units(&flow, 0.0, &[], &HashMap::new(), &mut units);
-                Rc::new(NoteSize { height: flow.height, lines: units.iter().map(|u| (u.top, u.bottom)).collect() })
-            })
-            .clone()
-    }
-
-    /// The stretches of `pending` (notes, each from where it continues) that fit in `room`, in
-    /// order; the rest stays in `pending`. With `force`, the first is placed whole
-    /// even when not even its first line fits, so a page always takes something.
-    fn place(
-        &mut self,
-        view: &mut WordView,
-        host: &mut dyn Measurer,
-        w: f64,
-        pending: &mut Vec<(usize, f64)>,
-        mut room: f64,
-        force: bool,
-    ) -> Vec<NoteSlice> {
-        let mut out = Vec::new();
-        let queue = std::mem::take(pending);
-        for (k, &(note, from)) in queue.iter().enumerate() {
-            let size = self.get(view, host, note, w);
-            let cut = match size.cut(from, room.max(0.0)) {
-                Some(cut) if cut > from + 1e-6 || cut >= size.height - 0.01 => cut,
-                // A page that must take something takes the rest of the note, so pagination
-                // always gets further.
-                _ if force && k == 0 => size.height,
-                _ => {
-                    pending.extend_from_slice(&queue[k..]);
-                    return out;
-                }
-            };
-            out.push(NoteSlice { note, top: from, bottom: cut });
-            room -= cut - from;
-            if cut < size.height - 0.01 {
-                pending.push((note, cut));
-                pending.extend_from_slice(&queue[k + 1..]);
+/// The stretches of `pending` (notes, each from where it continues) that fit in `room`, in
+/// order; the rest stays in `pending`. With `force`, the first is placed whole
+/// even when not even its first line fits, so a page always takes something.
+fn place_notes(
+    view: &mut WordView,
+    host: &mut dyn Measurer,
+    w: f64,
+    pending: &mut Vec<(usize, f64)>,
+    mut room: f64,
+    force: bool,
+) -> Vec<NoteSlice> {
+    let mut out = Vec::new();
+    let queue = std::mem::take(pending);
+    for (k, &(note, from)) in queue.iter().enumerate() {
+        let Some(size) = view.note_cached(host, note, w) else {
+            out.push(NoteSlice { note, top: from, bottom: from });
+            continue;
+        };
+        let height = size.flow.height;
+        let cut = match size.cut(from, room.max(0.0)) {
+            Some(cut) if cut > from + 1e-6 || cut >= height - 0.01 => cut,
+            // A page that must take something takes the rest of the note, so pagination
+            // always gets further.
+            _ if force && k == 0 => height,
+            _ => {
+                pending.extend_from_slice(&queue[k..]);
                 return out;
             }
+        };
+        out.push(NoteSlice { note, top: from, bottom: cut });
+        room -= cut - from;
+        if cut < height - 0.01 {
+            pending.push((note, cut));
+            pending.extend_from_slice(&queue[k + 1..]);
+            return out;
         }
-        out
     }
+    out
 }
 
 fn slices_height(slices: &[NoteSlice]) -> f64 {
@@ -389,23 +370,146 @@ fn section_stories(doc: &Document, section: &Section, kind: StoryKind) -> Vec<(S
         .collect()
 }
 
-/// The height a header or footer takes, laid out at width `w`.
-fn story_height(view: &mut WordView, host: &mut dyn Measurer, story: Option<usize>, w: f64) -> f64 {
-    let Some(i) = story else { return 0.0 };
-    let blocks = word(&view.doc).and_then(|wd| wd.headers.get(i)).map(|s| s.blocks.clone()).unwrap_or_default();
-    let labels = Default::default();
-    let mut ctx = office_engine::para::Ctx { host, measure: &mut view.measure, styles: &mut view.styles };
-    let mut r = super::resolve::WordResolver {
-        doc: &view.doc,
-        extras: &view.extras,
-        story: &blocks,
-        labels: &labels,
-        label_prefix: &[],
-        fields: Some(super::resolve::PageFields { page: 1, pages: 1 }),
-        note: None,
-        specs: &mut view.specs,
+fn block_may_have_raw(block: &Block) -> bool {
+    match block {
+        Block::Paragraph(p) => p.content.iter().any(|i| matches!(i, Inline::Raw { .. })),
+        Block::Table(_) | Block::Raw { .. } => true,
+    }
+}
+
+/// Whether a note reference of either kind sits in `el` or below it.
+fn has_note_ref(el: &Element) -> bool {
+    el.is(ns::W, FOOTNOTE) || el.is(ns::W, "endnoteReference") || el.elements().any(has_note_ref)
+}
+
+/// Whether a block references a footnote or an endnote, at any depth.
+pub(super) fn block_has_note_ref(block: &Block) -> bool {
+    match block {
+        Block::Paragraph(p) => p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if has_note_ref(xml))),
+        Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).any(block_has_note_ref),
+        Block::Raw { .. } => false,
+    }
+}
+
+/// Updates `cache.block_endnote_refs` for a body edit to blocks `span` (as for
+/// [`collect_endnotes`]) when the pages were kept and pagination didn't run.
+pub(super) fn refresh_endnote_refs(doc: &Document, cache: &mut PaginationCache, span: (u32, u32, i64)) {
+    if cache.endnote_refs_valid {
+        let old = std::mem::take(&mut cache.block_endnote_refs);
+        cache.block_endnote_refs = endnote_block_refs(doc, old, true, Some(span), true);
+    }
+}
+
+/// Computes the ordered unique list of referenced endnotes in the body, updating
+/// `block_endnote_refs` incrementally over `body_dirty_span` when `can_reuse` holds.
+fn collect_endnotes(
+    doc: &Document,
+    old_refs: Vec<(u32, Vec<usize>)>,
+    old_valid: bool,
+    body_dirty_span: Option<(u32, u32, i64)>,
+    can_reuse: bool,
+) -> (Vec<usize>, Vec<(u32, Vec<usize>)>) {
+    let block_refs = endnote_block_refs(doc, old_refs, old_valid, body_dirty_span, can_reuse);
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (_, refs) in &block_refs {
+        for &n in refs {
+            if seen.insert(n) {
+                out.push(n);
+            }
+        }
+    }
+    (out, block_refs)
+}
+
+/// The sparse sorted `(top_level_block_idx, endnote_indices)` list for the body, updated over
+/// `body_dirty_span` from `old_refs` when `can_reuse` and `old_valid` hold, else rebuilt.
+fn endnote_block_refs(
+    doc: &Document,
+    old_refs: Vec<(u32, Vec<usize>)>,
+    old_valid: bool,
+    body_dirty_span: Option<(u32, u32, i64)>,
+    can_reuse: bool,
+) -> Vec<(u32, Vec<usize>)> {
+    let has_endnote_defs = word(doc).is_some_and(|w| w.notes.iter().any(|n| n.kind == NoteKind::Endnote));
+    if !has_endnote_defs {
+        return Vec::new();
+    }
+    let body: &[Block] = match &doc.body {
+        Body::Flow { blocks } => blocks,
+        _ => &[],
     };
-    office_engine::flow::layout(&mut ctx, &mut view.cache, &mut r, &blocks, &[], w).height
+    let build_ids = || -> HashMap<String, usize> {
+        word(doc)
+            .map(|w| w.notes.iter().enumerate().filter(|(_, n)| n.kind == NoteKind::Endnote).map(|(i, n)| (n.id.clone(), i)).collect())
+            .unwrap_or_default()
+    };
+
+    if can_reuse && old_valid {
+        if let Some((d_first, d_end, d_delta)) = body_dirty_span {
+            let old_end = (d_end as i64 - d_delta).max(0) as u32;
+            let lo = (d_first as usize).min(body.len());
+            let hi = (d_end as usize).min(body.len());
+            let mut dirty_entries: Vec<(u32, Vec<usize>)> = Vec::new();
+            if lo < hi && body[lo..hi].iter().any(block_may_have_raw) {
+                let ids = build_ids();
+                for (offset, b) in body[lo..hi].iter().enumerate() {
+                    let mut refs = Vec::new();
+                    block_notes(std::slice::from_ref(b), "endnoteReference", &ids, &mut refs);
+                    if !refs.is_empty() {
+                        dirty_entries.push(((lo + offset) as u32, refs));
+                    }
+                }
+            }
+            let mut next = Vec::with_capacity(old_refs.len() + dirty_entries.len());
+            let mut inserted = false;
+            for (bi, refs) in old_refs {
+                if bi < d_first {
+                    next.push((bi, refs));
+                } else if bi >= old_end {
+                    if !inserted {
+                        next.extend(std::mem::take(&mut dirty_entries));
+                        inserted = true;
+                    }
+                    if let Ok(shifted) = u32::try_from(bi as i64 + d_delta) {
+                        next.push((shifted, refs));
+                    }
+                }
+            }
+            if !inserted {
+                next.extend(dirty_entries);
+            }
+            next
+        } else {
+            let ids = build_ids();
+            let mut next = Vec::new();
+            for (bi, b) in body.iter().enumerate() {
+                if !block_may_have_raw(b) {
+                    continue;
+                }
+                let mut refs = Vec::new();
+                block_notes(std::slice::from_ref(b), "endnoteReference", &ids, &mut refs);
+                if !refs.is_empty() {
+                    next.push((bi as u32, refs));
+                }
+            }
+            next
+        }
+    } else {
+        let ids = build_ids();
+        let mut next = Vec::new();
+        for (bi, b) in body.iter().enumerate() {
+            if !block_may_have_raw(b) {
+                continue;
+            }
+            let mut refs = Vec::new();
+            block_notes(std::slice::from_ref(b), "endnoteReference", &ids, &mut refs);
+            if !refs.is_empty() {
+                next.push((bi as u32, refs));
+            }
+        }
+        next
+    }
 }
 
 fn non_body_checkpoint(total_blocks: usize, carry_in: Vec<(usize, f64)>, carry_out: Vec<(usize, f64)>) -> PageCheckpoint {
@@ -420,66 +524,59 @@ fn non_body_checkpoint(total_blocks: usize, carry_in: Vec<(usize, f64)>, carry_o
         carry_in,
         carry_out,
         is_body_page: false,
+        is_endnote_page: false,
     }
 }
 
-/// Full pagination without reusing previous pages (used on initial layout, structural changes,
-/// and equivalence verification tests).
-#[cfg(test)]
-pub(super) fn paginate_full(view: &mut WordView, host: &mut dyn Measurer) -> (Vec<Page>, PaginationCache) {
-    paginate_incremental(view, host, None)
+fn endnote_checkpoint(total_blocks: usize) -> PageCheckpoint {
+    PageCheckpoint { is_endnote_page: true, ..non_body_checkpoint(total_blocks, Vec::new(), Vec::new()) }
 }
 
-/// Paginates all sections, reusing unchanged prefix/suffix pages when `dirty_hint` is provided.
+/// Full pagination without reusing previous pages or cached story flows (used on initial layout,
+/// structural changes, and equivalence verification tests).
+#[cfg(test)]
+pub(super) fn paginate_full(view: &mut WordView, host: &mut dyn Measurer) -> (Vec<Page>, PaginationCache) {
+    let saved_story_cache = std::mem::take(&mut view.story_cache);
+    let result = paginate_incremental(view, host, None, None);
+    view.story_cache = saved_story_cache;
+    result
+}
+
+/// Paginates all sections, reusing unchanged prefix/suffix pages and endnote slices when
+/// `dirty_hint` is provided.
 pub(super) fn paginate_incremental(
     view: &mut WordView,
     host: &mut dyn Measurer,
     dirty_hint: Option<&[SectionDirty]>,
+    body_dirty_span: Option<(u32, u32, i64)>,
 ) -> (Vec<Page>, PaginationCache) {
-    let mut heights: HashMap<(Option<usize>, u64), f64> = Default::default();
-    let mut story_height_cached = |view: &mut WordView, host: &mut dyn Measurer, story: Option<usize>, w: f64| -> f64 {
-        *heights.entry((story, w.to_bits())).or_insert_with(|| story_height(view, host, story, w))
-    };
-    let mut sizes = NoteSizes::default();
-
     let footnotes: HashMap<String, usize> = word(&view.doc)
         .map(|w| w.notes.iter().enumerate().filter(|(_, n)| n.kind == NoteKind::Footnote).map(|(i, n)| (n.id.clone(), i)).collect())
         .unwrap_or_default();
-    let has_endnote_defs = word(&view.doc).is_some_and(|w| w.notes.iter().any(|n| n.kind == NoteKind::Endnote));
-    let endnotes: Vec<usize> = if has_endnote_defs {
-        let endnote_ids: HashMap<String, usize> = word(&view.doc)
-            .map(|w| w.notes.iter().enumerate().filter(|(_, n)| n.kind == NoteKind::Endnote).map(|(i, n)| (n.id.clone(), i)).collect())
-            .unwrap_or_default();
-        let body: &[Block] = match &view.doc.body {
-            Body::Flow { blocks } => blocks,
-            _ => &[],
-        };
-        let mut out = Vec::new();
-        block_notes(body, "endnoteReference", &endnote_ids, &mut out);
-        let mut seen = std::collections::HashSet::new();
-        out.retain(|n| seen.insert(*n));
-        out
-    } else {
-        Vec::new()
-    };
 
     let can_reuse = dirty_hint.is_some()
-        && endnotes.is_empty()
-        && !view.pagination_cache.had_endnotes
         && view.pagination_cache.section_page_counts.len() == view.sections.len()
         && view.pagination_cache.pages.len() == view.pages.len();
 
     let old_pages = if can_reuse { std::mem::take(&mut view.pages) } else { Vec::new() };
-    let old_cache = if can_reuse { std::mem::take(&mut view.pagination_cache) } else { PaginationCache::default() };
+    let mut old_cache = if can_reuse { std::mem::take(&mut view.pagination_cache) } else { PaginationCache::default() };
+    let old_refs = std::mem::take(&mut old_cache.block_endnote_refs);
+    let (endnotes, block_endnote_refs) = collect_endnotes(&view.doc, old_refs, old_cache.endnote_refs_valid, body_dirty_span, can_reuse);
 
     let mut pages: Vec<Page> = Vec::with_capacity(old_pages.len().max(1));
     let mut checkpoints: Vec<PageCheckpoint> = Vec::with_capacity(old_pages.len().max(1));
     let mut section_page_counts: Vec<usize> = Vec::with_capacity(view.sections.len());
     let mut inherited: [Vec<(String, usize)>; 2] = [Vec::new(), Vec::new()];
     let mut old_sec_offset = 0usize;
+    let mut next_cached_endnotes: Option<CachedEndnotes> = None;
+    #[cfg(test)]
+    let mut endnote_slice_reuses = old_cache.endnote_slice_reuses;
+    #[cfg(test)]
+    let mut endnote_slice_rebuilds = old_cache.endnote_slice_rebuilds;
 
     let num_sections = view.sections.len();
     for si in 0..num_sections {
+        let is_last_section = si + 1 == num_sections;
         let old_sec_count = old_cache.section_page_counts.get(si).copied().unwrap_or(0);
         let old_sec_pages = if can_reuse { &old_pages[old_sec_offset..old_sec_offset + old_sec_count] } else { &[] };
         let old_sec_cps = if can_reuse { &old_cache.pages[old_sec_offset..old_sec_offset + old_sec_count] } else { &[] };
@@ -487,6 +584,7 @@ pub(super) fn paginate_incremental(
 
         let section = view.sections[si].section.clone();
         let (w, h) = (emu_px(section.page_width), emu_px(section.page_height));
+        let text_w = emu_px(section.text_width()).max(24.0);
         // A section without its own headers uses the previous section's (Word's "link to previous").
         let mut stories =
             [section_stories(&view.doc, &section, StoryKind::Header), section_stories(&view.doc, &section, StoryKind::Footer)];
@@ -500,20 +598,34 @@ pub(super) fn paginate_incremental(
         }
         let has_even_hf = stories[0].iter().any(|(ty, _)| ty == "even") || stories[1].iter().any(|(ty, _)| ty == "even");
 
+        let endnotes_same_as_old = !is_last_section
+            || match (&old_cache.endnotes, endnotes.is_empty()) {
+                (None, true) => true,
+                (Some(ce), false) => ce.order == endnotes && ce.text_w_bits == text_w.to_bits(),
+                _ => false,
+            };
+
         let sec_start_page = pages.len();
         let sec_dirty = dirty_hint.and_then(|h| h.get(si));
-
-        // Fast path: completely untouched section whose starting page parity still matches (or no even header/footer).
-        if can_reuse
+        let clean_parity_ok = can_reuse
             && matches!(sec_dirty, Some(SectionDirty::Clean))
             && !old_sec_pages.is_empty()
-            && (!has_even_hf || (pages.len() as u32 + 1).is_multiple_of(2) == old_sec_pages[0].number.is_multiple_of(2))
-        {
+            && (!has_even_hf || (pages.len() as u32 + 1).is_multiple_of(2) == old_sec_pages[0].number.is_multiple_of(2));
+
+        // Fast path: completely untouched section whose starting page parity and endnotes still match.
+        if clean_parity_ok && endnotes_same_as_old {
             for (old_p, old_cp) in old_sec_pages.iter().zip(old_sec_cps) {
                 let mut p = old_p.clone();
                 p.number = pages.len() as u32 + 1;
                 pages.push(p);
                 checkpoints.push(old_cp.clone());
+            }
+            if is_last_section && !endnotes.is_empty() {
+                next_cached_endnotes = old_cache.endnotes.clone();
+                #[cfg(test)]
+                {
+                    endnote_slice_reuses += 1;
+                }
             }
             section_page_counts.push(pages.len() - sec_start_page);
             continue;
@@ -531,7 +643,6 @@ pub(super) fn paginate_incremental(
             }
             find("default")
         };
-        let text_w = emu_px(section.text_width()).max(24.0);
         let flow_height = view.sections[si].flow.height;
         let total_blocks = view.sections[si].flow.blocks.len();
 
@@ -539,8 +650,8 @@ pub(super) fn paginate_incremental(
         // first page; they're the same height on nearly every page).
         let first_header = pick(&stories[0], true, false);
         let first_footer = pick(&stories[1], true, false);
-        let hh = story_height_cached(view, host, first_header, text_w);
-        let fh = story_height_cached(view, host, first_footer, text_w);
+        let hh = view.story_height_cached(host, first_header, text_w);
+        let fh = view.story_height_cached(host, first_footer, text_w);
         let top_margin = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 });
         let bottom_margin = emu_px(section.margin_bottom).max(if fh > 0.0 { emu_px(section.footer) + fh } else { 0.0 });
         let avail = (h - top_margin - bottom_margin).max(24.0);
@@ -555,18 +666,18 @@ pub(super) fn paginate_incremental(
             out
         };
 
-        let mut make_page = |view: &mut WordView,
-                             host: &mut dyn Measurer,
-                             top: f64,
-                             bottom: f64,
-                             n: usize,
-                             on_page: &[Unit],
-                             footnotes_out: Vec<NoteSlice>,
-                             pages: &mut Vec<Page>| {
+        let make_page = |view: &mut WordView,
+                         host: &mut dyn Measurer,
+                         top: f64,
+                         bottom: f64,
+                         n: usize,
+                         on_page: &[Unit],
+                         footnotes_out: Vec<NoteSlice>,
+                         pages: &mut Vec<Page>| {
             let number = pages.len() as u32 + 1;
             let header = pick(&stories[0], n == 0, number.is_multiple_of(2));
             let footer = pick(&stories[1], n == 0, number.is_multiple_of(2));
-            let hh = story_height_cached(view, host, header, text_w);
+            let hh = view.story_height_cached(host, header, text_w);
             let body_y = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 });
             pages.push(Page {
                 section: si,
@@ -587,8 +698,31 @@ pub(super) fn paginate_incremental(
             });
         };
 
+        let mut index_in_section = 0usize;
+        let mut converged = false;
+        let mut need_endnotes = false;
+
+        // Clean last section whose endnote reference list changed in an earlier section:
+        // keep all body/footnote pages, strip old endnotes, and only re-place endnotes.
+        if clean_parity_ok && !endnotes_same_as_old {
+            for (old_p, old_cp) in old_sec_pages.iter().zip(old_sec_cps) {
+                if old_cp.is_endnote_page {
+                    break;
+                }
+                let mut p = old_p.clone();
+                p.number = pages.len() as u32 + 1;
+                p.endnotes.clear();
+                p.endnotes_y = 0.0;
+                pages.push(p);
+                checkpoints.push(old_cp.clone());
+            }
+            index_in_section = pages.len() - sec_start_page;
+            converged = true;
+            need_endnotes = true;
+        }
+
         // Determine prefix reuse and suffix convergence parameters for partial edits in this section.
-        let partial = if can_reuse {
+        let partial = if can_reuse && !converged {
             match sec_dirty {
                 Some(SectionDirty::Partial { dirty_lo, dirty_hi, delta, old_height }) => Some((*dirty_lo, *dirty_hi, *delta, *old_height)),
                 _ => None,
@@ -597,7 +731,6 @@ pub(super) fn paginate_incremental(
             None
         };
 
-        let mut index_in_section = 0usize;
         let mut resume_block = 0usize;
         let mut resume_sub = 0usize;
         let mut carry: Vec<(usize, f64)> = Vec::new();
@@ -614,7 +747,7 @@ pub(super) fn paginate_incremental(
                 let mut keep = 0usize;
                 while keep < old_sec_cps.len() {
                     let cp = &old_sec_cps[keep];
-                    if !cp.is_body_page || cp.max_block_read >= dirty_lo {
+                    if !cp.is_body_page || cp.is_endnote_page || cp.max_block_read >= dirty_lo || !old_sec_pages[keep].endnotes.is_empty() {
                         break;
                     }
                     keep += 1;
@@ -623,6 +756,7 @@ pub(super) fn paginate_incremental(
                     for (old_p, old_cp) in old_sec_pages[..keep].iter().zip(&old_sec_cps[..keep]) {
                         let mut p = old_p.clone();
                         p.number = pages.len() as u32 + 1;
+                        p.endnotes_y = 0.0;
                         pages.push(p);
                         checkpoints.push(old_cp.clone());
                     }
@@ -639,7 +773,7 @@ pub(super) fn paginate_incremental(
         }
 
         let mut stream = UnitStream::new(resume_block, total_blocks);
-        let has_first = stream.ensure(resume_sub, view, si, &footnotes);
+        let has_first = !converged && stream.ensure(resume_sub, view, si, &footnotes);
         let mut first_unit = if has_first { resume_sub } else { stream.units.len() };
         let mut i = first_unit;
         let mut page_top = if has_first { stream.units[first_unit].top } else { prev_page_bottom };
@@ -652,12 +786,11 @@ pub(super) fn paginate_incremental(
         let mut page_notes: Vec<usize> = Vec::new();
         let mut page_carry_in: Vec<(usize, f64)> = Vec::new();
         let mut fresh = true;
-        let mut converged = false;
 
         // Pre-compute the slice of body-page checkpoints in `old_sec_cps` for O(log P) convergence lookup.
         let old_body_len = old_sec_cps.iter().take_while(|cp| cp.is_body_page).count();
 
-        while stream.ensure(i, view, si, &footnotes) {
+        while !converged && stream.ensure(i, view, si, &footnotes) {
             if fresh {
                 // Check suffix convergence at the start of a fresh page past `dirty_hi`.
                 if let Some((_, dirty_hi, delta, old_height)) = partial {
@@ -681,11 +814,18 @@ pub(super) fn paginate_incremental(
                                         && ((old_height + dy) - flow_height).abs() < 1e-4
                                     {
                                         for (sp, scp) in old_sec_pages[old_k..].iter().zip(&old_sec_cps[old_k..]) {
+                                            if !endnotes_same_as_old && scp.is_endnote_page {
+                                                break;
+                                            }
                                             let mut p = sp.clone();
                                             p.number = pages.len() as u32 + 1;
                                             p.top += dy;
                                             p.bottom += dy;
                                             p.content_bottom += dy;
+                                            if !endnotes_same_as_old {
+                                                p.endnotes.clear();
+                                                p.endnotes_y = 0.0;
+                                            }
                                             pages.push(p);
                                             let mut cp = scp.clone();
                                             if cp.is_body_page {
@@ -699,7 +839,19 @@ pub(super) fn paginate_incremental(
                                             }
                                             checkpoints.push(cp);
                                         }
+                                        index_in_section = pages.len() - sec_start_page;
                                         converged = true;
+                                        if endnotes_same_as_old {
+                                            if is_last_section && !endnotes.is_empty() {
+                                                next_cached_endnotes = old_cache.endnotes.clone();
+                                                #[cfg(test)]
+                                                {
+                                                    endnote_slice_reuses += 1;
+                                                }
+                                            }
+                                        } else {
+                                            need_endnotes = true;
+                                        }
                                         break;
                                     }
                                 }
@@ -713,7 +865,7 @@ pub(super) fn paginate_incremental(
                 page_carry_in = carry.clone();
                 let u_h = stream.units[i].bottom - stream.units[i].top;
                 let room = avail - u_h - NOTE_SEPARATOR;
-                slices.extend(sizes.place(view, host, text_w, &mut carry, room, false));
+                slices.extend(place_notes(view, host, text_w, &mut carry, room, false));
                 carried = slices.len();
                 if carried > 0 {
                     notes_h = NOTE_SEPARATOR + slices_height(&slices);
@@ -756,6 +908,7 @@ pub(super) fn paginate_incremental(
                     carry_in: std::mem::take(&mut page_carry_in),
                     carry_out: carry.clone(),
                     is_body_page: true,
+                    is_endnote_page: false,
                 });
                 index_in_section += 1;
                 page_top = u_top;
@@ -777,17 +930,18 @@ pub(super) fn paginate_incremental(
             let sep = if slices.is_empty() && !new_notes.is_empty() && !defer { NOTE_SEPARATOR } else { 0.0 };
             let mut add = sep;
             for &n in new_notes.iter().filter(|_| !defer) {
-                add += sizes.get(view, host, n, text_w).height;
+                add += view.note_cached(host, n, text_w).map_or(0.0, |c| c.flow.height);
             }
             if u_bottom - page_top + notes_h + add > avail + 0.01 {
                 // Word keeps a reference on the page with at least its note's first line, and
                 // continues the rest of the note on the next page.
                 let room = avail - (u_bottom - page_top) - notes_h - sep;
-                let first_fits =
-                    new_notes.first().is_some_and(|&n| sizes.get(view, host, n, text_w).cut(0.0, room).is_some_and(|c| c > 0.0));
+                let first_fits = new_notes
+                    .first()
+                    .is_some_and(|&n| view.note_cached(host, n, text_w).and_then(|c| c.cut(0.0, room)).is_some_and(|c| c > 0.0));
                 if carry.is_empty() && first_fits {
                     carry = new_notes.iter().map(|&n| (n, 0.0)).collect();
-                    slices.extend(sizes.place(view, host, text_w, &mut carry, room, false));
+                    slices.extend(place_notes(view, host, text_w, &mut carry, room, false));
                     page_notes.extend(new_notes);
                     let has_next = stream.ensure(i + 1, view, si, &footnotes);
                     let (next_top, next_block, next_sub, max_block_read) = if has_next {
@@ -821,6 +975,7 @@ pub(super) fn paginate_incremental(
                         carry_in: std::mem::take(&mut page_carry_in),
                         carry_out: carry.clone(),
                         is_body_page: true,
+                        is_endnote_page: false,
                     });
                     index_in_section += 1;
                     page_top = next_top;
@@ -860,6 +1015,7 @@ pub(super) fn paginate_incremental(
                         carry_in: std::mem::take(&mut page_carry_in),
                         carry_out: carry.clone(),
                         is_body_page: true,
+                        is_endnote_page: false,
                     });
                     slices.clear();
                     index_in_section += 1;
@@ -875,7 +1031,8 @@ pub(super) fn paginate_incremental(
                 if defer {
                     carry.push((n, 0.0));
                 } else {
-                    slices.push(NoteSlice { note: n, top: 0.0, bottom: sizes.get(view, host, n, text_w).height });
+                    let nh = view.note_cached(host, n, text_w).map_or(0.0, |c| c.flow.height);
+                    slices.push(NoteSlice { note: n, top: 0.0, bottom: nh });
                 }
             }
             page_notes.extend(new_notes);
@@ -912,6 +1069,7 @@ pub(super) fn paginate_incremental(
                     carry_in: std::mem::take(&mut page_carry_in),
                     carry_out: carry.clone(),
                     is_body_page: true,
+                    is_endnote_page: false,
                 });
                 index_in_section += 1;
                 page_top = next_top;
@@ -939,6 +1097,7 @@ pub(super) fn paginate_incremental(
                         carry_in: std::mem::take(&mut page_carry_in),
                         carry_out: carry.clone(),
                         is_body_page: true,
+                        is_endnote_page: false,
                     }
                 } else {
                     non_body_checkpoint(total_blocks, carry.clone(), carry.clone())
@@ -959,37 +1118,100 @@ pub(super) fn paginate_incremental(
             // Footnotes still continuing after the section's last line get pages of their own.
             while !carry.is_empty() {
                 let c_in = carry.clone();
-                let on_page = sizes.place(view, host, text_w, &mut carry, avail - NOTE_SEPARATOR, true);
+                let on_page = place_notes(view, host, text_w, &mut carry, avail - NOTE_SEPARATOR, true);
                 make_page(view, host, flow_height, flow_height, index_in_section, &[], on_page, &mut pages);
                 checkpoints.push(non_body_checkpoint(total_blocks, c_in, carry.clone()));
                 index_in_section += 1;
             }
-            // Endnotes follow the document's last line, above that page's footnotes, continuing on
-            // new pages when they run out of room.
-            if si + 1 == num_sections && !endnotes.is_empty() {
-                let mut y = pages.last().map_or(0.0, |p| p.body_y + p.content_bottom - p.top + NOTE_SEPARATOR);
+            need_endnotes = true;
+        }
+
+        // Endnotes follow the document's last line, above that page's footnotes, continuing on
+        // new pages when they run out of room.
+        if is_last_section && need_endnotes && !endnotes.is_empty() {
+            let y0 = pages.last().map_or(0.0, |p| p.body_y + p.content_bottom - p.top + NOTE_SEPARATOR);
+            let first_room = pages
+                .last()
+                .map_or(0.0, |p| {
+                    let below = if p.footnotes.is_empty() { 0.0 } else { slices_height(&p.footnotes) + NOTE_SEPARATOR };
+                    p.notes_bottom - below - y0
+                })
+                .max(0.0);
+            let next_extra_even = (pages.len() as u32 + 1).is_multiple_of(2);
+            let can_reuse_slices = old_cache.endnotes.as_ref().is_some_and(|ce| {
+                ce.order == endnotes
+                    && ce.text_w_bits == text_w.to_bits()
+                    && (ce.extra_pages.is_empty() || !has_even_hf || ce.first_extra_even == next_extra_even)
+                    && ((ce.first_room - first_room).abs() < 1e-4
+                        || (ce.first_page_slices.is_empty()
+                            && (first_room <= ce.first_room + 1e-4
+                                || view
+                                    .note_cached(host, endnotes[0], text_w)
+                                    .is_some_and(|n| n.cut(0.0, first_room).is_none_or(|c| c <= 1e-6 && c < n.flow.height - 0.01)))))
+            });
+
+            if can_reuse_slices {
+                let ce = old_cache.endnotes.as_ref().unwrap();
+                if let Some(p) = pages.last_mut() {
+                    p.endnotes_y = y0;
+                    p.endnotes = ce.first_page_slices.clone();
+                }
+                for extra_slices in &ce.extra_pages {
+                    make_page(view, host, flow_height, flow_height, index_in_section, &[], Vec::new(), &mut pages);
+                    if let Some(p) = pages.last_mut() {
+                        p.endnotes_y = p.body_y + NOTE_SEPARATOR;
+                        p.endnotes = extra_slices.clone();
+                    }
+                    checkpoints.push(endnote_checkpoint(total_blocks));
+                    index_in_section += 1;
+                }
+                next_cached_endnotes = Some(CachedEndnotes { first_room, ..ce.clone() });
+                #[cfg(test)]
+                {
+                    endnote_slice_reuses += 1;
+                }
+            } else {
+                let mut y = y0;
                 let mut pending: Vec<(usize, f64)> = endnotes.iter().map(|&n| (n, 0.0)).collect();
                 let mut fresh_en = false;
+                let mut first_page_slices = Vec::new();
+                let mut extra_pages = Vec::new();
                 while !pending.is_empty() {
                     let Some(p) = pages.last() else { break };
                     let below = if p.footnotes.is_empty() { 0.0 } else { slices_height(&p.footnotes) + NOTE_SEPARATOR };
                     let room = p.notes_bottom - below - y;
-                    let placed = sizes.place(view, host, text_w, &mut pending, room, fresh_en);
+                    let placed = place_notes(view, host, text_w, &mut pending, room, fresh_en);
+                    if !fresh_en {
+                        first_page_slices = placed.clone();
+                    } else {
+                        extra_pages.push(placed.clone());
+                    }
                     if let Some(p) = pages.last_mut() {
                         if p.endnotes.is_empty() {
                             p.endnotes_y = y;
                         }
-                        y += slices_height(&placed);
                         p.endnotes.extend(placed);
                     }
                     if pending.is_empty() {
                         break;
                     }
                     make_page(view, host, flow_height, flow_height, index_in_section, &[], Vec::new(), &mut pages);
-                    checkpoints.push(non_body_checkpoint(total_blocks, Vec::new(), Vec::new()));
+                    checkpoints.push(endnote_checkpoint(total_blocks));
                     index_in_section += 1;
                     fresh_en = true;
                     y = pages.last().map_or(0.0, |p| p.body_y + NOTE_SEPARATOR);
+                }
+                next_cached_endnotes = Some(CachedEndnotes {
+                    order: endnotes.clone(),
+                    text_w_bits: text_w.to_bits(),
+                    first_room,
+                    first_page_slices,
+                    extra_pages,
+                    first_extra_even: next_extra_even,
+                });
+                #[cfg(test)]
+                {
+                    endnote_slice_rebuilds += 1;
                 }
             }
         }
@@ -1024,7 +1246,17 @@ pub(super) fn paginate_incremental(
         }
     }
 
-    let cache = PaginationCache { pages: checkpoints, section_page_counts, had_endnotes: !endnotes.is_empty() };
+    let cache = PaginationCache {
+        pages: checkpoints,
+        section_page_counts,
+        endnotes: next_cached_endnotes,
+        block_endnote_refs,
+        endnote_refs_valid: true,
+        #[cfg(test)]
+        endnote_slice_reuses,
+        #[cfg(test)]
+        endnote_slice_rebuilds,
+    };
     (pages, cache)
 }
 
@@ -1489,5 +1721,450 @@ mod tests {
             }
             verify_incremental_matches_full(&mut view, &mut host, &format!("rand-step-{step}"));
         }
+    }
+
+    #[test]
+    fn story_flow_cache_reuses_headers_footers_footnotes_and_invalidates_cleanly() {
+        use crate::{Note, Story};
+        use office_core::model::{Kind, Origin, Paragraph, Run};
+        use office_engine::display::Item;
+        use office_engine::measure::FixedMeasurer;
+        use office_engine::pos::{Path, Pos, Selection};
+
+        let mut doc = Document::new(Kind::Word);
+        let mut pkg = office_core::opc::Package::new();
+        let main = "word/document.xml";
+        pkg.put(
+            main,
+            b"<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body/></w:document>".to_vec(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+        );
+        let mut root_rels = office_core::opc::Relationships::default();
+        root_rels.add(office_core::opc::rels::kind::OFFICE_DOCUMENT, main, false);
+        pkg.put_rels("", &root_rels);
+
+        let hdr_part = "word/header1.xml";
+        let ftr_part = "word/footer1.xml";
+        pkg.put(
+            hdr_part,
+            b"<w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>".to_vec(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
+        );
+        pkg.put(
+            ftr_part,
+            b"<w:ftr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"/>".to_vec(),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml",
+        );
+        let mut main_rels = office_core::opc::Relationships::default();
+        let r_hdr = main_rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/header", "header1.xml", false);
+        let r_ftr = main_rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer", "footer1.xml", false);
+        pkg.put_rels(main, &main_rels);
+        doc.package = Some(pkg);
+
+        let mut sect_el = Element::new(ns::W, "sectPr");
+        let mut hr = Element::new(ns::W, "headerReference");
+        hr.set_attr(ns::W, "type", "default");
+        hr.set_attr(ns::R, "id", &r_hdr);
+        sect_el.push(hr);
+        let mut fr = Element::new(ns::W, "footerReference");
+        fr.set_attr(ns::W, "type", "default");
+        fr.set_attr(ns::R, "id", &r_ftr);
+        sect_el.push(fr);
+        let mut doc_body = Element::new(ns::W, "body");
+        doc_body.push(sect_el);
+        let mut doc_origin = Element::new(ns::W, "document");
+        doc_origin.push(doc_body);
+        doc.origin = Origin::new(doc_origin);
+
+        let mut fn_ref = Element::new(ns::W, "footnoteReference");
+        fn_ref.set_attr(ns::W, "id", "1");
+        let mut blocks = Vec::new();
+        for i in 0..70 {
+            let mut content = vec![Inline::Text(Run::new(format!(
+                "Paragraph {i} with enough words to span multiple pages and exercise cached header, footer, and footnote flows."
+            )))];
+            if i == 10 {
+                content.push(Inline::Raw { xml: fn_ref.clone() });
+            }
+            blocks.push(Block::Paragraph(Paragraph { content, ..Default::default() }));
+        }
+        doc.body = Body::Flow { blocks };
+
+        let page_fld = Inline::Raw {
+            xml: Element::new(ns::W, "fldSimple")
+                .with_attr(ns::W, "instr", " PAGE ")
+                .with_child(Element::new(ns::W, "r").with_child(Element::new(ns::W, "t").with_text("1"))),
+        };
+        let layer = crate::word_mut(&mut doc);
+        layer.headers.push(Story {
+            part: hdr_part.into(),
+            kind: StoryKind::Header,
+            blocks: vec![Block::Paragraph(Paragraph {
+                content: vec![Inline::Text(Run::new("Report page ")), page_fld],
+                ..Default::default()
+            })],
+        });
+        layer.headers.push(Story {
+            part: ftr_part.into(),
+            kind: StoryKind::Footer,
+            blocks: vec![Block::Paragraph(Paragraph::text("Static confidential footer"))],
+        });
+        layer.notes.push(Note {
+            id: "1".into(),
+            kind: NoteKind::Footnote,
+            blocks: (0..4).map(|k| Block::Paragraph(Paragraph::text(format!("Footnote detail line {k}.")))).collect(),
+        });
+
+        let mut view = WordView::from_document(doc);
+        let mut host = FixedMeasurer::default();
+        verify_incremental_matches_full(&mut view, &mut host, "story-cache-init");
+        assert!(view.page_count() >= 3);
+        let h_misses_init = view.story_cache.header_misses;
+        let n_misses_init = view.story_cache.note_misses;
+        assert_eq!(h_misses_init, 2, "expected header + footer laid out once initially");
+        assert_eq!(n_misses_init, 1, "expected footnote laid out once initially");
+
+        // Dynamic PAGE field in header still renders distinct page numbers per page while height stays cached.
+        let header_texts = |v: &mut WordView, h: &mut FixedMeasurer, page: usize| -> String {
+            let p = v.paint(h, page);
+            p.items
+                .iter()
+                .filter_map(|item| match item {
+                    Item::Group { id: Some(id), items, .. } if id == "hf-dim" || id == "hf" => Some(items),
+                    _ => None,
+                })
+                .flat_map(|items| items.iter())
+                .filter_map(|item| match item {
+                    Item::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("")
+        };
+        assert!(header_texts(&mut view, &mut host, 0).contains("Report page 1"));
+        assert!(header_texts(&mut view, &mut host, 1).contains("Report page 2"));
+        assert!(header_texts(&mut view, &mut host, 2).contains("Report page 3"));
+
+        // Body edits that force repagination must reuse cached header/footer/footnote flows (zero new misses).
+        view.set_selection(Selection::caret(Pos::new(Path::top(5), 0)));
+        view.enter();
+        view.insert_text(&"repaginating body text ".repeat(30));
+        verify_incremental_matches_full(&mut view, &mut host, "story-cache-after-body-edit");
+        assert_eq!(view.story_cache.header_misses, h_misses_init, "body edit must reuse cached header/footer heights");
+        assert_eq!(view.story_cache.note_misses, n_misses_init, "body edit must reuse cached footnote flow");
+
+        // Editing the header invalidates its cached height and matches paginate_full.
+        assert!(view.edit_header_footer(0, StoryKind::Header));
+        for _ in 0..5 {
+            view.enter();
+            view.insert_text("Extra header line");
+        }
+        view.exit_header_footer();
+        verify_incremental_matches_full(&mut view, &mut host, "story-cache-after-header-edit");
+        assert!(view.story_cache.header_misses > h_misses_init, "header edit must invalidate header cache");
+        assert_eq!(view.story_cache.note_misses, n_misses_init, "header edit must not invalidate footnote cache");
+
+        // Editing the footnote invalidates its cached flow and matches paginate_full.
+        let n_before = view.story_cache.note_misses;
+        view.story = crate::view::StoryId::Note(0);
+        view.set_selection(Selection::caret(Pos::start()));
+        for _ in 0..6 {
+            view.enter();
+            view.insert_text("Expanded footnote line");
+        }
+        view.exit_header_footer();
+        verify_incremental_matches_full(&mut view, &mut host, "story-cache-after-note-edit");
+        assert!(view.story_cache.note_misses > n_before, "note edit must invalidate note cache");
+
+        // Font change clears both caches.
+        let (h_before_font, n_before_font) = (view.story_cache.header_misses, view.story_cache.note_misses);
+        view.fonts_changed();
+        verify_incremental_matches_full(&mut view, &mut host, "story-cache-after-fonts-changed");
+        assert!(view.story_cache.header_misses > h_before_font);
+        assert!(view.story_cache.note_misses > n_before_font);
+
+        // Margin/page-setup change clears caches and re-lays out at the new text width.
+        let (h_before_ps, n_before_ps) = (view.story_cache.header_misses, view.story_cache.note_misses);
+        view.set_page_setup(&|s| {
+            s.margin_left = office_core::units::Emu::from_inches(1.5);
+            s.margin_right = office_core::units::Emu::from_inches(1.5);
+        });
+        verify_incremental_matches_full(&mut view, &mut host, "story-cache-after-page-setup");
+        assert!(view.story_cache.header_misses > h_before_ps);
+        assert!(view.story_cache.note_misses > n_before_ps);
+
+        // Adding a built-in style clears caches cleanly.
+        let (h_before_style, n_before_style) = (view.story_cache.header_misses, view.story_cache.note_misses);
+        view.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+        view.set_style("Heading1");
+        verify_incremental_matches_full(&mut view, &mut host, "story-cache-after-style");
+        assert!(view.story_cache.header_misses > h_before_style);
+        assert!(view.story_cache.note_misses > n_before_style);
+    }
+
+    #[test]
+    fn endnote_pagination_reuses_slices_and_matches_full_across_edits() {
+        use crate::Note;
+        use office_core::model::{Kind, Paragraph, Run};
+        use office_engine::measure::FixedMeasurer;
+        use office_engine::pos::{Path, Pos, Selection};
+
+        let mut doc = Document::new(Kind::Word);
+        let mut blocks = Vec::new();
+        for i in 0..90 {
+            let mut content = vec![Inline::Text(Run::new(format!(
+                "Body paragraph {i}: enough text across lines so the document has several body pages before trailing endnotes."
+            )))];
+            if i == 10 || i == 30 || i == 60 {
+                let id = match i {
+                    10 => "1",
+                    30 => "2",
+                    _ => "3",
+                };
+                let mut en_ref = Element::new(ns::W, "endnoteReference");
+                en_ref.set_attr(ns::W, "id", id);
+                content.push(Inline::Raw { xml: en_ref });
+            }
+            if i == 40 {
+                content.push(Inline::Break { kind: office_core::model::BreakKind::Page, origin: Default::default() });
+            }
+            blocks.push(Block::Paragraph(Paragraph { content, ..Default::default() }));
+        }
+        doc.body = Body::Flow { blocks };
+
+        let layer = crate::word_mut(&mut doc);
+        for (id, lines) in [("1", 25), ("2", 30), ("3", 25)] {
+            layer.notes.push(Note {
+                id: id.into(),
+                kind: NoteKind::Endnote,
+                blocks: (0..lines)
+                    .map(|k| Block::Paragraph(Paragraph::text(format!("Endnote {id} line {k}: detailed citation text."))))
+                    .collect(),
+            });
+        }
+
+        let mut view = WordView::from_document(doc);
+        let mut host = FixedMeasurer::default();
+        verify_incremental_matches_full(&mut view, &mut host, "endnote-init");
+        let init_pages = view.page_count();
+        assert!(init_pages >= 5, "expected body + trailing endnote pages, got {init_pages}");
+        let note_misses_init = view.story_cache.note_misses;
+        assert_eq!(note_misses_init, 3);
+
+        // 1. Edit in the middle of the body (triggers repagination + convergence) -> endnote slices reused, 0 note misses.
+        let reuses_before = view.pagination_cache.endnote_slice_reuses;
+        view.set_selection(Selection::caret(Pos::new(Path::top(20), 0)));
+        view.enter();
+        view.insert_text("Inserted line in middle of document");
+        verify_incremental_matches_full(&mut view, &mut host, "endnote-mid-body-edit");
+        assert_eq!(view.story_cache.note_misses, note_misses_init, "body edit must not re-layout endnote flows");
+        assert!(view.pagination_cache.endnote_slice_reuses > reuses_before, "converged body edit should reuse endnote slices");
+
+        // 2. Insert a page break early (adds a full page) -> matches full with 0 note re-layouts.
+        view.set_selection(Selection::caret(Pos::new(Path::top(5), 0)));
+        view.page_break();
+        verify_incremental_matches_full(&mut view, &mut host, "endnote-add-page");
+        assert_eq!(view.story_cache.note_misses, note_misses_init);
+
+        // 3. Undo the page break (removes a page) -> matches full with 0 note re-layouts.
+        assert!(view.undo());
+        verify_incremental_matches_full(&mut view, &mut host, "endnote-remove-page");
+        assert_eq!(view.story_cache.note_misses, note_misses_init);
+
+        // 4. Add lines on the last body page (changes remaining room on last body page) -> matches full with 0 note re-layouts.
+        let last_block = (view.body_block_count() - 1) as u32;
+        view.set_selection(Selection::caret(Pos::new(Path::top(last_block), 0)));
+        for step in 0..6 {
+            view.enter();
+            view.insert_text(&format!("Tail expansion line {step} on the final body page."));
+            verify_incremental_matches_full(&mut view, &mut host, &format!("endnote-last-page-grow-{step}"));
+        }
+        assert_eq!(view.story_cache.note_misses, note_misses_init, "growing last body page must still reuse cached endnote flows");
+
+        // 5. Remove lines on the last body page -> matches full with 0 note re-layouts.
+        for step in 0..6 {
+            assert!(view.undo());
+            verify_incremental_matches_full(&mut view, &mut host, &format!("endnote-last-page-shrink-{step}"));
+        }
+        assert_eq!(view.story_cache.note_misses, note_misses_init);
+
+        // 6. Remove an endnote reference from the body (delete block containing ref "2") -> rebuilds endnotes cleanly.
+        let block_with_ref2 = view
+            .body()
+            .iter()
+            .position(|b| matches!(b, Block::Paragraph(p) if p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if xml.attr_ns(ns::W, "id") == Some("2")))))
+            .expect("block with endnote ref 2");
+        view.delete_blocks(&[], block_with_ref2 as u32, block_with_ref2 as u32).unwrap();
+        verify_incremental_matches_full(&mut view, &mut host, "endnote-ref-removed");
+        assert_eq!(view.story_cache.note_misses, note_misses_init);
+
+        // 7. Undo restoring the endnote reference -> matches full.
+        assert!(view.undo());
+        verify_incremental_matches_full(&mut view, &mut host, "endnote-ref-restored");
+
+        // 8. Edit endnote text directly -> invalidates that endnote's flow cache and matches full.
+        view.story = crate::view::StoryId::Note(0);
+        view.set_selection(Selection::caret(Pos::start()));
+        for _ in 0..8 {
+            view.enter();
+            view.insert_text("Newly added endnote line");
+        }
+        view.exit_header_footer();
+        verify_incremental_matches_full(&mut view, &mut host, "endnote-text-edited");
+        assert!(view.story_cache.note_misses > note_misses_init, "editing endnote text must invalidate its cached flow");
+    }
+
+    /// 90 body paragraphs, each referencing the note `id` of `kind` listed for it in `refs` at
+    /// its end. Every note is `lines` paragraphs long.
+    fn note_ref_view(kind: NoteKind, refs: &[(usize, &str)], lines: usize) -> WordView {
+        use crate::Note;
+        use office_core::model::{Kind, Paragraph, Run};
+
+        let local = if kind == NoteKind::Endnote { "endnoteReference" } else { FOOTNOTE };
+        let mut doc = Document::new(Kind::Word);
+        let blocks = (0..90)
+            .map(|i| {
+                let mut content = vec![Inline::Text(Run::new(format!(
+                    "Body paragraph {i}: enough text across lines so the document has several body pages before trailing notes."
+                )))];
+                if let Some((_, id)) = refs.iter().find(|(at, _)| *at == i) {
+                    let mut r = Element::new(ns::W, local);
+                    r.set_attr(ns::W, "id", *id);
+                    content.push(Inline::Raw { xml: r });
+                }
+                Block::Paragraph(Paragraph { content, ..Default::default() })
+            })
+            .collect();
+        doc.body = Body::Flow { blocks };
+        let layer = crate::word_mut(&mut doc);
+        for (_, id) in refs {
+            layer.notes.push(Note {
+                id: id.to_string(),
+                kind,
+                blocks: (0..lines)
+                    .map(|k| Block::Paragraph(Paragraph::text(format!("Note {id} line {k}: detailed citation text."))))
+                    .collect(),
+            });
+        }
+        WordView::from_document(doc)
+    }
+
+    /// Selects the note reference at the end of body paragraph `block` and types `x` over it,
+    /// which leaves the paragraph's height and line breaks as they were.
+    fn replace_note_ref(view: &mut WordView, block: u32) {
+        use office_engine::pos::{Path, Pos, Selection};
+        let Some(Block::Paragraph(p)) = view.body().get(block as usize) else { panic!("paragraph {block}") };
+        let at: u32 = p.content.iter().take_while(|i| !matches!(i, Inline::Raw { .. })).map(office_engine::text::inline_len).sum();
+        let mark = p.content.iter().find(|i| matches!(i, Inline::Raw { .. })).map_or(0, office_engine::text::inline_len);
+        let geometry = |view: &WordView| match &view.sections[0].flow.blocks[block as usize] {
+            BlockBox::Para(b) => (b.layout.height, b.layout.lines.iter().map(|l| (l.top, l.height, l.ends)).collect::<Vec<_>>()),
+            _ => panic!("paragraph {block} box"),
+        };
+        let before = geometry(view);
+        view.set_selection(Selection { anchor: Pos::new(Path::top(block), at), focus: Pos::new(Path::top(block), at + mark) });
+        view.insert_text("x");
+        view.layout(&mut office_engine::measure::FixedMeasurer::default());
+        assert_eq!(geometry(view), before, "replacing the reference must keep paragraph {block}'s geometry");
+    }
+
+    /// The notes on the pages, in order, without repeats from a note continuing.
+    fn page_notes(view: &WordView, endnotes: bool) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        for page in &view.pages {
+            for slice in if endnotes { &page.endnotes } else { &page.footnotes } {
+                if out.last() != Some(&slice.note) {
+                    out.push(slice.note);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn replacing_an_endnote_reference_in_place_drops_the_endnote() {
+        use office_engine::measure::FixedMeasurer;
+        use office_engine::pos::{Path, Pos, Selection};
+
+        let mut view = note_ref_view(NoteKind::Endnote, &[(10, "1"), (30, "2"), (60, "3")], 12);
+        let mut host = FixedMeasurer::default();
+        verify_incremental_matches_full(&mut view, &mut host, "endnote-in-place-init");
+        assert_eq!(page_notes(&view, true), [0, 1, 2]);
+
+        replace_note_ref(&mut view, 30);
+        verify_incremental_matches_full(&mut view, &mut host, "endnote-in-place-replaced");
+        assert_eq!(page_notes(&view, true), [0, 2], "endnote 2 must be gone once its reference is");
+
+        // Later edits that repaginate update only their own blocks' endnote references.
+        for step in 0..3 {
+            view.set_selection(Selection::caret(Pos::new(Path::top(5), 0)));
+            view.enter();
+            view.insert_text(&format!("Inserted paragraph {step} near the top."));
+            verify_incremental_matches_full(&mut view, &mut host, &format!("endnote-in-place-later-edit-{step}"));
+            assert_eq!(page_notes(&view, true), [0, 2]);
+        }
+    }
+
+    #[test]
+    fn replacing_the_last_endnote_reference_in_place_removes_the_endnotes() {
+        use office_engine::measure::FixedMeasurer;
+        use office_engine::pos::{Path, Pos, Selection};
+
+        let mut view = note_ref_view(NoteKind::Endnote, &[(30, "1")], 40);
+        let mut host = FixedMeasurer::default();
+        verify_incremental_matches_full(&mut view, &mut host, "last-endnote-init");
+        assert_eq!(page_notes(&view, true), [0]);
+        let with_endnote = view.page_count();
+
+        replace_note_ref(&mut view, 30);
+        verify_incremental_matches_full(&mut view, &mut host, "last-endnote-replaced");
+        assert!(page_notes(&view, true).is_empty(), "no endnote is referenced any more");
+        assert!(view.page_count() < with_endnote, "the endnote's pages must go");
+
+        view.set_selection(Selection::caret(Pos::new(Path::top(5), 0)));
+        view.enter();
+        view.insert_text("Inserted paragraph near the top.");
+        verify_incremental_matches_full(&mut view, &mut host, "last-endnote-later-edit");
+        assert!(page_notes(&view, true).is_empty());
+
+        for step in 0..2 {
+            assert!(view.undo());
+            verify_incremental_matches_full(&mut view, &mut host, &format!("last-endnote-later-edit-undone-{step}"));
+            assert!(page_notes(&view, true).is_empty());
+        }
+
+        // Undoing the replacement brings the reference, and its endnote, back.
+        assert!(view.undo());
+        verify_incremental_matches_full(&mut view, &mut host, "last-endnote-restored");
+        assert_eq!(page_notes(&view, true), [0]);
+    }
+
+    #[test]
+    fn replacing_a_footnote_reference_in_place_drops_the_footnote() {
+        use office_engine::measure::FixedMeasurer;
+        use office_engine::pos::{Path, Pos, Selection};
+
+        let mut view = note_ref_view(NoteKind::Footnote, &[(10, "1"), (30, "2"), (60, "3")], 12);
+        let mut host = FixedMeasurer::default();
+        verify_incremental_matches_full(&mut view, &mut host, "footnote-in-place-init");
+        assert_eq!(page_notes(&view, false), [0, 1, 2]);
+
+        replace_note_ref(&mut view, 30);
+        verify_incremental_matches_full(&mut view, &mut host, "footnote-in-place-replaced");
+        assert_eq!(page_notes(&view, false), [0, 2], "footnote 2 must be gone once its reference is");
+
+        view.set_selection(Selection::caret(Pos::new(Path::top(5), 0)));
+        view.enter();
+        view.insert_text("Inserted paragraph near the top.");
+        verify_incremental_matches_full(&mut view, &mut host, "footnote-in-place-later-edit");
+        assert_eq!(page_notes(&view, false), [0, 2]);
+
+        for step in 0..2 {
+            assert!(view.undo());
+            verify_incremental_matches_full(&mut view, &mut host, &format!("footnote-in-place-later-edit-undone-{step}"));
+            assert_eq!(page_notes(&view, false), [0, 2]);
+        }
+        assert!(view.undo());
+        verify_incremental_matches_full(&mut view, &mut host, "footnote-in-place-restored");
+        assert_eq!(page_notes(&view, false), [0, 1, 2]);
     }
 }
