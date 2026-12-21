@@ -158,6 +158,7 @@ const ALL_SCENARIOS = [
   { name: 'dense PDF grid, selectable text', type: 'pdf-grid', weight: 1, metrics: [ms('textMs', 25), ...mem] },
   { name: 'JPEG album thumbnails', type: 'pdf-jpeg', weight: 1, metrics: [ms('thumbnailsMs', 25), ...mem] },
   { name: 'photo-heavy PDF scrolling', type: 'photo-pdf', weight: 3, metrics: [ms('firstPaintMs', 25), ms('scrollMedianMs', 25, 1.35), ms('scrollMaxMs', 35, 1.35), ...mt, ...mem] },
+  { name: 'PDF form, filled count, next empty and recount', type: 'pdf-form', weight: 2, metrics: [ms('firstPaintMs', 25), ms('formReadyMs', 30), { key: 'formRequests', unit: 'calls', ratio: 1, floor: 0, subtleRatio: 1, subtleFloor: 0 }, ms('nextEmptyMs', 20), ms('recountMs', 15), ...mt, ...mem] },
   { name: 'normal PDF crash recovery', type: 'pdf-recovery', file: 'normal-paper.pdf', weight: 2, metrics: [ms('recoveryWorkMs', 10), bytes('recoveryBytes', 1024), ...mt, ...mem] },
   { name: 'photo-heavy PDF crash recovery', type: 'pdf-recovery', file: 'photo-document.pdf', weight: 3, metrics: [ms('recoveryWorkMs', 15), bytes('recoveryBytes', 4096), ...mt, ...mem] },
 

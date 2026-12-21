@@ -108,6 +108,17 @@ export interface Annot {
   raw: PdfAnnotationObject
 }
 
+/**
+ * A fillable form field on a page, as the Form section counts it: text, check box, radio button,
+ * combo or list, and not read-only. Each widget is one entry, so a field shown in several places
+ * appears once for each.
+ */
+export interface FormFieldState {
+  /** The field's name, shared by its widgets and a radio group's buttons; an unnamed widget's own id. */
+  group: string
+  filled: boolean
+}
+
 /** A search match on a page: the glyph ids it covers (text/model.ts), and boxes over it. */
 export interface Match {
   /** Ids [start, start + count), or `ids` when they aren't in a row. */
@@ -119,6 +130,17 @@ export interface Match {
 
 /** The glyph ids a match covers. */
 export const matchIds = (m: Match): number[] => m.ids ?? Array.from({ length: m.count }, (_, i) => m.start + i)
+
+/** Whether the Form section counts a widget's field: one the user can fill in, not a button or signature. */
+export const fillable = (f: Field | undefined): f is Field => !!f && !f.readOnly && f.kind !== 'button' && f.kind !== 'other' && f.kind !== 'signature'
+
+/** Whether a fillable field has an answer. The worker's formFields reads the same from PDFium. */
+export const fieldFilled = (f: Field) =>
+  f.kind === 'checkbox' || f.kind === 'radio' ? f.checked : f.kind === 'combo' || f.kind === 'list' ? f.options.some((o) => o.selected) : !!f.value.trim()
+
+/** A page's fillable fields among its annotations, as formFields reads them. */
+export const formFieldsOf = (annots: Annot[]): FormFieldState[] =>
+  annots.flatMap((a) => (fillable(a.field) ? [{ group: a.field.name || a.id, filled: fieldFilled(a.field) }] : []))
 
 export interface PageTextStats {
   /** The Word converter found a form field or TeX math font in the document. */
@@ -228,6 +250,11 @@ export interface Api {
    */
   layout(key: number, pictures: boolean, positioned?: boolean): PageLayout
   annotations(key: number): Annot[]
+  /**
+   * The fillable form fields on the first of `keys` and on as many after it as fit in a short
+   * time, in order: ask again for the rest. Lighter than `annotations`: it reads only the widgets.
+   */
+  formFields(keys: number[]): FormFieldState[][]
   createAnnotation(key: number, annot: PdfAnnotationObject, image: ArrayBuffer | null): string
   updateAnnotation(key: number, annot: PdfAnnotationObject): void
   /** Remove an annotation; the returned token restores it (see restoreAnnotation). */
