@@ -1009,44 +1009,28 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     return () => job.abort()
   }, [hasForm, store, pages, revTick])
 
-  /** Go to the next field after the current page that's still empty, and put the cursor in it. */
+  /**
+   * Go to the first empty field on the current page or the next page that has one, and put the
+   * cursor in it. Picking the select tool leaves any field first, so the search doesn't skip it.
+   */
   const nextEmptyField = async () => {
     selectTool('select')
     const s = storeRef.current
     if (!s || !s.pages.length) return
-    const focused = document.activeElement
-    const focusedAnnotId = focused instanceof HTMLElement ? focused.getAttribute('data-annot') : null
     const order = s.pages.map((_, offset) => (page + offset) % s.pages.length)
-    // Only a page with an empty field can hold the next one, so only those pages' annotations are read.
     const forms = await s.formFields(order)
-    let next: { index: number; annot: Annot } | null = null
-    let firstWrap: { index: number; annot: Annot } | null = null
-    for (let offset = 0; offset < order.length; offset++) {
-      if (forms[offset].every((f) => f.filled)) continue
-      const i = order[offset]
-      for (const annot of await s.getAnnotations(i)) {
-        const f = annot.field
-        if (!fillable(f) || fieldFilled(f)) continue
-        const match = { index: i, annot }
-        if (i === page && annot.id === focusedAnnotId) {
-          firstWrap ??= match
-          continue
-        }
-        if (i >= page) {
-          next = match
-          break
-        }
-        firstWrap ??= match
-      }
-      if (next) break
-    }
-    const target = next ?? firstWrap
+    const at = forms.findIndex((fields) => fields.some((f) => !f.filled))
+    if (at === -1) return
+    const index = order[at]
+    // Scroll there now, so the page draws while its annotations, which focusing needs, come.
+    viewer.current?.reveal(index, forms[at].find((f) => !f.filled)!.box)
+    const target = (await s.getAnnotations(index, undefined, Priority.action)).find((a) => fillable(a.field) && !fieldFilled(a.field))
     if (!target) return
-    viewer.current?.reveal(target.index, target.annot.box)
+    viewer.current?.reveal(index, target.box)
     // The page's fields appear once it's drawn.
-    for (let tries = 0; tries < 20; tries++) {
-      await new Promise((r) => setTimeout(r, 60))
-      const el = stageRef.current?.querySelector<HTMLElement>(`[data-annot="${CSS.escape(target.annot.id)}"]`)
+    for (let tries = 0; tries < 75; tries++) {
+      await new Promise((r) => setTimeout(r, 16))
+      const el = stageRef.current?.querySelector<HTMLElement>(`[data-annot="${CSS.escape(target.id)}"]`)
       if (el) {
         el.focus({ preventScroll: true })
         return

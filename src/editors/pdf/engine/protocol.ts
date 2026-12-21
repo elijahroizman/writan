@@ -117,6 +117,8 @@ export interface FormFieldState {
   /** The field's name, shared by its widgets and a radio group's buttons; an unnamed widget's own id. */
   group: string
   filled: boolean
+  /** Where the widget is on the page, as `Annot.box`. */
+  box: Box
 }
 
 /** A search match on a page: the glyph ids it covers (text/model.ts), and boxes over it. */
@@ -140,7 +142,7 @@ export const fieldFilled = (f: Field) =>
 
 /** A page's fillable fields among its annotations, as formFields reads them. */
 export const formFieldsOf = (annots: Annot[]): FormFieldState[] =>
-  annots.flatMap((a) => (fillable(a.field) ? [{ group: a.field.name || a.id, filled: fieldFilled(a.field) }] : []))
+  annots.flatMap((a) => (fillable(a.field) ? [{ group: a.field.name || a.id, filled: fieldFilled(a.field), box: a.box }] : []))
 
 export interface PageTextStats {
   /** The Word converter found a form field or TeX math font in the document. */

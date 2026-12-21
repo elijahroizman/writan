@@ -14,7 +14,8 @@ import { launch, start, open, done, TMP } from './harness.mjs'
  * its field flag, one by its widget flag), a field with an empty name, which PDFium doesn't take
  * as a field, a link and a highlight. Page 2: the
  * third "Color" button, a "Name" widget, a signature field and "Orphan", a filled field the
- * /AcroForm doesn't list. Page 3: another "Name" widget and a blank "Delta". Page 4: nothing.
+ * /AcroForm doesn't list. Page 3, turned a quarter: another "Name" widget and a blank "Delta".
+ * Page 4: nothing.
  */
 function buildFormPdf() {
   const objects = []
@@ -78,7 +79,7 @@ function buildFormPdf() {
   widget(2, `/FT /Tx /T (Delta) ${da} ${rect(560)} /F 4`)
   annots[2].push(add(`<< /Type /Annot /Subtype /Highlight ${rect(738, 70, 120, 18)} /C [1 1 0] /QuadPoints [70 756 190 756 70 738 190 738] /F 4 >>`))
   pages.forEach((p, i) => {
-    objects[p - 1] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${contents[i]} 0 R${annots[i].length ? ` /Annots [${annots[i].map((a) => `${a} 0 R`).join(' ')}]` : ''} >>`
+    objects[p - 1] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]${i === 2 ? ' /Rotate 90' : ''} /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${contents[i]} 0 R${annots[i].length ? ` /Annots [${annots[i].map((a) => `${a} 0 R`).join(' ')}]` : ''} >>`
   })
   objects[1] = `<< /Type /Pages /Kids [${pages.map((p) => `${p} 0 R`).join(' ')}] /Count ${pages.length} >>`
   objects[0] = `<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [${fields.map((f) => `${f} 0 R`).join(' ')}] /NeedAppearances true /DA (/F1 10 Tf 0 g) /DR << /Font << /F1 ${font} 0 R >> >> >> >>`
@@ -142,7 +143,7 @@ const bothReadings = () =>
           const f = a.field
           if (!f || f.readOnly || f.kind === 'button' || f.kind === 'other' || f.kind === 'signature') return []
           const filled = f.kind === 'checkbox' || f.kind === 'radio' ? f.checked : f.kind === 'combo' || f.kind === 'list' ? f.options.some((o) => o.selected) : !!f.value.trim()
-          return [{ group: f.name || a.id, filled }]
+          return [{ group: f.name || a.id, filled, box: a.box }]
         }),
       )
     }
@@ -167,7 +168,7 @@ try {
   // Sig and the field with no name.
   await waitCount('5 of 11 filled', 'opening the form')
   const read = await bothReadings()
-  assert.deepEqual(read.fromWorker, read.fromAnnotations, 'formFields must give each page the fields its annotations give')
+  assert.deepEqual(read.fromWorker, read.fromAnnotations, 'formFields must give each page the fields and boxes its annotations give')
   assert.equal(read.summary, '5 of 11 filled', 'the count must match the one read from annotations')
   assert.deepEqual(
     read.fromWorker.map((fields) => fields.length),
