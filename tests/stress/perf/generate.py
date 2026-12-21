@@ -48,15 +48,25 @@ def docx(body):
     ])
 
 
-def xlsx(sheet_data):
+def xlsx(sheet_data, table=None):
     main = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
     sheet = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
-    return zipped([
-        ("[Content_Types].xml", types([("/xl/workbook.xml", main), ("/xl/worksheets/sheet1.xml", sheet)])),
+    overrides = [("/xl/workbook.xml", main), ("/xl/worksheets/sheet1.xml", sheet)]
+    parts = []
+    tail = ""
+    if table:
+        overrides.append(("/xl/tables/table1.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"))
+        parts = [
+            ("xl/worksheets/_rels/sheet1.xml.rels", rels([("rId1", f"{R}/table", "../tables/table1.xml")])),
+            ("xl/tables/table1.xml", table),
+        ]
+        tail = f'<tableParts xmlns:r="{R}" count="1"><tablePart r:id="rId1"/></tableParts>'
+    return zipped(parts + [
+        ("[Content_Types].xml", types(overrides)),
         ("_rels/.rels", rels([("rId1", OD, "xl/workbook.xml")])),
         ("xl/workbook.xml", f'{DECL}<workbook xmlns="{X}" xmlns:r="{R}"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>'),
         ("xl/_rels/workbook.xml.rels", rels([("rId1", "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet", "worksheets/sheet1.xml")])),
-        ("xl/worksheets/sheet1.xml", f'{DECL}<worksheet xmlns="{X}"><sheetData>{sheet_data}</sheetData></worksheet>'),
+        ("xl/worksheets/sheet1.xml", f'{DECL}<worksheet xmlns="{X}"><sheetData>{sheet_data}</sheetData>{tail}</worksheet>'),
     ])
 
 
@@ -359,6 +369,27 @@ with open(os.path.join(out, "large-export.csv"), "w", newline="") as f:
 # Enough pages to exercise PDF pagination without exporting the entire 400,000-cell stress grid in CI.
 with open(os.path.join(out, "print-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows[:2000])))
+
+
+# A copied formula with mixed absolute and relative references.
+rows = ['<row r="1"><c r="B1"><v>2</v></c></row>']
+for r in range(2, 50002):
+    formula = '<f t="shared" si="0" ref="B2:B50001">IF($A2&gt;0,$A2*B$1,0)</f>' if r == 2 else '<f t="shared" si="0"/>'
+    rows.append(f'<row r="{r}"><c r="A{r}"><v>{r}</v></c><c r="B{r}">{formula}<v>{2*r}</v></c></row>')
+with open(os.path.join(out, "shared.xlsx"), "wb") as f:
+    f.write(xlsx("".join(rows)))
+
+# Editing one quantity changes only that row's amount.
+table = (
+    f'{DECL}<table xmlns="{X}" id="1" name="Sales" displayName="Sales" ref="A1:B5001">'
+    '<tableColumns count="2"><tableColumn id="1" name="Qty"/><tableColumn id="2" name="Amount"/>'
+    '</tableColumns></table>'
+)
+rows = ['<row r="1"><c r="A1" t="str"><v>Qty</v></c><c r="B1" t="str"><v>Amount</v></c></row>']
+for r in range(2, 5002):
+    rows.append(f'<row r="{r}"><c r="A{r}"><v>{r}</v></c><c r="B{r}"><f>[@Qty]*2</f><v>{2*r}</v></c></row>')
+with open(os.path.join(out, "structured.xlsx"), "wb") as f:
+    f.write(xlsx("".join(rows), table))
 
 
 # A summary for each of 50 products over 500 sales.

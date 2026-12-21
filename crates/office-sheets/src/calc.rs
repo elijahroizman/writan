@@ -9,7 +9,7 @@
 //! can read changes.
 //!
 //! Also finds, at open time, the only formulas that can be in a circular reference: those in a
-//! cycle of the static reference graph, and those with dynamic references (tables,
+//! cycle of the static reference graph, and those with dynamic references (unresolved tables,
 //! INDIRECT/OFFSET, or range operators on worked-out references). Checking just those, and
 //! what they read, finds every circular reference without evaluating the whole workbook.
 
@@ -35,7 +35,7 @@ struct StaticDeps {
     always_dirty: bool,
     /// True if this formula referenced a sheet name that did not exist when deps were extracted.
     unresolved_sheet: bool,
-    /// True if this formula can reach cells outside `cells`/`ranges` (tables, dynamic range
+    /// True if this formula can reach cells outside `cells`/`ranges` (unresolved tables, dynamic range
     /// operators, INDIRECT/OFFSET), preventing static-only cycle proofs.
     dynamic_ref: bool,
 }
@@ -206,7 +206,17 @@ impl CalcEngine {
         let mut sheet_formulas: Vec<Vec<(u32, u32)>> = vec![Vec::new(); sheets.len()];
         // Deduplicate identical formula text across sheets (common in multi-sheet models)
         // so identical formulas parse once and share one immutable Rc<Expr>.
-        let mut parse_cache: FxHashMap<String, Rc<Expr>> = FxHashMap::default();
+        let mut parse_cache: FxHashMap<&str, Rc<Expr>> = FxHashMap::default();
+        let mut parse = |text| {
+            if let Some(cached) = parse_cache.get(text) {
+                return Rc::clone(cached);
+            }
+            let parsed = Rc::new(crate::parse_formula(text));
+            if parse_cache.len() < 16_384 {
+                parse_cache.insert(text, Rc::clone(&parsed));
+            }
+            parsed
+        };
 
         for (si, s) in sheets.iter().enumerate() {
             let mut reader = SheetFormulas::new(s);
@@ -215,24 +225,31 @@ impl CalcEngine {
                     if !cell_has_formula(c) {
                         continue;
                     }
-                    let at = CellRef::new(row.index, c.col);
-                    if let Some(text) = reader.read_cow(at, c) {
-                        let key = (si, row.index, c.col);
-                        let expr = if let Some(cached) = parse_cache.get(text.as_ref()) {
-                            Rc::clone(cached)
-                        } else {
-                            let parsed = Rc::new(crate::parse_formula(&text));
-                            if parse_cache.len() < 16_384 {
-                                parse_cache.insert(text.into_owned(), Rc::clone(&parsed));
+                    let key = (si, row.index, c.col);
+                    let expr = if let Some(text) = &c.formula {
+                        // A follower can precede its leader in sheet order.
+                        engine.parsed.entry(key).or_insert_with(|| parse(text.as_str()))
+                    } else {
+                        let Some((at, text)) = reader.leader(c) else { continue };
+                        let leader = engine.parsed.entry((si, at.row, at.col)).or_insert_with(|| parse(text));
+                        let dr = i64::from(row.index) - i64::from(at.row);
+                        let dc = i64::from(c.col) - i64::from(at.col);
+                        let shifted = match leader.shifted(dr, dc) {
+                            Some(e) if e == **leader => Rc::clone(leader),
+                            Some(e) => Rc::new(e),
+                            None => {
+                                let Ok(text) = formula::shift(text, dr, dc) else { continue };
+                                Rc::new(crate::parse_formula(&text))
                             }
-                            parsed
                         };
-                        engine.insert_formula(key, expr);
-                        engine.arrays.note(key, c);
-                        sheet_formulas[si].push((row.index, c.col));
-                        if c.value.is_empty() {
-                            uncached.push(key);
-                        }
+                        engine.parsed.entry(key).or_insert(shifted)
+                    };
+                    let deps = extract_deps(expr, key, &engine.sheet_names, &engine.names, &engine.tables);
+                    engine.insert_deps(key, deps);
+                    engine.arrays.note(key, c);
+                    sheet_formulas[si].push((row.index, c.col));
+                    if c.value.is_empty() {
+                        uncached.push(key);
                     }
                 }
             }
@@ -400,9 +417,15 @@ impl CalcEngine {
         if self.parsed.contains_key(&key) {
             self.remove_formula(key);
         }
-        let deps = extract_deps(&expr, key.0, &self.sheet_names, &self.names);
+        let deps = extract_deps(&expr, key, &self.sheet_names, &self.names, &self.tables);
+        self.parsed.insert(key, expr);
+        self.insert_deps(key, deps);
+    }
+
+    fn insert_deps(&mut self, key: CellKey, deps: StaticDeps) {
         for &prec in &deps.cells {
-            self.cell_deps.entry(prec).or_default().push(key);
+            // A copied formula often has one dependent per input row.
+            self.cell_deps.entry(prec).or_insert_with(|| Vec::with_capacity(1)).push(key);
         }
         for &(s, rect) in &deps.ranges {
             if let Some(ranges) = self.range_deps.get_mut(s) {
@@ -418,7 +441,6 @@ impl CalcEngine {
         if deps.dynamic_ref {
             self.dynamic.insert(key);
         }
-        self.parsed.insert(key, expr);
         self.forward.insert(key, deps);
     }
 
@@ -1070,7 +1092,8 @@ fn ref_rect(r: &formula::Reference, current_sheet: usize, sheet_names: &FxHashMa
 /// Iteratively extracts all static cell/range precedents and volatility/dynamic flags from `expr`,
 /// following defined names to what they refer to.
 /// Iterative (explicit stack) so 100k-term flat chains never overflow the stack.
-fn extract_deps(expr: &Expr, current_sheet: usize, sheet_names: &FxHashMap<String, usize>, names: &[GraphName]) -> StaticDeps {
+fn extract_deps(expr: &Expr, key: CellKey, sheet_names: &FxHashMap<String, usize>, names: &[GraphName], tables: &[Table]) -> StaticDeps {
+    let current_sheet = key.0;
     let mut out = StaticDeps::default();
     let mut stack: Vec<&Expr> = vec![expr];
     let mut expansions = 0usize;
@@ -1079,29 +1102,31 @@ fn extract_deps(expr: &Expr, current_sheet: usize, sheet_names: &FxHashMap<Strin
         out.dynamic_ref = true;
     };
 
+    let add_reference = |out: &mut StaticDeps, r: &formula::Reference| {
+        if r.sheet.as_deref().is_some_and(|s| s.starts_with('[')) {
+            // Another workbook: nothing here changes it.
+            return;
+        }
+        let Some((ts, rect)) = ref_rect(r, current_sheet, sheet_names) else {
+            // Sheet name doesn't exist yet; adding a sheet later could resolve it.
+            out.always_dirty = true;
+            out.unresolved_sheet = true;
+            return;
+        };
+        let (r0, r1, c0, c1) = rect;
+        if r.end.is_none() && (r.start.row.is_none() || r.start.col.is_none()) {
+            out.always_dirty = true;
+        } else if r0 == r1 && c0 == c1 {
+            out.cells.push((ts, r0, c0));
+        } else {
+            out.ranges.push((ts, rect));
+        }
+    };
+
     while let Some(node) = stack.pop() {
         match node {
             Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Missing => {}
-            Expr::Ref(r) => {
-                if r.sheet.as_deref().is_some_and(|s| s.starts_with('[')) {
-                    // Another workbook: nothing here changes it.
-                    continue;
-                }
-                let Some((ts, rect)) = ref_rect(r, current_sheet, sheet_names) else {
-                    // Sheet name doesn't exist yet; adding a sheet later could resolve it.
-                    out.always_dirty = true;
-                    out.unresolved_sheet = true;
-                    continue;
-                };
-                let (r0, r1, c0, c1) = rect;
-                if r.end.is_none() && (r.start.row.is_none() || r.start.col.is_none()) {
-                    out.always_dirty = true;
-                } else if r0 == r1 && c0 == c1 {
-                    out.cells.push((ts, r0, c0));
-                } else {
-                    out.ranges.push((ts, rect));
-                }
-            }
+            Expr::Ref(r) => add_reference(&mut out, r),
             Expr::Name(n) => {
                 // As the evaluator finds it: the formula's sheet's own name first.
                 let found = names
@@ -1117,7 +1142,17 @@ fn extract_deps(expr: &Expr, current_sheet: usize, sheet_names: &FxHashMap<Strin
                     _ => dynamic(&mut out),
                 }
             }
-            Expr::Table(_) => dynamic(&mut out),
+            Expr::Table(spec) => {
+                let here = Some((current_sheet, CellRef::new(key.1, key.2)));
+                let refs = Table::find(tables, spec.table.as_deref(), here).and_then(|table| table.resolve(spec, here).ok());
+                if let Some(refs) = refs {
+                    for r in &refs {
+                        add_reference(&mut out, r);
+                    }
+                } else {
+                    dynamic(&mut out);
+                }
+            }
             Expr::Neg(e) | Expr::Percent(e) => stack.push(e),
             Expr::Binary(op, a, b) => {
                 match op {
@@ -1138,7 +1173,10 @@ fn extract_deps(expr: &Expr, current_sheet: usize, sheet_names: &FxHashMap<Strin
                     // cover it, unless a side is worked out.
                     Op::Intersect | Op::Union => {
                         let plain = |e: &Expr| {
-                            matches!(e, Expr::Ref(_) | Expr::Name(_) | Expr::Binary(Op::Range | Op::Intersect | Op::Union, _, _))
+                            matches!(
+                                e,
+                                Expr::Ref(_) | Expr::Table(_) | Expr::Name(_) | Expr::Binary(Op::Range | Op::Intersect | Op::Union, _, _)
+                            )
                         };
                         if !plain(a) || !plain(b) {
                             dynamic(&mut out);
@@ -1189,6 +1227,101 @@ mod tests {
     use office_core::Compiler;
 
     use super::*;
+
+    #[test]
+    fn shared_formulas_use_the_leader_even_when_it_comes_last() {
+        let cells = concat!(
+            r#"<row r="1"><c r="A1"><v>6</v></c><c r="B1"><f t="shared" si="0"/></c><c r="C1"><f t="shared" si="1" ref="C1:C2">$A$1+1</f></c></row>"#,
+            r#"<row r="2"><c r="A2"><v>7</v></c><c r="B2"><f t="shared" si="0" ref="B1:B2">$A2*2</f></c><c r="C2"><f t="shared" si="1"/></c></row>"#,
+        );
+        let mut doc = crate::conditional::tests::book(cells, "", "", "");
+        let (mut engine, keys) = CalcEngine::build(&doc);
+        assert_eq!(engine.formula_count(), 4);
+        assert!(Rc::ptr_eq(&engine.parsed[&(0, 0, 2)], &engine.parsed[&(0, 1, 2)]));
+        assert_eq!(engine.collect_dirty(&[(0, 1, 0)], &[]).0, [(0, 1, 1)]);
+        engine.evaluate_only(&mut doc, None, &keys);
+        assert_eq!(crate::display(&doc, 0, CellRef::new(0, 1)), "12");
+        assert_eq!(crate::display(&doc, 0, CellRef::new(1, 1)), "14");
+    }
+
+    #[test]
+    fn table_dependencies_follow_sections_columns_and_current_row() {
+        use crate::view::SheetsView;
+        use office_core::model::Range;
+
+        let mut v = SheetsView::blank(Kind::Sheets);
+        for (at, text) in
+            [("A1", "Qty"), ("B1", "Amount"), ("C1", "Double"), ("A2", "3"), ("B2", "8"), ("A3", "4"), ("B3", "9"), ("B4", "17")]
+        {
+            v.set_input(0, CellRef::parse(at).unwrap(), text);
+        }
+        v.create_table(0, Range::parse("A1:C4").unwrap()).unwrap();
+        v.add_sheet();
+        for (at, text) in [
+            ("C2", "=[@Qty]*2"),
+            ("C3", "=Table1[[#This Row],[Qty]]*2"),
+            ("E1", "=SUM(Table1[Amount])"),
+            ("E2", "=Table1[@Amount]"),
+            ("E3", "=SUM(Table1[[#Totals],[Amount]])"),
+            ("E4", "=Table1[[#Headers],[Qty]]"),
+            ("F1", "=SUM(Table1[[#Data],[Qty]:[Amount]])"),
+            ("F2", "=SUM(Table1[[#All],[Amount]])"),
+            ("F3", "=SUM(Table1[[#Headers],[#Totals],[Amount]])"),
+        ] {
+            v.set_input(0, CellRef::parse(at).unwrap(), text);
+        }
+        v.set_input(1, CellRef::new(0, 0), "=SUM(table1[amount])");
+
+        let mut pkg = Package::read(&v.save().unwrap()).unwrap();
+        let part = "xl/tables/table1.xml";
+        let mut table = pkg.xml(part).unwrap();
+        table.root.set_attr("", "totalsRowCount", "1");
+        pkg.replace(part, table.to_bytes()).unwrap();
+        let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "table.xlsx").unwrap();
+        let (mut engine, _) = CalcEngine::build(v.doc());
+        assert_eq!(engine.cycle_keys(), None);
+        assert!(engine.always_dirty.is_empty());
+        let dirty = |r, c| engine.collect_dirty(&[(0, r, c)], &[]).0;
+        assert!(dirty(10, 10).is_empty());
+        assert_eq!(dirty(1, 0), [(0, 0, 5), (0, 1, 2)]);
+        assert_eq!(dirty(2, 0), [(0, 0, 5), (0, 2, 2)]);
+        assert_eq!(dirty(1, 1), [(0, 0, 4), (0, 0, 5), (0, 1, 4), (0, 1, 5), (1, 0, 0)]);
+        assert_eq!(dirty(2, 1), [(0, 0, 4), (0, 0, 5), (0, 1, 5), (1, 0, 0)]);
+        assert_eq!(dirty(3, 1), [(0, 1, 5), (0, 2, 4), (0, 2, 5)]);
+        assert_eq!(dirty(0, 0), [(0, 3, 4)]);
+        v.set_input(0, CellRef::new(3, 1), "99");
+        assert_eq!(v.cell_info(0, CellRef::new(2, 4)).display, "99");
+        v.set_input(0, CellRef::new(1, 1), "11");
+        assert_eq!(v.cell_info(1, CellRef::new(0, 0)).display, "20");
+
+        let key = (0, 9, 9);
+        for text in ["Missing[Qty]", "Table1[Missing]", "[@Qty]"] {
+            engine.insert_formula(key, Rc::new(formula::parse(text).unwrap()));
+            assert!(engine.dynamic.contains(&key) && engine.always_dirty.contains(&key));
+        }
+    }
+
+    #[test]
+    fn creating_and_resizing_a_table_rebuilds_the_graph() {
+        let mut v = crate::view::SheetsView::blank(Kind::Sheets);
+        let at = |s| CellRef::parse(s).unwrap();
+        for (cell, text) in [("A1", "Qty"), ("A2", "3"), ("A3", "5"), ("B1", "=SUM(Table1[Qty])")] {
+            v.set_input(0, at(cell), text);
+        }
+        v.create_table(0, office_core::model::Range::parse("A1:A3").unwrap()).unwrap();
+        v.set_input(0, at("A2"), "4");
+        assert_eq!(v.cell_info(0, at("B1")).display, "9");
+        v.shift_rows(0, 2, 1);
+        v.set_input(0, at("A4"), "6");
+        assert_eq!(v.cell_info(0, at("B1")).display, "10");
+        v.shift_rows(0, 2, -1);
+        v.set_input(0, at("A4"), "100");
+        assert_eq!(v.cell_info(0, at("B1")).display, "10");
+        v.set_input(0, at("A3"), "7");
+        assert_eq!(v.cell_info(0, at("B1")).display, "11");
+        v.set_input(0, at("A2"), "=SUM(Table1[Qty])");
+        assert!(CalcEngine::build(v.doc()).0.cycle_keys().unwrap().contains(&(0, 1, 0)));
+    }
 
     #[test]
     fn move_sheet_remaps_defined_names_arrays_dynamic_and_cycle_keys() {

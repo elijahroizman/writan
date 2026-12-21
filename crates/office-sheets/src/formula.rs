@@ -1213,6 +1213,57 @@ pub fn rename_table(src: &str, old: &str, new: &str) -> Option<String> {
     Some(out)
 }
 
+impl Reference {
+    fn shifted(&self, rows: i64, cols: i64) -> Option<Self> {
+        let mv = |p: &RefPart| -> Option<RefPart> {
+            let row = match p.row {
+                Some(r) if !p.row_abs => Some(u32::try_from(i64::from(r).checked_add(rows)?).ok().filter(|r| *r <= 1_048_575)?),
+                r => r,
+            };
+            let col = match p.col {
+                Some(c) if !p.col_abs => Some(u32::try_from(i64::from(c).checked_add(cols)?).ok().filter(|c| *c <= 16_383)?),
+                c => c,
+            };
+            Some(RefPart { row, col, ..*p })
+        };
+        let start = mv(&self.start)?;
+        let end = match &self.end {
+            Some(p) => Some(mv(p)?),
+            None => None,
+        };
+        Some(Self { sheet: self.sheet.clone(), start, end })
+    }
+}
+
+impl Expr {
+    /// Copy a shared formula without lexing it again. Fall back to the text parser for
+    /// long operator chains (too deep to copy recursively), unreadable formulas and
+    /// intersections, where replacing a reference with #REF! can change space tokens.
+    pub(crate) fn shifted(&self, rows: i64, cols: i64) -> Option<Self> {
+        fn copy(e: &Expr, rows: i64, cols: i64, depth: usize) -> Option<Expr> {
+            if depth == 64 {
+                return None;
+            }
+            let child = |e: &Expr| copy(e, rows, cols, depth + 1);
+            let list = |args: &[Expr]| args.iter().map(child).collect::<Option<Vec<_>>>();
+            Some(match e {
+                Expr::Ref(r) => r.shifted(rows, cols).map(Expr::Ref).unwrap_or_else(|| Expr::Error("#REF!".into())),
+                Expr::Neg(a) => Expr::Neg(Box::new(child(a)?)),
+                Expr::Percent(a) => Expr::Percent(Box::new(child(a)?)),
+                Expr::Binary(Op::Intersect, ..) => return None,
+                Expr::Binary(op, a, b) => Expr::Binary(*op, Box::new(child(a)?), Box::new(child(b)?)),
+                Expr::Call(name, _) if name == crate::UNREADABLE => return None,
+                Expr::Call(name, args) => Expr::Call(name.clone(), list(args)?),
+                Expr::Array(array) => Expr::Array(array.iter().map(|row| list(row)).collect::<Option<_>>()?),
+                Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) | Expr::Name(_) | Expr::Table(_) | Expr::Missing => {
+                    e.clone()
+                }
+            })
+        }
+        copy(self, rows, cols, 0)
+    }
+}
+
 /// The formula as it reads copied `rows` down and `cols` across: relative references move,
 /// absolute ones (`$A$1`) stay. A reference moved off the sheet becomes `#REF!`.
 pub fn shift(src: &str, rows: i64, cols: i64) -> Result<String, String> {
@@ -1223,25 +1274,8 @@ pub fn shift(src: &str, rows: i64, cols: i64) -> Result<String, String> {
         let Tok::Ref(r) = tok else { continue };
         out.push_str(&src[last..span.start]);
         last = span.end;
-        let mv = |p: &RefPart| -> Option<RefPart> {
-            let row = match p.row {
-                Some(r) if !p.row_abs => Some(u32::try_from(r as i64 + rows).ok().filter(|r| *r <= 1_048_575)?),
-                r => r,
-            };
-            let col = match p.col {
-                Some(c) if !p.col_abs => Some(u32::try_from(c as i64 + cols).ok().filter(|c| *c <= 16_383)?),
-                c => c,
-            };
-            Some(RefPart { row, col, ..*p })
-        };
-        let moved = (mv(&r.start), r.end.as_ref().map(mv));
-        let text = match moved {
-            (Some(a), None) => Some(write_part(&a)),
-            (Some(a), Some(Some(b))) => Some(format!("{}:{}", write_part(&a), write_part(&b))),
-            _ => None,
-        };
-        match text {
-            Some(coords) => {
+        match r.shifted(rows, cols) {
+            Some(r) => {
                 if let Some(sheet) = &r.sheet {
                     if src[span.start..].starts_with('\'') {
                         out.push_str(&format!("'{}'!", sheet.replace('\'', "''")));
@@ -1249,7 +1283,11 @@ pub fn shift(src: &str, rows: i64, cols: i64) -> Result<String, String> {
                         out.push_str(&write_sheet(sheet));
                     }
                 }
-                out.push_str(&coords);
+                out.push_str(&write_part(&r.start));
+                if let Some(end) = r.end {
+                    out.push(':');
+                    out.push_str(&write_part(&end));
+                }
             }
             // A reference shifted off the sheet becomes `#REF!` without a dangling sheet prefix.
             None => out.push_str("#REF!"),
@@ -1434,6 +1472,70 @@ mod tests {
         assert_eq!(parse("1.5E+3").unwrap(), Expr::Number(1500.0));
         assert!(parse("SUM(1").is_err());
         assert!(parse("1+").is_err());
+    }
+
+    #[test]
+    fn shifting_parsed_formulas_matches_copying_the_text() {
+        use crate::eval::{eval, Values, V};
+        let mut book = Values::default();
+        for i in 0..8 {
+            book.cells.insert((i, i), V::Num(f64::from(i + 1)));
+        }
+        let refs = [
+            "A1",
+            "$B3",
+            "C$2",
+            "$A$1",
+            "A1:$C3",
+            "D$2:$A$1",
+            "A:A",
+            "$A:$A",
+            "$C:D",
+            "2:3",
+            "$2:$2",
+            "2:$4",
+            "Sheet1!A1",
+            "Q1!A$2",
+            "'Bob''s sheet'!$A2:B3",
+            "'[Book.xlsx]Sheet1'!A2",
+            "'[1]Q1'!A:A",
+            "XFD1048576",
+            "XFC1:XFD2",
+            "1048575:1048576",
+            "XFD:XFD",
+            "R1C1",
+            "R2D2",
+            "#REF!",
+            "Table1[@Qty]",
+        ];
+        for reference in refs {
+            for src in [
+                reference.to_string(),
+                format!("SUM({reference},$A1,B$3)"),
+                format!("IF(TRUE,-({reference})%,)"),
+                format!(r#"IFERROR({reference}*2+$A$1,"A1")"#),
+                format!("{{1,{reference};$B2,3}}"),
+            ] {
+                let leader = parse(&src).unwrap();
+                for dr in [-1_048_576, -3, -1, 0, 1, 4, 1_048_575, 1_048_576] {
+                    for dc in [-16_384, -2, -1, 0, 1, 3, 16_383, 16_384] {
+                        let shifted = leader.shifted(dr, dc).unwrap();
+                        let text = shift(&src, dr, dc).unwrap();
+                        let expected = crate::parse_formula(&text);
+                        assert_eq!(shifted, expected, "{src} copied by {dr}, {dc}: {text}");
+                        assert_eq!(eval(&shifted, &mut book), eval(&expected, &mut book), "{text}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_formulas_fall_back_for_deep_chains_and_token_changes() {
+        let long = "A1+".repeat(100_000) + "A1";
+        assert!(parse(&long).unwrap().shifted(1, 1).is_none());
+        assert!(parse("A1 B1").unwrap().shifted(0, -1).is_none());
+        assert!(crate::parse_formula("A1+").shifted(1, 1).is_none());
     }
 
     #[test]
