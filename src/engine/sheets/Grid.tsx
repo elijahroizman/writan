@@ -17,8 +17,9 @@ import './grid.css'
 
 const HEAD_W = 46
 const HEAD_H = 22
-/** Rows and columns drawn beyond the view on each side. */
-const MARGIN_ROWS = 20
+// A short vertical buffer limits layout work on jumps. Small scrolls can
+// reuse overlapping rows. Keep the horizontal margin for spilling text.
+const MARGIN_ROWS = 8
 const MARGIN_COLS = 6
 const SHEETS_CLIPBOARD = 'application/x-writan-sheets'
 
