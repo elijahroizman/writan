@@ -2552,27 +2552,32 @@ impl SlidesView {
     /// Returns how many of the frames it changed: a match whose formatting changes partway
     /// through it isn't replaced, since each run is replaced on its own.
     pub fn replace(&mut self, matches: &[(usize, u32)], query: &str, by: &str) -> usize {
-        let q = query.trim().to_string();
+        let q = query.trim();
         if q.is_empty() {
             return 0;
         }
+        // Keep repeated ids in order. A replacement can itself contain the query.
+        let mut by_slide = BTreeMap::<usize, Vec<u32>>::new();
+        for &(slide, id) in matches {
+            by_slide.entry(slide).or_default().push(id);
+        }
         let mut changed = 0;
         self.begin_group();
-        for &(slide, id) in matches {
-            let (q, by) = (q.clone(), by.to_string());
-            let mut did = false;
+        for (slide, ids) in by_slide {
             self.change_slide(slide, None, |s| {
-                if let Some(f) = find_frame_mut(&mut s.frames, id) {
+                for id in ids {
+                    let Some(f) = find_frame_mut(&mut s.frames, id) else { continue };
+                    let mut did = false;
                     for_each_paragraph(f, &mut |p| {
                         for r in p.runs_mut() {
-                            let (new, any) = replace_ci_counted(&r.text, &q, &by);
+                            let (new, any) = replace_ci_counted(&r.text, q, by);
                             did |= any;
                             r.text = new;
                         }
                     });
+                    changed += usize::from(did);
                 }
             });
-            changed += usize::from(did);
         }
         self.end_group();
         changed

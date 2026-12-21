@@ -379,6 +379,16 @@ for r in range(2, 50002):
 with open(os.path.join(out, "shared.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows)))
 
+# Selecting a follower near the end of a sheet with many short shared groups.
+rows = []
+for r in range(1, 50001):
+    group = (r - 1) // 50
+    formula = (f'<f t="shared" si="{group}" ref="B{r}:B{r+49}">A{r}*2</f>'
+               if r % 50 == 1 else f'<f t="shared" si="{group}"/>')
+    rows.append(f'<row r="{r}"><c r="A{r}"><v>{r}</v></c><c r="B{r}">{formula}<v>{2*r}</v></c></row>')
+with open(os.path.join(out, "groups.xlsx"), "wb") as f:
+    f.write(xlsx("".join(rows)))
+
 # Editing one quantity changes only that row's amount.
 table = (
     f'{DECL}<table xmlns="{X}" id="1" name="Sales" displayName="Sales" ref="A1:B5001">'
@@ -898,7 +908,7 @@ with open(os.path.join(out, "model-workbook.xlsx"), "wb") as f:
 # 4. Heavy PowerPoint deck (120 slides, theme/master/layout, shapes, styled
 #    text, tables, embedded PNG images, speaker notes)
 # ---------------------------------------------------------------------------
-def build_large_deck(num_slides=120, charts=False):
+def build_large_deck(num_slides=120, charts=False, labels=False):
     P = "http://schemas.openxmlformats.org/presentationml/2006/main"
     A = "http://schemas.openxmlformats.org/drawingml/2006/main"
     PRES_CT = "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
@@ -1096,6 +1106,13 @@ def build_large_deck(num_slides=120, charts=False):
         if s % 3 == 0:
             shapes.append(slide_table(40, 457200, 4800600, 5562600, 1752600, s))
 
+        if labels:
+            shapes = [
+                shape_box(100 + k, f"Label {k}", 250000 + k % 5 * 2300000, 150000 + k // 5 * 650000,
+                          2100000, 580000, "FFFFFF", [f"<a:p><a:r><a:t>Budget {k}</a:t></a:r></a:p>"])
+                for k in range(50)
+            ]
+
         if charts and s % 5 == 1:
             # Keep the editable title above two years of weekly sales and a SmartArt process.
             shapes = shapes[:1]
@@ -1236,6 +1253,8 @@ with open(os.path.join(out, "large-deck.pptx"), "wb") as f:
     f.write(build_large_deck(120))
 with open(os.path.join(out, "normal-deck.pptx"), "wb") as f:
     f.write(build_large_deck(12))
+with open(os.path.join(out, "replace-deck.pptx"), "wb") as f:
+    f.write(build_large_deck(20, labels=True))
 with open(os.path.join(out, "chart-slide.pptx"), "wb") as f:
     f.write(build_large_deck(1, charts=True))
 with open(os.path.join(out, "mixed-deck.pptx"), "wb") as f:

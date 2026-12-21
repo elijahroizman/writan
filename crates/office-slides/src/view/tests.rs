@@ -2332,3 +2332,40 @@ fn a_deck_saved_with_pictures_out_of_order_is_put_right_on_the_next_save() {
         }
     }
 }
+
+#[test]
+fn replace_all_keeps_one_step_per_slide_even_for_interleaved_matches() {
+    let labels = ["Item item"; 50];
+    let mut v = SlidesView::open(&deck(&[&labels, &labels])).unwrap();
+    let before = v.slides().to_vec();
+    let mut matches: Vec<_> = (2..52).flat_map(|id| [(1, id), (0, id)]).collect();
+    matches.extend([(0, 2), (0, 999), (8, 2)]);
+    assert_eq!(v.replace(&matches, " item ", "item!"), 101);
+    for (i, slide) in v.slides().iter().enumerate() {
+        for f in &slide.frames {
+            let expected = if i == 0 && f.id == 2 { "item!! item!!" } else { "item! item!" };
+            assert_eq!(f.paragraphs()[0].plain_text(), expected);
+        }
+    }
+    let after = v.slides().to_vec();
+    let bytes = v.history.undo_bytes();
+    assert!(bytes < 3 * before.iter().map(approx_slide_bytes).sum::<usize>());
+    assert!(v.undo());
+    assert_eq!(v.slides(), before);
+    assert!(!v.undo());
+    assert!(v.redo());
+    assert_eq!(v.slides(), after);
+    assert_eq!(v.history.undo().unwrap().steps.len(), 2);
+}
+
+#[test]
+fn replace_counts_matches_even_when_text_stays_the_same() {
+    let mut v = SlidesView::open(&deck(&[&["tea", "other"]])).unwrap();
+    let matches = [(0, 2), (0, 3), (0, 2)];
+    assert_eq!(v.replace(&matches, "tea", "tea"), 2);
+    assert!(!v.can_undo());
+    assert_eq!(v.replace(&matches, "tea", "coffee"), 1);
+    assert_eq!(v.find("coffee"), [(0, 2)]);
+    assert!(v.undo());
+    assert_eq!(v.find("tea"), [(0, 2)]);
+}

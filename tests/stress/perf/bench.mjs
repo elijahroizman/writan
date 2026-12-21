@@ -553,6 +553,41 @@ try {
     const convertMs = await command('convert-file', '.convert-dialog', '.convert-dialog [role="listbox"]:focus')
     const focusMs = await command('focus-mode', '.focus-hud')
     console.log(JSON.stringify({ type, appMs, historyMs, convertMs, focusMs, errors: logs }))
+  } else if (type === 'xlsx-undo') {
+    await open(page, `${root}generated/normal-sheet.xlsx`)
+    await page.waitForSelector('.sg-cells > *')
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const range = { r0: 1000, c0: 0, r1: 1000, c1: 0 }
+      const paste = await window.__perfProbe.measure(() => e.run({ cmd: 'paste', sheet: 0, range, text: 'Note\n'.repeat(20000) }))
+      const last = () => JSON.parse(e.doc.cell(0, 20999, 0)).input
+      if (last() !== 'Note') throw Error('Paste missed the last row')
+      const undo = await window.__perfProbe.measure(() => e.run({ cmd: 'undo' }))
+      if (!undo.result || last() !== '') throw Error('Undo left the last row')
+      const redo = await window.__perfProbe.measure(() => e.run({ cmd: 'redo' }))
+      if (!redo.result || last() !== 'Note') throw Error('Redo missed the last row')
+      return { pasteMs: paste.ms, undoMs: undo.ms, redoMs: redo.ms, phases: { paste: paste.mainThread, undo: undo.mainThread, redo: redo.mainThread } }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
+  } else if (type === 'xlsx-groups') {
+    await open(page, `${root}generated/groups.xlsx`)
+    await page.waitForSelector('.sg-cells > *', { timeout: 60000 })
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const lookup = await window.__perfProbe.measure(() => {
+        for (let row = 49960; row < 50000; row++) {
+          if (JSON.parse(e.doc.cell(0, row, 1)).input !== `=A${row + 1}*2`) throw Error('Incorrect shared formula')
+        }
+      })
+      // Include matches in both the values and the shared formulas.
+      const matches = e.run({ cmd: 'find', query: '999' })
+      const replace = await window.__perfProbe.measure(() => e.run({ cmd: 'replaceAll', text: '777' }))
+      if (!replace.result || replace.result !== matches.filter(m => m.col === 0).length) throw Error('Replaced a formula or missed a value')
+      return { lookupMs: lookup.ms, replaceMs: replace.ms, phases: { lookup: lookup.mainThread, replace: replace.mainThread } }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
   } else if (type === 'shared-xlsx' || type === 'structured-xlsx') {
     const shared = type === 'shared-xlsx'
     const file = target ?? `${root}generated/${shared ? 'shared' : 'structured'}.xlsx`
@@ -735,6 +770,21 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pptx-replace') {
+    await open(page, `${root}generated/replace-deck.pptx`)
+    await page.waitForSelector('.view[data-active="true"] .sc-slide .slide-surface > *')
+    const stats = await page.evaluate(async () => {
+      const e = window.__slides
+      const find = query => e.run({ cmd: 'find', query }).length
+      if (find('Budget') !== 1000) throw Error('Missing frame matches')
+      const replace = await window.__perfProbe.measure(() => e.run({ cmd: 'replaceAll', text: 'Plan' }))
+      if (replace.result.changed !== 1000 || find('Plan') !== 1000) throw Error('Replace All missed frames')
+      const undo = await window.__perfProbe.measure(() => e.run({ cmd: 'undo' }))
+      if (find('Budget') !== 1000) throw Error('Undo missed frames')
+      return { replaceMs: replace.ms, undoMs: undo.ms, phases: { replace: replace.mainThread, undo: undo.mainThread } }
+    })
+    const { phases, ...rest } = stats
+    console.log(JSON.stringify({ type, ...rest, mainThread: summarizeMainThread(phases), errors: logs, failures }))
   } else if (type === 'pptx') {
     const file = target ?? `${root}generated/large-deck.pptx`
     if (warm) await page.waitForTimeout(3000)

@@ -2379,3 +2379,106 @@ fn move_sheet_preserves_spilled_array_and_defined_name_recalculation() {
     assert_eq!(v.sheets()[0].name, "Data");
     assert_eq!(v.cell_info(0, CellRef::parse("C1").unwrap()).display, "12");
 }
+
+#[test]
+fn large_paste_replays_cells_and_preserves_row_markup() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    let at = CellRef::new(0, 1);
+    let last = CellRef::new(9_999, 2);
+    v.set_row_height(0, 5000, Some(32.0));
+    v.set_input(0, CellRef::new(10_000, 0), "after");
+    v.set_input(0, CellRef::new(20, 0), "left");
+    v.set_input(0, CellRef::new(20, 4), "right");
+    let before = v.sheets()[0].rows.clone();
+    let origin = before[1].origin.id();
+    v.paste(0, Range { start: at, end: at }, &"one\ttwo\n".repeat(10_000), None);
+    let pasted = v.sheets()[0].rows.clone();
+    assert_eq!(pasted.len(), 10_001);
+    assert_eq!(v.sheets()[0].value(last).display(), "two");
+    assert!(v.undo());
+    assert_eq!(v.sheets()[0].rows, before);
+    assert_eq!(v.sheets()[0].rows[1].origin.id(), origin);
+    assert_eq!(crate::row_height(&v.doc, 0, 5000), Some(24.0));
+    assert_eq!(crate::row_height(&v.doc, 0, 4999), None);
+    assert!(v.redo());
+    assert_eq!(v.sheets()[0].rows, pasted);
+    v.clear(0, Range { start: at, end: last });
+    assert!(v.sheets()[0].value(last).is_empty());
+    assert!(v.undo());
+    assert_eq!(v.sheets()[0].rows, pasted);
+}
+
+#[test]
+fn batch_replay_matches_single_cell_writes_with_gaps_and_duplicates() {
+    use office_core::model::{SheetCell, SheetRow};
+    let mut v = SheetsView::blank(Kind::Sheets);
+    let sheet = &mut v.sheets_mut()[0];
+    for row in (0..100).step_by(2) {
+        for col in (0..100).step_by(2) {
+            sheet.set(CellRef::new(row, col), Value::Number(1.0));
+        }
+    }
+    // This empty row was never touched by the edit.
+    sheet.rows.push(SheetRow { index: 105, ..Default::default() });
+    let mut expected = sheet.clone();
+    let mut changes = Vec::new();
+    for row in (0..100).rev().chain([3, 70]) {
+        for col in (0..96).rev().chain([10, 11]) {
+            let at = CellRef::new(row, col);
+            let old = sheet.cell(at).cloned();
+            let new = (changes.len() % 3 != 0).then(|| SheetCell { col, value: Value::Number(changes.len() as f64), ..Default::default() });
+            changes.push((at, old, new));
+        }
+    }
+    let step = CStep::Cells { sheet: 0, cells: changes };
+    let CStep::Cells { cells, .. } = &step else { unreachable!() };
+    for undo in [false, true, false] {
+        for (at, old, new) in cells {
+            commands::put_cell(&mut expected, *at, if undo { old } else { new }.clone());
+        }
+        v.apply(&step, undo);
+        assert_eq!(v.sheets()[0].rows, expected.rows);
+    }
+}
+
+#[test]
+fn shared_formula_lookup_and_replace_respect_group_and_offset() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    let at = |s| CellRef::parse(s).unwrap();
+    let n = Value::Number(12.0);
+    put_shared(&mut v, at("B1"), n.clone(), Some("A1+12"), "1", Some("B1:C3"));
+    put_shared(&mut v, at("B3"), n.clone(), None, "1", None);
+    put_shared(&mut v, at("C3"), n.clone(), None, "1", None);
+    put_shared(&mut v, at("E3"), n.clone(), None, "2", None);
+    put_shared(&mut v, at("E4"), n.clone(), Some("D4+12"), "2", Some("E3:E4"));
+    put_shared(&mut v, at("B50000"), n.clone(), Some("A50000+12"), "3", Some("B50000:B50001"));
+    put_shared(&mut v, at("B50001"), n.clone(), None, "3", None);
+    v.sheets_mut()[0].set(at("G1"), n);
+    for (addr, text) in [("B3", "A3+12"), ("C3", "B3+12"), ("E3", "D3+12"), ("B50001", "A50001+12")] {
+        assert_eq!(crate::formula(&v.doc, 0, at(addr)).as_deref(), Some(text));
+    }
+    let matches = v.find("12");
+    assert_eq!(matches.len(), 8);
+    assert_eq!(v.replace(&matches, "12", "34"), 1);
+    assert_eq!(v.sheets()[0].value(at("G1")), &Value::Number(34.0));
+    assert_eq!(crate::formula(&v.doc, 0, at("C3")).as_deref(), Some("B3+12"));
+    assert!(v.undo());
+    assert_eq!(v.sheets()[0].value(at("G1")), &Value::Number(12.0));
+}
+
+#[test]
+fn autofill_replays_across_empty_rows_and_existing_cells() {
+    let mut v = SheetsView::blank(Kind::Sheets);
+    v.set_input(0, CellRef::new(0, 0), "Item 1");
+    v.set_input(0, CellRef::new(300, 0), "previous");
+    v.set_row_height(0, 499, Some(40.0));
+    let before = v.sheets()[0].rows.clone();
+    assert!(v.autofill(0, Range::parse("A1").unwrap(), Range::parse("A1:A1000").unwrap()));
+    let after = v.sheets()[0].rows.clone();
+    assert_eq!(v.sheets()[0].value(CellRef::new(999, 0)).display(), "Item 1000");
+    assert!(v.undo());
+    assert_eq!(v.sheets()[0].rows, before);
+    assert_eq!(crate::row_height(&v.doc, 0, 499), Some(30.0));
+    assert!(v.redo());
+    assert_eq!(v.sheets()[0].rows, after);
+}
