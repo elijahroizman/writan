@@ -468,8 +468,8 @@ export class SlidesEngine extends OfficeEngineBase<SlidesDoc> {
   }
 
   /** A slide's display list, with its styles in the style sheet: for drawing it elsewhere. */
-  paintItems(index: number): PaintItem[] {
-    const p = JSON.parse(this.doc.paint(index)) as { items: PaintItem[]; styles: import('../paint').PaintStyle[] }
+  paintItems(index: number, standalone = false): PaintItem[] {
+    const p = JSON.parse(this.doc.paint(index, standalone)) as { items: PaintItem[]; styles: import('../paint').PaintStyle[] }
     this.styles.add(p.styles)
     this.mathFontIfWanted()
     return p.items

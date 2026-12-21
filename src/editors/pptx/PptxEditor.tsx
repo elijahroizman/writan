@@ -33,6 +33,7 @@ import type { PaintItem } from '../../engine/paint'
 import { useEngineSelector } from '../../engine/selector'
 import type { Element, SlideInfo } from '../../engine/slides/engine'
 import { SlidesEngine } from '../../engine/slides/engine'
+import { slidesPdfSnapshot } from '../../engine/slides/pdf'
 import { SlideCanvas, SLIDES_CLIPBOARD, toggleText } from '../../engine/slides/SlideCanvas'
 import { shrinkPicture } from '../../lib/pictures'
 import { editPicture } from '../../lib/editPicture'
@@ -609,6 +610,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     () =>
       registerEditor(tab.id, {
         getRevision: () => engine.slidesVersion,
+        slidesPdfSnapshot: () => slidesPdfSnapshot(engine),
         getBytes: async () => excelLinksRef.current.writeToBytes(engine.save()),
         preview: async () => (await import('../../lib/previews/draw')).slidesPreview(engine),
         markSaved: () => {

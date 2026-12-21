@@ -396,8 +396,16 @@ impl SlidesView {
 
     /// Draws a slide.
     pub fn paint(&mut self, host: &mut dyn Measurer, index: usize) -> SlidePaint {
+        self.paint_with_caret(host, index, self.caret_para(index))
+    }
+
+    /// Draws for export without the empty bullet shown only at the editing caret.
+    pub fn paint_standalone(&mut self, host: &mut dyn Measurer, index: usize) -> SlidePaint {
+        self.paint_with_caret(host, index, None)
+    }
+
+    fn paint_with_caret(&mut self, host: &mut dyn Measurer, index: usize, caret: Option<(u32, u32)>) -> SlidePaint {
         let (w, h) = self.size();
-        let caret = self.caret_para(index);
         let SlidesView { doc, art, tables, measure, styles, cache, graphics, .. } = self;
         let Body::Slides { slides, .. } = &doc.body else {
             return SlidePaint { width: w, height: h, items: Vec::new() };

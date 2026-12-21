@@ -813,6 +813,25 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, engineLog: infos.slice(-8), errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'pptx-pdf') {
+    const file = target ?? `${root}generated/mixed-deck.pptx`
+    await open(page, file)
+    await page.waitForSelector('.sc-slide .slide-surface > *')
+    const stats = await page.evaluate(async () => {
+      const { convert } = await window.__loadPdfOcrTestApi()
+      const ws = window.__workspace.useWorkspace.getState()
+      const tab = ws.tabs.find((t) => t.id === ws.activeId)
+      const deck = window.__slides
+      deck.run({ cmd: 'beginEdit', id: 2, x: null, y: null })
+      deck.run({ cmd: 'insertText', text: 'Unsaved review' })
+      if (!deck.elements[0].text.includes('Unsaved review')) throw Error('Title did not change')
+      await new Promise(requestAnimationFrame)
+      const phase = await window.__perfProbe.measure(() => convert.tabToPdf(tab))
+      // Opening the PDF in a second viewer here would include its memory in the export measurement.
+      if (new TextDecoder().decode(phase.result.subarray(0, 5)) !== '%PDF-') throw Error('Expected PDF output')
+      return { exportMs: phase.ms, outputBytes: phase.result.length, mainThread: phase.mainThread }
+    })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread: summarizeMainThread({ export: stats.mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'pptx-charts') {
     await open(page, `${root}generated/chart-slide.pptx`)
     await page.waitForSelector('.sc-stage [data-id=chart]')
