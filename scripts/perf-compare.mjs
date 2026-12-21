@@ -132,6 +132,7 @@ const ALL_SCENARIOS = [
   { name: 'structured table formulas', type: 'structured-xlsx', weight: 2, metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 1), ...mt, ...mem] },
   { name: 'sales summary', type: 'sales-xlsx', weight: 2, metrics: [ms('firstPaintMs', 20), ms('editMedianMs', 3), ...mt, ...mem] },
   { name: 'large sheet resize, merge and sheet tabs', type: 'xlsx-layout', weight: 2, metrics: [ms('resizeMedianMs', 2), ms('mergeMedianMs', 2), ms('sheetTabMedianMs', 2), ms('recoveryTakeMs', 5), bytes('recoveryBytes', 1024), ...mt, ...mem] },
+  { name: 'sparse sheet, conditional formatting and bulk styles', type: 'xlsx-sparse-cf-styles', weight: 2, metrics: [ms('firstPaintMs', 20), ms('sparseResizeMedianMs', 2), ms('cfEditPaintMedianMs', 2), ms('bulkStyleMs', 10), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'formula workbook', type: 'formula-xlsx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 2), ms('localEditMedianMs', 2), ms('localEditP90Ms', 4, 1.35), ms('globalEditMedianMs', 6), ms('globalEditMaxMs', 12, 1.35), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'model workbook', type: 'model-xlsx', weight: 2, metrics: [ms('firstPaintMs', 20), ms('unrelatedEditMedianMs', 2), ms('inputEditMedianMs', 6), ms('dataEditMedianMs', 6), ms('saveMs', 12), ...mt, ...mem] },
   { name: 'edited workbook to PDF', type: 'xlsx-pdf', weight: 2, metrics: [ms('exportMs', 20), ...mt, ...mem] },

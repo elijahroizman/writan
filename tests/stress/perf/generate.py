@@ -2391,4 +2391,117 @@ for idx in range(1, 7):
     with open(os.path.join(large_img_dir, f"photo{idx:02d}.png"), "wb") as f:
         f.write(make_png(1400, 1000, idx + 90, level=1))
 
+
+def build_sparse_cf_styles_workbook():
+    """A workbook with a far-down sparse row (row 200,000), sparse custom row heights and hidden
+    rows, 25 conditional formatting rules (color scales, data bars, icon sets, formula CFVOs,
+    top10, aboveAverage, duplicates, cellIs, expressions), and 100 pre-existing styles."""
+    main_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+    sheet_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
+    styles_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"
+    ws_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+    styles_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles"
+
+    # 100 pre-existing fills/xfs + 4 dxfs so bulk formatting exercises StyleSheet deduplication.
+    fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>']
+    xfs = ['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>']
+    for i in range(1, 100):
+        rgb = f"FF{(80 + (i * 17) % 160):02X}{(90 + (i * 29) % 150):02X}{(100 + (i * 43) % 140):02X}"
+        fills.append(f'<fill><patternFill patternType="solid"><fgColor rgb="{rgb}"/></patternFill></fill>')
+        xfs.append(f'<xf numFmtId="0" fontId="0" fillId="{i + 1}" borderId="0" xfId="0" applyFill="1"/>')
+    dxfs = [
+        '<dxf><font><b/><color rgb="FF006100"/></font><fill><patternFill><bgColor rgb="FFC6EFCE"/></patternFill></fill></dxf>',
+        '<dxf><font><color rgb="FF9C0006"/></font><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf>',
+        '<dxf><font><i/><color rgb="FF9C6500"/></font><fill><patternFill><bgColor rgb="FFFFEB9C"/></patternFill></fill></dxf>',
+        '<dxf><font><b/></font><fill><patternFill><bgColor rgb="FFD9E1F2"/></patternFill></fill></dxf>',
+    ]
+    styles_xml = (
+        f'{DECL}<styleSheet xmlns="{X}">'
+        '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+        f'<fills count="{len(fills)}">{"".join(fills)}</fills>'
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        f'<cellXfs count="{len(xfs)}">{"".join(xfs)}</cellXfs>'
+        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+        f'<dxfs count="{len(dxfs)}">{"".join(dxfs)}</dxfs>'
+        '</styleSheet>'
+    )
+
+    cols_xml = (
+        '<cols>'
+        '<col min="1" max="1" width="14" customWidth="1"/>'
+        '<col min="2" max="7" width="12" customWidth="1"/>'
+        '<col min="8" max="8" width="10" customWidth="1"/>'
+        '<col min="12" max="12" hidden="1" width="10"/>'
+        '</cols>'
+    )
+    rows = [
+        '<row r="1" ht="24" customHeight="1">'
+        '<c r="A1" t="inlineStr"><is><t>Item</t></is></c>'
+        '<c r="B1" t="inlineStr"><is><t>Score</t></is></c>'
+        '<c r="C1" t="inlineStr"><is><t>Growth</t></is></c>'
+        '<c r="D1" t="inlineStr"><is><t>Rank</t></is></c>'
+        '<c r="E1" t="inlineStr"><is><t>Bucket</t></is></c>'
+        '<c r="F1" t="inlineStr"><is><t>Target</t></is></c>'
+        '<c r="G1" t="inlineStr"><is><t>Code</t></is></c>'
+        '<c r="H1"><v>500</v></c>'
+        '<c r="I1" t="inlineStr"><is><t>Notes</t></is></c>'
+        '</row>'
+    ]
+    for r in range(2, 502):
+        ht = ' ht="28" customHeight="1"' if r % 40 == 0 else (' hidden="1"' if r % 125 == 0 else '')
+        score = ((r * 37) % 500) + 1
+        growth = ((r * 53) % 200) - 50
+        rank_v = ((r * 19) % 100) + 1
+        bucket = (r * 11) % 25
+        target_v = ((r * 29) % 400) + 50
+        code = f"K{(r * 7) % 60:02d}"
+        style = (r % 99) + 1
+        rows.append(
+            f'<row r="{r}"{ht}>'
+            f'<c r="A{r}" s="{style}" t="inlineStr"><is><t>Row {r}</t></is></c>'
+            f'<c r="B{r}"><v>{score}</v></c>'
+            f'<c r="C{r}"><v>{growth}</v></c>'
+            f'<c r="D{r}"><v>{rank_v}</v></c>'
+            f'<c r="E{r}"><v>{bucket}</v></c>'
+            f'<c r="F{r}"><v>{target_v}</v></c>'
+            f'<c r="G{r}" t="inlineStr"><is><t>{code}</t></is></c>'
+            '</row>'
+        )
+    # Far-down sparse sentinel row at 200,000 to exercise sparse Grid/Geometry.
+    rows.append('<row r="200000" ht="36" customHeight="1"><c r="A200000" t="inlineStr"><is><t>Footer</t></is></c></row>')
+
+    cf_rules = [
+        '<conditionalFormatting sqref="B2:B501"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="formula" val="$H$1"/><color rgb="FFF8696B"/><color rgb="FFFFEB84"/><color rgb="FF63BE7B"/></colorScale></cfRule></conditionalFormatting>',
+        '<conditionalFormatting sqref="C2:C501"><cfRule type="dataBar" priority="2"><dataBar><cfvo type="autoMin"/><cfvo type="autoMax"/><color rgb="FF638EC6"/></dataBar></cfRule></conditionalFormatting>',
+        '<conditionalFormatting sqref="D2:D501"><cfRule type="iconSet" priority="3"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule></conditionalFormatting>',
+        '<conditionalFormatting sqref="E2:E501"><cfRule type="duplicateValues" dxfId="2" priority="4"/><cfRule type="top10" dxfId="0" priority="5" rank="15"/></conditionalFormatting>',
+        '<conditionalFormatting sqref="F2:F501"><cfRule type="aboveAverage" dxfId="3" priority="6"/><cfRule type="cellIs" dxfId="1" priority="7" operator="lessThan"><formula>100</formula></cfRule></conditionalFormatting>',
+        '<conditionalFormatting sqref="G2:G501"><cfRule type="containsText" dxfId="0" priority="8" operator="containsText" text="K0"><formula>NOT(ISERROR(SEARCH("K0",G2)))</formula></cfRule></conditionalFormatting>',
+    ]
+    # Add 18 more column/row-scoped rules across distant columns/rows to exercise spatial rule indexing.
+    for idx in range(18):
+        row_start = 1000 + idx * 50
+        row_end = row_start + 40
+        prio = 10 + idx
+        cf_rules.append(
+            f'<conditionalFormatting sqref="B{row_start}:G{row_end}">'
+            f'<cfRule type="expression" dxfId="{idx % 4}" priority="{prio}"><formula>B{row_start}&gt;100</formula></cfRule>'
+            '</conditionalFormatting>'
+        )
+
+    sheet_xml = f'{DECL}<worksheet xmlns="{X}">{cols_xml}<sheetData>{"".join(rows)}</sheetData>{"".join(cf_rules)}</worksheet>'
+    return zipped([
+        ("[Content_Types].xml", types([("/xl/workbook.xml", main_ct), ("/xl/worksheets/sheet1.xml", sheet_ct), ("/xl/styles.xml", styles_ct)])),
+        ("_rels/.rels", rels([("rId1", OD, "xl/workbook.xml")])),
+        ("xl/workbook.xml", f'{DECL}<workbook xmlns="{X}" xmlns:r="{R}"><sheets><sheet name="Sparse" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+        ("xl/_rels/workbook.xml.rels", rels([("rId1", ws_rel, "worksheets/sheet1.xml"), ("rId2", styles_rel, "styles.xml")])),
+        ("xl/worksheets/sheet1.xml", sheet_xml),
+        ("xl/styles.xml", styles_xml),
+    ])
+
+
+with open(os.path.join(out, "sparse-cf-styles.xlsx"), "wb") as f:
+    f.write(build_sparse_cf_styles_workbook())
+
 print(out)

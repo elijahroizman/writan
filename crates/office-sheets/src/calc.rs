@@ -585,19 +585,20 @@ impl CalcEngine {
     /// Evaluates only the formulas `changed_cells` can reach (and volatiles, and the formulas
     /// that were circular), reading stored values for every other cell. A circular reference
     /// goes through a changed cell or a formula that was circular, so the pass finds them all.
+    /// Returns the circular formulas and the sorted keys of the formulas it re-evaluated.
     pub(crate) fn evaluate_incremental(
         &mut self,
         doc: &mut Document,
         now: Option<f64>,
         changed_cells: &[CellKey],
         previous_circular: &[(usize, CellRef)],
-    ) -> Vec<(usize, CellRef)> {
+    ) -> (Vec<(usize, CellRef)>, Vec<CellKey>) {
         if self.parsed.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let (dirty, dirty_set) = self.collect_dirty(changed_cells, previous_circular);
         if dirty.is_empty() && previous_circular.is_empty() {
-            return Vec::new();
+            return (Vec::new(), dirty);
         }
 
         let known = crate::Known {
@@ -614,7 +615,7 @@ impl CalcEngine {
         }
         self.kept.extend(ev.kept.iter().copied());
         apply_results(doc, ev.results);
-        ev.circular
+        (ev.circular, dirty)
     }
 
     /// Evaluates all formulas in `doc` using the cached parsed ASTs and cached tables.

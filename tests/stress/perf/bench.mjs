@@ -2211,6 +2211,96 @@ try {
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, errors: logs, failures }, null, 2))
     if (failures.length) process.exitCode = 1
+  } else if (type === 'xlsx-sparse-cf-styles') {
+    const file = target ?? `${root}generated/sparse-cf-styles.xlsx`
+    if (warm) await page.waitForTimeout(3000)
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForFunction(() => window.__sheets, null, { timeout: 30000 })
+    const readyMs = performance.now() - tOpen
+    await page.waitForSelector('.sg-cells > *', { timeout: 30000 })
+    const firstPaintMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+    const stats = await page.evaluate(async () => {
+      const e = window.__sheets
+      const probe = window.__perfProbe
+      const nextTick = () => new Promise((r) => setTimeout(r, 0))
+      const median = (arr) => {
+        const s = [...arr].sort((a, b) => a - b)
+        return s[Math.floor(s.length / 2)]
+      }
+
+      // 1. Sparse grid geometry: resize rows on a 200,000-row sparse sheet and query far offsets.
+      const g0 = e.geometryOf(0)
+      if (g0.info.rows < 200000) throw Error(`Expected >= 200000 rows, got ${g0.info.rows}`)
+      const sparseResizePhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 8; i++) {
+          const prevY = e.geometryOf(0).y(199999)
+          const t = performance.now()
+          e.run({ cmd: 'rowHeight', sheet: 0, row: 3 + i, px: 34 + i * 2 })
+          const g = e.geometryOf(0)
+          const nextY = g.y(199999)
+          const hit = g.rowAt(nextY + 5)
+          runs.push(performance.now() - t)
+          if (nextY <= prevY || hit !== 199999) throw Error(`Sparse geometry mismatch: nextY=${nextY}, prevY=${prevY}, hit=${hit}`)
+          await nextTick()
+        }
+        return runs
+      })
+
+      // 2. Conditional formatting targeted invalidation + pre-parsed CFVO: edit outside CF ranges
+      //    and repaint the CF-heavy viewport.
+      const cfPhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 15; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'input', sheet: 0, row: 2 + (i % 5), col: 8, text: `note-${i}` })
+          e.paint(0, 0, 45, 0, 10)
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        return runs
+      })
+
+      // 3. StyleSheet hash-map deduplication: apply 250 distinct styles then re-apply all 250.
+      const bulkStylePhase = await probe.measure(() => {
+        const patches = []
+        for (let i = 0; i < 250; i++) {
+          const hex = (((0x20 + ((i * 23) % 0xd0)) << 16) | ((0x30 + ((i * 41) % 0xc0)) << 8) | (0x40 + ((i * 59) % 0xb0)))
+            .toString(16)
+            .padStart(6, '0')
+            .toUpperCase()
+          patches.push({ fill: hex, bold: i % 2 === 0, numberFormat: i % 5 === 0 ? `0.${'0'.repeat((i % 6) + 1)}` : '0.00' })
+        }
+        for (let pass = 0; pass < 2; pass++) {
+          for (let i = 0; i < patches.length; i++) {
+            e.run({ cmd: 'format', sheet: 0, range: { r0: 2 + i, c0: 9 + pass, r1: 2 + i, c1: 9 + pass }, patch: patches[i] })
+          }
+        }
+      })
+
+      const savePhase = await probe.measure(() => e.save())
+      return {
+        sparseResizeMedianMs: median(sparseResizePhase.result),
+        cfEditPaintMedianMs: median(cfPhase.result),
+        bulkStyleMs: bulkStylePhase.ms,
+        saveMs: savePhase.ms,
+        savedBytes: savePhase.result.byteLength,
+        heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        phases: {
+          sparseResize: sparseResizePhase.mainThread,
+          cfEditPaint: cfPhase.mainThread,
+          bulkStyle: bulkStylePhase.mainThread,
+          save: savePhase.mainThread,
+        },
+      }
+    })
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
+    console.log(JSON.stringify({ type, file, warm, appMs, readyMs, firstPaintMs, ...rest, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
   } else if (type === 'markdown') {
     const file = target ?? `${root}generated/large-notes.md`
     await resetProbe(page)
