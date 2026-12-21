@@ -192,7 +192,7 @@ const init =
             localStorage.setItem('workspace.engineTiming', '1')
             localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: false, delay: 60, kinds: {} } }))
           }
-        : type === 'docx-comments' || type === 'docx-annotated'
+        : type === 'docx-comments' || type === 'docx-annotated' || type === 'docx-revisions'
           ? () => {
               localStorage.setItem('workspace.engineTiming', '1')
               localStorage.setItem('workspace.authorName', 'Bench')
@@ -652,6 +652,125 @@ try {
       }
     })
     if (stats.scrollMs == null) failures.push('the annotated report did not scroll or draw visible pages')
+    const { phases, ...rest } = stats
+    const mainThread = summarizeMainThread({ open: openMT, ...phases })
+    console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, fullLayoutMs, ...rest, mainThread, errors: logs, failures }, null, 2))
+    if (failures.length) process.exitCode = 1
+  } else if (type === 'docx-revisions') {
+    // Opens a Word document with the Tracked changes list showing (a 40-page report with ~250
+    // tracked changes by default, or a document without any), then times caret moves, typing with
+    // tracking off, and typing with tracking on, counting how often the list is read from the engine.
+    const file = target ?? `${root}generated/tracked-report.docx`
+    if (warm) await page.waitForTimeout(3000)
+    await resetProbe(page)
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor, null, { timeout: 30000 })
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
+    const firstPaintMs = performance.now() - tOpen
+    await page.waitForFunction(() => !window.__docxEditor?.progressive, null, { timeout: 60000 })
+    const expected = await page.evaluate(() => JSON.parse(window.__docxEditor.doc.revisions()).length)
+    if (expected) await page.waitForFunction((n) => document.querySelectorAll('.revision-list .revision').length === Math.min(n, 50), expected, { timeout: 30000 })
+    const fullLayoutMs = performance.now() - tOpen
+    const openMT = await finishProbe(page)
+
+    const stats = await page.evaluate(async () => {
+      const e = window.__docxEditor
+      const probe = window.__perfProbe
+      const nextTick = () => new Promise((r) => setTimeout(r, 0))
+      const raf2 = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const median = (runs) => runs[Math.floor(runs.length / 2)]
+      const p95 = (runs) => runs[Math.min(runs.length - 1, Math.floor(runs.length * 0.95))]
+      // Count the engine's full tracked-changes reads; `fresh` reads past the count.
+      const read = e.doc.revisions.bind(e.doc)
+      let calls = 0
+      e.doc.revisions = () => {
+        calls++
+        return read()
+      }
+      const fresh = () => JSON.parse(read())
+      const shown = () => [...document.querySelectorAll('.revision-list .revision')].map((li) => li.textContent).join('|')
+      const listed = (list) => list.slice(0, 50).map((r) => `${r.kind}${r.author}${r.text}`)
+      const live = (what) => {
+        if (JSON.stringify(e.revisions()) !== JSON.stringify(fresh())) throw Error(`The tracked changes list is stale after ${what}`)
+        if (document.querySelectorAll('.revision-list .revision').length !== Math.min(fresh().length, 50)) throw Error(`The panel shows the wrong number of changes after ${what}`)
+      }
+      const before = fresh().length
+      const before50 = listed(fresh())
+      const panelBefore = shown()
+      if (before !== e.revisions().length) throw Error('The engine and the document disagree on tracked changes')
+
+      e.run({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
+      await raf2()
+      calls = 0
+      const caretPhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 40; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'move', to: i % 8 === 7 ? 'down' : 'right', extend: false })
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        return runs.sort((a, b) => a - b)
+      })
+      const caretCalls = calls
+
+      e.run({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
+      await raf2()
+      calls = 0
+      const typingPhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 30; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'insertText', text: 'x' })
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        return runs.sort((a, b) => a - b)
+      })
+      const typingCalls = calls
+      await raf2()
+      live('typing')
+      if (shown() !== panelBefore || JSON.stringify(listed(fresh())) !== JSON.stringify(before50)) throw Error('Typing with tracking off changed the tracked changes')
+
+      e.setTracking(true, 'Bench')
+      e.run({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
+      await raf2()
+      calls = 0
+      const trackedPhase = await probe.measure(async () => {
+        const runs = []
+        for (let i = 0; i < 15; i++) {
+          const t = performance.now()
+          e.run({ cmd: 'insertText', text: 'y' })
+          runs.push(performance.now() - t)
+          await nextTick()
+        }
+        return runs.sort((a, b) => a - b)
+      })
+      const trackedCalls = calls
+      await raf2()
+      live('tracked typing')
+      const added = fresh()
+      if (added.length !== before + 1 || added[0].text !== 'y'.repeat(15) || added[0].author !== 'Bench') throw Error(`Tracked typing did not show as one change: ${JSON.stringify(added[0])}`)
+      if (!shown().startsWith('InsertedBench' + 'y'.repeat(15))) throw Error(`The panel does not show the new change first: ${shown().slice(0, 80)}`)
+      e.setTracking(false, 'Bench')
+      e.doc.revisions = read
+
+      return {
+        pages: e.state.page.total,
+        revisions: before,
+        caretMoveMedianMs: median(caretPhase.result),
+        caretMoveP95Ms: p95(caretPhase.result),
+        typingMedianMs: median(typingPhase.result),
+        typingP95Ms: p95(typingPhase.result),
+        trackedKeyMedianMs: median(trackedPhase.result),
+        // Full list reads while caret moves and untracked typing left every tracked change alone.
+        revisionsCalls: caretCalls + typingCalls,
+        trackedRevisionsCalls: trackedCalls,
+        heapMb: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null,
+        phases: { caret: caretPhase.mainThread, typing: typingPhase.mainThread, tracked: trackedPhase.mainThread },
+      }
+    })
     const { phases, ...rest } = stats
     const mainThread = summarizeMainThread({ open: openMT, ...phases })
     console.log(JSON.stringify({ type, file, warm, appMs, firstPaintMs, fullLayoutMs, ...rest, mainThread, errors: logs, failures }, null, 2))

@@ -70,6 +70,7 @@ export interface Revision {
 export type OverlayMark = [number, number, number, number, number, string, string]
 
 const EMPTY_MARKS: OverlayMark[] = []
+const NO_REVISIONS: Revision[] = []
 
 class OverlayView implements Overlay {
   caret?: [number, number, number, number]
@@ -150,7 +151,8 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
   /** Goes up when a picture arrives after the pages were drawn (an equation, a converted metafile), so they draw again. */
   mediaVersion = 0
   private visiblePageListeners = new Set<() => void>()
-  private revisionList: { revision: number; list: Revision[] } | null = null
+  /** The tracked changes, for the document's `revision` and its `revisionsVersion`. */
+  private revisionList: { revision: number; version: number; list: Revision[] } | null = null
   private progressive = false
   private cancelProgressive: (() => void) | null = null
   private lastPaginationVersion = -1
@@ -309,7 +311,15 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
 
   /** The document's tracked changes, in document order. */
   revisions(): Revision[] {
-    if (this.revisionList?.revision !== this.revision) this.revisionList = { revision: this.revision, list: JSON.parse(this.doc.revisions()) as Revision[] }
+    const cached = this.revisionList
+    if (cached?.revision === this.revision || this.disposed) return cached?.list ?? NO_REVISIONS
+    // Most edits leave every tracked change as it was: keep the same list, unparsed.
+    const version = this.doc.revisionsVersion()
+    if (cached?.version === version) {
+      cached.revision = this.revision
+      return cached.list
+    }
+    this.revisionList = { revision: this.revision, version, list: JSON.parse(this.doc.revisions()) as Revision[] }
     return this.revisionList.list
   }
 
@@ -510,5 +520,6 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     this.marksKey = null
     this.markWindow = null
     this.allMarksCache = null
+    this.revisionList = null
   }
 }
