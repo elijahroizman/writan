@@ -23,54 +23,151 @@ export interface GridInfo {
   frozen: [number, number]
 }
 
-/** A sheet's column and row positions in pixels, from its grid. */
-export class Geometry {
-  readonly colX: Float64Array
-  readonly rowY: Float64Array
-  constructor(readonly info: GridInfo) {
-    const w = new Map(info.widths)
-    const h = new Map(info.heights)
-    this.colX = new Float64Array(info.cols + 1)
-    for (let c = 0, x = 0; c <= info.cols; c++) {
-      this.colX[c] = x
-      x += w.get(c) ?? info.defaultWidth
+const EMPTY_U32 = new Uint32Array(0)
+const EMPTY_F64 = new Float64Array(0)
+
+/** Sparse pixel-coordinate axis matching Rust's `SparseAxis` in O(log k) time and O(k) memory. */
+class SparseAxis {
+  readonly count: number
+  readonly defaultSize: number
+  private readonly indices: Uint32Array
+  private readonly sizes: Float64Array
+  private readonly starts: Float64Array
+  private readonly cumDeltas: Float64Array
+  readonly total: number
+
+  constructor(count: number, defaultSize: number, custom: readonly [number, number][]) {
+    this.count = count
+    this.defaultSize = defaultSize
+    let sorted: readonly [number, number][] = custom
+    if (custom.length > 0) {
+      let ok = true
+      let prev = -1
+      for (let i = 0; i < custom.length; i++) {
+        const [idx, size] = custom[i]
+        if (idx <= prev || idx >= count || !Number.isFinite(size) || size < 0) {
+          ok = false
+          break
+        }
+        prev = idx
+      }
+      if (!ok) {
+        const dedup = new Map<number, number>()
+        for (let i = 0; i < custom.length; i++) {
+          const [idx, size] = custom[i]
+          if (idx >= 0 && idx < count && Number.isFinite(size) && size >= 0) dedup.set(idx, size)
+        }
+        sorted = [...dedup.entries()].sort((a, b) => a[0] - b[0])
+      }
     }
-    this.rowY = new Float64Array(info.rows + 1)
-    for (let r = 0, y = 0; r <= info.rows; r++) {
-      this.rowY[r] = y
-      y += h.get(r) ?? info.defaultHeight
+    const k = sorted.length
+    if (k === 0) {
+      this.indices = EMPTY_U32
+      this.sizes = EMPTY_F64
+      this.starts = EMPTY_F64
+      this.cumDeltas = EMPTY_F64
+      this.total = count * defaultSize
+      return
     }
+    const indices = new Uint32Array(k)
+    const sizes = new Float64Array(k)
+    const starts = new Float64Array(k)
+    const cumDeltas = new Float64Array(k)
+    let cumDelta = 0
+    for (let i = 0; i < k; i++) {
+      const [idx, size] = sorted[i]
+      indices[i] = idx
+      sizes[i] = size
+      starts[i] = idx * defaultSize + cumDelta
+      cumDelta += size - defaultSize
+      cumDeltas[i] = cumDelta
+    }
+    this.indices = indices
+    this.sizes = sizes
+    this.starts = starts
+    this.cumDeltas = cumDeltas
+    this.total = count * defaultSize + cumDelta
   }
-  get width() {
-    return this.colX[this.info.cols]
+
+  pos(index: number): number {
+    const i = index <= 0 ? 0 : Math.min(index, this.count)
+    const k = this.indices.length
+    if (k === 0) return i * this.defaultSize
+    // First j with indices[j] >= i.
+    let lo = 0
+    let hi = k
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (this.indices[mid] < i) lo = mid + 1
+      else hi = mid
+    }
+    const delta = lo > 0 ? this.cumDeltas[lo - 1] : 0
+    return i * this.defaultSize + delta
   }
-  get height() {
-    return this.rowY[this.info.rows]
+
+  indexAt(v: number): number {
+    if (this.count <= 0 || Number.isNaN(v) || v < 0) return 0
+    if (!Number.isFinite(v)) return this.count - 1
+    const k = this.indices.length
+    if (k === 0) return this.stepInDefaultRun(0, 0, 0, this.count, v)
+    // First j with starts[j] > v.
+    let lo = 0
+    let hi = k
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (this.starts[mid] <= v) lo = mid + 1
+      else hi = mid
+    }
+    const j = lo
+    if (j === 0) return this.stepInDefaultRun(0, 0, 0, this.indices[0], v)
+    const prevIdx = this.indices[j - 1]
+    const hiExcl = j < k ? this.indices[j] : this.count
+    const nextIdx = prevIdx + 1
+    if (nextIdx >= hiExcl) return prevIdx
+    const afterPrev = this.starts[j - 1] + this.sizes[j - 1]
+    if (afterPrev > v) return prevIdx
+    return this.stepInDefaultRun(nextIdx, afterPrev, this.cumDeltas[j - 1], hiExcl, v)
   }
-  x(c: number) {
-    return this.colX[Math.min(c, this.info.cols)]
-  }
-  y(r: number) {
-    return this.rowY[Math.min(r, this.info.rows)]
-  }
-  /** The column at an x, by binary search. */
-  colAt(x: number) {
-    return search(this.colX, x)
-  }
-  rowAt(y: number) {
-    return search(this.rowY, y)
+
+  private stepInDefaultRun(baseIdx: number, basePos: number, delta: number, hiExcl: number, v: number): number {
+    if (this.defaultSize <= 0) return hiExcl - 1
+    const maxOffset = hiExcl - 1 - baseIdx
+    const raw = Math.floor((v - basePos) / this.defaultSize)
+    const offset = raw <= 0 ? 0 : raw >= maxOffset ? maxOffset : raw
+    let i = baseIdx + offset
+    while (i + 1 < hiExcl && (i + 1) * this.defaultSize + delta <= v) i++
+    while (i > baseIdx && i * this.defaultSize + delta > v) i--
+    return i
   }
 }
 
-function search(a: Float64Array, v: number) {
-  let lo = 0
-  let hi = a.length - 2
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1
-    if (a[mid] <= v) lo = mid
-    else hi = mid - 1
+/** A sheet's column and row positions in pixels, from its grid. */
+export class Geometry {
+  private readonly colAxis: SparseAxis
+  private readonly rowAxis: SparseAxis
+  constructor(readonly info: GridInfo) {
+    this.colAxis = new SparseAxis(info.cols, info.defaultWidth, info.widths)
+    this.rowAxis = new SparseAxis(info.rows, info.defaultHeight, info.heights)
   }
-  return Math.max(0, lo)
+  get width() {
+    return this.colAxis.total
+  }
+  get height() {
+    return this.rowAxis.total
+  }
+  x(c: number) {
+    return this.colAxis.pos(c)
+  }
+  y(r: number) {
+    return this.rowAxis.pos(r)
+  }
+  /** The column at an x, by binary search over sparse customized runs. */
+  colAt(x: number) {
+    return this.colAxis.indexAt(x)
+  }
+  rowAt(y: number) {
+    return this.rowAxis.indexAt(y)
+  }
 }
 
 export interface CellInfo {
