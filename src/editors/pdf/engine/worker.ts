@@ -1737,6 +1737,13 @@ function exportValue(annot: number): string {
 /** The annotation flag that makes a widget read-only, whatever its field says. */
 const ANNOT_READ_ONLY = 64
 
+/** An annotation's box as `annotations` gives it (the engine's own conversion), with `rect` 16 bytes of scratch. */
+function annotBox(p: PdfPageObject, annot: number, rect: number): Box {
+  const [l, t, r, b] = mod.EPDFAnnot_GetRect(annot, rect) ? [getF(rect), getF(rect + 4), getF(rect + 8), getF(rect + 12)] : [0, 0, 0, 0]
+  const { x, y } = internals.convertPagePointToDevicePoint(doc!, p, { x: l, y: t })
+  return { x, y, w: Math.abs(r - l), h: Math.abs(t - b) }
+}
+
 /**
  * The page's fillable fields, read straight from its widgets: the same answer `annotations`
  * gives the Form section (see PdfEditor), without reading every annotation's appearance, colors
@@ -1749,6 +1756,7 @@ function pageFormFields(key: number, formHandle: () => number): FormFieldState[]
   const pc = ctx().acquirePage(p.index)
   let loaded = false
   const out: FormFieldState[] = []
+  const rect = scratch(16)
   try {
     const count = mod.FPDFPage_GetAnnotCount(pc.pagePtr)
     for (let i = 0; i < count; i++) {
@@ -1779,13 +1787,14 @@ function pageFormFields(key: number, formHandle: () => number): FormFieldState[]
         // An unnamed widget is its own group. Reading its annotations gives it an id (/NM) when it
         // has none, so a new one never matches another's.
         const group = wide((buf, len) => mod.FPDFAnnot_GetFormFieldName(h, annot, buf, len)) || annotString(annot, 'NM') || `\0${key}:${i}`
-        out.push({ group, filled })
+        out.push({ group, filled, box: annotBox(p, annot, rect) })
       } finally {
         mod.FPDFPage_CloseAnnot(annot)
       }
     }
   } finally {
     if (loaded) mod.FORM_OnBeforeClosePage(pc.pagePtr, formHandle())
+    free(rect)
     pc.release()
   }
   return out

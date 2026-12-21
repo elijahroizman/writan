@@ -59,7 +59,7 @@ class Lru<V> {
   }
 }
 
-/** Pages' form fields kept (see DocStore.formFields): about 60 bytes and the name for each field. */
+/** Pages' form fields kept (see DocStore.formFields): about 120 bytes and the name for each field. */
 const FORM_MAX_PAGES = 4000
 const FORM_MAX_BYTES = 4 * 1024 * 1024
 /** Pages per request for form fields; the worker answers for fewer when they take long. */
@@ -67,7 +67,7 @@ const FORM_BATCH = 256
 
 function estimateFormBytes(fields: FormFieldState[]): number {
   let bytes = 64
-  for (const f of fields) bytes += 60 + f.group.length * 2
+  for (const f of fields) bytes += 120 + f.group.length * 2
   return bytes
 }
 
@@ -393,10 +393,11 @@ export class DocStore {
     return page && this.textNow.get(`${page.key}:${page.rotation}`)
   }
 
-  getAnnotations(index: number, signal?: AbortSignal): Promise<Annot[]> {
+  /** The page's annotations, asked for at `priority` unless another caller already asked. */
+  getAnnotations(index: number, signal?: AbortSignal, priority: number = Priority.text): Promise<Annot[]> {
     const page = this.pages[index]
     const id = `${page.key}:${page.rotation}:${this.rev(page.key)}`
-    return this.shared(this.annots, id, signal, (cancel) => this.engine.call('annotations', [page.key], { priority: Priority.text, signal: cancel }))
+    return this.shared(this.annots, id, signal, (cancel) => this.engine.call('annotations', [page.key], { priority, signal: cancel }))
   }
 
   /**
