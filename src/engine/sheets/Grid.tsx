@@ -10,15 +10,16 @@ import { isMac } from '../../lib/platform'
 import { useEngineSelector } from '../selector'
 import { darkHtml, useDarkPage } from '../pageColors'
 import { ChartSvg } from './Chart'
-import type { ChartView, PictureView, SheetsEngine } from './engine'
+import type { ChartView, GridCell, GridNode, PictureView, SheetsEngine } from './engine'
 import { columnName } from './engine'
 import { EXCEL_LINK_CLIPBOARD, selectionToA1 } from '../../links/excelLinks'
 import './grid.css'
 
 const HEAD_W = 46
 const HEAD_H = 22
-/** Rows and columns drawn beyond the view on each side. */
-const MARGIN_ROWS = 20
+// A short vertical buffer limits layout work on jumps. Small scrolls can
+// reuse overlapping rows. Keep the horizontal margin for spilling text.
+const MARGIN_ROWS = 8
 const MARGIN_COLS = 6
 const SHEETS_CLIPBOARD = 'application/x-writan-sheets'
 
@@ -61,6 +62,81 @@ export interface EditorHooks {
 type Box = { x: number; y: number; w: number; h: number }
 type CellRange = { r0: number; c0: number; r1: number; c1: number }
 type ClipboardData = { text: string; spreadsheet: string | null }
+
+type PaintedBlock = CellRange & { key: string; nodes: Map<string, Element> }
+
+// Match cells by their clip origin so inserting a cell or scrolling a row
+// doesn't rewrite its neighbours. Decorations match by their exact markup.
+function patchGrid(el: HTMLElement, engine: SheetsEngine, paint: GridNode[], previous: PaintedBlock | null, dark: ReturnType<typeof useDarkPage>) {
+  const old = previous?.nodes
+  const wanted = new Set<string>()
+  let overlaps = false
+  const keys = paint.map((item, i) => {
+    const key = typeof item === 'string' ? `html:${dark?.key ?? ''}:${item}` : `cell:${item[0]},${item[1]}`
+    // Shared borders and hidden rows can produce coincident items.
+    const id = wanted.has(key) ? `${key}:${i}` : key
+    if (!overlaps && typeof item !== 'string' && old?.has(id)) overlaps = true
+    wanted.add(id)
+    return id
+  })
+
+  // Recycle outgoing clip boxes only within this update. The grid retains
+  // exactly the nodes mounted in its current padded viewport.
+  const spare: Element[] = []
+  old?.forEach((node, key) => {
+    if (wanted.has(key)) return
+    const cell = key.startsWith('cell:')
+    if (cell) spare.push(node)
+    // On a jump with no overlap, patch the old cells in place in paint order.
+    // Otherwise clear the gaps so the overlapping cells stay attached.
+    if (overlaps || !cell) node.remove()
+  })
+
+  const nodes = new Map<string, Element>()
+  let reused = 0
+  let cursor = el.firstElementChild
+  for (let i = 0; i < paint.length; i++) {
+    const item = paint[i]
+    const key = keys[i]
+    let node = old?.get(key)
+    if (typeof item !== 'string') {
+      node = patchCell(engine, item, node ?? spare[reused++])
+    } else if (!node) {
+      // Only the engine's escaped markup passes through the HTML parser.
+      const html = darkHtml(item, dark)
+      if (cursor) cursor.insertAdjacentHTML('beforebegin', html)
+      else el.insertAdjacentHTML('beforeend', html)
+      nodes.set(key, cursor ? cursor.previousElementSibling! : el.lastElementChild!)
+      continue
+    }
+    nodes.set(key, node)
+    if (node === cursor) cursor = cursor.nextElementSibling
+    else el.insertBefore(node, cursor)
+  }
+  if (!overlaps) for (let i = reused; i < spare.length; i++) spare[i].remove()
+  return nodes
+}
+
+function patchCell(engine: SheetsEngine, cell: GridCell, node?: Element) {
+  const [x, y, w, h, left, baseline, style, text] = cell
+  if (!node) {
+    node = document.createElement('div')
+    node.className = 'gr clip'
+    node.append(document.createElement('span'))
+  }
+  const span = node.firstElementChild!
+  const box = `left:${x}px;top:${y}px;width:${w}px;height:${h}px`
+  const top = Math.round(engine.styles.top(style, baseline) * 100) / 100
+  const pos = `left:${left}px;top:${top}px`
+  const cls = engine.styles.prefix + style
+  if (node.getAttribute('style') !== box) node.setAttribute('style', box)
+  if (span.className !== cls) span.className = cls
+  if (span.getAttribute('style') !== pos) span.setAttribute('style', pos)
+  if (span.firstChild) {
+    if (span.firstChild.nodeValue !== text) span.firstChild.nodeValue = text
+  } else span.textContent = text
+  return node
+}
 
 const MemoChartSvg = memo(ChartSvg)
 
@@ -116,7 +192,7 @@ export const Grid = memo(function Grid({
   const keyboardCut = useRef<{ data?: ClipboardData } | null>(null)
   const cellsRef = useRef<HTMLDivElement>(null)
   const [view, setView] = useState({ left: 0, top: 0, w: 800, h: 600 })
-  const drawn = useRef<{ key: string } | null>(null)
+  const drawn = useRef<PaintedBlock | null>(null)
   const drag = useRef<
     | null
     | { kind: 'cells' | 'cols' | 'rows' | 'point'; from: [number, number] }
@@ -214,8 +290,8 @@ export const Grid = memo(function Grid({
     const vr1 = Math.min(g.info.rows, g.rowAt((view.top + liveH) / z))
     const vc0 = Math.max(0, g.colAt(view.left / z))
     const vc1 = Math.min(g.info.cols, g.colAt((view.left + liveW) / z))
-    const key = `${sheet}:${engine.revision}:${dark?.key ?? ''}`
-    const block = drawn.current as (null | { key: string; r0: number; r1: number; c0: number; c1: number })
+    const key = `${engine.styles.prefix}:${sheet}:${engine.revision}:${dark?.key ?? ''}`
+    const block = drawn.current
     const inside = block && block.key === key && vr0 >= block.r0 && vr1 <= block.r1 && vc0 >= block.c0 && vc1 <= block.c1
     if (inside) return
     // Pad once around the viewport so small scrolls reuse the painted DOM block.
@@ -223,8 +299,8 @@ export const Grid = memo(function Grid({
     const br1 = Math.min(g.info.rows, vr1 + MARGIN_ROWS)
     const bc0 = Math.max(0, vc0 - MARGIN_COLS)
     const bc1 = Math.min(g.info.cols, vc1 + MARGIN_COLS)
-    el.innerHTML = darkHtml(engine.paint(sheet, br0, br1, bc0, bc1), dark)
-    drawn.current = { key, r0: br0, r1: br1, c0: bc0, c1: bc1 } as never
+    const nodes = patchGrid(el, engine, engine.paint(sheet, br0, br1, bc0, bc1), block, dark)
+    drawn.current = { key, nodes, r0: br0, r1: br1, c0: bc0, c1: bc1 }
   })
 
   const range = engine.range

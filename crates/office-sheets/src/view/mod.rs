@@ -864,6 +864,18 @@ impl SheetsView {
         cols: std::ops::Range<u32>,
         gridlines: bool,
     ) -> GridPaint {
+        self.paint_block(host, sheet, rows, cols, gridlines, false)
+    }
+
+    fn paint_block(
+        &mut self,
+        host: &mut dyn Measurer,
+        sheet: usize,
+        rows: std::ops::Range<u32>,
+        cols: std::ops::Range<u32>,
+        gridlines: bool,
+        dom: bool,
+    ) -> GridPaint {
         let (r0, mut r1, c0, mut c1) = (rows.start, rows.end, cols.start, cols.end);
         self.grid(sheet);
         if !self.cf_cache.contains_key(&sheet) {
@@ -1117,7 +1129,16 @@ impl SheetsView {
                 && !ctx.styles.get(style).caps
                 && !ctx.styles.get(style).small_caps;
             if plain_single_line {
-                let text_w = measured_w.unwrap_or_else(|| ctx.text_width(style, &shown));
+                // The DOM clips left-aligned text to the available run of empty cells.
+                // It never uses the span's advance. Keep exact widths for display lists
+                // and print, numeric overflow, and positioning centered or right text.
+                let text_w = measured_w.unwrap_or_else(|| {
+                    if dom && !matches!(align, "center" | "centerContinuous" | "right") {
+                        0.0
+                    } else {
+                        ctx.text_width(style, &shown)
+                    }
+                });
                 let natural = text_w + indent_start + indent_end + 1.0;
                 let (m, _) = ctx.metrics(style);
                 let line_h = m.ascent + m.descent;
@@ -1181,14 +1202,17 @@ impl SheetsView {
             spec.line_gap = false;
             // Unwrapped text is one line at its own width: centered or right-aligned text wider
             // than its cell runs out on both sides or to the left, as in Excel.
-            let natural = measured_w.unwrap_or_else(|| ctx.text_width(style, &shown)) + spec.indent_start + spec.indent_end + 1.0;
             let (layout_w, dx) = if f.alignment.wrap {
+                // Layout measures the pieces it wraps. The full string's advance is unused.
                 (cw, 0.0)
-            } else if spec.align == para::Align::Left {
-                (natural.max(room), 0.0)
             } else {
-                let w = natural.max(cw);
-                (w, if spec.align == para::Align::Center { (cw - w) / 2.0 } else { cw - w })
+                let natural = measured_w.unwrap_or_else(|| ctx.text_width(style, &shown)) + spec.indent_start + spec.indent_end + 1.0;
+                if spec.align == para::Align::Left {
+                    (natural.max(room), 0.0)
+                } else {
+                    let w = natural.max(cw);
+                    (w, if spec.align == para::Align::Center { (cw - w) / 2.0 } else { cw - w })
+                }
             };
             let spec = std::sync::Arc::new(spec);
             let layout = cache.layout(&mut ctx, &spec, layout_w);
@@ -1252,24 +1276,44 @@ impl SheetsView {
             .unwrap_or(true)
     }
 
-    /// Draws a block of cells directly to escaped HTML, bypassing JSON display-list serialization.
-    #[allow(clippy::too_many_arguments)]
-    pub fn paint_html<F>(
+    /// The live grid uses clip boxes and spans. Keep rich groups and decorations
+    /// in paint order, using the same escaped markup as the other editors.
+    pub fn paint_grid(
         &mut self,
         host: &mut dyn Measurer,
         sheet: usize,
-        r0: u32,
-        r1: u32,
-        c0: u32,
-        c1: u32,
+        rows: std::ops::Range<u32>,
+        cols: std::ops::Range<u32>,
         prefix: &str,
-        media: &mut F,
-    ) -> String
-    where
-        F: FnMut(&str) -> Option<String>,
-    {
-        let p = self.paint(host, sheet, r0, r1, c0, c1);
-        office_engine::html::render_items_html(&p.items, prefix, &self.styles, &mut self.measure, host, media)
+    ) -> String {
+        #[derive(Serialize)]
+        #[serde(untagged)]
+        enum Node<'a> {
+            // Clip box, span position (baseline), style id and literal text.
+            Cell(f64, f64, f64, f64, f64, f64, u32, &'a str),
+            Html(String),
+        }
+        let paint = self.paint_block(host, sheet, rows, cols, self.show_gridlines(sheet), true);
+        let nodes: Vec<_> = paint
+            .items
+            .iter()
+            .map(|item| {
+                if let Item::Group { x, y, w, h, rot: 0.0, fh: false, fv: false, clip: true, id: None, items } = item {
+                    if let [Item::Text { x: tx, y: ty, s, text, ws: 0.0, link: None, rtl: false, .. }] = items.as_slice() {
+                        return Node::Cell(*x, *y, *w, *h, *tx, *ty, *s, text);
+                    }
+                }
+                Node::Html(office_engine::html::render_items_html(
+                    std::slice::from_ref(item),
+                    prefix,
+                    &self.styles,
+                    &mut self.measure,
+                    host,
+                    &mut |_| None,
+                ))
+            })
+            .collect();
+        serde_json::to_string(&nodes).expect("grid nodes are serializable")
     }
 
     /// Paint styles the host hasn't had yet.

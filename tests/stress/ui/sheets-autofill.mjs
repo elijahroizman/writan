@@ -37,7 +37,10 @@ try {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
     await page.mouse.down()
     await page.mouse.move(to.x, to.y, { steps: 6 })
-    const previewVisible = await page.locator('[data-fill-preview]').isVisible()
+    // WebKit can finish the pointer move before React commits the preview.
+    const preview = page.locator('[data-fill-preview]')
+    await preview.waitFor({ state: 'visible' })
+    const previewVisible = await preview.isVisible()
     await page.mouse.up()
     return previewVisible
   }

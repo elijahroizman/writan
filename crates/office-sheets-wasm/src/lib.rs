@@ -171,11 +171,11 @@ impl SheetsDoc {
         json(&PaintOut { items: &p.items, styles: &styles })
     }
 
-    /// Draws rows `r0..r1`, columns `c0..c1` directly to escaped HTML, bypassing JSON serialization.
-    #[wasm_bindgen(js_name = paintHtml)]
-    pub fn paint_html(&mut self, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32, prefix: &str) -> String {
+    /// Ordered text cells and escaped decorations for the live grid.
+    #[wasm_bindgen(js_name = paintGrid)]
+    pub fn paint_grid(&mut self, sheet: usize, r0: u32, r1: u32, c0: u32, c1: u32, prefix: &str) -> String {
         let mut m = JsMeasurer(&self.host);
-        self.view.paint_html(&mut m, sheet, r0, r1, c0, c1, prefix, &mut |_| None)
+        self.view.paint_grid(&mut m, sheet, r0..r1, c0..c1, prefix)
     }
 
     /// Returns any newly registered paint styles as a JSON array, or `""` if none were added.
