@@ -2525,3 +2525,233 @@ fn autofill_replays_across_empty_rows_and_existing_cells() {
     assert!(v.redo());
     assert_eq!(v.sheets()[0].rows, after);
 }
+
+#[test]
+fn sparse_axis_matches_dense_oracle_across_hidden_custom_and_boundaries() {
+    fn dense_edges(count: u32, default_size: f64, custom: &[(u32, f64)]) -> Vec<f64> {
+        let map: std::collections::HashMap<u32, f64> = custom.iter().copied().collect();
+        let mut edges = Vec::with_capacity(count as usize + 1);
+        let mut acc = 0.0;
+        for i in 0..=count {
+            edges.push(acc);
+            acc += map.get(&i).copied().unwrap_or(default_size);
+        }
+        edges
+    }
+
+    fn dense_index_at(edges: &[f64], v: f64) -> u32 {
+        if edges.len() <= 1 || v.is_nan() || v < 0.0 {
+            return 0;
+        }
+        let mut lo = 0usize;
+        let mut hi = edges.len() - 2;
+        while lo < hi {
+            let mid = (lo + hi + 1) >> 1;
+            if edges[mid] <= v {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo as u32
+    }
+
+    fn dense_locate(edges: &[f64], default: f64, v: f64) -> (u32, f64) {
+        if !v.is_finite() || v <= 0.0 {
+            return (0, 0.0);
+        }
+        let last = edges.len().saturating_sub(1);
+        let end = edges.get(last).copied().unwrap_or(0.0);
+        if v >= end && default > 0.0 {
+            let extra = ((v - end) / default).floor();
+            let idx = (last as u32).saturating_add(extra.min(u32::MAX as f64) as u32);
+            return (idx, end + extra * default);
+        }
+        let i = edges.partition_point(|&e| e <= v).saturating_sub(1);
+        (i as u32, edges.get(i).copied().unwrap_or(0.0))
+    }
+
+    type AxisCase<'a> = (u32, f64, &'a [(u32, f64)]);
+    let cases: &[AxisCase<'_>] = &[
+        (20, 20.0, &[]),
+        // Leading hidden row 0, middle consecutive hidden rows, trailing hidden rows at end.
+        (12, 20.0, &[(0, 0.0), (2, 0.0), (3, 0.0), (4, 55.0), (7, 12.0), (10, 0.0), (11, 0.0)]),
+        // All custom sizes, alternating zero and tall.
+        (10, 64.0, &[(0, 0.0), (1, 100.0), (2, 0.0), (3, 0.0), (4, 15.0), (5, 200.0), (6, 0.0), (7, 30.0), (8, 0.0), (9, 44.0)]),
+        // Single custom entry far from 0.
+        (60, 20.0, &[(45, 80.0)]),
+        // Non-integer default and custom sizes to exercise rounding guards.
+        (25, 19.75, &[(1, 0.0), (5, 33.25), (6, 0.0), (18, 12.5), (24, 41.0)]),
+    ];
+
+    for &(count, default_size, custom) in cases {
+        let dense = dense_edges(count, default_size, custom);
+        let sparse = SparseAxis::from_sorted_unique(count, default_size, custom);
+        assert!((sparse.total() - dense[count as usize]).abs() < 1e-9);
+        for i in 0..=count + 5 {
+            let expected = if i <= count { dense[i as usize] } else { dense[count as usize] + f64::from(i - count) * default_size };
+            assert!((sparse.pos(i) - expected).abs() < 1e-9, "pos({i}) mismatch");
+            let expected_size = if i < count { dense[i as usize + 1] - dense[i as usize] } else { default_size };
+            assert!((sparse.size(i) - expected_size).abs() < 1e-9, "size({i}) mismatch");
+        }
+        // Probe every boundary, epsilon around boundaries, negatives, beyond end, NaN, and Infinity.
+        let mut probes = vec![-10.0, -0.01, 0.0, 0.001, f64::NAN, f64::INFINITY, dense[count as usize] + 500.0];
+        for &e in &dense {
+            probes.push((e - 0.01).max(0.0));
+            probes.push(e);
+            probes.push(e + 0.01);
+            probes.push(e + default_size * 0.5);
+        }
+        for &v in &probes {
+            assert_eq!(sparse.index_at(v), dense_index_at(&dense, v), "index_at({v}) mismatch for count={count}");
+            let (si, sp) = sparse.locate(v);
+            let (di, dp) = dense_locate(&dense, default_size, v);
+            assert_eq!(si, di, "locate({v}) idx mismatch");
+            assert!((sp - dp).abs() < 1e-9, "locate({v}) pos mismatch");
+        }
+        // Verify for_each_pos_in matches dense slice partition_point used by print_page.
+        for low in [-25.0, 0.0, 19.0, 20.0, 40.0, 95.0, dense[count as usize] - 10.0, dense[count as usize] + 10.0] {
+            for high in [low - 1.0, low, low + 50.0, low + 250.0, dense[count as usize] + 50.0] {
+                let mut got = Vec::new();
+                sparse.for_each_pos_in(count, low, high, |y| got.push(y));
+                let expected: Vec<f64> = if high < low {
+                    Vec::new()
+                } else {
+                    dense[dense.partition_point(|&y| y < low)..].iter().copied().take_while(|&y| y <= high).collect()
+                };
+                assert_eq!(got.len(), expected.len(), "for_each_pos_in({low}, {high}) len mismatch");
+                for (a, b) in got.iter().zip(&expected) {
+                    assert!((a - b).abs() < 1e-9);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sparse_grid_handles_far_rows_hidden_shift_undo_frozen_and_print() {
+    let base = SheetsView::blank(Kind::Sheets).save().unwrap();
+    let mut pkg = Package::read(&base).unwrap();
+    let xml = format!(
+        r#"<worksheet xmlns="{}"><sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane ySplit="2" xSplit="1" topLeftCell="B3" activePane="bottomRight" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="3" width="20" customWidth="1"/><col min="2" max="2" width="10" customWidth="1"/><col min="4" max="4" hidden="1" width="10"/></cols><sheetData><row r="1" ht="30" customHeight="1"><c r="A1"><v>1</v></c></row><row r="2" hidden="1"><c r="A2"><v>2</v></c></row><row r="100001" ht="45" customHeight="1"><c r="A100001"><v>99</v></c></row></sheetData></worksheet>"#,
+        ns::X
+    );
+    pkg.replace("xl/worksheets/sheet1.xml", xml.into_bytes()).unwrap();
+    let mut v = SheetsView::open(&pkg.to_bytes().unwrap(), "sparse.xlsx").unwrap();
+    let g = v.grid(0);
+    assert_eq!(g.rows, 100_001 + 200);
+    assert_eq!(g.frozen, (2, 1));
+    // Overlapping `<col>` preserves last-wins (`col 1` = width 10 -> 75px, `col 0` & `2` = width 20 -> 145px, `col 3` hidden = 0px).
+    assert_eq!(g.width(0), 145.0);
+    assert_eq!(g.width(1), 75.0);
+    assert_eq!(g.width(2), 145.0);
+    assert_eq!(g.width(3), 0.0);
+    assert_eq!(g.x(4), 145.0 + 75.0 + 145.0);
+    assert_eq!(g.col_at(145.0 + 75.0 + 145.0), 4, "hidden col 3 is skipped");
+    // Row 0 = 40px, row 1 = 0px (hidden), rows 2..100000 = 20px each, row 100000 = 60px.
+    assert_eq!(g.height(0), 40.0);
+    assert_eq!(g.height(1), 0.0);
+    assert_eq!(g.height(100_000), 60.0);
+    let expected_y_100k = 40.0 + 0.0 + 99_998.0 * 20.0;
+    assert_eq!(g.y(100_000), expected_y_100k);
+    assert_eq!(g.y(100_001), expected_y_100k + 60.0);
+    assert_eq!(g.row_at(expected_y_100k + 10.0), 100_000);
+    assert_eq!(g.row_at(40.0), 2, "hidden row 1 is skipped");
+    // Only 3 custom heights stored instead of 100,202 dense floats.
+    assert_eq!(g.heights.len(), 3);
+
+    // Resize, insert row, delete row, and undo/redo keep sparse coordinates exact.
+    v.set_row_height(0, 5, Some(50.0));
+    assert_eq!(v.grid(0).height(5), 50.0);
+    assert_eq!(v.grid(0).y(100_000), expected_y_100k + 30.0);
+    v.shift_rows(0, 0, 2);
+    assert_eq!(v.grid(0).height(2), 40.0);
+    assert_eq!(v.grid(0).height(3), 0.0);
+    assert_eq!(v.grid(0).height(7), 50.0);
+    assert_eq!(v.grid(0).height(100_002), 60.0);
+    assert!(v.undo());
+    assert_eq!(v.grid(0).height(5), 50.0);
+    assert_eq!(v.grid(0).y(100_000), expected_y_100k + 30.0);
+    assert!(v.undo());
+    assert_eq!(v.grid(0).y(100_000), expected_y_100k);
+    assert!(v.redo());
+    assert_eq!(v.grid(0).height(5), 50.0);
+
+    // PDF print_page works with sparse hidden/resized rows.
+    let mut small = SheetsView::blank(Kind::Sheets);
+    for r in 0..10 {
+        small.set_input(0, CellRef::new(r, 0), &format!("r{r}"));
+    }
+    small.set_row_height(0, 2, Some(48.0));
+    let mut host = FixedMeasurer::default();
+    let (bytes, _) = small.print_page(&mut host, 0, 0, 10).expect("print_page succeeds with sparse Grid");
+    assert!(bytes.windows(2).any(|w| w == b"r9"));
+}
+
+#[test]
+fn targeted_cf_invalidation_keeps_parsed_rules_and_updates_affected_ranges_and_formulas() {
+    use crate::conditional::tests::{book, n, row};
+    let mut host = FixedMeasurer::default();
+
+    // 1. Sheet with NO CF rules keeps its cached empty Rules entry across cell edits.
+    let mut plain = SheetsView::blank(Kind::Sheets);
+    plain.set_input(0, CellRef::new(0, 0), "1");
+    plain.paint(&mut host, 0, 0, 10, 0, 4);
+    let empty_ptr = plain.cf_cache.get(&0).expect("cached") as *const crate::conditional::Rules;
+    plain.set_input(0, CellRef::new(0, 0), "2");
+    assert_eq!(plain.cf_cache.get(&0).map(|r| r as *const _), Some(empty_ptr), "empty CF cache entry stays warm on edit");
+
+    // 2. Sheet with two disjoint colorScales, a fixed-formula CFVO, and a formula inside range 1.
+    let rules = concat!(
+        r#"<conditionalFormatting sqref="A1:A3"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule></conditionalFormatting>"#,
+        r#"<conditionalFormatting sqref="B1:B3"><cfRule type="colorScale" priority="2"><colorScale><cfvo type="num" val="0"/><cfvo type="formula" val="$D$1"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule></conditionalFormatting>"#,
+        r#"<conditionalFormatting sqref="C1:C3"><cfRule type="colorScale" priority="3"><colorScale><cfvo type="num" val="0"/><cfvo type="formula" val="Other!$A$1"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule></conditionalFormatting>"#,
+    );
+    let cells = concat!(
+        r#"<row r="1"><c r="A1"><v>0</v></c><c r="B1"><v>50</v></c><c r="C1"><v>50</v></c><c r="D1"><v>100</v></c><c r="E1"><v>100</v></c></row>"#,
+        r#"<row r="2"><c r="A2"><v>50</v></c><c r="B2"><v>100</v></c><c r="C2"><v>100</v></c></row>"#,
+        r#"<row r="3"><c r="A3"><f>E1</f><v>100</v></c></row>"#,
+    );
+    let other = row(1, &[n("A1", 100.0)]);
+    let doc = book(cells, rules, &other, "");
+    let bytes = Compiler::new().with_layer(Sheets).write(&doc, Kind::Sheets).unwrap();
+    let mut v = SheetsView::open(&bytes, "cf_inval.xlsx").unwrap();
+
+    let cell_fill = |v: &mut SheetsView, host: &mut FixedMeasurer, r: u32, c: u32| -> Option<String> {
+        let p = v.paint(host, 0, 0, 5, 0, 6);
+        let g = v.grid(0);
+        let (tx, ty) = (g.x(c), g.y(r));
+        p.items.iter().find_map(|i| match i {
+            Item::Rect { x, y, fill: Some(f), .. } if (*x - tx).abs() < 0.5 && (*y - ty).abs() < 0.5 => Some(f.clone()),
+            _ => None,
+        })
+    };
+
+    // Initial fills: A2=50 in [0..100] -> #808080, B1=50 in [0..$D$1=100] -> #808080, C1=50 in [0..Other!A1=100] -> #808080.
+    assert_eq!(cell_fill(&mut v, &mut host, 1, 0).as_deref(), Some("#808080"));
+    assert_eq!(cell_fill(&mut v, &mut host, 0, 1).as_deref(), Some("#808080"));
+    assert_eq!(cell_fill(&mut v, &mut host, 0, 2).as_deref(), Some("#808080"));
+    let rules_ptr = v.cf_cache.get(&0).expect("cached") as *const crate::conditional::Rules;
+
+    // Editing unrelated cell Z1 keeps parsed Rules in cf_cache intact and keeps value caches populated.
+    v.set_input(0, CellRef::parse("Z1").unwrap(), "42");
+    assert_eq!(v.cf_cache.get(&0).map(|r| r as *const _), Some(rules_ptr), "parsed Rules stay cached across cell edits");
+    assert!(v.cf_cache[&0].has_populated_value_caches());
+
+    // Editing E1 (outside A1:A3!) triggers incremental recalc of A3=E1 -> 200, which MUST invalidate A1:A3's colorScale!
+    v.set_input(0, CellRef::parse("E1").unwrap(), "200");
+    assert_eq!(v.cf_cache.get(&0).map(|r| r as *const _), Some(rules_ptr));
+    assert_eq!(cell_fill(&mut v, &mut host, 1, 0).as_deref(), Some("#404040"), "A2=50 in [0..200] is 25% gray");
+
+    // Editing D1 (fixed formula CFVO target for B1:B3) to 50 makes B1=50 reach 100% (#ffffff).
+    v.set_input(0, CellRef::parse("D1").unwrap(), "50");
+    assert_eq!(cell_fill(&mut v, &mut host, 0, 1).as_deref(), Some("#ffffff"));
+
+    // Editing Other!A1 (cross-sheet formula CFVO target for C1:C3) to 50 makes C1=50 reach 100% (#ffffff).
+    v.set_input(1, CellRef::parse("A1").unwrap(), "50");
+    assert_eq!(cell_fill(&mut v, &mut host, 0, 2).as_deref(), Some("#ffffff"));
+
+    // Undo restores Other!A1 = 100 -> C1 goes back to #808080.
+    assert!(v.undo());
+    assert_eq!(cell_fill(&mut v, &mut host, 0, 2).as_deref(), Some("#808080"));
+}

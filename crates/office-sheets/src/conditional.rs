@@ -6,7 +6,7 @@
 //! rule with `stopIfTrue` ends the search when it applies. Nothing here changes the file; the
 //! rules stay in the worksheet's markup, where [`crate::rules`] adds, changes and deletes them.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 
 use office_core::drawing::{Color, Rgb};
@@ -47,18 +47,111 @@ pub struct Icon {
     pub count: usize,
 }
 
-#[derive(Clone, Debug)]
-struct Cfvo {
-    kind: String,
-    val: Option<String>,
-    gte: bool,
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum CfvoKind {
+    Min,
+    Max,
+    AutoMin,
+    AutoMax,
+    Percent,
+    Percentile,
+    Num,
+    Formula,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
+enum CfvoVal {
+    None,
+    Num(f64),
+    Formula(PreparsedFormula),
+}
+
+#[derive(Debug)]
+struct Cfvo {
+    kind: CfvoKind,
+    val: CfvoVal,
+    gte: bool,
+    /// Cached threshold for non-relative CFVOs (`min`/`max`/`num`/`percent`/`percentile`/fixed formulas).
+    cached: OnceCell<Option<f64>>,
+}
+
+impl Cfvo {
+    fn is_relative(&self) -> bool {
+        matches!(self.val, CfvoVal::Formula(PreparsedFormula::Relative(_) | PreparsedFormula::DeepRelative(_)))
+    }
+
+    fn has_fixed_formula(&self) -> bool {
+        matches!(self.val, CfvoVal::Formula(PreparsedFormula::Fixed(_)))
+    }
+
+    fn has_cross_sheet_formula(&self) -> bool {
+        matches!(&self.val, CfvoVal::Formula(PreparsedFormula::Fixed(e)) if expr_may_reference_other_sheet(e))
+    }
+
+    fn clear_cache(&mut self) {
+        self.cached.take();
+    }
+
+    fn has_cache(&self) -> bool {
+        self.cached.get().is_some()
+    }
+}
+
+#[derive(Debug)]
 enum Scale {
     Colors(Vec<Cfvo>, Vec<Color>),
-    Bar { lo: Cfvo, hi: Cfvo, color: Option<Color>, min_len: f64, max_len: f64, show_value: bool, gradient: bool },
+    Bar { bounds: Box<(Cfvo, Cfvo)>, color: Option<Color>, min_len: f64, max_len: f64, show_value: bool, gradient: bool },
     Icons { set: String, cfvos: Vec<Cfvo>, reverse: bool, show_value: bool },
+}
+
+impl Scale {
+    fn for_each_cfvo(&self, mut f: impl FnMut(&Cfvo)) {
+        match self {
+            Scale::Colors(cfvos, _) | Scale::Icons { cfvos, .. } => cfvos.iter().for_each(f),
+            Scale::Bar { bounds, .. } => {
+                f(&bounds.0);
+                f(&bounds.1);
+            }
+        }
+    }
+
+    fn for_each_cfvo_mut(&mut self, mut f: impl FnMut(&mut Cfvo)) {
+        match self {
+            Scale::Colors(cfvos, _) | Scale::Icons { cfvos, .. } => cfvos.iter_mut().for_each(f),
+            Scale::Bar { bounds, .. } => {
+                f(&mut bounds.0);
+                f(&mut bounds.1);
+            }
+        }
+    }
+}
+
+fn expr_may_reference_other_sheet(expr: &Expr) -> bool {
+    let mut stack = vec![expr];
+    while let Some(node) = stack.pop() {
+        match node {
+            Expr::Ref(r) if r.sheet.is_some() => return true,
+            Expr::Name(_) => return true,
+            Expr::Call(name, args) => {
+                if name.eq_ignore_ascii_case("INDIRECT") || name.eq_ignore_ascii_case("OFFSET") {
+                    return true;
+                }
+                stack.extend(args.iter());
+            }
+            Expr::Neg(e) | Expr::Percent(e) => stack.push(e),
+            Expr::Binary(_, a, b) => {
+                stack.push(a);
+                stack.push(b);
+            }
+            Expr::Array(rows) => {
+                for row in rows {
+                    stack.extend(row.iter());
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 #[derive(Debug)]
@@ -187,41 +280,130 @@ fn shift_expr(expr: &Expr, rows: i64, cols: i64) -> Expr {
     }
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum CellOp {
+    Equal,
+    NotEqual,
+    GreaterThan,
+    LessThan,
+    GreaterThanOrEqual,
+    LessThanOrEqual,
+    Between,
+    NotBetween,
+    Other,
+}
+
+#[derive(Debug)]
+enum RuleKind {
+    Expression,
+    CellIs(CellOp),
+    ContainsText(String),
+    NotContainsText(String),
+    BeginsWith(String),
+    EndsWith(String),
+    ContainsBlanks,
+    NotContainsBlanks,
+    ContainsErrors,
+    NotContainsErrors,
+    TimePeriod,
+    DuplicateValues,
+    UniqueValues,
+    Top10 { rank: f64, percent: bool, bottom: bool },
+    AboveAverage { devs: f64, equal: bool, above: bool },
+    Scale,
+    Other,
+}
+
 #[derive(Debug)]
 struct Rule {
-    kind: String,
-    attrs: HashMap<String, String>,
+    kind: RuleKind,
     formulas: Vec<PreparsedFormula>,
     ranges: Vec<Range>,
+    /// Bounding box enclosing all `ranges`, for fast O(1) rejection.
+    bounds: Range,
+    top_left: CellRef,
     priority: i64,
     stop: bool,
     dxf: Option<Dxf>,
     scale: Option<Scale>,
+    has_fixed_formula_cfvo: bool,
+    has_cross_sheet_formula_cfvo: bool,
     /// The numbers in the rule's ranges, sorted, for rules that look at the whole range.
     numbers: OnceCell<Vec<f64>>,
     /// Cached `(mean, sd)` of `numbers`, for `aboveAverage` rules.
     stats: OnceCell<(f64, f64)>,
     /// How often each value appears in the rule's ranges, for duplicate and unique rules.
-    counts: OnceCell<HashMap<String, usize>>,
+    counts: OnceCell<FxHashMap<String, usize>>,
 }
 
 impl Rule {
-    fn attr(&self, k: &str) -> Option<&str> {
-        self.attrs.get(k).map(String::as_str)
+    fn contains(&self, at: CellRef) -> bool {
+        self.bounds.contains(at) && (self.ranges.len() == 1 || self.ranges.iter().any(|g| g.contains(at)))
     }
-    fn flag(&self, k: &str, default: bool) -> bool {
-        self.attr(k).map_or(default, |v| v == "1" || v == "true")
+
+    fn intersects_range(&self, r: &Range) -> bool {
+        ranges_overlap(&self.bounds, r) && (self.ranges.len() == 1 || self.ranges.iter().any(|g| ranges_overlap(g, r)))
     }
-    fn top_left(&self) -> CellRef {
-        self.ranges.first().map(|r| r.start).unwrap_or_default()
+
+    fn has_populated_value_cache(&self) -> bool {
+        if self.numbers.get().is_some() || self.stats.get().is_some() || self.counts.get().is_some() {
+            return true;
+        }
+        let mut any = false;
+        if let Some(scale) = &self.scale {
+            scale.for_each_cfvo(|c| any |= c.has_cache());
+        }
+        any
+    }
+
+    fn clear_value_caches(&mut self) {
+        self.numbers.take();
+        self.stats.take();
+        self.counts.take();
+        if let Some(scale) = &mut self.scale {
+            scale.for_each_cfvo_mut(Cfvo::clear_cache);
+        }
+    }
+
+    fn clear_formula_cfvo_caches(&mut self, cross_sheet_only: bool) {
+        if let Some(scale) = &mut self.scale {
+            scale.for_each_cfvo_mut(|c| {
+                if if cross_sheet_only { c.has_cross_sheet_formula() } else { c.has_fixed_formula() } {
+                    c.clear_cache();
+                }
+            });
+        }
     }
 }
+
+fn ranges_overlap(a: &Range, b: &Range) -> bool {
+    a.start.row <= b.end.row && b.start.row <= a.end.row && a.start.col <= b.end.col && b.start.col <= a.end.col
+}
+
+fn union_range(a: Range, b: Range) -> Range {
+    Range {
+        start: CellRef::new(a.start.row.min(b.start.row), a.start.col.min(b.start.col)),
+        end: CellRef::new(a.end.row.max(b.end.row), a.end.col.max(b.end.col)),
+    }
+}
+
+/// How many columns or rows a rule may span and still be indexed per column or per row.
+const MAX_INDEX_SPAN: u32 = 8;
 
 /// A worksheet's conditional formatting rules, ready to work out cell by cell.
 pub struct Rules {
     rules: Vec<Rule>,
     sheet: usize,
     now: Option<f64>,
+    /// Sheet-wide bounding box of all rule ranges, for O(1) rejection outside all CF rules.
+    bounds: Option<Range>,
+    /// True when spatial buckets (`by_col`, `by_row`, `wide`) are populated (`rules.len() > 4`).
+    indexed: bool,
+    by_col: FxHashMap<u32, Vec<u32>>,
+    by_row: FxHashMap<u32, Vec<u32>>,
+    wide: Vec<u32>,
+    /// True when any rule has populated value-derived caches (`numbers`, `stats`, `counts`, CFVO).
+    any_value_cache: Cell<bool>,
 }
 
 fn children<'a>(el: &'a Element, local: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
@@ -233,11 +415,25 @@ fn child<'a>(el: &'a Element, local: &str) -> Option<&'a Element> {
 }
 
 fn read_cfvo(el: &Element) -> Cfvo {
-    Cfvo {
-        kind: el.attr("type").unwrap_or("num").to_string(),
-        val: el.attr("val").map(str::to_string).or_else(|| child(el, "f").map(Element::text)),
-        gte: el.attr("gte").is_none_or(|v| v != "0" && v != "false"),
-    }
+    let kind = match el.attr("type").unwrap_or("num") {
+        "min" => CfvoKind::Min,
+        "max" => CfvoKind::Max,
+        "autoMin" => CfvoKind::AutoMin,
+        "autoMax" => CfvoKind::AutoMax,
+        "percent" => CfvoKind::Percent,
+        "percentile" => CfvoKind::Percentile,
+        "formula" => CfvoKind::Formula,
+        _ => CfvoKind::Num,
+    };
+    let raw_val = el.attr("val").map(str::to_string).or_else(|| child(el, "f").map(Element::text));
+    let val = match raw_val.as_deref() {
+        None => CfvoVal::None,
+        Some(src) => match src.trim().parse::<f64>() {
+            Ok(n) => CfvoVal::Num(n),
+            Err(_) => CfvoVal::Formula(PreparsedFormula::from_src(src)),
+        },
+    };
+    Cfvo { kind, val, gte: el.attr("gte").is_none_or(|v| v != "0" && v != "false"), cached: OnceCell::new() }
 }
 
 fn read_scale(el: &Element, kind: &str) -> Option<Scale> {
@@ -253,11 +449,10 @@ fn read_scale(el: &Element, kind: &str) -> Option<Scale> {
         "dataBar" => {
             let color = children(body, "color").find_map(office_core::formats::xlsx::read_color);
             let mut it = cfvos.into_iter();
-            let lo = it.next().unwrap_or(Cfvo { kind: "min".into(), val: None, gte: true });
-            let hi = it.next().unwrap_or(Cfvo { kind: "max".into(), val: None, gte: true });
+            let lo = it.next().unwrap_or(Cfvo { kind: CfvoKind::Min, val: CfvoVal::None, gte: true, cached: OnceCell::new() });
+            let hi = it.next().unwrap_or(Cfvo { kind: CfvoKind::Max, val: CfvoVal::None, gte: true, cached: OnceCell::new() });
             Some(Scale::Bar {
-                lo,
-                hi,
+                bounds: Box::new((lo, hi)),
                 color,
                 min_len: num("minLength", 10.0),
                 max_len: num("maxLength", 90.0),
@@ -276,8 +471,8 @@ fn read_scale(el: &Element, kind: &str) -> Option<Scale> {
 }
 
 fn read_rule(el: &Element, sqref: &str, doc: &Document) -> Option<Rule> {
-    let kind = el.attr("type")?.to_string();
-    let attrs = el.attrs.iter().map(|a| (a.local.to_string(), a.value.clone())).collect::<HashMap<_, _>>();
+    let raw_kind = el.attr("type")?;
+    let flag = |k: &str, default: bool| el.attr(k).map_or(default, |v| v == "1" || v == "true");
     let dxf = match el.attr("dxfId").and_then(|v| v.parse::<usize>().ok()) {
         Some(i) => crate::excel(doc).and_then(|x| x.styles.dxf(i)).cloned(),
         None => child(el, "dxf").map(read_dxf),
@@ -288,15 +483,66 @@ fn read_rule(el: &Element, sqref: &str, doc: &Document) -> Option<Rule> {
     if ranges.is_empty() {
         return None;
     }
+    let bounds = ranges.iter().copied().reduce(union_range).unwrap();
+    let top_left = ranges[0].start;
+    let scale = read_scale(el, raw_kind);
+    let mut has_fixed_formula_cfvo = false;
+    let mut has_cross_sheet_formula_cfvo = false;
+    if let Some(sc) = &scale {
+        sc.for_each_cfvo(|c| {
+            has_fixed_formula_cfvo |= c.has_fixed_formula();
+            has_cross_sheet_formula_cfvo |= c.has_cross_sheet_formula();
+        });
+    }
+    let kind = match raw_kind {
+        "expression" => RuleKind::Expression,
+        "cellIs" => RuleKind::CellIs(match el.attr("operator").unwrap_or("equal") {
+            "equal" => CellOp::Equal,
+            "notEqual" => CellOp::NotEqual,
+            "greaterThan" => CellOp::GreaterThan,
+            "lessThan" => CellOp::LessThan,
+            "greaterThanOrEqual" => CellOp::GreaterThanOrEqual,
+            "lessThanOrEqual" => CellOp::LessThanOrEqual,
+            "between" => CellOp::Between,
+            "notBetween" => CellOp::NotBetween,
+            _ => CellOp::Other,
+        }),
+        "containsText" => RuleKind::ContainsText(el.attr("text").unwrap_or_default().to_lowercase()),
+        "notContainsText" => RuleKind::NotContainsText(el.attr("text").unwrap_or_default().to_lowercase()),
+        "beginsWith" => RuleKind::BeginsWith(el.attr("text").unwrap_or_default().to_lowercase()),
+        "endsWith" => RuleKind::EndsWith(el.attr("text").unwrap_or_default().to_lowercase()),
+        "containsBlanks" => RuleKind::ContainsBlanks,
+        "notContainsBlanks" => RuleKind::NotContainsBlanks,
+        "containsErrors" => RuleKind::ContainsErrors,
+        "notContainsErrors" => RuleKind::NotContainsErrors,
+        "timePeriod" => RuleKind::TimePeriod,
+        "duplicateValues" => RuleKind::DuplicateValues,
+        "uniqueValues" => RuleKind::UniqueValues,
+        "top10" => RuleKind::Top10 {
+            rank: el.attr("rank").and_then(|r| r.parse::<f64>().ok()).unwrap_or(10.0),
+            percent: flag("percent", false),
+            bottom: flag("bottom", false),
+        },
+        "aboveAverage" => RuleKind::AboveAverage {
+            devs: el.attr("stdDev").and_then(|d| d.parse::<f64>().ok()).unwrap_or(0.0),
+            equal: flag("equalAverage", false),
+            above: flag("aboveAverage", true),
+        },
+        "colorScale" | "dataBar" | "iconSet" => RuleKind::Scale,
+        _ => RuleKind::Other,
+    };
     Some(Rule {
-        scale: read_scale(el, &kind),
-        priority: el.attr("priority").and_then(|v| v.parse().ok()).unwrap_or(i64::MAX),
-        stop: el.attr("stopIfTrue").is_some_and(|v| v == "1" || v == "true"),
         kind,
-        attrs,
         formulas,
         ranges,
+        bounds,
+        top_left,
+        priority: el.attr("priority").and_then(|v| v.parse().ok()).unwrap_or(i64::MAX),
+        stop: flag("stopIfTrue", false),
         dxf,
+        scale,
+        has_fixed_formula_cfvo,
+        has_cross_sheet_formula_cfvo,
         numbers: OnceCell::new(),
         stats: OnceCell::new(),
         counts: OnceCell::new(),
@@ -351,18 +597,131 @@ impl Rules {
             rules.extend(ext_rules.into_iter().filter_map(|(el, sqref)| read_rule(el, &sqref, doc)));
         }
         rules.sort_by_key(|r| r.priority);
-        Rules { rules, sheet, now }
+        let bounds = rules.iter().map(|r| r.bounds).reduce(union_range);
+        let indexed = rules.len() > 4;
+        let mut by_col: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        let mut by_row: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        let mut wide: Vec<u32> = Vec::new();
+        if indexed {
+            for (idx, rule) in rules.iter().enumerate() {
+                let id = idx as u32;
+                let row_span = rule.bounds.end.row.saturating_sub(rule.bounds.start.row).saturating_add(1);
+                let col_span = rule.bounds.end.col.saturating_sub(rule.bounds.start.col).saturating_add(1);
+                if row_span <= MAX_INDEX_SPAN {
+                    for range in &rule.ranges {
+                        for r in range.start.row..=range.end.row {
+                            let list = by_row.entry(r).or_default();
+                            if list.last().copied() != Some(id) {
+                                list.push(id);
+                            }
+                        }
+                    }
+                } else if col_span <= MAX_INDEX_SPAN {
+                    for range in &rule.ranges {
+                        for c in range.start.col..=range.end.col {
+                            let list = by_col.entry(c).or_default();
+                            if list.last().copied() != Some(id) {
+                                list.push(id);
+                            }
+                        }
+                    }
+                } else {
+                    wide.push(id);
+                }
+            }
+        }
+        Rules { rules, sheet, now, bounds, indexed, by_col, by_row, wide, any_value_cache: Cell::new(false) }
     }
 
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
     }
 
+    /// True if any rule overlaps the half-open viewport rectangle `r0..r1, c0..c1`.
+    pub(crate) fn intersects_rect(&self, r0: u32, r1: u32, c0: u32, c1: u32) -> bool {
+        if self.rules.is_empty() || r0 >= r1 || c0 >= c1 {
+            return false;
+        }
+        let rect = Range { start: CellRef::new(r0, c0), end: CellRef::new(r1 - 1, c1 - 1) };
+        let Some(bounds) = self.bounds else { return false };
+        if !ranges_overlap(&bounds, &rect) {
+            return false;
+        }
+        self.rules.iter().any(|r| r.intersects_range(&rect))
+    }
+
+    /// True when any rule currently holds value-derived caches (`numbers`, `stats`, `counts`, or
+    /// cached CFVO thresholds). Pure formula/cellIs/text rules never populate these caches.
+    pub(crate) fn has_populated_value_caches(&self) -> bool {
+        self.any_value_cache.get()
+    }
+
+    /// Invalidates value-derived caches only for rules affected by edits to `cells` (or `ranges`)
+    /// on this sheet, keeping parsed rules, formulas, CFVOs, and spatial indexes intact.
+    pub(crate) fn invalidate_cells_and_ranges(&mut self, cells: &[CellRef], ranges: &[Range]) {
+        if !self.any_value_cache.get() {
+            return;
+        }
+        let mut any_left = false;
+        for rule in &mut self.rules {
+            if !rule.has_populated_value_cache() {
+                continue;
+            }
+            let touched = cells.iter().any(|&at| rule.contains(at)) || ranges.iter().any(|r| rule.intersects_range(r));
+            if touched {
+                rule.clear_value_caches();
+            } else if rule.has_fixed_formula_cfvo {
+                rule.clear_formula_cfvo_caches(false);
+            }
+            any_left |= rule.has_populated_value_cache();
+        }
+        self.any_value_cache.set(any_left);
+    }
+
+    /// Conservatively invalidates only cross-sheet formula CFVO thresholds when another sheet's
+    /// cell values change, leaving all other rules and caches untouched.
+    pub(crate) fn invalidate_cross_sheet_values(&mut self) {
+        if !self.any_value_cache.get() {
+            return;
+        }
+        let mut any_left = false;
+        for rule in &mut self.rules {
+            if !rule.has_populated_value_cache() {
+                continue;
+            }
+            if rule.has_cross_sheet_formula_cfvo {
+                rule.clear_formula_cfvo_caches(true);
+            }
+            any_left |= rule.has_populated_value_cache();
+        }
+        self.any_value_cache.set(any_left);
+    }
+
+    /// Clears all value-derived caches on this sheet while keeping parsed rules and indexes intact.
+    pub(crate) fn invalidate_all_values(&mut self) {
+        if !self.any_value_cache.get() {
+            return;
+        }
+        for rule in &mut self.rules {
+            rule.clear_value_caches();
+        }
+        self.any_value_cache.set(false);
+    }
+
     /// The ranges of rules that can apply to a cell with nothing in it.
     pub fn blank_ranges(&self) -> impl Iterator<Item = &Range> {
         self.rules
             .iter()
-            .filter(|r| matches!(r.kind.as_str(), "containsBlanks" | "expression" | "cellIs" | "notContainsText" | "notContainsErrors"))
+            .filter(|r| {
+                matches!(
+                    r.kind,
+                    RuleKind::ContainsBlanks
+                        | RuleKind::Expression
+                        | RuleKind::CellIs(_)
+                        | RuleKind::NotContainsText(_)
+                        | RuleKind::NotContainsErrors
+                )
+            })
             .flat_map(|r| r.ranges.iter())
     }
 
@@ -372,24 +731,86 @@ impl Rules {
         self.look_with_book(doc, &mut book, at)
     }
 
+    fn apply_rule(&self, doc: &Document, book: &mut Stored<'_>, rule: &Rule, at: CellRef, out: &mut Option<Look>) -> bool {
+        let applied = match &rule.scale {
+            Some(scale) => self.scaled(doc, book, rule, scale, at, out),
+            None => {
+                let hit = self.applies(doc, book, rule, at);
+                if hit {
+                    if let Some(d) = &rule.dxf {
+                        layer(&mut out.get_or_insert_with(Look::default).dxf, d);
+                    }
+                }
+                hit
+            }
+        };
+        applied && rule.stop
+    }
+
     /// Evaluates conditional formatting for `at` reusing a shared [`Stored`] evaluation context
     /// across a whole viewport paint (sharing sheet extents, lookup indexes, and equality-aggregates).
     pub(crate) fn look_with_book(&self, doc: &Document, book: &mut Stored<'_>, at: CellRef) -> Option<Look> {
+        let bounds = self.bounds?;
+        if !bounds.contains(at) {
+            return None;
+        }
         let mut out: Option<Look> = None;
-        for rule in self.rules.iter().filter(|r| r.ranges.iter().any(|g| g.contains(at))) {
-            let applied = match &rule.scale {
-                Some(scale) => self.scaled(doc, book, rule, scale, at, &mut out),
-                None => {
-                    let hit = self.applies(doc, book, rule, at);
-                    if hit {
-                        if let Some(d) = &rule.dxf {
-                            layer(&mut out.get_or_insert_with(Look::default).dxf, d);
-                        }
-                    }
-                    hit
+        if !self.indexed {
+            for rule in &self.rules {
+                if rule.contains(at) && self.apply_rule(doc, book, rule, at, &mut out) {
+                    break;
                 }
+            }
+            return out;
+        }
+        let c_slice = self.by_col.get(&at.col).map(Vec::as_slice).unwrap_or(&[]);
+        let r_slice = self.by_row.get(&at.row).map(Vec::as_slice).unwrap_or(&[]);
+        let w_slice = self.wide.as_slice();
+        let non_empty = usize::from(!c_slice.is_empty()) + usize::from(!r_slice.is_empty()) + usize::from(!w_slice.is_empty());
+        if non_empty == 0 {
+            return None;
+        }
+        if non_empty == 1 {
+            let only = if !c_slice.is_empty() {
+                c_slice
+            } else if !r_slice.is_empty() {
+                r_slice
+            } else {
+                w_slice
             };
-            if applied && rule.stop {
+            for &idx in only {
+                let rule = &self.rules[idx as usize];
+                if rule.contains(at) && self.apply_rule(doc, book, rule, at, &mut out) {
+                    break;
+                }
+            }
+            return out;
+        }
+        let (mut ic, mut ir, mut iw) = (0usize, 0usize, 0usize);
+        let mut last = u32::MAX;
+        loop {
+            let nc = c_slice.get(ic).copied().unwrap_or(u32::MAX);
+            let nr = r_slice.get(ir).copied().unwrap_or(u32::MAX);
+            let nw = w_slice.get(iw).copied().unwrap_or(u32::MAX);
+            let next = nc.min(nr).min(nw);
+            if next == u32::MAX {
+                break;
+            }
+            if nc == next {
+                ic += 1;
+            }
+            if nr == next {
+                ir += 1;
+            }
+            if nw == next {
+                iw += 1;
+            }
+            if next == last {
+                continue;
+            }
+            last = next;
+            let rule = &self.rules[next as usize];
+            if rule.contains(at) && self.apply_rule(doc, book, rule, at, &mut out) {
                 break;
             }
         }
@@ -403,30 +824,7 @@ impl Rules {
     fn formula(&self, book: &mut Stored, rule: &Rule, i: usize, at: CellRef) -> V {
         match rule.formulas.get(i) {
             None => V::Err("#N/A"),
-            Some(PreparsedFormula::Const(v)) => v.clone(),
-            Some(PreparsedFormula::Fixed(e)) => scalar(eval::eval(e, book)),
-            Some(PreparsedFormula::Relative(e)) => {
-                let tl = rule.top_left();
-                let dr = i64::from(at.row) - i64::from(tl.row);
-                let dc = i64::from(at.col) - i64::from(tl.col);
-                if dr == 0 && dc == 0 {
-                    scalar(eval::eval(e, book))
-                } else {
-                    let shifted = shift_expr(e, dr, dc);
-                    scalar(eval::eval(&shifted, book))
-                }
-            }
-            Some(PreparsedFormula::DeepRelative(src)) => {
-                let tl = rule.top_left();
-                let Ok(text) = formula::shift(src, i64::from(at.row) - i64::from(tl.row), i64::from(at.col) - i64::from(tl.col)) else {
-                    return V::Err("#REF!");
-                };
-                match formula::parse(&text) {
-                    Ok(e) => scalar(eval::eval(&e, book)),
-                    Err(_) => V::Err("#NAME?"),
-                }
-            }
-            Some(PreparsedFormula::Invalid) => V::Err("#NAME?"),
+            Some(f) => eval_preparsed(f, book, rule.top_left, at),
         }
     }
 
@@ -434,43 +832,42 @@ impl Rules {
         let Some(sheet) = sheets(doc).get(self.sheet) else { return false };
         let value = V::from_value(sheet.value(at));
         let text = || text_of(&value).to_lowercase();
-        let needle = || rule.attr("text").unwrap_or_default().to_lowercase();
-        match rule.kind.as_str() {
-            "expression" => truthy(&self.formula(book, rule, 0, at)),
-            "cellIs" => {
+        match &rule.kind {
+            RuleKind::Expression | RuleKind::TimePeriod => truthy(&self.formula(book, rule, 0, at)),
+            RuleKind::CellIs(op) => {
                 let a = self.formula(book, rule, 0, at);
                 let cmp = |b: &V| compare(&value, b);
                 use std::cmp::Ordering::*;
-                match rule.attr("operator").unwrap_or("equal") {
-                    "equal" => cmp(&a) == Some(Equal),
-                    "notEqual" => matches!(cmp(&a), Some(Less | Greater)),
-                    "greaterThan" => cmp(&a) == Some(Greater),
-                    "lessThan" => cmp(&a) == Some(Less),
-                    "greaterThanOrEqual" => matches!(cmp(&a), Some(Greater | Equal)),
-                    "lessThanOrEqual" => matches!(cmp(&a), Some(Less | Equal)),
-                    op @ ("between" | "notBetween") => {
+                match op {
+                    CellOp::Equal => cmp(&a) == Some(Equal),
+                    CellOp::NotEqual => matches!(cmp(&a), Some(Less | Greater)),
+                    CellOp::GreaterThan => cmp(&a) == Some(Greater),
+                    CellOp::LessThan => cmp(&a) == Some(Less),
+                    CellOp::GreaterThanOrEqual => matches!(cmp(&a), Some(Greater | Equal)),
+                    CellOp::LessThanOrEqual => matches!(cmp(&a), Some(Less | Equal)),
+                    CellOp::Between | CellOp::NotBetween => {
                         let b = self.formula(book, rule, 1, at);
                         let (lo, hi) = if compare(&a, &b) == Some(Greater) { (b, a) } else { (a, b) };
                         let (Some(from), Some(to)) = (cmp(&lo), cmp(&hi)) else { return false };
                         let inside = from != Less && to != Greater;
-                        inside == (op == "between")
+                        inside == (*op == CellOp::Between)
                     }
-                    _ => false,
+                    CellOp::Other => false,
                 }
             }
-            "containsText" => !matches!(value, V::Err(_)) && text().contains(&needle()),
-            "notContainsText" => !text().contains(&needle()),
-            "beginsWith" => !matches!(value, V::Err(_)) && text().starts_with(&needle()),
-            "endsWith" => !matches!(value, V::Err(_)) && text().ends_with(&needle()),
-            "containsBlanks" => text_of(&value).trim().is_empty(),
-            "notContainsBlanks" => !text_of(&value).trim().is_empty(),
-            "containsErrors" => matches!(value, V::Err(_)),
-            "notContainsErrors" => !matches!(value, V::Err(_)),
-            "timePeriod" => truthy(&self.formula(book, rule, 0, at)),
-            "duplicateValues" | "uniqueValues" => {
+            RuleKind::ContainsText(needle) => !matches!(value, V::Err(_)) && text().contains(needle.as_str()),
+            RuleKind::NotContainsText(needle) => !text().contains(needle.as_str()),
+            RuleKind::BeginsWith(needle) => !matches!(value, V::Err(_)) && text().starts_with(needle.as_str()),
+            RuleKind::EndsWith(needle) => !matches!(value, V::Err(_)) && text().ends_with(needle.as_str()),
+            RuleKind::ContainsBlanks => text_of(&value).trim().is_empty(),
+            RuleKind::NotContainsBlanks => !text_of(&value).trim().is_empty(),
+            RuleKind::ContainsErrors => matches!(value, V::Err(_)),
+            RuleKind::NotContainsErrors => !matches!(value, V::Err(_)),
+            RuleKind::DuplicateValues | RuleKind::UniqueValues => {
                 let Some(key) = key_of(sheet.value(at)) else { return false };
                 let counts = rule.counts.get_or_init(|| {
-                    let mut m = HashMap::new();
+                    self.any_value_cache.set(true);
+                    let mut m = FxHashMap::default();
                     each_value(sheet, rule, |v| {
                         if let Some(k) = key_of(v) {
                             *m.entry(k).or_insert(0) += 1;
@@ -479,58 +876,84 @@ impl Rules {
                     m
                 });
                 let n = counts.get(&key).copied().unwrap_or(0);
-                (n > 1) == (rule.kind == "duplicateValues")
+                (n > 1) == matches!(rule.kind, RuleKind::DuplicateValues)
             }
-            "top10" => {
+            RuleKind::Top10 { rank, percent, bottom } => {
                 let V::Num(v) = value else { return false };
-                let nums = numbers(sheet, rule);
+                let nums = self.numbers(sheet, rule);
                 if nums.is_empty() {
                     return false;
                 }
-                let rank = rule.attr("rank").and_then(|r| r.parse::<f64>().ok()).unwrap_or(10.0);
-                let n = if rule.flag("percent", false) { (nums.len() as f64 * rank / 100.0).floor().max(1.0) } else { rank.max(1.0) };
+                let n = if *percent { (nums.len() as f64 * rank / 100.0).floor().max(1.0) } else { rank.max(1.0) };
                 let n = (n as usize).min(nums.len());
-                if rule.flag("bottom", false) {
+                if *bottom {
                     v <= nums[n - 1]
                 } else {
                     v >= nums[nums.len() - n]
                 }
             }
-            "aboveAverage" => {
+            RuleKind::AboveAverage { devs, equal, above } => {
                 let V::Num(v) = value else { return false };
-                let nums = numbers(sheet, rule);
+                let nums = self.numbers(sheet, rule);
                 if nums.is_empty() {
                     return false;
                 }
                 let &(mean, sd) = rule.stats.get_or_init(|| {
+                    self.any_value_cache.set(true);
                     let mean = nums.iter().sum::<f64>() / nums.len() as f64;
                     let sd = (nums.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / nums.len() as f64).sqrt();
                     (mean, sd)
                 });
-                let devs = rule.attr("stdDev").and_then(|d| d.parse::<f64>().ok()).unwrap_or(0.0);
-                let equal = rule.flag("equalAverage", false);
-                if rule.flag("aboveAverage", true) {
+                if *above {
                     let edge = mean + devs * sd;
-                    v > edge || (equal && v == edge)
+                    v > edge || (*equal && v == edge)
                 } else {
                     let edge = mean - devs * sd;
-                    v < edge || (equal && v == edge)
+                    v < edge || (*equal && v == edge)
                 }
             }
-            _ => false,
+            RuleKind::Scale | RuleKind::Other => false,
         }
+    }
+
+    fn numbers<'a>(&self, sheet: &Sheet, rule: &'a Rule) -> &'a [f64] {
+        rule.numbers.get_or_init(|| {
+            self.any_value_cache.set(true);
+            let mut out = Vec::new();
+            each_value(sheet, rule, |v| {
+                if let Value::Number(n) = v {
+                    out.push(*n);
+                }
+            });
+            out.sort_by(f64::total_cmp);
+            out
+        })
     }
 
     /// Color scales, data bars and icon sets: placed by where the cell's number falls in its range.
     fn scaled(&self, doc: &Document, book: &mut Stored, rule: &Rule, scale: &Scale, at: CellRef, out: &mut Option<Look>) -> bool {
         let Some(sheet) = sheets(doc).get(self.sheet) else { return false };
         let Value::Number(v) = *sheet.value(at) else { return false };
-        let nums = numbers(sheet, rule);
+        let nums = self.numbers(sheet, rule);
         let paint = |c: &Color| c.resolve(&|n| doc.theme.as_ref()?.scheme_color(n)).rgb;
         match scale {
             Scale::Colors(cfvos, colors) => {
-                let ts: Option<Vec<f64>> = cfvos.iter().map(|c| self.threshold(book, rule, c, nums, at)).collect();
-                let Some(ts) = ts else { return false };
+                let mut stack_ts = [0.0f64; 4];
+                let mut heap_ts = Vec::new();
+                let ts: &[f64] = if cfvos.len() <= stack_ts.len() {
+                    for (slot, c) in stack_ts.iter_mut().zip(cfvos.iter()) {
+                        let Some(t) = self.threshold(book, rule, c, nums, at) else { return false };
+                        *slot = t;
+                    }
+                    &stack_ts[..cfvos.len()]
+                } else {
+                    heap_ts.reserve(cfvos.len());
+                    for c in cfvos {
+                        let Some(t) = self.threshold(book, rule, c, nums, at) else { return false };
+                        heap_ts.push(t);
+                    }
+                    &heap_ts
+                };
                 let look = out.get_or_insert_with(Look::default);
                 if look.dxf.fill.is_none() {
                     let mut rgb = paint(&colors[0]);
@@ -550,9 +973,9 @@ impl Rules {
                 }
                 true
             }
-            Scale::Bar { lo, hi, color, min_len, max_len, show_value, gradient } => {
-                let lo_t = self.threshold(book, rule, lo, nums, at);
-                let hi_t = self.threshold(book, rule, hi, nums, at);
+            Scale::Bar { bounds, color, min_len, max_len, show_value, gradient } => {
+                let lo_t = self.threshold(book, rule, &bounds.0, nums, at);
+                let hi_t = self.threshold(book, rule, &bounds.1, nums, at);
                 let (Some(a), Some(b)) = (lo_t, hi_t) else { return false };
                 let t = if b > a { ((v - a) / (b - a)).clamp(0.0, 1.0) } else { 1.0 };
                 let look = out.get_or_insert_with(Look::default);
@@ -591,29 +1014,67 @@ impl Rules {
     }
 
     fn threshold(&self, book: &mut Stored, rule: &Rule, c: &Cfvo, nums: &[f64], at: CellRef) -> Option<f64> {
-        let (min, max) = (nums.first().copied()?, nums.last().copied()?);
-        let mut val = || -> Option<f64> {
-            let src = c.val.as_deref()?;
-            if let Ok(n) = src.trim().parse::<f64>() {
-                return Some(n);
+        if !c.is_relative() && book.instead.is_none() {
+            if let Some(&cached) = c.cached.get() {
+                return cached;
             }
-            let tl = rule.top_left();
-            let text = formula::shift(src, i64::from(at.row) - i64::from(tl.row), i64::from(at.col) - i64::from(tl.col)).ok()?;
-            match scalar(eval::eval(&formula::parse(&text).ok()?, book)) {
+            let computed = compute_threshold(book, rule, c, nums, at);
+            let _ = c.cached.set(computed);
+            self.any_value_cache.set(true);
+            return computed;
+        }
+        compute_threshold(book, rule, c, nums, at)
+    }
+}
+
+fn eval_preparsed(f: &PreparsedFormula, book: &mut Stored, tl: CellRef, at: CellRef) -> V {
+    match f {
+        PreparsedFormula::Const(v) => v.clone(),
+        PreparsedFormula::Fixed(e) => scalar(eval::eval(e, book)),
+        PreparsedFormula::Relative(e) => {
+            let dr = i64::from(at.row) - i64::from(tl.row);
+            let dc = i64::from(at.col) - i64::from(tl.col);
+            if dr == 0 && dc == 0 {
+                scalar(eval::eval(e, book))
+            } else {
+                let shifted = shift_expr(e, dr, dc);
+                scalar(eval::eval(&shifted, book))
+            }
+        }
+        PreparsedFormula::DeepRelative(src) => {
+            let Ok(text) = formula::shift(src, i64::from(at.row) - i64::from(tl.row), i64::from(at.col) - i64::from(tl.col)) else {
+                return V::Err("#REF!");
+            };
+            match formula::parse(&text) {
+                Ok(e) => scalar(eval::eval(&e, book)),
+                Err(_) => V::Err("#NAME?"),
+            }
+        }
+        PreparsedFormula::Invalid => V::Err("#NAME?"),
+    }
+}
+
+fn compute_threshold(book: &mut Stored, rule: &Rule, c: &Cfvo, nums: &[f64], at: CellRef) -> Option<f64> {
+    let (min, max) = (nums.first().copied()?, nums.last().copied()?);
+    let mut val = || -> Option<f64> {
+        match &c.val {
+            CfvoVal::None => None,
+            CfvoVal::Num(n) => Some(*n),
+            CfvoVal::Formula(f) => match eval_preparsed(f, book, rule.top_left, at) {
                 V::Num(n) => Some(n),
                 _ => None,
-            }
-        };
-        Some(match c.kind.as_str() {
-            "min" => min,
-            "max" => max,
-            "autoMin" => min.min(0.0),
-            "autoMax" => max.max(0.0),
-            "percent" => min + (max - min) * val()? / 100.0,
-            "percentile" => percentile(nums, val()?),
-            _ => val()?,
-        })
-    }
+            },
+        }
+    };
+    Some(match c.kind {
+        CfvoKind::Min => min,
+        CfvoKind::Max => max,
+        CfvoKind::AutoMin => min.min(0.0),
+        CfvoKind::AutoMax => max.max(0.0),
+        CfvoKind::Percent => min + (max - min) * val()? / 100.0,
+        CfvoKind::Percentile => percentile(nums, val()?),
+        CfvoKind::Num | CfvoKind::Formula => val()?,
+    })
 }
 
 /// A cell's format with its conditional formatting laid over it.
@@ -653,19 +1114,6 @@ fn each_value(sheet: &Sheet, rule: &Rule, mut f: impl FnMut(&Value)) {
             }
         }
     }
-}
-
-fn numbers<'a>(sheet: &Sheet, rule: &'a Rule) -> &'a [f64] {
-    rule.numbers.get_or_init(|| {
-        let mut out = Vec::new();
-        each_value(sheet, rule, |v| {
-            if let Value::Number(n) = v {
-                out.push(*n);
-            }
-        });
-        out.sort_by(f64::total_cmp);
-        out
-    })
 }
 
 fn percentile(sorted: &[f64], p: f64) -> f64 {
@@ -1274,5 +1722,99 @@ pub(crate) mod tests {
         assert_eq!(fill(&doc, "D1").as_deref(), Some("#00b050"));
         assert_eq!(fill(&doc, "D2"), None);
         assert_eq!(fill(&doc, "D4").as_deref(), Some("#ff0000"));
+    }
+
+    #[test]
+    fn preparsed_cfvo_handles_num_percent_percentile_and_formulas() {
+        // Color scale with fixed formula CFVO ($E$1), relative formula CFVO (F1), and percentile icon set.
+        let rules = concat!(
+            r#"<conditionalFormatting sqref="A1:A3"><cfRule type="colorScale" priority="1"><colorScale><cfvo type="num" val="0"/><cfvo type="formula" val="$E$1"/><color rgb="FF000000"/><color rgb="FFFFFFFF"/></colorScale></cfRule></conditionalFormatting>"#,
+            r#"<conditionalFormatting sqref="B1:B3"><cfRule type="dataBar" priority="2"><dataBar minLength="0" maxLength="100"><cfvo type="num" val="0"/><cfvo type="formula" val="F1"/><color rgb="FF638EC6"/></dataBar></cfRule></conditionalFormatting>"#,
+            r#"<conditionalFormatting sqref="C1:C4"><cfRule type="iconSet" priority="3"><iconSet iconSet="3Arrows" reverse="1"><cfvo type="percentile" val="0"/><cfvo type="percentile" val="50" gte="0"/><cfvo type="percentile" val="75"/></iconSet></cfRule></conditionalFormatting>"#,
+        );
+        let cells = row(1, &[n("A1", 0.0), n("B1", 5.0), n("C1", 10.0), n("E1", 20.0), n("F1", 10.0)])
+            + &row(2, &[n("A2", 10.0), n("B2", 5.0), n("C2", 20.0), n("F2", 20.0)])
+            + &row(3, &[n("A3", 20.0), n("B3", 5.0), n("C3", 30.0), n("F3", 5.0)])
+            + &row(4, &[n("C4", 40.0)]);
+        let doc = book(&cells, rules, "", "");
+        let parsed = Rules::read(&doc, 0, None);
+        let look = |at: &str| parsed.look(&doc, CellRef::parse(at).unwrap()).unwrap();
+        // A1..A3 against [0, $E$1=20]: black, 50% gray, white.
+        assert_eq!(fill(&doc, "A1").as_deref(), Some("#000000"));
+        assert_eq!(fill(&doc, "A2").as_deref(), Some("#808080"));
+        assert_eq!(fill(&doc, "A3").as_deref(), Some("#ffffff"));
+        // Relative formula CFVO F1 shifts per row: B1=5/10=0.5, B2=5/20=0.25, B3=5/5=1.0.
+        assert!((look("B1").bar.unwrap().len - 0.5).abs() < 1e-6);
+        assert!((look("B2").bar.unwrap().len - 0.25).abs() < 1e-6);
+        assert!((look("B3").bar.unwrap().len - 1.0).abs() < 1e-6);
+        // Reversed 3Arrows percentile icon set with gte="0" at 50th percentile (25.0): C1=10 -> idx 0 rev 2, C4=40 -> idx 2 rev 0.
+        assert_eq!(look("C1").icon.unwrap().index, 2);
+        assert_eq!(look("C3").icon.unwrap().index, 1);
+        assert_eq!(look("C4").icon.unwrap().index, 0);
+    }
+
+    #[test]
+    fn spatial_rule_index_matches_linear_priority_and_stop_if_true() {
+        // 18 rules mixing narrow-row, narrow-col, and wide blocks with interleaved priorities and stopIfTrue.
+        let mut cf_xml = String::new();
+        // 6 narrow column rules (A1:A30 .. F1:F30)
+        for c in 0..6u32 {
+            let col = CellRef::column_name(c);
+            let prio = 20 - c * 2;
+            cf_xml.push_str(&format!(
+                r#"<conditionalFormatting sqref="{col}1:{col}30"><cfRule type="cellIs" dxfId="0" priority="{prio}" operator="greaterThan"><formula>5</formula></cfRule></conditionalFormatting>"#
+            ));
+        }
+        // 6 narrow row rules (A1:Z1 .. A6:Z6)
+        for r in 1..=6u32 {
+            let prio = r * 3;
+            let stop = if r == 2 { r#" stopIfTrue="1""# } else { "" };
+            cf_xml.push_str(&format!(
+                r#"<conditionalFormatting sqref="A{r}:Z{r}"><cfRule type="cellIs" dxfId="1" priority="{prio}"{stop} operator="equal"><formula>10</formula></cfRule></conditionalFormatting>"#
+            ));
+        }
+        // 6 wide rules (A1:L25) including text, blanks, aboveAverage, top10, uniqueValues, expression
+        cf_xml.push_str(
+            r#"<conditionalFormatting sqref="A1:L25"><cfRule type="aboveAverage" dxfId="2" priority="1"/><cfRule type="top10" dxfId="0" priority="25" rank="2" bottom="1"/><cfRule type="uniqueValues" dxfId="1" priority="30"/><cfRule type="containsText" dxfId="0" priority="35" text="HI"/><cfRule type="containsBlanks" dxfId="1" priority="40"/><cfRule type="expression" dxfId="2" priority="2" stopIfTrue="1"><formula>A1=99</formula></cfRule></conditionalFormatting>"#,
+        );
+        let bold = r#"<dxf><font><b/></font></dxf>"#;
+        let dxfs = [GREEN, RED, bold].concat();
+        let mut cell_rows = String::new();
+        for r in 1..=10u32 {
+            let mut cs = Vec::new();
+            for c in 0..8u32 {
+                let addr = format!("{}{}", CellRef::column_name(c), r);
+                if (r + c) % 7 == 0 {
+                    cs.push(s(&addr, "say hi"));
+                } else if r == 4 && c == 4 {
+                    cs.push(n(&addr, 99.0));
+                } else if (r + c) % 5 != 0 {
+                    cs.push(n(&addr, if r == 2 && c == 1 { 10.0 } else { (r * 3 + c) as f64 }));
+                }
+            }
+            cell_rows.push_str(&row(r, &cs));
+        }
+        let doc = book(&cell_rows, &cf_xml, "", &dxfs);
+        let indexed_rules = Rules::read(&doc, 0, None);
+        assert!(indexed_rules.indexed, "18 rules must activate spatial index");
+
+        // Compare every cell in 12x10 (plus outside bounds at Z99) against a forced non-indexed copy.
+        let mut linear_rules = Rules::read(&doc, 0, None);
+        linear_rules.indexed = false;
+        let mut b_idx = indexed_rules.book(&doc);
+        let mut b_lin = linear_rules.book(&doc);
+        for r in 0..12u32 {
+            for c in 0..10u32 {
+                let at = CellRef::new(r, c);
+                assert_eq!(
+                    indexed_rules.look_with_book(&doc, &mut b_idx, at),
+                    linear_rules.look_with_book(&doc, &mut b_lin, at),
+                    "indexed vs linear mismatch at {at}"
+                );
+            }
+        }
+        assert_eq!(indexed_rules.look_with_book(&doc, &mut b_idx, CellRef::new(98, 25)), None);
+        assert!(!indexed_rules.intersects_rect(100, 120, 0, 10));
+        assert!(indexed_rules.intersects_rect(0, 5, 0, 5));
     }
 }

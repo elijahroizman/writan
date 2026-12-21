@@ -76,8 +76,8 @@ impl Grid {
     fn point_at(&self, x: f64, y: f64) -> AnchorPoint {
         let x = if x.is_finite() { x.max(0.0) } else { 0.0 };
         let y = if y.is_finite() { y.max(0.0) } else { 0.0 };
-        let (col, cx) = locate(&self.col_x, self.default_width, x);
-        let (row, ry) = locate(&self.row_y, self.default_height, y);
+        let (col, cx) = self.col_axis.locate(x);
+        let (row, ry) = self.row_axis.locate(y);
         AnchorPoint { col, col_off: ((x - cx).max(0.0) * EMU_PX).round() as i64, row, row_off: ((y - ry).max(0.0) * EMU_PX).round() as i64 }
     }
 
@@ -95,22 +95,6 @@ impl Grid {
         };
         (x0, y0, (x1 - x0).max(8.0), (y1 - y0).max(8.0))
     }
-}
-
-/// The index and start of the slot holding `v`, in starts `edges` (extended by `default`).
-fn locate(edges: &[f64], default: f64, v: f64) -> (u32, f64) {
-    if !v.is_finite() || v <= 0.0 {
-        return (0, 0.0);
-    }
-    let last = edges.len().saturating_sub(1);
-    let end = edges.get(last).copied().unwrap_or(0.0);
-    if v >= end && default > 0.0 {
-        let extra = ((v - end) / default).floor();
-        let col = (last as u32).saturating_add(extra.min(u32::MAX as f64) as u32);
-        return (col, end + extra * default);
-    }
-    let i = edges.partition_point(|&e| e <= v).saturating_sub(1);
-    (i as u32, edges.get(i).copied().unwrap_or(0.0))
 }
 
 /// A picture as the app draws it: its box in grid pixels and the part its image is in.

@@ -8,11 +8,15 @@
 //! [`StyleSheet::add_dxf`] does the same for the differential formats conditional formatting
 //! applies.
 
+use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
+
 use office_core::drawing::Color;
 use office_core::formats::xlsx::{read_color, write_color};
 use office_core::opc::{content_types::types, rels::kind, Package};
 use office_core::units::parse_bool;
 use office_core::xml::{ns, Element, Node, XmlDoc};
+use office_engine::{FxBuildHasher, FxHashMap, FxHasher};
 use serde::{Deserialize, Serialize};
 
 use crate::numfmt::builtin;
@@ -44,7 +48,7 @@ pub struct Font {
     pub scheme: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fill {
     /// `none`, `solid`, `gray125`, `darkGrid`… A gradient fill reads as `none`.
@@ -55,7 +59,7 @@ pub struct Fill {
     pub bg: Option<Color>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BorderSide {
     /// `thin`, `medium`, `thick`, `dashed`, `double`… `None` is no line.
@@ -65,7 +69,7 @@ pub struct BorderSide {
     pub color: Option<Color>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Border {
     #[serde(default)]
@@ -80,7 +84,7 @@ pub struct Border {
     pub diagonal: BorderSide,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Alignment {
     /// `left`, `center`, `right`, `fill`, `justify`, `centerContinuous`, `distributed`.
@@ -139,7 +143,7 @@ impl Default for CellFormat {
 }
 
 /// One `cellXfs` entry: indexes into the lists, and its own alignment and protection.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Xf {
     num_fmt: u32,
     font: usize,
@@ -148,6 +152,127 @@ struct Xf {
     alignment: Alignment,
     locked: bool,
     hidden: bool,
+}
+
+/// Below this many entries, linear scan is faster and avoids hash-map allocation on tiny sheets.
+const INDEX_THRESHOLD: usize = 8;
+
+#[derive(Clone, Debug)]
+enum IndexSlot {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+/// Lazy hash-bucket deduplication index over a companion `Vec<T>`.
+/// Stores only 64-bit hashes and `usize` indices (never cloning keys) while checking exact
+/// equality against the companion slice so results match `items.iter().position(|x| x == item)`.
+#[derive(Clone, Debug, Default)]
+struct DedupIndex {
+    buckets: FxHashMap<u64, IndexSlot>,
+    built: bool,
+}
+
+impl DedupIndex {
+    fn ensure_built<T: PartialEq>(&mut self, items: &[T], hash_of: fn(&T) -> Option<u64>) {
+        if self.built || items.len() < INDEX_THRESHOLD {
+            return;
+        }
+        self.buckets = FxHashMap::with_capacity_and_hasher(items.len(), FxBuildHasher);
+        for (i, item) in items.iter().enumerate() {
+            let Some(h) = hash_of(item) else { continue };
+            self.insert_unique(items, h, i);
+        }
+        self.built = true;
+    }
+
+    fn insert_unique<T: PartialEq>(&mut self, items: &[T], h: u64, idx: usize) {
+        match self.buckets.get_mut(&h) {
+            None => {
+                self.buckets.insert(h, IndexSlot::One(idx));
+            }
+            Some(IndexSlot::One(prev)) => {
+                if items[*prev] == items[idx] {
+                    return;
+                }
+                let prev_idx = *prev;
+                self.buckets.insert(h, IndexSlot::Many(vec![prev_idx, idx]));
+            }
+            Some(IndexSlot::Many(list)) => {
+                if list.iter().any(|&p| items[p] == items[idx]) {
+                    return;
+                }
+                list.push(idx);
+            }
+        }
+    }
+
+    fn find<T: PartialEq>(&self, items: &[T], item: &T, hash: Option<u64>) -> Option<usize> {
+        if !self.built {
+            return items.iter().position(|x| x == item);
+        }
+        let h = hash?;
+        match self.buckets.get(&h)? {
+            IndexSlot::One(i) => (&items[*i] == item).then_some(*i),
+            IndexSlot::Many(list) => list.iter().copied().find(|&i| &items[i] == item),
+        }
+    }
+
+    fn record_new<T: PartialEq>(&mut self, items: &[T], hash_of: fn(&T) -> Option<u64>, new_hash: Option<u64>, new_idx: usize) {
+        if self.built {
+            if let Some(h) = new_hash {
+                self.insert_unique(items, h, new_idx);
+            }
+        } else if items.len() >= INDEX_THRESHOLD {
+            self.ensure_built(items, hash_of);
+        }
+    }
+}
+
+fn fx_hash<T: Hash>(value: &T) -> Option<u64> {
+    let mut h = FxHasher::default();
+    value.hash(&mut h);
+    Some(h.finish())
+}
+
+fn hash_str(s: &str) -> u64 {
+    let mut h = FxHasher::default();
+    s.hash(&mut h);
+    h.finish()
+}
+
+fn hash_font(f: &Font) -> Option<u64> {
+    let size_bits = match f.size {
+        None => None,
+        Some(s) if s.is_nan() => return None,
+        Some(0.0) => Some(0.0f64.to_bits()),
+        Some(s) => Some(s.to_bits()),
+    };
+    let mut h = FxHasher::default();
+    f.name.hash(&mut h);
+    size_bits.hash(&mut h);
+    f.bold.hash(&mut h);
+    f.italic.hash(&mut h);
+    f.underline.hash(&mut h);
+    f.strike.hash(&mut h);
+    f.color.hash(&mut h);
+    f.vert_align.hash(&mut h);
+    f.scheme.hash(&mut h);
+    Some(h.finish())
+}
+
+fn builtin_id(code: &str) -> Option<u32> {
+    static MAP: OnceLock<FxHashMap<&'static str, u32>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut m = FxHashMap::with_capacity_and_hasher(64, FxBuildHasher);
+        for i in 0..164 {
+            if let Some(c) = builtin(i) {
+                m.entry(c).or_insert(i);
+            }
+        }
+        m
+    })
+    .get(code)
+    .copied()
 }
 
 #[derive(Clone, Debug)]
@@ -161,6 +286,19 @@ pub struct StyleSheet {
     xfs: Vec<Xf>,
     /// Differential formats, which conditional formatting applies by index.
     dxfs: Vec<Dxf>,
+    /// Fast ID -> index map for custom number formats when `num_fmts.len() >= INDEX_THRESHOLD`.
+    num_fmt_by_id: FxHashMap<u32, usize>,
+    /// Fast code-hash -> index map for custom number formats (lazy, built on mutation at >= threshold).
+    num_fmt_by_code: DedupIndex,
+    max_num_fmt_id: u32,
+    font_index: DedupIndex,
+    fill_index: DedupIndex,
+    border_index: DedupIndex,
+    xf_index: DedupIndex,
+    dxf_index: DedupIndex,
+    /// Cached XML child counts per list (`numFmts`, `fonts`, `fills`, `borders`, `cellXfs`, `dxfs`)
+    /// so appending styles updates `count="..."` in O(1) instead of rescanning all children.
+    xml_counts: [Option<usize>; 6],
     /// Whether anything was added since reading.
     changed: bool,
 }
@@ -232,7 +370,7 @@ fn read_border(el: &Element) -> Border {
 }
 
 /// What a differential format changes: only what it sets, laid over a cell's own format.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Dxf {
     pub number_format: Option<String>,
     pub bold: Option<bool>,
@@ -285,30 +423,32 @@ impl Dxf {
 
 /// A `dxf` element, in the main namespace or (inline in an `x14:cfRule`) the 2009 one.
 pub fn read_dxf(el: &Element) -> Dxf {
-    let child = |e: &Element, local: &str| e.elements().find(|c| c.local == local).cloned();
+    fn child<'a>(e: &'a Element, local: &str) -> Option<&'a Element> {
+        e.elements().find(|c| c.local == local)
+    }
     let mut d = Dxf::default();
     if let Some(n) = child(el, "numFmt") {
         d.number_format = n.attr("formatCode").map(str::to_string);
     }
     if let Some(font) = child(el, "font") {
-        let on = |local: &str| child(&font, local).map(|e| e.attr("val").and_then(parse_bool).unwrap_or(true));
+        let on = |local: &str| child(font, local).map(|e| e.attr("val").and_then(parse_bool).unwrap_or(true));
         d.bold = on("b");
         d.italic = on("i");
         d.strike = on("strike");
-        d.underline = child(&font, "u").map(|u| Some(u.attr("val").unwrap_or("single").to_string()).filter(|v| v != "none"));
-        d.color = child(&font, "color").as_ref().and_then(read_color);
+        d.underline = child(font, "u").map(|u| Some(u.attr("val").unwrap_or("single").to_string()).filter(|v| v != "none"));
+        d.color = child(font, "color").and_then(read_color);
     }
-    if let Some(p) = child(el, "fill").and_then(|f| child(&f, "patternFill")) {
+    if let Some(p) = child(el, "fill").and_then(|f| child(f, "patternFill")) {
         if p.attr("patternType") != Some("none") {
-            d.fill = child(&p, "bgColor").as_ref().and_then(read_color).or_else(|| child(&p, "fgColor").as_ref().and_then(read_color));
+            d.fill = child(p, "bgColor").and_then(read_color).or_else(|| child(p, "fgColor").and_then(read_color));
         }
     }
     if let Some(b) = child(el, "border") {
         let side = |local: &str| {
-            child(&b, local)
+            child(b, local)
                 .map(|s| BorderSide {
                     style: s.attr("style").filter(|s| *s != "none").map(str::to_string),
-                    color: child(&s, "color").as_ref().and_then(read_color),
+                    color: child(s, "color").and_then(read_color),
                 })
                 .unwrap_or_default()
         };
@@ -523,20 +663,49 @@ impl StyleSheet {
     }
 
     pub fn parse(doc: XmlDoc) -> StyleSheet {
-        let root = &doc.root;
-        let list = |name: &str, item: &str| {
-            root.child(ns::X, name).map(|l| l.children_named(ns::X, item).cloned().collect::<Vec<_>>()).unwrap_or_default()
+        let (num_fmts, fonts, fills, borders, xfs, dxfs) = {
+            let root = &doc.root;
+            let num_fmts: Vec<(u32, String)> = root
+                .child(ns::X, "numFmts")
+                .into_iter()
+                .flat_map(|l| l.children_named(ns::X, "numFmt"))
+                .filter_map(|f| Some((f.attr("numFmtId")?.parse().ok()?, f.attr("formatCode")?.to_string())))
+                .collect();
+            let fonts = root.child(ns::X, "fonts").into_iter().flat_map(|l| l.children_named(ns::X, "font")).map(read_font).collect();
+            let fills = root.child(ns::X, "fills").into_iter().flat_map(|l| l.children_named(ns::X, "fill")).map(read_fill).collect();
+            let borders =
+                root.child(ns::X, "borders").into_iter().flat_map(|l| l.children_named(ns::X, "border")).map(read_border).collect();
+            let xfs = root.child(ns::X, "cellXfs").into_iter().flat_map(|l| l.children_named(ns::X, "xf")).map(read_xf).collect();
+            let dxfs = root.child(ns::X, "dxfs").into_iter().flat_map(|l| l.children_named(ns::X, "dxf")).map(read_dxf).collect();
+            (num_fmts, fonts, fills, borders, xfs, dxfs)
         };
-        let num_fmts = list("numFmts", "numFmt")
-            .iter()
-            .filter_map(|f| Some((f.attr("numFmtId")?.parse().ok()?, f.attr("formatCode")?.to_string())))
-            .collect();
-        let fonts = list("fonts", "font").iter().map(read_font).collect();
-        let fills = list("fills", "fill").iter().map(read_fill).collect();
-        let borders = list("borders", "border").iter().map(read_border).collect();
-        let xfs = list("cellXfs", "xf").iter().map(read_xf).collect();
-        let dxfs = list("dxfs", "dxf").iter().map(read_dxf).collect();
-        StyleSheet { num_fmts, fonts, fills, borders, xfs, dxfs, doc, changed: false }
+        let max_num_fmt_id = num_fmts.iter().map(|(id, _)| *id).max().unwrap_or(0);
+        let mut num_fmt_by_id = FxHashMap::default();
+        if num_fmts.len() >= INDEX_THRESHOLD {
+            num_fmt_by_id.reserve(num_fmts.len());
+            for (i, (id, _)) in num_fmts.iter().enumerate() {
+                num_fmt_by_id.entry(*id).or_insert(i);
+            }
+        }
+        StyleSheet {
+            num_fmts,
+            fonts,
+            fills,
+            borders,
+            xfs,
+            dxfs,
+            num_fmt_by_id,
+            num_fmt_by_code: DedupIndex::default(),
+            max_num_fmt_id,
+            font_index: DedupIndex::default(),
+            fill_index: DedupIndex::default(),
+            border_index: DedupIndex::default(),
+            xf_index: DedupIndex::default(),
+            dxf_index: DedupIndex::default(),
+            xml_counts: [None; 6],
+            doc,
+            changed: false,
+        }
     }
 
     /// The style sheet a new workbook gets: what the core writes for one, so indexes agree.
@@ -586,7 +755,12 @@ impl StyleSheet {
     }
 
     pub fn number_format(&self, id: u32) -> &str {
-        self.num_fmts.iter().find(|(i, _)| *i == id).map(|(_, c)| c.as_str()).or_else(|| builtin(id)).unwrap_or("General")
+        let custom = if !self.num_fmt_by_id.is_empty() {
+            self.num_fmt_by_id.get(&id).map(|&i| self.num_fmts[i].1.as_str())
+        } else {
+            self.num_fmts.iter().find(|(i, _)| *i == id).map(|(_, c)| c.as_str())
+        };
+        custom.or_else(|| builtin(id)).unwrap_or("General")
     }
 
     /// Differential format `index`, as conditional formatting refers to it.
@@ -596,7 +770,17 @@ impl StyleSheet {
 
     /// The index of a differential format that says `d`: one that already does, or a new one.
     pub fn add_dxf(&mut self, d: &Dxf) -> usize {
-        find_or_push(&mut self.dxfs, d, &mut self.doc.root, "dxfs", write_dxf, &mut self.changed)
+        find_or_push(
+            &mut self.dxfs,
+            &mut self.dxf_index,
+            d,
+            fx_hash,
+            &mut self.doc.root,
+            "dxfs",
+            &mut self.xml_counts[5],
+            write_dxf,
+            &mut self.changed,
+        )
     }
 
     /// How many differential formats there are.
@@ -621,33 +805,142 @@ impl StyleSheet {
     /// The style index for `format`: one that already says it, or a new one.
     pub fn add(&mut self, format: &CellFormat) -> u32 {
         let num_fmt = self.find_or_add_num_fmt(&format.number_format);
-        let font = find_or_push(&mut self.fonts, &format.font, &mut self.doc.root, "fonts", write_font, &mut self.changed);
-        let fill = find_or_push(&mut self.fills, &format.fill, &mut self.doc.root, "fills", write_fill, &mut self.changed);
-        let border = find_or_push(&mut self.borders, &format.border, &mut self.doc.root, "borders", write_border, &mut self.changed);
+        let font = find_or_push(
+            &mut self.fonts,
+            &mut self.font_index,
+            &format.font,
+            hash_font,
+            &mut self.doc.root,
+            "fonts",
+            &mut self.xml_counts[1],
+            write_font,
+            &mut self.changed,
+        );
+        let fill = find_or_push(
+            &mut self.fills,
+            &mut self.fill_index,
+            &format.fill,
+            fx_hash,
+            &mut self.doc.root,
+            "fills",
+            &mut self.xml_counts[2],
+            write_fill,
+            &mut self.changed,
+        );
+        let border = find_or_push(
+            &mut self.borders,
+            &mut self.border_index,
+            &format.border,
+            fx_hash,
+            &mut self.doc.root,
+            "borders",
+            &mut self.xml_counts[3],
+            write_border,
+            &mut self.changed,
+        );
         let xf = Xf { num_fmt, font, fill, border, alignment: format.alignment.clone(), locked: format.locked, hidden: format.hidden };
-        find_or_push(&mut self.xfs, &xf, &mut self.doc.root, "cellXfs", write_xf, &mut self.changed) as u32
+        find_or_push(
+            &mut self.xfs,
+            &mut self.xf_index,
+            &xf,
+            fx_hash,
+            &mut self.doc.root,
+            "cellXfs",
+            &mut self.xml_counts[4],
+            write_xf,
+            &mut self.changed,
+        ) as u32
     }
 
     fn find_or_add_num_fmt(&mut self, code: &str) -> u32 {
-        if let Some((id, _)) = self.num_fmts.iter().find(|(_, c)| c == code) {
+        self.ensure_num_fmt_code_index();
+        if self.num_fmt_by_code.built {
+            let h = hash_str(code);
+            if let Some(slot) = self.num_fmt_by_code.buckets.get(&h) {
+                match slot {
+                    IndexSlot::One(i) => {
+                        if self.num_fmts[*i].1 == code {
+                            return self.num_fmts[*i].0;
+                        }
+                    }
+                    IndexSlot::Many(list) => {
+                        if let Some(&i) = list.iter().find(|&&i| self.num_fmts[i].1 == code) {
+                            return self.num_fmts[i].0;
+                        }
+                    }
+                }
+            }
+        } else if let Some((id, _)) = self.num_fmts.iter().find(|(_, c)| c == code) {
             return *id;
         }
-        if let Some(id) = (0..164).find(|&i| builtin(i) == Some(code)) {
+        if let Some(id) = builtin_id(code) {
             return id;
         }
         // The workbook's own formats are numbered from 164.
-        let candidate = self.num_fmts.iter().filter_map(|(i, _)| i.checked_add(1)).max().unwrap_or(164).max(164);
-        let id = if self.num_fmts.iter().any(|(i, _)| *i == candidate) {
-            (164..=u32::MAX).find(|cand| !self.num_fmts.iter().any(|(i, _)| i == cand)).unwrap_or(u32::MAX)
+        let id = if self.max_num_fmt_id < u32::MAX {
+            self.max_num_fmt_id.max(163) + 1
         } else {
-            candidate
+            let candidate = self.num_fmts.iter().filter_map(|(i, _)| i.checked_add(1)).max().unwrap_or(164).max(164);
+            if self.num_fmts.iter().any(|(i, _)| *i == candidate) {
+                (164..=u32::MAX).find(|cand| !self.num_fmts.iter().any(|(i, _)| i == cand)).unwrap_or(u32::MAX)
+            } else {
+                candidate
+            }
         };
+        let new_idx = self.num_fmts.len();
         self.num_fmts.push((id, code.to_string()));
+        self.max_num_fmt_id = self.max_num_fmt_id.max(id);
+        if !self.num_fmt_by_id.is_empty() {
+            self.num_fmt_by_id.entry(id).or_insert(new_idx);
+        } else if self.num_fmts.len() >= INDEX_THRESHOLD {
+            self.num_fmt_by_id.reserve(self.num_fmts.len());
+            for (i, (existing_id, _)) in self.num_fmts.iter().enumerate() {
+                self.num_fmt_by_id.entry(*existing_id).or_insert(i);
+            }
+        }
+        if self.num_fmt_by_code.built {
+            self.insert_num_fmt_code(hash_str(code), new_idx);
+        } else if self.num_fmts.len() >= INDEX_THRESHOLD {
+            self.ensure_num_fmt_code_index();
+        }
         let list = list_mut(&mut self.doc.root, "numFmts");
         list.push(x("numFmt").with_attr("", "numFmtId", id.to_string()).with_attr("", "formatCode", code));
-        recount(list);
+        recount_cached(list, &mut self.xml_counts[0]);
         self.changed = true;
         id
+    }
+
+    fn ensure_num_fmt_code_index(&mut self) {
+        if self.num_fmt_by_code.built || self.num_fmts.len() < INDEX_THRESHOLD {
+            return;
+        }
+        self.num_fmt_by_code.buckets = FxHashMap::with_capacity_and_hasher(self.num_fmts.len(), FxBuildHasher);
+        for i in 0..self.num_fmts.len() {
+            let h = hash_str(&self.num_fmts[i].1);
+            self.insert_num_fmt_code(h, i);
+        }
+        self.num_fmt_by_code.built = true;
+    }
+
+    fn insert_num_fmt_code(&mut self, h: u64, idx: usize) {
+        match self.num_fmt_by_code.buckets.get_mut(&h) {
+            None => {
+                self.num_fmt_by_code.buckets.insert(h, IndexSlot::One(idx));
+            }
+            Some(IndexSlot::One(prev)) => {
+                if self.num_fmts[*prev].1 == self.num_fmts[idx].1 {
+                    return;
+                }
+                let prev_idx = *prev;
+                self.num_fmt_by_code.buckets.insert(h, IndexSlot::Many(vec![prev_idx, idx]));
+            }
+            Some(IndexSlot::Many(list)) => {
+                if list.iter().any(|&p| self.num_fmts[p].1 == self.num_fmts[idx].1) {
+                    return;
+                }
+                list.push(idx);
+            }
+        }
     }
 
     /// Writes the style sheet into `pkg` for the workbook, if anything was added to it.
@@ -671,28 +964,46 @@ fn list_mut<'a>(root: &'a mut Element, name: &str) -> &'a mut Element {
     root.child_mut(ns::X, name).unwrap()
 }
 
-fn recount(list: &mut Element) {
-    let n = list.elements().count();
+fn recount_cached(list: &mut Element, cached: &mut Option<usize>) {
+    let n = match cached {
+        Some(n) => {
+            *n += 1;
+            *n
+        }
+        None => {
+            let n = list.elements().count();
+            *cached = Some(n);
+            n
+        }
+    };
     list.set_attr("", "count", n.to_string());
 }
 
+#[allow(clippy::too_many_arguments)]
 fn find_or_push<T: PartialEq + Clone>(
     items: &mut Vec<T>,
+    index: &mut DedupIndex,
     item: &T,
+    hash_of: fn(&T) -> Option<u64>,
     root: &mut Element,
     list: &str,
+    xml_count: &mut Option<usize>,
     write: fn(&T) -> Element,
     changed: &mut bool,
 ) -> usize {
-    if let Some(i) = items.iter().position(|x| x == item) {
+    index.ensure_built(items, hash_of);
+    let h = if index.built { hash_of(item) } else { None };
+    if let Some(i) = index.find(items, item, h) {
         return i;
     }
+    let new_idx = items.len();
     items.push(item.clone());
+    index.record_new(items, hash_of, h, new_idx);
     let l = list_mut(root, list);
     l.children.push(Node::Element(write(item)));
-    recount(l);
+    recount_cached(l, xml_count);
     *changed = true;
-    items.len() - 1
+    new_idx
 }
 
 #[cfg(test)]
@@ -724,5 +1035,130 @@ mod tests {
         assert_eq!(again.format(2).number_format, "0%");
         assert_eq!(again.num_fmts, vec![(164, "\"$\"#,##0.00".to_string())], "0% is built in");
         assert_eq!(again.format(99), CellFormat::default());
+    }
+
+    #[test]
+    fn hash_dedup_matches_linear_ids_and_xml_round_trip() {
+        let mut s = StyleSheet::new_default();
+        let mut linear_xfs: Vec<CellFormat> = vec![s.format(0)];
+        let mut linear_dxfs: Vec<Dxf> = Vec::new();
+
+        // Build 60 distinct + repeated combinations of custom numFmts, fonts (including -0.0/0.0),
+        // fills, borders, alignments, and dxfs, well past INDEX_THRESHOLD.
+        let mut assigned = Vec::new();
+        for round in 0..3 {
+            for i in 0..60u32 {
+                let fmt = CellFormat {
+                    number_format: match i % 15 {
+                        0 => "General".into(),
+                        1 => "0.00%".into(),
+                        k => format!("0.{}0", "0".repeat(k as usize)),
+                    },
+                    font: Font {
+                        name: Some(if i % 3 == 0 { "Arial" } else { "Calibri" }.into()),
+                        size: Some(if i == 0 {
+                            -0.0
+                        } else if i == 1 {
+                            0.0
+                        } else {
+                            8.0 + (i % 12) as f64
+                        }),
+                        bold: i % 2 == 0,
+                        italic: i % 3 == 0,
+                        color: Some(Color::rgb(Rgb((i * 17) as u8, (i * 31) as u8, (i * 47) as u8))),
+                        ..Default::default()
+                    },
+                    fill: Fill {
+                        pattern: if i % 4 == 0 { "none" } else { "solid" }.into(),
+                        fg: (i % 4 != 0).then(|| Color::rgb(Rgb((i * 11) as u8, 0x80, 0xCC))),
+                        bg: None,
+                    },
+                    border: Border {
+                        bottom: BorderSide {
+                            style: (i % 5 == 0).then(|| "thin".into()),
+                            color: (i % 5 == 0).then(|| Color::rgb(Rgb(0x33, 0x33, 0x33))),
+                        },
+                        ..Default::default()
+                    },
+                    alignment: Alignment { horizontal: (i % 2 == 0).then(|| "right".into()), wrap: i % 7 == 0, ..Default::default() },
+                    locked: i % 6 != 0,
+                    hidden: i % 11 == 0,
+                };
+                let got = s.add(&fmt);
+                let expected = match linear_xfs.iter().position(|x| x == &fmt) {
+                    Some(idx) => idx as u32,
+                    None => {
+                        linear_xfs.push(fmt.clone());
+                        (linear_xfs.len() - 1) as u32
+                    }
+                };
+                assert_eq!(got, expected, "style index mismatch at round={round} i={i}");
+                if round == 0 {
+                    assigned.push((got, fmt));
+                }
+
+                let dxf =
+                    Dxf { bold: Some(i % 2 == 0), fill: Some(Color::rgb(Rgb((i * 13) as u8, (i * 7) as u8, 0x40))), ..Default::default() };
+                let got_dxf = s.add_dxf(&dxf);
+                let expected_dxf = match linear_dxfs.iter().position(|x| x == &dxf) {
+                    Some(idx) => idx,
+                    None => {
+                        linear_dxfs.push(dxf.clone());
+                        linear_dxfs.len() - 1
+                    }
+                };
+                assert_eq!(got_dxf, expected_dxf, "dxf index mismatch at round={round} i={i}");
+            }
+        }
+        assert!(s.xf_index.built && s.font_index.built && s.fill_index.built && s.dxf_index.built);
+        assert!(s.num_fmt_by_code.built && !s.num_fmt_by_id.is_empty());
+
+        // Verify XML count attributes and full parse round-trip.
+        let bytes = s.doc.to_bytes();
+        let reparsed = StyleSheet::parse(office_core::xml::parse(&bytes).unwrap());
+        assert_eq!(reparsed.len(), linear_xfs.len());
+        assert_eq!(reparsed.dxf_count(), linear_dxfs.len());
+        for (idx, fmt) in &assigned {
+            // Note: read_font filters size <= 0.0 to None, so compare against s.format(*idx) for size > 0.
+            if fmt.font.size.is_some_and(|sz| sz > 0.0) {
+                assert_eq!(reparsed.format(*idx), *fmt, "round-trip mismatch at style {idx}");
+            }
+        }
+        for (idx, dxf) in linear_dxfs.iter().enumerate() {
+            assert_eq!(reparsed.dxf(idx), Some(dxf));
+        }
+
+        // NaN font size never falsely deduplicates (matching PartialEq where NaN != NaN).
+        let nan_fmt = CellFormat { font: Font { size: Some(f64::NAN), ..Default::default() }, ..CellFormat::default() };
+        let a = s.add(&nan_fmt);
+        let b = s.add(&nan_fmt);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn hash_dedup_returns_first_match_when_xml_has_duplicates() {
+        let mut s = StyleSheet::new_default();
+        // Force 10 distinct fonts, then duplicate font #2 directly into the vec before building index.
+        let mut target = Font::default();
+        for i in 1..=10u32 {
+            let f = CellFormat {
+                font: Font { name: Some(format!("Font{i}")), size: Some(10.0 + i as f64), ..Default::default() },
+                ..CellFormat::default()
+            };
+            if i == 2 {
+                target = f.font.clone();
+            }
+            s.add(&f);
+        }
+        let xml = s.doc.to_bytes();
+        // Inject a duplicate of Font2 at the end of <fonts> and parse fresh.
+        let mut parsed_doc = office_core::xml::parse(&xml).unwrap();
+        parsed_doc.root.child_mut(ns::X, "fonts").unwrap().children.push(Node::Element(write_font(&target)));
+        let mut s2 = StyleSheet::parse(parsed_doc);
+        let first_idx = s2.fonts.iter().position(|f| f == &target).unwrap();
+        let last_idx = s2.fonts.iter().rposition(|f| f == &target).unwrap();
+        assert_ne!(first_idx, last_idx);
+        let added = s2.add(&CellFormat { font: target, ..CellFormat::default() });
+        assert_eq!(s2.xfs[added as usize].font, first_idx, "must return first matching font index");
     }
 }
