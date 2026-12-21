@@ -262,6 +262,14 @@ export const active = (page) => page.evaluate(() => window.__workspace.useWorksp
 /** Visible text of the app's own dialog, or null. */
 export const dialogText = (page) => page.evaluate(() => document.querySelector('.dialog, [role=dialog], [role=alertdialog]')?.textContent ?? null)
 
+/** Answers the question for the person's name, which the first click that needs it asks; nothing if they've given one. */
+export async function giveName(page, name) {
+  const ask = page.getByRole('dialog', { name: 'What’s your name?' })
+  if (!(await ask.count())) return
+  await ask.getByLabel('Your name').fill(name)
+  await ask.getByRole('button', { name: 'Continue' }).click()
+}
+
 export async function start(page) {
   await page.goto(BASE)
   await page.waitForFunction(() => window.__workspace, null, { timeout: 15000 })

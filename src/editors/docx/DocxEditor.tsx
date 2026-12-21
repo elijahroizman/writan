@@ -93,7 +93,8 @@ import { useShared } from '../../collab/useShared'
 import { useCollab } from '../../collab/state'
 import { followSharedEdits } from '../../lib/partHistory'
 import { CommentPeek, CommentStore, CommentsSection } from './Comments'
-import { TrackedChanges, trackAuthor } from './TrackedChanges'
+import { askName, personName, useName } from '../../state/name'
+import { TrackedChanges, TRACKING_NEEDS_NAME } from './TrackedChanges'
 import './docx.css'
 
 // The link popover; the page view shows it beside the pages.
@@ -142,8 +143,7 @@ export default function DocxTab({ tab, active }: EditorProps) {
           editor.refresh()
         }
         useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
-        const author = trackAuthor()
-        if (author) editor.setAuthor(author)
+        if (personName()) editor.setAuthor(personName())
         documentReady(tab.id)
       }}
       onError={() => documentFailed(tab.id, 'parse')}
@@ -158,6 +158,28 @@ export default function DocxTab({ tab, active }: EditorProps) {
   )
 }
 
+/** Whether they'd rather not give a name for tracked changes: then opening another tracked document doesn't ask again until Writan restarts. */
+let declinedName = false
+
+/** Signs tracked changes with the person's name, following it as it changes, and asks for it once if changes are being tracked and there's none. */
+function useTrackedName(editor: WordEngine | null, active: boolean) {
+  const name = useName((s) => s.name)
+  const tracking = useWordSelector((e) => e.state.tracking, false)
+  // What onReady signed with; setting it again would lay a large document out in full early.
+  const signed = useRef<{ editor: WordEngine; name: string }>(null)
+  useEffect(() => {
+    if (!editor) return
+    if (signed.current?.editor === editor && signed.current.name !== name) editor.setAuthor(name)
+    signed.current = { editor, name }
+  }, [editor, name])
+  useEffect(() => {
+    if (!active || !tracking || name || declinedName) return
+    void askName(TRACKING_NEEDS_NAME).then((given) => {
+      if (!given) declinedName = true
+    })
+  }, [active, tracking, name])
+}
+
 function DocxWorkbench({
   tab,
   active,
@@ -167,6 +189,7 @@ function DocxWorkbench({
 }: EditorProps & { comments: CommentStore; commentsChanged: React.MutableRefObject<boolean>; hostFor: (engine: WordEngine) => CommentEditor }) {
   const editor = useDocxEditor()
   useShared(tab.id, editor)
+  useTrackedName(editor, active)
   // While shared, each change someone else makes is noted as theirs, for who changed a paragraph.
   const shared = useCollab((s) => !!s[tab.id])
   useEffect(() => {
@@ -351,7 +374,7 @@ function DocxWorkbench({
           'docx.track-changes': () => {
             const ed = editorRef.current
             if (!ed) return false
-            ed.setTracking(!ed.state.tracking, trackAuthor())
+            ed.setTracking(!ed.state.tracking, personName())
           },
           'docx.markup': () => {
             const ed = editorRef.current

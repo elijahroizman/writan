@@ -5,7 +5,7 @@
 // through:
 //   cd src-tauri && cargo run --example collab_relay -- --port 47812
 // SHOTS=dir saves screenshots.
-import { launch, start, check, done } from './harness.mjs'
+import { launch, start, check, done, giveName } from './harness.mjs'
 
 const shots = process.env.SHOTS
 const a = await launch({ tauri: false })
@@ -20,10 +20,10 @@ const bodyText = (page) => page.locator('.docx-pages').innerText()
 async function shareActive(page, name) {
   await page.getByRole('button', { name: 'Share on your network' }).click()
   const panel = page.getByRole('dialog', { name: 'Share on your network' })
-  await panel.getByLabel('Your name').fill(name)
   // A document that isn't saved is saved first: the button says so.
   await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
-  const invite = page.getByLabel('Invite link')
+  await giveName(page, name)
+  const invite = page.getByLabel('Invite link', { exact: true })
   await invite.waitFor()
   await page.waitForFunction(() => document.querySelector('.share-panel h2')?.textContent === 'Shared on your network')
   return invite.inputValue()
@@ -34,8 +34,8 @@ async function joinFrom(page, invite, name) {
   await page.getByRole('button', { name: 'Join a shared document…' }).click()
   const dialog = page.getByRole('dialog', { name: 'Join a shared document' })
   await dialog.getByLabel('Code or link').fill(invite)
-  await dialog.getByLabel('Your name').fill(name)
   await dialog.getByRole('button', { name: 'Join' }).click()
+  await giveName(page, name)
   await dialog.waitFor({ state: 'detached' })
 }
 
@@ -68,6 +68,18 @@ try {
   check('the guest opens what the host had typed', (await bodyText(b.page)).includes('Hello from Ada.'))
   await a.page.waitForFunction(() => document.querySelector('.share-faces .share-avatar'))
   check('the host sees the guest arrive', (await a.page.locator('.share-faces .share-avatar').count()) === 1)
+
+  // A name changed in Settings shows to the others straight away.
+  const people = (page) => page.evaluate(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId].peers.map((p) => p.name).join())
+  await a.page.keyboard.press(process.platform === 'darwin' ? 'Meta+,' : 'Control+,')
+  const name = a.page.getByRole('textbox', { name: 'Your name' })
+  for (const to of ['Ada B.', 'Ada']) {
+    await name.fill(to)
+    await name.press('Enter')
+    await b.page.waitForTimeout(300)
+    check(`the guest sees the host as ${to}`, (await people(b.page)) === to, await people(b.page))
+  }
+  await a.page.keyboard.press('Escape')
 
   // The guest types at the end of the second paragraph; the host at the end of the first.
   await b.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })

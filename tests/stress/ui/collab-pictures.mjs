@@ -4,7 +4,7 @@
 // Needs the standalone relay running on the default port, which the browser version shares
 // through:
 //   cd src-tauri && cargo run --example collab_relay -- --port 47812
-import { launch, start, check, done } from './harness.mjs'
+import { launch, start, check, done, giveName } from './harness.mjs'
 
 const a = await launch({ tauri: false })
 const b = await launch({ tauri: false })
@@ -33,17 +33,17 @@ try {
   await a.page.keyboard.type('A photo:')
   await a.page.getByRole('button', { name: 'Share on your network' }).click()
   const panel = a.page.getByRole('dialog', { name: 'Share on your network' })
-  await panel.getByLabel('Your name').fill('Ada')
   await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
-  const invite = await a.page.getByLabel('Invite link').inputValue()
+  await giveName(a.page, 'Ada')
+  const invite = await a.page.getByLabel('Invite link', { exact: true }).inputValue()
   await a.page.keyboard.press('Escape')
 
   await b.page.getByRole('tab', { name: 'Home' }).click()
   await b.page.getByRole('button', { name: 'Join a shared document…' }).click()
   const dialog = b.page.getByRole('dialog', { name: 'Join a shared document' })
   await dialog.getByLabel('Code or link').fill(invite)
-  await dialog.getByLabel('Your name').fill('Bo')
   await dialog.getByRole('button', { name: 'Join' }).click()
+  await giveName(b.page, 'Bo')
   await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('A photo:'))
 
   // A 12-megapixel photo, as a phone takes it: noise, so it doesn't compress to nothing.

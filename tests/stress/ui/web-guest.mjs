@@ -10,7 +10,7 @@
 //
 // SHOTS=dir saves cropped screenshots.
 import { createServer } from 'node:net'
-import { launch, start, check, done } from './harness.mjs'
+import { launch, start, check, done, giveName } from './harness.mjs'
 
 const WEB = process.env.WEB_URL ?? 'http://localhost:4311/'
 const shots = process.env.SHOTS
@@ -47,9 +47,9 @@ await b.context.route('https://us.i.posthog.com/**', async (route) => {
 async function shareActive(page, name) {
   await page.getByRole('button', { name: 'Share on your network' }).click()
   const panel = page.getByRole('dialog', { name: 'Share on your network' })
-  await panel.getByLabel('Your name').fill(name)
   await panel.getByRole('button', { name: /^(Save and )?Share$/ }).click()
-  const invite = page.getByLabel('Invite link')
+  await giveName(page, name)
+  const invite = page.getByLabel('Invite link', { exact: true })
   await invite.waitFor()
   const link = await invite.inputValue()
   await page.keyboard.press('Escape')
@@ -164,6 +164,15 @@ try {
   await b.page.keyboard.type(' Bo after reconnecting.')
   await a.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Bo after reconnecting.'))
   check('both ways still edit after reconnecting', (await docText(a.page)) === (await docText(b.page)))
+  // Tracked changes carry the name each person gave, the guest's from the onboarding.
+  await a.page.getByRole('switch', { name: 'Track changes' }).click()
+  await b.page.waitForFunction(() => window.__docxEditor.state.tracking)
+  await b.page.keyboard.type(' Tracked by Bo.')
+  await a.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Tracked by Bo.'))
+  const signed = await a.page.evaluate(() => window.__docxEditor.revisions().map((r) => [r.author, r.text.trim()]))
+  check('a guest’s tracked change is signed with their name', signed.some(([author, text]) => author === 'Bo' && text === 'Tracked by Bo.'), JSON.stringify(signed))
+  await a.page.getByRole('switch', { name: 'Track changes' }).click()
+  await b.page.waitForFunction(() => !window.__docxEditor.state.tracking)
   await b.page.waitForFunction(() => document.querySelector('.share-faces .share-avatar'))
   check('the guest sees who’s here', (await b.page.locator('.share-faces .share-avatar').count()) >= 1)
   if (shots) await b.page.screenshot({ path: `${shots}/word.png`, clip: { x: 0, y: 0, width: 1280, height: 560 } })

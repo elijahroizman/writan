@@ -1,15 +1,13 @@
 import { Check, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { displayName } from '../../collab/state'
-import { Button, Hint, IconButton, Switch, TextField } from '../../components/ui'
+import { useState } from 'react'
+import { Button, Hint, IconButton, LinkButton, Switch } from '../../components/ui'
 import { BlockRow, Count } from '../blocks'
 import type { Revision } from '../../engine/word/engine'
 import { useDocxEditor, useWordSelector } from '../../engine/word/react'
-import { authorName } from './Comments'
+import { askName, personName, useName } from '../../state/name'
 
 const NONE: Revision[] = []
 const SHOWN = 50
-const NAME_KEY = 'workspace.authorName'
 
 const LABEL: Record<Revision['kind'], string> = {
   insertion: 'Inserted',
@@ -21,10 +19,7 @@ const LABEL: Record<Revision['kind'], string> = {
   row: 'Table row',
 }
 
-/** The name tracked changes are made under: the one comments use, else the one others see when sharing. */
-export function trackAuthor(): string {
-  return authorName() || displayName()
-}
+export const TRACKING_NEEDS_NAME = 'Your tracked changes are signed with it.'
 
 /**
  * Track changes: recording edits as tracked changes (the document's setting), showing them
@@ -35,12 +30,9 @@ export function TrackedChanges() {
   const changes = useWordSelector((e) => e.revisions(), NONE)
   const tracking = useWordSelector((e) => e.state.tracking, false)
   const markup = useWordSelector((e) => e.state.markup, true)
-  const [name, setName] = useState(trackAuthor)
+  const name = useName((s) => s.name)
   const [shown, setShown] = useState(SHOWN)
   const [unpaired, setUnpaired] = useState<Revision>()
-  useEffect(() => {
-    if (editor && name.trim()) editor.setAuthor(name.trim())
-  }, [editor, name])
   if (!editor) return null
   const resolve = (accept: boolean, index?: number) => {
     setUnpaired(undefined)
@@ -56,19 +48,13 @@ export function TrackedChanges() {
   }
   return (
     <>
-      <BlockRow end={<Switch label="Track changes" checked={tracking} onChange={(on) => editor.setTracking(on, name.trim())} />}>
+      <BlockRow end={<Switch label="Track changes" checked={tracking} onChange={(on) => editor.setTracking(on, personName())} />}>
         Track changes <Count n={changes.length} />
       </BlockRow>
-      {tracking && !trackAuthor() && (
-        <TextField
-          value={name}
-          placeholder="Your name"
-          aria-label="Your name for tracked changes"
-          onChange={(e) => {
-            setName(e.currentTarget.value)
-            if (e.currentTarget.value.trim()) localStorage.setItem(NAME_KEY, e.currentTarget.value.trim())
-          }}
-        />
+      {tracking && !name && (
+        <Hint>
+          Your changes are signed “Author”. <LinkButton onClick={() => void askName(TRACKING_NEEDS_NAME)}>Add your name</LinkButton>
+        </Hint>
       )}
       {changes.length > 0 && (
         <>
