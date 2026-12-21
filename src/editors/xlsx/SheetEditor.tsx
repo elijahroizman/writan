@@ -8,6 +8,7 @@ import {
   Baseline,
   Grid2x2,
   PaintBucket,
+  Snowflake,
   ArrowDownToLine,
   ArrowLeftToLine,
   ArrowRightToLine,
@@ -558,6 +559,39 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       ],
     })
 
+  /** Freezes the first `rows` rows and `cols` columns, or says why that wouldn't work. */
+  const freeze = (rows: number, cols: number) => {
+    const sheet = engine.state.sheet
+    const box = gridRef.current?.querySelector('.sg-scroller')
+    const [r, c] = box ? engine.geometryOf(sheet).pinned(box.clientWidth, box.clientHeight, zoomRef.current, [rows, cols]) : [rows, cols]
+    if (r === rows && c === cols) return void run({ cmd: 'freeze', sheet, rows, cols })
+    const many = r !== rows ? `Rows 1 to ${rows}` : `Columns A to ${columnName(cols - 1)}`
+    void showDialog({
+      kind: 'info',
+      title: 'Too much to freeze',
+      message: `${many} don’t fit in the window with room to scroll the rest. Pick a cell nearer the top left of the sheet, zoom out, or make the window bigger.`,
+      buttons: [{ label: 'OK', value: 'ok', primary: true }],
+      cancelValue: 'ok',
+    })
+  }
+  /** As Excel does it: what's above and left of the selected cell. */
+  const freezeItem = (): MenuEntry => {
+    const { r0, c0 } = engine.range
+    return { label: r0 || c0 ? `Freeze panes at ${columnName(c0)}${r0 + 1}` : 'Freeze panes', disabled: !r0 && !c0, onSelect: () => freeze(r0, c0) }
+  }
+  const isFrozen = () => engine.geometryOf(engine.state.sheet).info.frozen.some(Boolean)
+  const freezeMenu = (x: number, y: number) =>
+    setMenu({
+      x,
+      y,
+      items: [
+        freezeItem(),
+        { label: 'Freeze top row', onSelect: () => freeze(1, 0) },
+        { label: 'Freeze first column', onSelect: () => freeze(0, 1) },
+        { label: 'Unfreeze panes', separatorBefore: true, disabled: !isFrozen(), onSelect: () => freeze(0, 0) },
+      ],
+    })
+
   const cellMenu = (x: number, y: number) => {
     const range = engine.range
     const sheet = engine.state.sheet
@@ -571,6 +605,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         { label: 'Delete rows', icon: <Minus size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'shiftRows', sheet, at: range.r0, n: -(range.r1 - range.r0 + 1) }) },
         { label: 'Delete columns', icon: <Minus size={14} />, onSelect: () => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -(range.c1 - range.c0 + 1) }) },
         { label: cell?.merged ? 'Unmerge' : 'Merge cells', icon: <Merge size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'merge', sheet, range }) },
+        ...(engine.state.csv ? [] : [isFrozen() ? { label: 'Unfreeze panes', icon: <Snowflake size={14} />, onSelect: () => freeze(0, 0) } : { ...freezeItem(), icon: <Snowflake size={14} /> }]),
         ...(engine.state.csv ? [] : [{ label: 'Insert chart…', icon: <ChartColumn size={14} />, separatorBefore: true, onSelect: () => setTimeout(() => chartTypeMenu(x, y)) }]),
         {
           label: 'History',
@@ -596,6 +631,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     editorHooks,
     chartMenu,
     chartTypeMenu,
+    freezeMenu,
     openSheet,
     sheetMenu,
     finishSheetRename,
@@ -612,6 +648,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     editorHooks,
     chartMenu,
     chartTypeMenu,
+    freezeMenu,
     openSheet,
     sheetMenu,
     finishSheetRename,
@@ -660,6 +697,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       onFormat: format,
       onRun: run,
       onOpenChartTypeMenu: (x: number, y: number) => actionsRef.current.chartTypeMenu(x, y),
+      onOpenFreezeMenu: (x: number, y: number) => actionsRef.current.freezeMenu(x, y),
       onOpenBordersMenu: (x: number, y: number) =>
         setMenu({
           x,
@@ -715,6 +753,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
             onFormat={stableInspector.onFormat}
             onRun={stableInspector.onRun}
             onOpenChartTypeMenu={stableInspector.onOpenChartTypeMenu}
+            onOpenFreezeMenu={stableInspector.onOpenFreezeMenu}
             onOpenBordersMenu={stableInspector.onOpenBordersMenu}
           />
         )
@@ -1005,6 +1044,7 @@ const SheetInspector = memo(function SheetInspector({
   onFormat,
   onRun,
   onOpenChartTypeMenu,
+  onOpenFreezeMenu,
   onOpenBordersMenu,
 }: {
   engine: SheetsEngine
@@ -1013,6 +1053,7 @@ const SheetInspector = memo(function SheetInspector({
   onFormat: (patch: Record<string, unknown>) => void
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
   onOpenChartTypeMenu: (x: number, y: number) => void
+  onOpenFreezeMenu: (x: number, y: number) => void
   onOpenBordersMenu: (x: number, y: number) => void
 }) {
   const csv = useEngineSelector(engine, (e) => e.state.csv, false)
@@ -1046,7 +1087,7 @@ const SheetInspector = memo(function SheetInspector({
         table: <TableSection engine={engine} onRun={onRun} />,
         conditional: <ConditionalSection engine={engine} onRun={onRun} />,
         validation: <ValidationSection engine={engine} onRun={onRun} />,
-        'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} />,
+        'rows-columns': <SheetGridSizeSection engine={engine} onRun={onRun} onOpenFreezeMenu={onOpenFreezeMenu} />,
         sheet: !csv && <SheetMetaSection engine={engine} onRun={onRun} />,
         check: <CheckSection doc={{ kind: 'xlsx', engine }} />,
         file: (
@@ -1217,17 +1258,19 @@ const CellAlignSection = memo(function CellAlignSection({
 const SheetGridSizeSection = memo(function SheetGridSizeSection({
   engine,
   onRun,
+  onOpenFreezeMenu,
 }: {
   engine: SheetsEngine
   onRun: (cmd: Record<string, unknown> & { cmd: string }) => unknown
+  onOpenFreezeMenu: (x: number, y: number) => void
 }) {
-  const { rows, cols } = useEngineSelector(
+  const { rows, cols, frozen, csv } = useEngineSelector(
     engine,
     (e) => {
       const info = e.geometryOf(e.state.sheet).info
-      return { rows: info.rows, cols: info.cols }
+      return { rows: info.rows, cols: info.cols, frozen: info.frozen.some(Boolean), csv: e.state.csv }
     },
-    { rows: 0, cols: 0 },
+    { rows: 0, cols: 0, frozen: false, csv: false },
   )
   return (
     <Section title="Rows and columns">
@@ -1237,6 +1280,19 @@ const SheetGridSizeSection = memo(function SheetGridSizeSection({
         <Act icon={<ArrowLeftToLine size={15} />} label="Column left" title="Insert column left" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c0, n: 1 })} />
         <Act icon={<ArrowRightToLine size={15} />} label="Column right" title="Insert column right" onClick={() => onRun({ cmd: 'shiftCols', sheet: engine.state.sheet, at: engine.range.c1 + 1, n: 1 })} />
         <DeleteLinesActs engine={engine} onRun={onRun} />
+      </ActGrid>
+      <ActGrid columns={1}>
+        <Act
+          icon={<Snowflake size={15} />}
+          label="Freeze panes"
+          active={frozen}
+          disabled={csv}
+          title={csv ? 'CSV files hold only cells. Save as an Excel workbook to freeze panes.' : 'Keep rows and columns in view as the rest scrolls'}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect()
+            onOpenFreezeMenu(r.left, r.bottom + 4)
+          }}
+        />
       </ActGrid>
       <div className="grid-2">
         <NumberField label="Rows" value={rows} min={1} max={1048576} onCommit={(nextRows) => onRun({ cmd: 'sheetSize', sheet: engine.state.sheet, rows: nextRows, cols: engine.geometryOf(engine.state.sheet).info.cols })} />

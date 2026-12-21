@@ -107,22 +107,106 @@
   overflow: hidden;
 }
 
-.sg-body.filling {
+.sg-body.filling,
+.sg-pins.filling .sg-pane {
   cursor: crosshair;
+}
+
+/* Frozen rows and columns: panes over the body that stick to its top and left edges. They share
+   its coordinates and scroll with it the other way. */
+.sg-space.frozen > .sg-body {
+  z-index: 0;
+}
+
+.sg-pins {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template: 100% / 100%;
+  pointer-events: none;
+}
+
+.sg-pins > * {
+  grid-area: 1 / 1;
+  place-self: start;
+  position: sticky;
+  margin: 22px 0 0 46px;
+  pointer-events: auto;
+}
+
+.sg-pins > .sg-colheads {
+  left: 46px;
+  z-index: 4;
+  margin-top: 0;
+}
+
+.sg-pins > .sg-rowheads {
+  top: 22px;
+  z-index: 4;
+  margin-left: 0;
+}
+
+.sg-pane {
+  z-index: 1;
+  background: #fff;
+  cursor: cell;
+}
+
+.sg-pane.top {
+  top: 22px;
+}
+
+.sg-pane.left {
+  left: 46px;
+}
+
+.sg-pane.topleft {
+  top: 22px;
+  left: 46px;
+  z-index: 2;
+}
+
+.sg-pane-clip {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+/* The line along a frozen edge. */
+.sg-pane::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 0 solid var(--fg-muted);
+  pointer-events: none;
+}
+
+.sg-pane.top::after,
+.sg-pane.topleft::after {
+  border-bottom-width: 1px;
+}
+
+.sg-pane.left::after,
+.sg-pane.topleft::after {
+  border-right-width: 1px;
 }
 
 /* Dark pages in dark mode (src/engine/pageColors.ts): the cells' own colors are mapped where
    they're drawn. Charts keep theirs, on their white. */
-.sg-body[data-page-colors] {
+.sg-body[data-page-colors],
+.sg-pane[data-page-colors] {
   background: var(--page);
 }
 
-.sg-body[data-page-colors] .sg-editor {
+.sg-body[data-page-colors] .sg-editor,
+.sg-pane[data-page-colors] .sg-editor {
   background: var(--page);
   color: var(--page-ink);
 }
 
-.sg-body[data-page-colors] .sg-fill-handle {
+.sg-body[data-page-colors] .sg-fill-handle,
+.sg-pane[data-page-colors] .sg-fill-handle {
   border-color: var(--page);
 }
 
