@@ -26,7 +26,6 @@
     "opener:allow-open-url",
     "opener:allow-default-urls",
     "opener:allow-reveal-item-in-dir",
-    "window-state:default",
     "updater:default",
     "process:allow-restart"
   ]
