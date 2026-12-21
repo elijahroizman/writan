@@ -149,6 +149,7 @@ pub struct WordView {
     pub(crate) styles: Styles,
     pub(crate) cache: Cache,
     pub(crate) specs: resolve::SpecCache,
+    pub(crate) story_cache: StoryCache,
     pub(crate) sections: Vec<SectionFlow>,
     pub(crate) pages: Vec<Page>,
     pub(crate) pagination_cache: paginate::PaginationCache,
@@ -174,12 +175,10 @@ pub struct WordView {
     pub(crate) revision: u64,
     /// Ranges of body text highlighted over the page: find's matches, comments' text.
     pub(crate) marks: Vec<Mark>,
-    /// Bumps whenever `marks` changes, to invalidate cached mark overlay rects.
+    /// Bumps whenever `marks` changes, to invalidate host-cached mark overlay rects.
     pub(crate) marks_version: u64,
     /// Bumps whenever pagination (`self.pages`) is recomputed.
     pub(crate) pagination_version: u64,
-    /// Cached overlay rects for body marks, keyed by `(revision, marks_version)`.
-    pub(crate) cached_mark_rects: Option<CachedMarkOverlay>,
     /// What changed in the body since the last layout (see [`Dirty`]).
     pub(crate) dirty: Dirty,
     /// What changed in the body since the spellchecker last acknowledged a check (see [`SpellDirty`]).
@@ -391,8 +390,146 @@ pub enum SpellDelta {
     Full { block_count: u32 },
 }
 
-type OverlayMarkRect = (usize, f64, f64, f64, f64, String, String);
-type CachedMarkOverlay = (u64, u64, Vec<OverlayMarkRect>);
+pub type OverlayMarkRect = (usize, f64, f64, f64, f64, String, String);
+
+const MAX_HEADER_STORY_CACHE: usize = 64;
+const MAX_NOTE_STORY_CACHE: usize = 512;
+
+/// Cached layout for a header or footer story at a specific width.
+pub(crate) struct CachedHeader {
+    pub(crate) height: f64,
+    /// Present only when the header or footer contains no dynamic page fields (`PAGE`, `NUMPAGES`,
+    /// `SECTIONPAGES`), so every page at the same width reuses the same `FlowLayout`.
+    pub(crate) static_flow: Option<std::sync::Arc<FlowLayout>>,
+    pub(crate) last_used: u64,
+}
+
+/// Cached layout and line/row spans for a footnote or endnote at a specific width.
+pub(crate) struct CachedNote {
+    pub(crate) flow: FlowLayout,
+    pub(crate) lines: Vec<(f64, f64)>,
+}
+
+impl CachedNote {
+    /// Where a stretch of the note from `from` that fits in `room` ends: after its last whole
+    /// line that fits, or `None` when not even its first line does. A cut always moves past
+    /// `from`, so a line or row with no height can't leave the note where it was.
+    pub(crate) fn cut(&self, from: f64, room: f64) -> Option<f64> {
+        if self.flow.height - from <= room + 0.01 {
+            return Some(self.flow.height);
+        }
+        let mut cut = None;
+        for (k, &(top, bottom)) in self.lines.iter().enumerate() {
+            if top < from - 0.01 {
+                continue;
+            }
+            if bottom - from > room + 0.01 {
+                break;
+            }
+            let end = self.lines.get(k + 1).map_or(self.flow.height, |l| l.0);
+            if end > from + 1e-6 {
+                cut = Some(end);
+            }
+        }
+        cut
+    }
+}
+
+/// Bounded persistent cache for header/footer heights & static flows and footnote/endnote flows.
+/// Cleared on fonts/styles/markup/full invalidations, invalidated per story/note on edit, and
+/// dropped automatically when the document closes.
+#[derive(Default)]
+pub(crate) struct StoryCache {
+    headers: HashMap<(usize, u64), CachedHeader>,
+    notes: HashMap<(usize, u64), (std::sync::Arc<CachedNote>, u64)>,
+    tick: u64,
+    #[cfg(test)]
+    pub(crate) header_misses: usize,
+    #[cfg(test)]
+    pub(crate) note_misses: usize,
+}
+
+impl StoryCache {
+    pub(crate) fn clear(&mut self) {
+        self.headers.clear();
+        self.notes.clear();
+    }
+
+    pub(crate) fn invalidate_header(&mut self, story: usize) {
+        self.headers.retain(|&(s, _), _| s != story);
+    }
+
+    pub(crate) fn invalidate_note(&mut self, note: usize) {
+        self.notes.retain(|&(n, _), _| n != note);
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn insert_header(&mut self, key: (usize, u64), height: f64, static_flow: Option<std::sync::Arc<FlowLayout>>) {
+        let tick = self.next_tick();
+        if self.headers.len() >= MAX_HEADER_STORY_CACHE && !self.headers.contains_key(&key) {
+            let mut ticks: Vec<u64> = self.headers.values().map(|e| e.last_used).collect();
+            ticks.sort_unstable();
+            let cutoff = ticks[ticks.len() / 2];
+            self.headers.retain(|_, e| e.last_used > cutoff);
+            if self.headers.len() >= MAX_HEADER_STORY_CACHE {
+                self.headers.clear();
+            }
+        }
+        self.headers.insert(key, CachedHeader { height, static_flow, last_used: tick });
+    }
+
+    fn insert_note(&mut self, key: (usize, u64), note: std::sync::Arc<CachedNote>) {
+        let tick = self.next_tick();
+        if self.notes.len() >= MAX_NOTE_STORY_CACHE && !self.notes.contains_key(&key) {
+            let mut ticks: Vec<u64> = self.notes.values().map(|(_, t)| *t).collect();
+            ticks.sort_unstable();
+            let cutoff = ticks[ticks.len() / 2];
+            self.notes.retain(|_, (_, t)| *t > cutoff);
+            if self.notes.len() >= MAX_NOTE_STORY_CACHE {
+                self.notes.clear();
+            }
+        }
+        self.notes.insert(key, (note, tick));
+    }
+}
+
+fn element_has_field(el: &office_core::xml::Element) -> bool {
+    if el.in_ns(ns::W) && matches!(el.local.as_str(), "fldSimple" | "fldChar" | "instrText") {
+        return true;
+    }
+    el.elements().any(element_has_field)
+}
+
+fn blocks_have_page_fields(blocks: &[Block]) -> bool {
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => {
+                for inline in &p.content {
+                    if let Inline::Raw { xml } = inline {
+                        if element_has_field(xml) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            Block::Table(t) => {
+                for row in &t.rows {
+                    for cell in &row.cells {
+                        if blocks_have_page_fields(&cell.blocks) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            Block::Raw { .. } => return true,
+        }
+    }
+    false
+}
 
 /// Cached single-paragraph mark rects, valid while pagination, paragraph layout, and position match.
 #[derive(Clone, Debug)]
@@ -545,6 +682,7 @@ impl WordView {
             styles: Styles::new(),
             cache: Cache::new(),
             specs: Default::default(),
+            story_cache: StoryCache::default(),
             sections: Vec::new(),
             pages: Vec::new(),
             pagination_cache: paginate::PaginationCache::default(),
@@ -563,7 +701,6 @@ impl WordView {
             marks: Vec::new(),
             marks_version: 0,
             pagination_version: 0,
-            cached_mark_rects: None,
             dirty: Dirty::Full,
             spell_dirty: SpellDirty::Full,
             unrecorded: false,
@@ -623,10 +760,20 @@ impl WordView {
     pub(crate) fn blocks_mut(&mut self, story: StoryId) -> &mut Vec<Block> {
         self.stale = true;
         self.revision += 1;
-        if story == StoryId::Body {
-            self.unrecorded = true;
-        } else {
-            self.pagination_cache.pages.clear();
+        match story {
+            StoryId::Body => {
+                self.unrecorded = true;
+            }
+            StoryId::Story(i) => {
+                self.pagination_cache.pages.clear();
+                self.pagination_cache.endnotes = None;
+                self.story_cache.invalidate_header(i);
+            }
+            StoryId::Note(i) => {
+                self.pagination_cache.pages.clear();
+                self.pagination_cache.endnotes = None;
+                self.story_cache.invalidate_note(i);
+            }
         }
         match story {
             StoryId::Body => match &mut self.doc.body {
@@ -687,9 +834,11 @@ impl WordView {
             _ => &[],
         };
         let dirty_snapshot = if self.unrecorded { Dirty::Full } else { self.dirty.clone() };
-        // Styles or lists may have changed, and with them what list a paragraph's style puts it in.
+        // Styles, markup visibility, page setup, or lists may have changed.
         if matches!(dirty_snapshot, Dirty::Full) {
             self.list_memo.clear();
+            self.story_cache.clear();
+            self.pagination_cache.endnotes = None;
         }
         let moved = !matches!(dirty_snapshot, Dirty::Clean | Dirty::Blocks { delta: 0, blocks_moved: false, .. });
         let skip_labels = if !self.labels_ready {
@@ -931,7 +1080,11 @@ impl WordView {
             } else {
                 None
             };
-            let (pages, cache) = paginate::paginate_incremental(self, host, dirty_hint.as_deref());
+            let body_dirty_span = match dirty {
+                Dirty::Blocks { first, end, delta, .. } => Some((first, end, delta)),
+                _ => None,
+            };
+            let (pages, cache) = paginate::paginate_incremental(self, host, dirty_hint.as_deref(), body_dirty_span);
             self.pages = pages;
             self.pagination_cache = cache;
             self.pagination_version += 1;
@@ -956,7 +1109,6 @@ impl WordView {
         self.marks.retain(|m| m.set != set);
         self.marks.extend(kept);
         self.marks_version += 1;
-        self.cached_mark_rects = None;
     }
 
     /// Incrementally updates marks in set `set`: drops marks whose top-level block falls in
@@ -1015,7 +1167,6 @@ impl WordView {
             .collect();
         self.marks.extend(kept);
         self.marks_version += 1;
-        self.cached_mark_rects = None;
     }
 
     /// Peeks what changed in the body since [`WordView::ack_spell_dirty`] was last called.
@@ -1148,7 +1299,9 @@ impl WordView {
         self.measure.clear();
         self.cache.clear();
         self.specs.clear();
+        self.story_cache.clear();
         self.pagination_cache.pages.clear();
+        self.pagination_cache.endnotes = None;
         self.dirty = Dirty::Full;
         self.stale = true;
     }
@@ -1166,45 +1319,104 @@ impl WordView {
         self.pages.iter().map(|p| (display::r(p.width), display::r(p.height))).collect()
     }
 
-    /// A header or footer laid out for a page (its fields show that page's number).
-    pub(crate) fn story_flow(&mut self, host: &mut dyn Measurer, story: usize, page: usize) -> Option<FlowLayout> {
-        let p = self.pages.get(page)?;
-        let width = (p.width - p.body_x - (p.width - p.body_x - emu_px(self.sections[p.section].section.text_width()))).max(24.0);
-        let width = emu_px(self.sections[p.section].section.text_width()).max(24.0).min(width.max(24.0));
-        let fields = PageFields { page: p.number, pages: self.pages.len() as u32 };
-        let blocks = word(&self.doc)?.headers.get(story)?.blocks.clone();
+    /// Cached height of a header or footer story at `width`, laid out once per `(story, width)`
+    /// and reused across body edits and repaginations.
+    pub(crate) fn story_height_cached(&mut self, host: &mut dyn Measurer, story: Option<usize>, width: f64) -> f64 {
+        let Some(i) = story else { return 0.0 };
+        let key = (i, width.to_bits());
+        let tick = self.story_cache.next_tick();
+        if let Some(entry) = self.story_cache.headers.get_mut(&key) {
+            entry.last_used = tick;
+            return entry.height;
+        }
+        #[cfg(test)]
+        {
+            self.story_cache.header_misses += 1;
+        }
+        let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
+        let Some(blocks) = word(doc).and_then(|wd| wd.headers.get(i)).map(|s| s.blocks.as_slice()) else {
+            return 0.0;
+        };
+        let dynamic = blocks_have_page_fields(blocks);
         let labels = HashMap::new();
-        let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
+        let mut ctx = Ctx { host, measure, styles };
         let mut r = WordResolver {
-            doc: &self.doc,
-            extras: &self.extras,
-            story: &blocks,
+            doc,
+            extras,
+            story: blocks,
             labels: &labels,
             label_prefix: &[],
-            fields: Some(fields),
+            fields: Some(PageFields { page: 1, pages: 1 }),
             note: None,
-            specs: &mut self.specs,
+            specs,
         };
-        Some(flow::layout(&mut ctx, &mut self.cache, &mut r, &blocks, &[], width))
+        let flow = flow::layout(&mut ctx, cache, &mut r, blocks, &[], width);
+        let height = flow.height;
+        let static_flow = (!dynamic).then(|| std::sync::Arc::new(flow));
+        self.story_cache.insert_header(key, height, static_flow);
+        height
     }
 
-    /// A footnote's or endnote's text laid out at `width`; its own mark shows its number.
-    pub(crate) fn note_flow(&mut self, host: &mut dyn Measurer, note: usize, width: f64) -> Option<FlowLayout> {
-        let n = word(&self.doc)?.notes.get(note)?;
-        let (blocks, id, kind) = (n.blocks.clone(), n.id.clone(), n.kind);
+    /// A header or footer laid out for a page (its fields show that page's number).
+    /// Static headers/footers (no page fields) reuse the cached `FlowLayout` across all pages.
+    pub(crate) fn story_flow(&mut self, host: &mut dyn Measurer, story: usize, page: usize) -> Option<std::sync::Arc<FlowLayout>> {
+        let p = self.pages.get(page)?;
+        let width = emu_px(self.sections[p.section].section.text_width()).max(24.0);
+        let fields = PageFields { page: p.number, pages: self.pages.len() as u32 };
+        let key = (story, width.to_bits());
+        let tick = self.story_cache.next_tick();
+        if let Some(entry) = self.story_cache.headers.get_mut(&key) {
+            entry.last_used = tick;
+            if let Some(ref flow) = entry.static_flow {
+                return Some(flow.clone());
+            }
+        }
+        let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
+        let blocks = word(doc)?.headers.get(story)?.blocks.as_slice();
+        let dynamic = blocks_have_page_fields(blocks);
         let labels = HashMap::new();
-        let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
+        let mut ctx = Ctx { host, measure, styles };
+        let mut r =
+            WordResolver { doc, extras, story: blocks, labels: &labels, label_prefix: &[], fields: Some(fields), note: None, specs };
+        let flow = std::sync::Arc::new(flow::layout(&mut ctx, cache, &mut r, blocks, &[], width));
+        if !dynamic {
+            self.story_cache.insert_header(key, flow.height, Some(flow.clone()));
+        }
+        Some(flow)
+    }
+
+    /// Cached layout and line spans for a footnote or endnote at `width`; its own mark shows its number.
+    pub(crate) fn note_cached(&mut self, host: &mut dyn Measurer, note: usize, width: f64) -> Option<std::sync::Arc<CachedNote>> {
+        let key = (note, width.to_bits());
+        let tick = self.story_cache.next_tick();
+        if let Some((cached, last_used)) = self.story_cache.notes.get_mut(&key) {
+            *last_used = tick;
+            return Some(cached.clone());
+        }
+        #[cfg(test)]
+        {
+            self.story_cache.note_misses += 1;
+        }
+        let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
+        let n = word(doc)?.notes.get(note)?;
+        let blocks = n.blocks.as_slice();
+        let labels = HashMap::new();
+        let mut ctx = Ctx { host, measure, styles };
         let mut r = WordResolver {
-            doc: &self.doc,
-            extras: &self.extras,
-            story: &blocks,
+            doc,
+            extras,
+            story: blocks,
             labels: &labels,
             label_prefix: &[],
             fields: None,
-            note: Some((&id, kind)),
-            specs: &mut self.specs,
+            note: Some((&n.id, n.kind)),
+            specs,
         };
-        Some(flow::layout(&mut ctx, &mut self.cache, &mut r, &blocks, &[], width))
+        let flow = flow::layout(&mut ctx, cache, &mut r, blocks, &[], width);
+        let lines = paginate::note_flow_lines(&flow);
+        let cached = std::sync::Arc::new(CachedNote { flow, lines });
+        self.story_cache.insert_note(key, cached.clone());
+        Some(cached)
     }
 
     /// Draws a page's footnotes at the bottom of its body area, under a short separator line.
@@ -1227,7 +1439,8 @@ impl WordView {
             return;
         }
         let width = self.note_width(p);
-        let flows: Vec<(NoteSlice, FlowLayout)> = notes.iter().filter_map(|&s| Some((s, self.note_flow(host, s.note, width)?))).collect();
+        let flows: Vec<(NoteSlice, std::sync::Arc<CachedNote>)> =
+            notes.iter().filter_map(|&s| Some((s, self.note_cached(host, s.note, width)?))).collect();
         let line_y = display::r(y - NOTE_SEPARATOR / 2.0);
         let line_w = if notes[0].top > 0.01 { width } else { (width / 3.0).min(192.0) };
         out.push(Item::Line {
@@ -1240,20 +1453,21 @@ impl WordView {
             dash: "solid",
         });
         let links = |_: &Path, _: u32| None;
-        for (slice, flow) in flows {
-            let blocks = word(&self.doc).and_then(|w| w.notes.get(slice.note)).map(|n| n.blocks.clone()).unwrap_or_default();
-            let mut objects = NoteObjects { blocks: &blocks };
-            let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
+        let WordView { doc, measure, styles, specs, .. } = self;
+        for (slice, cached) in flows {
+            let blocks = word(doc).and_then(|w| w.notes.get(slice.note)).map(|n| n.blocks.as_slice()).unwrap_or(&[]);
+            let mut objects = NoteObjects { blocks };
+            let mut ctx = Ctx { host, measure, styles };
             display::paint_flow(
                 &mut ctx,
-                &flow,
+                &cached.flow,
                 p.body_x,
                 y - slice.top,
                 (slice.top, slice.bottom),
                 &mut display::Sink { objects: &mut objects, links: &links, out },
             );
-            if !self.specs.hide_markup {
-                change_bars(&blocks, &flow, p.body_x - 12.0, y - slice.top, (slice.top, slice.bottom), out);
+            if !specs.hide_markup {
+                change_bars(blocks, &cached.flow, p.body_x - 12.0, y - slice.top, (slice.top, slice.bottom), out);
             }
             y += slice.bottom - slice.top;
         }
@@ -1373,8 +1587,20 @@ impl WordView {
         to_page(&self.pages, si, x, y)
     }
 
-    /// The caret and selection, as drawn on the pages.
-    pub fn overlay(&mut self, host: &mut dyn Measurer) -> Overlay {
+    /// Version token `(revision, marks_version)` for body marks, or `None` when no body marks exist
+    /// or the caret is inside a header, footer, or note.
+    pub fn marks_key(&self) -> Option<(u64, u64)> {
+        if self.story == StoryId::Body && !self.marks.is_empty() {
+            Some((self.revision, self.marks_version))
+        } else {
+            None
+        }
+    }
+
+    /// The caret, selection, picture frame, and paragraph focus band on the pages, without body
+    /// marks. Hosts fetch marks separately via [`Self::marks_in_pages`] when [`Self::marks_key`]
+    /// or the visible page window changes.
+    pub fn overlay_core(&mut self, host: &mut dyn Measurer) -> Overlay {
         self.layout(host);
         let mut out = Overlay::default();
         if let StoryId::Story(story) = self.story {
@@ -1386,11 +1612,7 @@ impl WordView {
         if let Some(img) = self.selected_image_box(host) {
             out.image = Some(img);
         }
-        // Borrow the parts apart: the document and layout to read, the measurer to use.
-        let revision = self.revision;
-        let marks_version = self.marks_version;
-        let pagination_version = self.pagination_version;
-        let WordView { doc, sections, pages, measure, styles, sel, marks, cached_mark_rects, .. } = self;
+        let WordView { doc, sections, pages, measure, styles, sel, .. } = self;
         let blocks: &[Block] = match &doc.body {
             Body::Flow { blocks } => blocks,
             _ => &[],
@@ -1429,58 +1651,6 @@ impl WordView {
         if !sel.is_collapsed() {
             rects_for(&mut ctx, &from, &to, false, &mut out.rects);
         }
-        if let Some((rev, mv, ref cached)) = *cached_mark_rects {
-            if rev == revision && mv == marks_version {
-                out.marks = cached.clone();
-            } else {
-                *cached_mark_rects = None;
-            }
-        }
-        if cached_mark_rects.is_none() && !marks.is_empty() {
-            let mut computed = Vec::with_capacity(marks.len());
-            let mut rects = Vec::new();
-            for mark in marks.iter_mut() {
-                if mark.from > mark.to || !mark_pos_valid(blocks, &mark.from) || !mark_pos_valid(blocks, &mark.to) {
-                    mark.cached = None;
-                    continue;
-                }
-                if mark.from.path == mark.to.path {
-                    let Some(si) = section_of(&mark.from.path) else { continue };
-                    let Some((pb, dx, dy)) = sections[si].flow.find(&mark.from.path) else { continue };
-                    let dx_bits = dx.to_bits();
-                    let y_bits = (pb.y + dy).to_bits();
-                    if let Some(ref c) = mark.cached {
-                        if c.pagination == pagination_version
-                            && c.dx_bits == dx_bits
-                            && c.y_bits == y_bits
-                            && std::sync::Weak::as_ptr(&c.layout) == std::sync::Arc::as_ptr(&pb.layout)
-                        {
-                            computed.extend(c.rects.iter().map(|&(p, x, y, w, h)| (p, x, y, w, h, mark.set.clone(), mark.id.clone())));
-                            continue;
-                        }
-                    }
-                    let mut m_rects = Vec::new();
-                    for (x, y, w, h) in display::selection_rects(&mut ctx, pb, dx, dy, mark.from.offset, mark.to.offset, false) {
-                        let (page, px, py) = to_page(pages, si, x, y);
-                        m_rects.push((page, px, py, w, h));
-                    }
-                    computed.extend(m_rects.iter().map(|&(p, x, y, w, h)| (p, x, y, w, h, mark.set.clone(), mark.id.clone())));
-                    mark.cached = Some(MarkRectCache {
-                        pagination: pagination_version,
-                        layout: std::sync::Arc::downgrade(&pb.layout),
-                        dx_bits,
-                        y_bits,
-                        rects: m_rects,
-                    });
-                } else {
-                    rects.clear();
-                    rects_for(&mut ctx, &mark.from, &mark.to, true, &mut rects);
-                    computed.extend(rects.iter().map(|&(p, x, y, w, h)| (p, x, y, w, h, mark.set.clone(), mark.id.clone())));
-                }
-            }
-            out.marks = computed.clone();
-            *cached_mark_rects = Some((revision, marks_version, computed));
-        }
         let len = pos::para(blocks, &sel.focus.path).map(text::len).unwrap_or(0);
         let mut lines = Vec::new();
         rects_for(&mut ctx, &Pos::new(sel.focus.path.clone(), 0), &Pos::new(sel.focus.path.clone(), len), true, &mut lines);
@@ -1514,6 +1684,134 @@ impl WordView {
         out
     }
 
+    /// Body mark rectangles intersecting pages `start_page..=end_page` (0-based).
+    pub fn marks_in_pages(&mut self, host: &mut dyn Measurer, start_page: usize, end_page: usize) -> Vec<OverlayMarkRect> {
+        self.layout(host);
+        if self.story != StoryId::Body
+            || self.marks.is_empty()
+            || self.pages.is_empty()
+            || start_page > end_page
+            || start_page >= self.pages.len()
+        {
+            return Vec::new();
+        }
+        let lo_page = start_page;
+        let hi_page = end_page.min(self.pages.len() - 1);
+        let full_doc = lo_page == 0 && hi_page + 1 >= self.pages.len();
+        let block_bounds = if full_doc {
+            None
+        } else {
+            let Some((b_min, b_max)) = self.page_block_range(lo_page, hi_page) else {
+                return Vec::new();
+            };
+            // Widen by 1 top-level block on each side so floating-point boundary epsilon cannot
+            // drop a mark at a page edge; emitted rects are still strictly filtered to lo_page..=hi_page.
+            Some((b_min.saturating_sub(1), b_max.saturating_add(1)))
+        };
+
+        let pagination_version = self.pagination_version;
+        let WordView { doc, sections, pages, measure, styles, marks, .. } = self;
+        let blocks: &[Block] = match &doc.body {
+            Body::Flow { blocks } => blocks,
+            _ => &[],
+        };
+        let section_of = |path: &Path| {
+            let b = *path.0.first()?;
+            let i = sections.partition_point(|s| s.last < b);
+            sections.get(i).filter(|s| b >= s.first).map(|_| i)
+        };
+        let mut ctx = Ctx { host, measure, styles };
+        let mut out = Vec::new();
+        let mut rects = Vec::new();
+        for mark in marks.iter_mut() {
+            let Some(&b_from) = mark.from.path.0.first() else { continue };
+            let Some(&b_to) = mark.to.path.0.first() else { continue };
+            if b_from > b_to {
+                mark.cached = None;
+                continue;
+            }
+            if let Some((min_b, max_b)) = block_bounds {
+                if b_to < min_b || b_from >= max_b {
+                    continue;
+                }
+            }
+            if mark.from > mark.to || !mark_pos_valid(blocks, &mark.from) || !mark_pos_valid(blocks, &mark.to) {
+                mark.cached = None;
+                continue;
+            }
+            if mark.from.path == mark.to.path {
+                let Some(si) = section_of(&mark.from.path) else { continue };
+                let Some((pb, dx, dy)) = sections[si].flow.find(&mark.from.path) else { continue };
+                let dx_bits = dx.to_bits();
+                let y_bits = (pb.y + dy).to_bits();
+                if let Some(ref c) = mark.cached {
+                    if c.pagination == pagination_version
+                        && c.dx_bits == dx_bits
+                        && c.y_bits == y_bits
+                        && std::sync::Weak::as_ptr(&c.layout) == std::sync::Arc::as_ptr(&pb.layout)
+                    {
+                        for &(p, x, y, w, h) in &c.rects {
+                            if p >= lo_page && p <= hi_page {
+                                out.push((p, x, y, w, h, mark.set.clone(), mark.id.clone()));
+                            }
+                        }
+                        continue;
+                    }
+                }
+                let mut m_rects = Vec::new();
+                for (x, y, w, h) in display::selection_rects(&mut ctx, pb, dx, dy, mark.from.offset, mark.to.offset, false) {
+                    let (page, px, py) = to_page(pages, si, x, y);
+                    m_rects.push((page, px, py, w, h));
+                }
+                for &(p, x, y, w, h) in &m_rects {
+                    if p >= lo_page && p <= hi_page {
+                        out.push((p, x, y, w, h, mark.set.clone(), mark.id.clone()));
+                    }
+                }
+                mark.cached = Some(MarkRectCache {
+                    pagination: pagination_version,
+                    layout: std::sync::Arc::downgrade(&pb.layout),
+                    dx_bits,
+                    y_bits,
+                    rects: m_rects,
+                });
+            } else {
+                rects.clear();
+                for path in pos::paras_between(blocks, &mark.from.path, &mark.to.path) {
+                    if let Some((min_b, max_b)) = block_bounds {
+                        if let Some(&b) = path.0.first() {
+                            if b < min_b || b >= max_b {
+                                continue;
+                            }
+                        }
+                    }
+                    let Some(si) = section_of(&path) else { continue };
+                    let Some((pb, dx, dy)) = sections[si].flow.find(&path) else { continue };
+                    let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
+                    let a = if path == mark.from.path { mark.from.offset } else { 0 };
+                    let b = if path == mark.to.path { mark.to.offset } else { len };
+                    for (x, y, w, h) in display::selection_rects(&mut ctx, pb, dx, dy, a, b, false) {
+                        let (page, px, py) = to_page(pages, si, x, y);
+                        if page >= lo_page && page <= hi_page {
+                            rects.push((page, px, py, w, h));
+                        }
+                    }
+                }
+                out.extend(rects.iter().map(|&(p, x, y, w, h)| (p, x, y, w, h, mark.set.clone(), mark.id.clone())));
+            }
+        }
+        out
+    }
+
+    /// The caret, selection, and all body marks, as drawn on the pages.
+    pub fn overlay(&mut self, host: &mut dyn Measurer) -> Overlay {
+        let mut out = self.overlay_core(host);
+        if self.story == StoryId::Body && !self.marks.is_empty() && !self.pages.is_empty() {
+            out.marks = self.marks_in_pages(host, 0, self.pages.len() - 1);
+        }
+        out
+    }
+
     /// The caret and selection in the header or footer being edited.
     /// The note at a point on a page, if one is painted there.
     pub fn note_at(&self, page: usize, y: f64) -> Option<usize> {
@@ -1531,7 +1829,8 @@ impl WordView {
             .flat_map(|(i, p)| note_places(p).into_iter().filter(|(s, _)| s.note == note).map(move |(s, oy)| (i, s, p.body_x, oy)))
             .collect();
         let Some(width) = self.pages.get(places.first().map_or(0, |p| p.0)).map(|p| self.note_width(p)) else { return out };
-        let Some(flow) = self.note_flow(host, note, width) else { return out };
+        let Some(cached) = self.note_cached(host, note, width) else { return out };
+        let flow = &cached.flow;
         let WordView { doc, measure, styles, sel, .. } = self;
         let blocks: &[Block] = word(doc).and_then(|w| w.notes.get(note)).map(|n| n.blocks.as_slice()).unwrap_or(&[]);
         let mut ctx = Ctx { host, measure, styles };
@@ -1633,9 +1932,9 @@ impl WordView {
             }
             StoryId::Note(note) => {
                 let (slice, oy) = note_places(&p).into_iter().find(|(s, _)| s.note == note)?;
-                let flow = self.note_flow(host, note, self.note_width(&p))?;
+                let cached = self.note_cached(host, note, self.note_width(&p))?;
                 let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
-                hit_flow(&mut ctx, &flow, x - p.body_x, (y - oy).clamp(slice.top, (slice.bottom - 0.01).max(slice.top)))
+                hit_flow(&mut ctx, &cached.flow, x - p.body_x, (y - oy).clamp(slice.top, (slice.bottom - 0.01).max(slice.top)))
             }
             StoryId::Story(story) => {
                 let flow = self.story_flow(host, story, page)?;
@@ -1648,7 +1947,7 @@ impl WordView {
 
     /// The page the caret is on.
     pub fn caret_page(&mut self, host: &mut dyn Measurer) -> usize {
-        self.overlay(host).caret.map(|c| c.0).or_else(|| self.selected_image_box(host).map(|b| b.0)).unwrap_or(0)
+        self.overlay_core(host).caret.map(|c| c.0).or_else(|| self.selected_image_box(host).map(|b| b.0)).unwrap_or(0)
     }
 
     /// Whether a page shows a header or footer of this kind.

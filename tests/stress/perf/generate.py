@@ -321,6 +321,143 @@ def build_comments_document(num_threads=300):
 with open(os.path.join(out, "comments-document.docx"), "wb") as f:
     f.write(build_comments_document())
 
+
+def build_annotated_report():
+    """A ~60-page Word report with headers (PAGE/NUMPAGES), footers, 25 footnotes, 25 endnotes,
+    80 comment threads, and repeated searchable terms for exercising windowed marks, cached
+    header/footer/note story flows, and endnote pagination reuse."""
+    W14 = "http://schemas.microsoft.com/office/word/2010/wordml"
+    MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+    MAIN_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    HDR_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"
+    FTR_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"
+    FN_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"
+    EN_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"
+    COMMENTS_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"
+    HDR_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"
+    FTR_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer"
+    FN_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes"
+    EN_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes"
+    COMMENTS_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments"
+
+    header_xml = (
+        f'{DECL}<w:hdr xmlns:w="{W}">'
+        '<w:p><w:r><w:t xml:space="preserve">Quarterly Operations Report — Page </w:t></w:r>'
+        '<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>'
+        '<w:r><w:t xml:space="preserve"> of </w:t></w:r>'
+        '<w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>60</w:t></w:r></w:fldSimple></w:p>'
+        '</w:hdr>'
+    )
+    footer_xml = (
+        f'{DECL}<w:ftr xmlns:w="{W}">'
+        '<w:p><w:r><w:t>Internal review copy — Finance and Operations Division</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>All quarterly review metrics verified against audited ledgers.</w:t></w:r></w:p>'
+        '</w:ftr>'
+    )
+
+    footnotes_xml = []
+    for k in range(1, 26):
+        footnotes_xml.append(
+            f'<w:footnote w:id="{k}">'
+            f'<w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> Footnote {k}: supplementary reconciliation detail covering regional variance and quarterly review adjustments across departments.</w:t></w:r></w:p>'
+            f'<w:p><w:r><w:t>Additional note {k} context documenting baseline assumptions for the forecast period.</w:t></w:r></w:p>'
+            '</w:footnote>'
+        )
+
+    endnotes_xml = []
+    for k in range(1, 26):
+        endnotes_xml.append(
+            f'<w:endnote w:id="{k}">'
+            f'<w:p><w:r><w:endnoteRef/></w:r><w:r><w:t xml:space="preserve"> Endnote {k}: archival source citation and methodology appendix reference for section {k * 2} of the quarterly review report.</w:t></w:r></w:p>'
+            f'<w:p><w:r><w:t>Extended citation {k} details covering audit trail verification, sampling intervals, and cross-period normalization.</w:t></w:r></w:p>'
+            f'<w:p><w:r><w:t>Follow-up methodology clause {k} confirming consistency across reporting units.</w:t></w:r></w:p>'
+            '</w:endnote>'
+        )
+
+    body_paras = []
+    comments_xml = []
+    comment_id = 0
+    fn_id = 0
+    en_id = 0
+    for i in range(480):
+        p_id = f"{i + 1:08X}"
+        words = [vocabulary[(i * 11 + w * 5) % len(vocabulary)] for w in range(14)]
+        lead = " ".join(words[:6])
+        tail = " ".join(words[6:])
+        parts = [f'<w:r><w:t xml:space="preserve">Paragraph {i + 1:03d} quarterly review {lead} </w:t></w:r>']
+        if i % 6 == 2 and comment_id < 80:
+            cid = str(comment_id)
+            comment_id += 1
+            parts.append(
+                f'<w:commentRangeStart w:id="{cid}"/>'
+                f'<w:r><w:t xml:space="preserve">metric clause {i + 1:03d}</w:t></w:r>'
+                f'<w:commentRangeEnd w:id="{cid}"/><w:r><w:commentReference w:id="{cid}"/></w:r>'
+            )
+            comments_xml.append(
+                f'<w:comment w:id="{cid}" w:author="Analyst" w:date="2026-01-15T09:00:00Z" w:initials="AN">'
+                f'<w:p w14:paraId="{0x50000 + comment_id:08X}"><w:r><w:t>Verify metric clause {i + 1:03d} before sign-off.</w:t></w:r></w:p>'
+                '</w:comment>'
+            )
+        else:
+            parts.append(f'<w:r><w:t xml:space="preserve">metric summary {i + 1:03d}</w:t></w:r>')
+        parts.append(f'<w:r><w:t xml:space="preserve"> {tail}.</w:t></w:r>')
+        if i % 18 == 5 and fn_id < 25:
+            fn_id += 1
+            parts.append(f'<w:r><w:footnoteReference w:id="{fn_id}"/></w:r>')
+        if i % 18 == 11 and en_id < 25:
+            en_id += 1
+            parts.append(f'<w:r><w:endnoteReference w:id="{en_id}"/></w:r>')
+        if i % 8 == 7 and i < 479:
+            parts.append('<w:r><w:br w:type="page"/></w:r>')
+        body_paras.append(f'<w:p w14:paraId="{p_id}">{"".join(parts)}</w:p>')
+
+    sect_pr = (
+        '<w:sectPr>'
+        '<w:headerReference w:type="default" r:id="rId1"/>'
+        '<w:footerReference w:type="default" r:id="rId2"/>'
+        '</w:sectPr>'
+    )
+    return zipped([
+        (
+            "[Content_Types].xml",
+            types([
+                ("/word/document.xml", MAIN_CT),
+                ("/word/header1.xml", HDR_CT),
+                ("/word/footer1.xml", FTR_CT),
+                ("/word/footnotes.xml", FN_CT),
+                ("/word/endnotes.xml", EN_CT),
+                ("/word/comments.xml", COMMENTS_CT),
+            ]),
+        ),
+        ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
+        (
+            "word/_rels/document.xml.rels",
+            rels([
+                ("rId1", HDR_REL, "header1.xml"),
+                ("rId2", FTR_REL, "footer1.xml"),
+                ("rId3", FN_REL, "footnotes.xml"),
+                ("rId4", EN_REL, "endnotes.xml"),
+                ("rId5", COMMENTS_REL, "comments.xml"),
+            ]),
+        ),
+        (
+            "word/document.xml",
+            f'{DECL}<w:document xmlns:w="{W}" xmlns:w14="{W14}" xmlns:r="{R}" xmlns:mc="{MC}" mc:Ignorable="w14"><w:body>{"".join(body_paras)}{sect_pr}</w:body></w:document>',
+        ),
+        ("word/header1.xml", header_xml),
+        ("word/footer1.xml", footer_xml),
+        ("word/footnotes.xml", f'{DECL}<w:footnotes xmlns:w="{W}">{"".join(footnotes_xml)}</w:footnotes>'),
+        ("word/endnotes.xml", f'{DECL}<w:endnotes xmlns:w="{W}">{"".join(endnotes_xml)}</w:endnotes>'),
+        (
+            "word/comments.xml",
+            f'{DECL}<w:comments xmlns:w="{W}" xmlns:w14="{W14}" xmlns:mc="{MC}" mc:Ignorable="w14">{"".join(comments_xml)}</w:comments>',
+        ),
+    ])
+
+
+with open(os.path.join(out, "annotated-report.docx"), "wb") as f:
+    f.write(build_annotated_report())
+
 # A large numeric/text grid for the spreadsheet viewport and input path.
 rows = []
 for r in range(1, 20_001):

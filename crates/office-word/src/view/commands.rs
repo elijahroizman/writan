@@ -283,8 +283,8 @@ impl WordView {
             }
             StoryId::Note(i) => {
                 let width = self.pages.get(self.story_page).or(self.pages.first()).map(|p| self.note_width(p))?;
-                let flow = self.note_flow(host, i, width)?;
-                flow.find(path).map(|(p, x, y)| (p.clone(), x, y))
+                let cached = self.note_cached(host, i, width)?;
+                cached.flow.find(path).map(|(p, x, y)| (p.clone(), x, y))
             }
         }
     }
@@ -345,7 +345,7 @@ impl WordView {
             Move::DocStart => pos::story_start(self.blocks(self.story)).unwrap_or(focus.clone()),
             Move::DocEnd => pos::story_end(self.blocks(self.story)).unwrap_or(focus.clone()),
             Move::PageUp | Move::PageDown => {
-                let ov = self.overlay(host);
+                let ov = self.overlay_core(host);
                 let Some((page, x, y, _)) = ov.caret else { return };
                 let n = self.pages.len();
                 let target = if m == Move::PageDown { (page + 1).min(n.saturating_sub(1)) } else { page.saturating_sub(1) };
@@ -482,6 +482,7 @@ impl WordView {
         if styled {
             self.extras = super::read_extras(&self.doc);
             self.specs.clear();
+            self.story_cache.clear();
             self.dirty = super::Dirty::Full;
         }
         let template = pos::para(self.blocks(StoryId::Body), &Path(like.to_vec())).ok_or("missing")?;
@@ -1272,6 +1273,7 @@ impl WordView {
             self.shared_extra(serde_json::json!({ "style": id }));
             self.extras = super::read_extras(&self.doc);
             self.specs.clear();
+            self.story_cache.clear();
             self.dirty = super::Dirty::Full;
         }
         let id = id.to_string();
@@ -1312,6 +1314,7 @@ impl WordView {
                     self.shared_extra(serde_json::json!({ "list": id, "kind": kind }));
                     // The new list's indents are in the numbering part.
                     self.extras = super::read_extras(&self.doc);
+                    self.story_cache.clear();
                     id
                 }
             }
@@ -2585,6 +2588,7 @@ impl WordView {
         let story = crate::Story { kind, part, blocks: vec![Block::Paragraph(Paragraph::default())] };
         w.read.0.push(story.clone());
         w.headers.push(story);
+        self.story_cache.clear();
         self.dirty = super::Dirty::Full;
         self.stale = true;
         Some(w.headers.len() - 1)

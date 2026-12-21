@@ -2026,18 +2026,99 @@ fn overlay_mark_cache_reuses_rects_across_caret_moves_and_invalidates_on_edit() 
     v.set_marks("spelling", vec![("1".into(), Pos::new(Path::top(0), 6), Pos::new(Path::top(0), 12))]);
     let o1 = v.overlay(&mut host);
     assert_eq!(o1.marks.len(), 1);
-    assert!(v.cached_mark_rects.is_some());
+    assert!(v.marks[0].cached.is_some());
+    let key1 = v.marks_key();
+    assert!(key1.is_some());
 
-    // Caret move preserves revision and marks_version, reusing cached mark rects identically.
+    // Caret move preserves revision and marks_version, keeping marks_key and cached mark rects identical.
     v.set_selection(Selection::caret(Pos::new(Path::top(1), 3)));
+    assert_eq!(v.marks_key(), key1);
     let o2 = v.overlay(&mut host);
     assert_eq!(o2.marks, o1.marks);
 
-    // Editing shifts text and bumps revision, invalidating cache cleanly.
+    // Editing shifts text and bumps revision, invalidating marks_key and cached mark rects cleanly.
     v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
     v.insert_text("prefix ");
     let o3 = v.overlay(&mut host);
+    assert_ne!(v.marks_key(), key1);
     assert_ne!(o3.marks[0].1, o1.marks[0].1);
+}
+
+#[test]
+fn windowed_marks_in_pages_matches_full_overlay_across_sets_and_spans() {
+    let mut host = FixedMeasurer::default();
+    let texts: Vec<String> =
+        (0..150).map(|i| format!("Paragraph {i:03} with repeated target phrase and zzqtypo word to span multiple pages.")).collect();
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let mut v = WordView::open(&doc_bytes(&refs)).unwrap();
+    v.layout(&mut host);
+    let page_count = v.page_count();
+    assert!(page_count >= 4, "expected at least 4 pages, got {page_count}");
+
+    // Seed Find marks, spelling squiggles, and both single-paragraph and multi-paragraph comment marks.
+    let search_marks: Vec<_> = v
+        .find("target", false, false)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (p, a, b))| (format!("s{i}"), Pos::new(p.clone(), a), Pos::new(p, b)))
+        .collect();
+    v.set_marks("search", search_marks);
+
+    let spell_marks: Vec<_> = (0..150)
+        .step_by(2)
+        .map(|i| {
+            let at = texts[i].find("zzqtypo").unwrap() as u32;
+            (format!("sp{i}"), Pos::new(Path::top(i as u32), at), Pos::new(Path::top(i as u32), at + 7))
+        })
+        .collect();
+    v.set_marks("spelling", spell_marks);
+
+    v.set_marks(
+        "comments",
+        vec![
+            ("c0".into(), Pos::new(Path::top(0), 0), Pos::new(Path::top(0), 13)),
+            ("c_span".into(), Pos::new(Path::top(20), 5), Pos::new(Path::top(90), 15)),
+        ],
+    );
+
+    let core = v.overlay_core(&mut host);
+    assert!(core.marks.is_empty(), "overlay_core must omit body marks");
+    assert!(core.caret.is_some());
+    let key_before = v.marks_key();
+    assert!(key_before.is_some());
+
+    let full = v.overlay(&mut host);
+    assert!(full.marks.len() > 200);
+
+    // Every single-page and multi-page window must match filtering full.marks exactly.
+    for p in 0..page_count {
+        let got = v.marks_in_pages(&mut host, p, p);
+        let expected: Vec<_> = full.marks.iter().filter(|m| m.0 == p).cloned().collect();
+        assert_eq!(got, expected, "page {p} marks mismatch");
+    }
+    for lo in 0..page_count {
+        for hi in lo..page_count {
+            let got = v.marks_in_pages(&mut host, lo, hi);
+            let expected: Vec<_> = full.marks.iter().filter(|m| m.0 >= lo && m.0 <= hi).cloned().collect();
+            assert_eq!(got, expected, "window {lo}..={hi} marks mismatch");
+        }
+    }
+
+    // Moving the caret preserves marks_key so JS skips re-fetching marks.
+    v.set_selection(Selection::caret(Pos::new(Path::top(50), 4)));
+    let core2 = v.overlay_core(&mut host);
+    assert!(core2.marks.is_empty());
+    assert_ne!(core2.caret, core.caret);
+    assert_eq!(v.marks_key(), key_before);
+
+    // Editing a body paragraph updates marks_key and stays exact against full overlay.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    v.insert_text("Updated ");
+    assert_ne!(v.marks_key(), key_before);
+    let full_after = v.overlay(&mut host);
+    let win01 = v.marks_in_pages(&mut host, 0, 1);
+    let expected01: Vec<_> = full_after.marks.iter().filter(|m| m.0 <= 1).cloned().collect();
+    assert_eq!(win01, expected01);
 }
 
 #[test]
