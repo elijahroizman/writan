@@ -2541,7 +2541,7 @@ fn body_texts(v: &WordView) -> Vec<String> {
         .collect()
 }
 
-fn para_at<'a>(v: &'a WordView, i: usize) -> &'a Paragraph {
+fn para_at(v: &WordView, i: usize) -> &Paragraph {
     let Block::Paragraph(p) = &v.body()[i] else { panic!("not a paragraph") };
     p
 }
