@@ -78,6 +78,7 @@ const all = [
   'tests/stress/ui/sheet-rename.mjs',
   'tests/stress/ui/sheets-autofill.mjs',
   'tests/stress/ui/sheets-freeze.mjs',
+  'tests/stress/ui/sheets-sort-filter.mjs',
   'tests/stress/ui/sheets-kept-results.mjs',
   'tests/stress/ui/reload.mjs',
   'tests/stress/ui/hidden-sheets.mjs',

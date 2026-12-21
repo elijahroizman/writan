@@ -22,6 +22,48 @@ export interface GridInfo {
   heights: [number, number][]
   /** How many rows at the top and columns at the left are frozen. */
   frozen: [number, number]
+  /** The sheet's filters: its own and its tables'. */
+  filters?: FilterView[]
+}
+
+/** A filter: its header row and columns, each with a button, and the last row it goes through. */
+export interface FilterView {
+  row: number
+  c0: number
+  c1: number
+  r1: number
+  /** The columns with criteria. */
+  active: number[]
+  /** Columns whose button the file hides. */
+  noButton?: number[]
+  /** The column it was last sorted by, and whether from the last down. */
+  sorted?: [number, boolean]
+}
+
+/** A condition on a filtered column (`filter::Condition` in Rust). */
+export interface FilterCondition {
+  op: string
+  value: string
+  value2: string
+}
+
+/** What the filter menu shows for a column (`filter::FilterColumn` in Rust). */
+export interface FilterColumn {
+  header: string
+  /** The values the other columns leave in, sorted. Blank cells have an empty label. */
+  items: { label: string; on: boolean }[]
+  condition: FilterCondition | null
+  /** Filtered in a way Writan keeps but can't change, such as by color. */
+  other: boolean
+  active: boolean
+  numeric: boolean
+}
+
+/** What sorting a selection would sort (`sort::SortPlan` in Rust). */
+export interface SortPlan {
+  range: string
+  header: boolean
+  columns: [number, string][]
 }
 
 /** The size of the grid's row and column headings, in pixels at any zoom. */
@@ -136,6 +178,17 @@ class SparseAxis {
     return this.stepInDefaultRun(nextIdx, afterPrev, this.cumDeltas[j - 1], hiExcl, v)
   }
 
+  /** The index itself if it shows, else the nearest that does going `dir`, or null if none does. */
+  shown(index: number, dir: 1 | -1): number | null {
+    if (index < 0 || index >= this.count) return null
+    const at = this.pos(index)
+    if (this.pos(index + 1) > at) return index
+    if (dir < 0 && at <= 0) return null
+    // Hidden ones have no size, so the one that shows starts or ends where they are.
+    const next = this.indexAt(dir > 0 ? at : at - 1e-6)
+    return this.pos(next + 1) > this.pos(next) ? next : null
+  }
+
   private stepInDefaultRun(baseIdx: number, basePos: number, delta: number, hiExcl: number, v: number): number {
     if (this.defaultSize <= 0) return hiExcl - 1
     const maxOffset = hiExcl - 1 - baseIdx
@@ -152,7 +205,10 @@ class SparseAxis {
 export class Geometry {
   private readonly colAxis: SparseAxis
   private readonly rowAxis: SparseAxis
+  /** Whether any row is hidden, by hand or by a filter. */
+  readonly hiddenRows: boolean
   constructor(readonly info: GridInfo) {
+    this.hiddenRows = info.heights.some((h) => h[1] === 0)
     this.colAxis = new SparseAxis(info.cols, info.defaultWidth, info.widths)
     this.rowAxis = new SparseAxis(info.rows, info.defaultHeight, info.heights)
   }
@@ -174,6 +230,27 @@ export class Geometry {
   }
   rowAt(y: number) {
     return this.rowAxis.indexAt(y)
+  }
+  /** Row `r` if it shows, else the nearest one that does going `dir`, or null. */
+  shownRow(r: number, dir: 1 | -1) {
+    return this.rowAxis.shown(r, dir)
+  }
+  shownCol(c: number, dir: 1 | -1) {
+    return this.colAxis.shown(c, dir)
+  }
+  /** The rows of `r0..r1` (the end excluded) that show. */
+  rowsShown(r0: number, r1: number) {
+    const out: number[] = []
+    for (let r: number | null = r0; r !== null && r < r1; r++) {
+      r = this.shownRow(r, 1)
+      if (r === null || r >= r1) break
+      out.push(r)
+    }
+    return out
+  }
+  /** The filter with a cell in its header. */
+  filterAt(row: number, col: number) {
+    return this.info.filters?.find((f) => f.row === row && col >= f.c0 && col <= f.c1) ?? null
   }
   /** The rows and columns that stay put in a view of `w` by `h` pixels: the frozen ones, unless
    * they'd leave the rest no room to scroll in. */
@@ -449,6 +526,17 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** Why typing `text` into a cell would be refused by its data validation, or null. */
   validate(sheet: number, row: number, col: number, text: string): Refusal | null {
     return JSON.parse(this.doc.validate(sheet, row, col, text)) as Refusal | null
+  }
+
+  /** What the filter menu shows for a header cell. */
+  filterColumn(sheet: number, row: number, col: number): FilterColumn | null {
+    return JSON.parse(this.doc.filterColumn(sheet, row, col)) as FilterColumn | null
+  }
+
+  /** What sorting the selection would sort, or why it can't. */
+  sortPlan(): SortPlan | { error: string } {
+    const { r0, c0, r1, c1 } = this.range
+    return JSON.parse(this.doc.sortPlan(this.state.sheet, r0, c0, r1, c1)) as SortPlan | { error: string }
   }
 
   /** A sheet's conditional formatting rules, highest priority first, read once per change. */

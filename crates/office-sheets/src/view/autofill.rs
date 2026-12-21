@@ -176,6 +176,9 @@ impl SheetsView {
             }
         }
 
+        // Filling down a filtered list fills the rows that show, as in Excel.
+        let out = self.filtered_out(sheet, dest_range.start.row..=dest_range.end.row);
+        dest_cells.retain(|c| !out.contains(&c.row));
         let mut all_cells = dest_cells;
         all_cells.extend(outside.keys().copied());
         all_cells.sort_unstable();

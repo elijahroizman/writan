@@ -76,6 +76,11 @@
   color: var(--fg);
 }
 
+/* A row a filter shows, with others hidden around it. */
+.sg-rowhead.filtered {
+  color: var(--accent);
+}
+
 .sg-edge {
   position: absolute;
 }
@@ -315,6 +320,36 @@
   border: 2px solid var(--ref);
   background: color-mix(in srgb, var(--ref) 8%, transparent);
   pointer-events: none;
+}
+
+/* The button in each header cell of a filter. */
+.sg-filter {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--raised);
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+
+.sg-filter:hover {
+  color: var(--fg);
+}
+
+.sg-filter.on {
+  border-color: var(--accent, #4f8cff);
+  background: var(--accent, #4f8cff);
+  color: #fff;
+}
+
+.sg-filter svg {
+  width: 72%;
+  height: 72%;
+  fill: currentColor;
 }
 
 /* Charts float over the cells, like Excel's. */

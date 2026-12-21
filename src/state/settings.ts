@@ -65,6 +65,7 @@ export const INSPECTOR_BLOCKS: Record<SidebarKind, readonly InspectorBlockDef[]>
   xlsx: [
     { id: 'cells', label: 'Cells' },
     { id: 'alignment', label: 'Alignment' },
+    { id: 'sort-filter', label: 'Sort and filter' },
     { id: 'chart', label: 'Chart' },
     { id: 'chart-axes', label: 'Axis titles', when: 'With a chart selected' },
     { id: 'chart-series', label: 'Series', when: 'With a chart selected' },
