@@ -556,6 +556,7 @@ impl WordView {
         }
         self.specs.hide_markup = !show;
         self.specs.clear();
+        self.story_cache.clear();
         self.dirty = Dirty::Full;
         self.stale = true;
         self.revision += 1;

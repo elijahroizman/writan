@@ -633,6 +633,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
   // paragraph has no text boxes, so the caret's line). Shown by CSS only while dimming is on.
   const c = overlay.caret
   const [winStart, winEnd] = overlayWin
+  const visibleMarks = engine.marksInWindow(winStart, winEnd)
   const focusBoxes = focusDim
     ? overlay.paragraph?.length
       ? overlay.paragraph
@@ -673,8 +674,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
               </div>
             )
           })}
-        {overlay.marks?.map((m, k) => {
-          if (m[0] < winStart || m[0] > winEnd) return null
+        {visibleMarks.map((m, k) => {
           const style = engine.markStyles[m[5]]
           if (!style) return null
           if (style.squiggle) return <div key={`m${k}`} className="wp-mark wp-squiggle" style={place(m[0], m[1], m[2], m[3], m[4])} />

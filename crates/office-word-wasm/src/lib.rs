@@ -413,10 +413,41 @@ impl WordDoc {
         }
     }
 
-    /// The caret and selection on the pages.
+    /// The caret, selection, and all body marks on the pages.
     pub fn overlay(&mut self) -> String {
         let mut m = JsMeasurer(&self.host);
         json(&self.view.overlay(&mut m))
+    }
+
+    /// The caret, selection, picture frame, and focus-mode paragraph band (without body marks),
+    /// plus `marksKey` when body marks exist so the host only fetches windowed marks when layout,
+    /// marks, or the visible page window changes.
+    #[wasm_bindgen(js_name = overlayCore)]
+    pub fn overlay_core(&mut self) -> String {
+        #[derive(serde::Serialize)]
+        struct Core<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            caret: Option<(usize, f64, f64, f64)>,
+            rects: &'a [(usize, f64, f64, f64, f64)],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            image: Option<(usize, f64, f64, f64, f64)>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            paragraph: &'a Vec<(usize, f64, f64, f64, f64)>,
+            #[serde(rename = "marksKey", skip_serializing_if = "Option::is_none")]
+            marks_key: Option<String>,
+        }
+        let mut m = JsMeasurer(&self.host);
+        let ov = self.view.overlay_core(&mut m);
+        let marks_key = self.view.marks_key().map(|(r, v)| format!("{r}:{v}"));
+        json(&Core { caret: ov.caret, rects: &ov.rects, image: ov.image, paragraph: &ov.paragraph, marks_key })
+    }
+
+    /// Body marks intersecting pages `from_page..=to_page` (0-based), as
+    /// `[[page, x, y, width, height, set, id], ...]`.
+    #[wasm_bindgen(js_name = marksInPages)]
+    pub fn marks_in_pages(&mut self, from_page: usize, to_page: usize) -> String {
+        let mut m = JsMeasurer(&self.host);
+        json(&self.view.marks_in_pages(&mut m, from_page, to_page))
     }
 
     /// The toolbar and inspector state.
