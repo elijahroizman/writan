@@ -640,9 +640,13 @@ function viewPage(changes: Layers, index: number) {
   return { docPtr: v.docPtr, pagePtr, release() {} }
 }
 
+/** Every layer was switched back: a drawing asked for before then must not keep a copy it had to make. */
+let switchedBack = false
+
 function switchLayers(changes: Layers) {
-  if (Object.keys(changes).length) switchedView(changes)
-  else closeView()
+  switchedBack = !Object.keys(changes).length
+  if (switchedBack) closeView()
+  else switchedView(changes)
 }
 
 // ── Pictures too big to decode
@@ -836,6 +840,7 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
     free(matrix)
     free(clip)
     pc.release()
+    if (switched && switchedBack) closeView()
   }
 }
 
@@ -2963,6 +2968,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   forgetPages()
   seeThroughs.clear()
   closeView()
+  switchedBack = false
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
