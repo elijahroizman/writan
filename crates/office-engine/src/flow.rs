@@ -347,8 +347,13 @@ impl CellBox {
 fn longest_line(flow: &FlowLayout) -> f64 {
     let of = |b: &BlockBox| match b {
         BlockBox::Para(p) => {
-            let ends = p.layout.lines.iter().flat_map(|l| &l.frags).map(|f| f.x + f.width).fold(0.0, f64::max);
-            ends + p.spec.indent_end.max(0.0)
+            // From where each line starts, wherever its alignment puts it in all that room.
+            let long = |l: &para::Line| {
+                let (from, to) = l.frags.iter().fold((f64::MAX, f64::MIN), |(a, b), f| (a.min(f.x), b.max(f.x + f.width)));
+                (to - from).max(0.0)
+            };
+            let first = p.spec.first_line.max(0.0);
+            p.layout.lines.iter().map(long).fold(0.0, f64::max) + (p.spec.indent_start + first + p.spec.indent_end).max(0.0)
         }
         BlockBox::Table(t) => t.x + t.width,
         BlockBox::Preview { flow, .. } => longest_line(flow),
