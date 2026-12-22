@@ -71,8 +71,8 @@ async function platformTests(platform) {
   test('labels read as before: Mac symbols on a Mac, Ctrl+Shift+D elsewhere', () => {
     useShortcuts.getState().resetAll()
     const expected = mac
-      ? { 'duplicate-tab': '⇧⌘D', 'toggle-right': '⌥⌘\\', 'prev-tab': '⇧⌘[', 'split-view': '⇧⌘\\', replace: '⌃H', 'change-theme': '⌃⌘T', 'pptx.present': '⌘↩', 'pptx.forward': '⌥⇧⌘F', 'tab-number': '⌘1–9', 'docx.math': '⌥=' }
-      : { 'duplicate-tab': 'Ctrl+Shift+D', 'toggle-right': 'Ctrl+Alt+\\', 'prev-tab': 'Ctrl+Shift+Tab', 'split-view': 'Ctrl+Shift+\\', replace: 'Ctrl+H', 'change-theme': 'Ctrl+Alt+A', 'pptx.present': 'Ctrl+Enter', 'pptx.forward': 'Ctrl+Alt+Shift+F', 'tab-number': 'Ctrl+1–9', 'docx.math': 'Alt+=', 'toggle-fullscreen': 'F11' }
+      ? { 'duplicate-tab': '⇧⌘D', 'toggle-right': '⌥⌘\\', 'prev-tab': '⇧⌘[', 'split-view': '⇧⌘\\', replace: '⌃H', 'change-theme': '⌃⌘T', 'pptx.new-slide': '⇧⌘N', 'pptx.present': '⌘↩', 'pptx.forward': '⌥⇧⌘F', 'tab-number': '⌘1–9', 'docx.math': '⌥=' }
+      : { 'duplicate-tab': 'Ctrl+Shift+D', 'toggle-right': 'Ctrl+Alt+\\', 'prev-tab': 'Ctrl+Shift+Tab', 'split-view': 'Ctrl+Shift+\\', replace: 'Ctrl+H', 'change-theme': 'Ctrl+Alt+A', 'pptx.new-slide': 'Ctrl+M', 'pptx.present': 'Ctrl+Enter', 'pptx.forward': 'Ctrl+Alt+Shift+F', 'tab-number': 'Ctrl+1–9', 'docx.math': 'Alt+=', 'toggle-fullscreen': 'F11' }
     for (const [id, label] of Object.entries(expected)) assert.equal(shortcutLabel(id), label, id)
     assert.equal(withKeys('Command palette', 'command-palette'), mac ? 'Command palette (⌘K)' : 'Command palette (Ctrl+K)')
     assert.equal(withKeys('Header', 'docx.header'), 'Header')
@@ -229,6 +229,19 @@ async function platformTests(platform) {
       for (const [id, keys] of Object.entries(custom)) assert.ok(keys === '' || isValidKeys(keys), `${id}=${keys}`)
       assert.deepEqual(JSON.parse(stored.get('workspace.hotkeys') ?? '{}'), custom)
     }
+  })
+
+  test('⌘M on a Mac is left to minimize the window, and keys the user picked stay theirs', async () => {
+    useShortcuts.getState().resetAll()
+    assert.equal(runs(press('m', 'KeyM', { mod: true }), 'pptx'), mac ? undefined : 'pptx.new-slide')
+    const shiftN = press('N', 'KeyN', { mod: true, shift: true })
+    assert.equal(runs(shiftN, 'pptx'), mac ? 'pptx.new-slide' : undefined)
+    // Saved before a default came to use the same keys.
+    stored.set('workspace.hotkeys', JSON.stringify({ 'pptx.new-slide': 'Mod+Alt+N', 'pptx.math': 'Mod+Shift+N' }))
+    const saved = await load()
+    assert.equal(saved.keysFor('pptx.new-slide'), 'Mod+Alt+N')
+    assert.equal(saved.shortcutFor(shiftN, 'pptx')?.id, 'pptx.math')
+    stored.clear()
   })
 
   test('⌘1 to ⌘9 belong to "Go to tab"', () => {

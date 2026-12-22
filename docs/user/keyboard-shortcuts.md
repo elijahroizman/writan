@@ -34,7 +34,7 @@ Shortcuts follow the characters your keyboard layout types. On a layout without 
 | Word: add comment | ⌥⌘A (Ctrl+Alt+M on Windows and Linux) |
 | Word: open a link in the browser | ⌘-click (Ctrl+click on Windows and Linux) |
 | Word, PowerPoint: insert LaTeX math | ⌥= |
-| PowerPoint: new slide | ⌘M |
+| PowerPoint: new slide | ⇧⌘N (Ctrl+M on Windows and Linux) |
 | PowerPoint: duplicate the selected objects, or the slides picked in the slide list | ⌘D |
 | PowerPoint: bring to front / send to back | ⇧⌘F / ⇧⌘B |
 | PowerPoint: bring forward / send backward | ⌥⇧⌘F / ⌥⇧⌘B |

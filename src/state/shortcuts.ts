@@ -125,7 +125,8 @@ const DEFAULTS: ShortcutDef[] = [
   { id: 'docx.markup', label: 'Show tracked changes markup', group: 'Document', scope: 'docx', keys: '' },
 
   // ── Presentations (.pptx)
-  { id: 'pptx.new-slide', label: 'New slide', group: 'Presentation', scope: 'pptx', keys: 'Mod+M', objectKeys: true },
+  // PowerPoint's keys. ⌘M on a Mac minimizes the window, as in every app.
+  { id: 'pptx.new-slide', label: 'New slide', group: 'Presentation', scope: 'pptx', keys: isMac ? 'Mod+Shift+N' : 'Mod+M', objectKeys: true },
   { id: 'pptx.duplicate', label: 'Duplicate', group: 'Presentation', scope: 'pptx', keys: 'Mod+D', objectKeys: true },
   { id: 'pptx.group', label: 'Group', group: 'Presentation', scope: 'pptx', keys: 'Mod+G', objectKeys: true },
   { id: 'pptx.ungroup', label: 'Ungroup', group: 'Presentation', scope: 'pptx', keys: 'Mod+Shift+G', objectKeys: true },
