@@ -1,3 +1,22 @@
+/* The source's colors. The light ones are darker shades of the same hues, 4.5:1 or more on the page. */
+:root {
+  --tex-command: #61afef;
+  --tex-keyword: #c678dd;
+  --tex-string: #98c379;
+  --tex-number: #d19a66;
+  --tex-variable: #e5c07b;
+  --tex-invalid: #e5484d;
+}
+
+:root[data-theme='light'] {
+  --tex-command: #2a5fd0;
+  --tex-keyword: #a626a4;
+  --tex-string: #2f7530;
+  --tex-number: #8f5a00;
+  --tex-variable: #7a5c00;
+  --tex-invalid: #c4282d;
+}
+
 .tex-pdf {
   position: absolute;
   inset: 0;
