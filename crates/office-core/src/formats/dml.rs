@@ -237,6 +237,19 @@ pub fn write_paragraph(p: &Paragraph, ctx: &mut PartCtx) -> Element {
     el
 }
 
+/// Whether a linked run (`origin`, its `a:r`) shows its own color, not the theme's link color:
+/// PowerPoint marks one that does (`ahyp:hlinkClr`).
+pub fn link_keeps_color(origin: &Element) -> bool {
+    let click = origin.path(ns::A, &["rPr", "hlinkClick"]);
+    click.and_then(|c| c.descendant(ns::HLINK_COLOR, "hlinkClr")).is_some_and(|c| c.attr("val") == Some("tx"))
+}
+
+/// Whether the color of a run that was a link in `origin` was changed since, and isn't marked as its own.
+pub fn link_recolored(origin: &Element, props: &RunProps) -> bool {
+    let rpr = origin.child(ns::A, "rPr").filter(|r| r.child(ns::A, "hlinkClick").is_some());
+    rpr.is_some_and(|r| read_run_props(r).color != props.color) && !link_keeps_color(origin)
+}
+
 fn write_run(run: &Run, ctx: &mut PartCtx, para: &mut Element) {
     let origin = run.origin.get().filter(|e| e.in_ns(ns::A) && (e.local == "r" || e.local == "br"));
     if let Some(o) = origin {
@@ -252,6 +265,13 @@ fn write_run(run: &Run, ctx: &mut PartCtx, para: &mut Element) {
     let mut rpr = origin.and_then(|o| o.child(ns::A, "rPr")).cloned().unwrap_or_else(|| Element::new(ns::A, "rPr"));
     patch_run_props(&run.props, &mut rpr);
     patch_link(run.link.as_deref(), &mut rpr, ctx);
+    if run.props.color.is_some() && origin.is_some_and(|o| link_recolored(o, &run.props)) {
+        if let Some(click) = rpr.child_mut(ns::A, "hlinkClick") {
+            let own = Element::new(ns::HLINK_COLOR, "hlinkClr").with_attr("", "val", "tx");
+            let ext = Element::new(ns::A, "ext").with_attr("", "uri", "{A12FA001-AC4F-418D-AE19-62706E023703}").with_child(own);
+            click.child_or_insert(ns::A, "extLst").push(ext);
+        }
+    }
     let keep_rpr = had_rpr || !rpr.attrs.is_empty() || rpr.elements().next().is_some();
     let attrs = origin.filter(|o| o.local == "r").map(|o| o.attrs.clone()).unwrap_or_default();
 
