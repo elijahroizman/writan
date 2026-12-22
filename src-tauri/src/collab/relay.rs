@@ -172,6 +172,9 @@ struct Session {
     /// Every client id that has joined this session and who owns it, retained across disconnects
     /// so a departed guest's attribution cannot be impersonated.
     claimed_clients: HashMap<String, ClaimedOwner>,
+    /// While the host is stopping: everyone else's changes, in the order they came, to be taken
+    /// if it goes on sharing after all. Each copy has one change out, so there are few.
+    held: Option<Vec<(ConnId, String)>>,
 }
 
 struct GoneMember {
@@ -193,6 +196,7 @@ impl Session {
             members: Vec::new(),
             gone: VecDeque::new(),
             claimed_clients: HashMap::new(),
+            held: None,
         }
     }
 }
@@ -275,6 +279,12 @@ struct RenameIn {
     name: String,
     #[serde(default)]
     owner: Option<String>,
+}
+
+/// Whether the host's session takes no more changes from the others.
+#[derive(Deserialize)]
+struct HoldIn {
+    on: bool,
 }
 
 #[derive(Deserialize)]
@@ -630,6 +640,7 @@ impl Relay {
         }
         match &*tag.t {
             "op" => match serde_json::from_str::<OpIn>(text) {
+                Ok(_) if self.holds(conn, text) => Vec::new(),
                 Ok(op) => self.op(conn, op),
                 Err(e) => vec![error(conn, "bad-message", &format!("Bad op: {e}"))],
             },
@@ -655,6 +666,21 @@ impl Relay {
                     )]
                 }
             }
+            // The host is about to stop: everyone else sends what they have, then says so.
+            "closing" => {
+                let (id, host) = self.place(conn);
+                let mut out = Vec::new();
+                if let Some(session) = self.sessions.get(&id).filter(|_| host) {
+                    let closing = Utf8Bytes::from_static(r#"{"t":"closing"}"#);
+                    broadcast(session, Some(conn), &closing, &mut out);
+                }
+                out
+            }
+            "settled" => self.settled(conn),
+            "hold" => match serde_json::from_str::<HoldIn>(text) {
+                Ok(h) => self.hold(conn, h.on),
+                Err(e) => vec![error(conn, "bad-message", &format!("Bad hold: {e}"))],
+            },
             "bye" => {
                 let mut out = self.disconnect(conn);
                 out.push(Outgoing::Close(conn));
@@ -1044,6 +1070,53 @@ impl Relay {
             .log
             .push(RawValue::from_string(entry).expect("serialized above"));
         out
+    }
+
+    /// Keeps a change for later while the host is stopping, unless it's the host's own.
+    fn holds(&mut self, conn: ConnId, text: &str) -> bool {
+        let (id, host) = self.place(conn);
+        let held = self.sessions.get_mut(&id).and_then(|s| s.held.as_mut());
+        let Some(held) = held.filter(|_| !host) else {
+            return false;
+        };
+        held.push((conn, text.to_owned()));
+        true
+    }
+
+    /// Tells the host that a copy has nothing left to send.
+    fn settled(&self, conn: ConnId) -> Vec<Outgoing> {
+        let c = &self.conns[&conn];
+        let client = &c.joined.as_ref().expect("joined").client;
+        let host = self
+            .sessions
+            .get(&c.session)
+            .and_then(|s| s.members.iter().find(|m| m.host));
+        let text = json(&serde_json::json!({ "t": "settled", "client": client }));
+        host.map(|h| Outgoing::Send(h.conn, text))
+            .into_iter()
+            .collect()
+    }
+
+    /// The host has what it will save, so nobody else's change may count from here on (`on`): it
+    /// would look taken and not be in the file. Or it goes on sharing after all, and the changes
+    /// that came meanwhile count now. The answer to `on` comes after every change before it.
+    fn hold(&mut self, conn: ConnId, on: bool) -> Vec<Outgoing> {
+        let (id, host) = self.place(conn);
+        let Some(session) = self.sessions.get_mut(&id).filter(|_| host) else {
+            return Vec::new();
+        };
+        if on {
+            session.held.get_or_insert_default();
+            return vec![Outgoing::Send(
+                conn,
+                Utf8Bytes::from_static(r#"{"t":"held"}"#),
+            )];
+        }
+        let held = session.held.take().unwrap_or_default();
+        // From a connection that's gone, it's answered nothing: that copy sends it again.
+        held.iter()
+            .flat_map(|(conn, text)| self.handle(*conn, text))
+            .collect()
     }
 
     /// Tells the others the new name as a `join` again, which takes the old one's place.
@@ -1624,6 +1697,49 @@ mod tests {
         assert_eq!(ptrs.len(), 3);
         assert_eq!(ptrs[0], ptrs[1]);
         assert_eq!(ptrs[1], ptrs[2]);
+    }
+
+    #[test]
+    fn a_host_that_stops_hears_when_everyone_is_done() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        join(&mut r, 2, &guest_hello("g"));
+        let out = r.handle(1, r#"{"t":"closing"}"#);
+        assert_eq!(to(&out, 2), vec![json!({ "t": "closing" })]);
+        assert!(to(&out, 1).is_empty());
+        let out = r.handle(2, r#"{"t":"settled"}"#);
+        assert_eq!(to(&out, 1), vec![json!({ "t": "settled", "client": "g" })]);
+        // Only the host can ask, or hold changes back.
+        assert!(r.handle(2, r#"{"t":"closing"}"#).is_empty());
+        assert!(r.handle(2, r#"{"t":"hold","on":true}"#).is_empty());
+        let op = |id: &str| format!(r#"{{"t":"op","id":"{id}","base":0,"steps":[]}}"#);
+        assert_eq!(to(&r.handle(2, &op("g:1")), 1)[0]["seq"], 1);
+    }
+
+    #[test]
+    fn changes_made_while_the_host_stops_wait_for_its_decision() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        join(&mut r, 2, &guest_hello("a"));
+        join(&mut r, 3, &guest_hello("b"));
+        let op = |id: &str| format!(r#"{{"t":"op","id":"{id}","base":0,"steps":[]}}"#);
+        let held = r.handle(1, r#"{"t":"hold","on":true}"#);
+        assert_eq!(to(&held, 1), vec![json!({ "t": "held" })]);
+        assert!(r.handle(2, &op("a:1")).is_empty());
+        assert!(r.handle(3, &op("b:1")).is_empty());
+        // The host's own still count.
+        assert_eq!(to(&r.handle(1, &op("h:1")), 2)[0]["seq"], 1);
+        // One of them goes meanwhile: it sends its change again if it comes back.
+        r.disconnect(3);
+        // It goes on sharing.
+        let out = r.handle(1, r#"{"t":"hold","on":false}"#);
+        let seen = to(&out, 1);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            (&seen[0]["id"], &seen[0]["seq"]),
+            (&json!("a:1"), &json!(2))
+        );
+        assert_eq!(to(&r.handle(2, &op("a:2")), 1)[0]["seq"], 3);
     }
 
     #[test]
