@@ -506,6 +506,19 @@ pub(crate) fn text_with_page_fields(p: &Paragraph) -> String {
     out
 }
 
+/// What an old form field with no result of its own shows, from its first run: a box, crossed when
+/// it's checked, or the entry chosen from its list.
+fn form_value(begin: &Element) -> Option<String> {
+    let data = begin.path(ns::W, &["fldChar", "ffData"])?;
+    if let Some(b) = data.child(ns::W, "checkBox") {
+        let checked = b.child(ns::W, "checked").or_else(|| b.child(ns::W, "default")).is_some_and(crate::on_off);
+        return Some(if checked { "☒" } else { "☐" }.into());
+    }
+    let list = data.child(ns::W, "ddList")?;
+    let chosen = list.child(ns::W, "result").or_else(|| list.child(ns::W, "default")).and_then(val).and_then(|v| v.parse().ok());
+    list.children_named(ns::W, "listEntry").nth(chosen.unwrap_or(0)).and_then(val).map(str::to_string)
+}
+
 /// What a field instruction computes on a page, if it's one the view keeps current.
 fn page_field(instr: &str, fields: Option<PageFields>) -> Option<String> {
     let f = fields?;
@@ -677,6 +690,8 @@ impl WordResolver<'_> {
         let flat = text::flat(p);
         let mut items: Vec<Item> = Vec::with_capacity(p.content.len() + 4);
         let mut field: Option<(String, bool, bool)> = None; // (instruction, in result, result shown)
+                                                            // An old form field's value and formatting, until a result shows instead.
+        let mut form: Option<(String, RunProps)> = None;
 
         // A display equation (`m:oMathPara`) on a line of its own is aligned as its `m:jc` says:
         // centred unless it's left or right, as in Word.
@@ -714,6 +729,7 @@ impl WordResolver<'_> {
                 Inline::Text(r) => {
                     if let Some((instr, in_result, shown)) = &mut field {
                         if *in_result {
+                            form = None;
                             if let Some(v) = page_field(instr, self.fields) {
                                 let kind = if *shown {
                                     ItemKind::Hidden
@@ -795,6 +811,8 @@ impl WordResolver<'_> {
                     let kind = match shown {
                         RawShow::FieldBegin => {
                             field = Some((String::new(), false, false));
+                            let rpr = || xml.child(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
+                            form = form_value(xml).map(|v| (v, rpr()));
                             ItemKind::Hidden
                         }
                         RawShow::FieldInstr(s) => {
@@ -814,7 +832,13 @@ impl WordResolver<'_> {
                             // A page field with no result yet still shows its number.
                             match pending.and_then(|(instr, _, shown)| (!shown).then(|| page_field(&instr, self.fields)).flatten()) {
                                 Some(v) => ItemKind::Atomic { text: v, style: mark, inline: i as u32 },
-                                None => ItemKind::Hidden,
+                                None => match form.take() {
+                                    Some((text, rpr)) => {
+                                        let props = self.run_props_with(p, &rpr, cell_override.as_ref());
+                                        ItemKind::Atomic { text, style: self.style(ctx, &props, false), inline: i as u32 }
+                                    }
+                                    None => ItemKind::Hidden,
+                                },
                             }
                         }
                         RawShow::Simple(instr, shown) => {
