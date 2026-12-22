@@ -1,7 +1,8 @@
 // Big photos on the slide being edited and in the slideshow, in Chromium. It keeps every photo it
 // has shown in an `<img>` decoded at full size (42 MB for 4400 by 2475), up to 512 MB of them, even
 // once the picture and its URL are gone. So these are shown on canvases, which are the app's to let
-// go of. WebKit lets go of them by itself.
+// go of. WebKit lets go of them by itself: it keeps the `<img>`, and only has the next slide's photos
+// decoded ahead.
 //
 // To draw a photo smaller, Chromium halves it while it's still at least as big as it's shown, then
 // scales that. The canvas holds the same halving, so the slide looks as it would with the `<img>`.
@@ -51,6 +52,8 @@ export class SlidePhotos {
   /** The copy each picture on a slide needs. */
   private wanted = new WeakMap<HTMLElement, string>()
   private disposed = false
+  /** In WebKit, the photos of the slide that's likely to be next: it keeps them decoded while they're here. */
+  private ahead: HTMLImageElement[] = []
   /** Screen pixels per slide pixel where the slide is edited. */
   editorPixels = 1
 
@@ -112,7 +115,11 @@ export class SlidePhotos {
 
   /** Makes the photos of a slide that's likely to be next, from its HTML, for `pixels` screen pixels per slide pixel. */
   prepare(html: string, pixels: number) {
-    if (!KEEPS_PHOTOS || this.disposed) return
+    if (this.disposed) return
+    if (!KEEPS_PHOTOS) {
+      this.decodeAhead(html)
+      return
+    }
     // Only the last slide asked for is likely still.
     for (const [key, job] of this.jobs) if (!job.started && !job.waiting.size) this.jobs.delete(key)
     for (const [, url, , w, h] of html.matchAll(PICTURE)) {
@@ -120,6 +127,21 @@ export class SlidePhotos {
       if (need && !this.use(need.key)) this.ask(need.key, need.job)
     }
     this.start()
+  }
+
+  private decodeAhead(html: string) {
+    const urls = [...html.matchAll(PICTURE)].map(([, url]) => url)
+    const big = [...new Set(urls)].filter((url) => {
+      const { width = 0, height = 0 } = this.media.source(url) ?? {}
+      return width * height >= MANY_PIXELS
+    })
+    if (big.join() === this.ahead.map((img) => img.src).join()) return
+    this.ahead = big.map((url) => {
+      const img = new Image()
+      img.src = url
+      void img.decode().catch(() => {})
+      return img
+    })
   }
 
   private ask(key: string, job: Job): Job {
@@ -193,6 +215,7 @@ export class SlidePhotos {
 
   /** Lets go of canvases that don't show now, and of the photos shown longest ago down to `bytes`. */
   trim(bytes = MAX_BYTES) {
+    if (!bytes) this.ahead = []
     const spare = [...this.copies].filter(([, copy]) => !copy.canvas?.isConnected)
     let held = 0
     for (const [, copy] of spare) {
@@ -209,6 +232,7 @@ export class SlidePhotos {
 
   dispose() {
     this.disposed = true
+    this.ahead = []
     for (const copy of this.copies.values()) {
       release(copy)
       copy.bitmap.close()
