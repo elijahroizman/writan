@@ -226,6 +226,9 @@ pub struct ParaSpec {
     pub beside: Option<(u32, f64)>,
     /// Takes no room in the flow: it's drawn beside the start of the block after it (a drop cap).
     pub floats: bool,
+    /// What its lines go around: left and right from its box's left, top and bottom from its first
+    /// line's top (see [`crate::floats`]).
+    pub around: Vec<[f64; 4]>,
 }
 
 impl ParaSpec {
@@ -270,6 +273,7 @@ impl ParaSpec {
             grid: None,
             beside: None,
             floats: false,
+            around: Vec::new(),
         }
     }
 
@@ -311,6 +315,7 @@ impl ParaSpec {
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
         (self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
         (self.beside.map(|(n, w)| (n, w.to_bits())), self.floats).hash(&mut h);
+        self.around.iter().for_each(|g| g.map(f64::to_bits).hash(&mut h));
         let (above, below) = self.frame_room();
         (above.to_bits(), below.to_bits()).hash(&mut h);
         h.finish()
@@ -514,7 +519,25 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
         top: 0.0,
         pending_tabs: Vec::new(),
         levels,
+        inset: (0.0, 0.0),
+        line_height: 0.0,
     };
+    if !spec.around.is_empty() {
+        let style = |i: &Item| match &i.kind {
+            ItemKind::Text(s) | ItemKind::Tab(s) | ItemKind::Break(s) | ItemKind::Atomic { style: s, .. } => Some(*s),
+            _ => None,
+        };
+        let styles = spec.items.iter().filter_map(style).chain([spec.mark]);
+        let mut height = 0.0f64;
+        for s in styles {
+            height = height.max(b.ctx.metrics(s).0.height());
+        }
+        b.line_height = match spec.spacing {
+            Spacing::Exactly(h) => h,
+            Spacing::AtLeast(h) => height.max(h),
+            Spacing::Multiple(m) => height * m.max(1.0),
+        };
+    }
     b.start_line(true);
     let mut i = 0;
     while i < pieces.len() {
@@ -838,6 +861,10 @@ struct Builder<'a, 'b, 'c> {
     /// Each byte's bidi embedding level, when the paragraph has any right-to-left text or
     /// direction (`None` for plain left-to-right text, which needs no reordering).
     levels: Option<Vec<u8>>,
+    /// Room the line leaves at its start and end for what it goes around, and how tall a line is
+    /// taken to be for that.
+    inset: (f64, f64),
+    line_height: f64,
 }
 
 /// The text as Word orders it. In a right-to-left run Word takes two numbers joined by a slash or a
@@ -924,21 +951,52 @@ fn visual_order(levels: &[u8]) -> Vec<usize> {
 impl Builder<'_, '_, '_> {
     fn left(&self, first: bool) -> f64 {
         let beside = self.spec.beside.filter(|(n, _)| self.lines.len() < *n as usize).map_or(0.0, |(_, w)| w);
-        self.spec.indent_start + beside + if first { self.spec.first_line } else { 0.0 }
+        self.spec.indent_start + beside + self.inset.0 + if first { self.spec.first_line } else { 0.0 }
     }
 
     fn right(&self) -> f64 {
         if self.spec.nowrap {
             return f64::INFINITY;
         }
-        (self.width - self.spec.indent_end).max(self.x.min(self.width))
+        (self.width - self.spec.indent_end - self.inset.1).max(self.x.min(self.width))
     }
 
     fn has_content(&self) -> bool {
         self.frags.iter().any(|f| !matches!(f.kind, FragKind::Label { .. }))
     }
 
+    /// Finds the next line's place beside what it goes around: on the side with more room, or
+    /// under it when neither has an inch.
+    fn go_around(&mut self) {
+        let (start, end) = (self.spec.indent_start, self.spec.indent_end);
+        let (left, right) = if self.spec.rtl { (end, self.width - start) } else { (start, self.width - end) };
+        let least = (right - left).min(96.0);
+        let height = self.line_height.max(1.0);
+        loop {
+            let (mut a, mut b, mut under) = (left, right, f64::MAX);
+            for &[l, r, top, bottom] in &self.spec.around {
+                if top < self.top + height && bottom > self.top + 0.01 && l < b && r > a {
+                    under = under.min(bottom);
+                    if l - a >= b - r {
+                        b = l;
+                    } else {
+                        a = r;
+                    }
+                }
+            }
+            if b - a >= least - 0.01 || under == f64::MAX {
+                let (a, b) = (a - left, right - b);
+                self.inset = if self.spec.rtl { (b, a) } else { (a, b) };
+                return;
+            }
+            self.top = under;
+        }
+    }
+
     fn start_line(&mut self, first: bool) {
+        if !self.spec.around.is_empty() {
+            self.go_around();
+        }
         self.frags.clear();
         self.pending_tabs.clear();
         self.x = self.left(first);
@@ -1329,7 +1387,7 @@ impl Builder<'_, '_, '_> {
             }
         }
         let left = self.left(first);
-        let free = self.width - self.spec.indent_end - content_end;
+        let free = self.width - self.spec.indent_end - self.inset.1 - content_end;
         let free = if self.spec.nowrap { free } else { free.max(0.0) };
         // Lines are laid out from the start edge; a right-to-left paragraph is mirrored after,
         // so its right alignment is no shift at all.
@@ -1989,7 +2047,7 @@ mod tests {
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!((l.lines[0].height, l.lines[0].baseline), (63.0, 61.0));
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0 };
+        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, wrapped: false };
         assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 0, false), (0.0, 21.0, 40.0));
         assert_eq!(selection_rects(&mut ctx, &p, 0.0, 0.0, 0, 3, false), vec![(0.0, 21.0, 50.0, 40.0)]);
         // Text beside it: down to the bottom of the text.
@@ -2000,7 +2058,7 @@ mod tests {
         ];
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0 };
+        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, wrapped: false };
         assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 4, false), (55.0, 21.0, 42.0));
         // Text taller than a small picture: the whole line, as before.
         let mut spec = ParaSpec::plain("a\u{FFFC}", s);
@@ -2011,7 +2069,7 @@ mod tests {
         spec.spacing = Spacing::Multiple(1.5);
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!(l.lines[0].filled, None);
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0 };
+        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec), layout: Arc::new(l), keep: Keep::default(), y: 0.0, wrapped: false };
         assert_eq!(caret_rect(&mut ctx, &p, 0.0, 0.0, 0, false), (0.0, 0.0, 15.0));
     }
 
@@ -2056,6 +2114,7 @@ mod tests {
                         layout: Arc::new(l.clone()),
                         keep: Keep::default(),
                         y: 3.0,
+                        wrapped: false,
                     };
                     for (li, line) in l.lines.iter().enumerate().filter(|(_, line)| line.frags.is_empty()) {
                         let base = indent_start + if li == 0 { first_line } else { 0.0 };
@@ -2324,7 +2383,14 @@ mod tests {
         spec.rtl = true;
         spec.align = Align::Right;
         let l = layout(&mut ctx, &spec, 100.0);
-        let p = ParaBox { path: Path::top(0), spec: Arc::new(spec.clone()), layout: Arc::new(l), keep: Keep::default(), y: 0.0 };
+        let p = ParaBox {
+            path: Path::top(0),
+            spec: Arc::new(spec.clone()),
+            layout: Arc::new(l),
+            keep: Keep::default(),
+            y: 0.0,
+            wrapped: false,
+        };
         // From the second Hebrew letter to the middle of the English: two pieces apart.
         let from = 2;
         let to = "אבג a".len() as u32;

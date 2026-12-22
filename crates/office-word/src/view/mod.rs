@@ -10,6 +10,7 @@ mod comments;
 pub mod extras;
 mod fields;
 mod fingerprint;
+pub(crate) mod floats;
 pub mod history;
 pub mod math;
 pub(crate) mod notes;
@@ -27,6 +28,7 @@ use office_core::xml::ns;
 use office_core::{Compiler, Docx};
 use office_engine::display::{self, Item, Objects};
 use office_engine::edit::Splice;
+use office_engine::floats as text_floats;
 use office_engine::flow::{self, BlockBox, Cache, FlowLayout, Resolver};
 use office_engine::history::{History, Step};
 use office_engine::measure::{Measure, Measurer};
@@ -302,6 +304,8 @@ pub struct WordView {
     /// Where line numbering starts on each part of each page, for the pagination and revision
     /// it was counted at (only for documents that number lines from page to page).
     line_starts: Option<LineStarts>,
+    /// A table in the body floated at the last layout.
+    floating: bool,
     /// What changed in the body since the last layout (see [`Dirty`]).
     pub(crate) dirty: Dirty,
     /// What changed in the body since the spellchecker last acknowledged a check (see [`SpellDirty`]).
@@ -854,6 +858,7 @@ impl WordView {
             marks_version: 0,
             pagination_version: 0,
             line_starts: None,
+            floating: false,
             dirty: Dirty::Full,
             spell_dirty: SpellDirty::Full,
             cut_at_caret: false,
@@ -1180,6 +1185,9 @@ impl WordView {
         // Progressive opening is deliberately conservative: one flowing section whose tail can
         // be appended without changes to earlier section starts. Anything more exotic lays out whole.
         let prefix = max_blocks.filter(|_| sections.len() == 1);
+        // Where columns have different widths, pages are cut to fit them (see `fit_columns`), which
+        // floating tables would keep moving: there they sit in the text.
+        let floats = !sections.iter().any(uneven);
         for (i, section) in sections.into_iter().enumerate() {
             let (first, last) = ranges[i];
             let last = match prefix {
@@ -1198,6 +1206,7 @@ impl WordView {
                 fields: None,
                 note: None,
                 grid: section.line_pitch.map(emu_px),
+                page: Some(floats::PageRoom::of(&section, floats)),
                 specs: &mut self.specs,
             };
             let flow = match old_flows.get_mut(i).and_then(Option::take).filter(|_| !refit[i]) {
@@ -1235,12 +1244,21 @@ impl WordView {
                 }
                 None => {
                     same_pagination = false;
-                    flow::layout_from(&mut ctx, &mut self.cache, &mut r, slice, &[], first, width)
+                    let mut f = flow::layout_from(&mut ctx, &mut self.cache, &mut r, slice, &[], first, width);
+                    if text_floats::any(&f.blocks) {
+                        let (larger, none) = (r.larger_spacing(), Default::default());
+                        (f.height, f.floats) = text_floats::place(&mut ctx, &mut self.cache, &mut f.blocks, width, larger, &none);
+                    }
+                    f
                 }
             };
             flows.push(SectionFlow { section, first, last, flow });
         }
         self.sections = flows;
+        // What floats can move any of the text on its page: those pages are always cut anew.
+        let floating = self.sections.iter().any(|s| !s.flow.floats.is_empty());
+        let floated = std::mem::replace(&mut self.floating, floating);
+        same_pagination &= !floating && !floated;
         self.note_ref_blocks = Some(match (self.note_ref_blocks.take(), body_dirty_span) {
             (Some(mut refs), Some(span)) => {
                 splice_note_ref_blocks(&mut refs, body, span);
@@ -1256,6 +1274,8 @@ impl WordView {
             }
         } else {
             let dirty_hint: Option<Vec<paginate::SectionDirty>> = if reusable
+                && !floating
+                && !floated
                 && !labels_changed_outside_dirty
                 && prefix.is_none()
                 && matches!(dirty, Dirty::Blocks { .. })
@@ -1293,6 +1313,9 @@ impl WordView {
             let (pages, cache) = paginate::paginate_incremental(self, host, dirty_hint.as_deref(), body_dirty_span);
             self.pages = pages;
             self.pagination_cache = cache;
+            if floating {
+                self.settle_floats(host);
+            }
             self.pagination_version += 1;
         }
         self.fit_columns(host, &refit, &starts);
@@ -1368,6 +1391,7 @@ impl WordView {
             fields: None,
             note: None,
             grid: section.line_pitch.map(emu_px),
+            page: Some(floats::PageRoom::of(section, false)),
             specs: &mut self.specs,
         };
         for &(k, w) in redo {
@@ -1644,6 +1668,7 @@ impl WordView {
             fields: Some(PageFields { page: 1, pages: 1, format: "decimal" }),
             note: None,
             grid: None,
+            page: None,
             specs,
         };
         let flow = flow::layout(&mut ctx, cache, &mut r, blocks, &[], width);
@@ -1695,6 +1720,7 @@ impl WordView {
             fields: Some(fields),
             note: None,
             grid: None,
+            page: None,
             specs,
         };
         let flow = std::sync::Arc::new(flow::layout(&mut ctx, cache, &mut r, blocks, &[], width));
@@ -1730,6 +1756,7 @@ impl WordView {
             fields: None,
             note: Some((&n.id, n.kind)),
             grid: None,
+            page: None,
             specs,
         };
         let flow = flow::layout(&mut ctx, cache, &mut r, blocks, &[], width);
@@ -1847,14 +1874,12 @@ impl WordView {
             let sf = &self.sections[part.section];
             paint_floating(&mut ctx, &self.doc, (&p, &part), blocks, sf, &mut items, &mut foreground);
             if let Some((y, height)) = part.repeat {
-                display::paint_flow(
-                    &mut ctx,
-                    &sf.flow,
-                    part.body_x,
-                    part.body_y - height - y,
-                    (y, y + height),
-                    &mut display::Sink { objects: &mut objects, links: &links, out: &mut items },
-                );
+                // (Not the flow: a table that floats anchored to this one shows only once.)
+                let at = sf.flow.blocks.partition_point(|b| b.bottom_y() <= y + 0.01);
+                if let Some(BlockBox::Table(t)) = sf.flow.blocks[at..].iter().find(|b| b.top_y() + 0.01 >= y) {
+                    let mut sink = display::Sink { objects: &mut objects, links: &links, out: &mut items };
+                    display::paint_table(&mut ctx, t, part.body_x, part.body_y - height - y, (y, y + height), &mut sink);
+                }
             }
             display::paint_flow(
                 &mut ctx,
@@ -2102,8 +2127,8 @@ impl WordView {
     }
 
     /// Where on which page a flow position of section `si` is drawn.
-    pub(crate) fn to_page(&self, si: usize, x: f64, y: f64) -> (usize, f64, f64) {
-        to_page(&self.pages, si, x, y)
+    pub(crate) fn to_page(&self, path: &Path, si: usize, x: f64, y: f64) -> (usize, f64, f64) {
+        to_page(&self.pages, &self.sections, path, si, x, y)
     }
 
     /// Version token `(revision, marks_version)` for body marks, or `None` when no body marks exist
@@ -2148,7 +2173,7 @@ impl WordView {
                     if let Some((pb, dx, dy)) = sections[si].flow.find(&from.path) {
                         for rect in display::selection_rects(ctx, pb, dx, dy, from.offset, to.offset, false) {
                             let (x, y, w, h) = sections[si].flow.placed(&from.path, 0.0, 0.0, rect);
-                            let (page, px, py) = to_page(pages, si, x, y);
+                            let (page, px, py) = to_page(pages, sections, &from.path, si, x, y);
                             out.push((page, px, py, w, h));
                         }
                     }
@@ -2163,7 +2188,7 @@ impl WordView {
                 let b = if path == to.path { to.offset } else { len };
                 for rect in display::selection_rects(ctx, pb, dx, dy, a, b, !through_marks && path != to.path) {
                     let (x, y, w, h) = sections[si].flow.placed(&path, 0.0, 0.0, rect);
-                    let (page, px, py) = to_page(pages, si, x, y);
+                    let (page, px, py) = to_page(pages, sections, &path, si, x, y);
                     out.push((page, px, py, w, h));
                 }
             }
@@ -2191,7 +2216,7 @@ impl WordView {
                     let before = sel.focus.offset > 0 && from != to && sel.focus == to;
                     let (x, y, h) = display::caret_rect(&mut ctx, pb, dx, dy, sel.focus.offset, before);
                     let turn = sections[si].flow.turn_of(&sel.focus.path);
-                    let (page, px, _) = to_page(pages, si, x, y);
+                    let (page, px, _) = to_page(pages, sections, &sel.focus.path, si, x, y);
                     let near = self.caret_near.filter(|n| n.0 == page && from == to && turn == 0).map(|n| n.1 - (px - x));
                     let (x, y, h) = if near.is_some() {
                         display::caret_rect_near(&mut ctx, pb, dx, dy, sel.focus.offset, before, near)
@@ -2199,7 +2224,7 @@ impl WordView {
                         (x, y, h)
                     };
                     let (x, y, w, h) = sections[si].flow.placed(&sel.focus.path, 0.0, 0.0, (x, y, 0.0, h));
-                    let (page, px, py) = to_page(pages, si, x, y);
+                    let (page, px, py) = to_page(pages, sections, &sel.focus.path, si, x, y);
                     out.caret_w = w;
                     out.caret = Some((page, px, py, h));
                 }
@@ -2285,7 +2310,7 @@ impl WordView {
                 let mut m_rects = Vec::new();
                 for rect in display::selection_rects(&mut ctx, pb, dx, dy, mark.from.offset, mark.to.offset, false) {
                     let (x, y, w, h) = sections[si].flow.placed(&mark.from.path, 0.0, 0.0, rect);
-                    let (page, px, py) = to_page(pages, si, x, y);
+                    let (page, px, py) = to_page(pages, sections, &mark.from.path, si, x, y);
                     m_rects.push((page, px, py, w, h));
                 }
                 for &(p, x, y, w, h) in &m_rects {
@@ -2317,7 +2342,7 @@ impl WordView {
                     let b = if path == mark.to.path { mark.to.offset } else { len };
                     for rect in display::selection_rects(&mut ctx, pb, dx, dy, a, b, false) {
                         let (x, y, w, h) = sections[si].flow.placed(&path, 0.0, 0.0, rect);
-                        let (page, px, py) = to_page(pages, si, x, y);
+                        let (page, px, py) = to_page(pages, sections, &path, si, x, y);
                         if page >= lo_page && page <= hi_page {
                             rects.push((page, px, py, w, h));
                         }
@@ -2451,7 +2476,7 @@ impl WordView {
                     if inline as usize == i {
                         let x = dx + f.x;
                         let y = dy + pb.y + line.top + line.baseline - height;
-                        let (page, px, py) = self.to_page(si, x, y);
+                        let (page, px, py) = self.to_page(&from.path, si, x, y);
                         return Some((page, display::r(px), display::r(py), display::r(f.width), display::r(height + depth)));
                     }
                 }
@@ -2466,6 +2491,12 @@ impl WordView {
         let p = self.pages.get(page)?.clone();
         match self.story {
             StoryId::Body => {
+                if self.floating {
+                    let parts: Vec<PagePart> = p.parts().collect();
+                    if let Some(at) = self.hit_float(host, &parts, x, y) {
+                        return Some(at);
+                    }
+                }
                 let p = p.part_at(x, y);
                 // A click on a header row repeated at the top of the page is a click on the real one.
                 let repeated =
@@ -2683,6 +2714,7 @@ fn relayout_in_place(
 ) -> (FlowLayout, bool) {
     let sec_end = first + slice.len() as u32;
     let mut same_breaks = true;
+    let mut changed = (0, 0);
     if !slice.is_empty() && from != u32::MAX && from <= sec_end && end >= first {
         // When only a single table cell changed, the top-level block is still a Table so adjacent
         // paragraphs cannot change contextual spacing.
@@ -2696,6 +2728,7 @@ fn relayout_in_place(
         } else {
             (from.saturating_sub(1).max(first) - first, end.min(sec_end.saturating_sub(1)) - first)
         };
+        changed = (lo as usize, hi as usize + 1);
         for (k, block) in slice.iter().enumerate().take(hi as usize + 1).skip(lo as usize) {
             let i = first + k as u32;
             // Neighbors outside `from..end` only need re-checking when they are paragraphs
@@ -2729,7 +2762,13 @@ fn relayout_in_place(
     // When every replaced block kept its exact height and break geometry, every block's `y` and
     // the total section height are unchanged, so restacking the whole section is unnecessary.
     let height = if same_breaks { old.flow.height } else { flow::restack(&mut old.flow.blocks, r.larger_spacing()) };
-    (FlowLayout { blocks: old.flow.blocks, height }, same_breaks)
+    let blocks = &mut old.flow.blocks;
+    let (lo, hi) = changed;
+    if old.flow.floats.is_empty() && !text_floats::any(&blocks[lo.min(blocks.len())..hi.min(blocks.len())]) {
+        return (FlowLayout { blocks: old.flow.blocks, height, ..Default::default() }, same_breaks);
+    }
+    let (height, floats) = text_floats::place(ctx, cache, blocks, width, r.larger_spacing(), &Default::default());
+    (FlowLayout { blocks: old.flow.blocks, height, floats }, false)
 }
 #[allow(clippy::too_many_arguments)]
 fn relayout(
@@ -2791,7 +2830,11 @@ fn relayout(
     }
     let height = flow::restack(&mut out, r.larger_spacing());
     same_breaks &= height == old_height;
-    (FlowLayout { blocks: out, height }, same_breaks)
+    if !text_floats::any(&out) {
+        return (FlowLayout { blocks: out, height, ..Default::default() }, same_breaks);
+    }
+    let (height, floats) = text_floats::place(ctx, cache, &mut out, width, r.larger_spacing(), &Default::default());
+    (FlowLayout { blocks: out, height, floats }, false)
 }
 
 /// Whether a kept box's list labels are still the ones its paragraphs have.
@@ -2825,9 +2868,9 @@ fn part_at(pages: &[Page], si: usize, y: f64) -> (usize, PagePart) {
     (idx, part.unwrap_or_else(|| page.part()))
 }
 
-/// Where on which page a flow position of section `si` is drawn.
-fn to_page(pages: &[Page], si: usize, x: f64, y: f64) -> (usize, f64, f64) {
-    let (page, p) = part_at(pages, si, y);
+/// Where on which page a flow position of section `si`, in the block holding `path`, is drawn.
+fn to_page(pages: &[Page], sections: &[SectionFlow], path: &Path, si: usize, x: f64, y: f64) -> (usize, f64, f64) {
+    let (page, p) = part_at(pages, si, sections[si].flow.page_y(path, y));
     (page, p.body_x + x, p.body_y + y - p.top)
 }
 
