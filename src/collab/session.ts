@@ -12,7 +12,7 @@
 // changes the invite's address.
 
 import { stripExtension } from '../lib/kinds'
-import { isTauri, isWeb } from '../lib/platform'
+import { isTauri, showMessage } from '../lib/platform'
 import { personName, useName } from '../state/name'
 import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
 import {
@@ -141,6 +141,7 @@ function newLink(name: string): Link {
     presenceMode: null,
     invite: null,
     sent: new Map(),
+    media: new Set(),
     lost: '[]',
     recovering: false,
     reconnectTimer: null,
@@ -161,7 +162,7 @@ interface Link {
   clientKey: string
   name: string
   transport: Transport | null
-  /** The relay token, kept so a browser guest can reconnect after a drop. */
+  /** The relay token, kept so a guest can reconnect after a drop. */
   token: string | null
   session?: string
   engine: CollabEngine | null
@@ -178,6 +179,8 @@ interface Link {
   invite: Invite | null
   /** Changes sent but not yet heard back from the relay, in the order they went. Replayed on reconnect. */
   sent: Map<string, string>
+  /** Pictures only this copy has, by id: they were in a change that was too big (`fitted`). */
+  media: Set<string>
   /** The engine's lost changes as last read (`collabLost`), to tell when they change. */
   lost: string
   /** Reconnecting after a drop: the document is still here, but nothing goes out until the relay welcomes this copy again. */
@@ -226,6 +229,45 @@ function hello(link: Link, token: string, extra: Record<string, unknown> = {}) {
   link.transport?.send(JSON.stringify({ t: 'hello', v: 1, binary: true, token, client: link.client, clientKey: link.clientKey, name: link.name, ...extra, color, ...(link.agent ? { agent: link.agent, owner: link.owner } : {}) }))
 }
 
+/** The biggest change the relay takes (`MAX_FRAME` in relay.rs), less what it adds to it. */
+const MAX_CHANGE = (64 << 20) - (64 << 10)
+
+/** A string's units are at most three bytes each, so most changes needn't be measured. */
+const tooBig = (text: string) => text.length * 3 > MAX_CHANGE && toUtf8.encode(text).byteLength > MAX_CHANGE
+
+/**
+ * A change that's too big for the relay, which would end the connection instead of answering, or
+ * one made after such a change. The engine sends every new picture with the first change that goes
+ * out, whichever change it's for, and only once. So here each goes with the first change that has
+ * it in it, which may be small enough. Until then only its id is kept: the document has the bytes,
+ * also after the picture is taken out of it.
+ *
+ * If it isn't small enough, nobody would have the change but this copy, so it's taken out here
+ * too: one that does nothing goes in its place, and the engine puts that where the big one was. An
+ * agent's doesn't apply, so that it hears its change was lost.
+ */
+function fitted(link: Link, op: string): string {
+  const { doc } = link.engine!
+  const { id, base, steps } = JSON.parse(op) as { id: string; base: number; steps: { steps: unknown; media: { id: string }[]; extra?: unknown } }
+  for (const m of steps.media) link.media.add(m.id)
+  const had = `"media":${JSON.stringify(steps.media)}`
+  const [before, after] = [op.slice(0, op.indexOf(had)), op.slice(op.indexOf(had) + had.length)]
+  const used = [...link.media].filter((m) => new RegExp(`${m.replace(/[^\w]/g, '\\$&')}(?!\\d)`).test(before + after))
+  const pictures = used.map((m) => ({ id: m, type: doc.mediaType(m) ?? '', bytes: doc.media(m) ?? new Uint8Array() }))
+  // In base64, four letters for three bytes.
+  if (pictures.reduce((sum, m) => sum + (m.bytes.length * 4) / 3, 0) < MAX_CHANGE) {
+    // Put together from the engine's own text: its numbers can be bigger than JavaScript's.
+    const text = `${before}"media":${JSON.stringify(pictures.map((m) => ({ ...m, bytes: toBase64(m.bytes) })))}${after}`
+    if (!tooBig(text)) {
+      for (const m of used) link.media.delete(m)
+      return text
+    }
+  }
+  if (!link.agent) void showMessage(`A change to a shared document can be at most ${Math.floor(MAX_CHANGE / 1e6)} MB. This one was taken out again, so everyone still has the same document. If it’s a picture, make it smaller first.`, 'That’s too big to share')
+  const extra = JSON.stringify(steps.extra ?? null).length < 1 << 20 ? steps.extra : undefined
+  return JSON.stringify({ id, base, steps: { steps: link.agent ? [{ k: 'too-big' }] : [], media: [], extra } })
+}
+
 /** Sends what changed here, then where the caret is if that changed. */
 function flush(link: Link) {
   if (!link.engine || link.closed) return
@@ -237,6 +279,7 @@ function flush(link: Link) {
   }
   let sent = false
   for (let op = link.engine.doc.collabTake(); op; op = link.engine.doc.collabTake()) {
+    if (link.media.size || tooBig(op)) op = fitted(link, op)
     const frame = `{"t":"op",${op.slice(1)}`
     // serde_json orders the keys (`base` before `id`), and both are at the start.
     const id = /"id":"([^"]+)"/.exec(op.slice(0, 200))?.[1]
@@ -846,9 +889,9 @@ export async function join(codeOrLink: string, name: string, cancelled: () => bo
   update(tabId, { invite: found.link })
 }
 
-/** Whether this copy can pick the session back up itself. Browser guests can: their tab can't simply rejoin in another tab the way the app's can. */
+/** Whether this copy can pick the session back up itself. A person's can; an agent joins again. */
 function canReconnect(link: Link): boolean {
-  return isWeb && link.role === 'guest' && !link.agent && !!link.invite && !!link.token && (!link.invite.p2p || !!link.seat)
+  return link.role === 'guest' && !link.agent && !!link.invite && !!link.token && (!link.invite.p2p || !!link.seat)
 }
 
 /** The connection dropped after the document opened. Keep the engine's collaboration state, so what was already out with the relay — and what is typed while offline — can go again after reconnecting. */
@@ -868,7 +911,8 @@ function lostTransport(link: Link, reason: string, hold = false) {
   link.presenceTimer = null
   link.presenceMode = null
   setPlaces(link.tabId, () => null)
-  update(link.tabId, { status: 'connecting', message: 'Lost the connection. Reconnecting…', waiting: [] })
+  const host = useCollab.getState()[link.tabId]?.peers.find((p) => p.host)?.name || 'the person sharing'
+  update(link.tabId, { status: 'connecting', message: `Lost the connection to ${host}. Reconnecting… Keep editing: your changes go once it’s back.`, waiting: [] })
   if (!hold) scheduleReconnect(link)
 }
 
