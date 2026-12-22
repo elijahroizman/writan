@@ -681,6 +681,15 @@ impl SheetsView {
             _ => Default::default(),
         };
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
+        // Text with formatting inside it keeps the formatting of what didn't change.
+        let value = match (value, s.value(at)) {
+            (Value::Text(text), Value::Rich(runs)) => match super::rich::with_text(runs, &text) {
+                Some(same) if same == *runs => return,
+                Some(edited) => Value::Rich(edited),
+                None => Value::Text(text),
+            },
+            (value, _) => value,
+        };
         let cell = new_cell(s, at);
         cell.value = value;
         cell.formula = formula.map(Box::new);
@@ -782,7 +791,18 @@ impl SheetsView {
     pub(super) fn format_steps(&mut self, sheet: usize, range: Range, cells: &[CellRef], p: &FormatPatch) -> Option<CStep> {
         let mut style_map: HashMap<u32, Option<u32>> = HashMap::new();
         let no_borders = p.borders.is_none();
+        let font = p.font.is_some() || p.size.is_some() || p.color.is_some() || [p.bold, p.italic, p.underline, p.strike] != [None; 4];
         self.cell_changes(sheet, cells, |v, at| {
+            // Formatting inside the cell would hide a change to the whole of it.
+            if font {
+                let cell = crate::sheet_mut(&mut v.doc, sheet)
+                    .and_then(|s| s.rows.binary_search_by_key(&at.row, |r| r.index).ok().map(|i| &mut s.rows[i]));
+                let cell = cell.and_then(|r| r.cells.binary_search_by_key(&at.col, |c| c.col).ok().map(|i| &mut r.cells[i]));
+                if let Some(value @ Value::Rich(_)) = cell.map(|c| &mut c.value) {
+                    let Value::Rich(runs) = &*value else { unreachable!() };
+                    *value = Value::Rich(super::rich::format(runs, p));
+                }
+            }
             let old_style = crate::sheet(&v.doc, sheet).map_or(0, |s| super::lines::style_at(s, at));
             if no_borders {
                 if let Some(&new_style) = style_map.get(&old_style) {
