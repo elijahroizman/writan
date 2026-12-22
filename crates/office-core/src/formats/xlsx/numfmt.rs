@@ -1,6 +1,7 @@
 //! Number formats: how Excel shows a cell's value, from format codes like `#,##0.00`,
 //! `0%`, `d-mmm-yy` and `[Red](#,##0);0`. Formatting follows Excel's US English rules: a dot
-//! for decimals and a comma between thousands.
+//! for decimals and a comma between thousands. Month and day names are in the language the format
+//! names (`[$-407]`), else English.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -9,6 +10,7 @@ use std::rc::Rc;
 use crate::model::Value;
 
 use super::dates::{from_serial, DateSystem};
+use super::names::{self, Names};
 
 /// The format codes behind Excel's built-in format numbers (US English). Numbers not listed
 /// are East Asian formats, shown as General here.
@@ -254,7 +256,7 @@ impl Condition {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 enum Token {
     General,
     Literal(String),
@@ -275,6 +277,8 @@ enum Token {
     Elapsed(char, usize),
     /// `.0`, `.00` after seconds.
     SubSecond(usize),
+    /// `[$-419]`: the language of month and day names, and whether a month is said as with a day.
+    Language(&'static Names, bool),
 }
 
 /// Splits a code into its sections at `;`, outside quotes, brackets and escapes.
@@ -318,6 +322,7 @@ fn tokenize(section: &str) -> Vec<Token> {
         _ => out.push(Token::Literal(s.to_string())),
     };
     let mut seen_exponent = false;
+    let mut language: Option<&'static Names> = None;
     while i < section.len() {
         let rest = &section[i..];
         let b = bytes[i];
@@ -376,7 +381,12 @@ fn tokenize(section: &str) -> Vec<Token> {
                     out.push(Token::Elapsed('s', low.len()));
                 } else if let Some(currency) = inside.strip_prefix('$') {
                     // [$€-407]: a currency symbol and a locale; the symbol shows.
-                    lit(&mut out, currency.split('-').next().unwrap_or(""));
+                    let (symbol, locale) = currency.split_once('-').unwrap_or((currency, ""));
+                    lit(&mut out, symbol);
+                    if let Some((names, with_day)) = names::find(locale) {
+                        language = Some(names);
+                        out.push(Token::Language(names, with_day));
+                    }
                 }
                 i = (end + 1).min(section.len());
                 continue;
@@ -449,6 +459,18 @@ fn tokenize(section: &str) -> Vec<Token> {
             }
             out.push(Token::Date(s));
             i += n;
+            continue;
+        }
+        // `aaaa` is a day's name in East Asian formats, and `ggge` the era and its year in Japanese.
+        let run = section[i..].bytes().take_while(|x| x.eq_ignore_ascii_case(&b)).count();
+        let own = |n: &&Names| match b.to_ascii_lowercase() {
+            b'a' => n.has_a_days() && run >= 3,
+            b'g' | b'e' => n.has_eras(),
+            _ => false,
+        };
+        if language.as_ref().is_some_and(own) {
+            out.push(Token::Date(section[i..i + run].to_ascii_lowercase()));
+            i += run;
             continue;
         }
         // Characters Excel shows as they are without quotes.
@@ -813,6 +835,17 @@ fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
     dt.minute = (day_secs / 60) % 60;
     dt.second = day_secs % 60;
     dt.milli = (sub_ticks * (1000 / ticks_per_sec)) as u32;
+    let language = tokens.iter().find_map(|t| if let Token::Language(n, with_day) = t { Some((*n, *with_day)) } else { None });
+    let has_day = tokens.iter().any(|t| matches!(t, Token::Date(d) if matches!(d.as_str(), "d" | "dd")));
+    let month = |short: bool| match language {
+        Some((names, with_day)) => names.month(dt.month, short, with_day || has_day),
+        None => &MONTHS[dt.month as usize - 1][..if short { 3 } else { MONTHS[dt.month as usize - 1].len() }],
+    };
+    let day = |short: bool| match language {
+        Some((names, _)) => names.day(dt.weekday(), short),
+        None => &DAYS[dt.weekday() as usize - 1][..if short { 3 } else { DAYS[dt.weekday() as usize - 1].len() }],
+    };
+    let era = names::era(dt.year, dt.month, dt.day);
     let mut out = String::new();
     for (i, t) in tokens.iter().enumerate() {
         match t {
@@ -831,15 +864,22 @@ fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
                 d if d.starts_with('m') && is_minute(tokens, i) => out.push_str(&pad(dt.minute, d.len())),
                 d if d.starts_with('m') => match d.len() {
                     1 | 2 => out.push_str(&pad(dt.month, d.len())),
-                    3 => out.push_str(&MONTHS[dt.month as usize - 1][..3]),
-                    5 => out.push_str(&MONTHS[dt.month as usize - 1][..1]),
-                    _ => out.push_str(MONTHS[dt.month as usize - 1]),
+                    3 => out.push_str(month(true)),
+                    5 => out.extend(month(false).chars().next()),
+                    _ => out.push_str(month(false)),
                 },
                 d if d.starts_with('d') => match d.len() {
                     1 | 2 => out.push_str(&pad(dt.day, d.len())),
-                    3 => out.push_str(&DAYS[dt.weekday() as usize - 1][..3]),
-                    _ => out.push_str(DAYS[dt.weekday() as usize - 1]),
+                    3 => out.push_str(day(true)),
+                    _ => out.push_str(day(false)),
                 },
+                d if d.starts_with("aaa") => out.push_str(day(d.len() == 3)),
+                d if d.starts_with('g') => match d.len() {
+                    1 => out.push_str(era.0),
+                    2 => out.extend(era.1.chars().next()),
+                    _ => out.push_str(era.1),
+                },
+                d if d.starts_with('e') => out.push_str(&pad(era.2 as u32, d.len())),
                 d if d.starts_with('h') => {
                     let h = if twelve { (dt.hour + 11) % 12 + 1 } else { dt.hour };
                     out.push_str(&pad(h, d.len()));
@@ -999,6 +1039,34 @@ mod tests {
         assert!(is_date_format("[h]:mm"));
         assert!(!is_date_format("0.00"));
         assert!(!is_date_format("\"day\" 0"));
+    }
+
+    #[test]
+    fn month_and_day_names_are_in_the_formats_language() {
+        // Wednesday, 31 December 2025.
+        for (code, shown) in [
+            ("[$-407]d. mmmm yyyy", "31. Dezember 2025"),
+            ("[$-de-DE]ddd, d. mmm", "Mi, 31. Dez"),
+            ("[$-40C]dddd d mmmm yyyy", "mercredi 31 décembre 2025"),
+            ("[$-40C]mmmmm", "d"),
+            ("[$-419]mmmm yyyy;@", "Декабрь 2025"),
+            ("[$-419]d mmmm yyyy;@", "31 декабря 2025"),
+            ("[$-FC19]mmmm yyyy;@", "декабря 2025"),
+            ("[$-804]yyyy\"年\"m\"月\"d\"日\" dddd", "2025年12月31日 星期三"),
+            ("[$-411]ggge\"年\"m\"月\"d\"日\"(aaa)", "令和7年12月31日(水)"),
+            ("[$-1010411]ge.mm.dd", "R7.12.31"),
+            // English, the computer's own, and languages not listed.
+            ("[$-409]mmm\\-yy", "Dec-25"),
+            ("[$-F800]dddd, mmmm dd, yyyy", "Wednesday, December 31, 2025"),
+            ("[$-44F]mmmm", "December"),
+            // Letters that are names only in those languages, and no dates in an amount.
+            ("[$-407]d/m \"age\"", "31/12 age"),
+            ("#,##0 [$€-407]", "46,022 €"),
+        ] {
+            assert_eq!(f(46022.0, code), shown, "{code}");
+        }
+        assert_eq!(f(43585.0, "[$-411]ggge"), "平成31", "the day before the era changed");
+        assert_eq!(f(43586.0, "[$-411]gge"), "令1");
     }
 
     #[test]
