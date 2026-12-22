@@ -1,4 +1,5 @@
 import type { PdfAnnotationObject } from '@embedpdf/models'
+import { markPart } from '../../lib/replay'
 import { PdfAnnotationSubtype, PdfBlendMode, PdfStandardFont, PdfTextAlignment, PdfVerticalAlignment } from '@embedpdf/models'
 import {
   ArrowDownToLine,
@@ -354,6 +355,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             pdfRevisionRef.current++
           }
           if (replay.failed) {
+            markPart(tab.id)
             walRef.current.invalidate()
             await platform.showError(
               replay.applied

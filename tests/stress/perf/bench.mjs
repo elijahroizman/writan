@@ -541,6 +541,53 @@ try {
     const drawn = await content.textContent()
     if (!drawn.includes(text + 'Quarterly budget') || !drawn.includes('Project 20')) throw Error('Missing edited heading or table')
     console.log(JSON.stringify({ type, medianKeyMs: keys[Math.floor(keys.length / 2)], p95KeyMs: keys[Math.floor(keys.length * 0.95)], errors: logs }))
+  } else if (type === 'docx-server') {
+    // Types in a normal Word file from a server, with pauses long enough for the edits to be kept
+    // on this computer in between (src/lib/serverEdits.ts), as they are while someone works.
+    const id = 's123456789'
+    const path = `remote:${id}:/home/eli/report.docx`
+    await page.evaluate(({ id, path, file }) => {
+      const real = window.__TAURI_INTERNALS__.invoke
+      const keys = new Map()
+      window.__serverPerf = { writes: 0, bytes: 0 }
+      const put = IDBObjectStore.prototype.put
+      IDBObjectStore.prototype.put = function (row, ...rest) {
+        const size = (row.op?.length ?? 0) + (row.delta?.length ?? 0)
+        if (size) {
+          window.__serverPerf.writes++
+          window.__serverPerf.bytes += size
+        }
+        return put.call(this, row, ...rest)
+      }
+      window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+        if (cmd === 'unsaved_key_new') {
+          const key = crypto.getRandomValues(new Uint8Array(32))
+          const name = Array.from(key.subarray(0, 16), (b) => b.toString(16).padStart(2, '0')).join('')
+          keys.set(name, key)
+          return new Uint8Array([...new TextEncoder().encode(name), ...key]).buffer
+        }
+        if (cmd === 'unsaved_key') return keys.get(args.id).buffer
+        if (cmd === 'unsaved_hold') return true
+        if (cmd.startsWith('unsaved_')) return null
+        if (cmd === 'remote_status') return { name: 'laptop', allFolders: true, folders: [], machines: [{ id, name: 'bbb', kind: 'ssh' }] }
+        if (args?.path === path && cmd === 'read_file') return (await fetch(window.__fake.fsUrl(file))).arrayBuffer()
+        if (args?.path === path && cmd === 'path_info') return { exists: true, isDir: false, size: 1, modifiedMs: 1 }
+        return real(cmd, args, opts)
+      }
+    }, { id, path, file: target ?? `${root}generated/normal-document.docx` })
+    await page.evaluate((p) => window.__workspace.useWorkspace.getState().openPaths([p]), path)
+    await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive, null, { timeout: 30000 })
+    await page.locator('.wp-input').focus()
+    await resetProbe(page)
+    const keys = []
+    for (let round = 1; round <= 5; round++) {
+      keys.push(...(await wordTyping(page, `Round ${round} of typing for the committee: `)))
+      await page.waitForFunction((n) => window.__serverPerf.writes >= n, round, { timeout: 15000 })
+    }
+    const mainThread = summarizeMainThread({ typing: await finishProbe(page) })
+    const kept = await page.evaluate(() => window.__serverPerf)
+    keys.sort((a, b) => a - b)
+    console.log(JSON.stringify({ type, medianKeyMs: keys[Math.floor(keys.length / 2)], p95KeyMs: keys[Math.floor(keys.length * 0.95)], keptBytes: kept.bytes, mainThread, errors: logs }))
   } else if (type === 'docx-large-table') {
     // Opens a 1,000-row x 6-column multi-page Word table, types inside a cell and in the heading
     // above the table, scrolls through the table pages, and saves.

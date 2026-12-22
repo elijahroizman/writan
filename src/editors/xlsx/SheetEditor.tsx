@@ -1,3 +1,4 @@
+import { replayLog } from '../../lib/replay'
 import {
   AlignCenter,
   AlignLeft,
@@ -117,12 +118,7 @@ export default function SheetEditor({ tab, active }: EditorProps) {
         if (!live) return e.dispose()
         opened = e
         e.doc.recoveryStart()
-        if (tab.recoveryOps?.length) {
-          for (const op of tab.recoveryOps) {
-            if (!e.doc.recoveryApply(op)) break
-          }
-          e.refresh()
-        }
+        replayLog(e, tab)
         if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) Object.assign(window, { __sheets: e })
         useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
         setEngine(e)
