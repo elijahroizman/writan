@@ -97,17 +97,6 @@
   color: var(--fg-faint);
 }
 
-.slide-preview {
-  position: relative;
-  overflow: hidden;
-}
-
-/* Before the slide is drawn, and then under it (SlideImage.tsx). */
-.slide-preview:empty,
-.slide-preview > .slide-surface {
-  background: #fff;
-}
-
 .url-field {
   display: flex;
   flex-direction: column;
