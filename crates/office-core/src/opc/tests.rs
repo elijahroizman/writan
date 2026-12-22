@@ -231,3 +231,35 @@ fn oversized_xml_is_refused_before_it_is_inflated() {
         assert!(error.contains("too large to open") && error.contains("128 MB"), "{error}");
     }
 }
+
+#[test]
+fn a_part_read_in_pieces_is_the_same_and_isnt_kept() {
+    let mut pkg = Package::new();
+    let bytes: Vec<u8> = (0..200_000u32).flat_map(|i| i.wrapping_mul(i).to_le_bytes()).collect();
+    pkg.put("ppt/media/image1.emf", bytes.clone(), "image/x-emf");
+    let read = |pkg: &Package| {
+        let mut out = Vec::new();
+        pkg.read_part("ppt/media/image1.emf", &mut |total, piece| {
+            assert_eq!(total, bytes.len());
+            out.extend_from_slice(piece);
+            true
+        })
+        .unwrap();
+        out
+    };
+    // One added since, and one still in its zip.
+    assert!(read(&pkg) == bytes);
+    let opened = Package::read(&pkg.to_bytes().unwrap()).unwrap();
+    assert!(read(&opened) == bytes);
+    assert!(opened.parts[opened.find("ppt/media/image1.emf").unwrap()].data.get().is_none());
+    // It stops when it's told to.
+    let mut pieces = 0;
+    opened
+        .read_part("ppt/media/image1.emf", &mut |_, _| {
+            pieces += 1;
+            false
+        })
+        .unwrap();
+    assert_eq!(pieces, 1);
+    assert!(opened.read_part("ppt/media/none.emf", &mut |_, _| true).is_err());
+}

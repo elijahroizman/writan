@@ -481,7 +481,24 @@ impl SlidesDoc {
     }
 
     pub fn media(&self, id: &str) -> Option<js_sys::Uint8Array> {
-        self.view.media(id).map(|b| byte_array(&b))
+        // Straight to JavaScript's memory, unless that would be a lot on the file's word alone.
+        const PLENTY: usize = 64 << 20;
+        let (mut out, mut at) = (None::<js_sys::Uint8Array>, 0);
+        let read = self.view.read_media(id, &mut |total, bytes| {
+            if total > PLENTY {
+                return false;
+            }
+            let out = out.get_or_insert_with(|| js_sys::Uint8Array::new_with_length(total as u32));
+            out.subarray(at, at + bytes.len() as u32).copy_from(bytes);
+            at += bytes.len() as u32;
+            true
+        });
+        match out {
+            Some(o) if read && at == o.length() => Some(o),
+            Some(o) if read => Some(o.slice(0, at)),
+            Some(_) => None,
+            None => self.view.media(id).map(|b| byte_array(&b)),
+        }
     }
 
     #[wasm_bindgen(js_name = mediaType)]
