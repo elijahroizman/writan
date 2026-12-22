@@ -577,6 +577,10 @@ impl Resolver for WordResolver<'_> {
         (spec, keep)
     }
 
+    fn larger_spacing(&self) -> bool {
+        !self.extras.adds_spacing
+    }
+
     fn hide_row(&self, row: &office_core::model::Row) -> bool {
         self.specs.hide_markup && row.origin.get().and_then(|o| o.path(ns::W, &["trPr", "del"])).is_some()
     }
