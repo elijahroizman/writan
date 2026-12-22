@@ -57,6 +57,8 @@ pub struct CellLook {
     pub fill: Option<String>,
     /// Top, right, bottom, left.
     pub borders: [Option<BorderLine>; 4],
+    /// Lines across the cell: from its top left corner, and from its top right.
+    pub diagonals: [Option<BorderLine>; 2],
     /// Top, right, bottom, left padding.
     pub margins: [f64; 4],
     /// 0 top, 1 middle, 2 bottom.

@@ -1,4 +1,4 @@
-use super::props::{patch_para_props, patch_run_props, read_run_props, val, PPR};
+use super::props::{patch_para_props, patch_run_props, read_run_props, read_shading, val, PPR};
 use super::read::run_matches_origin;
 use crate::drawing::Theme;
 use crate::formats::common::{names_parts, origin_as, put_if_changed, Out, PartCtx};
@@ -651,11 +651,7 @@ fn write_table(table: &Table, ctx: &mut Ctx) -> Result<Element> {
                     tcpr.place(m, TC_PR);
                 }
             }
-            let fill_now = tcpr
-                .child(ns::W, "shd")
-                .and_then(|s| s.attr_ns(ns::W, "fill"))
-                .and_then(crate::drawing::Rgb::parse)
-                .map(crate::drawing::Color::rgb);
+            let fill_now = tcpr.child(ns::W, "shd").and_then(read_shading);
             if fill_now != cell.fill {
                 tcpr.clear(ns::W, &["shd"]);
                 if let Some(color) = &cell.fill {

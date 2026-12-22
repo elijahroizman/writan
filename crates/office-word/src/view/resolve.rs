@@ -1190,6 +1190,7 @@ impl WordResolver<'_> {
                         CellLook {
                             fill,
                             borders: [line(&borders.top), line(&borders.right), line(&borders.bottom), line(&borders.left)],
+                            diagonals: [line(&borders.down), line(&borders.up)],
                             margins,
                             valign,
                         }

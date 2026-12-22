@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use office_core::drawing::Color;
+use office_core::drawing::{Color, ColorBase};
 use office_core::formats::docx::{read_shading, val};
 use office_core::units::{parse_bool, Emu};
 use office_core::xml::{ns, Element, XmlDoc};
@@ -162,6 +162,9 @@ pub struct Borders {
     pub right: Option<Border>,
     pub inside_h: Option<Border>,
     pub inside_v: Option<Border>,
+    /// Across a cell, from its top left and its top right corner.
+    pub down: Option<Border>,
+    pub up: Option<Border>,
 }
 
 impl Borders {
@@ -174,6 +177,8 @@ impl Borders {
             right: side(&["end", "right"]),
             inside_h: side(&["insideH"]),
             inside_v: side(&["insideV"]),
+            down: side(&["tl2br"]),
+            up: side(&["tr2bl"]),
         }
     }
 
@@ -185,6 +190,8 @@ impl Borders {
             (&mut self.right, &over.right),
             (&mut self.inside_h, &over.inside_h),
             (&mut self.inside_v, &over.inside_v),
+            (&mut self.down, &over.down),
+            (&mut self.up, &over.up),
         ] {
             if b.is_some() {
                 *a = b.clone();
@@ -222,8 +229,10 @@ fn word_color(el: &Element) -> Option<office_core::drawing::Color> {
 }
 
 fn shading(el: Option<&Element>) -> Option<String> {
-    let fill = el?.attr_ns(ns::W, "fill")?;
-    (fill != "auto").then(|| fill.to_string())
+    match read_shading(el?)?.base {
+        ColorBase::Rgb { value } => Some(value.hex()),
+        _ => None,
+    }
 }
 
 fn margins(el: &Element) -> [Option<f64>; 4] {
