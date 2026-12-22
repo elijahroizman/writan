@@ -27,9 +27,23 @@ The same process that runs the MCP server for agents (`writan mcp`, `collab/back
 
 The computer with the files shows the code (`pair.rs`), once it shares something. It runs a short-lived iroh endpoint and puts an invite under a six-digit code in the code directory that document sharing uses (`collab/directory.rs`). The invite holds that endpoint's address and a new 128-bit key, and is marked `pair: true` so a document's Join never takes it. The directory entry is renewed every 2 minutes while the dialog is open.
 
-The other computer dials the invite and sends the key, compared in constant time, with its name and both ids. Then the two work out [two words](collaboration.md#two-words) as when joining a document, with the same code (`words.rs`), the computer that shows the code in the host's place and `pair computers` in the session's. Both show them. The code directory could name a computer of an attacker's, which would then pass everything on and get at the files, and the words are what shows it. The first computer's person has 60 seconds to compare them and allow it. **Cancel** on the other one stops it too, for whoever notices there. On yes, that computer saves the other as `letIn` and answers with its own name and ids. The other saves it as `opens` and acknowledges, and only then does the first report it, so the first request never races the save.
+The other computer dials the invite and sends the key, compared in constant time, with its name and both ids. Then the two work out [two words](collaboration.md#two-words) as when joining a document, with the same code (`words.rs`), the computer that shows the code in the host's place and `pair computers` in the session's. The code directory could name a computer of an attacker's, which would then pass everything on and get at the files, and the words are what shows it.
 
-The person is asked about at most 5 computers for one code (`MAX_ASKS`), so someone in between has 5 chances in 65,536, about 1 in 13,000, until a new code is shown. Neither end goes on without the words, since whoever is in between could say they're an older version. So a nightly from before them can't be paired with. One that enters a code is told to update, in the `error` that comes with the commitment and that it shows as it is. One that shows a code says nothing until its person decides, so the computer entering it says to update that one. Computers paired before keep working: this is only about new pairings. A computer entering a code shows its own message for a refusal, never what the other one wrote.
+A pairing lasts, so a person confirms the words at each computer, and nothing is kept before both have:
+
+1. The first computer shows the words with **Allow** and **Deny**. The other asks "Do both computers show these words?", with **Yes, they match** and **No**.
+2. After **Yes**, the other computer sends `{ agree: true }`. It doesn't take an answer from before that, since whoever is in between could say yes at once.
+3. With both **Allow** and `agree`, the first computer saves the other as `letIn` and answers with its own name and ids.
+4. The other saves it as `opens` and sends `{ saved: true }`, and only then does the first report it, so the first request never races the save. Without `saved`, the first takes the other out again.
+
+The people have 2 minutes. Either one saying no, closing the dialog or going away ends it on both.
+
+- **One code, one computer.** **Allow** takes the code for that request (`Showing.taken`). Another can't be allowed until that one is done, and gets its chance if it didn't work.
+- **One showing at a time.** Each has an id from the page, checked under one lock wherever something is published, counted or stopped (`Shows`, `Show::with`). So a dialog closed while its code is being made doesn't leave the code up, and computers that dialed an earlier code can't use up or stop the next one.
+- **Tries.** The person is asked about at most 5 computers for one code (`MAX_ASKS`), so someone in between has 5 chances in 65,536, about 1 in 13,000, until a new code is shown.
+- **Refusals.** The computer entering a code shows its own message for one, never what the other wrote.
+
+**Older versions.** Pairing with words is `writan/pair/2` in iroh. A nightly from before them only knows `writan/pair/1`. One that shows a code is never sent this computer's name or ids, which it could allow without words. The connection fails for want of a common name, and the person is told to update it. One that enters a code gets an `error` it shows as it is, which says to update. Computers paired before keep working: all of this is only about new pairings.
 
 ## Agents on the computer with the files
 

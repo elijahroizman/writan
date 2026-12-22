@@ -59,9 +59,16 @@ const init = ({ id, docx }) => {
         return [{ name: 'reports', path: `remote:${id}:/home/eli/reports` }]
       case 'remote_pair_show':
         remote.pairing = args.events
+        remote.showing = args.showing
         return { code: '482913' }
       case 'remote_pair_stop':
+        remote.stopped = args.showing
+        return null
       case 'remote_pair_answer':
+        remote.answered = args
+        return null
+      case 'remote_pair_agree':
+        remote.agreed = args.words
         return null
       case 'remote_pair_join':
         remote.joined = args.code
@@ -187,10 +194,20 @@ try {
   check('a computer that enters it asks first', (await page.locator('.pair-dialog').getByRole('button', { name: 'Allow' }).count()) === 1)
   const asking = page.getByRole('alertdialog', { name: 'macbook wants to open your files' })
   check('with the two words that computer shows too', /lemon tornado\s+Check that macbook shows the same words\./.test(await asking.innerText()), await asking.innerText())
+  await asking.getByRole('button', { name: 'Allow' }).click()
+  await asking.getByText('Now click “Yes, they match” on macbook.').waitFor()
+  check('after Allow it says that the other computer’s person is asked too', (await page.evaluate(() => window.__remote.answered.allow)) === true && (await asking.getByRole('button').count()) === 0 && (await page.evaluate(() => document.activeElement?.matches('.pair-dialog'))))
+  await page.evaluate(() => window.__remote.emit(window.__remote.pairing, { type: 'request', request: 'r2', name: 'other', words: 'river suitcase' }))
+  const second = page.getByRole('alertdialog', { name: 'other wants to open your files' })
+  await second.waitFor()
+  check('another computer can’t be allowed meanwhile', await second.getByRole('button', { name: 'Allow' }).isDisabled())
+  await picture('remote-pairing-allowed', '.pair-dialog')
   await page.evaluate(() => window.__remote.emit(window.__remote.pairing, { type: 'gone', request: 'r1' }))
   await asking.waitFor({ state: 'detached' })
-  check('a computer that stops waiting isn’t asked about any more', true)
+  check('a computer that stops waiting isn’t asked about any more, and the code is free again', await second.getByRole('button', { name: 'Allow' }).isEnabled())
   await page.getByRole('button', { name: 'Cancel' }).click()
+  await page.waitForFunction(() => window.__remote.stopped)
+  check('closing it stops that code and no other', await page.evaluate(() => !!window.__remote.showing && window.__remote.stopped === window.__remote.showing))
   await page.getByRole('button', { name: 'Enter a code' }).click()
   const enter = async () => {
     await page.locator('.pair-dialog input').fill('123 456')
@@ -199,17 +216,26 @@ try {
     await page.evaluate(() => window.__remote.words('lemon tornado'))
   }
   await enter()
-  const wait = page.getByRole('dialog', { name: 'Waiting to be allowed…' })
-  await wait.waitFor()
-  const said = await wait.evaluate((d) => ({ focus: document.activeElement?.textContent, words: document.getElementById(d.getAttribute('aria-describedby'))?.innerText }))
-  check('the other computer shows them while it waits, with the focus on Cancel', said.focus === 'Cancel' && /lemon tornado\s+Check that the other computer shows the same words\./.test(said.words), JSON.stringify(said))
+  const compare = page.getByRole('dialog', { name: 'Do both computers show these words?' })
+  await compare.waitFor()
+  const said = await compare.evaluate((d) => ({ focus: document.activeElement === d, words: document.getElementById(d.getAttribute('aria-describedby'))?.innerText }))
+  check('the computer that entered the code asks its person too, with the focus on neither answer', said.focus && /lemon tornado/.test(said.words), JSON.stringify(said))
+  await page.keyboard.press('Enter')
+  check('pressing Enter again agrees to nothing', (await page.evaluate(() => window.__remote.agreed ?? null)) === null && (await compare.isVisible()))
   await picture('remote-pairing-words', '.pair-dialog')
   await page.evaluate(() => Object.assign(window.__remote, { cancelled: 0, words: null }))
-  await wait.getByRole('button', { name: 'Cancel' }).click()
+  await compare.getByRole('button', { name: 'No', exact: true }).click()
   await page.waitForFunction(() => window.__remote.cancelled === 1 && !document.querySelector('.pair-dialog'))
-  check('Cancel stops the pairing', true)
+  check('No stops the pairing', (await page.evaluate(() => window.__remote.agreed ?? null)) === null)
   await page.getByRole('button', { name: 'Enter a code' }).click()
   await enter()
+  await compare.getByRole('button', { name: 'Yes, they match' }).click()
+  const wait = page.getByRole('dialog', { name: 'Waiting for the other computer…' })
+  await wait.waitFor()
+  await page.waitForFunction(() => window.__remote.agreed)
+  const waits = await wait.evaluate((d) => ({ agreed: window.__remote.agreed, focus: document.activeElement === d, text: d.innerText }))
+  check('Yes agrees to the words on screen, and waits for the other computer', waits.agreed === 'lemon tornado' && waits.focus && /lemon tornado\s+Click Allow on the other computer\./.test(waits.text), JSON.stringify(waits))
+  await picture('remote-pairing-agreed', '.pair-dialog')
   await page.evaluate(() => window.__remote.allow())
   await page.locator('.pair-dialog').waitFor({ state: 'detached' })
   check('entering another computer’s code adds it', (await page.evaluate(() => window.__remote.joined)) === '123456')

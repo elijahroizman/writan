@@ -43,8 +43,12 @@ fn main() {
         ["open", code] => {
             let (tx, rx) = mpsc::channel();
             let joining = pair::remote_pair_join(code.into(), channel(tx));
+            std::thread::spawn(move || {
+                let words = rx.recv().expect("the words")["words"].clone();
+                println!("words {words}: they match");
+                pair::remote_pair_agree(words.as_str().unwrap().into());
+            });
             let machine = tauri::async_runtime::block_on(joining).expect("enter the code");
-            println!("words {}", rx.recv().expect("the words")["words"]);
             run(json!(machine));
         }
         ["open"] => {
@@ -61,8 +65,8 @@ fn share(folder: &str) {
     config.share(&[folder.into()]).expect("share the folder");
     config.save().expect("save");
     let (tx, rx) = mpsc::channel();
-    let shown =
-        tauri::async_runtime::block_on(pair::remote_pair_show(channel(tx))).expect("show a code");
+    let shown = tauri::async_runtime::block_on(pair::remote_pair_show("1".into(), channel(tx)))
+        .expect("show a code");
     let code = serde_json::to_value(&shown).unwrap()["code"].clone();
     println!("code {}", code.as_str().unwrap());
     loop {
@@ -73,7 +77,8 @@ fn share(folder: &str) {
             Some("request") => {
                 println!("{} asks: allowing", msg["name"]);
                 println!("words {}", msg["words"]);
-                pair::remote_pair_answer(msg["request"].as_str().unwrap().into(), true);
+                pair::remote_pair_answer(msg["request"].as_str().unwrap().into(), true)
+                    .expect("allow it");
             }
             Some("paired") => return println!("let in {}", msg["machine"]["name"]),
             Some("error") => panic!("it failed: {}", msg["message"]),

@@ -360,7 +360,7 @@ export default function WebApp() {
         <div className="web-card" role="status">
           <Spinner size={22} />
           <h1>{phase.words ? 'Waiting to be let in…' : 'Joining…'}</h1>
-          {phase.words ? <JoinWords words={phase.words} name="the person sharing" /> : <p className="muted">Finding the document.</p>}
+          {phase.words ? <JoinWords words={phase.words} note="Check that the person sharing sees the same words." /> : <p className="muted">Finding the document.</p>}
         </div>
       </div>
     )
