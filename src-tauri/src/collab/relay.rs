@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 pub use tungstenite::{Bytes, Utf8Bytes};
 
+use super::store::{self, Head, Note, Role};
+
 /// Leading magic byte identifying a binary envelope frame:
 /// `[BINARY_MAGIC][header_len: u32 BE][UTF-8 JSON header][raw binary payload]`.
 /// JSON text frames always start with `{` (0x7B), so binary frames are self-identifying across
@@ -88,6 +90,9 @@ pub enum Outgoing {
     Send(ConnId, Utf8Bytes),
     SendBinary(ConnId, Bytes),
     Close(ConnId),
+    /// Something for the session's file (`store.rs`), before what comes after it here goes out.
+    /// The changes aren't in here: they're in `Relay::entries`.
+    Note(Note),
 }
 
 /// Where sessions come from.
@@ -128,6 +133,7 @@ struct Snapshot {
     name: String,
     kind: String,
     bytes: SnapshotBytes,
+    file: FileIn,
 }
 
 struct Member {
@@ -269,6 +275,34 @@ struct SnapshotIn {
     kind: String,
     #[serde(default)]
     bytes: Option<String>,
+    /// For the session's file only. Nobody else is told.
+    #[serde(default)]
+    file: FileIn,
+}
+
+/// The document's file on the host's computer, and what the host's copy runs: see `store::Head`.
+#[derive(Deserialize, Default)]
+struct FileIn {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    sha: Option<String>,
+    #[serde(default)]
+    engine: String,
+    #[serde(default)]
+    version: String,
+}
+
+/// The host is about to replace the document's file (`save`), or has (`saved`).
+#[derive(Deserialize)]
+struct SaveIn {
+    /// Which save it is, for `noted`.
+    #[serde(default)]
+    id: u64,
+    seq: u64,
+    sha: String,
+    #[serde(default)]
+    old: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -541,6 +575,51 @@ impl Relay {
         ids.iter().flat_map(|id| self.end_session(id)).collect()
     }
 
+    /// The session a connection is for, joined or not.
+    pub fn session_of(&self, conn: ConnId) -> Option<&str> {
+        self.conns.get(&conn).map(|c| c.session.as_str())
+    }
+
+    /// How a session's file starts, with the document as it opened, once the host brought that.
+    pub fn head(&self, session: &str, epoch: String) -> Option<(Head, Bytes)> {
+        let s = self.sessions.get(session)?;
+        let snapshot = s.snapshot.as_ref()?;
+        let client = s.host_client.clone()?;
+        let client_key = s.claimed_clients.get(&client)?.key.clone();
+        let head = Head {
+            v: store::VERSION,
+            role: Role::Host,
+            session: session.to_owned(),
+            epoch,
+            seq: 0,
+            engine: snapshot.file.engine.clone(),
+            version: snapshot.file.version.clone(),
+            kind: snapshot.kind.clone(),
+            name: snapshot.name.clone(),
+            token: s.token.clone(),
+            client,
+            client_key: client_key.unwrap_or_default(),
+            path: snapshot.file.path.clone(),
+            sha: snapshot.file.sha.clone(),
+            host_key: Some(s.host_key.clone()),
+            invite: None,
+            seat: None,
+        };
+        Some((head, snapshot.bytes.as_raw()?))
+    }
+
+    /// A session's changes after the first `from`, each as in `welcome`.
+    pub fn entries(&self, session: &str, from: usize) -> &[Box<RawValue>] {
+        let log = self.sessions.get(session).map_or(&[][..], |s| &s.log);
+        log.get(from..).unwrap_or_default()
+    }
+
+    /// The host's connection to a session.
+    pub fn host_conn(&self, session: &str) -> Option<ConnId> {
+        let s = self.sessions.get(session)?;
+        s.members.iter().find(|m| m.host).map(|m| m.conn)
+    }
+
     /// A new connection, for the session named in its URL. Nothing is sent until its hello.
     pub fn connect(&mut self, conn: ConnId, session: &str) {
         self.conns.insert(
@@ -686,6 +765,11 @@ impl Relay {
                 out
             }
             "settled" => self.settled(conn),
+            "save" | "saved" => match serde_json::from_str::<SaveIn>(text) {
+                Ok(s) if s.sha.len() <= 64 => self.save(conn, s, tag.t == "saved"),
+                Ok(_) => vec![error(conn, "bad-message", "Bad save.")],
+                Err(e) => vec![error(conn, "bad-message", &format!("Bad save: {e}"))],
+            },
             "hold" => match serde_json::from_str::<HoldIn>(text) {
                 Ok(h) => self.hold(conn, h.on),
                 Err(e) => vec![error(conn, "bad-message", &format!("Bad hold: {e}"))],
@@ -863,6 +947,7 @@ impl Relay {
                         name: s.name,
                         kind: s.kind,
                         bytes,
+                        file: s.file,
                     })
                 }
                 _ => {
@@ -1133,6 +1218,22 @@ impl Relay {
         held.iter()
             .flat_map(|(conn, text)| self.handle(*conn, text))
             .collect()
+    }
+
+    /// The host's file is about to be replaced, which it may do once it hears `noted`, or was.
+    fn save(&self, conn: ConnId, s: SaveIn, done: bool) -> Vec<Outgoing> {
+        if !self.place(conn).1 {
+            return vec![error(conn, "not-host", "Only the host saves.")];
+        }
+        let SaveIn { id, seq, sha, old } = s;
+        if done {
+            return vec![Outgoing::Note(Note::Saved { seq, sha })];
+        }
+        let noted = json(&serde_json::json!({ "t": "noted", "id": id }));
+        vec![
+            Outgoing::Note(Note::Save { seq, sha, old }),
+            Outgoing::Send(conn, noted),
+        ]
     }
 
     /// Tells the others the new name as a `join` again, which takes the old one's place.
