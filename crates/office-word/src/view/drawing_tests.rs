@@ -791,7 +791,9 @@ fn boxes_in_columns_of_two_widths_go_where_there_is_room() {
     };
     // Text beside a box low in the first column goes on in the second, across all of that.
     let body = para("above").repeat(17) + &with(float(100, 80), &"word ".repeat(60)) + &cols;
-    let items = WordView::open(&doc(&body, "<w:p/>")).unwrap().paint(&mut host, 0).items;
+    let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    assert!(v.floating, "known from the start, for when an edit takes the box away");
     assert_eq!(boxes(&items, 80.0).len(), 1);
     let (left, right): (Vec<_>, Vec<_>) = spans(&items, "word").into_iter().partition(|l| l.1 < 350.0);
     assert!(!left.is_empty() && !right.is_empty(), "{left:?} {right:?}");
