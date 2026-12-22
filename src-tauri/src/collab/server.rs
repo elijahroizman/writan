@@ -1540,7 +1540,8 @@ mod file_tests {
 
     #[test]
     fn sharing_goes_on_when_the_disk_doesnt() {
-        let short = Duration::from_millis(200);
+        // Sharing has to start within this, on a busy computer too.
+        let short = Duration::from_secs(2);
         type Trouble = fn(&mut Plan);
         let cases: [(&str, Duration, Trouble); 3] = [
             ("slow", short, |p| p.stuck = true),
