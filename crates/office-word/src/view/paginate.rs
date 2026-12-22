@@ -454,15 +454,20 @@ fn keep_back(units: &[Unit], i: usize, first: usize) -> usize {
 }
 
 /// The rows a page starting with `first` repeats above it, as (flow y, height): the header rows of
-/// the table it's in, when the page starts below them and has room for them and the row.
-fn repeated_rows(flow: &FlowLayout, first: &Unit, avail: f64) -> Option<(f64, f64)> {
-    let BlockBox::Table(t) = flow.blocks.get(first.block)? else { return None };
+/// the table it's in, when the page starts below them and has room for them, the row, and the
+/// first line of the row's first footnote.
+fn repeated_rows(view: &mut WordView, host: &mut dyn Measurer, si: usize, first: &Unit, avail: f64, width: f64) -> Option<(f64, f64)> {
+    let BlockBox::Table(t) = view.sections[si].flow.blocks.get(first.block)? else { return None };
     let headers = t.rows.iter().take_while(|r| r.header).count();
     if headers == 0 || first.sub < headers {
         return None;
     }
-    let height: f64 = t.rows[..headers].iter().map(|r| r.height).sum();
-    (height > 0.0 && height + first.bottom - first.top <= avail).then_some((t.y, height))
+    let (y, height) = (t.y, t.rows[..headers].iter().map(|r| r.height).sum::<f64>());
+    let note = match first.notes.first() {
+        Some(&n) => view.note_cached(host, n, width).and_then(|c| c.lines.first().map(|l| NOTE_SEPARATOR + l.1)).unwrap_or(0.0),
+        None => 0.0,
+    };
+    (height > 0.0 && height + first.bottom - first.top + note <= avail).then_some((y, height))
 }
 
 /// Whether section `si`'s columns end level on its last page: when the section after it goes on
@@ -983,7 +988,7 @@ fn paginate_sections(
             let header = pick(&stories[0], n == 0, number.is_multiple_of(2));
             let footer = pick(&stories[1], n == 0, number.is_multiple_of(2));
             let hh = view.story_height_cached(host, header, text_w);
-            let repeat = on_page.first().and_then(|first| repeated_rows(&view.sections[si].flow, first, height_on(n)));
+            let repeat = on_page.first().and_then(|first| repeated_rows(view, host, si, first, height_on(n), note_w));
             let repeat_h = repeat.map_or(0.0, |(_, height)| height);
             let own_y = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 }) + repeat_h;
             let body_y = joined.map_or(own_y, |j| j.y + repeat_h);
@@ -1207,7 +1212,7 @@ fn paginate_sections(
                 page_carry_in = carry.clone();
                 let u_h = stream.units[i].bottom - stream.units[i].top;
                 let height = height_on(slot.1);
-                let repeat_h = repeated_rows(&view.sections[si].flow, &stream.units[i], height).map_or(0.0, |(_, height)| height);
+                let repeat_h = repeated_rows(view, host, si, &stream.units[i], height, note_w).map_or(0.0, |(_, height)| height);
                 below = height - repeat_h;
                 let room = below - u_h - NOTE_SEPARATOR;
                 slices.extend(place_notes(view, host, note_w, &mut carry, room, false));

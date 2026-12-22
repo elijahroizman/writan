@@ -3,6 +3,7 @@
 
 use office_core::model::{Block, Body, Document, Paragraph};
 use office_core::{Compiler, Kind};
+use office_engine::display::Item;
 use office_engine::flow::BlockBox;
 use office_engine::measure::FixedMeasurer;
 
@@ -74,4 +75,67 @@ fn a_table_wider_than_the_text_sticks_out_as_in_word() {
     let outer = body_table(&v, 4);
     let BlockBox::Table(inner) = &outer.cells[0].content.blocks[0] else { panic!() };
     assert!(inner.width <= outer.cells[0].width, "a table in a cell still fits it: {} in {}", inner.width, outer.cells[0].width);
+}
+
+/// [`markup`] with footnotes (bodies by id).
+fn with_notes(body: &str, notes: &[(&str, &str)], sect: &str) -> Vec<u8> {
+    let bytes = super::tests::noted_doc(body, "footnote", notes);
+    let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let (from, to) = (xml.rfind("<w:sectPr").unwrap(), xml.rfind("</w:sectPr>").unwrap() + "</w:sectPr>".len());
+    pkg.replace("word/document.xml", format!("{}{sect}{}", &xml[..from], &xml[to..]).into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+fn noted_para(text: &str, id: &str) -> String {
+    format!(
+        r#"<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{id}"/></w:r></w:p>"#
+    )
+}
+
+/// Every piece of text drawn on every page, in order.
+fn all_text(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<String> {
+    fn walk(items: &[Item], out: &mut Vec<String>) {
+        for i in items {
+            match i {
+                Item::Text { text, .. } => out.push(text.clone()),
+                Item::Group { items, .. } => walk(items, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for p in 0..v.page_count() {
+        walk(&v.paint(host, p).items, &mut out);
+    }
+    out
+}
+
+/// A table row `twips` high exactly, with `cell` in its one cell, repeated on each page as a
+/// header row with `header`.
+fn row(twips: u32, header: bool, cell: &str) -> String {
+    let header = if header { "<w:tblHeader/>" } else { "" };
+    format!(
+        r#"<w:tr><w:trPr>{header}<w:trHeight w:val="{twips}" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr>{cell}</w:tc></w:tr>"#
+    )
+}
+
+#[test]
+fn a_repeated_header_leaves_room_for_the_first_rows_footnote() {
+    // 864 px of body: the header (400 px) and the row with the note (440 px) fit, but not with
+    // the note's first line under them.
+    let rows = [row(6000, true, &para("Header")), row(750, false, &para("Short")), row(6600, false, &noted_para("Noted", "1"))].concat();
+    let body = format!(r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid>{rows}</w:tbl>{}"#, para("After"));
+    let note = format!("{} END", "word ".repeat(30));
+    let (mut v, mut host) = laid_out(&with_notes(&body, &[("1", &note)], LETTER));
+    assert!(v.page_count() >= 2);
+    for (i, p) in v.pages.clone().iter().enumerate() {
+        let notes_end = super::note_places(p).iter().map(|n| n.y + n.slice.bottom).fold(0.0, f64::max);
+        assert!(notes_end <= p.notes_bottom + 0.5, "page {i}: footnotes end at {notes_end}, below the body's bottom {}", p.notes_bottom);
+    }
+    let text = all_text(&mut v, &mut host).concat();
+    assert!(text.contains("END"), "{text}");
+    // The page with the note's row shows its reference and the note's first line.
+    let page = v.pages.iter().position(|p| !p.footnotes.is_empty()).unwrap();
+    assert_eq!(v.pages[page].footnotes[0].top, 0.0);
 }
