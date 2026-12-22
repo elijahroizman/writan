@@ -1,0 +1,99 @@
+//! `writan-server`: the helper Writan's app runs on a server over SSH. It answers requests on
+//! standard input and output until they close, and does nothing else: no port, no service, no
+//! settings.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::sync::Semaphore;
+use writan_server::mux;
+use writan_server::proto::{self, MAX_REQUEST};
+use writan_server::save::State;
+use writan_server::serve::{self, Account};
+
+/// Requests one connection may have going at once.
+const AT_ONCE: usize = 16;
+
+/// The app sends `Ping` every minute. Without a request for this long it's gone, even if this end
+/// of the connection hasn't noticed.
+const IDLE: Duration = Duration::from_secs(5 * 60);
+
+fn main() -> ExitCode {
+    if !std::env::args().skip(1).eq(["serve"]) {
+        eprintln!("Writan runs this over SSH to open files on this computer. There's nothing to start by hand.");
+        return ExitCode::from(2);
+    }
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("writan-server: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), String> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+        .ok_or("This account has no home folder.")?;
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute())
+        .unwrap_or_else(|| home.join(".local/share"))
+        .join("writan-server");
+    let state =
+        State::open(data.clone()).map_err(|e| format!("couldn't use {}: {e}", data.display()))?;
+    let access = Arc::new(Account::signed_in(home, state));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .map_err(|e| e.to_string())?;
+    // Everything before this line is the login shell's own output, which the app skips.
+    let mut out = std::io::stdout();
+    out.write_all(b"\nWRITAN-SERVER ready\n")
+        .and_then(|()| out.flush())
+        .map_err(|e| e.to_string())?;
+    let start = Instant::now();
+    let last = Arc::new(AtomicU64::new(0));
+    let busy = Arc::new(Semaphore::new(AT_ONCE));
+    runtime.block_on(async {
+        let io = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
+        let serving = mux::server(io, |stream| {
+            last.store(start.elapsed().as_secs(), Ordering::Relaxed);
+            let (access, busy) = (access.clone(), busy.clone());
+            tokio::spawn(async move {
+                let Ok(_one) = busy.acquire_owned().await else {
+                    return;
+                };
+                let (mut recv, mut send) = tokio::io::split(stream);
+                if let Ok(req) = proto::read_json(&mut recv, MAX_REQUEST).await {
+                    serve::request(req, &mut recv, &mut send, &access).await;
+                }
+            });
+        });
+        let idle = async {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                let quiet = start.elapsed().as_secs() - last.load(Ordering::Relaxed);
+                if quiet > IDLE.as_secs() && busy.available_permits() == AT_ONCE {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            () = serving => {}
+            () = idle => {}
+        }
+        // A save whose bytes have all arrived finishes.
+        let _ =
+            tokio::time::timeout(Duration::from_secs(30), busy.acquire_many(AT_ONCE as u32)).await;
+    });
+    // Standard input may still be waited for on a thread, which would keep the process.
+    runtime.shutdown_background();
+    Ok(())
+}

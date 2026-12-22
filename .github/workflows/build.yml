@@ -43,7 +43,28 @@ env:
   NODE_VERSION: 24
 
 jobs:
+  # The helper the app installs on a server over SSH (scripts/helper.mjs). Every platform's app
+  # carries the same two, so they're built once.
+  helper:
+    name: Server helper
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
+      - run: node scripts/helper.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-helper
+          path: src-tauri/helper/
+          if-no-files-found: error
+          retention-days: 7
+
   build:
+    needs: helper
     strategy:
       fail-fast: false
       matrix:
@@ -200,8 +221,13 @@ jobs:
           rm -f "$key_file.expanded" "$key_file.decoded"
           chmod 600 "$key_file"
           echo "APPLE_API_KEY_PATH=$key_file" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-helper
+          path: src-tauri/helper
       - uses: tauri-apps/tauri-action@v0
         env:
+          WRITAN_REQUIRE_HELPER: "1"
           WRITAN_REQUIRE_WASM_OPT: "1"
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
