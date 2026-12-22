@@ -1531,6 +1531,32 @@ fn imported_deck() -> Vec<u8> {
     pkg.to_bytes().unwrap()
 }
 
+#[test]
+fn a_placeholders_own_style_beats_the_layouts_no_fill() {
+    use office_core::opc::Package;
+    let mut pkg = Package::read(&SlidesView::blank().save().unwrap()).unwrap();
+    let edit = |pkg: &mut Package, part: &str, from: &str, to: &str| {
+        let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+        assert!(xml.contains(from), "{part}: {xml}");
+        pkg.replace(part, xml.replacen(from, to, 1).into_bytes()).unwrap();
+    };
+    let slide = "ppt/slides/slide1.xml";
+    let layout = pkg.related(slide, "slideLayout").unwrap()[0].1.clone();
+    let empty = r#"<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr></p:sp></p:spTree>"#;
+    edit(&mut pkg, &layout, "</p:spTree>", empty);
+    let style = &ROUNDED_RECT[ROUNDED_RECT.find("<p:style>").unwrap()..ROUNDED_RECT.find("<p:txBody>").unwrap()];
+    let style = style.replace("<p:style>", &format!("<p:style xmlns:a=\"{}\">", ns::A));
+    edit(&mut pkg, slide, "<p:txBody>", &format!("{style}<p:txBody>"));
+    edit(&mut pkg, slide, "<p:nvPr/></p:nvSpPr>", r#"<p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>"#);
+    let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+    let items = v.paint(&mut FixedMeasurer::default(), 0).items;
+    let title = items.iter().find_map(|i| match i {
+        Item::Group { id: Some(_), items, .. } => Some(items),
+        _ => None,
+    });
+    assert!(matches!(&title.unwrap()[0], Item::Path { fill: Some(_), stroke: Some(_), .. }), "{title:?}");
+}
+
 fn slide_xml(bytes: &[u8], index: usize) -> String {
     let v = SlidesView::open(bytes).unwrap();
     let part = v.slides()[index].part.clone().unwrap();
