@@ -560,13 +560,28 @@ fn a_table_floats_when_the_one_in_its_way_ends_up_on_another_page() {
 }
 
 #[test]
-fn a_table_that_moves_up_onto_the_page_stays_above_its_footnotes() {
-    let body = placed("a", "page", 9000, 24) + &noted_para("After", "1");
-    let (mut v, mut host) = laid_out(&with_notes(&body, &[("1", &"note words ".repeat(60))], LETTER));
-    assert_eq!(misplaced(&mut v, &mut host, 0), None);
-    let notes = super::note_places(&v.pages[0]).iter().map(|n| n.y + n.slice.top).fold(f64::MAX, f64::min);
-    let (t, part) = (body_table(&v, 0), v.pages[0].part());
-    assert!(t.floating().is_some() && part.body_y + t.y - part.top + t.height <= notes, "{notes}");
+fn a_table_that_moves_onto_the_page_is_clear_of_its_notes() {
+    // Where it is, with this many words in the page's note, when it floats. (It's 636 px high, at the left.)
+    let place = |kind: &str, words: usize, sect: &str| {
+        let body = placed("a", "page", 9000, 24) + &noted_para("After", "1").replace("footnote", kind);
+        let bytes = super::tests::noted_doc(&(body + sect), kind, &[("1", &"note words ".repeat(words))]);
+        let (mut v, mut host) = laid_out(&bytes);
+        assert_eq!(misplaced(&mut v, &mut host, 0), None, "{kind}, {words}");
+        let (t, part) = (body_table(&v, 0), v.pages[0].part());
+        let (top, x) = (part.body_y + t.y - part.top, part.body_x + t.x);
+        t.floating()?;
+        for n in super::note_places(&v.pages[0]) {
+            let beside = n.x + n.width <= x || n.x >= x + t.width;
+            assert!(beside || n.y + n.slice.bottom <= top || n.y + n.slice.top >= top + t.height, "{kind}, {words}: {n:?} at {top}");
+        }
+        Some((top + t.height).round())
+    };
+    // Above the footnotes, or in the text when they leave it no room.
+    assert!(place("footnote", 60, LETTER).is_some_and(|bottom| bottom < 960.0));
+    assert_eq!(place("footnote", 900, LETTER), None);
+    // Endnotes follow the text: it's under short ones, at the bottom margin.
+    assert_eq!(place("endnote", 20, LETTER), Some(960.0));
+    assert_eq!(place("endnote", 900, LETTER), None);
 }
 
 #[test]
