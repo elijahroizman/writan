@@ -292,7 +292,8 @@ impl WordView {
                 let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
                 let a = if path == from.path { from.offset } else { 0 };
                 let b = if path == to.path { to.offset } else { len };
-                for (x, y, w, h) in display::selection_rects(&mut ctx, pb, dx, dy, a, b, path != to.path) {
+                for rect in display::selection_rects(&mut ctx, pb, dx, dy, a, b, path != to.path) {
+                    let (x, y, w, h) = sections[si].flow.placed(&path, 0.0, 0.0, rect);
                     let (page, px, py) = to_page(pages, si, x, y);
                     out.rects.push((page, px, py, w, h));
                 }
@@ -302,6 +303,8 @@ impl WordView {
             if let Some((pb, dx, dy)) = sections[si].flow.find(&sel.focus.path) {
                 let before = sel.focus.offset > 0 && from != to && sel.focus == to;
                 let (x, y, h) = display::caret_rect(&mut ctx, pb, dx, dy, sel.focus.offset, before);
+                let (x, y, w, h) = sections[si].flow.placed(&sel.focus.path, 0.0, 0.0, (x, y, 0.0, h));
+                out.caret_w = w;
                 let (page, px, py) = to_page(pages, si, x, y);
                 out.caret = Some((page, px, py, h));
             }

@@ -207,6 +207,9 @@ impl WordView {
     /// The selection for a picture under a point, if there is one.
     fn image_at(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> Option<Selection> {
         let at = self.hit(host, page, x, y)?;
+        if self.turn_of(host, &at.path) != 0 {
+            return None;
+        }
         let p = pos::para(self.blocks(self.story), &at.path)?.clone();
         let p = &p;
         let (pb, dx, dy) = self.find_box(host, &at.path)?;
@@ -298,9 +301,30 @@ impl WordView {
         }
     }
 
+    /// Which way the text at `path` in the current story is turned (see `FlowLayout::turn_of`).
+    fn turn_of(&mut self, host: &mut dyn Measurer, path: &Path) -> i8 {
+        if path.cell().is_none() {
+            return 0;
+        }
+        self.layout(host);
+        match self.story {
+            StoryId::Body => self.sections.iter().find(|s| path.0[0] >= s.first && path.0[0] <= s.last).map_or(0, |s| s.flow.turn_of(path)),
+            StoryId::Story(i) => self.story_flow(host, i, self.story_page).map_or(0, |f| f.turn_of(path)),
+            StoryId::Note(_) => 0,
+        }
+    }
+
     /// Moves the caret, or the selection's focus with `extend`.
     pub fn move_caret(&mut self, host: &mut dyn Measurer, m: Move, extend: bool) {
         let focus = self.sel.focus.clone();
+        // In turned text the arrows go the way they point: along the lines is up and down.
+        let m = match (m, self.turn_of(host, &focus.path)) {
+            (Move::Down, 1) | (Move::Up, -1) => Move::Right,
+            (Move::Up, 1) | (Move::Down, -1) => Move::Left,
+            (Move::Left, 1) | (Move::Right, -1) => Move::Down,
+            (Move::Right, 1) | (Move::Left, -1) => Move::Up,
+            (m, _) => m,
+        };
         // In a right-to-left paragraph the text goes on to the left: the arrows swap.
         let rtl = pos::para(self.blocks(self.story), &focus.path).is_some_and(|p| self.is_rtl(&p.props));
         let m = match (m, rtl) {

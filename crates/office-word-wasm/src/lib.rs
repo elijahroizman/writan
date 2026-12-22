@@ -469,6 +469,8 @@ impl WordDoc {
         struct Core<'a> {
             #[serde(skip_serializing_if = "Option::is_none")]
             caret: Option<(usize, f64, f64, f64)>,
+            #[serde(rename = "caretW", skip_serializing_if = "Option::is_none")]
+            caret_w: Option<f64>,
             rects: &'a [(usize, f64, f64, f64, f64)],
             #[serde(skip_serializing_if = "Option::is_none")]
             image: Option<(usize, f64, f64, f64, f64)>,
@@ -480,7 +482,14 @@ impl WordDoc {
         let mut m = JsMeasurer(&self.host);
         let ov = self.view.overlay_core(&mut m);
         let marks_key = self.view.marks_key().map(|(r, v)| format!("{r}:{v}"));
-        json(&Core { caret: ov.caret, rects: &ov.rects, image: ov.image, paragraph: &ov.paragraph, marks_key })
+        json(&Core {
+            caret: ov.caret,
+            caret_w: (ov.caret_w > 0.0).then_some(ov.caret_w),
+            rects: &ov.rects,
+            image: ov.image,
+            paragraph: &ov.paragraph,
+            marks_key,
+        })
     }
 
     /// Body marks intersecting pages `from_page..=to_page` (0-based), as
