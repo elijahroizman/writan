@@ -235,11 +235,13 @@ pub struct Gap {
     /// A table: it's on the page with the text it's anchored to, wherever that goes. A float has
     /// its place on a page already, and text it moves down can go on to the next.
     pub table: bool,
+    /// Where in this paragraph a float is anchored, for one that's anchored here.
+    pub at: Option<u32>,
 }
 
 impl Gap {
     fn of(f: &Float) -> Gap {
-        Gap { x: (f.left, f.right), y: (f.top, f.bottom), table: false }
+        Gap { x: (f.left, f.right), y: (f.top, f.bottom), table: false, at: Some(f.at) }
     }
 
     pub fn down(self, dy: f64) -> Gap {
@@ -1168,10 +1170,12 @@ impl Builder<'_, '_, '_> {
         // (`left` adds a first line's indent and a drop cap's room after what's in the way.)
         let start = self.spec.indent_start + if first { self.spec.first_line.min(0.0) } else { 0.0 };
         let end = self.width - self.spec.indent_end;
+        let more = self.left(first) - start;
         let mut y = self.top;
         if self.lines.last().is_some_and(|l| matches!(l.ends, LineEnd::PageBreak | LineEnd::ColumnBreak)) {
-            // What floats above the break isn't on the page or in the column after it.
-            y = self.gaps.iter().filter(|g| !g.table && g.y.0 < y - 0.01).map(|g| g.y.1).fold(y, f64::max);
+            // What's anchored before the break isn't on the page or in the column after it.
+            let before = |g: &&Gap| !g.table && g.at.is_none_or(|at| at < self.line_start);
+            y = self.gaps.iter().filter(before).map(|g| g.y.1).fold(y, f64::max);
             self.page_from = y;
         }
         loop {
@@ -1191,7 +1195,7 @@ impl Builder<'_, '_, '_> {
             if end - from > widest.1 - widest.0 {
                 widest = (from, end);
             }
-            if widest.1 - widest.0 >= LEAST_BESIDE.min(end - start) - 0.01 {
+            if widest.1 - widest.0 - more >= LEAST_BESIDE.min(end - start - more) - 0.01 {
                 self.room = widest;
                 return;
             }
@@ -2168,7 +2172,7 @@ mod tests {
     fn an_indent_and_a_drop_cap_count_once_beside_a_gap() {
         let (mut host, mut measure, mut styles, s) = setup();
         let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
-        let gap = |x| vec![Gap { x, y: (0.0, 15.0), table: false }];
+        let gap = |x| vec![Gap { x, y: (0.0, 15.0), table: false, at: None }];
         for (around, from) in [(Vec::new(), 0.0), (gap((250.0, 300.0)), 0.0), (gap((0.0, 50.0)), 50.0)] {
             let words = "aaaa ".repeat(40);
             let first = ParaSpec { first_line: 20.0, around: around.clone(), ..ParaSpec::plain(&words, s) };
@@ -2176,6 +2180,9 @@ mod tests {
             let cap = ParaSpec { beside: Some((1, 30.0)), around, ..ParaSpec::plain(&words, s) };
             assert_eq!(layout(&mut ctx, &cap, 300.0).lines[0].frags[0].x, from + 30.0);
         }
+        // With no room left after the indent, the line goes below.
+        let first = ParaSpec { first_line: 200.0, around: gap((150.0, 300.0)), ..ParaSpec::plain("aaaa", s) };
+        assert_eq!(layout(&mut ctx, &first, 300.0).lines[0].top, 15.0);
     }
 
     #[test]

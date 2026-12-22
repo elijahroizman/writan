@@ -717,23 +717,36 @@ fn a_box_after_a_page_break_in_its_paragraph_is_on_the_next_page() {
 #[test]
 fn a_box_isnt_in_the_way_of_text_after_a_page_or_column_break() {
     let mut host = FixedMeasurer::default();
-    let float = square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (80, 300), &shape(BOX, "", "")));
+    // One beside its paragraph, and one further down than it reaches.
+    let floats = [0, 100].map(|y| square(anchored(OVER, &at(("column", 0), ("paragraph", y)), (80, 100), &shape(BOX, "", ""))));
     let words = "word ".repeat(40);
     let two = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="9000" w:h="12000"/><w:pgMar w:top="1500" w:right="1500" w:bottom="1500" w:left="1500" w:header="600" w:footer="600"/><w:cols w:num="2" w:space="300"/></w:sectPr></w:pPr></w:p>"#;
     for (kind, end, left) in [("page", "", 100.0), ("column", two, 310.0)] {
+        let page = if kind == "page" { 1 } else { 0 };
         let br = format!(r#"<w:r><w:br w:type="{kind}"/></w:r>"#);
         let alone = format!("<w:p>{br}</w:p>{}", para(&words));
         let before_text = format!("<w:p>{br}<w:r><w:t>{words}</w:t></w:r></w:p>{}", para(&words));
-        for next in [alone, before_text] {
-            let page = if kind == "page" { 1 } else { 0 };
+        let after_text = format!("<w:p><w:r><w:t>x</w:t></w:r>{br}</w:p>{}", para(&words));
+        for (next, float) in [&alone, &before_text, &after_text].into_iter().flat_map(|n| floats.iter().map(move |f| (n, f))) {
             let mut lines = |first: &str| {
-                let mut v = WordView::open(&doc(&(first.to_string() + &next + end), "<w:p/>")).unwrap();
+                let mut v = WordView::open(&doc(&(first.to_string() + next + end), "<w:p/>")).unwrap();
                 v.layout(&mut host);
                 spans(&v.paint(&mut host, page).items, "word")
             };
-            let beside = lines(&float);
+            let beside = lines(float);
             assert!(beside.iter().all(|l| l.1 == left), "{kind}: {beside:?}");
             assert_eq!(beside, lines("<w:p/>"), "{kind}");
         }
+        // Anchored in the paragraph the break is in: before it, and after it with a bit of room above.
+        let own = format!("<w:r><w:t>{words}</w:t></w:r></w:p>");
+        for float in &floats {
+            let body = float.replacen("</w:p>", &(br.clone() + &own), 1) + end;
+            let lines = spans(&WordView::open(&doc(&body, "<w:p/>")).unwrap().paint(&mut host, page).items, "word");
+            assert!(!lines.is_empty() && lines.iter().all(|l| l.1 == left), "{kind}, before: {lines:?}");
+        }
+        let after = floats[0].replacen("<w:p>", &format!("<w:p>{br}"), 1).replacen("</w:p>", &own, 1);
+        let after = after.replace("simplePos", r#"distT="45720" distB="45720" simplePos"#) + end;
+        let lines = spans(&WordView::open(&doc(&after, "<w:p/>")).unwrap().paint(&mut host, page).items, "word");
+        assert!(lines[0].0 < 120.0 && lines[0].1 >= left + 80.0, "{kind}, after: {lines:?}");
     }
 }
