@@ -33,7 +33,9 @@ import { engineKindOf, type EngineKind } from './engine/kind'
 import { blurNonModalOverlay } from './lib/editorFocus'
 import * as platform from './lib/platform'
 import { flushAutosave, holdAutosave, startAutosave } from './lib/autosave'
-import { isRemotePath, startRemote, useRemote } from './lib/remote'
+import { isRemotePath, isServerPath, startRemote, useRemote } from './lib/remote'
+import { startServers } from './lib/servers'
+import { ServerDialogs } from './components/Servers'
 import { useAi } from './state/ai'
 import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks } from './state/update'
 import { startPlugins } from './state/plugins'
@@ -734,8 +736,8 @@ export function commandAvailable(command: string) {
     case 'install-update':
       return false
     case 'version-history':
-      // The other computer keeps its own files; versions are kept only for this one's.
-      return !!tab && !isRemotePath(tab.path)
+      // A paired computer keeps its own files; a server keeps their versions too.
+      return !!tab && (!isRemotePath(tab.path) || isServerPath(tab.path))
     case 'report-render':
       return !!tab
     case 'share':
@@ -911,6 +913,7 @@ export default function App() {
     const stopFolderPalette = startFolderPalette()
     // The person's other computers, and their agents' way into documents opened from them.
     const stopRemote = startRemote()
+    const stopServers = startServers()
     // Recent files and folders expire after the days Settings › General allows.
     pruneRecents()
     const pruneTimer = window.setInterval(pruneRecents, 3_600_000)
@@ -932,6 +935,7 @@ export default function App() {
       stopRecovery?.()
       stopFolderPalette()
       stopRemote()
+      stopServers()
       unlisteners.forEach((u) => void u.then((fn) => fn()))
     }
   }, [])
@@ -1076,6 +1080,7 @@ export default function App() {
       <AskHost />
       <FloatingMenuHost />
       <NameDialog />
+      <ServerDialogs />
       <Dialogs />
       {dropHover && (
         <div className="drop-overlay">

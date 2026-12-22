@@ -22,6 +22,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::ipc::{Channel, InvokeResponseBody};
+use writan_lib::remote::proto::Save;
 use writan_lib::remote::{self, client, pair};
 
 fn channel(tx: mpsc::Sender<Value>) -> Channel<Value> {
@@ -103,19 +104,23 @@ fn run(machine: Value) {
         after.extend_from_slice(b"\nWritten from the other computer.\n");
         let saved = client::block(client::write(
             id.clone(),
-            path.into(),
+            Save {
+                path: path.into(),
+                expected: Some(digest.clone()),
+                ..Save::default()
+            },
             after.clone(),
-            Some(digest.clone()),
-            false,
         ))
         .expect("write");
         println!("saved, digest {saved}");
         let stale = client::block(client::write(
             id.clone(),
-            path.into(),
+            Save {
+                path: path.into(),
+                expected: Some(digest),
+                ..Save::default()
+            },
             after.clone(),
-            Some(digest),
-            false,
         ));
         println!("a save from a stale copy: {stale:?}");
         let again = client::block(client::read(id.clone(), path.into())).expect("read again");

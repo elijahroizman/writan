@@ -20,10 +20,15 @@
 //! open, the server passes their calls to a Writan that has its files open (`client.rs` opens that
 //! bridge), which runs them on the open documents from that computer only.
 
+pub mod askpass;
 pub mod client;
 pub mod host;
 pub mod pair;
 pub mod proto;
+pub mod servers;
+pub mod ssh;
+#[cfg(all(test, target_os = "linux"))]
+mod ssh_tests;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -368,6 +373,18 @@ pub struct Status {
 pub struct MachineInfo {
     pub id: String,
     pub name: String,
+    /// `ssh` for a server, `paired` for a computer added with a code.
+    pub kind: &'static str,
+}
+
+impl From<&servers::Server> for MachineInfo {
+    fn from(s: &servers::Server) -> Self {
+        MachineInfo {
+            id: s.id(),
+            name: s.name(),
+            kind: "ssh",
+        }
+    }
 }
 
 impl From<&Machine> for MachineInfo {
@@ -375,6 +392,7 @@ impl From<&Machine> for MachineInfo {
         MachineInfo {
             id: m.id(),
             name: m.name.clone(),
+            kind: "paired",
         }
     }
 }
@@ -384,7 +402,11 @@ fn status_of(config: &Config) -> Status {
         name: config.name.clone(),
         all_folders: config.all_folders(),
         folders: config.folders.clone(),
-        machines: config.machines.iter().map(MachineInfo::from).collect(),
+        machines: servers::list()
+            .iter()
+            .map(MachineInfo::from)
+            .chain(config.machines.iter().map(MachineInfo::from))
+            .collect(),
     }
 }
 
@@ -436,6 +458,11 @@ pub async fn remote_set_name(name: String) -> Result<Status, String> {
 
 #[tauri::command]
 pub async fn remote_forget(id: String) -> Result<Status, String> {
+    if servers::is_server(&id) {
+        servers::remove(&id)?;
+        client::forget(&id);
+        return Ok(status_of(&Config::load()));
+    }
     let mut config = Config::load();
     config.machines.retain(|m| m.id() != id);
     config.save()?;
