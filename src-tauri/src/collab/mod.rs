@@ -500,8 +500,14 @@ pub async fn collab_remove(session: String, client: String) -> Result<Removed, S
         server.seat_of(&session, &client)
     };
     let seat = seat.ok_or("They didn't join from another computer.")?;
+    // The key first: then nobody with the old code is let in after they're gone.
+    let changed = change_keys(&session).await;
     end_seat(&session, &seat).await;
-    let (code, code_error) = match change_code(&session).await {
+    let code = match changed {
+        Ok(keys) => change_code(&session, keys).await,
+        Err(e) => Err(e),
+    };
+    let (code, code_error) = match code {
         Ok(code) => (code, None),
         Err(e) => (None, Some(e)),
     };
@@ -523,18 +529,37 @@ async fn end_seat(session: &str, seat: &str) {
     }
 }
 
-/// Makes the code people join `session` with stop working, and then gets another. `None` when it had
-/// none.
-async fn change_code(session: &str) -> Result<Option<String>, String> {
-    let online = P2P_HOST.lock().await.clone();
-    if let Some(host) = online {
+/// Where a session's key was changed, if it's shared there: with a local network code, the new key.
+struct Changed {
+    online: Option<Arc<P2pHost>>,
+    nearby: Option<(Arc<P2pHost>, String)>,
+}
+
+/// Makes the code people join `session` with stop working (`P2pHost::change_key`).
+async fn change_keys(session: &str) -> Result<Changed, String> {
+    let mut changed = Changed {
+        online: None,
+        nearby: None,
+    };
+    if let Some(host) = P2P_HOST.lock().await.clone() {
         if host.change_key(session)?.is_some() {
-            return host.rotate(session).await.map(Some);
+            changed.online = Some(host);
         }
     }
-    let nearby = LAN_HOST.lock().await.clone();
-    let Some(host) = nearby else { return Ok(None) };
-    let Some(key) = host.change_key(session)? else {
+    if let Some(host) = LAN_HOST.lock().await.clone() {
+        if let Some(key) = host.change_key(session)? {
+            changed.nearby = Some((host, key));
+        }
+    }
+    Ok(changed)
+}
+
+/// Gets `session` another code, after `change_keys`. `None` when it had none.
+async fn change_code(session: &str, changed: Changed) -> Result<Option<String>, String> {
+    if let Some(host) = changed.online {
+        return host.rotate(session).await.map(Some);
+    }
+    let Some((host, key)) = changed.nearby else {
         return Ok(None);
     };
     let found = found(&host, session, key, host.build())?;
