@@ -1127,6 +1127,28 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
     line,
     `<div class="gr" style="left:0px;top:0px;width:3px;height:4px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%223%22 height=%224%22%3E%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22 d=%22M0 0L3 4%22/%3E%3C/svg%3E') 0 0/3px 4px no-repeat"><div class="rc ik" style="left:0px;top:0px;width:3px;height:4px;background:${rect.fill}"></div></div>`,
   )
+  // Effects, as crates/office-engine/src/html.rs has them in its test.
+  const at = { t: 'group', x: 0, y: 0, w: 9, h: 9 }
+  const effects = itemsHtml(
+    [
+      { ...at, tint: '#abcdef', blur: 2.5, m: [1.02, 0, 0, 1, 3, 4], items: [
+        { t: 'path', x: 0, y: 0, d: 'M0 0L9 9', fill: '#000' },
+        { t: 'text', x: 0, y: 239.1, w: 10, s: 1, text: 'cast' },
+        { t: 'image', x: 1, y: 2, w: 80, h: 50, media: 'm1', crop: [0.2, 0, 0, 0] },
+      ] },
+      { ...at, fade: [0, 0, 0.5, 0.35, 0], items: [] },
+      { ...at, path: 'M0 0L9 9Z', soft: 8, items: [] },
+    ],
+    { prefix: 'w0_', top: () => 229.86 },
+    () => 'blob:ok',
+  )
+  const rust = readText(new URL('../../crates/office-engine/src/html.rs', import.meta.url), 'utf8')
+  const wanted = [.../const EFFECTS: &str = concat!\(([^]*?)\n    \);/.exec(rust)[1].matchAll(/"((?:[^"\\]|\\.)*)",/g)].map((m) => m[1].replaceAll('\\"', '"')).join('')
+  assert.equal(effects, wanted)
+  // On a dark page a shadow is dark, as the text over it is light.
+  assert.ok(darkHtml('<span class="w0_1" style="left:0px;top:0px;color:#dddddd;background:none">cast</span>', DARK).includes(`;color:${mapCss('#dddddd', 'fill', DARK)};background:none"`))
+  const lineShadow = darkHtml('<path class="sh" fill="none" d="M0 0" stroke="#000000"/>', DARK)
+  assert.ok(lineShadow.includes(`fill="none" d="M0 0" stroke="${mapCss('#000000', 'fill', DARK)}"`), lineShadow)
   const [white, black] = [(role) => mapCss('#ffffff', role, DARK), (role) => mapCss('#000000', role, DARK)]
   assert.ok(darkHtml(shape, DARK).includes(`(90deg,${white('fill')} 0%,${black('fill')} 100%)`))
   assert.ok(darkHtml(line, DARK).includes(`(90deg,${white('ink')} 0%,${black('ink')} 100%)`))

@@ -63,8 +63,11 @@ export function gradientAt(g: Gradient, x: number, y: number): Rgba {
   return a.color.map((v, i) => v + (b.color[i] - v) * k) as Rgba
 }
 
-/** Fills a rectangle of a canvas with a CSS color or one of these gradients. */
-export function fillRect(ctx: CanvasRenderingContext2D, css: string, x: number, y: number, w: number, h: number) {
+/**
+ * Fills a rectangle of a canvas with a CSS color or one of these gradients, and `past` pixels around
+ * it with what a gradient is at its edges.
+ */
+export function fillRect(ctx: CanvasRenderingContext2D, css: string, x: number, y: number, w: number, h: number, past = 0) {
   const g = parseGradient(css, w, h)
   if (!g) {
     ctx.fillStyle = css
@@ -79,7 +82,7 @@ export function fillRect(ctx: CanvasRenderingContext2D, css: string, x: number, 
   for (const { at, color: [r, gr, b, a] } of g.stops) paint.addColorStop(g.to ? (at - lo) / span : Math.min(1, Math.max(0, at)), `rgba(${r}, ${gr}, ${b}, ${a})`)
   ctx.save()
   ctx.beginPath()
-  ctx.rect(x, y, w, h)
+  ctx.rect(x - past, y - past, w + 2 * past, h + 2 * past)
   ctx.clip()
   ctx.translate(x, y)
   ctx.fillStyle = paint
@@ -87,7 +90,7 @@ export function fillRect(ctx: CanvasRenderingContext2D, css: string, x: number, 
     const [rx, ry] = g.radii.map((r) => r || 1)
     ctx.translate(...g.from)
     ctx.scale(rx, ry)
-    ctx.fillRect(-g.from[0] / rx, -g.from[1] / ry, w / rx, h / ry)
-  } else ctx.fillRect(0, 0, w, h)
+    ctx.fillRect((-g.from[0] - past) / rx, (-g.from[1] - past) / ry, (w + 2 * past) / rx, (h + 2 * past) / ry)
+  } else ctx.fillRect(-past, -past, w + 2 * past, h + 2 * past)
   ctx.restore()
 }

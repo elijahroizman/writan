@@ -30,18 +30,29 @@ where
 
 /// What items are part of, which decides how their colors are written.
 #[derive(Copy, Clone, PartialEq)]
-enum Role {
+enum Role<'a> {
     /// Themselves: in their own colors.
     Own,
     /// A line: a rectangle's color says it's one, so a dark page turns it light as it does other
     /// lines (pageColors.ts).
     Line,
+    /// A shadow or a glow, all of it in this color.
+    Tint(&'a str),
+}
+
+impl<'a> Role<'a> {
+    fn tint(self) -> Option<&'a str> {
+        match self {
+            Role::Tint(c) => Some(c),
+            _ => None,
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn write_items<F>(
     items: &[Item],
-    role: Role,
+    role: Role<'_>,
     prefix: &str,
     styles: &Styles,
     measure: &mut Measure,
@@ -82,6 +93,11 @@ fn write_items<F>(
                 }
                 if *rtl {
                     out.push_str(";direction:rtl");
+                }
+                if let Some(tint) = role.tint() {
+                    out.push_str(";color:");
+                    push_esc(out, tint);
+                    out.push_str(";background:none");
                 }
                 out.push('"');
                 if let Some(href) = href {
@@ -160,6 +176,34 @@ fn write_items<F>(
                     out.push_str("\"/></svg>");
                 }
             }
+            Item::Image { x, y, w, h, media: media_id, crop, .. } if role.tint().is_some() => {
+                // The color, where the picture isn't clear.
+                let (Some(src), Some(tint)) = (media(media_id), role.tint()) else { continue };
+                let [l, t, r, b] = crop.unwrap_or([0.0, 0.0, 0.0, 0.0]);
+                let iw = *w / (1.0 - l - r).max(0.01);
+                let ih = *h / (1.0 - t - b).max(0.01);
+                out.push_str("<div class=\"rc\" style=\"left:");
+                push_num(out, *x);
+                out.push_str("px;top:");
+                push_num(out, *y);
+                out.push_str("px;width:");
+                push_num(out, *w);
+                out.push_str("px;height:");
+                push_num(out, *h);
+                out.push_str("px;-webkit-mask:url('");
+                push_esc(out, &src);
+                out.push_str("') ");
+                push_num(out, -l * iw);
+                out.push_str("px ");
+                push_num(out, -t * ih);
+                out.push_str("px/");
+                push_num(out, iw);
+                out.push_str("px ");
+                push_num(out, ih);
+                out.push_str("px no-repeat;background:");
+                push_esc(out, tint);
+                out.push_str("\"></div>");
+            }
             Item::Image { x, y, w, h, media: media_id, crop, id } => {
                 let src = media(media_id);
                 out.push_str(if src.is_some() { "<div class=\"im\" style=\"left:" } else { "<div class=\"im missing\" style=\"left:" });
@@ -196,6 +240,8 @@ fn write_items<F>(
                 out.push_str("</div>");
             }
             Item::Path { x, y, d, fill, stroke, sw, dash, ink } => {
+                let own = |c: &'_ Option<String>| c.as_deref().map(|c| role.tint().unwrap_or(c).to_string());
+                let (fill, stroke) = (own(fill), own(stroke));
                 let dash_attr = match *dash {
                     "dash" | "dashed" => " stroke-dasharray=\"6 4\"",
                     "dot" | "sysDot" | "dotted" => " stroke-dasharray=\"1.5 3\"",
@@ -205,7 +251,13 @@ fn write_items<F>(
                 push_num(out, *x);
                 out.push_str("px;top:");
                 push_num(out, *y);
-                if *ink {
+                if role.tint().is_some() {
+                    // A line's shadow is a shadow, which a dark page doesn't turn light.
+                    out.push_str("px\"><path class=\"sh\" fill=\"");
+                    push_esc(out, fill.as_deref().unwrap_or("none"));
+                    out.push_str("\" d=\"");
+                    push_esc(out, d);
+                } else if *ink {
                     // A path drawn as text says so before its fill, for dark pages (pageColors.ts).
                     out.push_str("px\"><path class=\"ik\" fill=\"");
                     push_esc(out, fill.as_deref().unwrap_or("none"));
@@ -311,7 +363,11 @@ fn write_items<F>(
                 out.push_str("px");
                 push_layer(out, l);
                 out.push_str("\">");
-                let role = if l.line { Role::Line } else { role };
+                let role = match &l.tint {
+                    Some(tint) => Role::Tint(tint),
+                    None if l.line && role == Role::Own => Role::Line,
+                    None => role,
+                };
                 write_items(&l.items, role, prefix, styles, measure, host, media, out);
                 out.push_str("</div>");
             }
@@ -336,8 +392,50 @@ fn push_layer(out: &mut String, l: &Layer) {
         out.push_str(";opacity:");
         push_num(out, alpha);
     }
+    if let Some(m) = l.m {
+        out.push_str(";transform-origin:0 0;transform:matrix(");
+        for (i, v) in m.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            // A share of the size needs more than hundredths.
+            let _ = write!(out, "{}", (v * 1e4).round() / 1e4 + 0.0);
+        }
+        out.push(')');
+    }
+    if l.blur > 0.0 {
+        out.push_str(";filter:blur(");
+        push_num(out, l.blur);
+        out.push_str("px)");
+    }
+    if let Some([angle, from, solid, to, clear]) = l.fade {
+        out.push_str(";-webkit-mask:linear-gradient(");
+        push_num(out, angle);
+        for (at, alpha) in [(from, solid), (to, clear)] {
+            out.push_str(if at == from && alpha == solid { "deg,rgba(0,0,0," } else { ",rgba(0,0,0," });
+            push_num(out, alpha);
+            out.push_str(") ");
+            push_num(out, at * 100.0);
+            out.push('%');
+        }
+        out.push(')');
+        return;
+    }
     let Some(d) = l.path.as_deref() else { return };
-    if l.sw > 0.0 {
+    if l.soft > 0.0 {
+        // The outline drawn in by half of that far, then blurred out to it.
+        push_mask(out, l, |out| {
+            out.push_str("%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22");
+            push_num(out, l.soft / 4.0);
+            out.push_str("%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22");
+            push_num(out, l.soft);
+            out.push_str("%22 d=%22");
+            push_esc(out, d);
+            out.push_str("%22/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22");
+            push_esc(out, d);
+            out.push_str("%22/%3E%3C/g%3E");
+        });
+    } else if l.sw > 0.0 {
         push_mask(out, l, |out| {
             out.push_str("%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%22");
             push_num(out, l.sw);
@@ -496,6 +594,30 @@ mod tests {
                 id: Some("hf-dim".into()),
                 items: vec![Item::Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0, fill: None }],
             },
+            Item::Layer(Box::new(Layer {
+                w: 9.0,
+                h: 9.0,
+                tint: Some("#abcdef".into()),
+                blur: 2.5,
+                m: Some([1.02, 0.0, 0.0, 1.0, 3.0, 4.0]),
+                items: vec![
+                    Item::Path {
+                        x: 0.0,
+                        y: 0.0,
+                        d: "M0 0L9 9".into(),
+                        fill: Some("#000".into()),
+                        stroke: None,
+                        sw: 0.0,
+                        dash: "solid",
+                        ink: false,
+                    },
+                    Item::Text { x: 0.0, y: 239.1, w: 10.0, s: 1, text: "cast".into(), ws: 0.0, link: None, rtl: false },
+                    Item::Image { x: 1.0, y: 2.0, w: 80.0, h: 50.0, media: "m1".into(), crop: Some([0.2, 0.0, 0.0, 0.0]), id: None },
+                ],
+                ..Default::default()
+            })),
+            Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, fade: Some([0.0, 0.0, 0.5, 0.35, 0.0]), ..Default::default() })),
+            Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, path: Some("M0 0L9 9Z".into()), soft: 8.0, ..Default::default() })),
             Item::Tile { x: 1.0, y: 2.0, w: 30.0, h: 40.0, media: "m1".into(), tx: -5.0, ty: 0.0, tw: 10.0, th: 8.0 },
             Item::Layer(Box::new(Layer {
                 x: 1.0,
@@ -549,6 +671,7 @@ mod tests {
             full_px,
             rtl: false,
             letter_spacing: 0.0,
+            shadow: None,
         };
         styles.add(&mut measure, base_style(1000, None, 10.0));
         // baseline_shift = full_px * 0.33 = 2.86 -> full_px = 2.86 / 0.33
@@ -572,5 +695,18 @@ mod tests {
         ));
         assert!(html.contains("<div class=\"gr\" style=\"left:1px;top:2px;width:3px;height:4px;clip-path:path('M0 0L3 4Z')\"><div class=\"rc\" style=\"left:0px;top:0px;width:3px;height:4px;background:linear-gradient(90deg,#fff,#000)\"></div></div>"));
         assert!(html.contains("<div class=\"gr\" style=\"left:0px;top:0px;width:3px;height:4px;opacity:0.5;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%223%22 height=%224%22%3E%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22 d=%22M0 0L3 4%22/%3E%3C/svg%3E') 0 0/3px 4px no-repeat\"><div class=\"rc ik\" style=\"left:0px;top:0px;width:3px;height:4px;background:#123456\"></div></div>"));
+        // As tests/properties/frontend.test.mjs has them from paint.ts.
+        assert!(html.contains(EFFECTS), "{html}");
     }
+
+    const EFFECTS: &str = concat!(
+        "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;transform-origin:0 0;transform:matrix(1.02,0,0,1,3,4);filter:blur(2.5px)\">",
+        "<svg class=\"pa\" style=\"left:0px;top:0px\"><path class=\"sh\" fill=\"#abcdef\" d=\"M0 0L9 9\" stroke=\"none\"/></svg>",
+        "<span class=\"w0_1\" style=\"left:0px;top:229.86px;color:#abcdef;background:none\">cast</span>",
+        "<div class=\"rc\" style=\"left:1px;top:2px;width:80px;height:50px;-webkit-mask:url('blob:ok') -20px 0px/100px 50px no-repeat;background:#abcdef\"></div></div>",
+        "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:linear-gradient(0deg,rgba(0,0,0,0.5) 0%,rgba(0,0,0,0) 35%)\"></div>",
+        "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%229%22 height=%229%22%3E",
+        "%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%222%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%228%22 d=%22M0 0L9 9Z%22/%3E%3C/mask%3E",
+        "%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22M0 0L9 9Z%22/%3E%3C/g%3E%3C/svg%3E') 0 0/9px 9px no-repeat\"></div>",
+    );
 }

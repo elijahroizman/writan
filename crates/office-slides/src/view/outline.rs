@@ -182,6 +182,25 @@ pub fn bounds(runs: &[Run]) -> Option<[f64; 4]> {
     out
 }
 
+/// The area inside some outlines: more than 0 for ones that go around clockwise.
+pub fn area(runs: &[Run]) -> f64 {
+    let mut sum = 0.0;
+    for run in runs {
+        let mut points = vec![run.start];
+        let mut from = run.start;
+        for seg in &run.segs {
+            let steps = if matches!(seg, Seg::Line(_)) { 1 } else { 8 };
+            points.extend((1..=steps).map(|i| seg.at(from, i as f64 / steps as f64)));
+            from = seg.end();
+        }
+        for (i, a) in points.iter().enumerate() {
+            let b = points[(i + 1) % points.len()];
+            sum += a[0] * b[1] - b[0] * a[1];
+        }
+    }
+    sum / 2.0
+}
+
 impl Run {
     /// Takes `by` pixels off the start, measured straight, and gives the point it was at: the start
     /// itself when the run is shorter than that, which leaves nothing of it.
@@ -278,6 +297,12 @@ mod tests {
         let k = 10.0 * std::f64::consts::FRAC_1_SQRT_2;
         assert!(dist(at("M10,0A10,10,0,0,1,20,10"), [10.0 + k, 10.0 - k]) < 0.01);
         assert!(dist(at("M10,0A10,10,0,0,0,20,10"), [20.0 - k, k]) < 0.01);
+    }
+
+    #[test]
+    fn a_clockwise_outline_has_more_than_no_area() {
+        assert_eq!(area(&parse("M0 0L10 0L10 10L0 10Z")), 100.0);
+        assert_eq!(area(&parse("M0 0L0 10L10 10L10 0Z")), -100.0);
     }
 
     #[test]

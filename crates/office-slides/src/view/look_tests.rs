@@ -273,3 +273,96 @@ fn a_background_can_be_the_themes_picture() {
     let items = drawn(&pkg);
     assert_eq!((items.len(), css(&items[0])), (1, "#808080"));
 }
+
+const SHADOW: &str = r#"<a:effectLst><a:outerShdw blurRad="114300" dist="95250" dir="5400000"><a:srgbClr val="FF0000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>"#;
+const GREEN: &str = r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill>"#;
+
+#[test]
+fn a_shape_casts_its_shadow_behind_it() {
+    let items = frame(&deck("", &shape("ellipse", &format!("{GREEN}{SHADOW}"), "")));
+    let [Item::Layer(shadow), Item::Path { d, .. }] = &items[..] else { panic!("{items:?}") };
+    assert_eq!((shadow.tint.as_deref(), shadow.alpha, shadow.blur), (Some("#ff0000"), Some(0.4), 4.0));
+    assert_eq!(shadow.m, Some([1.0, 0.0, 0.0, 1.0, 0.0, 10.0]));
+    assert!(matches!(&shadow.items[..], [Item::Path { d: cast, .. }] if cast == d));
+    // An empty list takes the theme's away; without one, the style names it.
+    let style = r#"<p:style><a:lnRef idx="0"/><a:fillRef idx="0"/><a:effectRef idx="2"><a:srgbClr val="0000FF"/></a:effectRef></p:style>"#;
+    for (own, tint) in [("", Some("#0000ff")), ("<a:effectLst/>", None)] {
+        let mut pkg = deck("", &shape("rect", &format!("{GREEN}{own}"), style));
+        let glow = r#"<a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst><a:glow rad="95250"><a:schemeClr val="phClr"/></a:glow></a:effectLst></a:effectStyle>"#;
+        set_theme(&mut pkg, "effectStyleLst", glow);
+        let items = frame(&pkg);
+        let found = items.iter().find_map(|i| if let Item::Layer(l) = i { l.tint.as_deref() } else { None });
+        assert_eq!(found, tint, "{items:?}");
+    }
+}
+
+#[test]
+fn text_has_its_shapes_shadow_only_where_nothing_is_behind_it() {
+    let text = |fill: &str, run: &str| {
+        shape("rect", &format!("{fill}{SHADOW}"), "").replace(
+            "</p:sp>",
+            &format!(r#"<p:txBody><a:bodyPr/><a:p><a:r><a:rPr>{run}</a:rPr><a:t>Words</a:t></a:r></a:p></p:txBody></p:sp>"#),
+        )
+    };
+    let cast = |xml: &str| {
+        let items = frame(&deck("", xml));
+        layer(&items[0]).items.iter().any(|i| matches!(i, Item::Text { .. }))
+    };
+    assert!(cast(&text("<a:noFill/>", "")));
+    assert!(!cast(&text(GREEN, "")));
+    // A run's own is behind the words and in front of the shape.
+    let items = frame(&deck("", &text(GREEN, SHADOW)));
+    let [Item::Layer(_), Item::Path { .. }, Item::Layer(words), Item::Text { x, y, .. }] = &items[..] else { panic!("{items:?}") };
+    let [Item::Text { x: sx, y: sy, .. }] = &words.items[..] else { panic!("{words:?}") };
+    assert!((words.x + sx - x).abs() < 0.02 && (words.y + sy - y - 10.0).abs() < 0.02, "{words:?}");
+}
+
+#[test]
+fn a_reflection_and_soft_edges() {
+    let reflection =
+        r#"<a:effectLst><a:reflection stA="50000" endA="300" endPos="40000" dir="5400000" sy="-100000" algn="bl"/></a:effectLst>"#;
+    let items = frame(&deck("", &shape("rect", &format!("{GREEN}{reflection}"), "")));
+    let [Item::Layer(below), Item::Path { .. }] = &items[..] else { panic!("{items:?}") };
+    assert_eq!(below.fade, Some([0.0, 0.0, 0.5, 0.4, 0.0]));
+    // Its top edge is where the shape's bottom one is.
+    assert_eq!(below.m, Some([1.0, 0.0, 0.0, -1.0, 0.0, 200.0]));
+    let soft = r#"<a:effectLst><a:softEdge rad="95250"/></a:effectLst>"#;
+    let items = frame(&deck("", &shape("ellipse", &format!("{GREEN}{soft}"), "")));
+    assert_eq!((items.len(), layer(&items[0]).soft), (1, 10.0));
+    assert!(layer(&items[0]).path.is_some());
+}
+
+#[test]
+fn a_group_casts_one_shadow() {
+    let group = format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="20" name="g"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="952500" y="952500"/><a:ext cx="1905000" cy="952500"/><a:chOff x="952500" y="952500"/><a:chExt cx="1905000" cy="952500"/></a:xfrm>{SHADOW}</p:grpSpPr>{}</p:grpSp>"#,
+        shape("rect", GREEN, "").replace(r#"id="20""#, r#"id="21""#)
+    );
+    let items = frame(&deck("", &group));
+    let [Item::Layer(shadow), Item::Group { .. }] = &items[..] else { panic!("{items:?}") };
+    assert!(matches!(&shadow.items[..], [Item::Group { items, .. }] if matches!(&items[..], [Item::Path { .. }])), "{shadow:?}");
+}
+
+#[test]
+fn smartart_text_leaves_the_shadow_to_its_shape() {
+    let bytes = office_core::formats::diagram::test_diagram(&super::tests::deck(&[&[]]), SLIDE, true, |xml, data| {
+        let frame = format!(
+            r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="20" name="d"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="3048000" cy="1524000"/></p:xfrm><a:graphic>{data}</a:graphic></p:graphicFrame>"#
+        );
+        xml.replace("</p:spTree>", &format!("{frame}</p:spTree>"))
+    });
+    let mut pkg = Package::read(&bytes).unwrap();
+    let drawing = pkg.part_names().find(|n| n.contains("diagrams/drawing")).unwrap().to_string();
+    let xml =
+        String::from_utf8(pkg.part(&drawing).unwrap().to_vec()).unwrap().replace(r#"<a:effectRef idx="0">"#, r#"<a:effectRef idx="1">"#);
+    pkg.replace(&drawing, xml.into_bytes()).unwrap();
+    set_theme(
+        &mut pkg,
+        "effectStyleLst",
+        r#"<a:effectStyle><a:effectLst><a:outerShdw dist="38100"><a:srgbClr val="000000"/></a:outerShdw></a:effectLst></a:effectStyle>"#,
+    );
+    let items = frame(&pkg);
+    let [Item::Group { items: shape, .. }, Item::Group { items: text, .. }] = &items[..] else { panic!("{items:?}") };
+    assert!(matches!(&shape[..], [Item::Layer(_), Item::Path { .. }]), "{shape:?}");
+    assert!(text.iter().all(|i| matches!(i, Item::Text { .. })) && !text.is_empty(), "{text:?}");
+}
