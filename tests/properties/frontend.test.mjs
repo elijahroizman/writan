@@ -1192,6 +1192,18 @@ test('a blurred edge falls off as a Gaussian does', async () => {
   }
 })
 
+test('a box\'s shadow is only stretched between its corners', async () => {
+  const { boxCoverage } = await load('engine/shadows.ts')
+  const row = ({ alpha, width }, y) => [...alpha.subarray(y * width, (y + 1) * width)]
+  const [small, big] = [boxCoverage(80, 70, [12, 9, 6], 4, 1), boxCoverage(200, 150, [12, 9, 6], 4, 1)]
+  for (const y of [0, 5, 12, 20, 34]) {
+    assert.deepEqual(row(big, y).slice(0, 36), row(small, y).slice(0, 36))
+    assert.deepEqual(row(big, 149 - y).toReversed(), row(big, y))
+  }
+  assert.deepEqual(row(big, 75), row(big, 40))
+  assert.equal(big.alpha[75 * 200 + 100], 255)
+})
+
 test('a made shadow is a PNG of the box, blurred', async () => {
   const { shadowPicture } = await load('engine/shadows.ts')
   const { bytes } = shadowPicture('shadow:336699,0.5,100,60,10,0,0,2')

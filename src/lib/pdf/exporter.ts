@@ -11,6 +11,7 @@ import { callMediaWorker, yieldToMain } from '../images/mediaClient'
 import { toTransferCopy } from '../workerRpc'
 import { packBlobs } from './blobs'
 import { pdfEngineClient } from './client'
+import { EffectPictures } from './effects'
 import { loadFontsForDocument, loadFontsForOcrLayers } from './fonts'
 
 const PX_TO_PT = 72 / 96
@@ -448,13 +449,15 @@ type PaintStyles = Pick<StyleSheet, 'style'>
 
 /** Draws the items' shadows and other effects as pictures (effects.ts), once any has one. */
 function effectsFor(styles: PaintStyles, lookup: MediaLookup, extra: Map<string, Uint8Array>) {
-  let drawer: import('./effects').EffectPictures | undefined
+  let drawer: EffectPictures | undefined
   return {
     /** The items with pictures in their place, which `draw` then draws. */
-    async replace(items: PaintItem[]): Promise<PaintItem[]> {
-      if (!drawer && !hasEffects(items)) return items
-      if (!drawer) pdfEngineClient.start()
-      drawer ??= new (await import('./effects')).EffectPictures(styles, lookup, extra, (text) => !RASTER_TEXT_RE.test(text), packMask)
+    replace(items: PaintItem[]): PaintItem[] {
+      if (!drawer) {
+        if (!hasEffects(items)) return items
+        pdfEngineClient.start()
+        drawer = new EffectPictures(styles, lookup, extra, (text) => !RASTER_TEXT_RE.test(text), packMask)
+      }
       return drawer.replace(items)
     },
     draw: async (signal?: AbortSignal) => drawer?.draw(signal),
@@ -1089,7 +1092,7 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
       }
       signal?.throwIfAborted?.()
       const p = 'pages' in word ? word.pages[i] : word.paintStandalone(i)
-      const drawn = await effects.replace(p.items)
+      const drawn = effects.replace(p.items)
       walkItems(drawn, ctx)
       const items = await prepareTextOverlays(drawn, styleSheet, ctx, extraMedia, overlayCache, signal)
       pages.push({
@@ -1153,7 +1156,7 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
         lastYield = performance.now()
       }
       signal?.throwIfAborted()
-      const rawItems = await effects.replace('pages' in engine ? engine.pages[i] : engine.paintItems(i))
+      const rawItems = effects.replace('pages' in engine ? engine.pages[i] : engine.paintItems(i))
       const firstText = ctx.texts.length
       walkItems(rawItems, ctx)
       // Keep the original display list and nested groups unless this slide needs text masks.
