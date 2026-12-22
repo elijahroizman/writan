@@ -1,0 +1,364 @@
+//! Floating drawings, from documents marked up as Word saves them.
+
+use office_core::opc::{rels::kind, Package};
+use office_engine::measure::FixedMeasurer;
+use office_engine::pos::{Path, Pos, Selection};
+
+use super::*;
+use crate::Words;
+
+const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture""#;
+
+/// A document with this body and default header, on a 600 by 800 pixel page with 100 pixel
+/// margins and the header 40 from the top. `rIdPic` is a picture in both.
+fn doc(body: &str, header: &str) -> Vec<u8> {
+    let mut blank = Document::new(office_core::Kind::Word);
+    blank.body = Body::Flow { blocks: Vec::new() };
+    let bytes = Compiler::new().with_layer(Words).write(&blank, office_core::Kind::Word).unwrap();
+    let mut pkg = Package::read(&bytes).unwrap();
+    let main = pkg.main_part().unwrap();
+    pkg.put("word/media/p.png", vec![1, 2, 3], "image/png");
+    let header_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml";
+    pkg.put("word/header1.xml", format!("<w:hdr {NS}>{header}</w:hdr>").into_bytes(), header_type);
+    let relate = |pkg: &mut Package, from: &str, xml: &str| {
+        let id = pkg.relate(from, kind::IMAGE, "word/media/p.png").unwrap();
+        let text = String::from_utf8(pkg.part(from).unwrap().to_vec()).unwrap();
+        pkg.replace(from, if xml.is_empty() { text } else { xml.to_string() }.replace("rIdPic", &id).into_bytes()).unwrap();
+    };
+    relate(&mut pkg, "word/header1.xml", "");
+    let id = pkg.relate(&main, crate::stories::HEADER, "word/header1.xml").unwrap();
+    let sect = format!(
+        r#"<w:sectPr><w:headerReference w:type="default" r:id="{id}"/><w:pgSz w:w="9000" w:h="12000"/><w:pgMar w:top="1500" w:right="1500" w:bottom="1500" w:left="1500" w:header="600" w:footer="600"/></w:sectPr>"#
+    );
+    relate(&mut pkg, &main, &format!("<w:document {NS}><w:body>{body}{sect}</w:body></w:document>"));
+    pkg.to_bytes().unwrap()
+}
+
+/// A paragraph with a drawing anchored in it, `size` pixels big.
+fn anchored(attrs: &str, position: &str, (w, h): (i64, i64), graphic: &str) -> String {
+    format!(
+        r#"<w:p><w:r><w:drawing><wp:anchor simplePos="0" {attrs}>{position}<wp:extent cx="{}" cy="{}"/><wp:wrapNone/><a:graphic>{graphic}</a:graphic></wp:anchor></w:drawing></w:r></w:p>"#,
+        w * 9525,
+        h * 9525
+    )
+}
+
+const OVER: &str = r#"behindDoc="0""#;
+
+fn at(h: (&str, i64), v: (&str, i64)) -> String {
+    format!(
+        r#"<wp:positionH relativeFrom="{}"><wp:posOffset>{}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="{}"><wp:posOffset>{}</wp:posOffset></wp:positionV>"#,
+        h.0,
+        h.1 * 9525,
+        v.0,
+        v.1 * 9525
+    )
+}
+
+const PICTURE: &str = r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdPic"/></pic:blipFill></pic:pic></a:graphicData>"#;
+
+/// The pictures on a page, in the order they're drawn: x, y, width and height.
+fn pictures(items: &[Item]) -> Vec<(f64, f64, f64, f64)> {
+    items
+        .iter()
+        .flat_map(|i| match i {
+            Item::Image { x, y, w, h, .. } => vec![(*x, *y, *w, *h)],
+            Item::Group { items, .. } => pictures(items),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+#[test]
+fn pictures_float_in_headers_and_cells_where_word_puts_them() {
+    let mut host = FixedMeasurer::default();
+    let header = anchored(r#"behindDoc="1""#, &at(("page", 0), ("page", 0)), (600, 800), PICTURE)
+        + &anchored(OVER, &at(("column", 30), ("paragraph", 5)), (50, 20), PICTURE);
+    let right = r#"<wp:positionH relativeFrom="margin"><wp:align>right</wp:align></wp:positionH><wp:positionV relativeFrom="bottomMargin"><wp:align>top</wp:align></wp:positionV>"#;
+    let cell = |content: String| format!(r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{content}</w:tc>"#);
+    let table = format!(
+        r#"<w:tbl><w:tblPr><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>"#,
+        cell("<w:p/>".into()),
+        cell(anchored(OVER, &at(("column", 10), ("paragraph", 0)), (40, 40), PICTURE)),
+    );
+    let bytes = doc(&(anchored(OVER, right, (60, 30), PICTURE) + &table + "<w:p/>"), &header);
+    let mut v = WordView::open(&bytes).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let drawn = pictures(&items);
+    assert_eq!(drawn.len(), 4, "{drawn:?}");
+    assert_eq!(drawn[0], (0.0, 0.0, 600.0, 800.0), "a cover behind the header, from the page's corner");
+    assert_eq!((drawn[1].0, drawn[1].2), (130.0, 50.0), "in the header, from its column");
+    assert!(drawn[1].1 > 45.0 && drawn[1].1 < 100.0, "{drawn:?}");
+    assert_eq!(drawn[2], (440.0, 700.0, 60.0, 30.0), "against the margins");
+    assert_eq!(drawn[3].0, 310.0, "in the second cell, 10 from its left");
+
+    // Typing beside the anchors and deleting the text again leaves their markup alone.
+    let before = Package::read(&bytes).unwrap();
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    v.insert_text("ab");
+    v.backspace(false);
+    v.backspace(false);
+    let saved = Package::read(&v.save().unwrap()).unwrap();
+    let drawings = |pkg: &Package, part: &str| {
+        let text = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+        text.split("<w:drawing>").skip(1).map(|d| d.split("</w:drawing>").next().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    for part in ["word/document.xml", "word/header1.xml"] {
+        assert_eq!(drawings(&before, part), drawings(&saved, part), "{part}");
+    }
+}
+
+const SHAPE: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
+
+fn shape(props: &str, text: &str, body: &str) -> String {
+    format!(
+        r#"<a:graphicData uri="{SHAPE}"><wps:wsp xmlns:wps="{SHAPE}"><wps:cNvSpPr txBox="1"/><wps:spPr>{props}</wps:spPr>{text}<wps:bodyPr {body}/></wps:wsp></a:graphicData>"#
+    )
+}
+
+fn boxed(text: &str) -> String {
+    format!("<wps:txbx><w:txbxContent>{text}</w:txbxContent></wps:txbx>")
+}
+
+fn para(text: &str) -> String {
+    format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")
+}
+
+/// The text on a page where it's drawn: x, baseline and the text, in the order it's drawn.
+fn drawn_text(items: &[Item], (dx, dy): (f64, f64)) -> Vec<(f64, f64, String)> {
+    items
+        .iter()
+        .flat_map(|i| match i {
+            Item::Text { x, y, text, .. } => vec![(dx + x, dy + y, text.clone())],
+            Item::Group { x, y, items, .. } => drawn_text(items, (dx + x, dy + y)),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+const BOX: &str = r#"<a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill><a:ln w="19050"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>"#;
+
+#[test]
+fn text_boxes_show_their_shape_and_text() {
+    let mut host = FixedMeasurer::default();
+    let graphic = shape(BOX, &boxed(&(para("In the box") + &para("Second"))), r#"lIns="95250" tIns="0" rIns="0" bIns="0""#);
+    let body = anchored(OVER, &at(("column", 50), ("paragraph", 100)), (200, 80), &graphic) + &para("After");
+    let bytes = doc(&body, "<w:p/>");
+    let mut v = WordView::open(&bytes).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let Some(Item::Group { x, y, w, h, items: inside, .. }) = items.iter().find(|i| matches!(i, Item::Group { x, .. } if *x == 150.0))
+    else {
+        panic!("no box: {items:?}")
+    };
+    assert_eq!((*x, *y, *w, *h), (150.0, 200.0, 200.0, 80.0));
+    assert!(
+        matches!(&inside[0], Item::Path { fill: Some(f), stroke: Some(s), sw, .. } if f == "#ffff00" && s == "#0000ff" && *sw == 2.0),
+        "{inside:?}"
+    );
+    let text = drawn_text(&items, (0.0, 0.0));
+    let find = |t: &str| text.iter().find(|x| x.2 == t).unwrap_or_else(|| panic!("{t} isn't drawn: {text:?}"));
+    // 10 pixels in, from the inside of a 2 pixel outline.
+    assert_eq!(find("In the box").0, 161.0);
+    assert!(find("Second").1 > find("In the box").1);
+    // Without wrapping, the text goes on under it.
+    assert!(find("After").1 < 200.0);
+
+    // It's drawn, not read into the document: editing around it leaves it as it was.
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    v.insert_text("x");
+    let saved = Package::read(&v.save().unwrap()).unwrap();
+    let boxes = |pkg: &Package| {
+        let xml = pkg.xml("word/document.xml").unwrap();
+        xml.root.descendant(ns::WP, "anchor").cloned()
+    };
+    assert_eq!(boxes(&Package::read(&bytes).unwrap()), boxes(&saved));
+}
+
+#[test]
+fn text_goes_below_a_wide_box_and_beside_a_narrow_one() {
+    let mut host = FixedMeasurer::default();
+    let square = |position: String, size: (i64, i64), rest: &str| {
+        let graphic = shape(BOX, &boxed("<w:p/>"), "");
+        anchored(OVER, &position, size, &graphic).replace("<wp:wrapNone/>", r#"<wp:wrapSquare wrapText="bothSides"/>"#) + rest
+    };
+    let words = "word ".repeat(60);
+    let mut paint = |body: &str| {
+        let mut v = WordView::open(&doc(body, "<w:p/>")).unwrap();
+        let pages: Vec<_> = (0..2).map(|i| drawn_text(&v.paint(&mut host, i).items, (0.0, 0.0))).collect();
+        pages
+    };
+
+    // As wide as the text: the next paragraph starts below it.
+    let wide = paint(&square(at(("column", 0), ("paragraph", 30)), (400, 200), &para("After")));
+    assert!(wide[0][0].1 > 330.0, "{wide:?}");
+
+    // Over the left half: the lines it reaches start to its right, and the ones below at the left.
+    let narrow = paint(&square(at(("column", 0), ("paragraph", 0)), (200, 60), &para(&words)));
+    let (first, last) = (&narrow[0][0], narrow[0].last().unwrap());
+    assert!(first.0 >= 300.0 && first.1 < 160.0, "{narrow:?}");
+    assert_eq!(last.0, 100.0);
+
+    // One that doesn't fit under its paragraph takes the paragraph to the next page.
+    let lines = (0..15).map(|i| para(&i.to_string())).collect::<String>();
+    let moved = paint(&(lines + &square(at(("column", 0), ("paragraph", 0)), (400, 400), &para("After"))));
+    assert_eq!(moved[1].last().unwrap().2, "After");
+    assert!(moved[1].last().unwrap().1 > 500.0, "{moved:?}");
+}
+
+#[test]
+fn boxes_linked_to_another_go_on_with_its_text() {
+    let mut host = FixedMeasurer::default();
+    let text = boxed(&(0..8).map(|i| para(&format!("line {i}"))).collect::<String>()).replace("<wps:txbx>", r#"<wps:txbx id="7">"#);
+    let first = shape(BOX, &text, r#"tIns="0" bIns="0""#);
+    let second = shape(BOX, r#"<wps:linkedTxbx id="7" seq="1"/>"#, r#"tIns="0" bIns="0""#);
+    let body = anchored(OVER, &at(("column", 0), ("paragraph", 100)), (150, 60), &first)
+        + &anchored(OVER, &at(("column", 200), ("paragraph", 100)), (150, 400), &second);
+    let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+    let text = drawn_text(&v.paint(&mut host, 0).items, (0.0, 0.0));
+    let (left, right): (Vec<_>, Vec<_>) = text.iter().partition(|t| t.0 < 300.0);
+    assert!(!left.is_empty() && !right.is_empty(), "{text:?}");
+    let all: Vec<&str> = left.iter().chain(&right).map(|t| t.2.as_str()).collect();
+    assert_eq!(all, (0..8).map(|i| format!("line {i}")).collect::<Vec<_>>(), "every line once");
+}
+
+#[test]
+fn older_markup_draws_the_same_shapes_and_watermarks() {
+    let mut host = FixedMeasurer::default();
+    let vml = r##"xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office""##;
+    let pict = |shape: &str| format!("<w:p><w:r><w:pict {vml}>{shape}</w:pict></w:r></w:p>");
+    let watermark = r##"<v:shape type="#_x0000_t136" style="position:absolute;margin-left:0;margin-top:0;width:300pt;height:75pt;rotation:315;z-index:-1;mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin" fillcolor="silver" stroked="f"><v:fill opacity=".5"/><v:textpath style="font-family:&quot;Calibri&quot;;font-size:1pt" string="DRAFT"/></v:shape>"##;
+    let text_box = r##"<v:shape type="#_x0000_t202" style="position:absolute;margin-left:75pt;margin-top:75pt;width:150pt;height:60pt" fillcolor="#ff0" strokecolor="blue"><v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:r><w:t>Old box</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape>"##;
+    let mut v = WordView::open(&doc(&pict(text_box), &pict(watermark))).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let text = drawn_text(&items, (0.0, 0.0));
+    let old = text.iter().find(|t| t.2 == "Old box").unwrap_or_else(|| panic!("{text:?}"));
+    // The page's margin, 75 pt, and half of the outline.
+    assert!((old.0 - 200.5).abs() < 0.01 && old.1 > 200.0, "{old:?}");
+    let Some(Item::Group { items: header, .. }) = items.first() else { panic!("{items:?}") };
+    let Item::Group { x, y, w, h, items: turned, .. } = &header[0] else { panic!("{header:?}") };
+    assert_eq!((*x, *y, *w, *h), (100.0, 350.0, 400.0, 100.0), "in the middle of the margins");
+    assert!(matches!(&turned[0], Item::Group { rot, .. } if *rot == 315.0), "{turned:?}");
+    let style = v.new_styles().into_iter().find(|s| s.color.starts_with("rgba(192, 192, 192, 0.5")).expect("half-transparent silver");
+    assert!(style.font.contains("Calibri"));
+}
+
+#[test]
+fn deleting_text_next_to_an_anchor_keeps_the_drawing() {
+    let drawing = anchored(OVER, &at(("column", 0), ("paragraph", 90)), (100, 50), &shape(BOX, &boxed(&para("Boxed")), ""));
+    let body = drawing.replacen("<w:p>", "<w:p><w:r><w:t>ab</w:t></w:r>", 1);
+    let end = body.rfind("</w:p>").unwrap();
+    let body = format!("{}<w:r><w:t>cd</w:t></w:r>{}", &body[..end], &body[end..]);
+    let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+    let after = 2 + text::OBJECT.len_utf8() as u32;
+    for (offset, back) in [(after, true), (2, false)] {
+        v.set_selection(Selection::caret(Pos::new(Path::top(0), offset)));
+        if back {
+            v.backspace(false);
+        } else {
+            v.delete_forward(false);
+        }
+        let saved = Package::read(&v.save().unwrap()).unwrap();
+        assert!(saved.xml("word/document.xml").unwrap().root.descendant(ns::WP, "anchor").is_some(), "back: {back}");
+        v.undo();
+    }
+}
+
+#[test]
+fn typing_around_a_float_lays_out_as_opening_the_document_does() {
+    let mut host = FixedMeasurer::default();
+    let float = anchored(OVER, &at(("column", 0), ("paragraph", 20)), (200, 300), &shape(BOX, "", ""))
+        .replace("<wp:wrapNone/>", r#"<wp:wrapSquare wrapText="bothSides"/>"#);
+    let words = "word ".repeat(40);
+    let body = para("First") + &float + &(0..12).map(|_| para(&words)).collect::<String>();
+    let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+    v.paint(&mut host, 0);
+    for (block, text) in [(3, "typed "), (0, "more words "), (9, "end "), (2, "x")] {
+        v.set_selection(Selection::caret(Pos::new(Path::top(block), 0)));
+        v.insert_text(text);
+        v.layout(&mut host);
+        let mut fresh = WordView::open(&v.save().unwrap()).unwrap();
+        fresh.layout(&mut host);
+        assert_eq!(v.page_count(), fresh.page_count());
+        for page in 0..v.page_count() {
+            let (a, b) = (v.paint(&mut host, page).items, fresh.paint(&mut host, page).items);
+            assert_eq!(drawn_text(&a, (0.0, 0.0)), drawn_text(&b, (0.0, 0.0)), "page {page} after typing in {block}");
+        }
+    }
+}
+
+#[test]
+fn embedded_objects_show_their_saved_picture_on_the_text_line() {
+    let mut host = FixedMeasurer::default();
+    let object = r##"<w:r><w:rPr><w:position w:val="-12"/></w:rPr><w:object xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><v:shape type="#_x0000_t75" style="width:30pt;height:15pt"><v:imagedata r:id="rIdPic"/></v:shape><o:OLEObject Type="Embed" ProgID="Equation.3"/></w:object></w:r>"##;
+    let body =
+        format!(r#"<w:p><w:r><w:t xml:space="preserve">where </w:t></w:r>{object}<w:r><w:t xml:space="preserve"> is</w:t></w:r></w:p>"#);
+    let bytes = doc(&body, "<w:p/>");
+    let mut v = WordView::open(&bytes).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let text = drawn_text(&items, (0.0, 0.0));
+    let (before, after) = (&text[0], text.last().unwrap());
+    let [(x, y, w, h)] = pictures(&items)[..] else { panic!("{items:?}") };
+    assert_eq!((w, h), (40.0, 20.0));
+    assert!(x > before.0 && (after.0 - x - 40.0).abs() < 0.02, "{text:?} {x}");
+    // 6 pt, 8 pixels, of it are below the baseline.
+    assert!((y + h - before.1 - 8.0).abs() < 0.02, "{y} {text:?}");
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 3)));
+    v.insert_text("x");
+    let object = |bytes: &[u8]| Package::read(bytes).unwrap().xml("word/document.xml").unwrap().root.descendant(ns::W, "object").cloned();
+    assert_eq!(object(&bytes), object(&v.save().unwrap()));
+}
+
+#[test]
+fn groups_place_their_shapes_and_pictures_in_the_groups_units() {
+    let mut host = FixedMeasurer::default();
+    let xfrm = |x: i64, y: i64, w: i64, h: i64, more: &str| {
+        format!(r#"<a:xfrm><a:off x="{x}" y="{y}"/><a:ext cx="{w}" cy="{h}"/>{more}</a:xfrm>"#)
+    };
+    let group = format!(
+        r#"<a:graphicData><wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:wps="{SHAPE}"><wpg:grpSpPr>{}</wpg:grpSpPr><pic:pic><pic:blipFill><a:blip r:embed="rIdPic"/></pic:blipFill><pic:spPr>{}</pic:spPr></pic:pic><wps:wsp><wps:spPr>{}<a:prstGeom prst="rect"/></wps:spPr>{}<wps:bodyPr lIns="0"/></wps:wsp></wpg:wgp></a:graphicData>"#,
+        xfrm(0, 0, 1, 1, r#"<a:chOff x="1000" y="500"/><a:chExt cx="2000" cy="1000"/>"#),
+        xfrm(1000, 500, 500, 1000, ""),
+        xfrm(2000, 500, 1000, 500, ""),
+        boxed(&para("Label")),
+    );
+    let old = r##"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:group style="position:absolute;margin-left:0;margin-top:300pt;width:150pt;height:75pt" coordorigin="100,100" coordsize="200,100"><v:rect style="position:absolute;left:200;top:100;width:100;height:100"><v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:r><w:t>Old</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect></v:group></w:pict></w:r></w:p>"##;
+    let body = anchored(OVER, &at(("page", 100), ("page", 200)), (400, 200), &group) + old;
+    let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let Some(Item::Group { items: inside, .. }) = items.iter().find(|i| matches!(i, Item::Group { y, .. } if *y == 200.0)) else {
+        panic!("{items:?}")
+    };
+    assert_eq!(pictures(inside), [(0.0, 0.0, 100.0, 200.0)], "a quarter of the group, not all of it");
+    let text = drawn_text(&items, (0.0, 0.0));
+    assert_eq!(text.iter().find(|t| t.2 == "Label").map(|t| t.0), Some(300.0), "{text:?}");
+    let old = text.iter().find(|t| t.2 == "Old").unwrap_or_else(|| panic!("{text:?}"));
+    // Half of 150 pt from the margin, and half the outline.
+    assert_eq!(old.0, 200.5);
+}
+
+#[test]
+fn charts_are_drawn_and_other_objects_leave_a_box() {
+    let mut host = FixedMeasurer::default();
+    const C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+    let inline = |data: &str| {
+        format!(
+            r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="2857500" cy="1905000"/><a:graphic>{data}</a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        )
+    };
+    let body = inline(&format!(r#"<a:graphicData uri="{C}"><c:chart xmlns:c="{C}" r:id="rIdChart"/></a:graphicData>"#))
+        + &inline(r#"<a:graphicData uri="urn:unknown"><x:thing xmlns:x="urn:unknown"/></a:graphicData>"#);
+    let mut pkg = Package::read(&doc(&body, "<w:p/>")).unwrap();
+    let main = pkg.main_part().unwrap();
+    let chart = format!(
+        r#"<c:chartSpace xmlns:c="{C}"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:cat><c:strLit><c:ptCount val="1"/><c:pt idx="0"><c:v>Apples</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>3</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#
+    );
+    pkg.put("word/charts/chart1.xml", chart.into_bytes(), "application/vnd.openxmlformats-officedocument.drawingml.chart+xml");
+    let id = pkg.relate(&main, kind::CHART, "word/charts/chart1.xml").unwrap();
+    let text = String::from_utf8(pkg.part(&main).unwrap().to_vec()).unwrap().replace("rIdChart", &id);
+    pkg.replace(&main, text.into_bytes()).unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    assert!(drawn_text(&items, (0.0, 0.0)).iter().any(|t| t.2 == "Apples"), "{items:?}");
+    let boxes = items.iter().filter(|i| matches!(i, Item::Group { items, .. } if matches!(&items[..], [Item::Path { dash: "dash", .. }])));
+    assert_eq!(boxes.count(), 1);
+}

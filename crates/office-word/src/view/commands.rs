@@ -934,7 +934,12 @@ impl WordView {
             self.apply_nonempty(e, None);
             return;
         }
-        let at = sel.focus.clone();
+        let mut at = sel.focus.clone();
+        // A floating drawing's anchor doesn't show in the text: like Word, delete past it. It goes
+        // when it's in a selection, or with its paragraph.
+        if let Some(p) = pos::para(self.blocks(self.story), &at.path) {
+            at.offset = super::drawings::past_anchors(p, at.offset, forward);
+        }
         // What to delete, worked out from the story before changing it.
         enum Plan {
             Unlist,
