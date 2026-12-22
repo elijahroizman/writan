@@ -29,7 +29,6 @@ const middle = async (from, to) => {
 }
 /** Double-clicks at a point, moving `by` pixels before letting go the second time. */
 async function doubleClick({ x, y }, by = 0) {
-  await page.waitForTimeout(600)
   await page.mouse.move(x, y)
   await page.mouse.down()
   await page.mouse.up()

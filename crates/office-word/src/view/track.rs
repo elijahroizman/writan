@@ -201,6 +201,8 @@ pub(crate) struct ChangeIds {
     high: BTreeSet<u64>,
     author: String,
     date: Option<String>,
+    /// The ids handed out, while there's no name to sign them with.
+    unsigned: Option<Vec<String>>,
 }
 
 /// The highest id Word itself writes (a 32-bit number). Ids past it in a file don't move where
@@ -220,6 +222,9 @@ impl ChangeIds {
             id += 1;
         }
         self.next = id.saturating_add(1);
+        if let Some(unsigned) = &mut self.unsigned {
+            unsigned.push(id.to_string());
+        }
         Change { id: id.to_string(), author: self.author.clone(), date: self.date.clone() }
     }
 }
@@ -443,6 +448,92 @@ fn format_in_para(old: &Paragraph, new: &mut Paragraph, ids: &mut ChangeIds, the
     changed
 }
 
+/// Puts `name` on the changes with `ids` that nobody's name was there to sign, in markup.
+fn sign_markup(el: &mut Element, ids: &BTreeSet<String>, name: &str) -> bool {
+    let mut signed = false;
+    if el.attr_ns(ns::W, "author") == Some(ANONYMOUS) && el.attr_ns(ns::W, "id").is_some_and(|id| ids.contains(id)) {
+        el.set_attr(ns::W, "author", name);
+        signed = true;
+    }
+    for n in &mut el.children {
+        if let Node::Element(e) = n {
+            signed |= sign_markup(e, ids, name);
+        }
+    }
+    signed
+}
+
+/// [`sign_markup`] in some blocks. An origin nothing was signed in stays the same one.
+fn sign_blocks(blocks: &mut [Block], ids: &BTreeSet<String>, name: &str) -> bool {
+    let origin = |o: &mut Origin| {
+        let Some(mut el) = o.get().cloned() else { return false };
+        let signed = sign_markup(&mut el, ids, name);
+        if signed {
+            *o = Origin::new(el);
+        }
+        signed
+    };
+    let mut signed = false;
+    for b in blocks {
+        match b {
+            Block::Paragraph(p) => {
+                signed |= origin(&mut p.origin);
+                for inline in &mut p.content {
+                    signed |= match inline {
+                        Inline::Text(r) => {
+                            let mut any = origin(&mut r.origin);
+                            for c in [&mut r.tracked.inserted, &mut r.tracked.deleted].into_iter().flatten() {
+                                if c.author == ANONYMOUS && ids.contains(&c.id) {
+                                    c.author = name.to_string();
+                                    any = true;
+                                }
+                            }
+                            any
+                        }
+                        Inline::Raw { xml } => sign_markup(xml, ids, name),
+                        Inline::Break { origin: o, .. } => origin(o),
+                        Inline::Image(img) => origin(&mut img.origin),
+                    };
+                }
+            }
+            Block::Table(t) => {
+                signed |= origin(&mut t.origin);
+                for row in &mut t.rows {
+                    signed |= origin(&mut row.origin);
+                    for cell in &mut row.cells {
+                        signed |= origin(&mut cell.origin) | sign_blocks(&mut cell.blocks, ids, name);
+                    }
+                }
+            }
+            Block::Raw { xml, .. } => signed |= sign_markup(xml, ids, name),
+        }
+    }
+    signed
+}
+
+/// What signing the blocks in `container` replaces: a paragraph at a time, in a table's cells too,
+/// so it doesn't stand in the way of what others do beside them.
+fn signing(blocks: &[Block], container: &[u32], ids: &BTreeSet<String>, name: &str, out: &mut Vec<Splice>) {
+    for (i, b) in blocks.iter().enumerate() {
+        if let Block::Table(t) = b {
+            let mut rows = t.clone();
+            rows.rows.iter_mut().for_each(|r| r.cells.iter_mut().for_each(|c| c.blocks.clear()));
+            if !sign_blocks(&mut [Block::Table(rows)], ids, name) {
+                for (r, row) in t.rows.iter().enumerate() {
+                    for (c, cell) in row.cells.iter().enumerate() {
+                        signing(&cell.blocks, &[container, &[i as u32, r as u32, c as u32]].concat(), ids, name, out);
+                    }
+                }
+                continue;
+            }
+        }
+        let mut after = vec![b.clone()];
+        if sign_blocks(&mut after, ids, name) {
+            out.push(Splice { container: container.to_vec(), index: i as u32, removed: vec![b.clone()], inserted: after });
+        }
+    }
+}
+
 #[derive(Default)]
 struct Ids {
     max: u64,
@@ -530,11 +621,47 @@ impl WordView {
         }
     }
 
-    /// Whose edits these are, for the tracked changes they make.
+    /// Whose edits these are, for the tracked changes they make, and for the ones made here while
+    /// there was no name to sign them with.
     pub fn set_author(&mut self, name: &str) {
         self.author = name.trim().to_string();
-        self.unsigned.set(false);
         self.history.seal();
+        if self.author.is_empty() {
+            return;
+        }
+        let ids = self.unsigned.take();
+        if ids.is_empty() || self.author == ANONYMOUS {
+            return;
+        }
+        let mut steps = Vec::new();
+        for story in self.stories() {
+            let mut splices = Vec::new();
+            signing(self.blocks(story), &[], &ids, &self.author, &mut splices);
+            steps.extend(splices.into_iter().map(|s| super::WStep::Text(story, s)));
+        }
+        // It isn't a change of its own to undo: what undo and redo put back is signed too.
+        let name = self.author.clone();
+        let mut sign = |step: &mut super::WStep| {
+            if let super::WStep::Text(_, s) = step {
+                sign_blocks(&mut s.removed, &ids, &name);
+                sign_blocks(&mut s.inserted, &ids, &name);
+            }
+        };
+        self.history.each_step(&mut sign);
+        if let Some(trail) = &mut self.trail {
+            trail.each_step(&mut sign);
+        }
+        if steps.is_empty() {
+            return;
+        }
+        for step in &steps {
+            self.redo_step(step);
+            self.note_step(step, false);
+        }
+        self.unrecorded = false;
+        self.shared_made(&steps);
+        // Saved since the change was made, it's saved without the name.
+        self.settings_changed |= self.saved == self.history.version();
     }
 
     /// The time now (a W3C date-time), for the tracked changes edits make.
@@ -635,13 +762,13 @@ impl WordView {
             std::hash::Hash::hash(r.client(), &mut h);
             std::hash::Hasher::finish(&h) % 999 + 1
         });
-        ChangeIds { next, site, high, author: self.author_name(), date: self.now.clone() }
+        ChangeIds { next, site, high, author: self.author_name(), date: self.now.clone(), unsigned: self.author.is_empty().then(Vec::new) }
     }
 
     /// Keeps where `ids` got to, for the next edit.
     pub(crate) fn ids_used(&self, ids: ChangeIds) {
         self.next_change_id.set(ids.next);
-        self.unsigned.set(self.unsigned.get() || self.author.is_empty());
+        self.unsigned.borrow_mut().extend(ids.unsigned.into_iter().flatten());
     }
 
     /// Word keeps the first set of paragraph properties until review. The paragraph

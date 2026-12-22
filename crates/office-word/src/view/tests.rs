@@ -3727,6 +3727,32 @@ fn a_header_names_its_pages_heading_and_counts_its_sections_pages() {
     v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
     v.insert_text("Very ");
     assert_eq!(header(&mut v, 0)[0], "Very First part");
+    // Blocks added and taken away before and between headings (`index_styles` checks itself).
+    for (block, delete) in [(0, false), (3, false), (2, true), (6, false), (1, true)] {
+        v.set_selection(Selection::caret(Pos::new(Path::top(block), 0)));
+        if delete {
+            v.backspace(false);
+        } else {
+            v.enter();
+        }
+        header(&mut v, 0);
+    }
+    for _ in 0..5 {
+        assert!(v.undo());
+        header(&mut v, 0);
+    }
+    assert_eq!(header(&mut v, 0)[0], "Very First part");
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    // A heading that takes several lines gets room for them above the text.
+    v.insert_text(&"long ".repeat(200));
+    let lines = header(&mut v, 0).len();
+    let bottom = v.paint(&mut host, 0).items.iter().find_map(|i| match i {
+        Item::Group { items, .. } => {
+            Some(items.iter().filter_map(|i| if let Item::Text { y, .. } = i { Some(*y) } else { None }).fold(0.0, f64::max))
+        }
+        _ => None,
+    });
+    assert!(lines > 6 && bottom.unwrap() < v.pages[0].body_y, "{lines} lines to {bottom:?}, body at {}", v.pages[0].body_y);
 }
 
 #[test]
@@ -3745,7 +3771,20 @@ fn page_numbers_can_have_the_chapters_number_in_front() {
     v.layout(&mut host);
     assert_eq!((v.page_count(), v.chapter(1)), (2, None));
     v.sections[0].section.page_chapter = Some((1, '.'));
+    v.index_styles(None);
     assert_eq!([v.chapter(0), v.chapter(1)], [Some("1.".to_string()), Some("2.".to_string())]);
+    // Only the number, whatever words the list writes around it.
+    for levels in crate::word_mut(&mut v.doc).numbering.instances.values_mut() {
+        levels[0].text = "%1 — Chapter".into();
+    }
+    v.labels_ready = false;
+    v.unrecorded = true;
+    v.stale = true;
+    v.layout(&mut host);
+    v.sections[0].section.page_chapter = Some((1, '.'));
+    v.index_styles(None);
+    assert!(v.labels.values().any(|l| l == "2 — Chapter"));
+    assert_eq!(v.chapter(1), Some("2.".to_string()));
 }
 
 #[test]
@@ -3791,23 +3830,50 @@ fn raised_wide_spaced_and_outlined_text_is_drawn_so() {
 }
 
 #[test]
-fn a_tracked_change_with_no_name_to_sign_it_says_so() {
+fn tracked_changes_made_before_theres_a_name_are_signed_when_it_comes() {
     let mut host = FixedMeasurer::default();
-    let mut v = WordView::open(&markup_bytes("<w:p><w:r><w:t>one</w:t></w:r></w:p>")).unwrap();
+    let mut v = WordView::open(&markup_bytes("<w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>-</w:t></w:r></w:p>")).unwrap();
     v.layout(&mut host);
-    v.set_selection(Selection::caret(Pos::new(Path::top(0), 3)));
+    let caret = |b, at| Selection::caret(Pos::new(Path::top(b), at));
+    let made = |v: &WordView| v.revisions().into_iter().map(|r| (r.author, r.text)).collect::<Vec<_>>();
+    v.set_selection(caret(0, 3));
     v.insert_text(" two");
     v.set_tracking(true);
-    assert!(!v.state().unsigned, "tracking is on, but nothing has been changed since");
-    v.insert_text("!");
-    assert!(v.state().unsigned);
-    // The untracked typing just before stays when that's undone to be signed.
+    v.insert_image(vec![0u8; 4], "image/png", 10.0, 10.0);
+    assert!(!v.state().unsigned, "nothing tracked has been changed yet");
     v.undo();
+
+    // Bold text keeps its look, and undo and redo keep the name.
+    v.set_selection(caret(0, 7));
+    v.toggle(Toggle::Bold);
+    v.insert_text("!");
     assert!(v.state().unsigned);
     v.set_author("Ada");
-    v.insert_text("!");
     assert!(!v.state().unsigned);
-    let all: Vec<_> = v.revisions().into_iter().map(|r| (r.author, r.text)).collect();
-    assert_eq!(all, [("Ada".to_string(), "!".to_string())]);
-    assert_eq!(text::flat(pos::para(v.body(), &Path::top(0)).unwrap()).text, "one two!");
+    assert_eq!(made(&v), [("Ada".to_string(), "!".to_string())]);
+    assert_eq!(text::props_at(pos::para(v.body(), &Path::top(0)).unwrap(), 8).bold, Some(true));
+    v.undo();
+    assert!(made(&v).is_empty());
+    v.redo();
+    assert_eq!(made(&v), [("Ada".to_string(), "!".to_string())]);
+    v.undo();
+
+    // A space that starts a list leaves the list there.
+    v.set_author("");
+    v.set_selection(caret(1, 1));
+    v.insert_text(" ");
+    let listed = |v: &WordView| crate::list_of(&v.doc, pos::para(v.body(), &Path::top(1)).unwrap()).is_some();
+    assert!(listed(&v) && v.state().unsigned);
+    v.set_author("Ada");
+    assert!(listed(&v));
+    assert!(!made(&v).is_empty() && made(&v).iter().all(|(a, _)| a == "Ada"), "{:?}", made(&v));
+
+    // A new paragraph's mark is signed too, though the list of changes doesn't show it.
+    v.set_author("");
+    v.set_selection(caret(0, 3));
+    v.enter();
+    v.set_author("Bea");
+    let saved = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let xml = String::from_utf8(saved.part("word/document.xml").unwrap().to_vec()).unwrap();
+    assert!(xml.contains(r#"w:author="Bea""#) && !xml.contains(r#"w:author="Author""#), "{xml}");
 }

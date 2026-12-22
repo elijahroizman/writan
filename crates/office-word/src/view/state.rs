@@ -152,7 +152,7 @@ impl WordView {
             note: self.editing_note(),
             link: self.link(),
             tracking: self.tracking(),
-            unsigned: self.unsigned.get(),
+            unsigned: !self.unsigned.borrow().is_empty(),
             markup: self.markup_shown(),
             ..Default::default()
         };
