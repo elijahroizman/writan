@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { copyFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import JSZip from 'jszip'
 import { launch, start, open, done, giveName, TMP } from './harness.mjs'
 
 const DOCX = resolve(import.meta.dirname, '../../../scripts/tour/Library Update.docx')
@@ -268,15 +269,88 @@ try {
   await typeIn(other, 'IN_OTHER')
   await waitForIdb((s) => s.ops.length >= 1, 'typing in another')
   assert.equal(await page.evaluate(() => window.__getBytesCount), 0, 'typing in an uncommented paragraph should write no full copy')
+  // A copy that fails has already let go of the edits it was for: nothing goes on the older one after it.
+  await page.evaluate(() => {
+    const ed = window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId)
+    const { getBytes } = ed
+    ed.getBytes = async () => {
+      ed.getBytes = getBytes
+      window.__copyFailed = true
+      throw new Error('out of memory')
+    }
+  })
+  await typeIn(commented, 'IN_FAILED')
+  await page.waitForFunction(() => window.__copyFailed)
+  await typeIn(other, 'AFTER_FAILED')
+  await page.waitForTimeout(3000)
   await page.reload()
   await page.waitForFunction(() => window.__docxEditor && document.querySelector('.comment-text'), null, { timeout: 20_000 })
   await page.waitForTimeout(400)
   const recovered = await page.evaluate(() => JSON.parse(window.__docxEditor.doc.paragraphs()).map((p) => p.text).join('\n'))
   assert.ok(recovered.includes('IN_COMMENTED'), 'typing in a commented paragraph should survive a crash')
   assert.ok(recovered.includes('IN_OTHER'), 'and what was typed after it')
+  assert.ok(recovered.includes('IN_FAILED'), 'an edit whose copy failed should survive a crash')
+  assert.ok(recovered.includes('AFTER_FAILED'), 'and what was typed after it')
   assert.equal(await page.locator('.comment-text').first().textContent(), 'Kept?')
   await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
   await waitForIdb((s) => s.docs.length === 0 && s.ops.length === 0, 'commented word save clears docs and WAL')
+
+  // A new comment, whose markers only the copies have. Its text is cut, and pasted elsewhere while the copy is written. Its marker has to be where recovery
+  // was told: the paste is kept as an edit to a paragraph without one.
+  await page.evaluate(() => {
+    const e = window.__docxEditor
+    const at = JSON.parse(e.doc.paragraphs())[1].text.indexOf('board')
+    e.run({ cmd: 'select', anchor: [[1], at], focus: [[1], at + 5] })
+  })
+  await page.getByRole('button', { name: /Add comment/ }).click()
+  await page.getByPlaceholder('Add a comment').fill('Moved?')
+  await page.getByRole('button', { name: 'Comment', exact: true }).click()
+  await page.locator('.comment-text', { hasText: 'Moved?' }).waitFor()
+  const markedIn = async (bytes) => {
+    const xml = await (await JSZip.loadAsync(Uint8Array.from(bytes))).file('word/document.xml').async('string')
+    const comments = await (await JSZip.loadAsync(Uint8Array.from(bytes))).file('word/comments.xml').async('string')
+    const id = /w:id="(\d+)"/.exec(comments.slice(comments.lastIndexOf('<w:comment ', comments.indexOf('Moved?'))))[1]
+    const p = xml.split('</w:p>').find((p) => p.includes(`<w:commentReference w:id="${id}"`))
+    return p.replace(/<[^>]*>/g, '').trim()
+  }
+  const moved = await page.evaluate(async () => {
+    const e = window.__docxEditor
+    const ed = window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId)
+    const at = JSON.parse(e.doc.paragraphs())[1].text.indexOf('board')
+    e.run({ cmd: 'select', anchor: [[1], at], focus: [[1], at + 5] })
+    const { text, json } = e.run({ cmd: 'cut' })
+    ed.resetRecoveryJournal()
+    const bytes = ed.getBytes()
+    e.run({ cmd: 'select', anchor: [[4], 0], focus: [[4], 0] })
+    e.run({ cmd: 'paste', text, json })
+    const texts = JSON.parse(e.doc.paragraphs()).map((p) => p.text)
+    return { bytes: [...(await bytes)], delta: ed.takeRecoveryDelta(), was: texts[1], pasted: texts[4] }
+  })
+  assert.ok(moved.delta, 'a paste into an unmarked paragraph is a delta')
+  assert.equal(moved.pasted, 'boardWhat changed')
+  assert.equal(await markedIn(moved.bytes), moved.was, 'the marker is where recovery was told, not where the text went since')
+
+  // Its paragraph is deleted: its marker goes in the nearest one, and only edits there need a copy.
+  const gone = await page.evaluate(async () => {
+    const e = window.__docxEditor
+    const ed = window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId)
+    await new Promise((r) => setTimeout(r, 400))
+    e.run({ cmd: 'deleteBlocks', container: [], from: 4, to: 4 })
+    const delta = (block) => {
+      ed.resetRecoveryJournal()
+      e.run({ cmd: 'select', anchor: [[block], 0], focus: [[block], 0] })
+      e.run({ cmd: 'insertText', text: 'z' })
+      return ed.takeRecoveryDelta() !== null
+    }
+    const texts = JSON.parse(e.doc.paragraphs()).map((p) => p.text)
+    const bytes = [...(await ed.getBytes())]
+    return { bytes, texts, deltas: texts.slice(0, 6).map((_, i) => delta(i)) }
+  })
+  const near = await markedIn(gone.bytes)
+  assert.equal(near, gone.texts[4])
+  // The first and fourth have the file's own comments.
+  assert.deepEqual(gone.deltas, [false, true, true, false, false, true], 'only paragraphs with markers need a copy')
+  await page.evaluate(() => window.__workspace.useWorkspace.setState((s) => ({ tabs: s.tabs.map((x) => ({ ...x, dirty: false })) })))
   await page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
 
   // ── 3. Slides: shape move via op-log WAL, 0 getBytes calls, survives crash reload
