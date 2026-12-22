@@ -16,6 +16,7 @@ mod print;
 mod rich;
 mod rules;
 mod sort;
+mod turned;
 
 use std::collections::HashMap;
 
@@ -1506,6 +1507,10 @@ impl SheetsView {
                 Value::Bool(_) | Value::Error(_) => "center",
                 _ => "left",
             });
+            let angle = turned::angle(&f.alignment);
+            let stacked = f.alignment.rotation == turned::STACKED;
+            // Stacked letters are centered unless the cell says otherwise.
+            let align = if stacked && f.alignment.horizontal.is_none() { "center" } else { align };
             let mut style = if has_dxf { style_of(doc, styles, measure, f) } else { cached.style_id };
             if let Some(color) = formatted.color.as_deref().and_then(numfmt_color) {
                 let mut ts = styles.get(style).clone();
@@ -1514,7 +1519,7 @@ impl SheetsView {
             }
             // Text running past the cell into empty cells, as Excel draws it (left-aligned only).
             let mut room = cw;
-            if merge.is_none() && !f.alignment.wrap && align == "left" && !is_number {
+            if merge.is_none() && !f.alignment.wrap && align == "left" && !is_number && angle.is_none() {
                 let mut next = at.col + 1;
                 while next < c1.max(at.col + 40)
                     && row_ref.is_none_or(|row| {
@@ -1544,7 +1549,7 @@ impl SheetsView {
             let taken = f64::from(f.alignment.indent) * 9.0 + icon_room;
             let fits = |w: f64| w <= cw - taken;
             let mut measured_w: Option<f64> = None;
-            if is_number && !f.alignment.wrap {
+            if is_number && !f.alignment.wrap && angle.is_none() && !stacked {
                 let mut w = ctx.text_width(style, &shown);
                 if let (Value::Number(n), true) =
                     (value, !fits(w) && f.number_format.eq_ignore_ascii_case("General") && shown.contains('.') && !shown.contains('E'))
@@ -1593,7 +1598,8 @@ impl SheetsView {
             let indent_end = if f.alignment.wrap { (3.0 - (cw - 5.0) * (1.0 / ratio - 1.0)).clamp(0.0, 3.0) } else { 3.0 - tight };
             // Fast path for unwrapped single-line ASCII cells (the vast majority of visible cells):
             // emits the exact same Item::Text directly without constructing ParaSpec/FlowLayout.
-            let plain_single_line = runs.is_none()
+            let plain_single_line = f.alignment.rotation == 0
+                && runs.is_none()
                 && !f.alignment.wrap
                 && !shown.is_empty()
                 && shown.is_ascii()
@@ -1664,9 +1670,18 @@ impl SheetsView {
                 continue;
             }
             let mut spec = match &runs {
+                Some((runs, styles)) if stacked => {
+                    let runs = turned::stack_runs(runs);
+                    rich::para(&runs.iter().map(|r| r.text.as_str()).collect::<String>(), &runs, styles, style)
+                }
                 Some((runs, styles)) => rich::para(&shown, runs, styles, style),
+                None if stacked => ParaSpec::plain(&turned::stack(&shown), style),
                 None => ParaSpec::plain(&shown, style),
             };
+            if let Some(angle) = angle {
+                texts.push(turned::paint(&mut ctx, cache, spec, angle, &f.alignment, align, (cx, cy, cw, ch)));
+                continue;
+            }
             spec.align = match align {
                 "center" | "centerContinuous" => para::Align::Center,
                 "right" => para::Align::Right,
