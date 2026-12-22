@@ -738,3 +738,38 @@ fn a_box_is_edited_and_moved_together() {
     room.sync();
     assert_eq!(body(&mut room.views[0]), body(&mut room.views[1]));
 }
+
+/// What an edit does to a drawing in Word 2007's markup is the same whether or not the code that reads
+/// all of it is here (`on_demand`): people editing together may differ in that.
+#[test]
+fn edits_around_old_drawings_do_not_wait_for_their_code() {
+    let old = |shape: &str| format!(r#"<w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml">{shape}</w:pict></w:r>"#);
+    let there = "position:absolute;width:30pt;height:30pt";
+    let shapes = [
+        format!(r#"<v:rect style="{there}"/>"#),
+        format!(r#"<v:group style="{there}" coordsize="10,10"><v:oval style="width:5;height:5"/></v:group>"#),
+        format!(r##"<v:shape type="#_x0000_t136" style="{there}"><v:textpath string="DRAFT"/></v:shape>"##),
+        format!(r##"<v:shape type="#_x0000_t15" style="{there}"/>"##),
+        // Nothing that's drawn, so it's the text's.
+        format!(r##"<v:shape type="#_x0000_t999" style="{there}"/>"##),
+        format!(r#"<v:shape style="{there}"><v:imagedata/></v:shape>"#),
+        r#"<v:rect style="position:absolute"/>"#.to_string(),
+        r#"<v:rect style="width:30pt;height:30pt"/>"#.to_string(),
+    ];
+    let mut kept = Vec::new();
+    for shape in &shapes {
+        let source = format!("<w:p><w:r><w:t>before</w:t></w:r>{}<w:r><w:t>after</w:t></w:r></w:p>{}", old(shape), para("next"));
+        let edited = |here: bool| {
+            let mut v = WordView::open(&doc(&source, "<w:p/>")).unwrap();
+            on_demand::set_here(here);
+            v.select_all();
+            v.insert_text("x");
+            v.save().unwrap()
+        };
+        let (without, with) = (edited(false), edited(true));
+        assert_eq!(without, with, "{shape}");
+        let pkg = office_core::opc::Package::read(&with).unwrap();
+        kept.push(String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap().contains("w:pict"));
+    }
+    assert_eq!(kept, [true, true, true, true, false, false, false, false]);
+}
