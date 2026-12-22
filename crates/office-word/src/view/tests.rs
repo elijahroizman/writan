@@ -3904,3 +3904,37 @@ fn a_change_signed_author_in_the_file_isnt_yours_for_having_no_name() {
     let (author, ada) = (Some("Author".to_string()), Some("Ada".to_string()));
     assert_eq!(runs, [("draft".to_string(), author, ada.clone()), ("ext".to_string(), ada, None)]);
 }
+
+#[test]
+fn chapter_numbers_come_back_with_their_section() {
+    let mut original = WordView::open(&doc_bytes(&["One", "Text", "Tail"])).unwrap();
+    let list = crate::add_list(&mut original.doc, crate::ListKind::Numbers);
+    original.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    original.set_style("Heading1");
+    crate::set_list(&mut original.doc, 0, Some((&list, 0)));
+    let w = |name: &str| office_core::xml::Element::new(ns::W, name);
+    let numbers = w("pgNumType").with_attr(ns::W, "chapStyle", "1").with_attr(ns::W, "chapSep", "period");
+    let Body::Flow { blocks } = &mut original.doc.body else { panic!() };
+    let Block::Paragraph(p) = &mut blocks[1] else { panic!() };
+    let mut origin = p.origin.get().cloned().unwrap_or_else(|| w("p"));
+    origin.child_or_insert(ns::W, "pPr").push(w("sectPr").with_child(numbers));
+    p.origin = office_core::model::Origin::new(origin);
+
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&original.save().unwrap()).unwrap();
+    v.layout(&mut host);
+    assert_eq!((v.sections.len(), v.chapter(0)), (2, Some("1.".to_string())));
+    // The section goes, and an edit to the header forgets what its page numbers looked for.
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 3), focus: Pos::new(Path::top(2), 0) });
+    v.backspace(false);
+    v.layout(&mut host);
+    assert_eq!((v.sections.len(), v.chapter(0)), (1, None));
+    assert!(v.edit_header_footer(0, crate::StoryKind::Header));
+    v.insert_text("Header");
+    v.exit_header_footer();
+    v.layout(&mut host);
+    while v.sections.len() == 1 && v.undo() {
+        v.layout(&mut host);
+    }
+    assert_eq!((v.sections.len(), v.chapter(0)), (2, Some("1.".to_string())));
+}
