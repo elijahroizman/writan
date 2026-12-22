@@ -36,12 +36,13 @@ const startsWith = (b: Uint8Array, at: number, s: string) => {
 
 /**
  * Read an object's value from `i` up to its stream's data or `to`, calling `onRef` with each
- * reference's number and where it's written, and `onName` with where each name starts. Returns
- * where the word "stream" is, or 0.
+ * reference's number and where it's written, and `onName` with where each name is and how many
+ * dictionaries it's in. Returns where the word "stream" is, or 0.
  */
-function scan(b: Uint8Array, i: number, to: number, onRef: (num: number, at: number, end: number) => void, onName?: (at: number, end: number) => void): number {
+function scan(b: Uint8Array, i: number, to: number, onRef: (num: number, at: number, end: number) => void, onName?: (at: number, end: number, depth: number) => void): number {
   // The last two numbers read, and where they start.
   let n1 = -1, at1 = 0, n2 = -1, at2 = 0
+  let dicts = 0
   while (i < to) {
     const c = b[i]
     if (c === 0x28) {
@@ -53,6 +54,11 @@ function scan(b: Uint8Array, i: number, to: number, onRef: (num: number, at: num
       i++
       n2 = -1
     } else if (c === 0x3c && b[i + 1] === 0x3c) {
+      dicts++
+      i += 2
+      n2 = -1
+    } else if (c === 0x3e && b[i + 1] === 0x3e) {
+      dicts--
       i += 2
       n2 = -1
     } else if (c === 0x3c) {
@@ -73,7 +79,7 @@ function scan(b: Uint8Array, i: number, to: number, onRef: (num: number, at: num
         continue
       }
       if (c === 0x52 && i === at + 1 && n1 >= 0 && n2 >= 0) onRef(n1, at1, at)
-      else if (c === 0x2f) onName?.(at, i)
+      else if (c === 0x2f) onName?.(at, i, dicts)
       else if (c === 0x73 && startsWith(b, at, 'stream')) return at
       n1 = n2 = -1
     } else {
@@ -133,6 +139,7 @@ function read(b: Uint8Array): File | null {
   const next: number[] = []
   const images: File['images'] = []
   const ranges: number[] = []
+  let subtype = false
   let picture = false
   let encrypted = false
   let updated = false
@@ -147,14 +154,15 @@ function read(b: Uint8Array): File | null {
     if (startsWith(b, at, '/Prev') || startsWith(b, at, '/XRefStm')) updated = true
   })
   if (updated || !next.length) return null
-  const onName = (at: number, end: number) => {
-    if (end - at === 6 && startsWith(b, at, '/Image')) picture = true
-    else if (end - at === 10 && startsWith(b, at, '/ByteRange')) ranges.push(end)
+  const onName = (at: number, end: number, depth: number) => {
+    if (subtype && end - at === 6 && startsWith(b, at, '/Image')) picture = true
+    subtype = depth === 1 && end - at === 8 && startsWith(b, at, '/Subtype')
+    if (end - at === 10 && startsWith(b, at, '/ByteRange')) ranges.push(end)
   }
   while (next.length) {
     const num = next.pop()!
     const dict = starts[num] + `${num} 0 obj`.length
-    picture = false
+    subtype = picture = false
     const stream = scan(b, dict, ends[num], onRef, onName)
     if (picture && stream) images.push({ num, dict, data: stream, end: ends[num] })
   }
@@ -171,32 +179,59 @@ function signed(b: Uint8Array, f: File): boolean {
   })
 }
 
-const sameData = (b: Uint8Array, x: File['images'][number], y: File['images'][number]) => {
+type Picture = File['images'][number]
+
+const sameData = (b: Uint8Array, x: Picture, y: Picture) => {
   if (x.end - x.data !== y.end - y.data) return false
   for (let i = x.data, j = y.data; i < x.end; i++, j++) if (b[i] !== b[j]) return false
   return true
 }
 
-/** Pictures that repeat another one exactly, by object number, each with the lowest-numbered copy. */
+/** A picture's dictionary, with `ref` in place of each reference, and its size. */
+function shape(b: Uint8Array, image: Picture, ref: (num: number) => number | string): string {
+  let key = ''
+  let last = image.dict
+  scan(b, image.dict, image.data, (num, at, end) => {
+    key += `${latin1(b.subarray(last, at))}${ref(num)} 0 `
+    last = end
+  })
+  return `${key}${latin1(b.subarray(last, image.data))} ${image.end - image.data}`
+}
+
+/** The pictures that could repeat another one, going by their dictionaries and sizes. */
+function candidates(b: Uint8Array, f: File): Picture[] {
+  const groups = new Map<string, Picture[]>()
+  for (const image of f.images) {
+    const key = shape(b, image, () => '')
+    const group = groups.get(key)
+    if (group) group.push(image)
+    else groups.set(key, [image])
+  }
+  return [...groups.values()].filter((g) => g.length > 1).flat()
+}
+
+/** Pictures that repeat another one exactly, by object number, each with the copy that stays, which has a lower number. */
 function repeats(b: Uint8Array, f: File): Map<number, number> {
   const to = new Map<number, number>()
-  const images = f.images.slice().sort((x, y) => x.num - y.num)
+  /** The copy that stays. A picture others were matched with can itself turn out to be a repeat. */
+  const kept = (num: number) => {
+    for (let next = to.get(num); next !== undefined; next = to.get(num)) num = next
+    return num
+  }
+  const images = candidates(b, f)
+    .sort((x, y) => x.num - y.num)
+    .map((image) => {
+      let hash = 0x811c9dc5
+      for (let i = image.data; i < image.end; i++) hash = Math.imul(hash ^ b[i], 0x01000193)
+      return { image, hash }
+    })
   // A picture repeats another only once their masks are known to be the same, so go again.
   for (let found = true; found; ) {
     found = false
-    const seen = new Map<string, File['images']>()
-    for (const image of images) {
+    const seen = new Map<string, Picture[]>()
+    for (const { image, hash } of images) {
       if (to.has(image.num)) continue
-      // Its dictionary with the references to repeats replaced, its size, and a few bytes of it.
-      let key = ''
-      let last = image.dict
-      scan(b, image.dict, image.data, (num, at, end) => {
-        key += `${latin1(b.subarray(last, at))}${to.get(num) ?? num} 0 `
-        last = end
-      })
-      key += `${latin1(b.subarray(last, image.data))} ${image.end - image.data}`
-      const step = Math.max(1, Math.floor((image.end - image.data) / 64))
-      for (let i = image.data; i < image.end; i += step) key += String.fromCharCode(b[i])
+      const key = `${shape(b, image, kept)} ${hash}`
       const same = seen.get(key)
       const first = same?.find((s) => sameData(b, s, image))
       if (first) {
@@ -206,6 +241,7 @@ function repeats(b: Uint8Array, f: File): Map<number, number> {
       else seen.set(key, [image])
     }
   }
+  for (const num of to.keys()) to.set(num, kept(num))
   return to
 }
 
@@ -213,19 +249,23 @@ function repeats(b: Uint8Array, f: File): Map<number, number> {
  * Take the unused objects and repeated pictures out of a file PDFium saved, in place, and return
  * its new length. A file with nothing to take out, one that isn't laid out that way, and one with
  * a signature that may be valid stay as they are. Equal pictures differ once encrypted, so for an
- * encrypted file they're compared in `plain`: the same file without its encryption.
+ * encrypted file they're compared in what `plain` makes of it: the same file without its encryption.
  */
-export function compact(b: Uint8Array, plain?: () => Uint8Array): number {
+export function compact(b: Uint8Array, plain?: (bytes: Uint8Array) => Uint8Array): number {
   const f = read(b)
   if (!f || signed(b, f)) return b.length
   const { starts, order, live } = f
   let to = new Map<number, number>()
   if (!f.encrypted) to = repeats(b, f)
-  else if (plain && new Set(f.images.map((i) => i.end - i.data)).size < f.images.length) {
-    const p = plain()
-    const q = read(p)
+  else if (plain && candidates(b, f).length) {
     const pictures = new Set(f.images.map((i) => i.num))
-    if (q) for (const [from, num] of repeats(p, q)) if (pictures.has(from) && pictures.has(num)) to.set(from, num)
+    try {
+      const p = plain(b)
+      const q = read(p)
+      if (q) for (const [from, num] of repeats(p, q)) if (pictures.has(from) && pictures.has(num)) to.set(from, num)
+    } catch {
+      // Without the copy, the repeats stay in.
+    }
   }
   for (const num of to.keys()) live[num] = 0
   if (order.every((num) => live[num])) return b.length
