@@ -3142,3 +3142,37 @@ fn endnotes_are_numbered_apart_from_footnotes_and_come_at_the_end() {
     let part = |name: &str| String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
     assert!(part("word/settings.xml").contains("<w:endnotePr>") && part("word/styles.xml").contains(r#"w:styleId="EndnoteText""#));
 }
+
+#[test]
+fn a_table_styles_spacing_counts_over_the_documents_and_under_the_paragraphs() {
+    // Word's Table Grid sets no space after; the document's defaults have some.
+    let para = |ppr: &str| format!("<w:p><w:pPr>{ppr}</w:pPr><w:r><w:t>Text</w:t></w:r></w:p>");
+    let row = |ppr: &str| format!("<w:tr><w:tc><w:tcPr/>{}</w:tc></w:tr>", para(ppr));
+    let body = format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:tblLook w:firstRow="1"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>{}{}{}{}</w:tbl>{}"#,
+        row(""),
+        row(""),
+        row(r#"<w:pStyle w:val="Airy"/>"#),
+        row(r#"<w:spacing w:after="60"/>"#),
+        para("")
+    );
+    let styles = r#"<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="160"/></w:pPr></w:pPrDefault></w:docDefaults>
+        <w:style w:type="paragraph" w:styleId="Airy"><w:pPr><w:spacing w:after="300"/></w:pPr></w:style>
+        <w:style w:type="table" w:styleId="Grid"><w:pPr><w:spacing w:after="0"/></w:pPr>
+          <w:tblStylePr w:type="firstRow"><w:pPr><w:spacing w:before="120"/></w:pPr></w:tblStylePr></w:style>"#;
+    let mut pkg = office_core::opc::Package::read(&markup_bytes(&body)).unwrap();
+    pkg.replace("word/styles.xml", format!(r#"<w:styles xmlns:w="{}">{styles}</w:styles>"#, ns::W).into_bytes()).unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.layout(&mut host);
+    let spacing = |path: Path| {
+        let (p, ..) = v.sections[0].flow.find(&path).unwrap();
+        ((p.spec.space_before * 15.0).round(), (p.spec.space_after * 15.0).round())
+    };
+    let cell = |row| spacing(Path(vec![0, row, 0, 0]));
+    assert_eq!([cell(0), cell(1), cell(2), cell(3)], [(120.0, 0.0), (0.0, 0.0), (0.0, 300.0), (0.0, 60.0)]);
+    assert_eq!(spacing(Path::top(1)), (0.0, 160.0));
+    // The spacing boxes show what's drawn.
+    v.set_selection(Selection::caret(Pos::new(Path(vec![0, 1, 0, 0]), 0)));
+    assert_eq!(v.state_now().indents.after, Some(0));
+}
