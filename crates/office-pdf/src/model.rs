@@ -30,7 +30,6 @@ pub struct PaintStyleInput {
     pub font: String,
     pub color: String,
     pub decoration: Option<String>,
-    pub background: Option<String>,
     #[serde(default)]
     pub small_caps: bool,
     pub shift: Option<f64>,

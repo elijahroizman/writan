@@ -168,10 +168,6 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
         const left = it.x
         const x = it.rtl ? it.x + width : it.x
         ctx.textAlign = it.rtl ? 'right' : 'left'
-        if (style.background) {
-          ctx.fillStyle = style.background
-          ctx.fillRect(left, baseline - ascent, width, ascent + descent)
-        }
         ctx.fillStyle = style.color
         ctx.fillText(it.text, x, baseline)
         const deco = style.decoration ?? ''
