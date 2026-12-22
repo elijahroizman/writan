@@ -164,21 +164,26 @@ impl WordView {
     }
 
     /// Moves the tables that would go past the paper's edge to between the margins, clear of the
-    /// others placed on their page. One with no room there goes in the text, where it's split.
+    /// others placed on their page and its notes. One with no room there goes in the text, where it's split.
     fn keep_on_paper(&self, out: &mut Places, tables: Vec<OnPaper>, settled: bool) {
         let past = |t: &OnPaper| t.y < -0.01 || t.y + t.height > self.pages[t.page].height + 0.01;
         let (past, mut placed): (Vec<OnPaper>, Vec<OnPaper>) = tables.into_iter().partition(past);
         for mut t in past {
             let p = &self.pages[t.page];
             let top = p.body_y - p.repeat.map_or(0.0, |r| r.1);
-            let notes = super::note_places(p).into_iter().map(|n| n.y + n.slice.top - super::NOTE_SEPARATOR);
-            let bottom = notes.fold(p.notes_bottom, f64::min);
+            let bottom = p.notes_bottom;
+            // Its notes are in the way, too, each with the line above them.
+            let notes = super::note_places(p).into_iter().map(|n| {
+                let (y, height) = (n.y + n.slice.top - super::NOTE_SEPARATOR, n.slice.bottom - n.slice.top + super::NOTE_SEPARATOR);
+                OnPaper { at: usize::MAX, page: t.page, x: (n.x, n.x + n.width), y, height }
+            });
+            let notes: Vec<OnPaper> = notes.collect();
             let (from, down) = (t.y, t.y < 0.0);
             t.y = if down { top } else { bottom - t.height };
             let meets = |t: &OnPaper, o: &OnPaper| {
                 o.page == t.page && o.x.0 < t.x.1 && t.x.0 < o.x.1 && o.y < t.y + t.height - 0.01 && t.y < o.y + o.height - 0.01
             };
-            while let Some(o) = placed.iter().find(|o| meets(&t, o)) {
+            while let Some(o) = placed.iter().chain(&notes).find(|o| meets(&t, o)) {
                 t.y = if down { o.y + o.height } else { o.y - t.height };
             }
             let place = &mut out[t.at].2;
