@@ -1,6 +1,7 @@
 // Two people changing the same thing at the same moment while sharing: a Word paragraph, shapes
 // on one slide, one cell. The guest's changes are held back on their way to the relay until the
-// host's have gone, so the host's always come first.
+// host's have gone, so the host's always come first. Then the guest undoes what the host has changed
+// around, or in, since.
 //
 // Shares through a relay of its own (startRelay in harness.mjs), which has to be built first:
 //   cd src-tauri && cargo build -p collab-relay
@@ -122,6 +123,22 @@ try {
   const back = await agree(bodyText)
   check('putting it back reaches both copies', typeof back === 'string' && back.trim() === 'Oh, Hello world from Cy', JSON.stringify(back))
   if (shots) await b.page.screenshot({ path: `${shots}/word-put-back.png` })
+
+  // Undo takes back the guest's own change, though the host has typed in its paragraph since.
+  await a.page.keyboard.press('Control+Home')
+  await a.page.keyboard.type('Well: ')
+  await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Well:'))
+  await b.page.evaluate(() => window.__docxEditor.run({ cmd: 'undo' }))
+  const undone = await agree(bodyText)
+  check('undo works in a paragraph someone has typed in since', typeof undone === 'string' && undone.trim() === 'Well: Oh, Hello world from Ada', JSON.stringify(undone))
+  // What's left of the guest's typing has the host's word in it now: undo says why it stays.
+  const undoNote = b.page.locator('.arrival.undo-left')
+  check('nothing is said when undo works', (await undoNote.count()) === 0)
+  await b.page.evaluate(() => { while (window.__docxEditor.run({ cmd: 'undo' }) === true); })
+  await undoNote.waitFor()
+  check('the guest is told why undo leaves a change', /can’t be undone/.test(await undoNote.innerText()) && /Someone changed the same thing/.test(await undoNote.innerText()), await undoNote.innerText())
+  if (shots) await undoNote.screenshot({ path: `${shots}/undo-note.png` })
+  check('what the host wrote stays', (await agree(bodyText)).includes('Ada'))
 
   // ── PowerPoint: different shapes on one slide, then one shape moved two ways.
   await a.page.getByRole('tab', { name: 'Home' }).click()
