@@ -212,11 +212,11 @@ export function followAiSettings(settings: { getState(): Followed; subscribe(f: 
 // ── Agents on the person's other computers
 
 /**
- * Lets agents on paired computers (lib/remote.ts) into the documents opened from those computers.
+ * Lets agents on servers and paired computers (lib/remote.ts) into the documents opened from those computers.
  * Their calls reach this page through the app (`remote_bridge`), each with the machine it came
  * from, and the answers go back with `remote_bridge_send`. Only computers this page has tabs
  * from get a bridge (`remote_bridge_machines`), so their agents reach the app that has their
- * files open. `refresh` asks the app to reach them again, after a new one is paired.
+ * files open. `refresh` asks the app to reach them again, after a new one is added.
  */
 export function startRemoteBridge(): { refresh(): void; stop(): void } {
   let stopped = false
@@ -236,7 +236,7 @@ export function startRemoteBridge(): { refresh(): void; stop(): void } {
       if (stopped || !m?.machine) return
       if (!heard.has(m.machine)) {
         heard.add(m.machine)
-        // That computer's server lists these tools to its agents.
+        // That computer lists these tools to its agents.
         void loadTools().then(({ listTools }) => reply(m.machine).send(JSON.stringify({ t: 'tools', tools: listTools() })))
       }
       onMessage(m.data, () => reply(m.machine), m.machine)
