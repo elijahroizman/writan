@@ -16,8 +16,10 @@ pub(crate) use writan_server::files::*;
 #[tauri::command(async)]
 pub fn read_file(path: String) -> Result<Response, String> {
     if let Some((id, there)) = crate::remote::split(&path) {
-        return crate::remote::client::block(crate::remote::client::read(id.into(), there.into()))
-            .map(Response::new);
+        let bytes =
+            crate::remote::client::block(crate::remote::client::read(id.into(), there.into()))?;
+        crate::remote::delta::remember(&path, &bytes);
+        return Ok(Response::new(bytes));
     }
     fs::read(&path)
         .map(Response::new)
@@ -96,11 +98,13 @@ pub fn write_file<R: tauri::Runtime>(
             keep_current,
             ..Default::default()
         };
-        return crate::remote::client::block(crate::remote::client::write(
+        let saved = crate::remote::client::block(crate::remote::client::write(
             id.into(),
             save,
             bytes.clone(),
-        ));
+        ))?;
+        crate::remote::delta::remember(&path.to_string_lossy(), bytes);
+        return Ok(saved);
     }
     let seen = check_unchanged(&path, expected.filter(|_| !no_clobber))?;
     let history = header("x-history").and_then(|_| crate::history::history_root(&app));
