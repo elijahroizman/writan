@@ -382,7 +382,10 @@ pub fn list_of(doc: &Document, p: &Paragraph) -> Option<(String, u8)> {
         .or_else(|| {
             let w = word(doc)?;
             let style = p.props.style.as_deref().or_else(|| w.styles.default_of(StyleKind::Paragraph).map(|s| s.id.as_str()))?;
-            w.numbering.levels(&num)?.iter().position(|l| l.paragraph_style.as_deref() == Some(style)).map(|i| i as u8)
+            let levels = w.numbering.levels(&num)?;
+            // The level its style is numbered at, or the nearest style that one builds on.
+            let level = |s: &Style| levels.iter().position(|l| l.paragraph_style.as_ref() == Some(&s.id)).map(|i| i as u8);
+            w.styles.chain(style).into_iter().rev().find_map(|s| level(s).or(s.para.level))
         })
         .unwrap_or(0);
     Some((num, level))

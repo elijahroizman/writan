@@ -251,7 +251,7 @@ impl WordView {
 
     /// The id of one of Word's own styles, which a file made in another language can have under
     /// another id. Added from the built-in ones when the document doesn't have it.
-    fn style_named(&mut self, name: &str, id: &str) -> String {
+    pub(super) fn style_named(&mut self, name: &str, id: &str) -> String {
         match word(&self.doc).and_then(|w| w.styles.styles.iter().find(|s| s.name.eq_ignore_ascii_case(name))) {
             Some(s) => s.id.clone(),
             None => {

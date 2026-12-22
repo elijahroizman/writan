@@ -132,6 +132,8 @@ pub enum TabKind {
 pub struct Tab {
     pub pos: f64,
     pub kind: TabKind,
+    /// What fills the tab: the dots before a page number.
+    pub leader: Option<char>,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -244,7 +246,7 @@ impl ParaSpec {
             Spacing::AtLeast(v) => (2u8, v.to_bits()).hash(&mut h),
         }
         for t in &self.tabs {
-            (t.pos.to_bits(), t.kind as u8).hash(&mut h);
+            (t.pos.to_bits(), t.kind as u8, t.leader).hash(&mut h);
         }
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
         (self.mark, self.line_gap, self.rtl).hash(&mut h);
@@ -268,10 +270,22 @@ pub enum LineEnd {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FragKind {
     Text(StyleId),
-    Tab(StyleId),
-    Object { inline: u32, height: f64, depth: f64 },
-    Atomic { text: String, style: StyleId, inline: u32 },
-    Label { text: String, style: StyleId },
+    /// With the character that fills it, if one does.
+    Tab(StyleId, Option<char>),
+    Object {
+        inline: u32,
+        height: f64,
+        depth: f64,
+    },
+    Atomic {
+        text: String,
+        style: StyleId,
+        inline: u32,
+    },
+    Label {
+        text: String,
+        style: StyleId,
+    },
 }
 
 /// A piece of a line: a stretch of text in one style, a tab, a picture, a label.
@@ -358,7 +372,7 @@ pub struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn width(&mut self, style: StyleId, text: &str) -> f64 {
+    pub fn width(&mut self, style: StyleId, text: &str) -> f64 {
         let s = self.styles.get(style);
         let font = self.styles.font(style);
         if s.caps || s.small_caps {
@@ -466,7 +480,8 @@ pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
             }
             spaces += p.trailing;
         }
-        let limit = b.right();
+        // What follows a tab goes up to its stop, which can be past the right indent.
+        let limit = b.pending_tabs.last().map_or(0.0, |(_, stop, _)| *stop).max(b.right());
         // Nothing to show (a bookmark, spaces) never wraps: it stays with the line it ends,
         // even when that line's trailing spaces hang past the edge.
         if word_width > 0.0 && b.x + word_width > limit + 0.01 && b.has_content() {
@@ -804,18 +819,24 @@ impl Builder<'_, '_, '_> {
                     rtl: false,
                 });
                 let after = at + w;
-                self.x = if after < self.spec.indent_start - 0.5 { self.spec.indent_start } else { self.next_stop(after).0 };
+                self.x = if after < self.spec.indent_start - 0.5 { self.spec.indent_start } else { self.next_stop(after).pos };
             }
         }
     }
 
     /// The next tab stop after `x`: a set stop, or the next default one.
-    fn next_stop(&self, x: f64) -> (f64, TabKind) {
-        if let Some(t) = self.spec.tabs.iter().find(|t| t.pos > x + 0.5) {
-            return (t.pos, t.kind);
+    fn next_stop(&self, x: f64) -> Tab {
+        let set = self.spec.tabs.iter().find(|t| t.pos > x + 0.5).copied();
+        // A hanging indent is a stop too: text after a number lines up with the lines below.
+        let indent = self.spec.indent_start;
+        if x < indent - 0.5 && set.is_none_or(|t| t.pos > indent) {
+            return Tab { pos: indent, kind: TabKind::Left, leader: None };
+        }
+        if let Some(t) = set {
+            return t;
         }
         let step = if self.spec.default_tab > 1.0 { self.spec.default_tab } else { 48.0 };
-        (((x + 0.5) / step).floor() * step + step, TabKind::Left)
+        Tab { pos: ((x + 0.5) / step).floor() * step + step, kind: TabKind::Left, leader: None }
     }
 
     fn place(&mut self, p: &Piece) {
@@ -975,8 +996,12 @@ impl Builder<'_, '_, '_> {
     }
 
     fn place_tab(&mut self, p: &Piece, style: StyleId) {
-        let (stop, kind) = self.next_stop(self.x);
-        if stop > self.right() + 0.5 && self.has_content() {
+        let Tab { pos: stop, kind, leader } = self.next_stop(self.x);
+        // A stop that's set can be past the right indent, up to the margin: a contents entry's page
+        // number, with the text kept clear of the numbers.
+        let set = self.spec.tabs.iter().any(|t| t.pos == stop);
+        let edge = if set { self.right().max(self.width) } else { self.right() };
+        if stop > edge + 0.5 && self.has_content() {
             // No stop left on the line: the tab moves to the next line, like a word.
             self.finish_line(p.start, p.start, LineEnd::Wrap, None);
             self.start_line(false);
@@ -987,7 +1012,7 @@ impl Builder<'_, '_, '_> {
         if kind != TabKind::Left {
             self.pending_tabs.push((self.frags.len(), stop, kind));
         }
-        self.frags.push(Frag { x: self.x, width, start: p.start, end: p.end, kind: FragKind::Tab(style), space: 0.0, rtl: false });
+        self.frags.push(Frag { x: self.x, width, start: p.start, end: p.end, kind: FragKind::Tab(style, leader), space: 0.0, rtl: false });
         self.x += width;
     }
 
@@ -1087,7 +1112,7 @@ impl Builder<'_, '_, '_> {
                         runs.push((Frag { x: f.x, width, start: a, end: b, kind: f.kind.clone(), space: f.space, rtl: false }, l));
                     }
                 }
-                FragKind::Tab(_) | FragKind::Label { .. } => runs.push((f, base)),
+                FragKind::Tab(..) | FragKind::Label { .. } => runs.push((f, base)),
                 _ => {
                     let l = level_at(f.start);
                     runs.push((f, l));
@@ -1099,12 +1124,12 @@ impl Builder<'_, '_, '_> {
         let mut mixed = rtl;
         let mut i = 0;
         while i < runs.len() {
-            if matches!(runs[i].0.kind, FragKind::Tab(_) | FragKind::Label { .. }) {
+            if matches!(runs[i].0.kind, FragKind::Tab(..) | FragKind::Label { .. }) {
                 i += 1;
                 continue;
             }
             let mut j = i;
-            while j < runs.len() && !matches!(runs[j].0.kind, FragKind::Tab(_) | FragKind::Label { .. }) {
+            while j < runs.len() && !matches!(runs[j].0.kind, FragKind::Tab(..) | FragKind::Label { .. }) {
                 j += 1;
             }
             let stretch = &mut runs[i..j];
@@ -1163,7 +1188,7 @@ impl Builder<'_, '_, '_> {
             _ => 0.0,
         };
         if self.spec.align == Align::Justify && ends == LineEnd::Wrap && free > 0.0 {
-            let stretch_from = frags.iter().rposition(|f| matches!(f.kind, FragKind::Tab(_))).map(|i| i + 1).unwrap_or(0);
+            let stretch_from = frags.iter().rposition(|f| matches!(f.kind, FragKind::Tab(..))).map(|i| i + 1).unwrap_or(0);
             let count = |f: &Frag| -> usize {
                 let text = &self.spec.text[f.start as usize..f.end as usize];
                 match f.kind {
@@ -1211,7 +1236,7 @@ impl Builder<'_, '_, '_> {
         let mut object_depth: f64 = 0.0;
         for f in &frags {
             match &f.kind {
-                FragKind::Text(s) | FragKind::Tab(s) | FragKind::Atomic { style: s, .. } | FragKind::Label { style: s, .. } => {
+                FragKind::Text(s) | FragKind::Tab(s, _) | FragKind::Atomic { style: s, .. } | FragKind::Label { style: s, .. } => {
                     let (m, _) = self.ctx.metrics(*s);
                     ascent = ascent.max(m.ascent);
                     descent = descent.max(m.descent);
@@ -1630,7 +1655,7 @@ mod tests {
         assert_eq!(l.lines[0].frags[1].width, 43.0);
         assert_eq!(l.lines[0].frags[2].x, 48.0);
 
-        spec.tabs = vec![Tab { pos: 200.0, kind: TabKind::Right }];
+        spec.tabs = vec![Tab { pos: 200.0, kind: TabKind::Right, leader: None }];
         let l = layout(&mut ctx, &spec, 500.0);
         let b = &l.lines[0].frags[2];
         assert_eq!(b.x + b.width, 200.0);
@@ -1642,6 +1667,38 @@ mod tests {
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!(l.lines[0].frags[0].x, 0.0);
         assert_eq!(l.lines[0].frags[1].x, 24.0);
+    }
+
+    /// Contents entries as Word sets them: a number, a tab to the hanging indent, the text kept
+    /// clear of the page numbers by a right indent, and dots up to the number past it.
+    #[test]
+    fn tabs_in_a_contents_entry() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        let mut spec = ParaSpec::plain("1\taa bb\t7", s);
+        (spec.indent_start, spec.first_line, spec.indent_end) = (24.0, -24.0, 40.0);
+        let right = Tab { pos: 200.0, kind: TabKind::Right, leader: Some('.') };
+        spec.tabs = vec![right];
+        let l = layout(&mut ctx, &spec, 200.0);
+        assert_eq!(l.lines.len(), 1);
+        let f = &l.lines[0].frags;
+        assert_eq!(f[2].x, 24.0);
+        assert_eq!(f.last().map(|f| f.x + f.width), Some(200.0));
+        assert!(f.iter().any(|f| matches!(f.kind, FragKind::Tab(_, Some('.')))));
+        // Dots to a stop of their own, then the number after another.
+        spec.first_line = 0.0;
+        spec.text = "aa bb\t\t7".into();
+        spec.items = ParaSpec::plain(&spec.text, s).items;
+        spec.tabs = vec![Tab { pos: 161.0, kind: TabKind::Left, leader: Some('.') }, right];
+        let l = layout(&mut ctx, &spec, 200.0);
+        assert_eq!(l.lines.len(), 1);
+        assert_eq!(l.lines[0].frags.last().map(|f| f.x + f.width), Some(200.0));
+        // Text too long for the line still wraps at the right indent.
+        spec.text = "aaaa bbbb cccc dddd eeee ffff gggg\t7".into();
+        spec.items = ParaSpec::plain(&spec.text, s).items;
+        spec.tabs = vec![right];
+        let l = layout(&mut ctx, &spec, 200.0);
+        assert!(l.lines.len() > 1 && l.lines[0].frags.iter().all(|f| f.x + f.width <= 165.0 + 0.01));
     }
 
     #[test]
@@ -1962,7 +2019,7 @@ mod tests {
         assert_eq!(starts(&spec, &l), 24.0);
         // After a right tab.
         let mut spec = ParaSpec::plain("a\tאבג abc", s);
-        spec.tabs = vec![Tab { pos: 200.0, kind: TabKind::Right }];
+        spec.tabs = vec![Tab { pos: 200.0, kind: TabKind::Right, leader: None }];
         let l = layout(&mut ctx, &spec, 500.0);
         let after: Vec<_> = frags_of(&spec, &l.lines[0]).into_iter().skip(1).collect();
         assert_eq!(after.iter().map(|f| f.1 + f.2).fold(0.0, f64::max), 200.0, "{after:?}");

@@ -30,6 +30,15 @@ pub struct Section {
     pub headers: Vec<(String, String)>,
     #[serde(default)]
     pub footers: Vec<(String, String)>,
+    /// The number the section's first page has, when it doesn't go on from the page before.
+    #[serde(default)]
+    pub page_start: Option<u32>,
+    /// How its page numbers are written: Word's name for the format.
+    #[serde(default)]
+    pub page_format: Option<String>,
+    /// They have the chapter's number in front (`w:chapStyle`).
+    #[serde(default)]
+    pub page_chapters: bool,
 }
 
 impl Default for Section {
@@ -51,11 +60,20 @@ impl Default for Section {
             start: "nextPage".into(),
             headers: Vec::new(),
             footers: Vec::new(),
+            page_start: None,
+            page_format: None,
+            page_chapters: false,
         }
     }
 }
 
 impl Section {
+    /// Whether its page numbers are worked out here as Word has them. Ones with the chapter's
+    /// number in front, or in a format not known here, aren't.
+    pub fn pages_followed(&self) -> bool {
+        !self.page_chapters && self.page_format.as_deref().is_none_or(|f| crate::numbering::FORMATS.contains(&f))
+    }
+
     pub fn parse(sect: &Element) -> Section {
         let d = Section::default();
         let twips = |el: Option<&Element>, k: &str, or: Emu| {
@@ -68,6 +86,7 @@ impl Section {
                 .filter_map(|r| Some((r.attr_ns(ns::W, "type").unwrap_or("default").to_string(), r.attr_ns(ns::R, "id")?.to_string())))
                 .collect()
         };
+        let numbers = |k: &str| sect.child(ns::W, "pgNumType").and_then(|n| n.attr_ns(ns::W, k));
         Section {
             page_width: twips(size, "w", d.page_width),
             page_height: twips(size, "h", d.page_height),
@@ -83,6 +102,9 @@ impl Section {
             start: sect.child(ns::W, "type").and_then(val).unwrap_or("nextPage").to_string(),
             headers: refs("headerReference"),
             footers: refs("footerReference"),
+            page_start: numbers("start").and_then(|n| n.parse().ok()),
+            page_format: numbers("fmt").map(str::to_string),
+            page_chapters: numbers("chapStyle").is_some(),
         }
     }
 

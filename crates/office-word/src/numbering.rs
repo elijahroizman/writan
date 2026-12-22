@@ -26,6 +26,9 @@ pub struct Level {
     /// a custom format.
     #[serde(default)]
     pub near: bool,
+    /// What comes between the number and the text: a tab, a space or nothing (`w:suff`).
+    #[serde(default)]
+    pub after: Option<char>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -145,11 +148,12 @@ impl Numbering {
             let level = (level as usize).min(8);
             let first_use = !started.insert(num.clone(), true).unwrap_or(false);
             let c = counters.entry(abs.clone()).or_insert([None; 9]);
-            // A num with start overrides starts those levels again the first time it's used.
+            // A num with start overrides starts those levels again the first time it's used. The
+            // levels above this paragraph's are at their start already.
             if first_use {
                 for (l, start) in overrides {
                     if (*l as usize) < 9 {
-                        c[*l as usize] = Some(start.saturating_sub(1));
+                        c[*l as usize] = Some(if (*l as usize) < level { *start } else { start.saturating_sub(1) });
                     }
                 }
             }
@@ -172,7 +176,7 @@ impl Numbering {
 type Counted<'a> = (&'a str, &'a str, &'a [Level], usize, &'a [u32; 9]);
 
 /// The number formats [`format_number`] writes as Word does. It gives others as decimals.
-const FORMATS: [&str; 12] = [
+pub(crate) const FORMATS: [&str; 12] = [
     "decimal",
     "lowerLetter",
     "upperLetter",
@@ -214,7 +218,15 @@ fn label(levels: &[Level], level: usize, counts: &[u32; 9]) -> String {
 }
 
 fn default_level(i: u8) -> Level {
-    Level { format: "decimal".into(), text: String::new(), start: 1, restart: i.checked_sub(1), paragraph_style: None, near: false }
+    Level {
+        format: "decimal".into(),
+        text: String::new(),
+        start: 1,
+        restart: i.checked_sub(1),
+        paragraph_style: None,
+        near: false,
+        after: Some('\t'),
+    }
 }
 
 fn read_level(l: &Element, i: u8) -> Level {
@@ -230,6 +242,11 @@ fn read_level(l: &Element, i: u8) -> Level {
         start: child("start").and_then(|s| s.parse().ok()).unwrap_or(1),
         restart,
         paragraph_style: child("pStyle").map(str::to_string),
+        after: match l.child(ns::W, "suff").and_then(val) {
+            Some("nothing") => None,
+            Some("space") => Some(' '),
+            _ => Some('\t'),
+        },
         near: l.child(ns::W, "isLgl").is_some_and(crate::on_off) || l.elements().any(|e| e.local == "AlternateContent"),
     }
 }
