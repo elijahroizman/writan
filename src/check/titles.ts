@@ -17,9 +17,11 @@ const isText = (el: Element) => (el.type === 'text' || el.type === 'shape') && !
 export function plainTitle(e: SlidesEngine, i: number, els = elementsOf(e, i)): Element | null {
   if (els.some((el) => el.placeholder === 'title' || el.placeholder === 'ctrTitle')) return null
   const texts = els.filter(isText).sort((a, b) => a.y - b.y)
-  const title = texts.find((el) => /^title\b/i.test(el.name)) ?? texts[0]
+  const named = texts.find((el) => /^title\b/i.test(el.name))
+  const title = named ?? texts[0]
   if (!title || title.y > e.height * 0.3 || title.rotation || title.text.includes('\n')) return null
-  return texts.every((el) => el.textStyle!.fontSize! <= title.textStyle!.fontSize!) ? title : null
+  // One that says it's the title is, even when its text has been made smaller than the rest.
+  return named || texts.every((el) => el.textStyle!.fontSize! <= title.textStyle!.fontSize!) ? title : null
 }
 
 /** The plain text box that holds what slide `i` says under its plain title, if one clearly does. */
@@ -28,16 +30,24 @@ function plainBody(e: SlidesEngine, i: number, title: Element, els = elementsOf(
   return under.find((el) => /^(content|body)\b/i.test(el.name)) ?? under.find((el) => el.width >= e.width * 0.6 && el.height >= e.height * 0.3) ?? null
 }
 
+/** The title most of `titles` look like, when most agree. */
+function common(titles: Element[]): Element | null {
+  const counts = titles.map((t) => titles.filter((o) => alike(o, t)).length)
+  const most = Math.max(0, ...counts)
+  return most >= 2 && most * 2 > titles.length ? titles[counts.indexOf(most)] : null
+}
+
 /** The title and body boxes a new slide `i` should look like: those of the nearest slide before
- * it, or else after, on the same layout. */
+ * it, or else after, on the same layout, whose title isn't the odd one out. */
 export function boxesLike(e: SlidesEngine, i: number): { slide: number; title: Element; body: Element | null } | null {
   const others = [...e.slides.keys()].filter((k) => k !== i && e.slides[k].layout === e.slides[i].layout)
   const near = [...others.filter((k) => k < i).reverse(), ...others.filter((k) => k > i)]
+  const usual = common(near.flatMap((slide) => plainTitle(e, slide) ?? []))
   let found: { slide: number; title: Element; body: Element | null } | null = null
   for (const slide of near) {
     const els = elementsOf(e, slide)
     const title = plainTitle(e, slide, els)
-    if (!title) continue
+    if (!title || (usual && !alike(title, usual))) continue
     const body = plainBody(e, slide, title, els)
     if (body) return { slide, title, body }
     found ??= { slide, title, body }
@@ -46,10 +56,10 @@ export function boxesLike(e: SlidesEngine, i: number): { slide: number; title: E
 }
 
 const look = (el: Element) => ({ font: el.textStyle?.fontFamily ?? '', size: el.textStyle?.fontSize ?? 0, bold: !!el.textStyle?.bold })
-const near = (a: number, b: number) => Math.abs(a - b) < 1.5
+const close = (a: number, b: number) => Math.abs(a - b) < 1.5
 const alike = (a: Element, b: Element) => {
   const [x, y] = [look(a), look(b)]
-  return near(a.x, b.x) && near(a.y, b.y) && x.font === y.font && x.size === y.size && x.bold === y.bold
+  return close(a.x, b.x) && close(a.y, b.y) && x.font === y.font && x.size === y.size && x.bold === y.bold
 }
 const say = (el: Element) => `${look(el).font} ${look(el).size} pt${look(el).bold ? ' bold' : ''}`.trim()
 
@@ -62,17 +72,15 @@ export function plainTitles(e: SlidesEngine): Problem[] {
   })
   const problems: Problem[] = []
   for (const titles of layouts.values()) {
-    const counts = titles.map((t) => titles.filter((o) => alike(o.el, t.el)).length)
-    const most = Math.max(...counts)
-    if (most < 2 || most * 2 <= titles.length) continue
-    const model = titles[counts.indexOf(most)].el
+    const model = common(titles.map((t) => t.el))
+    if (!model) continue
     for (const { slide, el } of titles) {
       if (alike(el, model)) continue
       const [dx, dy] = [el.x - model.x, el.y - model.y]
       const differs = [
         say(el) !== say(model) && `is ${say(el)}, and the other slides’ titles are ${say(model)}`,
-        (!near(dx, 0) || !near(dy, 0)) &&
-          `sits ${[!near(dy, 0) && `${Math.round(Math.abs(dy))} px ${dy > 0 ? 'lower' : 'higher'}`, !near(dx, 0) && `${Math.round(Math.abs(dx))} px further ${dx > 0 ? 'right' : 'left'}`].filter(Boolean).join(' and ')} than ${say(el) !== say(model) ? 'them' : 'on the other slides'}`,
+        (!close(dx, 0) || !close(dy, 0)) &&
+          `sits ${[!close(dy, 0) && `${Math.round(Math.abs(dy))} px ${dy > 0 ? 'lower' : 'higher'}`, !close(dx, 0) && `${Math.round(Math.abs(dx))} px further ${dx > 0 ? 'right' : 'left'}`].filter(Boolean).join(' and ')} than ${say(el) !== say(model) ? 'them' : 'on the other slides'}`,
       ].filter(Boolean)
       problems.push({
         id: `title-style:${slide + 1}:${el.id}`,

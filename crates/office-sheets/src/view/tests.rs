@@ -2831,9 +2831,18 @@ fn a_new_chart_goes_past_filled_cells_and_other_charts() {
     let (x, y) = (v.grid(0).x(3), v.grid(0).y(0));
     v.move_chart(0, 0, x, y, 300.0, 200.0);
     let found = v.covering_charts(0);
-    assert_eq!((found.len(), found[0].0, found[0].1.as_str()), (1, 0, "D1:D3"));
-    v.move_chart(0, 0, found[0].2, y, 300.0, 200.0);
+    assert_eq!((found.len(), found[0].index, found[0].cells.as_str()), (1, 0, "D1:D3"));
+    v.move_chart(0, 0, found[0].x, y, 300.0, 200.0);
     assert!(v.covering_charts(0).is_empty());
+    // A merged heading shows across all its cells, though only the first holds it.
+    v.set_input(0, CellRef::new(30, 5), "Heading");
+    v.toggle_merge(0, Range::parse("F31:I31").unwrap());
+    let (hx, hy) = (v.grid(0).x(7), v.grid(0).y(30));
+    v.move_chart(0, 1, hx, hy, 60.0, 60.0);
+    let found = v.covering_charts(0);
+    assert_eq!((found.len(), found[0].cells.as_str()), (1, "F31:I31"));
+    assert!(found[0].x >= v.grid(0).x(9));
+    v.delete_chart(0, 1);
     // An edge that only touches a cell doesn't cover it, and neither does one over empty cells.
     let x = v.grid(0).x(4);
     v.move_chart(0, 0, x, y, 100.0, 100.0);

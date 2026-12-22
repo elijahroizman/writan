@@ -39,11 +39,8 @@ export function checkSheets(e: SheetsEngine): Problem[] {
         place: { sheet: s, row, col },
       })
     }
-    for (const [index, cells, x] of JSON.parse(e.doc.coveringCharts(s)) as [number, string, number][]) {
+    for (const { index, cells, row, col, x } of JSON.parse(e.doc.coveringCharts(s)) as { index: number; cells: string; row: number; col: number; x: number }[]) {
       const chart = e.chartsOf(s)[index]
-      const at = /^([A-Z]+)(\d+)/.exec(cells)!
-      const col = [...at[1]].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0) - 1
-      const row = Number(at[2]) - 1
       const free = x > chart.x
       problems.push({
         id: `covered-cells:${s + 1}:${index + 1}`,

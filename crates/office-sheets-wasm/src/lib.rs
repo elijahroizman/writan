@@ -269,7 +269,7 @@ impl SheetsDoc {
     }
 
     /// For the layout check: the charts on a sheet that cover filled cells, each
-    /// `[index, "D3:D9", x]`, where `x` is how far right it covers none.
+    /// `{ index, cells: "D3:D9", row, col, x }`, where `x` is how far right it covers none.
     #[wasm_bindgen(js_name = coveringCharts)]
     pub fn covering_charts(&mut self, sheet: usize) -> String {
         json(&self.view.covering_charts(sheet))

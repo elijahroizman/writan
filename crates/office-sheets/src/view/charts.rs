@@ -1,11 +1,11 @@
 //! Charts in the view: what each one shows (worked out from the cells now), where it sits in
 //! grid pixels, and the commands that make, change, move and delete them.
 
-use office_core::model::CellRef;
 use office_core::model::{
     make_ref, parse_ref, ref_cells, AnchorPoint, Chart, ChartAnchor, ChartGrouping, ChartKind, ChartSeries, LegendPosition, Range, Sheet,
     Value,
 };
+use office_core::model::{CellRef, SheetCell};
 use serde::{Deserialize, Serialize};
 
 use super::{CStep, Grid, SheetsView};
@@ -95,6 +95,18 @@ impl Grid {
         };
         (x0, y0, (x1 - x0).max(8.0), (y1 - y0).max(8.0))
     }
+}
+
+/// A chart on top of filled cells.
+#[derive(Clone, Debug, Serialize)]
+pub struct CoveringChart {
+    pub index: usize,
+    /// The cells, like `D3:D9`, and the first of them.
+    pub cells: String,
+    pub row: u32,
+    pub col: u32,
+    /// How far right it would have to go to cover none, in grid pixels.
+    pub x: f64,
 }
 
 /// A picture as the app draws it: its box in grid pixels and the part its image is in.
@@ -219,18 +231,28 @@ impl SheetsView {
         const EDGE: f64 = 2.0;
         let (c0, r0) = (grid.col_at(x + EDGE), grid.row_at(y + EDGE));
         let (c1, r1) = (grid.col_at((x + w - EDGE).max(x)), grid.row_at((y + h - EDGE).max(y)));
-        let from = s.rows.partition_point(|r| r.index < r0);
+        // Rows and columns that are hidden have nothing to cover.
+        let shown = |at: CellRef| grid.height(at.row) > 0.0 && grid.width(at.col) > 0.0;
+        let filled = |c: &SheetCell| !c.value.is_empty() || crate::cell_has_formula(c);
         let mut found: Option<Range> = None;
+        let mut add = |r: Range| {
+            let all = found.get_or_insert(r);
+            all.start = CellRef::new(all.start.row.min(r.start.row), all.start.col.min(r.start.col));
+            all.end = CellRef::new(all.end.row.max(r.end.row), all.end.col.max(r.end.col));
+        };
+        let from = s.rows.partition_point(|r| r.index < r0);
         for row in s.rows[from..].iter().take_while(|r| r.index <= r1) {
-            for c in row.cells.iter().filter(|c| (c0..=c1).contains(&c.col)) {
-                // Rows and columns that are hidden have nothing to cover.
-                if (c.value.is_empty() && !crate::cell_has_formula(c)) || grid.height(row.index) == 0.0 || grid.width(c.col) == 0.0 {
-                    continue;
-                }
+            for c in row.cells.iter().filter(|c| (c0..=c1).contains(&c.col) && filled(c)) {
                 let at = CellRef::new(row.index, c.col);
-                let r = found.get_or_insert(Range { start: at, end: at });
-                r.start = CellRef::new(r.start.row.min(at.row), r.start.col.min(at.col));
-                r.end = CellRef::new(r.end.row.max(at.row), r.end.col.max(at.col));
+                if shown(at) {
+                    add(Range { start: at, end: at });
+                }
+            }
+        }
+        // What a merged cell says shows across all of it.
+        for m in s.merges.iter().filter(|m| m.start.row <= r1 && m.end.row >= r0 && m.start.col <= c1 && m.end.col >= c0) {
+            if shown(m.start) && s.cell(m.start).is_some_and(filled) {
+                add(*m);
             }
         }
         found
@@ -263,17 +285,17 @@ impl SheetsView {
         start
     }
 
-    /// The charts that cover cells with something in them, for the layout check: each one's index,
-    /// the cells, and how far right it would have to go to cover none.
-    pub fn covering_charts(&mut self, sheet: usize) -> Vec<(usize, String, f64)> {
+    /// The charts that cover cells with something in them, for the layout check.
+    pub fn covering_charts(&mut self, sheet: usize) -> Vec<CoveringChart> {
         self.grid(sheet);
         let grid = &self.grids[&sheet];
         let boxes: Vec<_> = self.sheets().get(sheet).into_iter().flat_map(|s| &s.charts).map(|c| grid.chart_rect(&c.anchor)).collect();
         let mut out = Vec::new();
         for (i, b) in boxes.into_iter().enumerate() {
             let Some(cells) = self.filled_under(sheet, b) else { continue };
+            let (row, col) = (cells.start.row, cells.start.col);
             let cells = if cells.start == cells.end { cells.start.to_string() } else { cells.to_string() };
-            out.push((i, cells, self.clear_x(sheet, b, Some(i))));
+            out.push(CoveringChart { index: i, row, col, cells, x: self.clear_x(sheet, b, Some(i)) });
         }
         out
     }
