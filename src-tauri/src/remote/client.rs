@@ -772,8 +772,7 @@ async fn piece_of(
     let end: Read = step(proto::read_json(&mut recv, MAX_REQUEST)).await?;
     let whole = !end.changed && end.sha256 == sha256_hex(bytes);
     if let Some(who) = who.filter(|_| whole) {
-        let key = (join(id, path), end.sha256);
-        handoffs().entry(key).or_default().push(who);
+        hand_off(id, path, &end.sha256, who);
     }
     Ok(whole)
 }
@@ -852,8 +851,7 @@ pub async fn write(
     };
     done.map_err(words)?;
     if let Some(who) = who {
-        let key = (join(&id, path), sha256.clone());
-        handoffs().entry(key).or_default().push(who);
+        hand_off(&id, path, &sha256, who);
     }
     Ok(sha256)
 }
@@ -1036,6 +1034,34 @@ static HANDOFFS: LazyLock<Mutex<Handoffs>> = LazyLock::new(Default::default);
 
 fn handoffs() -> MutexGuard<'static, Handoffs> {
     HANDOFFS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Remembers that `who` holds a version for the page. It covers what an earlier one still waiting
+/// to be taken did, so that one goes: saving an unchanged file again and again leaves one.
+fn hand_off(id: &str, path: &str, sha256: &str, who: String) {
+    let key = (join(id, path), sha256.to_owned());
+    let old = handoffs().insert(key.clone(), vec![who]);
+    let_go(key, old.unwrap_or_default());
+}
+
+/// The last tab with this file closed: nothing takes these any more.
+pub fn drop_handoffs(path: &str) {
+    let gone: Vec<_> = handoffs().extract_if(|(p, _), _| p == path).collect();
+    for (key, names) in gone {
+        let_go(key, names);
+    }
+}
+
+fn let_go((path, sha256): (String, String), names: Vec<String>) {
+    let Ok((id, path)) = on_other(&path) else {
+        return;
+    };
+    RT.spawn(async move {
+        for who in names {
+            let (path, sha256) = (path.clone(), sha256.clone());
+            let _ = request(&id, &Request::Release { path, sha256, who }).await;
+        }
+    });
 }
 
 /// A new name to hold a version under.
