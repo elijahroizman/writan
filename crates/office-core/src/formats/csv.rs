@@ -29,6 +29,8 @@ pub struct Dialect {
     pub decimal_comma: bool,
     /// Dates with slashes put the day first (`31/01/2026`).
     pub day_first: bool,
+    /// How many fields the file had, so that saving always has room for as many.
+    pub fields: usize,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -62,6 +64,7 @@ impl Default for Dialect {
             quote_spaces: true,
             decimal_comma: false,
             day_first: false,
+            fields: 0,
         }
     }
 }
@@ -140,6 +143,7 @@ pub fn read(bytes: &[u8], sheet_name: &str, tab_hint: bool) -> Result<Document> 
         quote_spaces: !fields.spaces_unquoted,
         decimal_comma,
         day_first,
+        fields: fields.count,
     });
     Ok(doc)
 }
@@ -159,19 +163,18 @@ pub fn write_with(doc: &Document, shown: &mut dyn FnMut(&SheetCell) -> Option<St
     let dialect = doc.extensions.get::<Dialect>().cloned().unwrap_or_default();
     let sheet = sheets.iter().find(|s| !s.hidden).or(sheets.first());
     let rows = sheet.map(|s| s.rows.as_slice()).unwrap_or_default();
+    // One cell far down or to the right takes a delimiter or a line for everything before it, so a
+    // few of them could fill the memory. Cells, and the blanks the file came with, always fit.
+    const MAX_ADDED_BLANKS: u64 = 4_000_000;
     if let Some(last) = rows.last() {
-        const MAX_CSV_EMITTED: u64 = 4_000_000;
-        let line_count = u64::from(last.index) + 1;
-        let mut emitted = line_count;
-        for row in rows {
-            let width = row.cells.last().map(|c| u64::from(c.col) + 1).unwrap_or(0);
-            emitted = emitted.saturating_add(width);
-            if emitted > MAX_CSV_EMITTED {
-                return Err(Error::Invalid(format!("sheet exceeds CSV export size limit ({emitted} cells/lines > {MAX_CSV_EMITTED})")));
-            }
-        }
-        if line_count > MAX_CSV_EMITTED {
-            return Err(Error::Invalid(format!("sheet exceeds CSV export line limit ({line_count} lines > {MAX_CSV_EMITTED})")));
+        let blank_lines = (u64::from(last.index) + 1).saturating_sub(rows.len() as u64);
+        let blank_fields: u64 =
+            rows.iter().map(|row| row.cells.last().map_or(0, |c| (u64::from(c.col) + 1).saturating_sub(row.cells.len() as u64))).sum();
+        let blanks = blank_lines + blank_fields;
+        if blanks > dialect.fields as u64 + MAX_ADDED_BLANKS {
+            return Err(Error::Invalid(format!(
+                "saving as CSV would write {blanks} empty fields and lines, because cells far from the rest have something in them"
+            )));
         }
     }
     match write_rows(rows, &dialect, dialect.encoding, shown) {
@@ -1031,6 +1034,24 @@ mod tests {
         assert_eq!(doc.sheet_value(CellRef::new(2, 2)), Some(&Value::Empty));
         let d = doc.extensions.get::<Dialect>().unwrap();
         assert_eq!((d.delimiter, d.line_ending, d.encoding, d.trailing_newline), (',', LineEnding::CrLf, Encoding::Utf8, true));
+    }
+
+    #[test]
+    fn a_large_file_saves_but_a_few_cells_far_apart_dont_fill_the_memory() {
+        // More than 4 million fields, nearly all of them empty.
+        let line = format!("a{}\n", ",".repeat(999));
+        let mut doc = round_trip(line.repeat(4_100).as_bytes());
+        let Body::Workbook { sheets } = &mut doc.body else { unreachable!() };
+        sheets[0].set(CellRef::new(4_100, 0), Value::Text("b".into()));
+        assert!(write(&doc).unwrap().ends_with(b"\nb\n"));
+
+        let mut sheet = Sheet::new("Sheet1");
+        for row in 0..300 {
+            sheet.set(CellRef::new(row, 16_383), Value::Number(1.0));
+        }
+        doc.body = Body::Workbook { sheets: vec![sheet] };
+        doc.extensions.insert(Dialect::default());
+        assert!(write(&doc).is_err());
     }
 
     fn values(doc: &Document, row: u32) -> Vec<Value> {
