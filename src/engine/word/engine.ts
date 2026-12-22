@@ -5,7 +5,7 @@
 import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { expectKind, loadEngine, timer } from '../load'
-import { loadOnDemand, loadOnDemandToOpen, sendOnDemandIfWanted, stopWaiting } from '../onDemand'
+import { loadOnDemand, loadOnDemandToOpen, sendOnDemandIfWanted, startOnDemand, stopWaiting } from '../onDemand'
 import { BASE_FONTS } from '../preload'
 import { darkHtml } from '../pageColors'
 import { giveMathFont, mathFont, sendMathFontIfWanted } from '../../math/mathFont'
@@ -235,16 +235,17 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       expectKind(bytes, 'word')
       // A new document takes the paper of where the computer is, as Word's do.
       const blank = !bytes?.length
+      if (bytes) startOnDemand(bytes)
       const [engine, , letter] = await Promise.all([loadEngine('word'), preloadFonts(BASE_FONTS), blank ? letterPaper() : false])
       t('engine+fonts')
       const doc = trackDoc(new engine.WordDoc(bytes ?? new Uint8Array(), host, letter))
       t('read')
       const fonts = (JSON.parse(doc.documentFonts()) as string[]).slice(0, 12).map((f) => `"${f.replace(/"/g, '')}"`)
       // Equations lay out with the math font, so a document with any gets it before its first
-      // layout. Without it they show as text, and the next layout asks again. Code that only some
-      // documents need comes the same way.
+      // layout. Without it they show as text, and the next layout asks again. Their code comes
+      // first (onDemand.ts).
       const code = doc.needsOnDemand() ? loadOnDemandToOpen(engine) : null
-      await Promise.all([fonts.length ? preloadFonts(fonts) : null, code, doc.hasMath() ? sendMathFont(engine, code).catch(() => {}) : null])
+      await Promise.all([fonts.length ? preloadFonts(fonts) : null, doc.hasMath() ? sendMathFont(engine, code).catch(() => {}) : null])
       t('doc fonts')
       const e = track(new WordEngine(doc, release, engine))
       // Keep short documents on a single layout pass, but draw a smaller prefix before first paint.
@@ -252,6 +253,10 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
       e.progressive = progressiveSizes !== 'null'
       e.refresh(true, e.progressive ? progressiveSizes : undefined)
       t('layout')
+      // Everything else that comes on demand has its room in the layout already, and only has to be
+      // here to be drawn.
+      await code
+      t('drawing code')
       return e
     })
   }

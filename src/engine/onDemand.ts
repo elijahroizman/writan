@@ -8,6 +8,7 @@
 // before every call into it, so a file that can't be had never stops anyone editing or saving.
 
 import wordOnDemandUrl from './wasm/office_word_on_demand.wasm?url'
+import { zipEntries } from '../lib/zip'
 import { compileWasm, engineCode, type Engines } from './load'
 
 type WordModule = Engines['word']
@@ -29,6 +30,14 @@ function compile(): Promise<WebAssembly.Module> {
     throw err
   })
   return compiled
+}
+
+/**
+ * Starts fetching the file for a document whose list of parts has a chart or a diagram, so it comes
+ * while the engine starts and reads the rest. What else needs it, only reading tells.
+ */
+export function startOnDemand(bytes: Uint8Array) {
+  if (zipEntries(bytes)?.some(({ name }) => /^word\/(charts|diagrams)\//.test(name))) void compile().catch(() => {})
 }
 
 const buildOf = (module: WebAssembly.Module) => {
