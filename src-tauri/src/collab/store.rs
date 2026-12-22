@@ -198,7 +198,8 @@ pub fn chain(before: &str, entry: &str) -> String {
 
 /// The names of the changes in a log ([`chain`]), to tell what goes on from them and what builds
 /// on them. That's 8 bytes a change, which the log's own limit keeps to a few MB.
-struct History {
+#[derive(Debug, Clone)]
+pub(super) struct History {
     epoch: String,
     /// The change the opening has, whose name is the epoch, and the names of those after it.
     first: u64,
@@ -206,24 +207,47 @@ struct History {
 }
 
 impl History {
-    fn new(head: &Head) -> History {
+    pub fn new(epoch: &str, first: u64) -> History {
         History {
-            epoch: head.epoch.clone(),
-            first: head.seq,
+            epoch: epoch.to_owned(),
+            first,
             names: Vec::new(),
         }
     }
 
-    fn last(&self) -> u64 {
+    pub fn epoch(&self) -> &str {
+        &self.epoch
+    }
+
+    pub fn last(&self) -> u64 {
         self.first + self.names.len() as u64
     }
 
     /// The name of change `seq`, if it's in the log or the last in the opening.
-    fn name(&self, seq: u64) -> Option<String> {
+    pub fn name(&self, seq: u64) -> Option<String> {
         match usize::try_from(seq.checked_sub(self.first)?).ok()? {
             0 => Some(self.epoch.clone()),
             n => self.names.get(n - 1).map(|name| format!("{name:016x}")),
         }
+    }
+
+    /// Change `seq` of these, which the relay has as `entry`.
+    pub fn op(&self, seq: u64, entry: &str) -> Option<Op> {
+        Some(Op {
+            seq,
+            h: self.name(seq)?,
+            entry: entry.to_owned(),
+        })
+    }
+
+    /// Names the relay's next change and adds it. `None` when `entry` isn't that.
+    pub fn next(&mut self, entry: &str) -> Option<Op> {
+        let op = Op::after(&self.name(self.last())?, entry)?;
+        let name = u64::from_str_radix(&op.h, 16).ok()?;
+        (self.last().checked_add(1) == Some(op.seq)).then(|| {
+            self.names.push(name);
+            op
+        })
     }
 
     /// Adds a change, unless it doesn't go on from the last.
@@ -511,7 +535,7 @@ fn read_log(from: &mut impl Read, size: u64) -> Result<(Contents, History), Open
     let mut at = (PREFIX + first.len()) as u64;
     let (head, opening) = read_head(&first)?;
     drop(first);
-    let mut history = History::new(&head);
+    let mut history = History::new(&head.epoch, head.seq);
     let mut records = Vec::new();
     while let Some(payload) = read_record(from, end - at)? {
         let Some(record) = Record::decode(&payload) else {
@@ -1097,7 +1121,7 @@ impl Store {
             sync_dir(root)?;
             let file = open_private(&dir.join("log"), false)?;
             let size = (PREFIX + payload.len()) as u64;
-            Self::writing(&dir, lock, file, size, History::new(head))
+            Self::writing(&dir, lock, file, size, History::new(&head.epoch, head.seq))
         })();
         if made.is_err() {
             let _ = fs::remove_dir_all(&dir);
@@ -1675,7 +1699,7 @@ pub(super) mod tests {
         opening: &[u8],
     ) -> Result<Store, OpenError> {
         let mut store = Store::create(root, head, opening)?;
-        store.writer = Writer::start(disk.clone(), None, 0, History::new(head))?;
+        store.writer = Writer::start(disk.clone(), None, 0, History::new(&head.epoch, head.seq))?;
         Ok(store)
     }
 
@@ -1719,7 +1743,13 @@ pub(super) mod tests {
     }
 
     fn writer(disk: &Fake) -> Writer {
-        Writer::start(disk.clone(), None, 0, History::new(&head(Role::Host))).unwrap()
+        Writer::start(
+            disk.clone(),
+            None,
+            0,
+            History::new(&head(Role::Host).epoch, 0),
+        )
+        .unwrap()
     }
 
     /// Appends each and says, in order, how it went, and whether its bytes were synced by then.
@@ -1899,7 +1929,7 @@ pub(super) mod tests {
     #[test]
     fn a_full_log_still_takes_that_it_ended() {
         let disk = Fake::default();
-        let history = History::new(&head(Role::Host));
+        let history = History::new(&head(Role::Host).epoch, 0);
         let w = Writer::start(disk, None, MAX_LOG - 10, history).unwrap();
         let change = Record::Op(ops(1, "x").remove(0));
         assert_eq!(w.put(&change, None), Err(StoreError::TooBig));

@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 pub use tungstenite::{Bytes, Utf8Bytes};
 
-use super::store::{self, Head, Note, Role};
+use super::random::new_epoch;
+use super::store::{self, Head, History, Note, Op, Role};
 
 /// Leading magic byte identifying a binary envelope frame:
 /// `[BINARY_MAGIC][header_len: u32 BE][UTF-8 JSON header][raw binary payload]`.
@@ -169,7 +170,9 @@ struct Session {
     /// Each op as it appears in `welcome`, `{"seq":…,"client":…,"id":…,"base":…,"steps":…}`,
     /// kept as text so it's serialized once. Entry `i` has `seq` `i + 1`.
     log: Vec<Box<RawValue>>,
-    seq: u64,
+    /// What `seq` the log is at, and a name for the changes up to each, so that a copy that comes
+    /// back can tell whether it followed this history or another with the same numbers.
+    history: History,
     /// In the order they joined.
     members: Vec<Member>,
     /// Who was here and left, oldest first: a change in the log names only its client, so
@@ -198,7 +201,7 @@ impl Session {
             host_client: None,
             snapshot: None,
             log: Vec::new(),
-            seq: 0,
+            history: History::new(&new_epoch(), 0),
             members: Vec::new(),
             gone: VecDeque::new(),
             claimed_clients: HashMap::new(),
@@ -264,6 +267,11 @@ struct Hello {
     /// re-downloading the document snapshot.
     #[serde(default)]
     since: Option<u64>,
+    /// And which history that was: the epoch, and the name of change `since` in it.
+    #[serde(default)]
+    epoch: Option<String>,
+    #[serde(default)]
+    h: Option<String>,
     /// True when the client supports receiving binary snapshot envelopes (`BINARY_MAGIC`).
     #[serde(default)]
     binary: bool,
@@ -345,6 +353,9 @@ struct Welcome<'a> {
     color: &'a str,
     host: bool,
     seq: u64,
+    /// What to say on coming back, with the `h` of the last change heard since.
+    epoch: &'a str,
+    h: &'a str,
     #[serde(rename = "binarySnapshot", skip_serializing_if = "is_false")]
     binary_snapshot: bool,
     session: SessionInfo<'a>,
@@ -499,6 +510,17 @@ fn refuse(
     vec![error(conn, code, message), Outgoing::Close(conn)]
 }
 
+/// A change as the copies hear it: the log entry with its tag and its name in front.
+fn op_frame(op: &Op) -> Utf8Bytes {
+    let rest = &op.entry()[1..];
+    let mut frame = String::with_capacity(rest.len() + 34);
+    frame.push_str(r#"{"t":"op","h":""#);
+    frame.push_str(op.h());
+    frame.push_str("\",");
+    frame.push_str(rest);
+    Utf8Bytes::from(frame)
+}
+
 fn leave(client: &str) -> Utf8Bytes {
     json(&Leave { t: "leave", client })
 }
@@ -581,7 +603,7 @@ impl Relay {
     }
 
     /// How a session's file starts, with the document as it opened, once the host brought that.
-    pub fn head(&self, session: &str, epoch: String) -> Option<(Head, Bytes)> {
+    pub fn head(&self, session: &str) -> Option<(Head, Bytes)> {
         let s = self.sessions.get(session)?;
         let snapshot = s.snapshot.as_ref()?;
         let client = s.host_client.clone()?;
@@ -590,7 +612,7 @@ impl Relay {
             v: store::VERSION,
             role: Role::Host,
             session: session.to_owned(),
-            epoch,
+            epoch: s.history.epoch().to_owned(),
             seq: 0,
             engine: snapshot.file.engine.clone(),
             version: snapshot.file.version.clone(),
@@ -608,10 +630,13 @@ impl Relay {
         Some((head, snapshot.bytes.as_raw()?))
     }
 
-    /// A session's changes after the first `from`, each as in `welcome`.
-    pub fn entries(&self, session: &str, from: usize) -> &[Box<RawValue>] {
-        let log = self.sessions.get(session).map_or(&[][..], |s| &s.log);
-        log.get(from..).unwrap_or_default()
+    /// A session's changes after the first `from`.
+    pub fn changes(&self, session: &str, from: usize) -> impl Iterator<Item = Op> + '_ {
+        let changes = self.sessions.get(session).map(|s| {
+            let log = s.log.iter().zip(1..).skip(from);
+            log.filter_map(|(entry, seq)| s.history.op(seq, entry.get()))
+        });
+        changes.into_iter().flatten()
     }
 
     /// The host's connection to a session.
@@ -998,19 +1023,29 @@ impl Relay {
                 );
             }
         }
-        // Incremental reconnect catchup: only honored for an authenticated returning client. A
-        // `since` past the log means this copy saw a session the relay no longer has.
-        let since = if returning { hello.since } else { None };
-        if let Some(since_seq) = since {
-            if since_seq > session.seq {
-                return refuse(
-                    &mut self.conns,
-                    conn,
-                    "resync-required",
-                    "Too many changes happened while you were disconnected. Rejoin to catch up.",
-                );
+        // A copy that comes back gets only what it missed, if it followed this history: the same
+        // epoch, and the same change with that number, whose name covers all those before it.
+        // From another history, or past the end of this one, it can't go on (`startOver` in
+        // session.ts). One from before there were names has only the number.
+        let seq = session.history.last();
+        let followed = match (hello.since, &hello.epoch) {
+            (Some(since), Some(epoch)) => {
+                epoch == session.history.epoch()
+                    && hello.h.is_some()
+                    && session.history.name(since) == hello.h
             }
+            (Some(since), None) => !returning || since <= seq,
+            (None, _) => true,
+        };
+        if !followed {
+            return refuse(
+                &mut self.conns,
+                conn,
+                "resync-required",
+                "Too many changes happened while you were disconnected. Rejoin to catch up.",
+            );
         }
+        let since = hello.since.filter(|_| returning || hello.epoch.is_some());
         if let Some(i) = session
             .members
             .iter()
@@ -1048,7 +1083,7 @@ impl Relay {
             pick_color(&session.members, &hello.color)
         };
         let snapshot = session.snapshot.as_ref().expect("set above");
-        // `since` is at most `session.seq`, the log's length (checked above).
+        // `since` is at most the log's length (checked above).
         let (welcome_snapshot_raw, welcome_snapshot_text, welcome_ops) = match since {
             Some(since_seq) => (None, Cow::Borrowed(""), &session.log[since_seq as usize..]),
             None => match hello.binary.then(|| snapshot.bytes.as_raw()).flatten() {
@@ -1062,7 +1097,9 @@ impl Relay {
             client: &hello.client,
             color: &color,
             host,
-            seq: session.seq,
+            seq,
+            epoch: session.history.epoch(),
+            h: &session.history.name(seq).unwrap_or_default(),
             binary_snapshot: welcome_snapshot_raw.is_some(),
             session: SessionInfo {
                 name: &snapshot.name,
@@ -1141,26 +1178,26 @@ impl Relay {
         if let Some(Some((id, seq))) = &last {
             if *id == op.id {
                 let entry = session.log[*seq as usize - 1].get();
-                let frame = format!(r#"{{"t":"op",{}"#, &entry[1..]);
-                return vec![Outgoing::Send(conn, Utf8Bytes::from(frame))];
+                let op = session.history.op(*seq, entry);
+                return op
+                    .map(|op| Outgoing::Send(conn, op_frame(&op)))
+                    .into_iter()
+                    .collect();
             }
         }
-        session.seq += 1;
+        let seq = session.history.last() + 1;
         if let Some(last) = last {
-            *last = Some((op.id.clone(), session.seq));
+            *last = Some((op.id.clone(), seq));
         }
         let entry = json_string(&OpEntry {
-            seq: session.seq,
+            seq,
             client,
             id: &op.id,
             base: op.base,
             steps: op.steps,
         });
-        // The broadcast is the log entry with its tag in front: `{"t":"op",` + `"seq":…}`.
-        let mut frame_str = String::with_capacity(entry.len() + 10);
-        frame_str.push_str(r#"{"t":"op","#);
-        frame_str.push_str(&entry[1..]);
-        let frame = Utf8Bytes::from(frame_str);
+        let named = session.history.next(&entry);
+        let frame = op_frame(&named.expect("the entry just made is the next"));
         let mut out = Vec::with_capacity(session.members.len());
         broadcast(session, None, &frame, &mut out);
         session
@@ -1283,9 +1320,14 @@ impl Relay {
         &self,
         session: &str,
     ) -> Option<(u64, usize, usize, Option<String>)> {
-        self.sessions
-            .get(session)
-            .map(|s| (s.seq, s.log.len(), s.members.len(), s.host_client.clone()))
+        self.sessions.get(session).map(|s| {
+            (
+                s.history.last(),
+                s.log.len(),
+                s.members.len(),
+                s.host_client.clone(),
+            )
+        })
     }
 
     #[cfg(test)]
@@ -1531,7 +1573,8 @@ mod tests {
         join(&mut r, 1, &host_hello("h"));
         join(&mut r, 2, &guest_hello("g"));
         let out = r.handle(2, r#"{"t":"op","id":"x1","base":0,"steps":{"k":[1,2]}}"#);
-        let want = json!({ "t": "op", "seq": 1, "client": "g", "id": "x1", "base": 0, "steps": { "k": [1, 2] } });
+        let name = r.changes(S, 0).next().unwrap().h().to_owned();
+        let want = json!({ "t": "op", "h": name, "seq": 1, "client": "g", "id": "x1", "base": 0, "steps": { "k": [1, 2] } });
         assert_eq!(to(&out, 1), vec![want.clone()]);
         assert_eq!(to(&out, 2), vec![want]);
         let out = r.handle(1, r#"{"t":"op","id":"y1","base":1,"steps":[]}"#);
@@ -1926,6 +1969,83 @@ mod tests {
         let again = r.handle(3, change);
         assert_eq!(to(&again, 3)[0]["seq"], 1);
         assert_eq!(r.debug_session_state(S).unwrap().0, 1);
+    }
+
+    #[test]
+    fn only_a_copy_of_this_history_can_go_on() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        let guest =
+            json!({ "t": "hello", "v": 1, "token": "tok", "client": "g", "clientKey": "gk" });
+        let out = join(&mut r, 2, &guest.to_string());
+        let first = &to(&out, 2)[0];
+        // Before any change, the name is the epoch.
+        assert_eq!(first["h"], first["epoch"]);
+        let epoch = first["epoch"].as_str().unwrap().to_owned();
+        let mut names = vec![epoch.clone()];
+        for i in 1..=3 {
+            let op = format!(r#"{{"t":"op","id":"o{i}","base":0,"steps":[{i}]}}"#);
+            let heard = to(&r.handle(1, &op), 2).remove(0);
+            assert_eq!(heard["seq"], i);
+            names.push(heard["h"].as_str().unwrap().to_owned());
+        }
+        // The same ones the session's file has.
+        let kept: Vec<_> = r.changes(S, 0).map(|op| op.h().to_owned()).collect();
+        assert_eq!(kept, names[1..]);
+
+        let mut conn = 2;
+        let mut back = |r: &mut Relay, since: u64, epoch: &str, h: Option<&str>| {
+            conn += 1;
+            let mut hello = guest.clone();
+            hello["since"] = json!(since);
+            hello["epoch"] = json!(epoch);
+            hello["h"] = json!(h);
+            let out = join(r, conn, &hello.to_string());
+            (closed(&out, conn), to(&out, conn).remove(0))
+        };
+        for (since, name) in (0..).zip(&names) {
+            let (gone, w) = back(&mut r, since, &epoch, Some(name));
+            assert!(!gone, "{since}");
+            assert_eq!(
+                (w["snapshot"].as_str(), &w["h"]),
+                (Some(""), &json!(names[3]))
+            );
+            let ops = w["ops"].as_array().unwrap();
+            assert_eq!(ops.len() as u64, 3 - since);
+        }
+        for (since, epoch, h) in [
+            // Another epoch, though the change has the same name.
+            (3, "0123456789abcdef", Some(names[3].as_str())),
+            // The same number, but another change; a number that hasn't come; and no name.
+            (2, &epoch, Some(names[3].as_str())),
+            (4, &epoch, Some(names[3].as_str())),
+            (2, &epoch, None),
+        ] {
+            let (gone, w) = back(&mut r, since, epoch, h);
+            assert!(gone);
+            assert_eq!(w["code"], "resync-required", "{since} {epoch} {h:?}");
+        }
+        // The names say enough: whose copy it was may be lost.
+        let mut stranger = guest.clone();
+        (stranger["client"], stranger["since"]) = ("new".into(), 2.into());
+        (stranger["epoch"], stranger["h"]) = (names[0].as_str().into(), names[2].as_str().into());
+        let out = join(&mut r, 90, &stranger.to_string());
+        let w = to(&out, 90).remove(0);
+        assert_eq!(
+            (w["snapshot"].as_str(), w["ops"].as_array().unwrap().len()),
+            (Some(""), 1)
+        );
+    }
+
+    #[test]
+    fn a_change_sent_again_is_heard_with_its_name() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        let change = r#"{"t":"op","id":"h:1","base":0,"steps":[1]}"#;
+        let first = to(&r.handle(1, change), 1);
+        r.handle(1, r#"{"t":"presence","data":1}"#);
+        assert_eq!(to(&r.handle(1, change), 1), first);
+        assert_eq!(first[0]["h"].as_str().unwrap().len(), 16);
     }
 
     #[test]
