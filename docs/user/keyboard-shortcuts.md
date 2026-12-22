@@ -40,6 +40,10 @@ Shortcuts follow the characters your keyboard layout types. On a layout without 
 | PowerPoint: bring forward / send backward | ⌥⇧⌘F / ⌥⇧⌘B |
 | PowerPoint: group / ungroup | ⌘G / ⇧⌘G |
 | PowerPoint: play from this slide / from the start | ⌘↩ or ⇧F5 / ⇧⌘↩ or F5 |
+| PowerPoint: presenter view, from this slide | ⌥F5 |
+| In a slideshow: next / previous slide | →, ↓, Space, Page Down, Enter or N / ←, ↑, ⌫, Page Up or P |
+| In a slideshow: first / last slide | Home / End |
+| In a slideshow: presenter view on or off / end the show | S / Esc |
 | PDF: select a word / line / paragraph | Double-click / triple-click / click four times |
 | PDF: extend the selection, onto the next page too | ⇧-click, or ⇧ with an arrow key, Home or End (⌥ moves a word, ⌘ to the line's end) |
 | PDF: select every page's text | ⌘A |

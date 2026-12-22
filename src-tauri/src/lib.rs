@@ -1,6 +1,7 @@
 mod agent_launch;
 mod agents;
 mod analytics;
+mod audience;
 mod cli;
 mod clipboard;
 /// Public so `examples/collab_relay.rs` can run the relay without the app.
@@ -273,7 +274,8 @@ pub fn run() {
             if webview.label() == "main" {
                 match payload.event() {
                     tauri::webview::PageLoadEvent::Started => {
-                        frontend::page_started(webview.app_handle())
+                        frontend::page_started(webview.app_handle());
+                        audience::close(webview.app_handle());
                     }
                     tauri::webview::PageLoadEvent::Finished => frontend::page_finished(webview),
                 }
@@ -342,6 +344,7 @@ pub fn run() {
                 services::install(app.handle());
             }
             let window = window_state::create(app.handle())?;
+            audience::follow(&window);
             #[cfg(windows)]
             {
                 configure_webview2(&window);

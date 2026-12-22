@@ -137,6 +137,8 @@ const DEFAULTS: ShortcutDef[] = [
   // F5 and Shift+F5 are PowerPoint's.
   { id: 'pptx.present', label: 'Play from this slide', group: 'Presentation', scope: 'pptx', keys: 'Mod+Enter', alternates: ['Shift+F5'], objectKeys: true },
   { id: 'pptx.present-start', label: 'Play from start', group: 'Presentation', scope: 'pptx', keys: 'Mod+Shift+Enter', alternates: ['F5'], objectKeys: true },
+  // PowerPoint's key.
+  { id: 'pptx.presenter', label: 'Presenter view', group: 'Presentation', scope: 'pptx', keys: 'Alt+F5', objectKeys: true },
   { id: 'pptx.math', label: 'Insert LaTeX math', group: 'Presentation', scope: 'pptx', keys: 'Alt+=' },
 ].filter((s) => !s.platform || (s.platform === 'mac') === isMac) as ShortcutDef[]
 

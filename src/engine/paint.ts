@@ -46,6 +46,8 @@ export class StyleSheet {
   private darkSheet: HTMLStyleElement
   private darkCount = 0
   private stopDark: () => void
+  /** The same rules in other windows of the page (the slideshow's, on a second screen). */
+  private copies = new Set<HTMLStyleElement>()
   readonly prefix: string
 
   constructor(prefix: string) {
@@ -102,14 +104,9 @@ export class StyleSheet {
       const [ascent, descent] = host.metrics(s.font)
       this.ascents.push(ascent)
       this.shifts.push(s.shift ?? 0)
-      const h = (ascent + descent).toFixed(2)
-      let rule = `.${this.prefix}${id}{font:${s.font};color:${s.color};line-height:${h}px;height:${h}px`
-      if (s.decoration) rule += `;text-decoration:${s.decoration};text-decoration-skip-ink:auto`
-      if (s.background) rule += `;background:${s.background}`
-      if (s.smallCaps) rule += `;font-variant:small-caps`
-      rule += '}'
-      rules.push(rule)
+      rules.push(this.rule(s, id, ascent + descent))
     }
+    for (const copy of this.copies) copy.append(rules.join('\n') + '\n')
     const sheet = this.sheet.sheet
     let css = ''
     for (const rule of rules) {
@@ -127,8 +124,30 @@ export class StyleSheet {
     this.addDark()
   }
 
+  private rule(s: PaintStyle, id: number, height: number): string {
+    const h = height.toFixed(2)
+    let rule = `.${this.prefix}${id}{font:${s.font};color:${s.color};line-height:${h}px;height:${h}px`
+    if (s.decoration) rule += `;text-decoration:${s.decoration};text-decoration-skip-ink:auto`
+    if (s.background) rule += `;background:${s.background}`
+    if (s.smallCaps) rule += `;font-variant:small-caps`
+    return rule + '}'
+  }
+
+  /** Puts the styles in another window's document and keeps them the same there, until the returned function runs. */
+  copyTo(doc: Document): () => void {
+    const copy = doc.createElement('style')
+    copy.textContent = this.sent.map((s, id) => this.rule(s, id, host.metrics(s.font)[0] + host.metrics(s.font)[1])).join('\n') + '\n'
+    doc.head.append(copy)
+    this.copies.add(copy)
+    return () => {
+      this.copies.delete(copy)
+      copy.remove()
+    }
+  }
+
   /** Starts over: the engine numbers its styles from 0 again. */
   reset() {
+    for (const copy of this.copies) copy.textContent = ''
     this.ascents = []
     this.shifts = []
     this.sent = []
@@ -158,6 +177,7 @@ export class StyleSheet {
 
   dispose() {
     this.stopDark()
+    this.copies.clear()
     this.sheet.remove()
     this.darkSheet.remove()
   }
