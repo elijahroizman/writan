@@ -42,6 +42,7 @@ import {
   MessageSquarePlus,
   Palette,
   Monitor,
+  MonitorPlay,
   Moon,
   PanelBottom,
   PanelLeft,
@@ -192,6 +193,7 @@ const COMMAND_ICONS: Record<string, LucideIcon> = {
   'pptx.notes': StickyNote,
   'pptx.present': Play,
   'pptx.present-start': Presentation,
+  'pptx.presenter': MonitorPlay,
 }
 
 const commandIcon = (id: string) => {

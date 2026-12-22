@@ -157,6 +157,24 @@ try {
   await page.waitForTimeout(200)
   check('going back hides the second paragraph again', same(await points(), [0]), JSON.stringify(await points()))
   check('the slideshow is still running', (await page.locator('.present').count()) === 1)
+
+  // Presenter view on a second screen: the presenter sees the same steps as the audience.
+  await page.keyboard.press('Escape')
+  await page.locator('.present').waitFor({ state: 'detached' })
+  await page.evaluate(() => window.__slides.run({ cmd: 'setActive', index: 0 }))
+  await page.getByRole('textbox', { name: 'Slide', exact: true }).focus()
+  const opened = page.context().waitForEvent('page')
+  await page.keyboard.press('Alt+F5')
+  const audience = await opened
+  const boxes = (where, slide) => where.evaluate((sel) => { const surface = [...document.querySelectorAll(sel)].at(-1); return [2, 3, 4, 5].filter((id) => getComputedStyle(surface.querySelector(`:scope > [data-id="${id}"]`)).visibility !== 'hidden') }, slide)
+  await audience.locator('.present .slide-surface').first().waitFor({ state: 'attached' })
+  await page.locator('.presenter-current .slide-surface').waitFor()
+  await audience.waitForFunction(() => document.querySelector('.audience').style.visibility !== 'hidden')
+  check('presenter view hides what enters later too', same(await boxes(audience, '.present .slide-surface'), [4, 5]) && same(await boxes(page, '.presenter-current .slide-surface'), [4, 5]))
+  check('and counts the clicks left', /after 4 more clicks/.test(await page.locator('.presenter-side h2').first().textContent()), await page.locator('.presenter-side h2').first().textContent())
+  await page.keyboard.press('ArrowRight')
+  await page.waitForTimeout(1300)
+  check('a click’s animation plays for the audience, and shows done for the presenter', same(await boxes(audience, '.present .slide-surface'), [2, 3, 4, 5]) && same(await boxes(page, '.presenter-current .slide-surface'), [2, 3, 4, 5]))
 } finally {
   await done(browser, logs)
 }

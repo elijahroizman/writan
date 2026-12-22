@@ -1333,6 +1333,39 @@ try {
       return { jumpMedianMs: times[Math.floor(times.length / 2)] }
     })
     console.log(JSON.stringify({ type, file, ...stats, errors: logs, failures }, null, 2))
+  } else if (type === 'pptx-present') {
+    // The slideshow: starting it, and turning each slide.
+    const file = target ?? `${root}generated/normal-deck.pptx`
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .sc-slide .slide-surface > *', { timeout: 60000 })
+    await page.getByRole('textbox', { name: 'Slide', exact: true }).focus()
+    const stats = await page.evaluate(async () => {
+      const frame = () => new Promise(requestAnimationFrame)
+      const slides = window.__slides.slides.length
+      const shown = async (key, at) => {
+        await frame()
+        const start = performance.now()
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { ...key, bubbles: true, cancelable: true }))
+        for (;;) {
+          await frame()
+          if (performance.now() - start > 5000) throw new Error(`the slideshow did not show slide ${at + 1}`)
+          const surface = document.querySelector('.present .slide-swap-layer:last-child .slide-surface')
+          if (surface?.firstElementChild && document.querySelector('.present-hud')?.textContent.trim().startsWith(`${at + 1} /`)) return performance.now() - start
+        }
+      }
+      const median = (a) => a.sort((x, y) => x - y)[Math.floor(a.length / 2)]
+      const starts = []
+      const turns = []
+      const start = { key: 'Enter', code: 'Enter', ctrlKey: true, shiftKey: true }
+      for (let run = 0; run < 5; run++) {
+        starts.push(await shown(start, 0))
+        for (let i = 1; i < Math.min(slides, 12); i++) turns.push(await shown({ key: 'ArrowRight', code: 'ArrowRight' }, i))
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        while (document.querySelector('.present')) await frame()
+      }
+      return { presentMs: median(starts), turnMedianMs: median(turns) }
+    })
+    console.log(JSON.stringify({ type, file, ...stats, errors: logs, failures }, null, 2))
   } else if (type === 'pptx-history') {
     const files = [1, 2, 3, 0].map((v) => `${root}generated/slide-history-${v}.pptx`)
     await open(page, files.at(-1))

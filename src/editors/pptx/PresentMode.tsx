@@ -1,6 +1,6 @@
 import { resolveTransitionDurationMs } from './transitions'
-import type { ReactNode } from 'react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import * as platform from '../../lib/platform'
 import { track } from '../../state/analytics'
 import { SlideImage } from '../../engine/slides/SlideImage'
@@ -10,7 +10,12 @@ import type { Element, SlideInfo, SlidesEngine } from '../../engine/slides/engin
 import { parseVideoLink } from './video'
 import { VideoFrame } from './VideoFrame'
 import type { AnimationStep } from '../../engine/slides/engine'
-import { NO_STEPS, hiddenAfter, showSteps, stepBack, stepDuration } from './animations'
+import { Steps } from './Steps'
+import type { Audience } from './audience'
+import { openAudience } from './audience'
+import { Presenter, type PresenterSlide, type TimerRun } from './Presenter'
+import { pressedShortcut } from '../../state/shortcuts'
+import { NO_STEPS, hiddenAfter, stepBack, stepDuration } from './animations'
 
 const resolveDuration = (slide: SlideInfo | undefined) => resolveTransitionDurationMs(slide?.transition)
 
@@ -19,14 +24,22 @@ const resolveDuration = (slide: SlideInfo | undefined) => resolveTransitionDurat
  * with a link opens it, and video links play right on the slide. Moving forward plays the
  * slide's animations a click at a time, clicking a trigger shape plays its own animation,
  * then the next slide's transition, and a slide set to advance after a time does so.
+ *
+ * In presenter view the notes, a timer and the next slide show here. The slideshow plays in
+ * `audience`, a window on a second screen, or beside the notes when there's only one screen.
  */
 export function PresentMode({
   engine,
   startIndex,
+  presenter = false,
+  audience: opened = null,
   onExit,
 }: {
   engine: SlidesEngine
   startIndex: number
+  /** Start in presenter view, with the second screen's window if there is one. */
+  presenter?: boolean
+  audience?: Audience | null
   onExit: (lastIndex: number) => void
 }) {
   // Follow slide list / drawing changes while presenting (e.g. remote edits or hidden toggles).
@@ -56,6 +69,11 @@ export function PresentMode({
   // The interactive sequences already played on this slide, with the main-build position their click happened at.
   const [playedTriggers, setPlayedTriggers] = useState<{ at: number; afterDone: number }[]>([])
   const stageRef = useRef<HTMLDivElement>(null)
+  const [presenterView, setPresenterView] = useState(presenter)
+  const [audience, setAudience] = useState<Audience | null>(opened)
+  const [reloads, setReloads] = useState(0)
+  // Here, not in presenter view, so it keeps counting while only the slide shows.
+  const [timer, setTimer] = useState<TimerRun>(() => ({ since: Date.now(), before: 0 }))
   const exitRef = useRef(onExit)
   exitRef.current = onExit
   const elementsCacheRef = useRef(new Map<string, Element[]>())
@@ -156,6 +174,43 @@ export function PresentMode({
     [order, current?.s, playedTriggers],
   )
 
+  // S switches presenter view on and off. The slide moves to another place, so nothing on it replays.
+  const togglePresenter = useCallback(() => {
+    setVideo(null)
+    setSwap((s) => ({ fromId: null, run: s.run }))
+    setBuild((b) => ({ ...b, play: false }))
+    audience?.close()
+    setAudience(presenterView ? null : openAudience(engine))
+    setPresenterView(!presenterView)
+  }, [audience, presenterView, engine])
+
+  // The second screen's window went away (closed, or its screen unplugged): the show goes on here.
+  useEffect(() => {
+    if (!audience) return
+    audience.onReload = () => setReloads((n) => n + 1)
+    const timer = window.setInterval(() => {
+      if (!audience.window.closed) return
+      audience.close()
+      setVideo(null)
+      setSwap((s) => ({ fromId: null, run: s.run }))
+      setBuild((b) => ({ ...b, play: false }))
+      setAudience(null)
+    }, 500)
+    return () => window.clearInterval(timer)
+  }, [audience])
+  const audienceRef = useRef(audience)
+  audienceRef.current = audience
+  // The show can go without ending, such as when its tab closes. Checked a moment later, as React's
+  // development mode takes effects down and puts them back.
+  const alive = useRef(false)
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+      window.setTimeout(() => alive.current || audienceRef.current?.close())
+    }
+  }, [])
+
   const outgoing = swap.fromId && swap.fromId !== current?.s.id ? order.find(({ s }) => s.id === swap.fromId) : undefined
   // The time until what's playing has finished: the step that just played, or the transition.
   const settling = build.play ? stepDuration(playbackSteps[playbackDone - 1]) : build.done === 0 && outgoing ? resolveDuration(current?.s) : 0
@@ -175,11 +230,19 @@ export function PresentMode({
     return () => window.clearTimeout(timer)
   }, [advanceAfter, video, pos, order.length, go, build.done, steps.length, settling])
 
+  // With the slides on another screen, Writan's window stays the size it is.
+  const fills = !audience
   useEffect(() => {
+    if (!fills) return
     void platform.setFullscreen(true)
     return () => {
       void platform.setFullscreen(false)
     }
+  }, [fills])
+
+  // The show has the keyboard, not a field that was being typed in.
+  useEffect(() => {
+    if (typingIn(document.activeElement)) (document.activeElement as HTMLElement).blur()
   }, [])
 
   // Measure the stage itself. Full screen changes its box after
@@ -192,14 +255,22 @@ export function PresentMode({
       if (rect.width > 0 && rect.height > 0) setBox({ width: rect.width, height: rect.height })
     }
     measure()
-    const observer = new ResizeObserver(measure)
+    const observer = new (el.ownerDocument.defaultView ?? window).ResizeObserver(measure)
     observer.observe(el)
     return () => observer.disconnect()
-  }, [])
+  }, [presenterView, audience, reloads])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (['ArrowRight', 'ArrowDown', ' ', 'PageDown', 'Enter', 'n'].includes(e.key)) go(1)
+      // Typing in a field over the show, such as the command palette's.
+      if (typingIn(e.target)) return
+      // A key with ⌘, Ctrl or Alt is a command, never a letter of the slideshow's.
+      if ((e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey && !e.altKey) || pressedShortcut(e, 'pptx.presenter')) {
+        if (!e.repeat) togglePresenter()
+      }
+      // A presenter's button reached with Tab answers its own keys.
+      else if ((e.key === 'Enter' || e.key === ' ') && (e.target as Partial<HTMLElement> | null)?.closest?.('.presenter button')) return
+      else if (['ArrowRight', 'ArrowDown', ' ', 'PageDown', 'Enter', 'n'].includes(e.key)) go(1)
       else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace', 'p'].includes(e.key)) go(-1)
       else if (e.key === 'Home') jump(0)
       else if (e.key === 'End') jump(order.length - 1)
@@ -208,16 +279,29 @@ export function PresentMode({
       e.preventDefault()
       e.stopImmediatePropagation()
     }
-    // Capture phase so the editor underneath never sees these keys.
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [go, jump, finish, order.length, video])
+    // Capture phase so the editor underneath never sees these keys. Both windows answer them.
+    const windows = audience ? [window, audience.window] : [window]
+    for (const w of windows) w.addEventListener('keydown', onKey, true)
+    return () => {
+      for (const w of windows) w.removeEventListener('keydown', onKey, true)
+    }
+  }, [go, jump, finish, order.length, video, togglePresenter, audience, reloads])
 
   const scale = Math.min(box.width / engine.width, box.height / engine.height)
   const width = engine.width * scale
   const height = engine.height * scale
   const left = (box.width - width) / 2
   const top = (box.height - height) / 2
+
+  /** A click on nothing in particular, on the audience's slide or the presenter's. */
+  const clickOn = () => {
+    if (!current) return
+    if (video) setVideo(null)
+    else if (build.done < steps.length) go(1)
+    else if (current.s.transition?.onClick === false) return
+    else if (pos >= order.length - 1) finish()
+    else go(1)
+  }
 
   const onClick = (e: React.MouseEvent) => {
     if (!current) return
@@ -253,14 +337,28 @@ export function PresentMode({
       setBuild({ done: build.done, play: true })
       return
     }
-    if (video) setVideo(null)
-    else if (build.done < steps.length) go(1)
-    else if (current.s.transition?.onClick === false) return
-    else if (pos >= order.length - 1) finish()
-    else go(1)
+    clickOn()
   }
 
-  return (
+  // The presenter's own panes wait until the slide the audience sees is on its way.
+  const upcoming = pos >= 0 ? order[pos + 1] : undefined
+  const shown = useDeferredValue(
+    useMemo<PresenterSlide>(
+      () => ({
+        at: pos,
+        count: order.length,
+        current: current && { id: current.s.id, index: current.i, revision: current.s.revision },
+        next: upcoming && { id: upcoming.s.id, index: upcoming.i, revision: upcoming.s.revision },
+        notes: current?.s.notes ?? '',
+        clicksLeft: steps.slice(build.done).filter((s) => !s.auto).length,
+        steps: playbackSteps,
+        done: playbackDone,
+      }),
+      [pos, order.length, current, upcoming, steps, build.done, playbackSteps, playbackDone],
+    ),
+  )
+
+  const stage = (
     <div className="present" onClick={onClick} ref={stageRef}>
       {current && (
         <div style={{ position: 'absolute', left, top, width, height }}>
@@ -283,35 +381,36 @@ export function PresentMode({
         </div>
       )}
       {video && <VideoFrame embed={video.embed} style={video.rect} onClose={() => setVideo(null)} />}
-      <div className="present-hud">
-        {order.length ? `${pos + 1} / ${order.length}` : '0 / 0'} · Esc to exit
-      </div>
+      {!presenterView && (
+        <div className="present-hud">
+          {order.length ? `${pos + 1} / ${order.length}` : '0 / 0'} · S for presenter view · Esc to exit
+        </div>
+      )}
     </div>
+  )
+  if (!presenterView) return stage
+  return (
+    <>
+      <Presenter
+        engine={engine}
+        slide={shown}
+        timer={timer}
+        onTimer={setTimer}
+        stage={audience ? null : stage}
+        onStep={go}
+        onSlideClick={clickOn}
+        onToggle={togglePresenter}
+        onEnd={finish}
+      />
+      {audience && createPortal(stage, audience.root)}
+    </>
   )
 }
 
-/** A drawn slide shown as it is after `done` animation steps, with step `done` playing if `play`. */
-function Steps({ engine, steps, done, play, children }: { engine: SlidesEngine; steps: readonly AnimationStep[]; done: number; play: boolean; children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null)
-  // Media finishing inside the slide redraws its HTML, dropping the visibility styles. Counting
-  // those redraws applies the animation state to the fresh frames without restarting other renders.
-  const [drawing, setDrawing] = useState(0)
-  useEffect(() => {
-    const surface = ref.current?.querySelector('.slide-surface')
-    if (!surface) return
-    const observer = new MutationObserver(() => setDrawing((n) => n + 1))
-    observer.observe(surface, { childList: true })
-    return () => observer.disconnect()
-  }, [])
-  useLayoutEffect(() => {
-    if (!ref.current || !steps.length) return
-    return showSteps(ref.current, steps, done, play, engine)
-  }, [engine, steps, done, play, drawing])
-  return (
-    <div ref={ref} style={{ display: 'contents' }}>
-      {children}
-    </div>
-  )
+/** Whether a key press goes to a text field. The editor's own hidden input isn't one. */
+function typingIn(target: EventTarget | null): boolean {
+  const el = target as Partial<HTMLElement> | null
+  return !!el?.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"]') && !el.closest('[data-engine-input]')
 }
 
 /** Whether `x,y` is inside a frame, accounting for its rotation. */
