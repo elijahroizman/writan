@@ -45,9 +45,15 @@ const { browser, page, logs } = await launch({
 const view = page.locator('.view[data-active="true"]')
 const on1 = (n) => view.locator(`.page[data-page-number="${n}"]`)
 const duplicate = async (n, pages) => {
-  await view.getByLabel('Page number').fill(String(n))
-  await page.keyboard.press('Enter')
-  await view.locator('.block, section', { hasText: `Page ${n}` }).first().waitFor()
+  // Adding a page scrolls to it, which can come after the jump: go again until it stays.
+  const there = view.locator('.block, section', { hasText: `Page ${n}` }).first()
+  for (let tries = 0; tries < 10; tries++) {
+    await view.getByLabel('Page number').fill(String(n))
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(300)
+    if (await there.count()) break
+  }
+  await there.waitFor()
   await view.getByRole('button', { name: 'Duplicate', exact: true }).click()
   await view.locator('.canvas-bar').getByText(`/ ${pages}`, { exact: true }).waitFor()
 }
