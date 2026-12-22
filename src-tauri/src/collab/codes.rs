@@ -122,6 +122,15 @@ impl Codes {
         }
     }
 
+    /// Another code for a session, never the one it had, which finds nobody any more.
+    pub fn change(&mut self, found: Found) -> Result<String, String> {
+        let session = found.session.clone();
+        let code = self.add(found)?;
+        self.by_code
+            .retain(|c, f| f.session != session || *c == code);
+        Ok(code)
+    }
+
     pub fn remove_session(&mut self, session: &str) {
         self.by_code.retain(|_, f| f.session != session);
     }
@@ -568,5 +577,25 @@ mod tests {
             codes.lookup(wrong, ip, now);
         }
         assert!(codes.lookup(&real, guest, now).is_some());
+    }
+
+    /// With only the old number and one more left, the new one is always the other.
+    #[test]
+    fn collab_another_code_is_never_the_one_before() {
+        let mut codes = Codes::default();
+        for n in 0..100_000 {
+            codes
+                .by_code
+                .insert(format!("0{n:05}"), test_found("others"));
+        }
+        codes.by_code.remove("000007");
+        let mut last = codes.add(test_found("doc")).unwrap();
+        codes.by_code.remove("000008");
+        for _ in 0..8 {
+            let next = codes.change(test_found("doc")).unwrap();
+            assert_ne!(next, last);
+            assert!(!codes.by_code.contains_key(&last));
+            last = next;
+        }
     }
 }

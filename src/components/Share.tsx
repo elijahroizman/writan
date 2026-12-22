@@ -2,10 +2,10 @@
 // bar's button and panel, and the dialog for joining what someone else shared. The work is in collab/session.ts.
 
 import './share.css'
-import { Check, CircleStop, Copy, Link2, LogIn, LogOut, RefreshCw } from 'lucide-react'
+import { Check, CircleStop, Copy, Link2, LogIn, LogOut, RefreshCw, UserMinus } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { colorFor, join, letIn, newCode, share, stop, stopOnceDone, useCollab, type Peer } from '../collab/session'
+import { canRemove, colorFor, join, letIn, newCode, removeGuest, share, shownName, stop, stopOnceDone, useCollab, type Peer } from '../collab/session'
 import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
 import { AGENTS, type AgentId } from '../collab/agents/identity'
@@ -13,7 +13,7 @@ import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileN
 import { OtherVersion } from '../collab/version'
 import { webLink } from '../collab/webLink'
 import { hasOpenModal } from '../lib/editorFocus'
-import { isMac, isTauri, isWeb, openExternal } from '../lib/platform'
+import { confirmDialog, isMac, isTauri, isWeb, openExternal } from '../lib/platform'
 import { askName, useName } from '../state/name'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
 import { openUpdatePanel } from '../state/update'
@@ -77,10 +77,11 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
       const button = panel.current.querySelector<HTMLButtonElement>('.share-foot .btn.primary')
       ;(button ?? panel.current).focus({ preventScroll: true })
     }
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close()
+    // The question before removing someone is over the panel, and takes Escape and clicks itself.
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !hasOpenModal() && close()
     const onDown = (e: PointerEvent) => {
       // The question for their name is over the panel, not outside it.
-      if (useName.getState().asking) return
+      if (useName.getState().asking || hasOpenModal()) return
       const target = e.target as Node
       if (!panel.current?.contains(target) && !anchor.current?.contains(target)) close()
     }
@@ -123,6 +124,23 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
       setError(String((err as Error)?.message ?? err))
     } finally {
       setRenewing(false)
+    }
+  }
+
+  const remove = async (peer: Peer) => {
+    if (!state) return
+    // An agent joined through its person's place in the document, so that's what goes. With two of
+    // that name, there's no telling here whose it is.
+    const owners = [...state.peers, ...(state.away ?? [])].filter((p) => !p.agent && p.name === peer.owner)
+    const person = !peer.agent ? peer : owners.length === 1 ? owners[0] : null
+    const who = person ? shownName(state, person) : `the person behind ${shownName(state, peer)}`
+    const sure = await confirmDialog(`${person ? `${who} stops` : 'They stop'} seeing changes at once, and so do AI agents that joined through them. They keep a copy as it is now. The code changes too, so give the new one to anyone who’s still to join.`, { title: `Remove ${who} from this document?`, okLabel: 'Remove', danger: true })
+    if (!sure) return
+    setError(null)
+    try {
+      await removeGuest(tabId, peer)
+    } catch (err) {
+      setError(String((err as Error)?.message ?? err))
     }
   }
 
@@ -181,6 +199,14 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
   } else {
     const host = state.role === 'host'
     const waiting = host ? (state.waiting ?? []) : []
+    const away = host ? (state.away ?? []) : []
+    const removeButton = (p: Peer) =>
+      host &&
+      canRemove(p) && (
+        <IconButton label={`Remove ${shownName(state, p)}`} onClick={() => void remove(p)}>
+          <UserMinus size={14} />
+        </IconButton>
+      )
     body = (
       <>
         <header className="share-head">
@@ -258,11 +284,20 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
               {state.peers.map((p) => (
                 <li key={p.client}>
                   <Avatar peer={p} />
-                  <span>{p.name || 'Someone'}</span>
+                  <span>{shownName(state, p)}</span>
                   {(p.agent || p.host) && <span className="share-role">{p.agent ? 'AI agent' : 'Sharing'}</span>}
+                  {removeButton(p)}
                 </li>
               ))}
-              {!state.peers.length && <li className="share-empty">No one else is here yet.</li>}
+              {away.map((p) => (
+                <li key={p.client} className="share-away">
+                  <Avatar peer={p} />
+                  <span>{shownName(state, p)}</span>
+                  <span className="share-role">Not here now</span>
+                  {removeButton(p)}
+                </li>
+              ))}
+              {!state.peers.length && !away.length && <li className="share-empty">No one else is here yet.</li>}
             </ul>
           </div>
         </div>

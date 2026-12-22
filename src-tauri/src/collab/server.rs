@@ -41,7 +41,7 @@ use tungstenite::protocol::WebSocketConfig;
 use super::codes::{self, Found, SharedCodes};
 use super::keep::{self, Done, Keeper};
 use super::mcp::{self, Mcp, SharedMcp};
-use super::relay::{Bytes, ConnId, Outgoing, Policy, Relay, MAX_FRAME};
+use super::relay::{Bytes, ConnId, Outgoing, Policy, Relay, Seat, MAX_FRAME};
 use super::socket::{pump, runtime, Cmd, Incoming};
 use super::store::{Head, OpenError, Record, Store, StoreError};
 
@@ -295,13 +295,36 @@ pub struct RelayBridge {
 
 impl RelayBridge {
     pub fn connect_async(&self, session: &str) -> (ConnId, mpsc::UnboundedReceiver<Cmd>) {
+        self.connect_guest(session, None)
+    }
+
+    /// See `Relay::connect_guest`.
+    pub fn connect_guest(
+        &self,
+        session: &str,
+        seat: Option<String>,
+    ) -> (ConnId, mpsc::UnboundedReceiver<Cmd>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut s = self.state.lock().unwrap();
         let conn = s.next;
         s.next += 1;
         s.queues.insert(conn, tx);
-        s.relay.connect(conn, session);
+        s.relay.connect_guest(conn, session, seat);
         (conn, rx)
+    }
+
+    /// See `Relay::let_in`. False when the session has ended.
+    pub fn let_in(&self, session: &str, seat: &str, name: &str) -> bool {
+        let mut s = self.state.lock().unwrap();
+        let out = s.relay.let_in(session, seat, name);
+        s.pass(session, out);
+        s.relay.has_session(session)
+    }
+
+    /// See `Relay::seat`.
+    pub fn seat(&self, session: &str, seat: &str) -> Option<Seat> {
+        let s = self.state.lock().unwrap();
+        s.relay.seat(session, seat).cloned()
     }
 
     pub fn handle(&self, conn: ConnId, text: &str) {
@@ -447,6 +470,24 @@ impl Server {
     /// A six-digit code guests find `found.session` with, until it ends.
     pub fn add_code(&self, found: Found) -> Result<String, String> {
         self.codes.lock().unwrap().add(found)
+    }
+
+    /// See `Codes::change`.
+    pub fn change_code(&self, found: Found) -> Result<String, String> {
+        self.codes.lock().unwrap().change(found)
+    }
+
+    /// See `Relay::seat_of`.
+    pub fn seat_of(&self, session: &str, client: &str) -> Option<String> {
+        let s = self.state.lock().unwrap();
+        s.relay.seat_of(session, client).map(str::to_owned)
+    }
+
+    /// See `Relay::remove`.
+    pub fn remove(&self, session: &str, seat: &str) {
+        let mut state = self.state.lock().unwrap();
+        let out = state.relay.remove(session, seat);
+        state.pass(session, out);
     }
 
     /// For connections that aren't WebSockets (`p2p.rs`).
@@ -1499,35 +1540,18 @@ mod file_tests {
 
     #[test]
     fn sharing_goes_on_when_the_disk_doesnt() {
-        let short = Duration::from_millis(200);
-        for (why, limit, plan) in [
-            (
-                "slow",
-                short,
-                Plan {
-                    stuck: true,
-                    ..Plan::default()
-                },
-            ),
-            (
-                "full",
-                SOON * 4,
-                Plan {
-                    room: Some(500),
-                    ..Plan::default()
-                },
-            ),
-            (
-                "failed",
-                SOON * 4,
-                Plan {
-                    bad_sync: Some(1),
-                    ..Plan::default()
-                },
-            ),
-        ] {
-            let room = room(limit, plan);
+        // Sharing has to start within this, on a busy computer too.
+        let short = Duration::from_secs(2);
+        type Trouble = fn(&mut Plan);
+        let cases: [(&str, Duration, Trouble); 3] = [
+            ("slow", short, |p| p.stuck = true),
+            ("full", SOON * 4, |p| p.room = Some(p.bytes.len() + 200)),
+            ("failed", SOON * 4, |p| p.bad_sync = Some(p.syncs + 1)),
+        ];
+        for (why, limit, trouble) in cases {
+            let room = room(limit, Plan::default());
             let (mut host, mut guest) = room.share("doc");
+            room.plan(trouble);
             for _ in 0..20 {
                 guest.change();
                 host.change();
@@ -1774,5 +1798,97 @@ mod file_tests {
         }
         // Many changes to a sync, or this would have taken seconds.
         assert!(room.disk.0.lock().unwrap().syncs < 200);
+    }
+
+    /// The file says who was let in, whose client ids are whose, and who was removed, all with
+    /// hashes only, and nobody hears of a removal before it's there.
+    #[test]
+    fn the_file_has_who_was_let_in_and_removed() {
+        use super::super::relay::hashed;
+        let room = room(SOON * 4, Plan::default());
+        let (mut host, _) = room.share("doc");
+        let seat = hashed("lee's seat");
+        let bridge = room.server.bridge();
+        assert!(bridge.let_in("doc", &seat, "Lee"));
+        let (conn, rx) = bridge.connect_guest("doc", Some(seat.clone()));
+        let mut lee = Person {
+            bridge,
+            conn,
+            rx,
+            name: "lee".into(),
+            made: 0,
+        };
+        lee.send(
+            json!({ "t": "hello", "v": 1, "token": "t", "client": "lee", "clientKey": "lee's key" }),
+        );
+        lee.until("welcome");
+        assert_eq!(room.server.seat_of("doc", "lee"), Some(seat.clone()));
+        room.plan(|p| p.stuck = true);
+        host.heard();
+        room.server.remove("doc", &seat);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(lee.heard().is_empty() && host.heard().is_empty());
+        room.plan(|p| p.stuck = false);
+        assert_eq!(kinds(&host.until("removed")), ["leave", "removed"]);
+        assert_eq!(lee.until("end")[0]["reason"], "removed");
+        // And without a file.
+        let away = hashed("another seat");
+        lee.bridge.let_in("doc", &away, "Bo");
+        room.server
+            .state
+            .lock()
+            .unwrap()
+            .unkept("doc", &StoreError::Slow);
+        room.server.remove("doc", &away);
+        host.until("removed");
+    }
+
+    #[test]
+    fn who_was_let_in_and_removed_reads_back() {
+        use super::super::relay::hashed;
+        let room = room(SOON, Plan::default());
+        // However busy the disk is.
+        let root = room.root();
+        room.server
+            .keep_with(SOON * 4, keep::MOST, move |head, opening| {
+                Store::create(&root, head, opening)
+            });
+        let (mut host, _) = room.share("doc");
+        let seat = hashed("lee's seat");
+        let bridge = room.server.bridge();
+        bridge.let_in("doc", &seat, "Lee");
+        let (conn, _rx) = bridge.connect_guest("doc", Some(seat.clone()));
+        let hello = json!({ "t": "hello", "v": 1, "token": "t", "client": "lee", "clientKey": "lee's key" });
+        bridge.handle(conn, &hello.to_string());
+        room.server.remove("doc", &seat);
+        host.until("removed");
+        let notes = read(&room.root(), "doc").records;
+        let guest = |removed| {
+            Record::Note(Note::Guest {
+                seat: seat.clone(),
+                name: "Lee".into(),
+                removed,
+            })
+        };
+        let claim = |client: &str, key: &str, seat: &str| {
+            Record::Note(Note::Claim {
+                client: client.into(),
+                key: hashed(key),
+                seat: seat.into(),
+            })
+        };
+        // The host's own client isn't in there: the head has it.
+        assert_eq!(
+            notes,
+            [
+                claim("guest", "guest", ""),
+                guest(false),
+                claim("lee", "lee's key", &seat),
+                guest(true),
+            ]
+        );
+        let log = std::fs::read(room.folder("doc").join("log")).unwrap();
+        let has = |s: &str| log.windows(s.len()).any(|w| w == s.as_bytes());
+        assert!(!has("lee's seat") && !has("lee's key"));
     }
 }

@@ -114,6 +114,10 @@ export interface Share {
   addresses: string[]
   /** The others in the document. */
   peers: Peer[]
+  /** For the host: people who were let in and aren't here now. They can still come back. */
+  away?: Peer[]
+  /** Which of those with the same name someone is, by client (`shownName`). */
+  numbers?: Record<string, { name: string; n: number }>
   /** Why it ended or what went wrong. */
   message: string | null
   /** For the host: whether the code works over the internet (else on the network only). */
@@ -211,6 +215,36 @@ export function colorFor(client: string) {
   let h = 0
   for (const c of client) h = (h * 31 + c.charCodeAt(0)) | 0
   return COLORS[Math.abs(h) % COLORS.length]
+}
+
+const nameOf = (peer: Peer) => peer.name || 'Someone'
+
+/** Numbers those with the same name as they join, this copy's own first. A number stays for as long
+ * as its owner is listed, here or away, and then it's free again. */
+export function numbered(share: Share): Record<string, { name: string; n: number }> {
+  const listed = new Map([...share.peers, ...(share.away ?? [])].map((p) => [p.client, nameOf(p)]))
+  const used = new Set(share.you ? [`1 ${nameOf(share.you)}`] : [])
+  const numbers: Record<string, { name: string; n: number }> = {}
+  for (const [client, name] of listed) {
+    const now = share.numbers?.[client]
+    if (now?.name !== name) continue
+    numbers[client] = now
+    used.add(`${now.n} ${name}`)
+  }
+  for (const [client, name] of listed) {
+    if (numbers[client]) continue
+    let n = 1
+    while (used.has(`${n} ${name}`)) n++
+    numbers[client] = { name, n }
+    used.add(`${n} ${name}`)
+  }
+  return numbers
+}
+
+/** Someone's name in the list of people, told apart from others with the same: “Lee (2)”. */
+export function shownName(share: Share, peer: Peer): string {
+  const n = share.numbers?.[peer.client]?.n ?? 1
+  return n > 1 ? `${nameOf(peer)} (${n})` : nameOf(peer)
 }
 
 /** Who keeps the file of a tab following someone else's shared document, while it follows. */

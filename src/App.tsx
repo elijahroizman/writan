@@ -601,11 +601,7 @@ export async function runCommand(id: string) {
       if (quitting) break
       quitting = true
       try {
-        if (await confirmDiscardAll()) {
-          await installUpdate({ restart: false })
-          await flushAnalytics({ final: true })
-          await platform.quitApp()
-        }
+        if (await confirmDiscardAll()) await leave(platform.quitApp)
       } finally {
         // Still here: it was called off.
         quitCalledOff()
@@ -619,6 +615,7 @@ export async function runCommand(id: string) {
       // Checked first, and again just before the app goes for edits made while the update installed.
       if (restarting) break
       restarting = true
+      toldOnRestart.clear()
       try {
         const kept = await keepForRestart()
         // Installing can take a while, and the others go on until it asks again.
@@ -652,11 +649,8 @@ let restartCalledOff = () => {}
 async function keepForRestart(): Promise<boolean> {
   const ws = useWorkspace.getState
   restartCalledOff()
-  restartCalledOff = await collectShared()
-  // Someone else's shared document is theirs to save, once what was done here reaches them.
-  const guests = ws().tabs.filter((t) => collabHooks.keeper(t.id) !== null)
-  const settled = await Promise.all(guests.map((t) => collabHooks.settled(t.id)))
-  const unsettled = guests.filter((_, i) => !settled[i])
+  const goOnSharing = await collectShared()
+  restartCalledOff = goOnSharing
   // A picture opened out of a document goes back into it, which recovery then keeps with the document.
   for (const tab of ws().tabs.filter((t) => t.embeddedIn && t.dirty)) {
     await ws()
@@ -664,9 +658,18 @@ async function keepForRestart(): Promise<boolean> {
       .catch(() => false)
   }
   await flushAutosave()
-  const missing = new Set(await (await import('./lib/recoveryQuit')).keepUnsaved())
+  // Someone else's shared document is theirs to save, once what was done here reaches them.
+  const copies = await guestCopies('Restart', toldOnRestart)
+  if (!copies) return false
+  const recovery = await import('./lib/recoveryQuit')
+  const missing = new Set(await recovery.keepUnsaved())
   const lost = ws().tabs.find((t) => missing.has(t.id) && collabHooks.keeper(t.id) === null)
-  for (const tab of unsettled) {
+  const sent: string[] = []
+  for (const tab of guestTabs().filter((t) => !copies.includes(t.id))) {
+    if (await collabHooks.settled(tab.id)) {
+      sent.push(tab.id)
+      continue
+    }
     if (!ws().tabs.some((t) => t.id === tab.id)) continue
     ws().activate(tab.id)
     const host = collabHooks.keeper(tab.id) ?? 'the person sharing it'
@@ -679,12 +682,84 @@ async function keepForRestart(): Promise<boolean> {
     await platform.showMessage('Writan couldn’t keep its unsaved changes for the restart. Save it, then install the update.', `“${lost.title}”`)
     return false
   }
+  // Those have everything, so a copy would be of no use.
+  const keepAgain = await recovery.leaveOut(sent)
+  restartCalledOff = () => {
+    goOnSharing()
+    keepAgain()
+  }
   persistSession()
   return true
 }
 
+/** The tabs following someone else's shared document. */
+const guestTabs = () => useWorkspace.getState().tabs.filter((t) => collabHooks.keeper(t.id) !== null)
+
+/**
+ * Those of the `tabs` that have something the person sharing hasn't got, kept in crash recovery for
+ * the next launch. There each is a copy of the person's own: nothing merges it. Without a
+ * connection, those in `told` aren't waited for again.
+ */
+async function keepGuestCopies(tabs: DocTab[], told: Set<string>): Promise<string[]> {
+  const settled = await Promise.all(tabs.map((t) => collabHooks.settled(t.id, told.has(t.id) && collabHooks.offline(t.id) ? 0 : undefined)))
+  const unsent = tabs.filter((g, i) => !settled[i] && useWorkspace.getState().tabs.some((t) => t.id === g.id && t.dirty))
+  if (!unsent.length) return []
+  const missing = new Set(await (await import('./lib/recoveryQuit')).keepUnsaved())
+  return unsent.map((t) => t.id).filter((id) => !missing.has(id))
+}
+
+/**
+ * `keepGuestCopies`, saying so once for each tab (`told`). While the person reads that, the connection
+ * can come back and their changes go, or someone else's document can become theirs to keep, so what
+ * comes out is how it is after their answer. Null if they'd rather stay.
+ */
+async function guestCopies(how: 'Quit' | 'Restart', told: Set<string>): Promise<string[] | null> {
+  let tabs = guestTabs()
+  for (;;) {
+    const copies = await keepGuestCopies(tabs, told)
+    if (copies.every((id) => told.has(id))) return copies
+    if (!(await confirmCopiesKept(copies, how))) return null
+    copies.forEach((id) => told.add(id))
+    // One whose sharing has ended meanwhile isn't a guest's any more, but was promised.
+    const now = new Set([...guestTabs().map((t) => t.id), ...copies])
+    tabs = useWorkspace.getState().tabs.filter((t) => now.has(t.id))
+  }
+}
+/** What Install and restart has said already: it goes through this twice. */
+const toldOnRestart = new Set<string>()
+
+/** Says what becomes of those copies. Returns false if the person would rather stay. */
+async function confirmCopiesKept(kept: string[], how: 'Quit' | 'Restart'): Promise<boolean> {
+  const tabs = useWorkspace.getState().tabs.filter((t) => kept.includes(t.id))
+  if (!tabs.length) return true
+  useWorkspace.getState().activate(tabs[0].id)
+  const hosts = [...new Set(tabs.map((t) => collabHooks.keeper(t.id) ?? 'The person sharing'))]
+  const [one] = tabs.length === 1 ? tabs : []
+  const what = one ? `your copy of “${one.title}”, with everything you typed` : `your copies of ${tabs.length} shared documents, with everything you typed`
+  const it = one ? 'it’s a document' : 'they’re documents'
+  return platform.confirmDialog(`Writan keeps ${what}, and opens ${one ? 'it' : 'them'} again next time. Then ${it} of your own: not shared, and what you typed isn’t added to ${hosts.length === 1 && hosts[0] !== 'The person sharing' ? `${hosts[0]}’s` : 'the shared one'}.`, {
+    title: `${how} before ${hosts.length === 1 ? `${hosts[0] === 'The person sharing' ? 'the person sharing' : hosts[0]} has` : 'the others have'} your last changes?`,
+    okLabel: how,
+  })
+}
+
 /** Install and restart is checking or installing: a second click waits for it. */
 let restarting = false
+
+/** Goes, once confirmDiscardAll has its answers. When that fails Writan is still here, with
+ * everything unsaved, so that's looked after again. Not after `go` worked: the page lives on for a
+ * moment, and what the person discarded mustn't be kept after all. */
+async function leave(go: () => Promise<void>): Promise<void> {
+  try {
+    await installUpdate({ restart: false })
+    await flushAnalytics({ final: true })
+    await go()
+  } catch (err) {
+    stayed()
+    await platform.showError(String((err as Error)?.message ?? err), 'Writan couldn’t quit')
+  }
+}
+let stayed = () => {}
 
 /** Walk through unsaved tabs (like macOS “Review Changes”). Returns false if the user cancels. */
 async function confirmDiscardAll(): Promise<boolean> {
@@ -718,17 +793,31 @@ async function confirmDiscardAll(): Promise<boolean> {
     await flushAutosave()
     // Only a file on a server can be out of reach.
     const servers = useWorkspace.getState().tabs.some((t) => t.dirty && isServerPath(t.path)) ? await import('./state/serverTabs') : null
-    const kept = (await servers?.keepForServers()) ?? []
-    if (!(await review(useWorkspace.getState().tabs.filter((t) => !t.embeddedIn && !kept.includes(t.id)))) || (servers && !(await servers.confirmKept(kept)))) {
+    const onServers = (await servers?.keepForServers()) ?? []
+    const unsent = await keepGuestCopies(guestTabs(), new Set())
+    let kept = [...onServers, ...unsent]
+    if (!(await review(useWorkspace.getState().tabs.filter((t) => !t.embeddedIn && !kept.includes(t.id)))) || (servers && !(await servers.confirmKept(onServers)))) {
       sessionFrozen = false
       return false
     }
+    // How it is now, after every question. A copy that can't be kept after all is asked about.
+    const copies = await guestCopies('Quit', new Set())
+    if (!copies || !(await review(useWorkspace.getState().tabs.filter((t) => unsent.includes(t.id) && !copies.includes(t.id))))) {
+      sessionFrozen = false
+      return false
+    }
+    kept = [...onServers, ...copies]
     // Every other unsaved tab was saved or discarded on purpose: nothing to bring back next launch.
     await import('./lib/recoveryQuit')
       .then((m) => m.discardRecovery(kept))
       .catch((err) => console.error('Failed to discard crash recovery:', err))
     leaving = true
     quitCalledOff = goOnSharing
+    stayed = () => {
+      sessionFrozen = false
+      for (const go of resume) go()
+      void import('./lib/recoveryQuit').then((m) => m.resumeRecovery())
+    }
     return true
   } catch (err) {
     sessionFrozen = false
@@ -912,11 +1001,12 @@ export default function App() {
       ),
     )
     unlisteners.push(
-      platform.onCloseRequested(async () => {
-        if (!(await confirmDiscardAll())) return false
-        await installUpdate({ restart: false })
-        await flushAnalytics({ final: true })
-        return true
+      platform.onCloseRequested(async (close) => {
+        try {
+          if (await confirmDiscardAll()) await leave(close)
+        } finally {
+          quitCalledOff()
+        }
       }),
     )
     // Shortcuts changed in Settings: the menu is built with the defaults.

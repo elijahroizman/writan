@@ -17,6 +17,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 pub use tungstenite::{Bytes, Utf8Bytes};
 
 use super::store::{self, Head, Note, Role};
@@ -150,10 +151,31 @@ struct Member {
     presence: Option<Box<RawValue>>,
 }
 
+/// Someone the host let in. The seat itself, which they and their agents come back with, is a
+/// secret: only its hash is kept ([`hashed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seat {
+    pub name: String,
+    /// The host removed them. The seat stays here, so that they're told so when they try to come
+    /// back.
+    pub removed: bool,
+}
+
+/// What a secret (a seat, a client key) is kept as.
+pub fn hashed(secret: &str) -> String {
+    let digest = Sha256::digest(secret.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Who owns a client id that has joined this session.
 struct ClaimedOwner {
     host: bool,
+    /// The client key's hash.
     key: Option<String>,
+    /// The hash of the seat it joined with. `None` for a copy on the host's computer.
+    seat: Option<String>,
+    /// For a person: the color they had last, which stays theirs while they're away.
+    color: Option<String>,
     /// The id of the last change it made, and that change's `seq`. A copy has one change out at a
     /// time, so this is the only one it can send again.
     last: Option<(String, u64)>,
@@ -165,6 +187,8 @@ struct Session {
     /// The host's client id once the host has joined, protected even if the host disconnects in
     /// `Policy::Open`.
     host_client: Option<String>,
+    /// The host's client key, which its file needs as it is.
+    host_client_key: String,
     snapshot: Option<Snapshot>,
     /// Each op as it appears in `welcome`, `{"seq":…,"client":…,"id":…,"base":…,"steps":…}`,
     /// kept as text so it's serialized once. Entry `i` has `seq` `i + 1`.
@@ -178,6 +202,8 @@ struct Session {
     /// Every client id that has joined this session and who owns it, retained across disconnects
     /// so a departed guest's attribution cannot be impersonated.
     claimed_clients: HashMap<String, ClaimedOwner>,
+    /// Everyone let in, by their seat's hash.
+    seats: HashMap<String, Seat>,
     /// While the host is stopping: everyone else's changes, in the order they came, to be taken
     /// if it goes on sharing after all. Each copy has one change out, so there are few.
     held: Option<Vec<(ConnId, String)>>,
@@ -196,14 +222,30 @@ impl Session {
             token,
             host_key,
             host_client: None,
+            host_client_key: String::new(),
             snapshot: None,
             log: Vec::new(),
             seq: 0,
             members: Vec::new(),
             gone: VecDeque::new(),
             claimed_clients: HashMap::new(),
+            seats: HashMap::new(),
             held: None,
         }
+    }
+
+    /// Notes who has a seat, for the session's file too.
+    fn let_in(&mut self, seat: &str, name: &str) -> Outgoing {
+        let new = Seat {
+            name: name.to_owned(),
+            removed: false,
+        };
+        self.seats.insert(seat.to_owned(), new);
+        Outgoing::Note(Note::Guest {
+            seat: seat.to_owned(),
+            name: name.to_owned(),
+            removed: false,
+        })
     }
 
     /// Forgets what a connection that's gone still had held back.
@@ -217,6 +259,8 @@ impl Session {
 /// A connection's place: the session its URL named, and once its hello is accepted, who it is.
 struct Conn {
     session: String,
+    /// The hash of the seat a guest was let in with.
+    seat: Option<String>,
     joined: Option<Joined>,
 }
 
@@ -326,6 +370,12 @@ struct RenameIn {
 #[derive(Deserialize)]
 struct HoldIn {
     on: bool,
+}
+
+/// The host removes whoever this client is, and their agents.
+#[derive(Deserialize)]
+struct RemoveIn {
+    client: String,
 }
 
 #[derive(Deserialize)]
@@ -455,18 +505,19 @@ fn is_color(c: &str) -> bool {
         .is_some_and(|h| (h.len() == 3 || h.len() == 6) && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// A color nobody in `members` has: `wanted` if it's free, else the first free one in
-/// `COLORS`. With every color taken, they repeat in order.
-fn pick_color(members: &[Member], wanted: &str) -> String {
-    let used = |c: &str| members.iter().any(|m| m.color.eq_ignore_ascii_case(c));
-    if is_color(wanted) && !used(wanted) {
-        return wanted.to_owned();
+/// `wanted` if nobody in `all` has it, else the first color in `COLORS` nobody has. When everyone
+/// together has them all, the same among those who are `here`, and then they repeat in order.
+fn pick_color(all: &[&str], here: &[&str], wanted: &str) -> String {
+    let free = |c: &str, used: &[&str]| !used.iter().any(|u| u.eq_ignore_ascii_case(c));
+    for used in [all, here] {
+        if is_color(wanted) && free(wanted, used) {
+            return wanted.to_owned();
+        }
+        if let Some(c) = COLORS.iter().find(|c| free(c, used)) {
+            return (*c).to_owned();
+        }
     }
-    COLORS
-        .iter()
-        .find(|c| !used(c))
-        .unwrap_or(&COLORS[members.len() % COLORS.len()])
-        .to_string()
+    COLORS[here.len() % COLORS.len()].to_owned()
 }
 
 fn json_string(value: &impl Serialize) -> String {
@@ -585,7 +636,6 @@ impl Relay {
         let s = self.sessions.get(session)?;
         let snapshot = s.snapshot.as_ref()?;
         let client = s.host_client.clone()?;
-        let client_key = s.claimed_clients.get(&client)?.key.clone();
         let head = Head {
             v: store::VERSION,
             role: Role::Host,
@@ -598,7 +648,7 @@ impl Relay {
             name: snapshot.name.clone(),
             token: s.token.clone(),
             client,
-            client_key: client_key.unwrap_or_default(),
+            client_key: s.host_client_key.clone(),
             path: snapshot.file.path.clone(),
             sha: snapshot.file.sha.clone(),
             host_key: Some(s.host_key.clone()),
@@ -622,13 +672,77 @@ impl Relay {
 
     /// A new connection, for the session named in its URL. Nothing is sent until its hello.
     pub fn connect(&mut self, conn: ConnId, session: &str) {
+        self.connect_guest(conn, session, None);
+    }
+
+    /// `connect` for a guest the host let in, by their seat's hash. Whether it still works is
+    /// checked with their hello, so nobody who's removed meanwhile slips through.
+    pub fn connect_guest(&mut self, conn: ConnId, session: &str, seat: Option<String>) {
         self.conns.insert(
             conn,
             Conn {
                 session: session.to_owned(),
+                seat,
                 joined: None,
             },
         );
+    }
+
+    /// The host let someone in, who comes back with the seat this is the hash of.
+    pub fn let_in(&mut self, session: &str, seat: &str, name: &str) -> Vec<Outgoing> {
+        let Some(s) = self.sessions.get_mut(session) else {
+            return Vec::new();
+        };
+        vec![s.let_in(seat, name)]
+    }
+
+    /// Who has a seat, by its hash.
+    pub fn seat(&self, session: &str, seat: &str) -> Option<&Seat> {
+        self.sessions.get(session)?.seats.get(seat)
+    }
+
+    /// The hash of the seat a client joined with, whether or not it's here now.
+    pub fn seat_of(&self, session: &str, client: &str) -> Option<&str> {
+        let owner = self.sessions.get(session)?.claimed_clients.get(client)?;
+        owner.seat.as_deref()
+    }
+
+    /// Ends a seat: whoever has it, and their agents, are told and disconnected, and it doesn't let
+    /// anyone in again. The host hears which clients they were. Nothing happens for a seat that
+    /// nobody has or that has ended already.
+    pub fn remove(&mut self, session: &str, seat: &str) -> Vec<Outgoing> {
+        let Some(s) = self.sessions.get_mut(session) else {
+            return Vec::new();
+        };
+        let Some(who) = s.seats.get_mut(seat) else {
+            return Vec::new();
+        };
+        if std::mem::replace(&mut who.removed, true) {
+            return Vec::new();
+        }
+        // First, so that it's on disk before anyone hears of it.
+        let mut out = vec![Outgoing::Note(Note::Guest {
+            seat: seat.to_owned(),
+            name: who.name.clone(),
+            removed: true,
+        })];
+        let theirs = |client: &str| {
+            let owner = s.claimed_clients.get(client);
+            owner.is_some_and(|o| o.seat.as_deref() == Some(seat))
+        };
+        let clients: Vec<&String> = s.claimed_clients.keys().filter(|c| theirs(c)).collect();
+        let removed = json(&serde_json::json!({ "t": "removed", "clients": clients }));
+        let here = s.members.iter().filter(|m| theirs(&m.client));
+        let conns: Vec<ConnId> = here.map(|m| m.conn).collect();
+        let host = s.members.iter().find(|m| m.host).map(|m| m.conn);
+        let end = json(&serde_json::json!({ "t": "end", "reason": "removed" }));
+        out.extend(conns.iter().map(|&c| Outgoing::Send(c, end.clone())));
+        for conn in conns {
+            out.extend(self.disconnect(conn));
+            out.push(Outgoing::Close(conn));
+        }
+        out.extend(host.map(|h| Outgoing::Send(h, removed)));
+        out
     }
 
     /// One binary envelope frame from `conn` (`BINARY_MAGIC` + header len + JSON header + payload).
@@ -765,6 +879,18 @@ impl Relay {
                 out
             }
             "settled" => self.settled(conn),
+            // The app removes people through `Server::remove`, since its endpoints have to know too.
+            "remove" => match serde_json::from_str::<RemoveIn>(text) {
+                Ok(r) => {
+                    let (id, host) = self.place(conn);
+                    let seat = self.seat_of(&id, &r.client).filter(|_| host);
+                    match seat.map(str::to_owned) {
+                        Some(seat) => self.remove(&id, &seat),
+                        None => Vec::new(),
+                    }
+                }
+                Err(e) => vec![error(conn, "bad-message", &format!("Bad remove: {e}"))],
+            },
             "save" | "saved" => match serde_json::from_str::<SaveIn>(text) {
                 Ok(s) if s.sha.len() <= 64 => self.save(conn, s, tag.t == "saved"),
                 Ok(_) => vec![error(conn, "bad-message", "Bad save.")],
@@ -979,6 +1105,26 @@ impl Relay {
         }
 
         let mut out = Vec::new();
+        let client_key = hello.client_key.filter(|k| !k.is_empty());
+        let key = client_key.as_deref().map(hashed);
+        let mut seat = self.conns[&conn].seat.clone();
+        // Nobody asks to be let in here, so a copy's own key stands for its seat.
+        if self.policy == Policy::Open && !host && seat.is_none() {
+            seat.clone_from(&key);
+            if let Some(key) = key.as_ref().filter(|k| !session.seats.contains_key(*k)) {
+                out.push(session.let_in(key, &hello.name));
+            }
+        }
+        if let Some(seat) = &seat {
+            if session.seats.get(seat).is_none_or(|s| s.removed) {
+                return refuse(
+                    &mut self.conns,
+                    conn,
+                    "removed",
+                    "The person sharing removed you from this document.",
+                );
+            }
+        }
         // Once a client id has joined this session, nobody else may claim it — live or after
         // disconnect — unless they authenticate as the host (`hostKey` for a host-owned id) or
         // present the same non-empty `clientKey` that claimed it.
@@ -986,8 +1132,8 @@ impl Relay {
         if let Some(owner) = session.claimed_clients.get(&hello.client) {
             let allowed = (host && owner.host)
                 || matches!(
-                    (owner.key.as_deref(), hello.client_key.as_deref()),
-                    (Some(a), Some(b)) if !a.is_empty() && same(a, b)
+                    (&owner.key, &key),
+                    (Some(a), Some(b)) if same(a, b)
                 );
             if !allowed {
                 return refuse(
@@ -1023,17 +1169,33 @@ impl Relay {
             broadcast(session, None, &leave(&old.client), &mut out);
         }
 
+        let claims = !host
+            && session
+                .claimed_clients
+                .get(&hello.client)
+                .is_none_or(|c| c.seat != seat);
+        if claims {
+            out.push(Outgoing::Note(Note::Claim {
+                client: hello.client.clone(),
+                key: key.clone().unwrap_or_default(),
+                seat: seat.clone().unwrap_or_default(),
+            }));
+        }
         session
             .claimed_clients
             .entry(hello.client.clone())
-            .or_insert_with(|| ClaimedOwner {
+            .and_modify(|c| c.seat.clone_from(&seat))
+            .or_insert(ClaimedOwner {
                 host,
-                key: hello.client_key.filter(|k| !k.is_empty()),
+                key,
+                seat,
+                color: None,
                 last: None,
             });
 
         if host {
             session.host_client = Some(hello.client.clone());
+            session.host_client_key = client_key.unwrap_or_default();
         }
 
         // Back again: not gone any more.
@@ -1045,8 +1207,22 @@ impl Relay {
         let color = if hello.agent.is_some() && is_color(&hello.color) {
             hello.color.clone()
         } else {
-            pick_color(&session.members, &hello.color)
+            let claims = &session.claimed_clients;
+            let theirs = claims.get(&hello.client).and_then(|c| c.color.as_deref());
+            let here: Vec<&str> = session.members.iter().map(|m| m.color.as_str()).collect();
+            // Whoever could come back keeps theirs, so the host's list can tell people apart.
+            let away = claims.iter().filter(|(client, c)| {
+                let seat = c.seat.as_ref().and_then(|s| session.seats.get(s));
+                **client != hello.client && seat.is_some_and(|s| !s.removed)
+            });
+            let mut all = here.clone();
+            all.extend(away.filter_map(|(_, c)| c.color.as_deref()));
+            pick_color(&all, &here, theirs.unwrap_or(&hello.color))
         };
+        if hello.agent.is_none() {
+            let claim = session.claimed_clients.get_mut(&hello.client);
+            claim.expect("claimed above").color = Some(color.clone());
+        }
         let snapshot = session.snapshot.as_ref().expect("set above");
         // `since` is at most `session.seq`, the log's length (checked above).
         let (welcome_snapshot_raw, welcome_snapshot_text, welcome_ops) = match since {
@@ -2084,5 +2260,167 @@ mod tests {
         assert_eq!(error_code(&out, 1).as_deref(), Some("bad-message"));
         assert!(closed(&out, 1));
         assert!(!r2.has_session(S));
+    }
+
+    fn hello_as(client: &str, name: &str, agent: Option<&str>) -> String {
+        json!({
+            "t": "hello", "v": 1, "token": "tok", "client": client, "clientKey": format!("key-{client}"),
+            "name": name, "color": "#0f0", "agent": agent, "owner": agent.map(|_| name),
+        })
+        .to_string()
+    }
+
+    /// Ada shares with two people called Lee, one with an agent.
+    fn two_lees(policy: Policy) -> Relay {
+        let mut r = Relay::new(policy);
+        r.register(S, "tok", "hk");
+        join(&mut r, 1, &host_hello("host"));
+        for (seat, conn, client, agent) in [
+            ("s1", 2, "lee", None),
+            ("s1", 3, "lees", Some("claude")),
+            ("s2", 4, "other", None),
+        ] {
+            if agent.is_none() {
+                r.let_in(S, seat, "Lee");
+            }
+            r.connect_guest(conn, S, Some(seat.into()));
+            let out = r.handle(conn, &hello_as(client, "Lee", agent));
+            assert_eq!(to(&out, conn)[0]["t"], "welcome");
+        }
+        r
+    }
+
+    fn remove(client: &str) -> String {
+        json!({ "t": "remove", "client": client }).to_string()
+    }
+
+    #[test]
+    fn someone_removed_goes_with_their_agents_and_stays_away() {
+        for policy in [Policy::Registered, Policy::Open] {
+            let mut r = two_lees(policy);
+            // Only the host removes people.
+            assert!(r.handle(4, &remove("lee")).is_empty());
+            let out = r.handle(1, &remove("lee"));
+            let first = Outgoing::Note(Note::Guest {
+                seat: "s1".into(),
+                name: "Lee".into(),
+                removed: true,
+            });
+            assert_eq!(out[0], first);
+            let end = json!({ "t": "end", "reason": "removed" });
+            for conn in [2, 3] {
+                assert_eq!(to(&out, conn)[0], end);
+                assert!(out.contains(&Outgoing::Close(conn)) && !r.is_connected(conn));
+            }
+            // The other Lee only sees them go, and the host hears who it was.
+            let left = |m: &Value| m["t"] == "leave" && m["client"] != "other";
+            assert!(to(&out, 4).iter().all(left) && to(&out, 4).len() == 2);
+            let mut clients = to(&out, 1).pop().unwrap()["clients"].clone();
+            clients
+                .as_array_mut()
+                .unwrap()
+                .sort_by_key(Value::to_string);
+            assert_eq!(clients, json!(["lee", "lees"]));
+            // Nothing more of theirs counts, and removing them again does nothing.
+            let op = r#"{"t":"op","id":"a:1","base":0,"steps":[1]}"#;
+            assert!(r.handle(2, op).is_empty());
+            assert!(r.handle(1, &remove("lee")).is_empty());
+            assert!(r.remove(S, "nobody's").is_empty());
+            assert_eq!(to(&r.handle(4, op), 1)[0]["seq"], 1);
+
+            // Neither they nor an agent of theirs comes back with the seat, even when it was let
+            // through just before, nor after the host was away.
+            if policy == Policy::Open {
+                r.disconnect(1);
+                join(&mut r, 5, &host_hello("host"));
+            }
+            for (conn, client, agent) in [(6, "lee", None), (7, "new", Some("claude"))] {
+                r.connect_guest(conn, S, Some("s1".into()));
+                let out = r.handle(conn, &hello_as(client, "Lee", agent));
+                assert_eq!(to(&out, conn)[0]["code"], "removed");
+                assert_eq!(out.last(), Some(&Outgoing::Close(conn)));
+            }
+            // With a new one they're anyone else.
+            r.let_in(S, "s3", "Lee");
+            r.connect_guest(8, S, Some("s3".into()));
+            let out = r.handle(8, &hello_as("lee", "Lee", None));
+            assert_eq!(to(&out, 8)[0]["t"], "welcome");
+            assert_eq!(r.seat_of(S, "lee"), Some("s3"));
+        }
+    }
+
+    #[test]
+    fn someone_away_is_removed_too() {
+        let mut r = two_lees(Policy::Registered);
+        r.disconnect(2);
+        r.disconnect(3);
+        let out = r.handle(1, &remove("lee"));
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(to(&out, 1)[0]["t"], "removed");
+        r.connect_guest(6, S, Some("s1".into()));
+        let out = r.handle(6, &hello_as("lee", "Lee", None));
+        assert_eq!(to(&out, 6)[0]["code"], "removed");
+    }
+
+    #[test]
+    fn a_change_held_back_goes_with_whoever_is_removed() {
+        let mut r = two_lees(Policy::Registered);
+        r.handle(1, r#"{"t":"hold","on":true}"#);
+        for conn in [2, 4] {
+            let op = json!({ "t": "op", "id": format!("{conn}:1"), "base": 0, "steps": [1] });
+            r.handle(conn, &op.to_string());
+        }
+        r.handle(1, &remove("lee"));
+        let out = r.handle(1, r#"{"t":"hold","on":false}"#);
+        let taken: Vec<Value> = to(&out, 1).into_iter().filter(|m| m["t"] == "op").collect();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0]["client"], "other");
+    }
+
+    /// On a relay where nobody asks to be let in, a copy's own key is its seat.
+    #[test]
+    fn an_open_relays_guests_can_be_removed() {
+        let mut r = Relay::new(Policy::Open);
+        join(&mut r, 1, &host_hello("host"));
+        join(&mut r, 2, &hello_as("lee", "Lee", None));
+        let out = r.handle(1, &remove("lee"));
+        assert_eq!(to(&out, 2)[0]["reason"], "removed");
+        let out = join(&mut r, 3, &hello_as("lee", "Lee", None));
+        assert_eq!(to(&out, 3)[0]["code"], "removed");
+    }
+
+    /// The host's list has people who aren't here too, and tells them apart by their color.
+    #[test]
+    fn someone_away_keeps_their_color_until_theyre_removed() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h").replace("#f00", COLORS[0]));
+        let color = |r: &mut Relay, conn: ConnId, seat: &str| {
+            r.connect_guest(conn, S, Some(seat.into()));
+            let hello = hello_as(seat, "Lee", None).replace("#0f0", COLORS[1]);
+            let out = r.handle(conn, &hello);
+            to(&out, conn)[0]["color"].as_str().unwrap().to_owned()
+        };
+        // One Lee comes and goes before the next, who asks for the same color.
+        for (n, seat) in ["a", "b", "c"].into_iter().enumerate() {
+            r.let_in(S, seat, "Lee");
+            assert_eq!(color(&mut r, 10, seat), COLORS[n + 1]);
+            r.disconnect(10);
+        }
+        // They come back as they were.
+        assert_eq!(color(&mut r, 11, "b"), COLORS[2]);
+        // Someone who's removed frees theirs.
+        r.remove(S, "a");
+        r.let_in(S, "d", "Lee");
+        assert_eq!(color(&mut r, 12, "d"), COLORS[1]);
+        // With more people than colors, those who are here still differ.
+        for seat in ["e", "f", "g", "i", "j", "k"] {
+            r.let_in(S, seat, "Lee");
+            color(&mut r, 13, seat);
+            r.disconnect(13);
+        }
+        r.let_in(S, "l", "Lee");
+        let last = color(&mut r, 14, "l");
+        let here = [COLORS[0], COLORS[1], COLORS[2]];
+        assert!(COLORS.contains(&&*last) && !here.contains(&&*last));
     }
 }

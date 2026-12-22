@@ -3,7 +3,7 @@
 // loaded with the first server or file from one.
 
 import { diskDigest, getEditor, useWorkspace, type DocTab, type RecoveredDoc } from '../state/workspace'
-import { COMPACT_BYTE_LIMIT, COMPACT_OP_LIMIT, MAX_WAIT, cancelCompact, enqueueStrict, forceFullSnapshot, forget, newWalGen, onServer, opLogStart, revisions, schedule, scheduleCompact, stopped, stored, storedMeta, timers, unadoptedOldIds, updateDocMetadata, walRangeFor, walState, withStore, withWal, type WalEntry } from './recovery'
+import { committed, COMPACT_BYTE_LIMIT, COMPACT_OP_LIMIT, MAX_WAIT, cancelCompact, enqueueStrict, forceFullSnapshot, forget, newWalGen, onServer, opLogStart, revisions, schedule, scheduleCompact, stopped, stored, storedMeta, timers, unadoptedOldIds, updateDocMetadata, walRangeFor, walState, withStore, withWal, type WalEntry } from './recovery'
 import { showMessage } from './platform'
 import { isServerPath, onMachine } from './remote'
 import { dropHolds, holdGone, startHolds, syncHolds, wantHold } from './serverHolds'
@@ -11,6 +11,7 @@ import { clearKeys, dropKey, encrypt, makeKey } from './serverKeys'
 import { forgetUnsaved, unsavedDiff } from './unsaved'
 
 export { dropHolds, moveHolds } from './serverHolds'
+export { encrypt } from './serverKeys'
 
 /** At launch: `edits` are what the last run left behind. Keys and holds nothing needs any more go. */
 export async function startEdits(edits: RecoveredDoc[]) {
@@ -171,7 +172,7 @@ export async function storeServerDelta(tabId: string, path: string, base: string
   const op = editor?.takeRecoveryDelta?.() ?? null
   if (op === null) editor?.resetRecoveryJournal?.()
   try {
-    const bytes = editor ? await editor.getBytes() : raw
+    const bytes = editor ? await committed(editor) : raw
     if (!bytes) return
     const delta = await unsavedDiff(path, base, bytes)
     const title = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title

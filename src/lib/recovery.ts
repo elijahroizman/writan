@@ -28,7 +28,7 @@
 import { whenReady } from './analytics/documents'
 import * as platform from './platform'
 import type { DocTab, RecoveredDoc } from '../state/workspace'
-import { autosaveHooks, diskDigest, getEditor, recoveryHooks, saveNear, useWorkspace } from '../state/workspace'
+import { autosaveHooks, collabHooks, diskDigest, getEditor, recoveryHooks, saveNear, useWorkspace } from '../state/workspace'
 import { useServersOn } from '../state/servers'
 import { isServerPath } from './remote'
 
@@ -225,8 +225,11 @@ export function scheduleCompact(tabId: string) {
   compactTimers.set(tabId, handle)
 }
 
+/** Tabs no copy is made of for now (`leaveOut` in recoveryQuit.ts). */
+export const leftOut = new Set<string>()
+
 export function schedule(tabId: string, wait = DELAY, asRecovered = false) {
-  if (stopped()) return
+  if (stopped() || leftOut.has(tabId)) return
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   const editor = getEditor(tabId)
   // Op-log deltas are <1 ms regardless of document size; only full-snapshot editors need longer backoff.
@@ -270,6 +273,7 @@ export function forget(tabId: string) {
   const row = onServer.get(tabId)
   onServer.delete(tabId)
   opLogStart.delete(tabId)
+  entries.delete(tabId)
   // If the tab became clean (saved or undone back to disk), reset its journal to match disk.
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   if (tab && !tab.dirty) getEditor(tabId)?.resetRecoveryJournal?.()
@@ -321,6 +325,11 @@ function retryWhole(tabId: string) {
   schedule(tabId, movedToServer(tabId) ? 0 : MAX_WAIT)
 }
 
+type Editor = NonNullable<ReturnType<typeof getEditor>>
+/** Whether what's in the document can't be read right now without cutting short what the person is doing. */
+const holdsUp = (editor: Editor) => !!editor.busy?.() && !editor.committedBytes
+export const committed = (editor: Editor) => editor.committedBytes?.() ?? editor.getBytes()
+
 async function writeFullSnapshot(
   tabId: string,
   editor: ReturnType<typeof getEditor>,
@@ -335,7 +344,7 @@ async function writeFullSnapshot(
   if (supportsWal) forceFullSnapshot.add(tabId)
   let bytes: Uint8Array | null
   try {
-    bytes = editor ? await editor.getBytes() : tabBytes
+    bytes = editor ? await committed(editor) : tabBytes
   } catch {
     return schedule(tabId, MAX_WAIT)
   }
@@ -354,6 +363,7 @@ async function writeFullSnapshot(
     base,
     index,
     savedAt: Date.now(),
+    ...(collabHooks.keeper(tabId) !== null ? { guest: true } : {}),
     ...(gen ? { walGen: gen } : {}),
   }
   const staleOldId = unadoptedOldIds.get(tabId)
@@ -402,7 +412,7 @@ async function compact(tabId: string) {
   if (!st || st.count === 0) return
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   const editor = getEditor(tabId)
-  if (!tab?.dirty || !editor || editor.busy?.()) return
+  if (!tab?.dirty || !editor || holdsUp(editor)) return
   inFlightTabs.add(tabId)
   try {
     const row = onServer.get(tabId)
@@ -428,6 +438,7 @@ async function store(tabId: string, asRecovered = false) {
   inFlightTabs.add(tabId)
   try {
     await storeLocked(tabId, asRecovered)
+    await storeEntry(tabId)
   } finally {
     inFlightTabs.delete(tabId)
     const again = rescheduleAfterFlight.get(tabId)
@@ -435,6 +446,38 @@ async function store(tabId: string, asRecovered = false) {
       rescheduleAfterFlight.delete(tabId)
       schedule(tabId, 0, again)
     }
+  }
+}
+
+/** What's stored of each tab's open entry, after the `walGen` of the copy it's beside. */
+const entries = new Map<string, string>()
+
+/**
+ * Keeps what's still being typed in a cell beside the tab's copy: one small record in slot 0 of the
+ * op-log, written over each time, that goes when the copy does. It's never put in the document.
+ */
+async function storeEntry(tabId: string) {
+  const editor = getEditor(tabId)
+  const gen = walState.get(tabId)?.gen
+  if (!editor?.openEntry || !gen || !stored.has(tabId) || useWorkspace.getState().tabs.find((t) => t.id === tabId)?.recovered === 'part') return
+  const entry = editor.openEntry()
+  const now = entry ? gen + entry : undefined
+  if (entries.get(tabId) === now) return
+  const row = onServer.get(tabId)
+  try {
+    const op = entry && row ? await (await forServers()).encrypt(row.key, entry) : entry
+    await enqueueStrict(() =>
+      withWal('readwrite', (s) => {
+        // Saved, moved or copied anew meanwhile: the next time round is for that.
+        if (stopped() || walState.get(tabId)?.gen !== gen || (!row && movedToServer(tabId))) return
+        if (op) s.put({ docId: tabId, seq: 0, gen, op } satisfies WalEntry)
+        else s.delete([tabId, 0])
+      }),
+    )
+    if (now) entries.set(tabId, now)
+    else entries.delete(tabId)
+  } catch {
+    // Tried again with the next change.
   }
 }
 
@@ -447,8 +490,7 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
   const editor = useRawRecovered ? undefined : getEditor(tabId)
   // Recovered changes not yet replayed into an editor: the tab's bytes alone would drop them.
   if (!editor && tab.recoveryOps?.length) return
-  // Reading the bytes would cut short what the user is typing (a cell, a PDF form field).
-  if (editor?.busy?.()) return schedule(tabId)
+  if (editor && holdsUp(editor)) return schedule(tabId)
   const onAServer: boolean = isServerPath(tab.path)
   if (onAServer) return (await forServers()).storeServerEdits(tab as DocTab & { path: string }, editor)
   // A picture out of a server's document, or a copy made from its file that isn't a file yet: all
@@ -627,7 +669,8 @@ async function load(): Promise<RecoveredDoc[]> {
         const entries = opsByDoc.get(d.id)?.filter((e) => (d.walGen ? e.gen === d.walGen : !e.gen))
         if (!entries?.length) return d
         entries.sort((a, b) => a.seq - b.seq)
-        return { ...d, ops: entries.map((e) => e.op) }
+        const entry = entries[0].seq === 0 ? entries.shift()!.op : undefined
+        return { ...d, ops: entries.map((e) => e.op), entry }
       })
     for (const doc of valid) loaded.set(doc.id, doc)
     return valid
@@ -650,7 +693,8 @@ function adopt(pairs: [string, string][]) {
     if (!doc) return []
     const tab = tabs.find((t) => t.id === tabId)
     const index = tab ? tabs.indexOf(tab) : doc.index
-    const { ops, ...baseDoc } = doc
+    // Its title says it's a copy by now.
+    const { ops, entry, guest: _guest, ...baseDoc } = doc
     const gen = baseDoc.walGen ?? (WAL_KINDS.has(doc.kind) ? newWalGen() : undefined)
     const nextDoc: RecoveredDoc = {
       ...baseDoc,
@@ -662,7 +706,9 @@ function adopt(pairs: [string, string][]) {
     }
     inFlightTabs.add(tabId)
     if (doc.server) void forServers().then((m) => m.moveHolds(oldId, tabId))
-    return [{ oldId, doc: nextDoc, gen, ops: ops ?? [] }]
+    // Not known to be what's there: what the editor says next is written.
+    if (entry) entries.set(tabId, '')
+    return [{ oldId, doc: nextDoc, gen, ops: ops ?? [], entry }]
   })
   if (!moves.length) return
   const durability = moves.some(({ doc }) => doc.server) ? 'strict' : 'relaxed'
@@ -671,9 +717,10 @@ function adopt(pairs: [string, string][]) {
       await enqueueStrict(async () => {
         // 1. Copy WAL ops under each new tabId first (oldId's docs and ops remain untouched).
         await withWal('readwrite', (s) => {
-          for (const { doc, gen, ops } of moves) {
-            if (!ops.length) continue
+          for (const { doc, gen, ops, entry } of moves) {
+            if (!ops.length && !entry) continue
             s.delete(walRangeFor(doc.id))
+            if (entry) s.put({ docId: doc.id, seq: 0, gen, op: entry } satisfies WalEntry)
             for (let i = 0; i < ops.length; i++) {
               s.put({ docId: doc.id, seq: i + 1, gen, op: ops[i] } satisfies WalEntry)
             }
