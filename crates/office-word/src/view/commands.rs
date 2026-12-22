@@ -2186,7 +2186,6 @@ impl WordView {
                 let width = t.columns.get(col).copied().unwrap_or(Emu::from_inches(1.0));
                 let room = self.table_room(&path, &t);
                 t.columns.insert(at.min(t.columns.len()), width);
-                fit_columns(&mut t, room);
                 // Inside a cell spanning across, the new column is covered in every row the cell
                 // spans, and its span grows. Owners are those of the table before the insert.
                 let before = t.clone();
@@ -2206,6 +2205,7 @@ impl WordView {
                         t.rows[r].cells.insert(pos, empty_cell(mark));
                     }
                 }
+                fit_columns(&mut t, room);
                 caret = (row, at);
             }
             TableOp::DeleteColumn => {
@@ -2985,13 +2985,16 @@ fn fit_columns(t: &mut Table, room: Emu) {
     let total: i64 = t.columns.iter().map(|c| c.0).sum();
     if total > room.0 {
         t.columns.iter_mut().for_each(|c| c.0 = (c.0 as f64 * room.0 as f64 / total as f64) as i64);
-        for (c, cell) in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut().enumerate()) {
-            let Some(mut tc) = cell.origin.get().cloned() else { continue };
-            let width: i64 = t.columns.iter().skip(c).take(cell.col_span.max(1) as usize).map(|w| w.twips()).sum();
+        for (r, c) in (0..t.rows.len()).flat_map(|r| (0..t.rows[r].cells.len()).map(move |c| (r, c))).collect::<Vec<_>>() {
+            let Some(mut tc) = t.rows[r].cells[c].origin.get().cloned() else { continue };
+            // One merged with the cell above is as wide as that one.
+            let (or, oc) = t.owner(r, c).unwrap_or((r, c));
+            let span = t.rows[or].cells[oc].col_span.max(1) as usize;
+            let width: i64 = t.columns.iter().skip(c).take(span).map(|w| w.twips()).sum();
             let Some(tcw) = tc.child_mut(ns::W, "tcPr").and_then(|p| p.child_mut(ns::W, "tcW")) else { continue };
             if tcw.attr_ns(ns::W, "type") == Some("dxa") {
                 tcw.set_attr(ns::W, "w", width.to_string());
-                cell.origin = Origin::new(tc);
+                t.rows[r].cells[c].origin = Origin::new(tc);
             }
         }
     }

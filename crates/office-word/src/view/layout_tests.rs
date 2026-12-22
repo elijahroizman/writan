@@ -742,6 +742,46 @@ fn lines_in_a_content_control_are_numbered_too() {
 }
 
 #[test]
+fn inserting_a_column_saves_each_cell_as_wide_as_its_columns() {
+    use office_engine::pos::{Path, Pos};
+    // Columns of different widths. The first two cells of the first row are merged, on into the
+    // second row.
+    let cell = |w: u32, span: &str, merge: &str| {
+        format!(r#"<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/>{span}{merge}</w:tcPr>{}</w:tc>"#, para("Cell"))
+    };
+    let two = r#"<w:gridSpan w:val="2"/>"#;
+    let rows = [
+        cell(5000, two, r#"<w:vMerge w:val="restart"/>"#) + &cell(4360, "", ""),
+        cell(5000, two, "<w:vMerge/>") + &cell(4360, "", ""),
+        cell(2000, "", "") + &cell(3000, "", "") + &cell(4360, "", ""),
+    ];
+    let rows: String = rows.iter().map(|r| format!("<w:tr>{r}</w:tr>")).collect();
+    let grid: String = [2000, 3000, 4360].iter().map(|w| format!(r#"<w:gridCol w:w="{w}"/>"#)).collect();
+    let body = format!("<w:tbl><w:tblPr/><w:tblGrid>{grid}</w:tblGrid>{rows}</w:tbl>") + &para("After");
+    for (col, right) in [(0, true), (0, false), (1, true), (2, true)] {
+        let (mut v, mut host) = laid_out(&markup(&body, Some(LETTER)));
+        v.set_selection(Selection::caret(Pos::new(Path(vec![0, 2, col, 0]), 0)));
+        v.table_op(TableOp::InsertColumn { right });
+        v.layout(&mut host);
+        let saved = saved_document(&mut v);
+        let number = |s: &str, of: &str| -> Option<i64> { s.split(of).nth(1)?.split('"').nth(1)?.parse().ok() };
+        let grid: Vec<i64> = saved.split("<w:gridCol").skip(1).filter_map(|s| number(s, "w:w=")).collect();
+        assert!(grid.len() == 4 && grid.iter().sum::<i64>() <= 9362, "{grid:?}");
+        for row in saved.split("<w:tr>").skip(1) {
+            let mut at = 0;
+            for tc in row.split("<w:tc>").skip(1) {
+                let pr = tc.split("</w:tcPr>").next().unwrap();
+                let span = number(pr, "<w:gridSpan").unwrap_or(1) as usize;
+                let (says, is) = (number(pr, "w:w=").unwrap(), grid[at..at + span].iter().sum::<i64>());
+                assert!((says - is).abs() <= 2, "after {col}, right {right}: {says} for {is} in {row}");
+                at += span;
+            }
+            assert_eq!(at, 4);
+        }
+    }
+}
+
+#[test]
 fn inserting_columns_keeps_a_table_as_wide_as_it_can_be() {
     use office_engine::pos::{Path, Pos};
     // One that fits the text goes on fitting it; one that sticks out doesn't stick out further.
@@ -758,15 +798,6 @@ fn inserting_columns_keeps_a_table_as_wide_as_it_can_be() {
             last = now;
         }
         assert_eq!(body_table(&v, 0).cols.len(), 9);
-        // The file says the same of each cell as of its column.
-        let saved = saved_document(&mut v);
-        let said = |tag: &str| -> Vec<i64> {
-            let tag = format!("<w:{tag} ");
-            let widths = saved.split(&tag).skip(1);
-            widths.map(|s| s.split("w:w=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap()).collect()
-        };
-        let (grid, cells) = (said("gridCol"), said("tcW"));
-        assert!(grid.len() == 8 && grid.iter().zip(&cells).all(|(g, c)| (g - c).abs() <= 1), "{grid:?} {cells:?}");
     }
 }
 
