@@ -639,10 +639,12 @@ name = "collab-relay"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "crc32fast",
  "futures-util",
  "getrandom 0.4.4",
  "httparse",
  "iroh",
+ "libc",
  "serde",
  "serde_json",
  "sha2",
@@ -650,6 +652,7 @@ dependencies = [
  "tokio-tungstenite",
  "tungstenite",
  "ureq",
+ "windows",
  "writan-server",
 ]
 
