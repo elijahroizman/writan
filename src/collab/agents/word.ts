@@ -1002,7 +1002,7 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
       if (p.path.length !== 1) throw new ToolError(`Paragraph ${n} is in a table. A page break goes before the table: give the paragraph above it, or put one there first.`)
       select(e, [p.path, 0])
       e.run({ cmd: 'pageBreak' })
-      return { text: `Paragraph ${n} starts a new page, page ${e.state.page.current}.` }
+      return { text: `It starts page ${e.state.page.current}, and is paragraph ${n + 1} now: the break is a paragraph of its own before it.`, after: afterParas(e, n, n + 1, history) }
     }
     case 'set_header_footer': {
       const which = need(str(args, 'which'), 'which: header or footer')
