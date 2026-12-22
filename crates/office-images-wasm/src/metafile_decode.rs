@@ -244,7 +244,8 @@ fn leaves_out((res, _): &Played) -> bool {
 }
 
 /// Whether the ordinary records draw something `metafile-emf` passes over: filled and inverted
-/// regions, copied, masked and blended bitmaps, gradients, small text, and bitmap brushes.
+/// regions, copied, masked and blended bitmaps, gradients, small text and text in batches, angle
+/// arcs, mixed lines and curves, and bitmap brushes.
 fn has_unplayed(data: &[u8]) -> bool {
     const LEAVE_AS_IS: u32 = 0x00aa_0029;
     emf_records(data).any(|r| {
@@ -252,7 +253,7 @@ fn has_unplayed(data: &[u8]) -> bool {
         match u32_at(record, 0) {
             // Office ends a drawing with a BitBlt that changes nothing.
             Some(EMR_BITBLT) => u32_at(record, 40) != Some(LEAVE_AS_IS),
-            Some(kind) => matches!(kind, 53 | 71..=74 | 77..=80 | 93 | 94 | 108 | 114 | 116 | 118),
+            Some(kind) => matches!(kind, 41 | 53 | 56 | 71..=74 | 77..=80 | 92..=94 | 96 | 97 | 108 | 114 | 116 | 118),
             None => false,
         }
     })
