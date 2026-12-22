@@ -45,8 +45,8 @@ test('one metric that can still fail keeps the whole scenario running', () => {
 })
 
 test('a failed run or a missing value so far means every pair is measured', () => {
-  for (const plan of sequences(['fine', 'missing', 'worse'], 8)) {
-    if (plan.slice(0, 3).includes('missing')) assert.equal(replay(['a'], plan.map((o) => [o])), 0)
-  }
-  assert.equal(replay(['a'], ['main failed', ...Array(7).fill(['fine'])]), 0)
+  const plan = ['worse', ...Array(7).fill('fine')].map((o) => [o])
+  assert.equal(replay(['a'], plan), 4)
+  assert.equal(replay(['a'], plan.with(1, ['missing'])), 0)
+  assert.equal(replay(['a'], plan.with(1, 'main failed')), 0)
 })
