@@ -15,6 +15,7 @@ pub(crate) mod notes;
 mod paginate;
 pub mod resolve;
 mod state;
+mod style_ref;
 mod toc;
 mod track;
 
@@ -1403,7 +1404,7 @@ impl WordView {
             story: blocks,
             labels: &labels,
             label_prefix: &[],
-            fields: Some(PageFields { page: 1, pages: 1, format: "decimal" }),
+            fields: Some(PageFields { page: 1, pages: 1, section_pages: 1, format: "decimal", styles: &[] }),
             note: None,
             specs,
         };
@@ -1433,7 +1434,7 @@ impl WordView {
         let p = self.pages.get(page)?;
         let width = emu_px(self.sections[p.section].section.text_width()).max(24.0);
         let (number, format) = self.page_shown(page);
-        let fields = PageFields { page: number, pages: self.pages.len() as u32, format };
+        let section = p.section;
         let key = (story, width.to_bits());
         let tick = self.story_cache.next_tick();
         if let Some(entry) = self.story_cache.headers.get_mut(&key) {
@@ -1442,6 +1443,14 @@ impl WordView {
                 return Some(flow.clone());
             }
         }
+        let style_refs = self.style_refs(story, page);
+        let fields = PageFields {
+            page: number,
+            pages: self.pages.len() as u32,
+            section_pages: self.pages.iter().filter(|p| p.section == section).count() as u32,
+            format,
+            styles: &style_refs,
+        };
         let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
         let blocks = word(doc)?.headers.get(story)?.blocks.as_slice();
         let dynamic = blocks_have_page_fields(blocks);
