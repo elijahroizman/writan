@@ -164,6 +164,50 @@ try {
   fresh = (await settled(saves, (all) => all.length === before + 4)).slice(before)
   check('and the next save is noted as well', fresh.map((r) => r.r).join() === 'save,saved,save,saved', fresh.map((r) => r.r).join())
 
+  // Someone else changed the file. Whichever answer is given, only a write to it is noted, with
+  // what it replaces.
+  const changeOutside = () =>
+    a.page.evaluate(async () => {
+      const { useWorkspace, getEditor } = window.__workspace
+      const { activeId, tabs } = useWorkspace.getState()
+      const { path } = tabs.find((t) => t.id === activeId)
+      const mine = window.__docxEditor
+      useWorkspace.getState().newDocument('docx')
+      const other = useWorkspace.getState().activeId
+      while (!getEditor(other)) await new Promise((r) => setTimeout(r, 20))
+      await useWorkspace.getState().save(other, { to: path })
+      const hash = await crypto.subtle.digest('SHA-256', await getEditor(other).getBytes())
+      await useWorkspace.getState().closeTab(other)
+      useWorkspace.getState().activate(activeId)
+      window.__docxEditor = mine
+      return { path, sha: [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('') }
+    })
+  const conflict = a.page.getByRole('button', { name: 'Keep both' })
+  const own = await changeOutside()
+  await typeAsHost('Mine. ')
+  before = saves().length
+  let saved = save(a.page)
+  await conflict.waitFor()
+  await a.page.waitForTimeout(200)
+  check('nothing is noted while it isn’t decided where a save goes', saves().length === before, JSON.stringify(saves().slice(before)))
+  await a.page.getByRole('button', { name: 'Replace', exact: true }).click()
+  await saved
+  fresh = (await settled(saves, (all) => all.length === before + 2)).slice(before)
+  check('replacing it is noted, with what it replaced', fresh.map((r) => r.r).join() === 'save,saved' && fresh[0].old === own.sha, JSON.stringify([fresh, own.sha]))
+  await changeOutside()
+  await typeAsHost('Both. ')
+  before = saves().length
+  saved = save(a.page)
+  await conflict.click()
+  await saved
+  await a.page.waitForTimeout(200)
+  check('keeping both isn’t noted', saves().length === before, JSON.stringify(saves().slice(before)))
+  // Back over the first file.
+  await typeAsHost('Back. ')
+  await a.page.evaluate((to) => window.__workspace.useWorkspace.getState().save(undefined, { to }), own.path)
+  fresh = (await settled(saves, (all) => all.length === before + 2)).slice(before)
+  check('saving over the first file again is noted, without another file’s digest', fresh.map((r) => r.r).join() === 'save,saved' && !fresh[0].old, JSON.stringify(fresh))
+
   // Another file isn't the one the session's file is about.
   before = saves().length
   const elsewhere = await a.page.evaluate(async () => {

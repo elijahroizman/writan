@@ -1377,16 +1377,16 @@ collabHooks.beforeSaving = beforeSaving
  *
  * Call this at the moment the bytes are taken, since it says how many changes they have. Null when
  * there's nothing to note: another file is written, or the bytes have a change the relay hasn't
- * taken, which the session's file couldn't name. Otherwise call the result with the bytes before
- * writing them, and what that gives once they're written.
+ * taken, which the session's file couldn't name. Otherwise call the result right before each write,
+ * with the bytes and the digest of what they replace, and what that gives once they're written.
  */
-function saving(tabId: string, path: string): ((bytes: Uint8Array) => Promise<() => void>) | null {
+function saving(tabId: string, path: string): ((bytes: Uint8Array, old: string | null) => Promise<() => void>) | null {
   const link = links.get(tabId)
   if (link?.role !== 'host' || !link.live || link.path !== path) return null
   if (!link.engine || link.engine.doc.collabPending()) return null
   const seq = link.seq
-  return async (bytes) => {
-    const [sha, old] = [await digest(bytes), await diskDigest(tabId)]
+  return async (bytes, old) => {
+    const sha = await digest(bytes)
     const id = ++link.saves
     const send = (msg: Record<string, unknown>) => link.transport?.send(JSON.stringify({ ...msg, seq, sha }))
     await new Promise<void>((resolve) => {

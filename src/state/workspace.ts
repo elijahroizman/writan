@@ -370,6 +370,9 @@ async function withSaveLock<T>(path: string, save: () => Promise<T>): Promise<T>
 type SaveOptions = { history: boolean; label?: string; quiet?: boolean }
 /** Where a save went, and its digest when the app gave one. */
 type Saved = { path: string; digest: string | undefined }
+/** Notes that a shared document's file is about to be replaced, and what by and what's there now
+ * (its digest, if known). Gives what to call once it has been (`collabHooks.saving`). */
+type NoteSave = (bytes: Uint8Array, old: string | null) => Promise<() => void>
 
 /** The tab each tab's Compare opened, so comparing again reuses it. */
 const compareTabs = new Map<string, string>()
@@ -386,13 +389,18 @@ function splitName(path: string) {
  * Save a tab over its own file, unless something else changed it since the tab read it. Then ask
  * what to do (or, when `quiet`, throw `SaveConflict`). Null when nothing was saved.
  */
-async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: SaveOptions): Promise<Saved | null> {
+async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: SaveOptions, note?: NoteSave | null): Promise<Saved | null> {
   const write = async (guard: platform.WriteGuard) => {
-    // The browser and the tests' bridge don't check the digest themselves.
-    if (guard.expectedSha256 && !(await platform.supportsCasWrite()) && (await currentDigest(path)) !== guard.expectedSha256) {
+    // The browser and the tests' bridge don't check the digest themselves. And a save is only
+    // noted when it's sure to be written here: what's there may first need a question.
+    const check = note || !(await platform.supportsCasWrite())
+    if ((guard.expectedSha256 && check && (await currentDigest(path)) !== guard.expectedSha256) || (guard.noClobber && note && (await platform.pathExists(path)))) {
       throw new platform.SaveConflict()
     }
-    return platform.writeFile(path, bytes, { hold: true, history: opts.history, label: opts.label, ...guard })
+    const written = await note?.(bytes, guard.expectedSha256 ?? null)
+    const digest = await platform.writeFile(path, bytes, { hold: true, history: opts.history, label: opts.label, ...guard })
+    written?.()
+    return digest
   }
   let guard: platform.WriteGuard = { expectedSha256: (await diskDigest(tab.id)) ?? undefined }
   let asked = false
@@ -409,7 +417,10 @@ async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: Save
     }
     const now = await currentDigest(path)
     // Already what this save would write.
-    if (now && now === (await digest(bytes))) return { path, digest: now }
+    if (now && now === (await digest(bytes))) {
+      ;(await note?.(bytes, now))?.()
+      return { path, digest: now }
+    }
     // An earlier save of this tab's own, or a file that was touched but not changed.
     if (now && (unconfirmed.get(tab.id)?.has(now) || (now === guard.expectedSha256 && touched++ < 3))) {
       guard = { ...guard, expectedSha256: now }
@@ -527,9 +538,9 @@ export const collabHooks = {
   collect: async (_tabId: string): Promise<() => void> => () => {},
   /** Such a tab is about to be saved: waits a moment for what was done here to be shared. */
   beforeSaving: async (_tabId: string): Promise<void> => {},
-  /** The bytes to save over such a tab's file were taken just now: what to call with them before
-   * they're written, which gives what to call once they are. Null when there's nothing to note. */
-  saving: (_tabId: string, _path: string): ((bytes: Uint8Array) => Promise<() => void>) | null => null,
+  /** The bytes to save over such a tab's file were taken just now: how to note each time they're
+   * written there. Null when there's nothing to note. */
+  saving: (_tabId: string, _path: string): NoteSave | null => null,
   /** Whether this tab shares its document with others, who'd lose it if the tab loaded other bytes. */
   hosting: (_tabId: string): boolean => false,
 }
@@ -1238,22 +1249,22 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             const taking = editor.getBytes()
             const note = collabHooks.saving(tab.id, savePath)
             const bytes = await taking
-            const written = await note?.(bytes)
             const how: SaveOptions = { history: useSettings.getState().history, label: opts?.label, quiet: opts?.quiet }
             let saved: Saved | null
             if (savePath === tab.path && disk.has(tab.id)) {
-              saved = await saveOver(tab, savePath, bytes, how)
+              saved = await saveOver(tab, savePath, bytes, how, note)
               if (!saved) return false
             } else {
               if (normalizedPpt && savePath !== tab.path && (await platform.pathExists(savePath))) {
                 const ok = await platform.confirmDialog(`“${platform.basename(savePath)}” already exists. Saving replaces it.`, { title: 'Replace file?', okLabel: 'Replace', danger: true })
                 if (!ok) return false
               }
+              // Back over the file a shared document had, after a Save As. What's in it isn't known.
+              const written = await note?.(bytes, null)
               saved = { path: savePath, digest: await platform.writeFile(savePath, bytes, { hold: true, history: how.history, label: how.label }) }
+              written?.()
             }
             const { path: savedPath, digest: writtenDigest } = saved
-            // Keep Both wrote another file.
-            if (savedPath === savePath) written?.()
             unconfirmed.delete(tab.id)
             if (typeof writtenDigest === 'string' && writtenDigest.length === 64) rememberDigest(tab.id, writtenDigest)
             else await remember(tab.id, bytes, true)
