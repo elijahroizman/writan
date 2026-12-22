@@ -278,11 +278,12 @@ pub fn auto_number(n: u32, scheme: &str) -> String {
 pub struct Paint<'a> {
     pub doc: &'a Document,
     colors: crate::SlideColorMap<'a>,
+    fonts: Option<&'a office_core::drawing::Theme>,
 }
 
 impl<'a> Paint<'a> {
     pub fn new(doc: &'a Document, slide: &'a Slide) -> Self {
-        Self { doc, colors: crate::SlideColorMap::new(doc, slide) }
+        Self { doc, colors: crate::SlideColorMap::new(doc, slide), fonts: doc.theme.as_ref() }
     }
 
     pub(crate) fn with_templates(
@@ -291,7 +292,15 @@ impl<'a> Paint<'a> {
         layout: Option<&'a crate::Template>,
         master: Option<&'a crate::Template>,
     ) -> Self {
-        Self { doc, colors: crate::SlideColorMap::with_templates(doc, slide, layout, master) }
+        Self { doc, colors: crate::SlideColorMap::with_templates(doc, slide, layout, master), fonts: doc.theme.as_ref() }
+    }
+
+    /// The same slide with another theme's colors and fonts.
+    pub(crate) fn on_theme<'b>(&self, theme: &'b office_core::drawing::Theme) -> Paint<'b>
+    where
+        'a: 'b,
+    {
+        Paint { doc: self.doc, colors: self.colors.on_theme(theme), fonts: Some(theme) }
     }
 
     pub(super) fn color_maps(&self) -> impl std::hash::Hash + '_ {
@@ -312,7 +321,7 @@ impl<'a> Paint<'a> {
 
     /// The theme's minor (body) font: what text without a font is in.
     pub fn body_font(&self) -> String {
-        self.doc.theme.as_ref().map(|t| t.fonts.minor.latin.clone()).filter(|f| !f.is_empty()).unwrap_or_else(|| "Calibri".into())
+        self.fonts.map(|t| t.fonts.minor.latin.clone()).filter(|f| !f.is_empty()).unwrap_or_else(|| "Calibri".into())
     }
 }
 
