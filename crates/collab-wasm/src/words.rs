@@ -144,6 +144,7 @@ pub fn refusal(error: &str) -> &'static str {
         "expired" => "That code has expired. Ask for a new one.",
         "no-seat" => "The person sharing doesn't know this copy any more. Join with a new code.",
         "removed" => "The person sharing removed you from this document.",
+        "paused" => "The person sharing doesn't have this document open right now.",
         "version" => "You and the person sharing have different versions of Writan, which can't edit together.",
         "busy" => "Too many people are waiting to join. Try again in a minute.",
         "tries" => "Joining is paused for a few minutes, because several tries weren't let in. Try again then.",
