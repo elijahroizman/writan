@@ -421,12 +421,14 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   // ── Everything that changes the document goes through here, one at a time.
   const queue = useRef(Promise.resolve())
+  /** The last edit's work without its drawing: once it's done, the edit counts and is in the recovery journal. */
+  const applied = useRef(Promise.resolve())
   const [busy, setBusy] = useState(false)
   const run = useCallback((fn: () => Promise<void>) => {
     inFlightOpsRef.current++
     // It counts as a change from now, so closing the tab asks about it.
     markDirty(tab.id, true)
-    const next = queue.current.then(async () => {
+    const done = queue.current.then(async () => {
       setBusy(true)
       try {
         await fn()
@@ -437,9 +439,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         setBusy(false)
         refreshDirty()
       }
-      // The next edit, and a save, wait for this one's drawing.
+    })
+    // The next edit, and a save, wait for this one's drawing.
+    const next = done.then(async () => {
       await storeRef.current?.engine.drawing
     })
+    applied.current = done
     queue.current = next
     return next
   }, [markDirty, refreshDirty, tab.id])
@@ -1329,12 +1334,15 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   }, [store, awake, layoutSig, ocrLangs, ocrKick])
 
   // ── Shell integration
-  /** Finish a drawing or an entry that's still being made, and wait for it to reach the engine. */
+  /**
+   * Finish a drawing or an entry that's still being made, and wait for it to reach the engine. Not
+   * for the drawing of its text, whose font may still be loading: a save waits for that.
+   */
   const commitPending = async () => {
     commitInk()
     const focus = document.activeElement as HTMLElement | null
     if (stageRef.current?.contains(focus)) focus?.blur()
-    await queue.current
+    await applied.current
   }
   const saveBytes = async () => {
     // Rewriting an unchanged PDF breaks digital signatures and can alter unsupported content.
