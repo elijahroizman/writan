@@ -16,6 +16,7 @@ pub struct TextStyle {
     /// The font text is measured in: for superscript and subscript, already the smaller size.
     pub font: Font,
     pub color: Rgba,
+    /// Painted under all the text around it (`display::paint_flow`), so not part of [`PaintStyle`].
     pub highlight: Option<Rgba>,
     /// A box drawn around the text (Word's `w:bdr`).
     pub frame: Option<Box<BorderLine>>,
@@ -118,7 +119,6 @@ impl TextStyle {
             font: self.font.css(),
             color: self.color.css(),
             decoration,
-            background: self.highlight.map(|h| h.css()),
             small_caps: self.small_caps && !self.caps,
             shift: (self.baseline_shift() * 100.0).round() / 100.0,
             letter_spacing: self.letter_spacing,
@@ -134,8 +134,6 @@ pub struct PaintStyle {
     pub color: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decoration: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub background: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub small_caps: bool,
     /// Baseline shift in pixels, up positive.

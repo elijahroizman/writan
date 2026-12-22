@@ -101,7 +101,7 @@ fn word_pages_and_transformed_safe_links() {
         ],
         json!([
             {"font":"bold italic 14.67px \"Calibri\", \"Carlito\", sans-serif","color":"#123","ascent":8,"descent":2},
-            {"font":"16px Calibri","color":"#222", "smallCaps":true,"shift":2,"decoration":"underline wavy", "background":"yellow"},
+            {"font":"16px Calibri","color":"#222", "smallCaps":true,"shift":2,"decoration":"underline wavy"},
             {"font":"12px Calibri","color":"black","decoration":"line-through underline dashed"},
             {"font":"12px Calibri","color":"black","decoration":"underline dotted"},
         ]),

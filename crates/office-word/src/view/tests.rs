@@ -905,7 +905,11 @@ fn paragraph_and_text_shading_and_borders_as_word_draws_them() {
     assert!((title.0 - x - 1.92).abs() < 0.02 && *y < title.1 && y + h > title.1);
     assert!((y - across[1].1 - 10.5).abs() < 0.02, "the space after the box is outside it: {y} {}", across[1].1);
     // Text's own shading and box.
-    assert_eq!(v.new_styles()[note.3 as usize].background.as_deref(), Some("#ffe599"));
+    let shade = items.iter().find_map(|i| match i {
+        Item::Rect { x, w, fill: Some(f), .. } if f == "#ffe599" => Some((*x, *w)),
+        _ => None,
+    });
+    assert_eq!(shade, Some((note.0, note.2)));
     let red: Vec<_> = items.iter().filter(|i| matches!(i, Item::Line { color, .. } if color == "#ff0000")).collect();
     assert_eq!(red.len(), 4);
     assert_eq!(saved_body(&mut v).matches("w:pBdr>").count(), 4);

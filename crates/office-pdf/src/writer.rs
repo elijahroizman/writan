@@ -435,9 +435,6 @@ impl<'a> Engine<'a> {
         if let Some(clip) = clip {
             clip_rect(&mut drawing.content, clip);
         }
-        if !invisible {
-            self.draw_rect(drawing, rect, style.background.as_deref())?;
-        }
         if invisible || color.alpha() > 0. {
             if !invisible {
                 if cell.is_some() && color.alpha() == 1. && style.decoration.is_none() {
