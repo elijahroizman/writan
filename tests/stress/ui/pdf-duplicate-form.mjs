@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { init as initPdfium } from '@embedpdf/pdfium'
 import { makePdf, mark, marksIn } from '../gen/comments-pdf.mjs'
 import { launch, start, open, done, TMP } from './harness.mjs'
 
@@ -70,6 +71,21 @@ const ghost = makePdf([
   widget(700, '/FT /Tx /T (Name_2) /V (on no page) /DA (/H 12 Tf 0 g)'),
 ])
 const plain = makePdf(['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>'])
+/** The page's text is in a font only the page tree names, in an object of its own or in place. */
+const inherits = (own) => {
+  const text = 'BT /T 40 Tf 72 300 Td (MMMMMM) Tj ET'
+  return makePdf([
+    '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DR << /Font << /H 7 0 R >> >> /DA (/H 12 Tf 0 g) >> >>',
+    `<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources ${own ? '8 0 R' : '<< /Font << /T 7 0 R >> >>'} >>`,
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [6 0 R 9 0 R] >>',
+    `<< /Length ${text.length} >>\nstream\n${text}\nendstream`,
+    '<< /FT /Tx /T (Apart) /DA (/H 12 Tf 0 g) /Kids [6 0 R] >>',
+    widget(700, '/Parent 5 0 R'),
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold >>',
+    '<< /Font << /T 7 0 R >> >>',
+    mark('Highlight', [72, 500, 272, 520], '/F 4 /T (Ada) /Contents (No drawing) /C [1 1 0] /QuadPoints [72 520 272 520 72 500 272 500]'),
+  ])
+}
 const simpleFile = join(TMP, 'duplicate-simple.pdf')
 writeFileSync(simpleFile, simple, 'latin1')
 
@@ -245,6 +261,57 @@ try {
     assert.deepEqual(saved.fonts, ['H'], `${from}: its fonts are in the form`)
   }
 
+  // What a page inherits comes along, copied or taken out into a file, also from an encrypted one.
+  const lock = async (text) => {
+    const pdfium = await initPdfium()
+    pdfium.PDFiumExt_Init()
+    const { wasmExports: x } = pdfium.pdfium
+    const bytes = Buffer.from(text, 'latin1')
+    const ptr = x.malloc(bytes.length)
+    pdfium.pdfium.HEAPU8.set(bytes, ptr)
+    const doc = pdfium.FPDF_LoadMemDocument(ptr, bytes.length, '')
+    assert.ok(pdfium.EPDF_SetEncryption(doc, '', 'owner', 0xfffffffc))
+    const writer = pdfium.PDFiumExt_OpenFileWriter()
+    assert.ok(pdfium.PDFiumExt_SaveAsCopy(doc, writer))
+    const size = pdfium.PDFiumExt_GetFileWriterSize(writer)
+    const out = x.malloc(size)
+    pdfium.PDFiumExt_GetFileWriterData(writer, out, size)
+    return Buffer.from(pdfium.pdfium.HEAPU8.slice(out, out + size)).toString('latin1')
+  }
+  for (const own of [true, false]) {
+    for (const file of [inherits(own), await lock(inherits(own))]) {
+      const { drawn, saved: bytes } = await page.evaluate(async (file) => {
+        const engine = [...window.__pdfEngines].at(-1)
+        const open = async (bytes) => (await engine.call('open', [bytes, ''])).pages
+        const ink = async (key) => {
+          const { bands } = await engine.call('render', [key, 1, { x: 72, y: 450, w: 200, h: 60 }])
+          let n = 0
+          for (const band of bands) {
+            const canvas = new OffscreenCanvas(200, band.height)
+            const g = canvas.getContext('2d')
+            band.image ? g.drawImage(band.image, 0, 0) : g.putImageData(new ImageData(new Uint8ClampedArray(band.data), 200, band.height), 0, 0)
+            const px = g.getImageData(0, 0, 200, band.height).data
+            for (let i = 0; i < px.length; i += 4) if (px[i] < 100 && px[i + 3] > 100) n++
+          }
+          return n
+        }
+        const bytes = Uint8Array.from(file, (c) => c.charCodeAt(0))
+        const pages = await open(bytes.slice().buffer)
+        const first = await ink(pages[0].key)
+        const copy = (await engine.call('duplicate', [pages[0].key])).pages
+        const second = await ink(copy[1].key)
+        const saved = [...new Uint8Array(await engine.call('save', []))]
+        const out = await engine.call('extract', [[copy[0].key]])
+        return { drawn: [first, second, await ink((await open(out))[0].key)], saved }
+      }, file)
+      assert.ok(drawn[0] > 500 && drawn.every((n) => n === drawn[0]), `the text shows on the page, its copy and alone in a file: ${drawn}`)
+      if (!file.includes('/Encrypt')) {
+        const highlight = [...marksIn(Uint8Array.from(bytes), 1).values()].find((m) => m.Subtype === '/Highlight')
+        assert.equal(highlight.AP, undefined, 'a copied mark without a drawing gets none')
+      }
+    }
+  }
+
   // After a crash the copy's fields have the names they had, also when a save knew them before.
   await open(page, simpleFile)
   await on1(1).locator('.form-field').first().waitFor()
@@ -269,6 +336,30 @@ try {
   assert.equal(await page.getByText('PDF recovery was incomplete').count(), 0)
   await until(2, { Name_3: ['typed on the copy', true] }, 'the answer is back after a crash')
   await until(1, { Name: ['', false] })
+  // Undone, saved in between and redone, the copy's fields still have the names the file knows.
+  const redoFile = join(TMP, 'duplicate-redo.pdf')
+  writeFileSync(redoFile, simple, 'latin1')
+  await open(page, redoFile)
+  await on1(1).locator('.form-field').first().waitFor()
+  await view.locator('.canvas-bar').getByText('/ 1', { exact: true }).waitFor()
+  await duplicate(1, 2)
+  await page.evaluate(() => {
+    const s = window.__workspace.useWorkspace.getState()
+    return s.save(s.activeId)
+  })
+  await view.getByRole('button', { name: /^Undo/ }).click()
+  await view.locator('.canvas-bar').getByText('/ 1', { exact: true }).waitFor()
+  await view.getByRole('button', { name: /^Redo/ }).click()
+  await view.locator('.canvas-bar').getByText('/ 2', { exact: true }).waitFor()
+  await on1(2).locator('.form-field').first().waitFor()
+  await until(2, { Name_2: ['', false] })
+  await type(2, 0, 'after the redo')
+  await until(2, { Name_2: ['after the redo', true] })
+  await page.waitForTimeout(1500)
+  await page.reload()
+  await on1(2).locator('.form-field').first().waitFor()
+  assert.equal(await page.getByText('PDF recovery was incomplete').count(), 0)
+  await until(2, { Name_2: ['after the redo', true] }, 'the answer typed after the redo is back')
   console.log('Fields on a duplicated page show and keep their own answers.')
 } finally {
   await done(browser, logs)

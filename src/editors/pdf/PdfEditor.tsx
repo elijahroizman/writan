@@ -615,15 +615,19 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   const duplicatePage = (index: number) => {
     const key = keyAt(index)
+    // Redo gives the copy's form fields the names they had: a save since may have them.
+    let names: Record<string, string> | undefined
     addPages(async () => {
       const pageIdx = indexOfKey(key)
-      const { pages: p, names } = await call((s) => s.engine.call('duplicate', [key]))
+      const copy = await call((s) => s.engine.call('duplicate', [key, names]))
+      const p = copy.pages
+      names = copy.names
       return {
         pages: p,
         at: p.findIndex((x) => x.key === key) + 1,
         count: 1,
         wal: () => {
-          if (pageIdx >= 0) walRef.current.record({ t: 'duplicatePage', page: pageIdx, ...(Object.keys(names).length && { names }) })
+          if (pageIdx >= 0) walRef.current.record({ t: 'duplicatePage', page: pageIdx, ...(Object.keys(copy.names).length && { names: copy.names }) })
           else walRef.current.invalidate()
         },
       }

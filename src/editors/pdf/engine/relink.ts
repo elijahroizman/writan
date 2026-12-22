@@ -410,10 +410,7 @@ export function parse(bytes: Uint8Array) {
       if (o.dict === undefined) o.dict = readDict(bytes, o.start, o.end)
       return o.dict?.mask ?? latin1(bytes.subarray(o.start, o.end)).replace(/^\s*\d+\s+\d+\s+obj/, '')
     }
-    // A Set visits what's added while it's iterated.
-    for (const num of seen) {
-      const o = byNum.get(num)
-      if (!o) continue
+    const follow = (o: (typeof objects)[number]) => {
       let mask = maskOf(o)
       const kids = o.dict ? entries(o.dict).get('Kids') : undefined
       if (kids) mask = mask.slice(0, kids[0]) + mask.slice(kids[2])
@@ -421,6 +418,15 @@ export function parse(bytes: Uint8Array) {
         const to = byNum.get(ref)
         if (to && !seen.has(ref) && !PAGE_NODE.test(maskOf(to))) seen.add(ref)
       }
+    }
+    // Pages inherit resources from the nodes above them.
+    const nodes: number[] = []
+    pages(nodes)
+    for (const num of nodes) if (PAGES_NODE.test(dictOf(num)?.mask ?? '')) follow(byNum.get(num)!)
+    // A Set visits what's added while it's iterated.
+    for (const num of seen) {
+      const o = byNum.get(num)
+      if (o) follow(o)
     }
     return [...seen].flatMap((num) => byNum.get(num) ?? [])
   }
@@ -686,9 +692,9 @@ export function prepareImport(
     }
   }
 
-  // Only the page tree and what comes along, so PDFium has little to open.
-  const kept = pages && new Set([...near.map((o) => o.num), refOf(get(p.trailer, 'Root')), ...p.tree()])
-  return { bytes: rewrite(bytes, p, (o) => (o.dict && !o.dict.stream ? o.dict.text : undefined), kept), joined, names: Object.fromEntries(newNames), fields: [...fields] }
+  // For a copy, only the page tree and what comes along, so PDFium has little to open. It's never encrypted (see `join`).
+  const kept = pages && join && !p.encrypted && new Set([...near.map((o) => o.num), refOf(get(p.trailer, 'Root')), ...p.tree()])
+  return { bytes: rewrite(bytes, p, (o) => (o.dict && !o.dict.stream ? o.dict.text : undefined), kept || undefined), joined, names: Object.fromEntries(newNames), fields: [...fields] }
 }
 
 /** The file again, each object (or `only` some) in its place with `textOf` its new dictionary, and a new cross-reference table. */
