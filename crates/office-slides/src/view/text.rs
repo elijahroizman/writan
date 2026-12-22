@@ -364,7 +364,7 @@ pub fn layout_body(
         let layout = cache.layout_by_key(ctx, &spec, width.max(1.0));
         blocks.push(BlockBox::Para(ParaBox { path: Path::top(i as u32), spec: Arc::new(spec), layout, keep: Keep::default(), y: 0.0 }));
     }
-    let height = office_engine::flow::restack(&mut blocks);
+    let height = office_engine::flow::restack(&mut blocks, false);
     FlowLayout { blocks, height }
 }
 

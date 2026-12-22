@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use office_core::drawing::{Color, ColorBase};
-use office_core::formats::docx::{read_shading, val};
+use office_core::formats::docx::{read_shading, toggle, val};
 use office_core::units::{parse_bool, Emu};
 use office_core::xml::{ns, Element, XmlDoc};
 use office_engine::para::{Tab, TabKind};
@@ -329,6 +329,9 @@ pub struct Extras {
     pub levels: HashMap<String, Vec<LevelLook>>,
     /// The default tab stop interval, in pixels.
     pub default_tab: f64,
+    /// Two paragraphs are apart by the space after the first and the space before the second
+    /// together, not by the larger of them (`w:doNotUseHTMLParagraphAutoSpacing`).
+    pub adds_spacing: bool,
     /// The notes' numbers, in the order the text references them (notes.rs).
     pub note_numbers: super::notes::NoteNumbers,
     /// The document's number formats for footnote and endnote marks (`w:numFmt`), when set.
@@ -360,6 +363,7 @@ impl Extras {
                     out.default_tab = twips_px(v);
                 }
             }
+            out.adds_spacing = s.root.child(ns::W, "compat").and_then(|c| toggle(c, "doNotUseHTMLParagraphAutoSpacing")).unwrap_or(false);
             let format = |pr: &str| s.root.path(ns::W, &[pr, "numFmt"]).and_then(val).map(str::to_string);
             out.footnote_format = format("footnotePr");
             out.endnote_format = format("endnotePr");
