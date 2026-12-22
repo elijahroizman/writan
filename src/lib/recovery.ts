@@ -225,8 +225,11 @@ export function scheduleCompact(tabId: string) {
   compactTimers.set(tabId, handle)
 }
 
+/** Tabs no copy is made of for now (`leaveOut` in recoveryQuit.ts). */
+export const leftOut = new Set<string>()
+
 export function schedule(tabId: string, wait = DELAY, asRecovered = false) {
-  if (stopped()) return
+  if (stopped() || leftOut.has(tabId)) return
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
   const editor = getEditor(tabId)
   // Op-log deltas are <1 ms regardless of document size; only full-snapshot editors need longer backoff.

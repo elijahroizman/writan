@@ -1369,10 +1369,10 @@ function putIn(tabId: string): boolean {
 /** For a tab following someone else's shared document: waits up to a few seconds for every
  * change made here to reach the relay, which sends it on to them. True once none is left, and
  * nothing is typed that can't go. */
-async function settled(tabId: string): Promise<boolean> {
+async function settled(tabId: string, within = 3000): Promise<boolean> {
   const link = links.get(tabId)
   if (!link || link.role !== 'guest' || keeperOf(tabId) === null) return false
-  const until = Date.now() + 3000
+  const until = Date.now() + within
   finishTyping(tabId)
   for (;;) {
     const all = putIn(tabId)
@@ -1380,7 +1380,7 @@ async function settled(tabId: string): Promise<boolean> {
     // A change with no steps (an `extra` alone) only counts as waiting once it's queued.
     flush(link)
     if (!link.engine.doc.collabPending()) return all
-    if (Date.now() > until) return false
+    if (Date.now() >= until) return false
     await new Promise((r) => setTimeout(r, 50))
   }
 }
