@@ -255,6 +255,7 @@ const { browser, context, page, logs } = await launch({
         case 'remote_events':
           remote.events = args.events
           remote.emit({ type: 'state', id, state: (await window.__server('online', {})).value ? 'online' : 'offline' })
+          remote.listening = true
           return null
         case 'server_retry':
           remote.retries++
@@ -285,6 +286,8 @@ await context.exposeBinding('__server', async (_, cmd, args) => {
 // ── What the tests do
 
 async function reachable(online) {
+  // Right after a reload nobody hears it, and what's said once someone listens may be from before.
+  await page.waitForFunction(() => window.__remote?.listening)
   server.online = online
   await page.evaluate(({ id, state }) => window.__remote.emit({ type: 'state', id, state }), { id: ID, state: online ? 'online' : 'offline' })
 }
@@ -400,7 +403,7 @@ async function storedUntil(ok, what) {
   let s
   for (const until = Date.now() + 15_000; Date.now() < until; await page.waitForTimeout(100)) {
     s = await stored()
-    if (ok(s)) return s
+    if (await ok(s)) return s
   }
   throw new Error(`Timed out waiting until ${what}: ${JSON.stringify({ ...s, all: undefined, edits: undefined })}`)
 }
@@ -451,12 +454,13 @@ const save = () => page.evaluate(() => void window.__workspace.useWorkspace.getS
 async function clean() {
   for (const cmd of Object.keys(server.gate)) delete server.gate[cmd]
   if (!server.online) await reachable(true)
-  await page.evaluate(async () => {
+  const close = () => page.evaluate(async () => {
     const { useWorkspace } = window.__workspace
     useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => ({ ...t, dirty: false, recovered: false, waiting: undefined })) }))
     for (const t of [...useWorkspace.getState().tabs]) await useWorkspace.getState().closeTab(t.id)
   })
-  await storedUntil((s) => !s.docs.length && !s.ops.length && !s.holds.length && !s.keys, 'nothing is stored')
+  // The last session's tabs can still be on their way after a reload.
+  await storedUntil(async (s) => (await close(), !s.docs.length && !s.ops.length && !s.holds.length && !s.keys), 'nothing is stored')
   server.files = new Map([[MD, markdown], [OTHER, Buffer.from('# Other\n')], [DOCX, docx], [CSV, csv]])
   server.versions.clear()
   server.log = []
@@ -1065,10 +1069,12 @@ try {
     await activate(MD)
     await typeMd('QUITEDIT ')
     const quit = () => page.evaluate(() => window.__fake.emit('menu', 'quit'))
+    const asked = Date.now()
     await quit()
     await dialog().waitFor()
+    const took = Date.now() - asked
     const text = await dialog().textContent()
-    check('quitting says the changes are kept', text.includes('Quit before bbb has your changes?') && text.includes('Your changes to 2 files are kept on this computer and come back'), text)
+    check('quitting says the changes are kept', text.includes('Quit before bbb has your changes?') && text.includes('Your changes to 2 files are kept on this computer and come back'), `${text} after ${took} ms`)
     check('with Quit and Cancel', JSON.stringify(await dialog().getByRole('button').allTextContents()) === JSON.stringify(['Cancel', 'Quit']))
     await picture('quit', '.dialog')
     await click('Cancel')
