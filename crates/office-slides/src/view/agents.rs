@@ -195,16 +195,16 @@ impl SlidesView {
         self.trail.get_or_insert_default().watch(client);
     }
 
-    /// Takes back the changes agents' copies `clients` made, from the relay's number `from` on,
+    /// Takes back the changes agents' copies `clients` (one a line) made, from the relay's number `from` on,
     /// as one change of this copy's; everyone else's stay. With `dry`, only says what it would
     /// do, where `kept` counts the changes of others' that kept something of
     /// the agent's.
-    pub fn collab_undo(&mut self, clients: &[String], from: u64, dry: bool) -> Undone {
+    pub fn collab_undo(&mut self, clients: &str, from: u64, dry: bool) -> Undone {
         let trail = collab::trail_since(self, clients, from);
         let (steps, kept) = self.without(&trail).unwrap_or_default();
         let changed = steps.len();
         if changed > 0 && !dry {
-            let undoes = Undoes { clients: clients.to_vec(), from };
+            let undoes = Undoes { clients: clients.to_string(), from };
             collab::undoing(self, Some(undoes.clone()), |v| {
                 let sel = v.sel.clone();
                 v.release_caret_bullet();

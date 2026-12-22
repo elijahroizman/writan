@@ -572,6 +572,10 @@ impl Shared for SlidesView {
         })
     }
 
+    fn inverse(&self, step: &SStep) -> SStep {
+        step.inverse()
+    }
+
     fn revert_step(&mut self, step: &SStep) {
         self.apply(step, true);
     }
@@ -1295,7 +1299,7 @@ mod tests {
     }
 
     fn undo_agent(room: &mut Room) -> (u64, u64) {
-        let r = room.views[0].collab_undo(&["c1".to_string()], 0, false);
+        let r = room.views[0].collab_undo("c1", 0, false);
         room.sync();
         room.agree();
         (r.changed as u64, r.kept as u64)
@@ -1380,8 +1384,8 @@ mod tests {
         assert!(v.undo());
         assert_eq!(texts(v)[0], "Three");
         let before = texts(v);
-        let agent = ["c1".to_string()];
-        assert_eq!(v.collab_undo(&agent, 0, false), office_engine::trail::Undone { changed: 1, kept: 0 });
+        let agent = "c1";
+        assert_eq!(v.collab_undo(agent, 0, false), office_engine::trail::Undone { changed: 1, kept: 0 });
         let after: Vec<String> = before.iter().map(|t| t.replace("Agent", "Two")).collect();
         assert_ne!(before, after);
         assert_eq!(texts(v), after);
@@ -1410,12 +1414,31 @@ mod tests {
         // Someone else's notes reach the relay before the undo, which was made without them.
         room.views[2].set_notes(1, "Not lost");
         room.send(2);
-        assert_eq!(room.views[0].collab_undo(&["c1".to_string()], 0, false).changed, 1);
+        assert_eq!(room.views[0].collab_undo("c1", 0, false).changed, 1);
         room.sync();
         assert_eq!(room.agree().len(), 2);
         assert_eq!(crate::notes(&room.views[0].doc, 1)[0].plain_text(), "Not lost");
         let lost = room.views[0].collab_lost();
         assert_eq!((lost[0]["what"].as_str(), lost[0]["restore"].as_bool()), (Some("slides"), Some(false)), "{lost}");
+    }
+
+    #[test]
+    fn notes_made_before_seeing_an_agents_slide_undone_bring_it_back() {
+        let mut room = Room::new(&[&["One"]], 3);
+        room.views[0].collab_watch("c1");
+        room.views[1].duplicate_slides(&[0]);
+        room.sync();
+        // The undo reaches the relay first.
+        assert_eq!(room.views[0].collab_undo("c1", 0, false).changed, 1);
+        room.send(0);
+        room.views[2].set_notes(1, "Not lost");
+        room.send(2);
+        room.views[2].set_notes(1, "Not lost either");
+        room.sync();
+        assert_eq!(room.agree().len(), 2);
+        assert_eq!(crate::notes(&room.views[0].doc, 1)[0].plain_text(), "Not lost either");
+        assert_eq!(room.views[0].collab_lost()[0]["restore"], false, "whoever undid it is told");
+        assert_eq!(room.views[2].collab_lost(), json!([]));
     }
 
     /// How many random rounds to go through: more with `ROUNDS`, to look for rare cases.

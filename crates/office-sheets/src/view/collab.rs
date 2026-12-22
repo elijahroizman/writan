@@ -1123,6 +1123,15 @@ impl Shared for SheetsView {
         s
     }
 
+    fn inverse(&self, step: &CStep) -> CStep {
+        step.inverse()
+    }
+
+    fn shifts(&self, steps: &[CStep]) -> bool {
+        use CStep::{Book, InsertSheet, MoveSheet, RemoveSheet, Sheet};
+        steps.iter().any(|s| matches!(s, Sheet { .. } | Book { .. } | InsertSheet { .. } | RemoveSheet { .. } | MoveSheet { .. }))
+    }
+
     fn revert_step(&mut self, step: &CStep) {
         self.apply(step, true);
         self.calc = None;
@@ -1731,7 +1740,7 @@ mod tests {
     }
 
     fn undo_agent(room: &mut Room) -> (bool, u64) {
-        let r = room.views[0].collab_undo(&["c1".to_string()], 0, false);
+        let r = room.views[0].collab_undo("c1", 0, false);
         room.sync();
         room.agree();
         (r.changed > 0, r.kept as u64)
@@ -1914,8 +1923,8 @@ mod tests {
         v.set_input(0, at("B1"), "mine");
         assert!(v.undo());
         assert!(v.redo());
-        let agent = ["c1".to_string()];
-        assert_eq!(v.collab_undo(&agent, 0, false), office_engine::trail::Undone { changed: 1, kept: 0 });
+        let agent = "c1";
+        assert_eq!(v.collab_undo(agent, 0, false), office_engine::trail::Undone { changed: 1, kept: 0 });
         assert_eq!(inputs(v, 0), "B1=mine A2=1 A3=2");
         assert!(v.undo());
         assert_eq!(inputs(v, 0), "B1=mine A2=1 A3=agent");
@@ -2001,6 +2010,43 @@ mod tests {
         let s = &room.views[0].sheets()[0];
         assert_eq!(s.name, "Sheet1");
         assert!(s.charts[0].series[0].values.starts_with("Sheet1!"), "{:?}", s.charts[0].series[0]);
+    }
+
+    #[test]
+    fn a_formula_made_before_seeing_an_agents_sheet_undone_brings_it_back() {
+        let mut room = Room::new(&with_agent(&[&["1"]]).views[0].save().unwrap(), 3);
+        room.views[0].collab_watch("c1");
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[1].set_input(1, at("A1"), "10");
+        room.sync();
+        room.views[0].collab_undo("c1", 0, false);
+        room.send(0);
+        room.views[2].set_input(0, at("B1"), "=Sheet2!A1");
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[1].cell_info(0, at("B1")).display, "10");
+        assert_eq!(undo_and_show(&mut room, &["B1"]), ["10"]);
+    }
+
+    #[test]
+    fn what_was_typed_after_an_undo_that_is_dropped_stays() {
+        let mut room = Room::new(&with_agent(&[&["1"]]).views[0].save().unwrap(), 3);
+        room.views[0].collab_watch("c1");
+        room.views[1].set_input(0, at("A2"), "agent");
+        room.sync();
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[2].set_input(0, at("B1"), "=Sheet2!A1");
+        room.send(2);
+        room.views[0].collab_undo("c1", 0, false);
+        room.views[0].set_input(0, at("C1"), "typed");
+        room.sync();
+        room.agree();
+        let there = inputs(&room.views[1], 0);
+        let lost = room.views[0].collab_lost().to_string();
+        assert!(there.contains("C1=typed") || lost.contains(r#""at":"C1""#) && lost.contains(r#""restore":true"#), "{there} {lost}");
+        assert!(there.contains("B1==Sheet2!A1") && room.views[1].sheets().len() == 2);
     }
 
     /// How many random rounds to go through: more with `ROUNDS`, to look for rare cases.
@@ -2123,6 +2169,59 @@ mod tests {
                 let back = room.views[0].undo();
                 room.sync();
                 assert_eq!(room.agree(), if back { whole } else { undone }, "round {round}");
+            }
+        }
+    }
+
+    /// People fill in cells and read the agent's sheets while undos of its changes are on their
+    /// way: what they typed stays, their formulas keep working, and every copy agrees.
+    #[test]
+    fn random_cells_across_an_undo_stay() {
+        let mut seed = 17u32;
+        let mut random = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) % n
+        };
+        let bytes = with_agent(&[&["1"]]).views[0].save().unwrap();
+        for round in 0..rounds() {
+            let mut room = Room::new(&bytes, 3);
+            room.views[0].collab_watch("c1");
+            let mut typed = Vec::new();
+            // A new sheet with a name one coming back has keeps that one out, so none is added then.
+            let mut undone = false;
+            for step in 0..14 {
+                let who = random(3);
+                let v = &mut room.views[who as usize];
+                match (who, random(4)) {
+                    (0, 0) => undone |= v.collab_undo("c1", 0, false).changed > 0,
+                    (1, 0) if v.sheets().len() < 4 && !undone => v.add_sheet(),
+                    (1, _) => v.set_input(random(v.sheets().len() as u32) as usize, CellRef::new(random(3), 0), &format!("{step}")),
+                    (_, what) => {
+                        let to = CellRef::new(step, 2 + who);
+                        let from = quote_sheet(&v.sheets().last().unwrap().name.clone());
+                        let text = if what == 1 { format!("={from}!A1+{step}") } else { format!("w{who}-{step}") };
+                        v.set_input(0, to, &text);
+                        typed.push((who as usize, to, text));
+                    }
+                }
+                match random(4) {
+                    0 => room.sync(),
+                    1 => room.send(random(3) as usize),
+                    2 => room.deliver(),
+                    _ => {}
+                }
+            }
+            room.sync();
+            room.agree();
+            for (who, to, text) in typed {
+                let cell = room.views[0].sheets()[0].cell(to).cloned();
+                let there = cell.as_ref().is_some_and(|c| match &c.formula {
+                    Some(f) => format!("={f}") == text && !matches!(c.value, Value::Error(_)),
+                    None => c.value == Value::Text(text.as_str().into()),
+                });
+                let lost = room.views[who].collab_lost();
+                let put_back = lost.as_array().unwrap().iter().any(|l| l["what"] == "cells" && l["restore"] == true);
+                assert!(there || put_back, "round {round}: {text} in {to} is {cell:?}\n{lost}");
             }
         }
     }
