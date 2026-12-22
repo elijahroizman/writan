@@ -475,7 +475,8 @@ fn boxes_stay_when_tracked_or_mixed_with_what_is_deleted() {
     let mine = format!(r#"<w:ins w:id="7" w:author="Me">{run}<w:r><w:t>new</w:t></w:r></w:ins>"#);
     let control = format!("<w:sdt><w:sdtContent><w:p>{run}</w:p></w:sdtContent></w:sdt>");
     let body = |inner: &str| format!("<w:p><w:r><w:t>ab</w:t></w:r>{inner}<w:r><w:t>cd</w:t></w:r></w:p>");
-    let cases = [body(run), body(&mixed), body(&mine), para("ab") + &control + &para("cd")];
+    let link = format!(r#"<w:hyperlink w:anchor="x">{run}</w:hyperlink>"#);
+    let cases = [body(run), body(&mixed), para("ab") + &control + &para("cd"), body(&mine), body(&link)];
     for (case, body) in cases.iter().enumerate() {
         for track in [false, true] {
             let mut v = WordView::open(&doc(body, "<w:p/>")).unwrap();
@@ -496,9 +497,21 @@ fn boxes_stay_when_tracked_or_mixed_with_what_is_deleted() {
             // Copying takes the box along; cutting leaves it where it is.
             v.select_all();
             let has = |json: String| json.contains("anchor");
-            assert!(case > 1 || (has(v.copy().1) && !has(v.cut().1)));
+            assert!(case > 2 || (has(v.copy().1) && !has(v.cut().1)));
         }
     }
+}
+
+#[test]
+fn a_box_placed_from_its_paragraph_stays_above_the_text_it_moved() {
+    let mut host = FixedMeasurer::default();
+    // Anchored at the end of a paragraph of a few lines, at the top of the page.
+    let float = square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (400, 100), &shape(BOX, "", "")));
+    let words = "word ".repeat(40);
+    let body = float.replacen("<w:p>", &format!("<w:p><w:r><w:t xml:space=\"preserve\">{words}</w:t></w:r>"), 1);
+    let items = WordView::open(&doc(&body, "<w:p/>")).unwrap().paint(&mut host, 0).items;
+    assert!(items.iter().any(|i| matches!(i, Item::Group { x, y, .. } if (*x, *y) == (100.0, 100.0))), "{items:?}");
+    assert!(drawn_text(&items, (0.0, 0.0)).iter().all(|t| t.1 > 200.0), "{items:?}");
 }
 
 /// One that text goes around, in place of one it doesn't.

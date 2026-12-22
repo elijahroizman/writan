@@ -393,7 +393,20 @@ fn delete_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) -> i64
                 delete_object(origin, ids);
                 false
             }
-            Inline::Raw { .. } => true,
+            Inline::Raw { xml } => {
+                let kept = super::drawings::only_floating(xml);
+                let Some(more) = kept.len().checked_sub(1) else {
+                    p.content.remove(k);
+                    end -= 1;
+                    removed += i64::from(n);
+                    continue;
+                };
+                s.breaks();
+                p.content.splice(k..=k, kept.into_iter().map(|xml| Inline::Raw { xml }));
+                (k, end) = (k + more, end + more);
+                removed -= more as i64 * i64::from(n);
+                false
+            }
         };
         if goes {
             p.content.remove(k);

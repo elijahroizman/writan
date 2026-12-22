@@ -233,7 +233,12 @@ pub(super) fn drop_floating(blocks: &mut [Block]) {
                 }
             }
             Block::Table(t) => t.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| drop_floating(&mut c.blocks)),
-            Block::Raw { .. } => {}
+            Block::Raw { xml, preview } => {
+                strip_floating(xml);
+                let mut shown = preview.to_vec();
+                drop_floating(&mut shown);
+                *preview = shown.into();
+            }
         }
     }
 }
@@ -835,9 +840,10 @@ impl<'a, 'b> Floating<'a, 'b> {
             if found.is_empty() {
                 continue;
             }
-            // Drawn on the page with the line its anchor is on.
-            let i = pb.layout.line_of(at, false);
-            let line = &pb.layout.lines[i];
+            // Drawn on the page with the line its anchor is on, or that text went around it from.
+            let on = pb.layout.line_of(at, false);
+            let line = &pb.layout.lines[on];
+            let i = pb.spec.floats.iter().find(|f| f.at == at).map_or(on, |f| pb.layout.float_line(f));
             let top = pb.y + pb.layout.anchor_top(&pb.spec, i);
             if top < rows.0 - 0.01 || top >= rows.1 - 0.01 {
                 continue;
