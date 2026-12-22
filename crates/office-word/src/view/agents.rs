@@ -347,7 +347,11 @@ impl WordView {
         self.revisions_unchecked = false;
         self.revisions_changed();
         collab::Shared::restore(self, before.clone(), &steps);
+        let restored = steps.iter().any(|s| self.restores_note(s, false));
         self.shared_made(&steps);
+        if restored {
+            self.journal_invalidate();
+        }
         self.history.record(steps, before, (self.story, self.sel.clone()), None);
         self.stale = true;
         self.goal_x = None;

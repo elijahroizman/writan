@@ -284,6 +284,10 @@ fn insert_in_para(p: &mut Paragraph, a: u32, b: u32, ids: &mut ChangeIds) {
                 s.breaks();
                 *xml = field_change(xml, change_element("ins", &ids.take()));
             }
+            Inline::Raw { xml } if xml.is(ns::W, "r") && super::notes::note_ref(xml).is_some() => {
+                s.breaks();
+                *xml = change_element("ins", &ids.take()).with_child(xml.clone());
+            }
             _ => s.breaks(),
         }
     }

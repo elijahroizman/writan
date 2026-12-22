@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e9ed7ffd9f89930d7547fb8b9cd76a143ee1cf4b9479429eeb2e7efcfa45c8d5 # shrinks to shape = TableShape { rows: 2, cols: 2, merge: (0, 0, 1, 1) }, tall = false, acts = [Select(Index(2305843009213693952), Index(0), Index(11529215046068469760), Index(0)), List(1)]

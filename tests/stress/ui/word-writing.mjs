@@ -1,6 +1,6 @@
 // Everyday writing in Word documents, driven through the real controls: typing after choosing a
 // style, page breaks, going to a heading from the Outline, printed headers, the font that new
-// tables and headers start in, and indents and spacing.
+// tables and headers start in, indents and spacing, and footnotes.
 import JSZip from 'jszip'
 import { BASE, check as report, done, launch } from './harness.mjs'
 
@@ -124,6 +124,29 @@ try {
   check('First line indents the first line instead', s.indents.firstLine === 720 && s.indents.left === 0, JSON.stringify(s.indents))
   await run({ cmd: 'selectAll' })
   check('fields are empty where the paragraphs differ', (await field('Special indent by').inputValue()) === '' && (await field('After').inputValue()) === '0')
+
+  // A footnote from the inspector: its text is typed at the foot of the page, and Esc goes back.
+  await newDocument()
+  await page.keyboard.type('Printing spread quickly')
+  await act('Footnote').click()
+  await page.keyboard.type('Eisenstein 1979, 12.')
+  const note = await page.evaluate(() => ({ note: window.__docxEditor.state.note, y: window.__docxEditor.overlay.caret?.[2], h: window.__docxEditor.sizes[0][1] }))
+  check('typing goes into the footnote at the foot of the page', note.note !== null && note.y > note.h * 0.7, JSON.stringify(note))
+  await page.keyboard.press('Escape')
+  await page.keyboard.type(' after 1450.')
+  await page.keyboard.press('Home')
+  await act('Footnote').click()
+  await page.keyboard.type('An earlier one.')
+  await page.keyboard.press('Escape')
+  xml = await savedXml()
+  const bodyText = xml.replace(/<w:footnoteReference w:id="(\d+)"\/>/g, '[$1]').replace(/<[^>]*>/g, '')
+  check('Esc goes back to just after the mark, and the ids follow the text', bodyText === '[1]Printing spread quickly[2] after 1450.', bodyText)
+  const notes = await savedXml('word/footnotes.xml')
+  check('the file has both footnotes', notes.includes('Eisenstein 1979, 12.') && notes.includes('An earlier one.'), notes)
+  const drawn = await page.locator('.docx-page-content').first().textContent()
+  check('the page numbers them in the order of the text', /1\s*An earlier one\.\s*2\s*Eisenstein/.test(drawn), drawn)
+  await act('Header').click()
+  check('a header can’t have a footnote', await act('Footnote').isDisabled())
 } finally {
   await done(browser, logs)
 }
