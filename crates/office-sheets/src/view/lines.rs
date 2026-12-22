@@ -257,6 +257,7 @@ impl SheetsView {
         let mut formats: std::collections::HashMap<u32, CellFormat> = Default::default();
         // Each column's texts by style, longest first: only the longest few can be the widest.
         let mut texts: std::collections::BTreeMap<(u32, u32), Vec<String>> = Default::default();
+        let mut rich: Vec<(u32, u32, std::sync::Arc<[office_core::model::Run]>)> = Vec::new();
         let merged = |at: CellRef| s.merges.iter().any(|m| m.contains(at) && m.start.col != m.end.col);
         for row in s.rows.iter().filter(|r| grid.height(r.index) > 0.0) {
             let from = row.cells.partition_point(|c| c.col < c0);
@@ -266,6 +267,10 @@ impl SheetsView {
                 }
                 let style = c.style.unwrap_or(0);
                 let f = formats.entry(style).or_insert_with(|| crate::excel(&self.doc).map(|x| x.styles.format(style)).unwrap_or_default());
+                if let Value::Rich(runs) = &c.value {
+                    rich.push((c.col, style, runs.clone()));
+                    continue;
+                }
                 let text = numfmt::format(&c.value, &f.number_format, system).text;
                 texts.entry((c.col, style)).or_default().extend(text.split('\n').map(str::to_string));
             }
@@ -279,6 +284,19 @@ impl SheetsView {
             for t in texts.iter().take(FIT_SAMPLE) {
                 let w = Ctx { host, measure: &mut self.measure, styles: &mut self.styles }.text_width(id, t);
                 let widest = widths.entry(col).or_insert(0.0);
+                *widest = widest.max(w + 9.0 + f64::from(f.alignment.indent) * 9.0);
+            }
+        }
+        rich.sort_by_cached_key(|(col, _, runs)| (*col, std::cmp::Reverse(runs.iter().map(|r| r.text.len()).sum::<usize>())));
+        for of_col in rich.chunk_by(|a, b| a.0 == b.0) {
+            for (col, style, runs) in of_col.iter().take(FIT_SAMPLE) {
+                let f = formats[style].clone();
+                let cell = self.style_of(&f);
+                let shown = numfmt::format(&Value::Rich(runs.clone()), &f.number_format, system).text;
+                let of_runs = super::rich::styles(&self.doc, &mut self.styles, &mut self.measure, &f, None, runs);
+                let spec = super::rich::para(&shown, runs, &of_runs, cell);
+                let w = super::rich::width(&mut Ctx { host, measure: &mut self.measure, styles: &mut self.styles }, &spec);
+                let widest = widths.entry(*col).or_insert(0.0);
                 *widest = widest.max(w + 9.0 + f64::from(f.alignment.indent) * 9.0);
             }
         }

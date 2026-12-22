@@ -2081,6 +2081,84 @@ fn a_spilling_sum_fills_every_cell() {
     assert_eq!((v("B2"), v("C2")), (Value::Number(14.0), Value::Number(16.0)));
 }
 
+/// A cell's texts as they're drawn, each with its style.
+fn drawn(view: &mut SheetsView, at: &str) -> Vec<(String, TextStyle)> {
+    let at = CellRef::parse(at).unwrap();
+    let paint = view.paint(&mut FixedMeasurer::default(), 0, at.row, at.row + 1, at.col, at.col + 1);
+    let mut out = Vec::new();
+    for item in &paint.items {
+        let Item::Group { items, .. } = item else { continue };
+        for item in items {
+            let Item::Text { s, text, .. } = item else { continue };
+            out.push((text.clone(), view.styles.get(para::StyleId(*s)).clone()));
+        }
+    }
+    out
+}
+
+#[test]
+fn formatting_inside_a_cell_shows_saves_and_follows_edits() {
+    use office_core::model::Baseline::{Subscript, Superscript};
+    // "Race" in the cell's own bold and a raised 3; a red word whose run leaves bold out, so it
+    // isn't; and a cell of its own style with a format that puts room around text.
+    let strings = r#"<si><r><t>Race</t></r><r><rPr><vertAlign val="superscript"/><sz val="11"/><rFont val="Arial"/><family val="2"/></rPr><t>3</t></r></si><si><r><rPr><sz val="20"/><color rgb="FFFF0000"/><rFont val="Arial"/></rPr><t>CO</t></r><r><rPr><vertAlign val="subscript"/><sz val="11"/><rFont val="Arial"/></rPr><t xml:space="preserve">2 </t></r></si>"#;
+    let mut package = Package::read(&workbook_with("")).unwrap();
+    let mut view = SheetsView::blank(Kind::Sheets);
+    let bold = Range::parse("A1:A2").unwrap();
+    view.format(0, bold, &FormatPatch { bold: Some(true), number_format: Some("_(@_)".into()), ..Default::default() });
+    let styled = Package::read(&view.save().unwrap()).unwrap();
+    package.replace("xl/styles.xml", styled.part("xl/styles.xml").unwrap().to_vec()).unwrap();
+    let is = strings.replace("<si>", "<is>").replace("</si>", "</is>");
+    let (a, b) = is.split_at(is.find("</is>").unwrap() + 5);
+    let sheet = format!(
+        r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1" s="1" t="inlineStr">{a}</c><c r="B1"><v>1</v></c></row><row r="2"><c r="A2" s="1" t="inlineStr">{b}</c></row></sheetData></worksheet>"#,
+        ns::X
+    );
+    package.replace("xl/worksheets/sheet1.xml", sheet.into_bytes()).unwrap();
+    let bytes = package.to_bytes().unwrap();
+    let mut view = SheetsView::open(&bytes, "rich.xlsx").unwrap();
+
+    let race = drawn(&mut view, "A1");
+    let text = |d: &[(String, TextStyle)]| d.iter().map(|(t, _)| t.trim().to_string()).filter(|t| !t.is_empty()).collect::<Vec<_>>();
+    assert_eq!(text(&race), ["Race", "3"]);
+    let find = |d: &[(String, TextStyle)], t: &str| d.iter().find(|x| x.0.contains(t)).unwrap().1.clone();
+    assert!(find(&race, "Race").font.bold && find(&race, "Race").baseline.is_none());
+    assert!(!find(&race, "3").font.bold && find(&race, "3").baseline == Some(Superscript));
+    let co2 = drawn(&mut view, "A2");
+    assert!(!find(&co2, "CO").font.bold && find(&co2, "CO").color.rgb == Rgb(255, 0, 0) && find(&co2, "CO").full_px > 26.0);
+    assert_eq!(find(&co2, "2").baseline, Some(Subscript));
+
+    // Another cell's edit leaves the markup as it was.
+    view.set_input(0, CellRef::parse("B1").unwrap(), "2");
+    assert!(sheet_xml(&view.save().unwrap(), "xl/worksheets/sheet1.xml").contains(a));
+
+    // Entering the same text again changes nothing. A changed word keeps the mark after it, and
+    // new text has only the cell's format.
+    let a1 = CellRef::parse("A1").unwrap();
+    let edits = view.history.version();
+    view.set_input(0, a1, "Race3");
+    assert_eq!(view.history.version(), edits);
+    view.set_input(0, a1, "Races and more3");
+    assert_eq!(text(&drawn(&mut view, "A1")), ["Races and more", "3"]);
+    assert_eq!(find(&drawn(&mut view, "A1"), "3").baseline, Some(Superscript));
+    // The mark alone, taken away.
+    view.set_input(0, a1, "Races and more");
+    assert!(drawn(&mut view, "A1").iter().all(|(_, s)| s.baseline.is_none()));
+    view.undo();
+
+    // A change to the cell's font reaches every part, and can be undone.
+    view.format(0, bold, &FormatPatch { italic: Some(true), color: Some("0000FF".into()), ..Default::default() });
+    for at in ["A1", "A2"] {
+        assert!(drawn(&mut view, at).iter().all(|(_, s)| s.font.italic && s.color.rgb == Rgb(0, 0, 255)), "{at}");
+    }
+    let mut back = SheetsView::open(&view.save().unwrap(), "rich.xlsx").unwrap();
+    assert_eq!(drawn(&mut back, "A2"), drawn(&mut view, "A2"), "and is saved");
+    view.undo();
+    assert_eq!(find(&drawn(&mut view, "A2"), "CO").color.rgb, Rgb(255, 0, 0));
+    view.set_input(0, a1, "Total");
+    assert_eq!(view.sheets()[0].value(a1), &Value::Text("Total".into()));
+}
+
 #[test]
 fn uncached_date_uses_the_locale_on_open() {
     let bytes = workbook_with(r#"<row r="1"><c r="A1"><f>"20/09/2026"+1</f></c></row>"#);
