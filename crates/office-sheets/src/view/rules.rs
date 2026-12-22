@@ -331,7 +331,7 @@ impl SheetsView {
             }
         }
         let after = self.sheets()[sheet].clone();
-        steps.push(CStep::Sheet { sheet, before: Box::new(before), after: Box::new(after) });
+        steps.push(CStep::Sheet { sheet, before: Box::new(before), after: Box::new(after), shift: None });
         self.changed(Some(sheet));
         self.record(steps, sel);
         Ok(name)

@@ -27,11 +27,12 @@ use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCe
 use office_core::xml::{ns, Element};
 use office_engine::collab::Lost;
 use office_engine::collab::{self, fingerprint, send_content, take_content, Replica, Shared};
+use office_engine::trail::Trail;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::commands::{apply_row_origin, put_cell};
-use super::{CStep, SheetSel, SheetsView};
+use super::{CStep, SheetSel, SheetsView, Shift};
 use crate::CellFormat;
 
 impl CStep {
@@ -55,11 +56,15 @@ impl CStep {
             CStep::RemoveSheet { index, sheet } => CStep::InsertSheet { index: *index, sheet: Arc::clone(sheet) },
             CStep::MoveSheet { from, to } => CStep::MoveSheet { from: *to, to: *from },
             CStep::HideSheet { sheet, before, after } => CStep::HideSheet { sheet: *sheet, before: *after, after: *before },
-            CStep::RenameSheet { sheet, before, after } => {
-                CStep::RenameSheet { sheet: *sheet, before: after.clone(), after: before.clone() }
+            CStep::RenameSheet { sheet, before, after, with } => {
+                CStep::RenameSheet { sheet: *sheet, before: after.clone(), after: before.clone(), with: -with }
             }
-            CStep::Sheet { sheet, before, after } => CStep::Sheet { sheet: *sheet, before: after.clone(), after: before.clone() },
-            CStep::Book { before, after } => CStep::Book { before: after.clone(), after: before.clone() },
+            CStep::Sheet { sheet, before, after, shift } => {
+                CStep::Sheet { sheet: *sheet, before: after.clone(), after: before.clone(), shift: shift.and_then(Shift::inverse) }
+            }
+            CStep::Book { before, after, shift } => {
+                CStep::Book { before: after.clone(), after: before.clone(), shift: shift.and_then(Shift::inverse) }
+            }
             CStep::Charts { sheet, before, after } => CStep::Charts { sheet: *sheet, before: after.clone(), after: before.clone() },
             CStep::Names { before, after } => CStep::Names { before: after.clone(), after: before.clone() },
             CStep::Part { name, before, after } => CStep::Part { name: name.clone(), before: after.clone(), after: before.clone() },
@@ -197,7 +202,7 @@ fn step_references_sheet(step: &CStep, sheet_name: &str) -> bool {
 fn step_renames(step: &CStep) -> Vec<(&str, &str)> {
     match step {
         CStep::RenameSheet { before, after, .. } if before != after => vec![(before.as_str(), after.as_str())],
-        CStep::Book { before, after } => before
+        CStep::Book { before, after, .. } => before
             .iter()
             .filter_map(|b| {
                 let a = after.iter().find(|a| same_sheet(a, b))?;
@@ -206,6 +211,11 @@ fn step_renames(step: &CStep) -> Vec<(&str, &str)> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// Which rows or columns a sent step inserted or deleted, if it says (Writan after 1.2 does).
+fn sent_shift(step: &Value) -> Option<Shift> {
+    Shift::deserialize(&step["shift"]).ok()
 }
 
 fn sent_name(n: &crate::DefinedName) -> SentName {
@@ -224,10 +234,11 @@ impl SheetsView {
         self.shared_styles = crate::excel(&self.doc).map_or(0, |x| x.styles.len());
         self.shared_dxfs = crate::excel(&self.doc).map_or(0, |x| x.styles.dxf_count());
         self.history = Default::default();
+        self.trail = Some(Default::default());
     }
 
     pub fn collab_stop(&mut self) {
-        self.replica = None;
+        collab::stop(self);
     }
 
     pub fn collab_take(&mut self) -> Option<Value> {
@@ -295,8 +306,9 @@ impl SheetsView {
     /// Puts a lost change's cells back over what's in them now, as a new change of this copy's
     /// (which undo takes back). Returns whether the document changed.
     pub fn collab_restore(&mut self, id: u64) -> bool {
-        let Some(lost) = self.replica.as_mut().and_then(|r| r.take_lost(id)) else { return false };
-        let Some(steps) = self.put_back(&lost) else { return false };
+        let lost = self.replica.as_ref().and_then(|r| r.lost().find(|l| l.id == id));
+        let Some(steps) = lost.and_then(|l| self.put_back(l)) else { return false };
+        self.collab_dismiss(id);
         let before = self.sel;
         for step in &steps {
             if let CStep::Cells { sheet, cells } = step {
@@ -321,13 +333,17 @@ impl SheetsView {
     /// Steps that make a lost change's cells say what this copy had in them again: `None` when
     /// it changed more than cells, or a sheet that's gone, or nothing would change.
     fn put_back(&self, lost: &Lost<CStep>) -> Option<Vec<CStep>> {
+        if lost.undo {
+            return None;
+        }
         // Where its sheets are now: sheets added, removed or moved since move them.
         let since = self.replica.as_ref()?.applied_since(lost)?;
         // What each cell had here last, by sheet: a later step on a cell is the later word.
         let mut mine: Vec<(usize, CellValues)> = Vec::new();
         for step in &lost.steps {
             let CStep::Cells { sheet, cells } = step else { return None };
-            let sheet = &self.map_sheet(*sheet, &since)?;
+            let written = *sheet;
+            let sheet = &self.map_sheet(written, &since)?;
             let at = match mine.iter().position(|(s, _)| s == sheet) {
                 Some(at) => at,
                 None => {
@@ -336,9 +352,10 @@ impl SheetsView {
                 }
             };
             for (cell, _, value) in cells {
+                let cell = if lost.under.is_empty() { *cell } else { self.moved_cell(written, *cell, &since, lost.under.len())? };
                 let list = &mut mine[at].1;
-                list.retain(|(c, _)| c != cell);
-                list.push((*cell, value.clone()));
+                list.retain(|(c, _)| *c != cell);
+                list.push((cell, value.clone()));
             }
         }
         let renames: Vec<(&str, &str)> = since.iter().flat_map(|s| step_renames(s)).collect();
@@ -362,6 +379,32 @@ impl SheetsView {
             }
         }
         (!out.is_empty()).then_some(out)
+    }
+
+    /// Where a cell written on an undo that was dropped is now: past taking the undo back, the
+    /// first `under` of `since`, and what was applied after. `None` when it's gone, or what moved
+    /// it isn't known.
+    fn moved_cell(&self, mut sheet: usize, mut at: CellRef, since: &[&CStep], under: usize) -> Option<CellRef> {
+        for (k, step) in since.iter().enumerate() {
+            let shifts = match step {
+                CStep::Sheet { sheet: i, before, after, .. } if k < under && *i == sheet => {
+                    let key = self.undone_key(before, after);
+                    self.undone.iter().find(|(k, _)| *k == key)?.1.clone()
+                }
+                CStep::Sheet { sheet: i, shift, .. } if *i == sheet => vec![(*shift)?],
+                CStep::Book { shift: Some(s), .. } if k >= under => Vec::from_iter((s.sheet == sheet).then_some(*s)),
+                CStep::Book { .. } => return None,
+                _ => Vec::new(),
+            };
+            at = shifts.iter().try_fold(at, |at, s| s.cell_after(at))?;
+            sheet = self.map_sheet(sheet, &[step])?;
+        }
+        Some(at)
+    }
+
+    /// Names an undo's change to a sheet, by what the sheet is with it and without.
+    pub(super) fn undone_key(&self, with: &Sheet, without: &Sheet) -> String {
+        fingerprint(&[with, without].map(|s| self.checked_sheet(s)))
     }
 
     pub fn recovery_start(&mut self) {
@@ -395,6 +438,7 @@ impl SheetsView {
         if let Some(r) = &mut self.replica {
             r.made(steps.iter().cloned());
         }
+        collab::made_alone(self, steps);
         if let Some(j) = &mut self.journal {
             j.made(steps.iter().cloned());
         }
@@ -697,7 +741,7 @@ impl SheetsView {
         let mut i = index;
         for s in since {
             match s {
-                CStep::Book { before, after } => {
+                CStep::Book { before, after, .. } => {
                     let Some(sheet) = before.get(i) else { continue };
                     i = after.iter().position(|s| same_sheet(s, sheet))?;
                 }
@@ -872,7 +916,8 @@ impl SheetsView {
             return None;
         }
         self.sheets_mut()[index].name = after.clone();
-        Some(CStep::RenameSheet { sheet: index, before, after })
+        let with = step["with"].as_i64().and_then(|n| i32::try_from(n).ok()).unwrap_or(0);
+        Some(CStep::RenameSheet { sheet: index, before, after, with })
     }
 
     fn take_sheet(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
@@ -884,7 +929,8 @@ impl SheetsView {
         let sent: SentSheet = take_content(&self.sent_sheet(&before), &step["after"])?;
         let after = self.real_sheet(sent);
         self.sheets_mut()[index] = after.clone();
-        Some(CStep::Sheet { sheet: index, before: Box::new(before), after: Box::new(after) })
+        let shift = sent_shift(step).map(|s| Shift { sheet: index, ..s });
+        Some(CStep::Sheet { sheet: index, before: Box::new(before), after: Box::new(after), shift })
     }
 
     fn take_book(&mut self, step: &Value) -> Option<CStep> {
@@ -898,7 +944,8 @@ impl SheetsView {
             after.push(self.real_sheet(s));
         }
         *self.sheets_mut() = after.clone();
-        Some(CStep::Book { before, after })
+        let shift = sent_shift(step).filter(|s| s.sheet < before.len());
+        Some(CStep::Book { before, after, shift })
     }
 
     fn take_charts(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
@@ -954,8 +1001,22 @@ impl Shared for SheetsView {
         &mut self.journal
     }
 
+    fn trail(&mut self) -> &mut Option<Trail<CStep>> {
+        &mut self.trail
+    }
+
     fn doc(&mut self) -> &mut Document {
         self.doc_mut()
+    }
+
+    fn undermines(&self, steps: &[CStep], others: &[&CStep]) -> bool {
+        steps.iter().any(|s| match s {
+            CStep::RemoveSheet { sheet, .. } => others.iter().any(|o| step_references_sheet(o, &sheet.name)),
+            // Its rows or columns moved, so what others wrote about it since points elsewhere.
+            CStep::Sheet { after, .. } => others.iter().any(|o| step_references_sheet(o, &after.name)),
+            CStep::Book { .. } => !others.is_empty(),
+            _ => false,
+        })
     }
 
     fn send_step(&self, step: &CStep) -> Value {
@@ -1014,20 +1075,23 @@ impl Shared for SheetsView {
                 "to": to,
             }),
             CStep::HideSheet { sheet, after, .. } => json!({ "k": "hideSheet", "sheet": sheet, "hidden": after }),
-            CStep::RenameSheet { sheet, before, after } => json!({
+            CStep::RenameSheet { sheet, before, after, with } => json!({
                 "k": "renameSheet",
                 "sheet": sheet,
+                "with": with,
                 "before": before,
                 "after": after,
             }),
-            CStep::Sheet { sheet, before, after } => json!({
+            CStep::Sheet { sheet, before, after, shift } => json!({
                 "k": "sheet",
+                "shift": shift,
                 "sheet": sheet,
                 "before": fingerprint(&self.checked_sheet(before)),
                 "after": send_content(&self.sent_sheet(before), &self.sent_sheet(after)),
             }),
-            CStep::Book { before, after } => json!({
+            CStep::Book { before, after, shift } => json!({
                 "k": "book",
+                "shift": shift,
                 "before": fingerprint(&self.checked_sheets(before)),
                 "after": send_content(&self.sent_sheets(before), &self.sent_sheets(after)),
             }),
@@ -1088,6 +1152,15 @@ impl Shared for SheetsView {
         s
     }
 
+    fn inverse(&self, step: &CStep) -> CStep {
+        step.inverse()
+    }
+
+    fn shifts(&self, step: &CStep) -> bool {
+        use CStep::{Book, InsertSheet, MoveSheet, RemoveSheet, Sheet};
+        matches!(step, Sheet { .. } | Book { .. } | InsertSheet { .. } | RemoveSheet { .. } | MoveSheet { .. })
+    }
+
     fn revert_step(&mut self, step: &CStep) {
         self.apply(step, true);
         self.calc = None;
@@ -1109,7 +1182,9 @@ impl Shared for SheetsView {
 
 #[cfg(test)]
 mod tests {
-    use office_core::model::Value;
+    use std::collections::HashMap;
+
+    use office_core::model::{quote_sheet, Value};
     use office_core::opc::Package;
 
     use super::*;
@@ -1678,5 +1753,600 @@ mod tests {
         assert_eq!(recovered.sheets()[0].name, "Sheet1");
         assert_eq!(recovered.cell_info(1, CellRef::new(0, 0)).input, "=Sheet1!A1");
         assert_eq!(recovered.sheets()[1].value(CellRef::new(0, 0)), &Value::Number(10.0));
+    }
+
+    /// Copy 0 is a person's and copy 1 an agent's, in a workbook of these rows.
+    fn with_agent(rows: &[&[&str]]) -> Room {
+        let mut v = SheetsView::blank(office_core::model::Kind::Sheets);
+        for (r, row) in rows.iter().enumerate() {
+            for (c, text) in row.iter().enumerate() {
+                v.set_input(0, CellRef::new(r as u32, c as u32), text);
+            }
+        }
+        let mut room = Room::new(&v.save().unwrap(), 2);
+        room.views[0].collab_watch("c1");
+        room
+    }
+
+    fn undo_agent(room: &mut Room) -> (bool, u64) {
+        let r = room.views[0].collab_undo("c1", 0, false);
+        room.sync();
+        room.agree();
+        (r.changed > 0, r.kept as u64)
+    }
+
+    /// What's typed in each cell of a sheet, like `A1=2 B1=A1*2`.
+    fn inputs(v: &SheetsView, sheet: usize) -> String {
+        let s = &v.sheets()[sheet];
+        let cells = s.rows.iter().flat_map(|r| r.cells.iter().map(move |c| (CellRef::new(r.index, c.col), c)));
+        cells
+            .filter_map(|(at, c)| match (crate::formula(&v.doc, sheet, at), &c.value) {
+                (Some(f), _) => Some(format!("{at}=={f}")),
+                (None, Value::Empty) => None,
+                (None, Value::Number(n)) => Some(format!("{at}={n}")),
+                (None, Value::Text(t)) => Some(format!("{at}={t}")),
+                (None, other) => Some(format!("{at}={other:?}")),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn at(s: &str) -> CellRef {
+        Range::parse(s).unwrap().start
+    }
+
+    fn set(room: &mut Room, i: usize, cell: &str, text: &str) {
+        room.views[i].set_input(0, at(cell), text);
+        room.sync();
+    }
+
+    #[test]
+    fn undoing_an_agents_cells_keeps_the_persons() {
+        let mut room = with_agent(&[&["2", "a"]]);
+        set(&mut room, 1, "A1", "3");
+        set(&mut room, 1, "B1", "agent");
+        set(&mut room, 1, "C1", "=A1*2");
+        // Over the agent's, and bold on another cell of the agent's.
+        set(&mut room, 0, "B1", "mine");
+        room.views[0].format(0, Range::parse("C1").unwrap(), &FormatPatch { bold: Some(true), ..Default::default() });
+        set(&mut room, 0, "D1", "=A1+1");
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        assert_eq!(inputs(&room.views[0], 0), "A1=2 B1=mine D1==A1+1");
+        assert!(crate::format_of(&room.views[0].doc, 0, at("C1")).font.bold);
+        assert_eq!(room.views[0].cell_info(0, at("D1")).display, "3", "formulas are worked out again");
+        assert_eq!(undo_agent(&mut room), (false, 0));
+        assert!(room.views[0].undo());
+        room.sync();
+        room.agree();
+        assert_eq!(inputs(&room.views[0], 0), "A1=3 B1=mine C1==A1*2 D1==A1+1");
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        assert_eq!(inputs(&room.views[0], 0), "A1=2 B1=mine D1==A1+1");
+    }
+
+    #[test]
+    fn an_agents_rows_go_and_the_persons_cells_move_back() {
+        let mut room = with_agent(&[&["1"], &["2"], &["3"]]);
+        room.views[1].shift_rows(0, 1, 2);
+        room.sync();
+        set(&mut room, 1, "A2", "agent");
+        assert_eq!(inputs(&room.views[0], 0), "A1=1 A2=agent A4=2 A5=3");
+        set(&mut room, 0, "B5", "=A5+A4");
+        set(&mut room, 0, "C1", "=SUM(A4:A5)");
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        assert_eq!(inputs(&room.views[0], 0), "A1=1 C1==SUM(A2:A3) A2=2 A3=3 B3==A3+A2");
+    }
+
+    #[test]
+    fn a_persons_rows_stay_where_they_put_them() {
+        let mut room = with_agent(&[&["1"], &["2"], &["3"]]);
+        set(&mut room, 1, "A3", "agent");
+        set(&mut room, 1, "B1", "=A2");
+        room.views[1].shift_rows(0, 2, 1);
+        room.sync();
+        // Above and below the agent's row, and one inserted by mistake.
+        room.views[0].shift_rows(0, 0, 1);
+        room.sync();
+        room.views[0].shift_rows(0, 5, 1);
+        room.sync();
+        assert!(room.views[0].undo());
+        room.sync();
+        set(&mut room, 0, "A1", "Heading");
+        set(&mut room, 0, "A6", "last");
+        assert_eq!(inputs(&room.views[0], 0), "A1=Heading A2=1 B2==A3 A3=2 A5=agent A6=last");
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        assert_eq!(inputs(&room.views[0], 0), "A1=Heading A2=1 A3=2 A4=3 A5=last");
+    }
+
+    #[test]
+    fn a_sheet_whose_new_rows_a_person_filled_stays() {
+        let mut room = with_agent(&[&["1"], &["2"]]);
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[1].set_input(1, at("A1"), "agent");
+        room.sync();
+        room.views[1].shift_rows(0, 1, 1);
+        room.sync();
+        set(&mut room, 0, "A2", "mine");
+        assert_eq!(undo_agent(&mut room), (true, 1));
+        assert_eq!(room.views[0].sheets().len(), 1, "the agent's own sheet goes");
+        assert_eq!(inputs(&room.views[0], 0), "A1=1 A2=mine A3=2");
+    }
+
+    #[test]
+    fn an_agents_sheet_the_person_used_stays() {
+        let mut room = with_agent(&[&["1"]]);
+        for text in ["5", "6"] {
+            room.views[1].add_sheet();
+            room.sync();
+            let last = room.views[1].sheets().len() - 1;
+            room.views[1].set_input(last, at("A1"), text);
+            room.sync();
+        }
+        set(&mut room, 0, "B1", "=Sheet3!A1");
+        assert_eq!(undo_agent(&mut room), (true, 1));
+        let names: Vec<&str> = room.views[0].sheets().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Sheet1", "Sheet3"]);
+        assert_eq!(room.views[0].cell_info(0, at("B1")).display, "6");
+    }
+
+    #[test]
+    fn a_sheet_an_agent_renamed_or_deleted_is_back() {
+        let mut room = with_agent(&[&["1"]]);
+        room.views[0].add_sheet();
+        room.sync();
+        room.views[0].set_input(1, at("A1"), "=Sheet1!A1");
+        room.sync();
+        room.views[1].rename_sheet(0, "Budget");
+        room.sync();
+        room.views[0].set_input(1, at("A2"), "=Budget!A1*2");
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        assert_eq!(inputs(&room.views[0], 1), "A1==Sheet1!A1 A2==Sheet1!A1*2");
+        room.views[1].delete_sheet(1);
+        room.sync();
+        set(&mut room, 0, "B1", "mine");
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        assert_eq!(inputs(&room.views[0], 0), "A1=1 B1=mine");
+        assert_eq!(inputs(&room.views[0], 1), "A1==Sheet1!A1 A2==Sheet1!A1*2");
+    }
+
+    #[test]
+    fn an_agents_charts_widths_and_merges_go() {
+        let mut room = with_agent(&[&["a", "1"], &["b", "2"]]);
+        let kind = office_core::model::ChartKind::Column;
+        let range = Range::parse("A1:B2").unwrap();
+        room.views[0].add_chart(0, range, kind);
+        room.sync();
+        let before = room.agree();
+        room.views[1].add_chart(0, range, kind);
+        room.sync();
+        room.views[1].move_chart(0, 0, 500.0, 500.0, 200.0, 200.0);
+        room.sync();
+        room.views[1].set_column_width(0, 1, Some(200.0));
+        room.sync();
+        room.views[1].set_row_height(0, 1, Some(60.0));
+        room.sync();
+        room.views[1].toggle_merge(0, Range::parse("D1:E2").unwrap());
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        let charts = |v: &serde_json::Value| (v[0]["charts"].clone(), v[0]["merges"].clone());
+        assert_eq!(charts(&room.agree()), charts(&before));
+        assert_eq!(room.views[0].grid(0).width(1), room.views[0].grid(0).width(5));
+        assert_eq!(room.views[0].grid(0).height(1), room.views[0].grid(0).height(5));
+        // A chart of the agent's that the person moved stays.
+        room.views[1].add_chart(0, range, kind);
+        room.sync();
+        room.views[0].move_chart(0, 1, 300.0, 300.0, 200.0, 200.0);
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (false, 1));
+        assert_eq!(room.views[0].sheets()[0].charts.len(), 2);
+    }
+
+    #[test]
+    fn an_agents_changes_can_be_undone_after_it_left() {
+        let mut room = with_agent(&[&["1"], &["2"]]);
+        set(&mut room, 1, "A2", "agent");
+        let v = &mut room.views[0];
+        v.collab_stop();
+        v.shift_rows(0, 0, 1);
+        v.set_input(0, at("B1"), "mine");
+        assert!(v.undo());
+        assert!(v.redo());
+        let agent = "c1";
+        assert_eq!(v.collab_undo(agent, 0, false), office_engine::trail::Undone { changed: 1, kept: 0 });
+        assert_eq!(inputs(v, 0), "B1=mine A2=1 A3=2");
+        assert!(v.undo());
+        assert_eq!(inputs(v, 0), "B1=mine A2=1 A3=agent");
+    }
+
+    #[test]
+    fn undoing_a_sort_loses_nothing_a_person_typed_over() {
+        let mut room = with_agent(&[&["3"], &["1"], &["2"]]);
+        let keys = [crate::view::SortKey { col: 0, desc: false }];
+        room.views[1].sort(0, Range::parse("A1:A3").unwrap(), &keys, Some(false)).unwrap();
+        room.sync();
+        assert_eq!(inputs(&room.views[0], 0), "A1=1 A2=2 A3=3");
+        set(&mut room, 0, "B1", "mine");
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        assert_eq!(inputs(&room.views[0], 0), "A1=3 B1=mine A2=1 A3=2");
+        room.views[1].sort(0, Range::parse("A1:A3").unwrap(), &keys, Some(false)).unwrap();
+        room.sync();
+        // Over the cell the 2 would go back to.
+        set(&mut room, 0, "A3", "typed");
+        assert_eq!(undo_agent(&mut room), (false, 1));
+        assert_eq!(inputs(&room.views[0], 0), "A1=1 A2=2 A3=typed B3=mine");
+    }
+
+    /// Undoes everything agent `c1` did, and says what each formula on the first sheet comes to.
+    fn undo_and_show(room: &mut Room, cells: &[&str]) -> Vec<String> {
+        undo_agent(room);
+        cells.iter().map(|c| room.views[0].cell_info(0, at(c)).display).collect()
+    }
+
+    #[test]
+    fn a_formula_on_the_way_when_an_agents_sheet_is_undone_keeps_it() {
+        let mut room = Room::new(&with_agent(&[&["1"]]).views[0].save().unwrap(), 3);
+        room.views[0].collab_watch("c1");
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[1].set_input(1, at("A1"), "10");
+        room.sync();
+        room.views[2].set_input(0, at("B1"), "=Sheet2!A1");
+        room.send(2);
+        assert_eq!(undo_and_show(&mut room, &["B1"]), ["10"]);
+        assert_eq!(undo_and_show(&mut room, &["B1"]), ["10"], "knowing of the formula, the sheet stays");
+    }
+
+    #[test]
+    fn a_formula_follows_an_agents_sheet_through_its_new_name() {
+        let mut room = with_agent(&[&["1"]]);
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[1].set_input(1, at("A1"), "10");
+        room.sync();
+        set(&mut room, 0, "B1", "=Sheet2!A1");
+        room.views[1].rename_sheet(1, "Budget");
+        room.sync();
+        assert_eq!(undo_and_show(&mut room, &["B1"]), ["10"]);
+        assert_eq!(inputs(&room.views[0], 0), "A1=1 B1==Budget!A1");
+    }
+
+    #[test]
+    fn sheets_an_agent_swapped_the_names_of_arent_mixed_up() {
+        let mut room = with_agent(&[&["1"]]);
+        room.views[0].add_sheet();
+        room.sync();
+        room.views[0].set_input(1, at("A1"), "10");
+        room.sync();
+        for (sheet, name) in [(0, "Between"), (1, "Sheet1"), (0, "Sheet2")] {
+            room.views[1].rename_sheet(sheet, name);
+            room.sync();
+        }
+        set(&mut room, 0, "B1", "=Sheet2!A1-Sheet1!A1");
+        assert_eq!(room.views[0].cell_info(0, at("B1")).display, "-9");
+        assert_eq!(undo_and_show(&mut room, &["B1"]), ["-9"]);
+        assert_eq!(inputs(&room.views[0], 0), "A1=1 B1==Sheet1!A1-Sheet2!A1");
+    }
+
+    #[test]
+    fn a_persons_chart_follows_its_sheet_back_to_its_name() {
+        let mut room = with_agent(&[&["a", "1"], &["b", "2"]]);
+        room.views[1].rename_sheet(0, "Budget");
+        room.sync();
+        room.views[0].add_chart(0, Range::parse("A1:B2").unwrap(), office_core::model::ChartKind::Column);
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        let s = &room.views[0].sheets()[0];
+        assert_eq!(s.name, "Sheet1");
+        assert!(s.charts[0].series[0].values.starts_with("Sheet1!"), "{:?}", s.charts[0].series[0]);
+    }
+
+    #[test]
+    fn a_formula_made_before_seeing_an_agents_sheet_undone_brings_it_back() {
+        let mut room = Room::new(&with_agent(&[&["1"]]).views[0].save().unwrap(), 3);
+        room.views[0].collab_watch("c1");
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[1].set_input(1, at("A1"), "10");
+        room.sync();
+        room.views[0].collab_undo("c1", 0, false);
+        room.send(0);
+        room.views[2].set_input(0, at("B1"), "=Sheet2!A1");
+        room.sync();
+        room.agree();
+        assert_eq!(room.views[1].cell_info(0, at("B1")).display, "10");
+        assert_eq!(undo_and_show(&mut room, &["B1"]), ["10"]);
+    }
+
+    #[test]
+    fn what_was_typed_after_an_undo_that_is_dropped_stays() {
+        let mut room = Room::new(&with_agent(&[&["1"]]).views[0].save().unwrap(), 3);
+        room.views[0].collab_watch("c1");
+        room.views[1].set_input(0, at("A2"), "agent");
+        room.sync();
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[2].set_input(0, at("B1"), "=Sheet2!A1");
+        room.send(2);
+        room.views[0].collab_undo("c1", 0, false);
+        room.views[0].set_input(0, at("C1"), "typed");
+        room.sync();
+        room.agree();
+        let there = inputs(&room.views[1], 0);
+        let lost = room.views[0].collab_lost().to_string();
+        assert!(there.contains("C1=typed") || lost.contains(r#""at":"C1""#) && lost.contains(r#""restore":true"#), "{there} {lost}");
+        assert!(there.contains("B1==Sheet2!A1") && room.views[1].sheets().len() == 2);
+    }
+
+    #[test]
+    fn what_was_typed_over_a_dropped_undo_goes_back_in_its_row() {
+        let mut room = Room::new(&with_agent(&[&["First"], &["Second"]]).views[0].save().unwrap(), 3);
+        room.views[0].collab_watch("c1");
+        room.views[1].shift_rows(0, 0, 1);
+        room.sync();
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[2].set_input(0, at("B1"), "=Sheet2!A1");
+        room.send(2);
+        assert!(room.views[0].collab_undo("c1", 0, false).changed > 0);
+        assert_eq!(inputs(&room.views[0], 0), "A1=First A2=Second");
+        room.send(0);
+        room.views[0].set_input(0, at("A2"), "my second row");
+        room.views[0].set_input(0, at("C2"), "blank before");
+        room.sync();
+        room.agree();
+        assert_eq!(inputs(&room.views[0], 0), "B1==Sheet2!A1 A2=First A3=Second");
+        // Rows put in since move it too: someone else's, and one of this copy's not sent yet.
+        room.views[2].shift_rows(0, 1, 1);
+        room.sync();
+        room.views[0].shift_rows(0, 0, 1);
+        let lost = room.views[0].collab_lost();
+        let entry = lost.as_array().unwrap().iter().find(|l| l["restore"] == true).unwrap();
+        assert!(room.views[0].collab_restore(entry["id"].as_u64().unwrap()));
+        room.sync();
+        room.agree();
+        assert_eq!(inputs(&room.views[0], 0), "B2==Sheet2!A1 A4=First A5=my second row C5=blank before");
+    }
+
+    #[test]
+    fn a_formula_stays_on_its_sheet_past_an_undo_and_a_move() {
+        let mut start = with_agent(&[&["1"]]);
+        start.views[0].add_sheet();
+        start.sync();
+        let mut room = Room::new(&start.views[0].save().unwrap(), 3);
+        room.views[0].collab_watch("c1");
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[1].set_input(2, at("A1"), "10");
+        room.sync();
+        room.views[1].move_sheet(2, 1);
+        room.sync();
+        assert_eq!(room.views[2].sheets()[2].name, "Sheet2");
+        room.views[2].set_input(2, at("B1"), "=Sheet3!A1");
+        room.send(2);
+        let mut delayed = room.queue.pop().unwrap();
+        room.seq -= 1;
+        assert!(room.views[0].collab_undo("c1", 0, false).changed > 0);
+        room.send(0);
+        room.deliver();
+        room.views[0].move_sheet(1, 0);
+        room.send(0);
+        room.seq += 1;
+        delayed["seq"] = json!(room.seq);
+        room.queue.push(delayed);
+        room.deliver();
+        room.sync();
+        room.agree();
+        let v = &room.views[0];
+        let sheet2 = v.sheets().iter().position(|s| s.name == "Sheet2").unwrap();
+        assert_eq!(
+            v.cell_info(sheet2, at("B1")).input,
+            "=Sheet3!A1",
+            "{:?}",
+            v.sheets().iter().enumerate().map(|(i, s)| (&s.name, v.cell_info(i, at("B1")).input)).collect::<Vec<_>>()
+        );
+    }
+
+    /// An agent hides the only sheet that was there, behind one of its own.
+    #[test]
+    fn undoing_shows_the_sheet_an_agent_hid() {
+        let mut room = with_agent(&[&["1"]]);
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[1].hide_sheet(0, true);
+        room.sync();
+        assert!(room.views[0].sheets()[0].hidden);
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        room.agree();
+        for v in &room.views {
+            assert_eq!(v.sheets().iter().map(|s| (s.name.as_str(), s.hidden)).collect::<Vec<_>>(), [("Sheet1", false)]);
+        }
+        // One the person hid stays hidden, so the agent's has to stay.
+        let mut room = with_agent(&[&["1"]]);
+        room.views[1].add_sheet();
+        room.sync();
+        room.views[0].hide_sheet(0, true);
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (false, 1));
+        assert!(room.views[1].sheets()[0].hidden && room.views[1].sheets().len() == 2);
+    }
+
+    /// How many random rounds to go through: more with `ROUNDS`, to look for rare cases.
+    fn rounds() -> u32 {
+        std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(400)
+    }
+
+    /// Whatever people and an agent do, undoing the agent's changes leaves what people typed
+    /// where nobody else changed it, and undoing that brings everything back.
+    #[test]
+    fn random_changes_keep_the_persons() {
+        let mut seed = 7u32;
+        let mut random = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) % n
+        };
+        for round in 0..rounds() {
+            let mut room = with_agent(&[&["1", "2", "3"], &["4", "5", "6"], &["7", "8", "9"]]);
+            let mut typed = Vec::new();
+            for step in 0..12 {
+                let who = random(2) as usize;
+                let (r, c) = (random(5), random(4));
+                match random(7) {
+                    6 => {
+                        let keys = [crate::view::SortKey { col: c, desc: random(2) == 0 }];
+                        let _ = room.views[1].sort(0, Range::parse("A1:D5").unwrap(), &keys, Some(false));
+                    }
+                    0 => room.views[who].shift_rows(0, r, if random(3) == 0 { -1 } else { 1 }),
+                    1 => room.views[who].shift_cols(0, c, 1),
+                    2 => room.views[who].format(
+                        0,
+                        // Some cells, or the whole column.
+                        Range { start: CellRef::new(r, c), end: CellRef::new(if r == 0 { crate::MAX_ROWS - 1 } else { r + 1 }, c) },
+                        &FormatPatch { bold: Some(true), ..Default::default() },
+                    ),
+                    _ => {
+                        let text = format!("w{who}-{step}");
+                        room.views[who].set_input(0, CellRef::new(r, c), &text);
+                        if who == 0 {
+                            typed.push(text);
+                        }
+                    }
+                }
+                room.sync();
+            }
+            let before = inputs(&room.views[0], 0);
+            let there: Vec<&String> = typed.iter().filter(|t| before.split(' ').any(|c| c.ends_with(&format!("={t}")))).collect();
+            let (changed, kept) = undo_agent(&mut room);
+            let after = inputs(&room.views[0], 0);
+            for t in there {
+                assert!(after.split(' ').any(|c| c.ends_with(&format!("={t}"))), "round {round}: {t} is gone\n{before}\n{after}");
+            }
+            if kept == 0 {
+                assert!(!after.contains("w1-"), "round {round}: something of the agent's stayed\n{before}\n{after}");
+            }
+            if changed {
+                assert!(room.views[0].undo(), "round {round}");
+                room.sync();
+                room.agree();
+                assert_eq!(inputs(&room.views[0], 0), before, "round {round}");
+            }
+        }
+    }
+
+    /// The same with sheets: added, renamed, moved and deleted by both, and formulas of the
+    /// person's that read them, which have to come to what they did.
+    #[test]
+    fn random_sheet_changes_keep_the_persons_formulas() {
+        let mut seed = 3u32;
+        let mut random = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) % n
+        };
+        for round in 0..rounds() {
+            let mut room = with_agent(&[&["1"], &["2"]]);
+            room.views[0].add_sheet();
+            room.sync();
+            room.views[0].set_input(1, at("A1"), "20");
+            room.sync();
+            for step in 0..12 {
+                let who = random(2) as usize;
+                let v = &mut room.views[who];
+                let n = v.sheets().len() as u32;
+                let sheet = random(n) as usize;
+                match random(8) {
+                    0 if n < 6 => v.add_sheet(),
+                    1 => v.rename_sheet(sheet, ["Budget", "Sheet1", "Sheet2", "Costs"][random(4) as usize]),
+                    2 => v.move_sheet(sheet, random(n) as usize),
+                    3 if n > 1 && who == 1 => v.delete_sheet(sheet),
+                    4 if who == 1 => v.shift_rows(sheet, random(3), 1),
+                    5 | 6 if who == 0 => {
+                        let from = quote_sheet(&v.sheets()[random(n) as usize].name.clone());
+                        let row = random(3) + 1;
+                        v.set_input(sheet, CellRef::new(5 + step, 3), &format!("={from}!A{row}*100+{step}"));
+                    }
+                    7 if step % 2 == 0 => v.hide_sheet(sheet, random(2) == 0),
+                    _ => v.set_input(sheet, CellRef::new(random(3), 0), &format!("{}", 100 * who as u32 + step)),
+                }
+                room.sync();
+            }
+            // Each formula by the step it was written in, and whether it reads what it says.
+            let formulas = |v: &SheetsView| -> HashMap<u32, bool> {
+                let cells = v.sheets().iter().flat_map(|s| s.rows.iter().flat_map(|r| r.cells.iter()));
+                cells
+                    .filter_map(|c| {
+                        let f = c.formula.as_deref()?;
+                        let works = !f.contains("#REF!") && !matches!(c.value, Value::Error(_));
+                        Some((f.rsplit_once("*100+")?.1.parse().ok()?, works))
+                    })
+                    .collect()
+            };
+            let before = formulas(&room.views[0]);
+            let whole = room.normalized(0);
+            let (changed, _) = undo_agent(&mut room);
+            let after = formulas(&room.views[0]);
+            for (step, works) in before {
+                assert!(after.get(&step).is_some_and(|w| *w || !works), "round {round}: the formula of step {step} is gone or broken");
+            }
+            if changed {
+                // Refused when a sheet's name coming back would leave a formula reading nothing.
+                let undone = room.agree();
+                let back = room.views[0].undo();
+                room.sync();
+                assert_eq!(room.agree(), if back { whole } else { undone }, "round {round}");
+            }
+        }
+    }
+
+    /// People fill in cells and read the agent's sheets while undos of its changes are on their
+    /// way: what they typed stays, their formulas keep working, and every copy agrees.
+    #[test]
+    fn random_cells_across_an_undo_stay() {
+        let mut seed = 17u32;
+        let mut random = |n: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) % n
+        };
+        let bytes = with_agent(&[&["1"]]).views[0].save().unwrap();
+        for round in 0..rounds() {
+            let mut room = Room::new(&bytes, 3);
+            room.views[0].collab_watch("c1");
+            let mut typed = Vec::new();
+            // A new sheet with a name one coming back has keeps that one out, so none is added then.
+            let mut undone = false;
+            for step in 0..14 {
+                let who = random(3);
+                let v = &mut room.views[who as usize];
+                match (who, random(4)) {
+                    (0, 0) => undone |= v.collab_undo("c1", 0, false).changed > 0,
+                    (1, 0) if v.sheets().len() < 4 && !undone => v.add_sheet(),
+                    (1, _) => v.set_input(random(v.sheets().len() as u32) as usize, CellRef::new(random(3), 0), &format!("{step}")),
+                    (_, what) => {
+                        let to = CellRef::new(step, 2 + who);
+                        let from = quote_sheet(&v.sheets().last().unwrap().name.clone());
+                        let text = if what == 1 { format!("={from}!A1+{step}") } else { format!("w{who}-{step}") };
+                        v.set_input(0, to, &text);
+                        typed.push((who as usize, to, text));
+                    }
+                }
+                match random(4) {
+                    0 => room.sync(),
+                    1 => room.send(random(3) as usize),
+                    2 => room.deliver(),
+                    _ => {}
+                }
+            }
+            room.sync();
+            room.agree();
+            for (who, to, text) in typed {
+                let cell = room.views[0].sheets()[0].cell(to).cloned();
+                let there = cell.as_ref().is_some_and(|c| match &c.formula {
+                    Some(f) => format!("={f}") == text && !matches!(c.value, Value::Error(_)),
+                    None => c.value == Value::Text(text.as_str().into()),
+                });
+                let lost = room.views[who].collab_lost();
+                let put_back = lost.as_array().unwrap().iter().any(|l| l["what"] == "cells" && l["restore"] == true);
+                assert!(there || put_back, "round {round}: {text} in {to} is {cell:?}\n{lost}");
+            }
+        }
     }
 }

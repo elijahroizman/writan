@@ -29,6 +29,8 @@ export interface EngineBaseOptions {
 export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
   /** Set while the document is shared (collab/session.ts): hears about every change, to send it. */
   collab: { changed(): void } | null = null
+  /** Set for a tab's document (collab/useShared.ts): hears when undo found nothing to take back. */
+  nothingToUndo: (() => void) | null = null
   readonly doc: TDoc
   readonly styles: StyleSheet
   readonly media: MediaCache
@@ -79,6 +81,11 @@ export abstract class OfficeEngineBase<TDoc extends WasmDocBase> {
     this.tick++
     for (const f of this.listeners) f()
     if (emitCollab) this.collab?.changed()
+  }
+
+  /** A command `cmd` answered `out`: an undo that took nothing back is told on. */
+  protected ran(cmd: string, out: unknown) {
+    if (cmd === 'undo' && out !== true) this.nothingToUndo?.()
   }
 
   protected onBeforeFontRefresh() {}

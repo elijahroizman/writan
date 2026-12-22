@@ -39,6 +39,23 @@ When a step's content has changed since its base, the layer looks for what the s
 
 A change of this copy's that's dropped is kept as lost (`Replica::lost`, at most 20), with its steps as they were last applied here. The page reads them after each change (`collabLost`) and shows a note in the corner (`src/collab/LostChanges.tsx`); an agent's copy hears of its own in the answer to the tool that made it. **Put back** (`collabRestore`) makes a new change of this copy's over what's there now, which goes to the others like any other change and which undo takes back: Word finds the paragraph by its Word id and puts in what this copy had written (as `restore_paragraph` does for version history), PowerPoint merges the lost change over the slide with its side winning every conflict, and Excel puts the cells' values back. A change that's gone where it was, such as a paragraph someone joined to another, can't be put back; for a Word paragraph its text can be copied instead.
 
+### Undoing an agent's changes
+
+Undo is each copy's own, and an agent works in a copy of its own, so a person's undo doesn't reach what an agent did. Their copy keeps what's needed instead (`crates/office-engine/src/trail.rs`): every change since an agent's first, whoever made it, as it was applied here. The page names the copies that are agents' (`collabWatch`), and nothing is kept in a document no agent has changed. The oldest go past 16 MB.
+
+`collabUndo` takes back the changes of the copies it's given, from one of the relay's numbers on. Each layer (`view/agents.rs`) works out the document as it would be without them: it takes the kept changes back, then goes through them again, leaving out the agent's and merging everyone else's onto what's there without them. The difference from the document as it is becomes one ordinary change of this copy's, which goes to the others and which undo takes back. When someone changed what the agent wrote and the two can't be told apart, their version stays whole:
+
+- **Word** follows each block. A paragraph merges as two changes at once do. Blocks an agent's change split or joined stay or go together, since text went between them. As a last check, a story is left as it is if undoing would take out a word the agent didn't put there.
+- **PowerPoint** merges slides by part, shapes by id, and notes. A slide the agent added stays if someone changed it or wrote notes for it.
+- **Excel** tells a cell's content and format apart, and moves addresses and formulas back past rows, columns and sheet names the agent changed. A row or column change says what it was in its step (`Shift`), for this. A sheet where that can't be worked out, such as one where someone filled in rows the agent inserted, stays as it is now, with the sheets whose references moved with it.
+
+`agentEdits.ts` keeps which agents changed each tab's document, and when, so that changes close together, such as the cells one tool call writes, are one edit to undo. An undo of an agent's changes is marked with them, so that undoing it makes them the agent's again. The marked change also says so to the other copies (`undo`), because people's changes made before seeing it count for more, whichever the relay puts first:
+
+- When the undo comes second, and takes away something such a change needs, every copy drops it (`undermines`): a slide someone just wrote notes for, or a sheet a new formula reads. It isn't offered to put back. What was made after it in its own copy goes on without it.
+- When the undo comes first, a change that doesn't fit without what it took, or needs it, brings that back on every copy (`apply_over`). A change still waiting to be sent sends what it needs back as changes of its own, ahead of it.
+
+`collabStop` keeps the changes and goes on with those made alone, so all this works after the agent has left. A new session starts from new bytes, and forgets them.
+
 ## What a change carries
 
 Each model node keeps the markup the model doesn't read as its origin (see [the office compiler](office-compiler.md#the-model)). A paragraph without it would save without its unknown properties. The model's JSON leaves origins out, so a change is serialized inside `office_core::model::wire::encode`. That sends an origin that was already in the replaced content by its place there (`{"r": 3}`), and a new one as XML (`{"x": "<w:p…>"}`). The receiver collects the origins of its own replaced content in the same order and uses those, so an untouched paragraph keeps sharing its origin and saves as it was.
@@ -118,4 +135,4 @@ Everything sharing doesn't do yet, including the rare cases where copies can dis
 
 ## Tests
 
-Each layer's `view/collab.rs` has a `Room`: copies of a document and a relay in memory, driven through concurrent edits. `tests/stress/ui/collab.mjs` shares documents between two browsers through the test relay; its header says how to run it. `tests/stress/ui/collab-conflicts.mjs` holds one browser's changes back on their way to the relay, so both people change the same paragraph, slide or cell at once, and checks what merges and the note for what doesn't.
+Each layer's `view/collab.rs` has a `Room`: copies of a document and a relay in memory, driven through concurrent edits. `tests/stress/ui/collab.mjs` shares documents between two browsers through the test relay; its header says how to run it. `tests/stress/ui/collab-conflicts.mjs` holds one browser's changes back on their way to the relay, so both people change the same paragraph, slide or cell at once, and checks what merges and the note for what doesn't. `tests/stress/ui/agents-undo.mjs` undoes an agent's edits in each kind of document. Each layer also has a test that makes random changes as a person and an agent and checks that undoing the agent's keeps what the person typed; `ROUNDS` sets how many rounds it goes through.

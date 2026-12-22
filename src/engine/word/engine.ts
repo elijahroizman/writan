@@ -267,6 +267,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     if (overlayOnly) this.refreshOverlay()
     else this.refresh()
     if (external.length) this.externalSteps?.(external, cmd.cmd as 'undo' | 'redo')
+    this.ran(cmd.cmd, out)
     return out
   }
 
