@@ -991,3 +991,33 @@ fn a_drawing_placed_on_the_page_is_known_from_the_paper() {
         assert_eq!(drawings::on_paper(own, false, &paper)[0].top, y + moves, "{position}");
     }
 }
+
+#[test]
+fn a_box_after_a_page_break_in_a_cell_is_with_the_text_after_it() {
+    let mut host = FixedMeasurer::default();
+    let float = anchored(OVER, &at(("column", 0), ("paragraph", 0)), (150, 40), &shape(BOX, "", ""));
+    for float in [square(float.clone()), float] {
+        let around = float.contains("wrapSquare");
+        let content = float.replacen("<w:p>", r#"<w:p><w:r><w:t>before</w:t><w:br w:type="page"/></w:r>"#, 1);
+        let content = content.replacen("</w:p>", "<w:r><w:t>after</w:t></w:r></w:p>", 1);
+        let body = format!(
+            r#"<w:tbl><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>{content}</w:tc></w:tr></w:tbl><w:p/>"#
+        );
+        let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+        v.layout(&mut host);
+        let pages: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
+        let find =
+            |word: &str| pages.iter().enumerate().flat_map(|(i, p)| spans(p, word).into_iter().map(move |l| (i, l.0))).collect::<Vec<_>>();
+        let boxes: Vec<(usize, f64)> = pages
+            .iter()
+            .enumerate()
+            .flat_map(|(i, p)| {
+                p.iter().filter_map(move |x| if let Item::Group { y, h, .. } = x { (*h == 40.0).then_some((i, *y)) } else { None })
+            })
+            .collect();
+        let (before, after) = (find("before")[0], find("after")[0]);
+        assert_eq!(boxes.len(), 1);
+        // Below the first line, at the top of the second, which is beside it when text goes around.
+        assert!(boxes[0] > before && boxes[0] < after, "{around}: {before:?} {boxes:?} {after:?}");
+    }
+}

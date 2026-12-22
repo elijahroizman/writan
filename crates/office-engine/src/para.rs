@@ -693,6 +693,12 @@ impl ParaLayout {
         tops.min_by(f64::total_cmp).unwrap_or(self.lines[i].page_from)
     }
 
+    /// Where a drawing anchored on line `line` is placed from when it's placed from its paragraph: the
+    /// top of that, or of what comes after the last page or column break before the line.
+    pub fn placed_from(&self, line: usize) -> f64 {
+        self.start_of(self.part_start(line))
+    }
+
     /// Where line `i` could start with nothing in its way on its page: a paragraph's first at its top.
     fn start_of(&self, i: usize) -> f64 {
         if i == 0 {
