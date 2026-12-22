@@ -340,13 +340,14 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     return () => job.abort()
   }, [store, pageKeys])
 
-  /** Look for layers in the file's packed objects, after the pages are drawn and checked. */
+  /** Look for layers in a file whose objects are packed, after the pages are drawn and checked. */
   const findLayers = async (s: DocStore) => {
     try {
-      for (let at: boolean | number = 0; typeof at === 'number'; ) {
-        at = await s.engine.call('packedLayers', [at], { priority: Priority.thumbnails + 6 })
-        if (at === true && storeRef.current === s) setHasLayers(true)
-      }
+      const found = await s.engine.call('hasLayers', [], { priority: Priority.thumbnails + 6 })
+      if (!found || storeRef.current !== s) return
+      setHasLayers(true)
+      // Drawn again: marks in a layer the file hides show until its layers are known.
+      s.setLayers(s.layers ?? {})
     } catch (err) {
       if (!isCancelled(err)) console.warn(err)
     }
@@ -1136,7 +1137,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       await queue.current
       // Transferring the saved buffer itself would detach the editor's clean copy.
       const saved = !isDocDirty() ? cleanBytes.current : null
-      const bytes = new Uint8Array(await call((s) => s.engine.call('flatten', [saved?.slice().buffer], { priority: Priority.action })))
+      const bytes = new Uint8Array(await call((s) => s.engine.call('flatten', [saved?.slice().buffer, s.layers ?? {}], { priority: Priority.action })))
       const path = await platform.pickSavePath(`${tab.title} (flattened)`, 'pdf', saveNear(tab))
       if (path) await writeCopy(path, bytes)
     } catch (err) {
@@ -1417,6 +1418,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           signedRef.current = false
         },
         getPassword: () => passwordRef.current,
+        getLayers: () => storeRef.current?.layers ?? {},
         // Autosave waits while you're drawing or typing into a form field or text box, since
         // saving commits them (getBytes above) and would take the focus away mid-word.
         busy: () => {
