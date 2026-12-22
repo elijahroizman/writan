@@ -325,11 +325,19 @@ impl WordView {
                             Some(new) if new == *old => {}
                             Some(new) => {
                                 out.updated += 1;
+                                let len = |v: &WordView| pos::para(v.blocks(story), &path).map_or(0, text::len);
+                                let before = len(self);
                                 for s in self.set_result(story, &path, &field, &new) {
-                                    let there = gone.iter_mut().map(|(_, at, sel)| (*at, sel)).chain([(kept.0, &mut kept.1)]);
-                                    for (_, sel) in there.filter(|(at, _)| *at == story) {
-                                        super::collab::map_pos(&mut sel.anchor, &s);
-                                        super::collab::map_pos(&mut sel.focus, &s);
+                                    if kept.0 == story {
+                                        super::collab::map_pos(&mut kept.1.anchor, &s);
+                                        super::collab::map_pos(&mut kept.1.focus, &s);
+                                    }
+                                }
+                                if let Some((n, _, sel)) = &mut gone {
+                                    if *n == nth && sel.anchor.path == path && sel.anchor.offset >= field.to {
+                                        for end in [&mut sel.anchor, &mut sel.focus] {
+                                            end.offset = end.offset + len(self) - before;
+                                        }
                                     }
                                 }
                             }
