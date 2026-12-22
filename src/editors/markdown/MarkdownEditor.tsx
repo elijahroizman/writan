@@ -617,16 +617,17 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
           })
           if (!ok || !(await useWorkspace.getState().save(tab.id))) return
         }
-        const path = notePath()
-        if (!path) return
-        const links: string[] = []
+        let links: string[] = []
         let failure: unknown = null
-        for (const picture of pictures) {
+        // Save As can move the note meanwhile: then the pictures are saved again near its new place.
+        for (let path = notePath(), saved: typeof path = null; path && path !== saved; path = notePath()) {
+          saved = path
+          links = []
+          failure = null
           try {
-            links.push(`![](${await savePastedPicture(path, view.state.doc.toString(), picture)})`)
+            for (const picture of pictures) links.push(`![](${await savePastedPicture(path, pictureAddresses(view.state), picture)})`)
           } catch (err) {
             failure = err
-            break
           }
         }
         // The tab may have closed while a slow computer saved the picture.
@@ -1111,6 +1112,20 @@ function sourceTopLine(view: EditorView) {
   let line = doc.lineAt(view.lineBlockAtHeight(view.scrollDOM.scrollTop).from)
   for (let i = 0; i < 20 && !line.text.trim() && line.number < doc.lines; i++) line = doc.line(line.number + 1)
   return line.number - 1
+}
+
+/** The addresses of a note's pictures, `![alt](address)` or `![alt][name]` with `[name]: address`. */
+function pictureAddresses(state: EditorState): string[] {
+  const found = new Set<string>()
+  ensureSyntaxTree(state, state.doc.length, 1000)?.iterate({
+    enter: (node) => {
+      const parent = node.name === 'URL' && node.node.parent?.name
+      if (parent !== 'Image' && parent !== 'LinkReference') return
+      const address = state.sliceDoc(node.from, node.to).replace(/^<|>$/g, '')
+      if (IMAGE_EXT.test(address)) found.add(address)
+    },
+  })
+  return [...found]
 }
 
 async function runPrint(tabId: string) {

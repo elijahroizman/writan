@@ -19,7 +19,7 @@ const vault = (name, text, folders = []) => {
 const TEXT = '# Note\n\nBefore  after\n'
 const plain = vault('plain', TEXT)
 const attached = vault('attached', TEXT, ['Attachments', 'zoo'])
-const linked = vault('linked', `${TEXT}\n![old](my%20pics/old.png)\n`, ['attachments', 'my pics'])
+const linked = vault('linked', `${TEXT}\n![old][pic]\n\n[pic]: my%20pics/old.png\n`, ['attachments', 'my pics'])
 const outside = vault('outside', `${TEXT}\n![old](../attached/Attachments/old.png)\n`)
 const NAME = 'pasted-2026-12-22-101112'
 writeFileSync(join(dir, 'plain', `${NAME}.png`), 'someone else’s file')
@@ -257,6 +257,21 @@ try {
   check('saving the note saves the picture near it', after.join() === [join(dir, 'attached', 'fresh.md'), join(dir, 'attached', 'Attachments', `${NAME}-3.png`)].join(), after.join())
   check('and links it', (await source()) === `${fresh}![](Attachments/${NAME}-3.png)`, await source())
   check('and typing goes on in the note', await page.evaluate(() => !!document.activeElement?.closest('.md-source')))
+
+  // ── Save As to another folder while the picture saves: it's linked near the note's new place.
+  await page.keyboard.press(`${mod}+a`)
+  await page.evaluate((path) => Object.assign(window.__fake, { savePath: path, writeDelay: 2000, calls: [] }), join(dir, 'outside', 'moved.md'))
+  await paste()
+  await page.waitForFunction(() => window.__fake.calls.includes('write_file'))
+  await page.evaluate(async () => {
+    window.__fake.writeDelay = 0
+    const ws = window.__workspace.useWorkspace.getState()
+    await ws.save(ws.activeId, { saveAs: true })
+  })
+  await page.waitForFunction(() => window.__fake.calls.filter((c) => c === 'write_file').length === 3).catch(() => {})
+  await page.waitForTimeout(300)
+  const name = /^!\[\]\((pasted-[^/)]+)\)$/.exec(await source())?.[1]
+  check('a note moved while the picture saves links it at its new place', !!name && (await writes()).at(-1) === join(dir, 'outside', name), await source())
 } catch (err) {
   check('run finished', false, String(err?.stack ?? err))
 } finally {
