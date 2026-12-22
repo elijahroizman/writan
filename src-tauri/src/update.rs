@@ -801,7 +801,7 @@ fn sh_quote(path: &std::path::Path) -> String {
 /// a new instance, so macOS shows a second window and a second Dock icon (the
 /// running app and the one just opened). The helper waits until this process has
 /// exited, then `open`s the bundle without `-n`. Launch Services starts one copy
-/// in the same Dock slot, and the window-state plugin has already saved the frame
+/// in the same Dock slot, and `window_state` has already saved the frame
 /// on `RunEvent::Exit`.
 #[tauri::command]
 pub fn relaunch_in_place(app: tauri::AppHandle) -> Result<(), String> {
