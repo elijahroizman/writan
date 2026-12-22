@@ -1093,7 +1093,7 @@ pub fn markdown_to_word_with(md: &str, pictures: &[MarkdownPicture]) -> Document
         let end = owned_lines.iter().skip(1).position(|l| matches!(l.trim_end(), "---" | "..."));
         // Otherwise the first line is a rule, and what's under it the note.
         if let Some((end, rows)) = end.and_then(|end| Some((end, front_matter_rows(&owned_lines[1..=end])?))) {
-            blocks.push(Block::Table(properties_table(&rows)));
+            push_table(&mut blocks, properties_table(&rows));
             i = end + 2;
         }
     }
@@ -1124,7 +1124,7 @@ pub fn markdown_to_word_with(md: &str, pictures: &[MarkdownPicture]) -> Document
             if i < owned_lines.len() {
                 i += 1;
             }
-            blocks.push(Block::Table(code_box(&code)));
+            push_table(&mut blocks, code_box(&code));
             continue;
         }
 
@@ -1139,7 +1139,7 @@ pub fn markdown_to_word_with(md: &str, pictures: &[MarkdownPicture]) -> Document
 
         // Thematic break (---, ***, ___): a rule across the page.
         if is_thematic_break(trimmed) {
-            blocks.push(Block::Table(rule()));
+            push_table(&mut blocks, rule());
             i += 1;
             continue;
         }
@@ -1164,7 +1164,7 @@ pub fn markdown_to_word_with(md: &str, pictures: &[MarkdownPicture]) -> Document
                     cell.blocks = vec![Block::Paragraph(parse_inline_markdown(text, &pics))];
                 }
             }
-            blocks.push(Block::Table(t));
+            push_table(&mut blocks, t);
             continue;
         }
 
@@ -1307,6 +1307,15 @@ fn tight(content: Vec<Inline>, mark: RunProps) -> Block {
         ..Default::default()
     };
     Block::Paragraph(Paragraph { props, content, mark: Some(Box::new(mark)), ..Default::default() })
+}
+
+/// Adds a table, with a small gap after a table right before it: Word joins two that touch into one,
+/// so two code blocks would share a box.
+fn push_table(blocks: &mut Vec<Block>, table: Table) {
+    if matches!(blocks.last(), Some(Block::Table(_))) {
+        blocks.push(tight(Vec::new(), RunProps { size: Some(FontSize::from_points(8.0)), ..Default::default() }));
+    }
+    blocks.push(Block::Table(table));
 }
 
 fn one_cell(cell: Cell, origin: Origin) -> Table {
@@ -1703,6 +1712,29 @@ mod tests {
         let lines: Vec<String> =
             code.rows[0].cells[0].blocks.iter().map(|b| if let Block::Paragraph(p) = b { p.plain_text() } else { String::new() }).collect();
         assert_eq!(lines, ["\u{3000}x", "code"]);
+    }
+
+    #[test]
+    fn code_blocks_tables_and_rules_in_a_row_stay_apart() {
+        let code = "```\none\n```\n";
+        let table = "| A |\n| --- |\n| 1 |\n";
+        let rule = "---\n";
+        for (first, second) in [(code, code), (table, table), (code, table), (table, code), (rule, rule), (code, rule)] {
+            let md = format!("Intro.\n\n{first}\n{second}\n- item\n");
+            // As the written file reads back: two tables with nothing between them are one in Word.
+            let docx = compiler().write(&markdown_to_word(&md), Kind::Word).unwrap();
+            let doc = open_document_arc(Arc::from(docx.as_slice()), "note.docx").unwrap();
+            let Body::Flow { blocks } = &doc.body else { panic!() };
+            let shape: String = blocks.iter().map(|b| if matches!(b, Block::Table(_)) { 'T' } else { 'p' }).collect();
+            assert_eq!(shape, "pTpTp", "{md}");
+            // The gap doesn't move the list onto another paragraph, or come back as text.
+            let back = to_markdown_inner(&docx, "note.docx").unwrap();
+            assert!(back.contains("- item"), "{back}");
+        }
+        // Text between them is gap enough.
+        let doc = markdown_to_word(&format!("{code}\nText.\n\n{code}"));
+        let Body::Flow { blocks } = &doc.body else { panic!() };
+        assert_eq!(blocks.len(), 3);
     }
 
     #[test]

@@ -11,7 +11,7 @@
 
 use office_core::model::{Block, Body, Inline, Origin, Paragraph};
 use office_core::xml::{ns, parse_element, Element};
-use office_engine::collab::{self, fingerprint, send_content, take_content, Replica, Shared};
+use office_engine::collab::{self, fingerprint, send_content, take_content, Did, Lost, Replica, Shared, Told};
 use office_engine::display;
 use office_engine::edit::Splice;
 use office_engine::measure::Measurer;
@@ -130,34 +130,16 @@ impl WordView {
     }
 
     /// Changes made here that another copy's change to the same text beat, oldest first:
-    /// `[{ id, what, text, restore }]`. `what` is where (`paragraph`, `header`, `note`), `text`
-    /// what this copy had written there, and `restore` whether [`WordView::collab_restore`] can
-    /// put it back.
+    /// `[{ id, what, text, deleted?, restore }]`. `what` is where (`paragraph`, `header`, `note`),
+    /// `text` what this copy had written there, and `restore` whether
+    /// [`WordView::collab_restore`] can put it back. A change that only took text out has each piece
+    /// in `deleted` and no `text`: what's left there isn't what this copy wrote.
     pub fn collab_lost(&self) -> Value {
         let Some(r) = &self.replica else { return json!([]) };
         let lost = r.lost().map(|l| {
-            let story = l.steps.iter().find_map(|s| match s {
-                WStep::Text(st, _) => Some(*st),
-                _ => None,
-            });
-            let what = match story {
-                Some(StoryId::Story(_)) => "header",
-                Some(StoryId::Note(_)) => "note",
-                _ => "paragraph",
-            };
-            // What each paragraph said last: a later step on one is the later word.
-            let mut text: Vec<(String, String)> = Vec::new();
-            for (n, s) in l.steps.iter().enumerate() {
-                let WStep::Text(_, sp) = s else { continue };
-                for (k, b) in sp.inserted.iter().enumerate() {
-                    let Block::Paragraph(p) = b else { continue };
-                    let key = para_id(p).map_or_else(|| format!("{n}:{k}"), str::to_string);
-                    text.retain(|(id, _)| *id != key);
-                    text.push((key, text::flat(p).text));
-                }
-            }
-            let text: Vec<String> = text.into_iter().map(|(_, t)| t).collect();
-            json!({ "id": l.id, "what": what, "text": text.join("\n"), "restore": !l.undo && self.restorable(&l.steps).is_some() })
+            let mut out = l.quote.get_or_init(|| quote(l)).clone();
+            out["restore"] = json!(!l.undo && self.still_there(l));
+            out
         });
         Value::Array(lost.collect())
     }
@@ -186,17 +168,37 @@ impl WordView {
     fn restorable(&self, steps: &[WStep]) -> Option<Vec<(String, Paragraph)>> {
         let mut out: Vec<(String, Paragraph)> = Vec::new();
         for s in steps {
-            let WStep::Text(story, sp) = s else { continue };
-            let (StoryId::Body, [Block::Paragraph(was)], [Block::Paragraph(mine)]) = (story, sp.removed.as_slice(), sp.inserted.as_slice())
-            else {
-                return None;
-            };
-            let id = para_id(mine).or(para_id(was))?;
+            let Some((id, mine)) = edited(s)? else { continue };
             self.para_path(id)?;
             out.retain(|(i, _)| i != id);
             out.push((id.to_string(), mine.clone()));
         }
         (!out.is_empty()).then_some(out)
+    }
+
+    /// Whether [`Self::restorable`] has something to put back. Asked after every key, so it looks
+    /// where the paragraphs were before it searches the document, and searches again for ones that
+    /// were gone only once blocks have been put in somewhere.
+    fn still_there(&self, l: &Lost<WStep>) -> bool {
+        let Some(edits) = l.steps.iter().map(edited).collect::<Option<Vec<_>>>() else { return false };
+        let ids = || edits.iter().flatten().map(|(id, _)| *id);
+        let blocks = self.blocks(StoryId::Body);
+        let mut found = l.found.borrow_mut();
+        if let Some((paths, count)) = &*found {
+            let there = |(id, path): (&str, &Path)| pos::para(blocks, path).and_then(para_id) == Some(id);
+            if !paths.is_empty() && ids().zip(paths).all(there) {
+                return true;
+            }
+            if paths.is_empty() && *count == self.blocks_put_in {
+                return false;
+            }
+        }
+        #[cfg(test)]
+        tests::SEARCHED.set(tests::SEARCHED.get() + 1);
+        let paths = ids().map(|id| self.para_path(id)).collect::<Option<Vec<_>>>().unwrap_or_default();
+        let there = !paths.is_empty();
+        *found = Some((paths, self.blocks_put_in));
+        there
     }
 
     pub fn recovery_start(&mut self) {
@@ -317,7 +319,8 @@ impl WordView {
     pub(crate) fn shared_made(&mut self, steps: &[WStep]) {
         if let Some(r) = &mut self.replica {
             // Host-owned steps (comments) are local to this copy: they are not document content.
-            r.made(steps.iter().filter(|s| !matches!(s, WStep::External(_))).cloned());
+            let caret = self.cut_at_caret.then_some(&self.sel.focus);
+            r.made_with(steps.iter().filter(|s| !matches!(s, WStep::External(_))).map(|s| (s.clone(), did(s, caret))));
         }
         collab::made_alone(self, steps);
         let marked = self.changes_marked(steps);
@@ -362,12 +365,20 @@ impl WordView {
         collab::add_media(&mut self.doc, self.replica.as_ref(), content_type, bytes)
     }
 
+    /// What was just noted for sending undid or redid something, for what's said of it if it's lost.
+    pub(crate) fn undid(&mut self) {
+        if let Some(r) = &mut self.replica {
+            r.undid();
+        }
+    }
+
     /// Undoes or redoes an entry's steps where the document is now; `false` if someone else's
     /// change is in the way.
     pub(crate) fn shared_replay(&mut self, steps: Vec<WStep>) -> bool {
         match collab::replay(self, &steps) {
             Some(done) => {
                 self.shared_made(&done);
+                self.undid();
                 true
             }
             None => false,
@@ -689,6 +700,117 @@ impl Shared for WordView {
     }
 }
 
+/// The body paragraph a step edited, by Word paragraph id, and what it made of it: nothing for a step
+/// that isn't to text, and `None` for one that changed anything but one paragraph.
+#[allow(clippy::type_complexity)]
+fn edited(step: &WStep) -> Option<Option<(&str, &Paragraph)>> {
+    let WStep::Text(story, sp) = step else { return Some(None) };
+    let (StoryId::Body, [Block::Paragraph(was)], [Block::Paragraph(mine)]) = (story, sp.removed.as_slice(), sp.inserted.as_slice()) else {
+        return None;
+    };
+    Some(Some((para_id(mine).or(para_id(was))?, mine)))
+}
+
+/// What a lost change was, as [`WordView::collab_lost`] tells it but for `restore`.
+fn quote(l: &Lost<WStep>) -> Value {
+    #[cfg(test)]
+    tests::QUOTED.set(tests::QUOTED.get() + 1);
+    let story = l.steps.iter().find_map(|s| match s {
+        WStep::Text(st, _) => Some(*st),
+        _ => None,
+    });
+    let what = match story {
+        Some(StoryId::Story(_)) => "header",
+        Some(StoryId::Note(_)) => "note",
+        _ => "paragraph",
+    };
+    let quotes: Vec<&str> = l.cuts.quotes.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
+    match l.cuts.told {
+        Told::Cuts => return json!({ "id": l.id, "what": what, "text": "", "deleted": quotes, "more": l.cuts.more }),
+        Told::CutSome => return json!({ "id": l.id, "what": what, "text": "", "deleted": [] }),
+        Told::Undid => return json!({ "id": l.id, "what": what, "text": "" }),
+        Told::Nothing | Told::Else => {}
+    }
+    // What each paragraph said last: a later step on one is the later word.
+    let mut text: Vec<(String, String)> = Vec::new();
+    for (n, s) in l.steps.iter().enumerate() {
+        let WStep::Text(_, sp) = s else { continue };
+        for (k, b) in sp.inserted.iter().enumerate() {
+            let Block::Paragraph(p) = b else { continue };
+            let key = para_id(p).map_or_else(|| format!("{n}:{k}"), str::to_string);
+            text.retain(|(id, _)| *id != key);
+            text.push((key, text::flat(p).text));
+        }
+    }
+    let text: Vec<String> = text.into_iter().map(|(_, t)| t).collect();
+    json!({ "id": l.id, "what": what, "text": text.join("\n") })
+}
+
+/// Whether a tracked change has an inline deleted: it's still there, and taken out all the same.
+fn struck(i: &Inline) -> bool {
+    matches!(i, Inline::Text(r) if r.tracked.deleted.is_some())
+}
+
+/// What a step did to the text. `caret` is where a deletion at the caret left it, which says which of
+/// two like words went.
+fn did(step: &WStep, caret: Option<&Pos>) -> Did {
+    let WStep::Text(story, s) = step else { return Did::Else };
+    if !s.removed.iter().chain(&s.inserted).all(|b| matches!(b, Block::Paragraph(_))) {
+        return Did::Else;
+    }
+    let paras = |blocks: &'_ [Block]| {
+        blocks.iter().filter_map(|b| if let Block::Paragraph(p) = b { Some(p.clone()) } else { None }).collect::<Vec<_>>()
+    };
+    let kept = |b: &Block| -> usize {
+        let Block::Paragraph(p) = b else { return 0 };
+        p.content.iter().filter(|i| !struck(i)).map(|i| text::inline_len(i) as usize).sum()
+    };
+    // Paragraph marks count as the line feed they're quoted as. Most steps are typing: that's all of it.
+    let len = |blocks: &[Block]| blocks.iter().map(kept).sum::<usize>() + blocks.len().saturating_sub(1);
+    let Some(n) = len(&s.removed).checked_sub(len(&s.inserted)) else { return Did::Else };
+    let said = |blocks: &[Block]| -> String {
+        let mut paras = paras(blocks);
+        paras.iter_mut().for_each(|p| p.content.retain(|i| !struck(i)));
+        paras.iter().map(|p| text::flat(p).text).collect::<Vec<_>>().join("\n")
+    };
+    let (was, now) = (said(&s.removed), said(&s.inserted));
+    if n == 0 {
+        return if was == now { Did::Nothing } else { Did::Else };
+    }
+    // What's gone if it went from `at` on.
+    let gone = |at: usize| -> Option<&str> {
+        let fits = was.get(..at)? == now.get(..at)? && was.get(at + n..)? == now.get(at..)?;
+        fits.then(|| was.get(at..at + n)).flatten()
+    };
+    let same = was.bytes().zip(now.bytes()).take_while(|(a, b)| a == b).count();
+    let end = was.bytes().rev().zip(now.bytes().rev()).take_while(|(a, b)| a == b).count();
+    if same + end < now.len() {
+        return Did::Else;
+    }
+    let caret = caret.filter(|c| c.path.container() == s.container && c.path.0.last() == Some(&s.index));
+    let at = match (caret, s.inserted.first()) {
+        // Where the caret is, in the text without what's marked deleted.
+        (Some(caret), Some(Block::Paragraph(p))) => {
+            let mut left = caret.offset as usize;
+            let before = p.content.iter().map(|i| {
+                let n = (text::inline_len(i) as usize).min(left);
+                left -= n;
+                if struck(i) {
+                    0
+                } else {
+                    n
+                }
+            });
+            Some(before.sum())
+        }
+        _ => None,
+    };
+    match at.and_then(|at| Some((at, gone(at)?))) {
+        Some((at, text)) => Did::Cut { place: format!("{story:?} {:?} {}", s.container, s.index), at, text: text.to_string() },
+        None => Did::CutSome,
+    }
+}
+
 /// Where another copy's splice `s` replaced blocks (`start..end`), in the frame this copy's
 /// own steps in `later` (`true` in `since`) were made in. Those were made one after another,
 /// starting from the document `s` was applied to, so `s` moves past each in turn. `None` when one
@@ -742,6 +864,7 @@ mod tests {
 
     use super::*;
     use crate::Words;
+    use collab::TestNet;
 
     fn bytes(paras: &[&str]) -> Vec<u8> {
         let mut doc = Document::new(Kind::Word);
@@ -2066,7 +2189,7 @@ mod tests {
         for (i, text) in [(0usize, "first note"), (1, "second note")] {
             let v = &mut room.views[i];
             v.set_selection(Selection::caret(Pos::new(Path::top(i as u32), 3)));
-            assert!(v.insert_footnote(&mut host));
+            assert!(v.insert_note(&mut host, NoteKind::Footnote));
             v.insert_text(text);
         }
         room.sync();
@@ -2088,7 +2211,7 @@ mod tests {
         let b = bytes(&["one"]);
         let mut v = WordView::open(&b).unwrap();
         v.recovery_start();
-        assert!(v.insert_footnote(&mut host));
+        assert!(v.insert_note(&mut host, NoteKind::Footnote));
         v.insert_text("kept");
         let collab::JournalTake::Delta(delta) = v.recovery_take() else { panic!("a delta") };
         let mut back = WordView::open(&b).unwrap();
@@ -2148,7 +2271,7 @@ mod tests {
     fn recovery_starts_over_when_a_footnote_the_saved_file_lacks_comes_back() {
         let mut host = office_engine::measure::FixedMeasurer::default();
         let mut v = WordView::open(&bytes(&["one"])).unwrap();
-        assert!(v.insert_footnote(&mut host));
+        assert!(v.insert_note(&mut host, NoteKind::Footnote));
         v.insert_text("kept");
         v.exit_header_footer();
         v.backspace(false);
@@ -2166,7 +2289,7 @@ mod tests {
         let add = |v: &mut WordView, block: u32, text: &str| {
             let mut host = office_engine::measure::FixedMeasurer::default();
             caret(v, block, 3);
-            assert!(v.insert_footnote(&mut host));
+            assert!(v.insert_note(&mut host, NoteKind::Footnote));
             v.insert_text(text);
             v.exit_header_footer();
         };
@@ -2187,5 +2310,455 @@ mod tests {
         assert_eq!(shown(v), ["mine"]);
         assert!(v.undo());
         assert_eq!(shown(v), ["mine", "agent's"]);
+    }
+
+    /// Three copies on connections of their own speeds type runs, delete, add lines, format and
+    /// undo, in the same few paragraphs: they always end up the same, markup and all.
+    #[test]
+    fn random_edits_on_slow_connections_converge() {
+        for round in TestNet::rounds(400) {
+            let mut seed = (u64::from(round) + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = |n: u64| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed % n.max(1)
+            };
+            let mut room = Room::new(&["The quick brown fox", "", "jumps over"], 3);
+            let delays = [0.1, 10.0 + next(100) as f64, 100.0 + next(400) as f64];
+            let mut net = TestNet::new(&delays);
+            for _ in 0..60 {
+                net.until(&mut room, net.now + next(120) as f64);
+                let i = next(3) as usize;
+                let v = &mut room.views[i];
+                let p = next(v.blocks(StoryId::Body).len() as u64) as u32;
+                let len = texts(v)[p as usize].len() as u64;
+                // Often on from where it was, as people type.
+                if next(3) == 0 {
+                    caret(v, p, next(len + 1) as u32);
+                }
+                let mut keys = 1;
+                match next(10) {
+                    0 => v.enter(),
+                    1 => _ = v.undo(),
+                    2 => _ = v.redo(),
+                    3 if len > 3 => {
+                        v.set_selection(Selection { anchor: Pos::new(Path::top(p), 0), focus: Pos::new(Path::top(p), 3) });
+                        v.format(&|r| r.bold = Some(true));
+                    }
+                    4 | 5 => {
+                        keys = 1 + next(6);
+                        v.backspace(false);
+                    }
+                    _ => {
+                        keys = 1 + next(12);
+                        v.insert_text("k");
+                    }
+                }
+                let deletes = keys > 1 && next(4) == 0;
+                net.flush(&mut room, i);
+                for k in 1..keys {
+                    net.until(&mut room, net.now + 30.0);
+                    let v = &mut room.views[i];
+                    if deletes {
+                        v.backspace(false);
+                    } else {
+                        v.insert_text(&char::from(b'a' + k as u8).to_string());
+                    }
+                    net.flush(&mut room, i);
+                }
+            }
+            net.settle(&mut room);
+            room.agree();
+            let whole =
+                |v: &WordView| v.blocks(StoryId::Body).iter().map(|b| blocks_fingerprint(std::slice::from_ref(b))).collect::<Vec<_>>();
+            for v in &room.views[1..] {
+                assert_eq!(whole(v), whole(&room.views[0]), "round {round}");
+            }
+            assert!(room.views.iter().all(|v| !v.collab_pending()), "round {round}");
+        }
+    }
+
+    /// The guest types a sentence, 15 characters a second, half a second away from the relay.
+    #[test]
+    fn typing_on_a_slow_connection_arrives_as_its_typed() {
+        const LINE: &str = "Most learners live within a ten minute walk.";
+        let mut room = Room::new(&["Intro.", "Body: ", "End"], 2);
+        let mut net = TestNet::new(&[0.1, 200.0]);
+        caret(&mut room.views[1], 1, 6);
+        for c in LINE.chars() {
+            room.views[1].insert_text(&c.to_string());
+            net.flush(&mut room, 1);
+            net.until(&mut room, net.now + 1000.0 / 15.0);
+        }
+        // The change on its way when the last key came, and the one with the rest.
+        assert!(net.settle(&mut room) < 850.0);
+        assert_eq!(room.agree()[1], format!("Body: {LINE}"));
+        assert!(net.sent[1] <= 10, "{} changes", net.sent[1]);
+        // It's still one run of typing to undo at each space, and undo reaches the others.
+        while room.views[1].undo() {
+            net.settle(&mut room);
+        }
+        assert_eq!(room.agree()[1], "Body: ");
+    }
+
+    /// How many changes go out for what `edit` does while another change is on its way.
+    fn changes_after(paras: &[&str], edit: impl FnOnce(&mut dyn FnMut(&mut dyn FnMut(&mut WordView)))) -> (usize, Vec<String>) {
+        let mut room = Room::new(paras, 2);
+        let mut net = TestNet::new(&[0.1, 200.0]);
+        caret(&mut room.views[1], 0, 0);
+        room.views[1].insert_text("x");
+        net.flush(&mut room, 1);
+        edit(&mut |f| {
+            f(&mut room.views[1]);
+            net.flush(&mut room, 1);
+        });
+        net.settle(&mut room);
+        (net.sent[1] - 1, room.agree())
+    }
+
+    #[test]
+    fn only_typing_that_carries_on_goes_as_one_change() {
+        // Typing, and taking back some of what was just typed.
+        let (n, text) = changes_after(&["One", "Two"], |step| {
+            step(&mut |v| caret(v, 1, 3));
+            "abcd".chars().for_each(|c| step(&mut |v| v.insert_text(&c.to_string())));
+            step(&mut |v| v.backspace(false));
+        });
+        assert_eq!((n, text), (1, vec!["xOne".to_string(), "Twoabc".into()]));
+        // Two places in a paragraph: someone may be changing what's between them.
+        let (n, text) = changes_after(&["One", "Two words"], |step| {
+            for (at, c) in [(9, "a"), (10, "b"), (0, "c"), (1, "d")] {
+                step(&mut |v| caret(v, 1, at));
+                step(&mut |v| v.insert_text(c));
+            }
+        });
+        assert_eq!((n, text), (2, vec!["xOne".to_string(), "cdTwo wordsab".into()]));
+        // Typing merges with a change elsewhere in its paragraph, and Enter doesn't. What's typed
+        // on the new line goes with it.
+        let (n, text) = changes_after(&["One", "Two"], |step| {
+            step(&mut |v| caret(v, 1, 3));
+            step(&mut |v| v.insert_text("a"));
+            step(&mut |v| v.insert_text("b"));
+            step(&mut |v| v.enter());
+            step(&mut |v| v.insert_text("c"));
+            step(&mut |v| v.insert_text("d"));
+        });
+        assert_eq!((n, text), (2, vec!["xOne".to_string(), "Twoab".into(), "cd".into()]));
+        // But not deleting what it took along, or typing in the first half.
+        let (n, text) = changes_after(&["One", "Two words"], |step| {
+            step(&mut |v| caret(v, 1, 3));
+            step(&mut |v| v.enter());
+            step(&mut |v| v.insert_text("c"));
+            step(&mut |v| v.delete_forward(false));
+            step(&mut |v| caret(v, 1, 3));
+            step(&mut |v| v.insert_text("!"));
+        });
+        assert_eq!((n, text), (3, vec!["xOne".to_string(), "Two!".into(), "cwords".into()]));
+        // Deleting back into what was there takes more of it with each key.
+        let (n, text) = changes_after(&["One", "Two"], |step| {
+            step(&mut |v| caret(v, 1, 3));
+            (0..3).for_each(|_| step(&mut |v| v.backspace(false)));
+        });
+        assert_eq!((n, text), (3, vec!["xOne".to_string(), String::new()]));
+        // Formatting isn't typing.
+        let (n, _) = changes_after(&["One", "Two"], |step| {
+            step(&mut |v| caret(v, 1, 3));
+            step(&mut |v| v.insert_text("a"));
+            step(&mut |v| v.list(Some(crate::ListKind::Bullets)));
+        });
+        assert_eq!(n, 2);
+    }
+
+    #[test]
+    fn a_long_time_offline_goes_out_a_batch_at_a_time() {
+        let mut room = Room::new(&["One", "Two"], 2);
+        let mut net = TestNet::new(&[0.1, 10.0]);
+        let typed: String = "a sentence typed offline, again and again. ".chars().cycle().take(3000).collect();
+        caret(&mut room.views[1], 1, 3);
+        for c in typed.chars() {
+            room.views[1].insert_text(&c.to_string());
+            room.views[1].collab_stage();
+        }
+        let first = room.views[1].collab_take().unwrap();
+        let sent = first["steps"]["steps"][0]["after"].to_string().len();
+        assert!((250..450).contains(&sent), "{sent}");
+        // Back online, the rest follows as each comes back.
+        room.seq += 1;
+        let op = json!({ "seq": room.seq, "client": "c1", "id": first["id"], "base": first["base"], "steps": first["steps"] });
+        for v in &mut room.views {
+            v.collab_receive(&op);
+        }
+        net.settle(&mut room);
+        assert!((12..30).contains(&net.sent[1]), "{}", net.sent[1]);
+        assert_eq!(room.agree(), ["One".to_string(), format!("Two{typed}")]);
+    }
+
+    fn select(v: &mut WordView, from: (u32, u32), to: (u32, u32)) {
+        v.set_selection(Selection { anchor: Pos::new(Path::top(from.0), from.1), focus: Pos::new(Path::top(to.0), to.1) });
+    }
+
+    #[test]
+    fn a_deletion_that_loses_says_what_it_would_have_deleted() {
+        // From inside a paragraph up to the next heading, while someone changes a word there.
+        for tracked in [false, true] {
+            let mut room = Room::new(&["Aim. The project builds on it", "2. Statement of Need", "End"], 2);
+            if tracked {
+                room.views[1].set_tracking(true);
+                room.sync();
+            }
+            select(&mut room.views[1], (0, 5), (1, 0));
+            room.views[1].backspace(false);
+            select(&mut room.views[0], (0, 9), (0, 16));
+            room.views[0].insert_text("plan");
+            room.send(0);
+            room.send(1);
+            room.sync();
+            // With tracking on, what each took out is still there, marked.
+            assert_eq!(room.agree()[0], if tracked { "Aim. The projectplan builds on it" } else { "Aim. The plan builds on it" });
+            let lost = room.views[1].collab_lost();
+            assert_eq!(
+                (&lost[0]["text"], &lost[0]["deleted"]),
+                (&json!(""), &json!(["The project builds on it"])),
+                "tracked {tracked}: {lost}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_deletion_a_key_at_a_time_and_whole_paragraphs_say_what_went() {
+        let mut room = Room::new(&["one two three", "gone", "end"], 2);
+        caret(&mut room.views[1], 0, 7);
+        for _ in 0..3 {
+            room.views[1].backspace(false);
+        }
+        select(&mut room.views[0], (0, 4), (0, 7));
+        room.views[0].insert_text("TWO");
+        room.send(0);
+        room.send(1);
+        room.sync();
+        assert_eq!(room.views[1].collab_lost()[0]["deleted"], json!(["two"]));
+        room.views[1].collab_dismiss(1);
+
+        room.views[1].delete_blocks(&[], 1, 1).unwrap();
+        caret(&mut room.views[0], 1, 4);
+        room.views[0].insert_text("!");
+        room.send(0);
+        room.send(1);
+        room.sync();
+        assert_eq!(room.views[1].collab_lost()[0]["deleted"], json!([]));
+        room.views[1].collab_dismiss(2);
+
+        // Typing over a word is still what was typed.
+        for (i, word) in [(0, "un"), (1, "fin")] {
+            select(&mut room.views[i], (2, 0), (2, 3));
+            room.views[i].insert_text(word);
+        }
+        room.send(0);
+        room.send(1);
+        room.sync();
+        let lost = room.views[1].collab_lost();
+        assert_eq!((&lost[0]["text"], &lost[0]["deleted"]), (&json!("fin"), &json!(null)));
+    }
+
+    #[test]
+    fn two_deletions_in_one_paragraph_are_both_quoted() {
+        for (first, second, said) in [((0, 4), (5, 10), ["red", "blue"]), ((9, 14), (0, 4), ["blue", "red"])] {
+            let mut room = Room::new(&["red green blue", "end"], 2);
+            for (from, to) in [first, second] {
+                select(&mut room.views[1], (0, from), (0, to));
+                room.views[1].backspace(false);
+            }
+            assert_eq!(room.texts(1)[0], "green");
+            select(&mut room.views[0], (0, 0), (0, 14));
+            room.views[0].insert_text("yellow");
+            room.send(0);
+            room.send(1);
+            room.sync();
+            assert_eq!(room.agree()[0], "yellow");
+            let lost = room.views[1].collab_lost();
+            assert_eq!((&lost[0]["text"], &lost[0]["deleted"]), (&json!(""), &json!(said)), "{lost}");
+        }
+    }
+
+    /// What `v`'s first lost change says was deleted, after someone else's change to `block`.
+    fn lost_deletion(room: &mut Room, block: u32, delete: impl FnOnce(&mut WordView)) -> Value {
+        let len = room.texts(0)[block as usize].len() as u32;
+        select(&mut room.views[0], (block, 0), (block, len));
+        room.views[0].insert_text("theirs");
+        delete(&mut room.views[1]);
+        room.send(0);
+        room.send(1);
+        room.sync();
+        room.views[1].collab_lost()[0]["deleted"].clone()
+    }
+
+    #[test]
+    fn a_deletion_is_quoted_as_it_was_made() {
+        let cut = |v: &mut WordView, from: u32, to: u32| {
+            select(v, (0, from), (0, to));
+            v.backspace(false);
+        };
+        // No spaces between the words, and the same one on both sides.
+        let text = "東京と大阪と京都";
+        let quoted = lost_deletion(&mut Room::new(&[text, "end"], 2), 0, |v| {
+            cut(v, 0, 9);
+            cut(v, 6, 15);
+        });
+        assert_eq!(quoted, json!(["東京と", "と京都"]));
+        // Which of two readings of what's left it was: "the cat", not "cat the".
+        let quoted = lost_deletion(&mut Room::new(&["the cat the dog", "end"], 2), 0, |v| cut(v, 0, 8));
+        assert_eq!(quoted, json!(["the cat"]));
+        // Two far apart in a very long paragraph, and typing after them.
+        let long = format!("first {}last", "word ".repeat(40_000));
+        let mut room = Room::new(&[&long, "end"], 2);
+        let start = std::time::Instant::now();
+        let quoted = lost_deletion(&mut room, 0, |v| {
+            cut(v, 0, 5);
+            let len = long.len() as u32 - 5;
+            cut(v, len - 4, len);
+        });
+        assert_eq!(quoted, json!(["first", "last"]));
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        // Something typed in place of it isn't a deletion, though its letters were all there.
+        let quoted = lost_deletion(&mut Room::new(&["backgrounds", "end"], 2), 0, |v| {
+            cut(v, 0, 11);
+            v.insert_text("cons");
+        });
+        assert_eq!(quoted, json!(null));
+    }
+
+    #[test]
+    fn a_lost_undo_or_an_uncertain_deletion_has_no_quote() {
+        // Undoing typing takes text out, but it isn't a deletion the person made.
+        let mut room = Room::new(&["one", "end"], 2);
+        caret(&mut room.views[1], 0, 3);
+        room.views[1].insert_text(" two");
+        room.sync();
+        assert_eq!(lost_deletion(&mut room, 0, |v| assert!(v.undo())), json!(null));
+        assert_eq!(room.views[1].collab_lost()[0]["text"], json!(""));
+        // Which "a" went isn't known without the caret there.
+        let from = |t: &str| Block::Paragraph(Paragraph::text(t));
+        let step =
+            WStep::Text(StoryId::Body, Splice { container: vec![], index: 0, removed: vec![from("aab")], inserted: vec![from("ab")] });
+        let at = |block: u32, offset: u32| Pos::new(Path::top(block), offset);
+        assert!(matches!(did(&step, None), Did::CutSome));
+        assert!(matches!(did(&step, Some(&at(1, 0))), Did::CutSome));
+        assert!(matches!(did(&step, Some(&at(0, 1))), Did::Cut { at: 1, .. }));
+        assert!(matches!(did(&step, Some(&at(0, 9))), Did::CutSome));
+        // Rejecting a tracked insertion leaves the caret where it was, at the other "cat ".
+        let mut room = Room::new(&["cat sat", "end"], 2);
+        room.views[1].set_tracking(true);
+        caret(&mut room.views[1], 0, 0);
+        room.views[1].insert_text("cat ");
+        room.sync();
+        let quoted = lost_deletion(&mut room, 0, |v| {
+            caret(v, 0, 4);
+            assert_eq!(v.resolve_revisions(false), 1);
+        });
+        assert_eq!(quoted, json!([]));
+        // Cutting leaves it where the words were.
+        let quoted = lost_deletion(&mut Room::new(&["cat cat sat", "end"], 2), 0, |v| {
+            select(v, (0, 4), (0, 8));
+            v.cut();
+        });
+        assert_eq!(quoted, json!(["cat"]));
+    }
+
+    /// Typed where a word was just deleted, on a slow connection: they go as one change, which isn't
+    /// told as a deletion.
+    #[test]
+    fn typing_joined_to_a_deletion_is_quoted_as_typed() {
+        let mut room = Room::new(&["one two three", "end"], 2);
+        let mut net = TestNet::new(&[0.1, 100.0]);
+        caret(&mut room.views[1], 1, 0);
+        room.views[1].insert_text("x");
+        net.flush(&mut room, 1);
+        select(&mut room.views[1], (0, 4), (0, 7));
+        room.views[1].backspace(false);
+        net.flush(&mut room, 1);
+        room.views[1].insert_text("2");
+        net.flush(&mut room, 1);
+        net.until(&mut room, 210.0);
+        assert_eq!(net.sent[1], 2);
+        select(&mut room.views[0], (0, 0), (0, 13));
+        room.views[0].insert_text("theirs");
+        net.settle(&mut room);
+        let lost = room.views[1].collab_lost();
+        assert_eq!((&lost[0]["text"], &lost[0]["deleted"]), (&json!("one 2 three"), &json!(null)));
+    }
+
+    #[test]
+    fn put_back_is_offered_again_when_a_paragraph_in_a_table_returns() {
+        use office_core::model::Table;
+        let mut doc = Document::new(Kind::Word);
+        let table = Table::from_text(&[vec!["cell one".into()], vec!["second".into()]], Default::default());
+        doc.body = Body::Flow { blocks: vec![Block::Table(table), Block::Paragraph(Paragraph::text("end"))] };
+        let b = Compiler::new().with_layer(Words).write_as::<office_core::Docx>(&doc).unwrap();
+        let mut room = Room(collab::TestRoom::from_views((0..2).map(|_| WordView::open(&b).unwrap()).collect()));
+        let cell = |a: u32, f: u32| {
+            let at = |o| Pos::new(Path(vec![0, 0, 0, 0]), o);
+            Selection { anchor: at(a), focus: at(f) }
+        };
+        for (i, word) in [(0, "theirs"), (1, "mine")] {
+            room.views[i].set_selection(cell(0, 4));
+            room.views[i].insert_text(word);
+        }
+        room.send(0);
+        room.send(1);
+        room.sync();
+        let restore = |room: &Room| room.views[1].collab_lost()[0]["restore"].clone();
+        assert_eq!(restore(&room), json!(true));
+        // The row goes and comes back, and the body has as many blocks all along.
+        room.views[0].set_selection(cell(0, 0));
+        room.views[0].table_op(super::super::TableOp::DeleteRow);
+        room.sync();
+        assert_eq!(restore(&room), json!(false));
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(restore(&room), json!(true));
+    }
+
+    thread_local! {
+        /// How many times a lost change's quote was worked out.
+        pub(super) static QUOTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// And how many times its paragraphs were searched for.
+        pub(super) static SEARCHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn typing_with_a_lost_change_showing_costs_nothing_extra() {
+        let mut room = Room::new(&["one two three", "end"], 2);
+        let before = QUOTED.get();
+        assert_eq!(
+            lost_deletion(&mut room, 0, |v| {
+                select(v, (0, 4), (0, 7));
+                v.backspace(false);
+            }),
+            json!(["two"])
+        );
+        assert_eq!(room.views[1].collab_lost()[0]["restore"], json!(true));
+        let searched = SEARCHED.get();
+        caret(&mut room.views[1], 1, 3);
+        for _ in 0..50 {
+            room.views[1].insert_text("x");
+            room.sync();
+            assert_eq!(room.views[1].collab_lost()[0]["deleted"], json!(["two"]));
+        }
+        assert_eq!((QUOTED.get(), SEARCHED.get()), (before + 1, searched));
+        // It's followed when it moves, and told when it goes and comes back.
+        let restore = |room: &Room| room.views[1].collab_lost()[0]["restore"].clone();
+        insert(&mut room.views[0], 0, &["above"]);
+        room.sync();
+        assert_eq!(restore(&room), json!(true));
+        room.views[0].delete_blocks(&[], 1, 1).unwrap();
+        room.sync();
+        assert_eq!(restore(&room), json!(false));
+        let searched = SEARCHED.get();
+        room.views[1].insert_text("y");
+        assert_eq!((restore(&room), SEARCHED.get()), (json!(false), searched));
+        assert!(room.views[0].undo());
+        room.sync();
+        assert_eq!(restore(&room), json!(true));
     }
 }

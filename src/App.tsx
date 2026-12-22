@@ -14,7 +14,7 @@ import {
 } from './state/modals'
 import { Button, KindIcon } from './components/ui'
 import { LazyBoundary } from './components/LazyBoundary'
-import { resetNative, useArrivals, useCollab, useLost } from './collab/state'
+import { resetNative, useArrivals, useCollab, useCollecting, useLost } from './collab/state'
 import { canAsk, toggleAsk, useAsk } from './collab/agents/ask'
 import { inOrder, useAgentsStatus } from './collab/agents/status'
 import { Home } from './components/Home'
@@ -51,7 +51,7 @@ import { useTex } from './state/tex'
 import { syncMenu } from './state/shortcuts'
 import { listenForShortcuts } from './state/keyboard'
 import type { DocTab } from './state/workspace'
-import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, tabOpenedFrom, useWorkspace } from './state/workspace'
+import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, savedOrDiscarded, SPLIT_KINDS, stripEntries, tabOpenedFrom, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
 
 const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
@@ -67,6 +67,7 @@ const JoinDialog = preloadable(() => import('./components/Share').then((m) => ({
 const RenderReportDialog = lazy(() => import('./components/RenderReportDialog').then((m) => ({ default: m.RenderReportDialog })))
 const ImageSetSidebar = preloadable(() => import('./components/ImageSet').then((m) => ({ default: m.ImageSetSidebar })))
 const FocusMode = preloadable(() => import('./components/FocusMode').then((m) => ({ default: m.FocusMode })))
+const Collecting = lazy(() => import('./collab/Collecting').then((m) => ({ default: m.Collecting })))
 const Arrivals = lazy(() => import('./collab/Arrivals').then((m) => ({ default: m.Arrivals })))
 const AskLayer = lazy(() => import('./components/AskBox'))
 
@@ -97,6 +98,16 @@ function ArrivalsHost() {
   return (
     <LazyBoundary>
       <Arrivals />
+    </LazyBoundary>
+  )
+}
+
+function CollectingHost() {
+  const waiting = useCollecting((s) => Object.keys(s).length > 0)
+  if (!waiting) return null
+  return (
+    <LazyBoundary>
+      <Collecting />
     </LazyBoundary>
   )
 }
@@ -273,18 +284,20 @@ function SplitDivider() {
 }
 
 /**
- * Above a document someone else shared, once they've stopped or the connection dropped: says so
- * and offers to save it. The tab stays open, with what was there. Gone once it's saved somewhere.
+ * Above a document someone else shared, once they've stopped or while the connection is down: says
+ * so and offers to save a copy. The tab stays open, with what was there. Once sharing is over it
+ * goes when the document is saved somewhere.
  */
 function SharingEnded() {
   const activeId = useWorkspace((s) => s.activeId)
   const saved = useWorkspace((s) => !!s.tabs.find((t) => t.id === activeId)?.path)
   const share = useCollab((s) => s[activeId])
-  if (saved || share?.role !== 'guest' || !share.message || (share.status !== 'ended' && share.status !== 'disconnected')) return null
+  // Only a lost connection has a message while it's connecting.
+  if (saved || share?.role !== 'guest' || !share.message || share.status === 'live') return null
   return (
     <div className="collab-banner" role="status">
       <span>{share.message}</span>
-      <Button onClick={() => void useWorkspace.getState().save(activeId)}>Save a Copy…</Button>
+      <Button onClick={() => void useWorkspace.getState().save(activeId, { saveAs: true })}>Save a Copy…</Button>
     </div>
   )
 }
@@ -594,6 +607,8 @@ export async function runCommand(id: string) {
           await platform.quitApp()
         }
       } finally {
+        // Still here: it was called off.
+        quitCalledOff()
         quitting = false
       }
       break
@@ -605,13 +620,28 @@ export async function runCommand(id: string) {
       if (restarting) break
       restarting = true
       try {
-        if (await keepForRestart()) await installUpdate({ restart: true, keep: keepForRestart })
+        const kept = await keepForRestart()
+        // Installing can take a while, and the others go on until it asks again.
+        restartCalledOff()
+        if (kept) await installUpdate({ restart: true, keep: keepForRestart })
       } finally {
+        restartCalledOff()
         restarting = false
       }
       break
   }
 }
+
+/** Before the app goes: gets what's still being typed, and what the others in shared documents
+ * haven't sent yet, so it's saved with the rest. Returns how to call it off. */
+async function collectShared(): Promise<() => void> {
+  await Promise.all(useWorkspace.getState().tabs.map((t) => getEditor(t.id)?.commitPending?.()))
+  const all = await Promise.all(useWorkspace.getState().tabs.map((t) => collabHooks.collect(t.id)))
+  return () => all.forEach((goOnSharing) => goOnSharing())
+}
+/** What quitting, and installing an update, collected last. */
+let quitCalledOff = () => {}
+let restartCalledOff = () => {}
 
 /**
  * Install and restart: the new version opens where this one was, the way it does after a crash.
@@ -621,6 +651,8 @@ export async function runCommand(id: string) {
  */
 async function keepForRestart(): Promise<boolean> {
   const ws = useWorkspace.getState
+  restartCalledOff()
+  restartCalledOff = await collectShared()
   // Someone else's shared document is theirs to save, once what was done here reaches them.
   const guests = ws().tabs.filter((t) => collabHooks.keeper(t.id) !== null)
   const settled = await Promise.all(guests.map((t) => collabHooks.settled(t.id)))
@@ -634,13 +666,17 @@ async function keepForRestart(): Promise<boolean> {
   await flushAutosave()
   const missing = new Set(await (await loadRecovery()).keepUnsaved())
   const lost = ws().tabs.find((t) => missing.has(t.id) && collabHooks.keeper(t.id) === null)
-  if (unsettled.length || lost) {
-    const tab = unsettled[0] ?? lost!
-    if (ws().tabs.some((t) => t.id === tab.id)) ws().activate(tab.id)
-    await platform.showMessage(
-      unsettled.length ? `Your changes haven't reached ${collabHooks.keeper(tab.id) ?? 'the person sharing it'} yet. Try again in a moment.` : 'Writan couldn’t keep its unsaved changes for the restart. Save it, then install the update.',
-      `“${tab.title}”`,
-    )
+  for (const tab of unsettled) {
+    if (!ws().tabs.some((t) => t.id === tab.id)) continue
+    ws().activate(tab.id)
+    const host = collabHooks.keeper(tab.id) ?? 'the person sharing it'
+    // They may be asleep for hours, which mustn't hold up the update.
+    const anyway = await platform.confirmDialog(`Some of your changes to “${tab.title}” haven’t reached ${host} yet, and restarting now would lose them. To keep them, cancel and save a copy first, or try again once ${host} can be reached.`, { okLabel: 'Restart Anyway', danger: true })
+    if (!anyway) return false
+  }
+  if (lost) {
+    ws().activate(lost.id)
+    await platform.showMessage('Writan couldn’t keep its unsaved changes for the restart. Save it, then install the update.', `“${lost.title}”`)
     return false
   }
   persistSession()
@@ -656,7 +692,9 @@ async function confirmDiscardAll(): Promise<boolean> {
   sessionFrozen = true
   const resume: (() => void)[] = []
   let leaving = false
+  let goOnSharing = () => {}
   try {
+    goOnSharing = await collectShared()
     const review = async (tabs: DocTab[]) => {
       for (const tab of tabs) {
         // Someone else's shared document: theirs to save, once they have what was done here, even
@@ -667,8 +705,7 @@ async function confirmDiscardAll(): Promise<boolean> {
         useWorkspace.getState().activate(tab.id)
         // Until every question is answered: a tab whose changes were discarded mustn't save them after all.
         resume.push(holdAutosave(tab.id))
-        const choice = await platform.askSaveChanges(tab.title)
-        if (choice === 'cancel' || (choice === 'save' && (!(await useWorkspace.getState().save(tab.id)) || useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.dirty))) return false
+        if (!(await savedOrDiscarded(tab.id))) return false
       }
       return true
     }
@@ -691,12 +728,16 @@ async function confirmDiscardAll(): Promise<boolean> {
       .then((m) => m.discardRecovery(kept))
       .catch((err) => console.error('Failed to discard crash recovery:', err))
     leaving = true
+    quitCalledOff = goOnSharing
     return true
   } catch (err) {
     sessionFrozen = false
     throw err
   } finally {
-    if (!leaving) for (const go of resume) go()
+    if (!leaving) {
+      for (const go of resume) go()
+      goOnSharing()
+    }
   }
 }
 
@@ -1081,6 +1122,7 @@ export default function App() {
         </Suspense>
       )}
       <ArrivalsHost />
+      <CollectingHost />
       <AskHost />
       <FloatingMenuHost />
       <NameDialog />

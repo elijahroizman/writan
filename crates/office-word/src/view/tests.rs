@@ -5,7 +5,7 @@ use office_engine::measure::FixedMeasurer;
 use office_engine::pos::{Path, Pos, Selection};
 
 use super::*;
-use crate::Words;
+use crate::{NoteKind, Words};
 
 fn doc_bytes(paras: &[&str]) -> Vec<u8> {
     let mut doc = Document::new(Kind::Word);
@@ -74,6 +74,36 @@ fn block_content_control_shows_cached_toc_without_rewriting_xml() {
     let original_xml = pkg.xml("word/document.xml").unwrap();
     let saved_xml = saved.xml("word/document.xml").unwrap();
     assert_eq!(original_xml.root.path(ns::W, &["body", "sdt"]), saved_xml.root.path(ns::W, &["body", "sdt"]));
+}
+
+/// A document with `body` as its text.
+fn doc_with(body: &str) -> Vec<u8> {
+    let mut pkg = office_core::opc::Package::read(&doc_bytes(&["Before"])).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let (from, to) = (xml.find("<w:p>").unwrap(), xml.find("</w:p>").unwrap() + "</w:p>".len());
+    pkg.replace("word/document.xml", format!("{}{body}{}", &xml[..from], &xml[to..]).into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+/// The text drawn on the first page, joined.
+fn drawn(v: &mut WordView) -> String {
+    let items = v.paint(&mut FixedMeasurer::default(), 0).items;
+    items.into_iter().filter_map(|i| if let Item::Text { text, .. } = i { Some(text) } else { None }).collect()
+}
+
+#[test]
+fn letters_in_symbol_fonts_show_what_the_font_draws() {
+    let bytes = doc_with(
+        r#"<w:p><w:r><w:sym w:font="Symbol" w:char="F067"/></w:r><w:r><w:t>, </w:t></w:r><w:r><w:t>D</w:t><w:sym w:font="Symbol" w:char="0067"/></w:r><w:r><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr><w:t>&#xF061;q</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr><w:sym w:font="Symbol" w:char="F0B4"/></w:r></w:p>"#,
+    );
+    let mut v = WordView::open(&bytes).unwrap();
+    assert_eq!(drawn(&mut v), "γ, Dγαθ×");
+    v.insert_text("Hi ");
+    let saved = office_core::opc::Package::read(&v.save().unwrap()).unwrap().xml("word/document.xml").unwrap();
+    assert_eq!(
+        (saved.root.text().as_str(), saved.root.descendant(ns::W, "sym").unwrap().attr_ns(ns::W, "char")),
+        ("Hi , D\u{F061}q", Some("F067"))
+    );
 }
 
 #[test]
@@ -2770,7 +2800,7 @@ fn note_texts(v: &WordView) -> Vec<String> {
 
 fn footnote(v: &mut WordView, host: &mut FixedMeasurer, block: u32, offset: u32, text: &str) {
     v.set_selection(Selection::caret(Pos::new(Path::top(block), offset)));
-    assert!(v.insert_footnote(host));
+    assert!(v.insert_note(host, NoteKind::Footnote));
     v.insert_text(text);
     v.exit_header_footer();
 }
@@ -2883,6 +2913,13 @@ fn a_copied_footnote_reference_gets_a_note_of_its_own() {
     assert_eq!(note_texts(&v), ["note"]);
     assert_eq!(word(&v.doc).unwrap().notes.len(), 2);
 
+    // Into a document without the notes' styles, which come along.
+    let mut blank = WordView::open(&doc_bytes(&["Text"])).unwrap();
+    blank.paste("", Some(&json));
+    let saved = office_core::opc::Package::read(&blank.save().unwrap()).unwrap();
+    let styles = String::from_utf8(saved.part("word/styles.xml").unwrap().to_vec()).unwrap();
+    assert!(styles.contains(r#""FootnoteText""#) && styles.contains(r#""FootnoteReference""#));
+
     // Into another document, whose own note has the same id.
     let mut other = WordView::open(&doc_bytes(&["Text"])).unwrap();
     other.layout(&mut host);
@@ -2895,7 +2932,7 @@ fn a_copied_footnote_reference_gets_a_note_of_its_own() {
     assert!(other.edit_header_footer(0, StoryKind::Header));
     other.paste("", Some(&json));
     assert_eq!(office_core::model::blocks_text(other.blocks(other.story)), "First");
-    assert!(!other.insert_footnote(&mut host));
+    assert!(!other.insert_note(&mut host, NoteKind::Footnote));
 }
 
 #[test]
@@ -2934,7 +2971,7 @@ fn a_footnote_in_one_cell_renumbers_the_mark_in_the_next() {
     for sel in [v.sel.clone(), first] {
         v.set_selection(sel);
         v.layout(&mut host);
-        assert!(v.insert_footnote(&mut host));
+        assert!(v.insert_note(&mut host, NoteKind::Footnote));
         v.exit_header_footer();
     }
     assert_eq!(drawn_marks(&mut v, &mut host), ["1", "2", "1", "2"]);
@@ -3101,4 +3138,37 @@ fn the_first_missing_cross_reference_is_selected() {
     let (from, to) = v.sel.ordered();
     let Some(Block::Paragraph(p)) = v.body().last() else { panic!() };
     assert_eq!(&office_engine::text::flat(p).text[from.offset as usize..to.offset as usize], "one");
+}
+
+#[test]
+fn endnotes_are_numbered_apart_from_footnotes_and_come_at_the_end() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["First", "Second"])).unwrap();
+    v.layout(&mut host);
+    for (kind, block, text) in [(NoteKind::Endnote, 1, "later"), (NoteKind::Footnote, 0, "foot"), (NoteKind::Endnote, 0, "earlier")] {
+        v.set_selection(Selection::caret(Pos::new(Path::top(block), 5)));
+        assert!(v.insert_note(&mut host, kind));
+        assert_eq!(v.state_now().size, Some(20));
+        v.insert_text(text);
+        v.exit_header_footer();
+    }
+    let mut again = WordView::open(&v.save().unwrap()).unwrap();
+    for v in [&mut v, &mut again] {
+        v.layout(&mut host);
+        let notes = &word(&v.doc).unwrap().notes;
+        let text = |s: &NoteSlice| office_core::model::blocks_text(&notes[s.note].blocks).trim().to_string();
+        let page = v.pages.last().unwrap();
+        assert_eq!(page.footnotes.iter().map(text).collect::<Vec<_>>(), ["foot"]);
+        assert_eq!(page.endnotes.iter().map(text).collect::<Vec<_>>(), ["earlier", "later"]);
+        let drawn: Vec<String> = v
+            .paint(&mut host, 0)
+            .items
+            .into_iter()
+            .filter_map(|i| if let Item::Text { text, .. } = i { Some(text) } else { None })
+            .collect();
+        assert_eq!(["1", "i", "ii"].map(|m| drawn.iter().filter(|t| t.trim() == m).count()), [2, 2, 2], "{drawn:?}");
+    }
+    let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let part = |name: &str| String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
+    assert!(part("word/settings.xml").contains("<w:endnotePr>") && part("word/styles.xml").contains(r#"w:styleId="EndnoteText""#));
 }
