@@ -1049,12 +1049,11 @@ try {
     })
     await page.waitForFunction(() => !window.__sheets)
     await page.clock.runFor(31_000)
-    let closedMb
     for (let i = 0; i < 4; i++) {
       await page.waitForTimeout(1000)
       await page.clock.runFor(5000)
-      closedMb = pageMemoryMb()
     }
+    const closedMb = pageMemoryMb()
     console.log(JSON.stringify({ type, file, appMs, firstPaintMs, openMb, closedMb, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'pptx-replace') {
     await open(page, `${root}generated/replace-deck.pptx`)
