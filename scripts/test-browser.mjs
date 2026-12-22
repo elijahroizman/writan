@@ -109,35 +109,40 @@ const all = [
   'tests/stress/ui/pdf-recovery-wal.mjs',
   'tests/stress/ui/updater.mjs',
 ]
+// Tests of shared documents, longest first. Each starts its own relay (startRelay in ui/harness.mjs),
+// so `--sharing` runs them instead of `all`, after `cargo build -p collab-relay` in src-tauri. CI
+// does it in one job, since only that one has to have the relay.
+const sharing = [
+  'tests/stress/ui/agents-together.mjs',
+  'tests/stress/ui/agents-editing.mjs',
+  'tests/stress/ui/agents-undo.mjs',
+  'tests/stress/ui/collab-conflicts.mjs',
+  'tests/stress/ui/collab.mjs',
+  'tests/stress/ui/agents-ask.mjs',
+  'tests/stress/ui/agents.mjs',
+  'tests/stress/ui/collab-pictures.mjs',
+  'tests/stress/ui/agents-unshared.mjs',
+  'tests/stress/ui/agents-batch.mjs',
+  'tests/stress/ui/agents-check.mjs',
+  'tests/stress/ui/agents-style-chaining.mjs',
+]
 const shardArg = process.argv.find((a) => a.startsWith('--shard='))?.slice(8)
 const shard = shardArg?.split('/').map(Number)
 if (shardArg !== undefined && !(/^\d{1,3}\/\d{1,3}$/.test(shardArg) && shard[0] >= 1 && shard[0] <= shard[1])) {
   throw new Error('--shard=<k>/<n>, whole numbers with 1 ≤ k ≤ n')
 }
-const scripts = shard ? all.filter((_, i) => i % shard[1] === shard[0] - 1) : all
+const scripts = process.argv.includes('--sharing') ? sharing : shard ? all.filter((_, i) => i % shard[1] === shard[0] - 1) : all
 if (!scripts.length) throw new Error(`--shard=${shard.join('/')} selects no tests`)
 // ui/harness.mjs is shared setup, not a test.
-// Browser tests kept out of `all`, each with why. scripts/check-repo-files.mjs requires every
-// tests/stress/{ui,native}/*.mjs file except ui/harness.mjs to appear in `all` or here.
+// Browser tests kept out of `all` and `sharing`, each with why. scripts/check-repo-files.mjs requires every
+// tests/stress/{ui,native}/*.mjs file except ui/harness.mjs to appear in one of the three.
 export const notInCI = [
-  ['tests/stress/ui/agents-ask.mjs', 'needs standalone collab_relay with MCP and a development build'],
-  ['tests/stress/ui/agents.mjs', 'needs standalone collab_relay with MCP'],
-  ['tests/stress/ui/agents-batch.mjs', 'needs standalone collab_relay with MCP'],
-  ['tests/stress/ui/agents-check.mjs', 'needs standalone collab_relay with MCP'],
-  ['tests/stress/ui/agents-editing.mjs', 'needs standalone collab_relay with MCP'],
-  ['tests/stress/ui/agents-together.mjs', 'needs two standalone collab_relay instances with MCP'],
-  ['tests/stress/ui/agents-style-chaining.mjs', 'needs standalone collab_relay with MCP'],
-  ['tests/stress/ui/agents-undo.mjs', 'needs standalone collab_relay with MCP'],
-  ['tests/stress/ui/agents-unshared.mjs', 'needs standalone collab_relay with MCP'],
-  ['tests/stress/ui/collab.mjs', 'needs standalone collab_relay'],
-  ['tests/stress/ui/collab-conflicts.mjs', 'needs standalone collab_relay'],
-  ['tests/stress/ui/collab-pictures.mjs', 'needs standalone collab_relay'],
   ['tests/stress/ui/comments-undo.mjs', 'not yet triaged'],
   ['tests/stress/ui/convert-and-bundle.mjs', 'not yet triaged'],
   ['tests/stress/ui/offline-ocr-accuracy.mjs', 'runs in its own CI step after downloading OCR language packs'],
   ['tests/stress/ui/sheets-clipboard.mjs', 'not yet triaged'],
-  ['tests/stress/ui/web-guest.mjs', 'needs standalone collab_relay and a separate VITE_WEB=1 preview'],
-  ['tests/stress/ui/web-p2p.mjs', 'needs internet access, collab_relay --p2p and a separate VITE_WEB=1 preview'],
+  ['tests/stress/ui/web-guest.mjs', 'needs the relay and a separate VITE_WEB=1 preview'],
+  ['tests/stress/ui/web-p2p.mjs', 'needs internet access, the relay with --p2p, and a separate VITE_WEB=1 preview'],
   ['tests/stress/native/pdf-rotate-note.mjs', 'not yet triaged'],
   ['tests/stress/native/pdf-insert-irs-forms.mjs', 'needs the IRS W-9 and 1040 from corpus/manifest.tsv'],
   ['tests/stress/native/pdf-unchanged.mjs', 'needs external signed GPO PDF from corpus/manifest.tsv'],

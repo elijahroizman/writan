@@ -4,7 +4,7 @@ mod analytics;
 mod audience;
 mod cli;
 mod clipboard;
-/// Public so `examples/collab_relay.rs` can run the relay without the app.
+/// Public because the standalone relay (src-tauri/relay) uses parts of it the app doesn't.
 pub mod collab;
 /// The `writan` command's subcommands, which `main.rs` runs before the app.
 pub mod command;

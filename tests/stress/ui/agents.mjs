@@ -1,12 +1,13 @@
 // An AI agent working in shared documents through Writan's MCP server, as Codex would: this
 // script speaks MCP over HTTP to the standalone relay, and two browsers see what it does.
 //
-// Needs the standalone relay running with MCP on, which the browser version shares through:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
+// Shares through a relay of its own with MCP on (startRelay in harness.mjs), built first with:
+//   cd src-tauri && cargo build -p collab-relay
 // SHOTS=dir saves screenshots.
-import { launch, start, check, done, giveName } from './harness.mjs'
+import { launch, start, check, done, giveName, startRelay, AGENTS } from './harness.mjs'
 
-const MCP = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
+const relay = await startRelay(AGENTS)
+const MCP = relay.mcp
 const shots = process.env.SHOTS
 
 // Page A lets agents in, as Settings › AI would with the switch on.
@@ -18,6 +19,8 @@ const a = await launch({
   },
 })
 const b = await launch({ tauri: false })
+await relay.share(a.page)
+await relay.share(b.page)
 const logs = []
 a.page.on('pageerror', (e) => logs.push(`[pageerror a] ${e.message}`))
 b.page.on('pageerror', (e) => logs.push(`[pageerror b] ${e.message}`))
@@ -140,13 +143,13 @@ try {
   // The agent sees where people are.
   await b.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
   await b.page.keyboard.press('Control+End')
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   const where = await codex.call('list_documents', { document: docId })
   check('list_documents with a document says where Bo is', /Bo: paragraph 4/.test(where.text), where.text)
 
   // Waiting hears someone else's change.
   const waiting = codex.call('wait_for_changes', { document: docId, seconds: 10 })
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   await b.page.keyboard.type(' Bo again.')
   const heard = await waiting
   check('wait_for_changes hears Bo', heard.text.includes('Bo changed it'), heard.text)
@@ -170,7 +173,7 @@ try {
     e.run({ cmd: 'insertText', text: 'Before the table.' })
     e.run({ cmd: 'insertTable', rows: 2, cols: 2 })
   })
-  await new Promise((r) => setTimeout(r, 500))
+  await new Promise((r) => setTimeout(r, 1000))
   const withTable = await codex.call('read_document', { document: docId })
   const beforeTable = /\[(\d+)\] Before the table\./.exec(withTable.text)?.[1]
   const del = await codex.call('delete_paragraphs', { document: docId, from: Number(beforeTable) })

@@ -1,8 +1,13 @@
 //! A relay on its own, without the app, for browser tests and trying out a server elsewhere:
 //!
 //! ```sh
-//! cargo run --example collab_relay -- --port 47812
+//! cd src-tauri && cargo run -p collab-relay -- --port 47812
 //! ```
+//!
+//! It's a package of its own that includes the app's files, so building it needs neither Tauri nor
+//! GTK. Those files must not use the rest of the app outside their tests.
+//!
+//! `--port 0` lets the system pick a free port, and the first line printed says which.
 //!
 //! Unlike the app's, it takes any session id: the first hello that brings a snapshot creates
 //! the session, and its token and host key become the session's.
@@ -23,10 +28,28 @@ use std::io::Write;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use writan_lib::collab::directory;
-use writan_lib::collab::p2p::{Build, HostEvents, P2pHost};
-use writan_lib::collab::relay::Policy;
-use writan_lib::collab::server::Server;
+use collab::directory;
+use collab::p2p::{Build, HostEvents, P2pHost};
+use collab::relay::Policy;
+use collab::server::Server;
+
+/// The app's own files (src-tauri/src/collab). The relay uses only some of what they have.
+#[allow(dead_code)]
+#[path = "../../src/collab"]
+mod collab {
+    pub mod client;
+    pub mod codes;
+    pub mod directory;
+    pub mod mcp;
+    pub mod p2p;
+    mod random;
+    pub mod relay;
+    pub mod server;
+    pub mod socket;
+    pub mod tailnet;
+
+    pub(crate) use random::random_text;
+}
 
 fn main() {
     let mut port = 47812;
@@ -49,7 +72,7 @@ fn main() {
             "--engine" => build.engine = args.next().unwrap_or_default(),
             "--version" => build.version = args.next().unwrap_or_default(),
             _ => exit(&format!(
-                "unknown argument {arg}; usage: collab_relay [--port N] [--mcp TOKEN --bridge KEY] [--p2p --engine ID --version V]"
+                "unknown argument {arg}; usage: collab-relay [--port N] [--mcp TOKEN --bridge KEY] [--p2p --engine ID --version V]"
             )),
         }
     }

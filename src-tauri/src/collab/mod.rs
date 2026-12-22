@@ -24,6 +24,7 @@ pub mod codes;
 pub mod directory;
 pub mod mcp;
 pub mod p2p;
+mod random;
 pub mod relay;
 pub mod server;
 pub(crate) mod socket;
@@ -35,13 +36,12 @@ use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Emitter, Runtime};
 
 use p2p::{Build, DirectoryEntry, HostEvents, P2pClient, P2pHost};
+pub(crate) use random::random_text;
 use server::RelayBridge;
 use server::Server;
 
@@ -206,13 +206,6 @@ impl<R: Runtime> HostEvents for AppHostEvents<R> {
         };
         let _ = self.app.emit("collab-join-request", event);
     }
-}
-
-/// `bytes` random bytes from the system, as URL-safe text.
-pub(crate) fn random_text(bytes: usize) -> Result<String, String> {
-    let mut buf = vec![0u8; bytes];
-    getrandom::fill(&mut buf).map_err(|e| e.to_string())?;
-    Ok(URL_SAFE_NO_PAD.encode(buf))
 }
 
 /// This machine's IPv4 addresses on the networks it's on. Connecting a UDP socket sends

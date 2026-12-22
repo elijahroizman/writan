@@ -3,13 +3,12 @@
 // document are turned away before anything runs. It also times twenty shapes added one call at a
 // time against the same twenty in one batch.
 //
-// Needs the standalone relay running with MCP on, which the browser version shares through:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
-// RELAY=ws://127.0.0.1:port and MCP_URL point elsewhere.
-import { check, done, launch, start } from './harness.mjs'
+// Shares through a relay of its own with MCP on (startRelay in harness.mjs), built first with:
+//   cd src-tauri && cargo build -p collab-relay
+import { check, done, launch, start, startRelay, AGENTS } from './harness.mjs'
 
-const RELAY = process.env.RELAY ?? 'ws://127.0.0.1:47812'
-const MCP = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
+const relay = await startRelay(AGENTS)
+const MCP = relay.mcp
 
 const { browser, page, logs } = await launch({
   tauri: false,
@@ -18,7 +17,7 @@ const { browser, page, logs } = await launch({
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))
   },
 })
-await page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), RELAY)
+await relay.share(page)
 
 async function mcpClient() {
   let session = null

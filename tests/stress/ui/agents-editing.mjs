@@ -3,13 +3,14 @@
 // pictures, shapes and text, slides, tables, Word formatting and pictures, and workbook
 // formatting and structure. Each answer says what changed, and waiting says what others changed.
 //
-// Needs the standalone relay running with MCP on, as agents.mjs does:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
+// Shares through a relay of its own with MCP on (startRelay in harness.mjs), built first with:
+//   cd src-tauri && cargo build -p collab-relay
 // SHOTS=dir saves screenshots and the agent's view of a slide and a page.
 import { writeFileSync } from 'node:fs'
-import { BASE, launch, start, check, done, giveName } from './harness.mjs'
+import { BASE, launch, start, check, done, giveName, settled, startRelay, AGENTS } from './harness.mjs'
 
-const MCP = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
+const relay = await startRelay(AGENTS)
+const MCP = relay.mcp
 const shots = process.env.SHOTS
 
 const a = await launch({
@@ -19,6 +20,7 @@ const a = await launch({
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))
   },
 })
+await relay.share(a.page)
 const logs = []
 a.page.on('pageerror', (e) => logs.push(`[pageerror a] ${e.message}`))
 
@@ -78,6 +80,9 @@ const png = (w, h, color, word) =>
     },
     [w, h, color, word],
   )
+
+// An answer comes once the agent's own copy has its change. The host's gets it a moment later, so
+// what the host has is read with `settled`.
 
 /** The host's own engine's view of a shape on a slide, from 1. */
 const hostShape = (slide, id) =>
@@ -139,8 +144,9 @@ try {
   // Moving and resizing keeps proportions unless told not to, and says what it overlaps.
   const moved = await codex.call('edit_shape', { document: deck, slide: n, shape: p1, x: 100, y: 180, width: 600 })
   check('edit_shape moves and resizes, keeping proportions', /at x 100, y 180, 600 × 300/.test(moved.text), moved.text)
-  const host = await hostShape(n, p1)
-  check('the host sees it moved', Math.round(host.x) === 100 && Math.round(host.width) === 600, JSON.stringify(host))
+  const isMoved = (s) => Math.round(s?.x) === 100 && Math.round(s?.width) === 600
+  const host = await settled(() => hostShape(n, p1), isMoved)
+  check('the host sees it moved', isMoved(host), JSON.stringify(host))
   const onTop = await codex.call('edit_shape', { document: deck, slide: n, shape: p2, x: 650, y: 200 })
   check('edit_shape says what a shape overlaps', onTop.text.includes(`It overlaps "${p1}"`), onTop.text)
   const off = await codex.call('edit_shape', { document: deck, slide: n, shape: p2, x: 1250 })
@@ -168,7 +174,8 @@ try {
   check('crop_picture fit shows it whole, at its own proportions', /at x 100, y 255, 300 × 150/.test(fit.text) && !/cropped/.test(fit.text), fit.text)
   const side = await codex.call('crop_picture', { document: deck, slide: n, shape: p1, left: 0.5 })
   check('cropping a side keeps the rest where it was', /at x 250, y 255, 150 × 150; cropped 50% left/.test(side.text), side.text)
-  check('the host sees the crop', (await hostShape(n, p1)).crop?.[0] === 0.5)
+  const hostCrop = await settled(async () => (await hostShape(n, p1))?.crop, (crop) => crop?.[0] === 0.5)
+  check('the host sees the crop', hostCrop?.[0] === 0.5, JSON.stringify(hostCrop))
   const notPic = await codex.call('crop_picture', { document: deck, slide: n, shape: title, fit: 'fill' })
   check('cropping a text box is refused', notPic.error && /isn’t a picture/.test(notPic.text), notPic.text)
 
@@ -182,9 +189,11 @@ try {
   check('format_text can format just a word', !word.error && /Formatted 1 match/.test(word.text), word.text)
   const second = await codex.call('format_text', { document: deck, slide: n, shape: tb, from: 2, color: '#00A000' })
   check('format_text can format one paragraph', !second.error && /Formatted paragraph 2/.test(second.text), second.text)
-  const hostTitle = await hostShape(n, title)
-  check('the host gets the formatting', hostTitle.textStyle?.fontSize === 54 && hostTitle.textStyle?.bold && hostTitle.textStyle?.fontFamily === 'Georgia', JSON.stringify(hostTitle.textStyle))
-  check('the host gets both lines', (await hostShape(n, tb)).text === 'Pad thai\nGreen curry')
+  const isFormatted = (style) => style?.fontSize === 54 && !!style.bold && style.fontFamily === 'Georgia'
+  const hostStyle = await settled(async () => (await hostShape(n, title))?.textStyle, isFormatted)
+  check('the host gets the formatting', isFormatted(hostStyle), JSON.stringify(hostStyle))
+  const hostLines = await settled(async () => (await hostShape(n, tb))?.text, (text) => text === 'Pad thai\nGreen curry')
+  check('the host gets both lines', hostLines === 'Pad thai\nGreen curry', hostLines)
 
   // Shapes: fill and outline, copies, groups, deleting.
   const rect = await codex.call('add_shape', { document: deck, slide: n, kind: 'rounded rectangle', x: 60, y: 520, width: 300, height: 120, fill: '#FFE699', outline: 'none', text: 'Specials' })
@@ -203,6 +212,7 @@ try {
   check('formatting a shape inside a group says to ungroup', childText.error && childText.text.includes(`inside group "${g}"`), childText.text)
   const ungrouped = await codex.call('ungroup_shapes', { document: deck, slide: n, group: g })
   check('ungroup_shapes takes it apart', !ungrouped.error && /Ungrouped into/.test(ungrouped.text), ungrouped.text)
+  await waitFor(([n, id]) => JSON.parse(window.__slides.doc.elements(n - 1)).some((el) => el.id === id), [n, tb])
   const shapesBefore = (await a.page.evaluate((n) => JSON.parse(window.__slides.doc.elements(n - 1)).length, n))
   const badColor = await codex.call('add_shape', { document: deck, slide: n, kind: 'oval', outline: 'not a color' })
   check('a bad color is refused before anything is added', badColor.error && (await a.page.evaluate((n) => JSON.parse(window.__slides.doc.elements(n - 1)).length, n)) === shapesBefore, badColor.text)
@@ -215,7 +225,7 @@ try {
   check('moving a line keeps it flat', /at x 80, y 650, 300 × [01];/.test(lineMoved.text), lineMoved.text)
   await codex.call('delete_shapes', { document: deck, slide: n, shapes: [l1] })
   const del = await codex.call('delete_shapes', { document: deck, slide: n, shapes: [p2] })
-  check('delete_shapes deletes', !del.error && !(await hostShape(n, p2)), del.text)
+  check('delete_shapes deletes', !del.error && !(await settled(() => hostShape(n, p2), (s) => !s)), del.text)
 
   // Tables grow to fit what's written.
   const table = await codex.call('add_shape', { document: deck, slide: n, kind: 'table', rows: 2, columns: 2, x: 700, y: 480, width: 500, height: 160 })
@@ -247,7 +257,7 @@ try {
 
   // Waiting says which slide and shape someone else changed.
   const waiting = codex.call('wait_for_changes', { document: deck, seconds: 15 })
-  await new Promise((r) => setTimeout(r, 400))
+  await new Promise((r) => setTimeout(r, 1000))
   await a.page.evaluate(([n, id]) => {
     const e = window.__slides
     e.run({ cmd: 'setActive', index: n - 1 })
@@ -256,7 +266,7 @@ try {
   }, [n, p1])
   const heard = await waiting
   const waitingStack = codex.call('wait_for_changes', { document: deck, seconds: 15 })
-  await new Promise((r) => setTimeout(r, 400))
+  await new Promise((r) => setTimeout(r, 1000))
   await a.page.evaluate(([n, id]) => {
     const e = window.__slides
     e.run({ cmd: 'setActive', index: n - 1 })
@@ -329,7 +339,7 @@ try {
   if (shots) writeFileSync(`${shots}/agent-view-page.jpg`, Buffer.from(page.images[0].data, 'base64'))
   await a.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Green curry'))
   const waitW = codex.call('wait_for_changes', { document: docId, seconds: 15 })
-  await new Promise((r) => setTimeout(r, 400))
+  await new Promise((r) => setTimeout(r, 1000))
   await a.page.locator('.docx-content-mount').click({ position: { x: 200, y: 120 } })
   await a.page.keyboard.press('Home')
   await a.page.keyboard.type('Our ')
@@ -349,8 +359,9 @@ try {
   check('format_cells sets a number format, and the answer shows it', /B4: =SUM\(B2:B3\) → \$26\.00/.test(money.text), money.text)
   const head = await codex.call('format_cells', { document: book, range: 'A1:B1', bold: true, fill: '#DDEBF7', borders: 'bottom' })
   check('format_cells formats', !head.error, head.text)
-  const bold = await a.page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 0)))
-  check('the host gets the format', JSON.stringify(bold).includes('true') || bold.bold === true, JSON.stringify(bold))
+  const isBold = (cell) => JSON.stringify(cell).includes('true')
+  const bold = await settled(() => a.page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 0))), isBold)
+  check('the host gets the format', isBold(bold), JSON.stringify(bold))
   check('resize_rows_columns sizes a column', !(await codex.call('resize_rows_columns', { document: book, columns: 'A', width: 160 })).error)
   const ins = await codex.call('insert_rows_columns', { document: book, row: 2 })
   const moved4 = (await codex.call('read_document', { document: book })).text
@@ -359,18 +370,21 @@ try {
   const back = (await codex.call('read_document', { document: book })).text
   check('delete_rows_columns deletes it again', !delr.error && /B4: =SUM\(B2:B3\)/.test(back), back)
   check('format_cells merges', !(await codex.call('format_cells', { document: book, range: 'D1:E1', merge: true })).error)
-  check('merging again keeps it merged', !(await codex.call('format_cells', { document: book, range: 'D1:E1', merge: true })).error && (await a.page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 3)).merged)) === true)
+  check('merging again keeps it merged', !(await codex.call('format_cells', { document: book, range: 'D1:E1', merge: true })).error && (await settled(() => a.page.evaluate(() => JSON.parse(window.__sheets.doc.cell(0, 0, 3)).merged), (merged) => merged === true)) === true)
+  const charts = () => a.page.evaluate(() => window.__sheets.chartsOf(0).length)
   const chart = await codex.call('add_chart', { document: book, range: 'A1:B3', kind: 'column' })
-  check('add_chart adds a chart', !chart.error && (await a.page.evaluate(() => window.__sheets.chartsOf(0).length)) === 1, chart.text)
+  check('add_chart adds a chart', !chart.error && (await settled(charts, (count) => count === 1)) === 1, chart.text)
   const titled = await codex.call('edit_chart', { document: book, chart: 1, title: 'Prices', x_title: 'Dish', y_title: 'Price', legend: 'bottom' })
   check('edit_chart sets the title, axis titles and legend', !titled.error && /“Prices”/.test(titled.text), titled.text)
   const colored = await codex.call('edit_chart', { document: book, chart: 1, colors: ['#E5007E'] })
   check('edit_chart sets a series color', !colored.error && /#E5007E/i.test(colored.text), colored.text)
-  const hostChart = await a.page.evaluate(() => {
+  const isChanged = (c) => c.title === 'Prices' && c.cat === 'Dish' && c.val === 'Price' && c.legend === 'bottom' && c.color === '#E5007E'
+  const readChart = () => a.page.evaluate(() => {
     const c = window.__sheets.chartsOf(0)[0]
     return { title: c.title, cat: c.catTitle, val: c.valTitle, legend: c.legend, color: c.series[0]?.color }
   })
-  check('the host sees the chart change', hostChart.title === 'Prices' && hostChart.cat === 'Dish' && hostChart.val === 'Price' && hostChart.legend === 'bottom' && hostChart.color === '#E5007E', JSON.stringify(hostChart))
+  const hostChart = await settled(readChart, isChanged)
+  check('the host sees the chart change', isChanged(hostChart), JSON.stringify(hostChart))
   const turned = await codex.call('edit_chart', { document: book, chart: 1, kind: 'bar', grouping: 'stacked' })
   check('edit_chart changes kind and stacking', !turned.error && /stacked bar/.test(turned.text), turned.text)
   const noChart = await codex.call('edit_chart', { document: book, chart: 9, title: 'x' })
@@ -381,8 +395,9 @@ try {
   check('view_document gives a picture of the sheet', sheetView.images.length === 1 && sheetView.images[0].data.length > 1000 && /Sheet “Sheet1”/.test(sheetView.text), sheetView.text.slice(0, 200))
   if (shots) writeFileSync(`${shots}/agent-view-sheet.jpg`, Buffer.from(sheetView.images[0].data, 'base64'))
   const placed = await codex.call('edit_chart', { document: book, chart: 1, x: 300, y: 40, width: 360 })
-  const at = await a.page.evaluate(() => window.__sheets.chartsOf(0)[0])
-  check('edit_chart moves and resizes a chart', !placed.error && at.x === 300 && at.y === 40 && at.w === 360, placed.text)
+  const isPlaced = (c) => c.x === 300 && c.y === 40 && c.w === 360
+  const at = await settled(() => a.page.evaluate(() => window.__sheets.chartsOf(0)[0]), isPlaced)
+  check('edit_chart moves and resizes a chart', !placed.error && isPlaced(at), placed.text)
   const chartPic = await codex.call('view_document', { document: book, chart: 1, labels: false })
   check('view_document can show one chart closer up', chartPic.images.length === 1 && /chart 1/.test(chartPic.text), chartPic.text.slice(0, 200))
   const sheet = await codex.call('add_sheet', { document: book, name: 'Costs' })
@@ -394,7 +409,7 @@ try {
   const replaced = await codex.call('replace_text', { document: book, find: 'Pad thai', replace: 'Pad see ew' })
   check('replace_text replaces in a workbook', !replaced.error && /Replaced in 1 cell/.test(replaced.text), replaced.text)
   const dropped = await codex.call('delete_chart', { document: book, chart: 1 })
-  check('delete_chart deletes it', !dropped.error && (await a.page.evaluate(() => window.__sheets.chartsOf(0).length)) === 0, dropped.text)
+  check('delete_chart deletes it', !dropped.error && (await settled(charts, (count) => count === 0)) === 0, dropped.text)
   const gone2 = await codex.call('delete_sheet', { document: book, sheet: 'Suppliers' })
   check('delete_sheet deletes it', /Sheets now: Sheet1\./.test(gone2.text), gone2.text)
   if (shots) await a.page.screenshot({ path: `${shots}/agent-sheets-host.png` })

@@ -1,12 +1,13 @@
 // Paragraph styles in an agent's batch: a line without a style follows the line before it,
 // so a heading's body lines don't all take the style that follows the paragraph being edited.
 //
-// Needs the standalone relay running with MCP on:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
+// Shares through a relay of its own with MCP on (startRelay in harness.mjs), built first with:
+//   cd src-tauri && cargo build -p collab-relay
 import JSZip from 'jszip'
-import { launch, start, check, done } from './harness.mjs'
+import { launch, start, check, done, startRelay, AGENTS } from './harness.mjs'
 
-const MCP = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
+const relay = await startRelay(AGENTS)
+const MCP = relay.mcp
 
 const a = await launch({
   tauri: false,
@@ -15,6 +16,7 @@ const a = await launch({
     localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token' }))
   },
 })
+await relay.share(a.page)
 const logs = []
 a.page.on('pageerror', (e) => logs.push(`[pageerror a] ${e.message}`))
 
