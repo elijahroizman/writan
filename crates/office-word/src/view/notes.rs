@@ -471,6 +471,13 @@ impl WordView {
                 let id = self.new_note_id(kind);
                 let mut note: Vec<Block> = note.into_iter().map(edit::strip_origins).collect();
                 Self::without_changes(&mut note);
+                // Another document's note comes in Word's styles, which this one can be without.
+                for style in match kind {
+                    NoteKind::Footnote => ["FootnoteText", "FootnoteReference"],
+                    NoteKind::Endnote => ["EndnoteText", "EndnoteReference"],
+                } {
+                    self.add_style(style);
+                }
                 self.add_note(kind, &id, note);
                 el.set_attr(ns::W, "id", &id);
                 used.push((kind, id));

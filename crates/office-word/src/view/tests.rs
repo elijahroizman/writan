@@ -2883,6 +2883,13 @@ fn a_copied_footnote_reference_gets_a_note_of_its_own() {
     assert_eq!(note_texts(&v), ["note"]);
     assert_eq!(word(&v.doc).unwrap().notes.len(), 2);
 
+    // Into a document without the notes' styles, which come along.
+    let mut blank = WordView::open(&doc_bytes(&["Text"])).unwrap();
+    blank.paste("", Some(&json));
+    let saved = office_core::opc::Package::read(&blank.save().unwrap()).unwrap();
+    let styles = String::from_utf8(saved.part("word/styles.xml").unwrap().to_vec()).unwrap();
+    assert!(styles.contains(r#""FootnoteText""#) && styles.contains(r#""FootnoteReference""#));
+
     // Into another document, whose own note has the same id.
     let mut other = WordView::open(&doc_bytes(&["Text"])).unwrap();
     other.layout(&mut host);
