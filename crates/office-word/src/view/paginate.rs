@@ -596,7 +596,8 @@ pub(super) fn paginate_incremental(
             }
             inherited[k] = stories[k].clone();
         }
-        let has_even_hf = stories[0].iter().any(|(ty, _)| ty == "even") || stories[1].iter().any(|(ty, _)| ty == "even");
+        // Files keep even pages' headers and footers when the document stops using them.
+        let has_even_hf = view.extras.even_headers;
 
         let endnotes_same_as_old = !is_last_section
             || match (&old_cache.endnotes, endnotes.is_empty()) {
@@ -636,12 +637,7 @@ pub(super) fn paginate_incremental(
             if first && section.title_page {
                 return find("first");
             }
-            if even {
-                if let Some(i) = find("even") {
-                    return Some(i);
-                }
-            }
-            find("default")
+            find(if even && has_even_hf { "even" } else { "default" })
         };
         let flow_height = view.sections[si].flow.height;
         let total_blocks = view.sections[si].flow.blocks.len();
@@ -1648,6 +1644,7 @@ mod tests {
         });
 
         let mut view = WordView::from_document(doc);
+        view.extras.even_headers = true;
         let mut host = FixedMeasurer::default();
         verify_incremental_matches_full(&mut view, &mut host, "multi-sec-even-initial");
         assert_eq!(view.sections.len(), 2);
