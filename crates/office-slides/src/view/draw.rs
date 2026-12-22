@@ -618,7 +618,7 @@ pub fn paint_diagram(
 }
 
 /// Moves a drawn item (and, for a group, nothing inside it: children are relative).
-fn shift(item: &mut Item, dx: f64, dy: f64) {
+pub(super) fn shift(item: &mut Item, dx: f64, dy: f64) {
     match item {
         Item::Text { x, y, .. }
         | Item::Image { x, y, .. }
