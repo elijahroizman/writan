@@ -19,6 +19,8 @@ In Word, typing `- `, `* `, `1. ` or `1) ` at the start of a paragraph starts a 
 
 The inspector's Paragraph section sets a Word paragraph's indents, like Word's Paragraph dialog: from the left and right margins, and a special one for the first line (**First line**) or for every line after it (**Hanging**, for a list of works cited). **Before** and **After** set the space around it. The fields show what the paragraph gets from its style or list, and stay empty where the selected paragraphs differ.
 
+**Update fields** in the command palette brings a Word document's cross-references up to date after clauses, headings or pages move: clause numbers, quoted text and page numbers, in the text, headers, footers and notes. It's one change, which undo takes back, and it's tracked with **Track changes** on. A reference to something that's gone keeps its old text, and Writan says so and selects the first one.
+
 **Footnote** in a Word document's inspector, or **Insert footnote** in the command palette, puts a footnote after the caret or the selected text. Type its text at the foot of the page, then press Esc to go back to where you were. Delete the number in the text to delete the footnote. Text you copy takes its footnotes along, into another document too.
 
 A new table in a Word document starts in the font and size of the text around it, and a new header or footer in the ones most of the text has.

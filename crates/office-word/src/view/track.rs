@@ -586,6 +586,12 @@ impl WordView {
     /// Select a revision in the story and on the page where it appears.
     pub fn select_revision(&mut self, index: usize) -> bool {
         let Some((story, _, Some(place))) = self.revision_at(index) else { return false };
+        let at = |offset| Pos::new(Path(place.path.clone()), offset);
+        self.show_in(story, Selection { anchor: at(place.from), focus: at(place.to) })
+    }
+
+    /// Selects something in any story; `false` if no page shows the story.
+    pub(super) fn show_in(&mut self, story: StoryId, sel: Selection) -> bool {
         let page = self.pages.iter().position(|p| match story {
             StoryId::Body => true,
             StoryId::Story(i) => p.header == Some(i) || p.footer == Some(i),
@@ -597,8 +603,7 @@ impl WordView {
         self.story = story;
         self.story_page = page.unwrap_or(0);
         self.stale = true;
-        let path = Path(place.path);
-        self.set_selection(Selection { anchor: Pos::new(path.clone(), place.from), focus: Pos::new(path, place.to) });
+        self.set_selection(sel);
         true
     }
 

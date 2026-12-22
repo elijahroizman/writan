@@ -22,6 +22,10 @@ pub struct Level {
     /// The zero-based level that restarts this one. None means never restart.
     pub restart: Option<u8>,
     pub paragraph_style: Option<String>,
+    /// Numbered in a way the labels here only come near: every level in decimals (`w:isLgl`), or
+    /// a custom format.
+    #[serde(default)]
+    pub near: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -77,21 +81,65 @@ impl Numbering {
     /// list, `None` for each that isn't. Counting runs through the whole document, as Word's
     /// does; `numId` 0 means "not in a list".
     pub fn labels(&self, paragraphs: impl IntoIterator<Item = Option<(String, u8)>>) -> Vec<Option<String>> {
+        let mut out = Vec::new();
+        self.count(&mut paragraphs.into_iter(), &mut |place| {
+            out.push(place.map(|(_, _, levels, level, counts)| label(levels, level, counts)));
+        });
+        out
+    }
+
+    /// Where each paragraph stands in its list, counted as [`Numbering::labels`] counts.
+    pub fn places(&self, paragraphs: impl IntoIterator<Item = Option<(String, u8)>>) -> Vec<Option<Place>> {
+        let mut out = Vec::new();
+        self.count(&mut paragraphs.into_iter(), &mut |place| {
+            out.push(place.map(|(num, list, _, level, counts)| Place { num: num.into(), list: list.into(), level, counts: *counts }));
+        });
+        out
+    }
+
+    /// A paragraph's number in its parts, each with its level: its own label, after the labels of
+    /// the levels it's in that its own doesn't name. Clause (a) of 6.1 has "6.1" and "(a)".
+    /// `None` when one of them has a kind of number that isn't worked out here.
+    pub fn parts(&self, place: &Place) -> Option<Vec<(usize, String)>> {
+        let levels = self.levels(&place.num)?;
+        let known = |l: usize| {
+            let named = |k: usize| k == l || levels[l].text.contains(&format!("%{}", k + 1));
+            !levels[l].near && (0..=l).all(|k| !named(k) || FORMATS.contains(&levels[k].format.as_str()))
+        };
+        let mut out = Vec::new();
+        let mut level = place.level;
+        loop {
+            if !known(level) {
+                return None;
+            }
+            if levels[level].format != "bullet" {
+                out.insert(0, (level, label(levels, level, &place.counts)));
+            }
+            let named = (0..level).find(|l| levels[level].text.contains(&format!("%{}", l + 1))).unwrap_or(level);
+            if named == 0 {
+                return Some(out);
+            }
+            level = named - 1;
+        }
+    }
+
+    /// Counts through the document's paragraphs, telling `f` of each its list, level and the
+    /// numbers of that level and those above it.
+    fn count(&self, paragraphs: &mut dyn Iterator<Item = Option<(String, u8)>>, f: &mut dyn FnMut(Option<Counted>)) {
         // Counters by abstract definition, since lists sharing one count together.
         let mut counters: HashMap<String, [Option<u32>; 9]> = HashMap::new();
         let mut started: HashMap<String, bool> = HashMap::new();
-        let mut out = Vec::new();
         for p in paragraphs {
             let Some((num, level)) = p.filter(|(n, _)| n != "0") else {
-                out.push(None);
+                f(None);
                 continue;
             };
             let Some((abs, overrides)) = self.nums.get(&num) else {
-                out.push(None);
+                f(None);
                 continue;
             };
             let Some(levels) = self.levels(&num) else {
-                out.push(None);
+                f(None);
                 continue;
             };
             let level = (level as usize).min(8);
@@ -112,23 +160,61 @@ impl Numbering {
                     *counter = None;
                 }
             }
-            let mut label = levels[level].text.clone();
-            if levels[level].format == "bullet" {
-                out.push(Some(bullet(&label)));
-                continue;
-            }
+            let mut counts = [0; 9];
             for l in 0..=level {
-                let n = c[l].unwrap_or(start(l));
-                label = label.replace(&format!("%{}", l + 1), &format_number(n, &levels[l].format));
+                counts[l] = c[l].unwrap_or(start(l));
             }
-            out.push(Some(if levels[level].format == "none" { String::new() } else { label }));
+            f(Some((&num, abs, levels, level, &counts)));
         }
-        out
     }
 }
 
+type Counted<'a> = (&'a str, &'a str, &'a [Level], usize, &'a [u32; 9]);
+
+/// The number formats [`format_number`] writes as Word does. It gives others as decimals.
+const FORMATS: [&str; 12] = [
+    "decimal",
+    "lowerLetter",
+    "upperLetter",
+    "lowerRoman",
+    "upperRoman",
+    "decimalZero",
+    "ordinal",
+    "ideographTraditional",
+    "ideographZodiac",
+    "hebrew2",
+    "none",
+    "bullet",
+];
+
+/// Where a paragraph stands in its list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub num: String,
+    /// The abstract definition, which lists that count together share.
+    pub list: String,
+    pub level: usize,
+    /// Its number at each level down to its own.
+    pub counts: [u32; 9],
+}
+
+fn label(levels: &[Level], level: usize, counts: &[u32; 9]) -> String {
+    let own = &levels[level];
+    if own.format == "bullet" {
+        return bullet(&own.text);
+    }
+    if own.format == "none" {
+        return String::new();
+    }
+    let mut label = own.text.clone();
+    for l in 0..=level {
+        label = label.replace(&format!("%{}", l + 1), &format_number(counts[l], &levels[l].format));
+    }
+    label
+}
+
 fn default_level(i: u8) -> Level {
-    Level { format: "decimal".into(), text: String::new(), start: 1, restart: i.checked_sub(1), paragraph_style: None }
+    Level { format: "decimal".into(), text: String::new(), start: 1, restart: i.checked_sub(1), paragraph_style: None, near: false }
 }
 
 fn read_level(l: &Element, i: u8) -> Level {
@@ -144,6 +230,7 @@ fn read_level(l: &Element, i: u8) -> Level {
         start: child("start").and_then(|s| s.parse().ok()).unwrap_or(1),
         restart,
         paragraph_style: child("pStyle").map(str::to_string),
+        near: l.child(ns::W, "isLgl").is_some_and(crate::on_off) || l.elements().any(|e| e.local == "AlternateContent"),
     }
 }
 
@@ -168,6 +255,8 @@ const HEBREW_ALPHABET: [char; 22] =
     ['א', 'ב', 'ג', 'ד', 'ה', 'ו', 'ז', 'ח', 'ט', 'י', 'כ', 'ל', 'מ', 'נ', 'ס', 'ע', 'פ', 'צ', 'ק', 'ר', 'ש', 'ת'];
 
 /// A list number in one of Word's formats.
+///
+/// Keep [`FORMATS`] in step.
 pub fn format_number(n: u32, format: &str) -> String {
     let n_is_big = match format {
         "lowerLetter" | "upperLetter" => n > MAX_LETTERS,
