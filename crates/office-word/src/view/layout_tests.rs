@@ -572,7 +572,10 @@ fn a_table_that_moves_onto_the_page_is_clear_of_its_notes() {
         t.floating()?;
         for n in super::note_places(&v.pages[0]) {
             let beside = n.x + n.width <= x || n.x >= x + t.width;
-            assert!(beside || n.y + n.slice.bottom <= top || n.y + n.slice.top >= top + t.height, "{kind}, {words}: {n:?} at {top}");
+            assert!(
+                beside || n.y + n.slice.bottom <= top || n.y + n.slice.top - super::NOTE_SEPARATOR >= top + t.height - 0.01,
+                "{kind}, {words}: {n:?} at {top}"
+            );
         }
         Some((top + t.height).round())
     };
