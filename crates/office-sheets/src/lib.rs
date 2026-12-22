@@ -628,9 +628,16 @@ pub fn calculate_uncached(doc: &mut Document, now: Option<f64>) -> usize {
 
 /// Whether a formula cell has no stored result. An empty `v` under `t="str"` may be a real
 /// empty text result, but writers that do not evaluate formulas (report generators such as
-/// ClosedXML or POI) write it for a result never worked out, so it is worked out too.
+/// ClosedXML or POI) write it for a result never worked out, so it is worked out too. If
+/// Writan can't, it stays the empty text it is in Excel (see [`stored_blank`]).
 fn uncached(cell: &SheetCell) -> bool {
     cell.value.is_empty()
+}
+
+/// Whether the file has an empty text as this formula's result: `t="str"` with an empty `v`.
+pub(crate) fn stored_blank(cell: &SheetCell) -> bool {
+    cell.value.is_empty()
+        && cell.origin.get().is_some_and(|c| c.attr("t") == Some("str") && c.child(ns::X, "v").is_some_and(|v| v.text().is_empty()))
 }
 
 fn calculate(doc: &mut Document, now: Option<f64>, keep_stored: bool, include: impl Fn(&SheetCell) -> bool) -> Recalculation {
@@ -990,8 +997,9 @@ pub(crate) fn evaluate_subset(
             // A circular formula is 0 whatever it reads.
             if book.kept.contains(k) && !circular.contains(k) {
                 kept.push(*k);
-                if book.keeps_stored(k) {
-                    return None;
+                if let Some(v) = book.kept_result(k) {
+                    // Said outright from now on, so an empty text reads as one.
+                    return book.sheets[k.0].value(CellRef::new(k.1, k.2)).is_empty().then(|| (*k, v.to_value()));
                 }
             }
             Some((*k, book.done.get(k).map_or(Value::Number(0.0), V::to_value)))
@@ -1277,7 +1285,16 @@ impl Workbook<'_> {
 
     /// Whether a kept formula's cell shows its stored result: it has one, and the pass keeps them.
     fn keeps_stored(&self, key: &CellKey) -> bool {
-        self.keep_stored && !self.sheets[key.0].value(CellRef::new(key.1, key.2)).is_empty()
+        self.kept_result(key).is_some()
+    }
+
+    /// The stored result of a kept formula's cell, if [`Self::keeps_stored`].
+    fn kept_result(&self, key: &CellKey) -> Option<V> {
+        let cell = self.sheets[key.0].cell(CellRef::new(key.1, key.2)).filter(|_| self.keep_stored)?;
+        if stored_blank(cell) {
+            return Some(V::Text("".into()));
+        }
+        (!cell.value.is_empty()).then(|| V::from_value(&cell.value))
     }
 
     #[inline]
@@ -1355,11 +1372,7 @@ impl Workbook<'_> {
         // every formula that reads it: a guess would spread.
         let v = if !self.kept.is_empty() && self.kept.contains(&key) {
             self.keep_reader();
-            if self.keeps_stored(&key) {
-                self.stored_v(s, r, c)
-            } else {
-                v
-            }
+            self.kept_result(&key).unwrap_or(v)
         } else {
             v
         };
