@@ -61,6 +61,8 @@ export interface CollabEngine {
   collab: { changed(): void } | null
   /** For a tab's engine: told when undo found nothing it could take back. */
   nothingToUndo: (() => void) | null
+  /** For a tab's engine: told when undo or redo left a change as it is (engine/base.ts). */
+  undoLeft: ((cmd: 'undo' | 'redo', all: boolean, done: boolean) => void) | null
   refresh(): void
   /** Where the caret or selection is, as JSON, for the others to draw. */
   presence(): string
@@ -181,6 +183,25 @@ export function lostDetail(l: Lost): string {
 
 /** Each shared tab's lost changes, oldest first, for the note in the corner (LostChanges.tsx). */
 export const useLost = create<Record<string, Lost[]>>(() => ({}))
+
+/** A note for each tab where undo or redo just left a change of this person's as it is, since someone
+ * else changed the same thing after. It goes away by itself. */
+export const useUndoLeft = create<Record<string, { id: number; title: string; detail: string }>>(() => ({}))
+let undoNotes = 0
+
+export function noteUndoLeft(tabId: string, cmd: 'undo' | 'redo', all: boolean, done: boolean) {
+  const id = ++undoNotes
+  const title = all ? `Your change can’t be ${cmd === 'undo' ? 'undone' : 'redone'}` : 'Some of that change stays as it is'
+  const next = done && all ? (cmd === 'undo' ? ' The one before it was undone.' : ' The next one was redone.') : ''
+  useUndoLeft.setState({ [tabId]: { id, title, detail: `Someone changed the same thing after you did.${next}` } })
+  window.setTimeout(() => {
+    if (useUndoLeft.getState()[tabId]?.id === id) forgetUndoLeft(tabId)
+  }, 6500)
+}
+
+export function forgetUndoLeft(tabId: string) {
+  if (useUndoLeft.getState()[tabId]) useUndoLeft.setState(({ [tabId]: _gone, ...rest }) => rest, true)
+}
 
 /** Where everyone else is, by tab id and then client. Apart from `useCollab`, so the title bar
  * doesn't draw again every time someone moves their caret. */

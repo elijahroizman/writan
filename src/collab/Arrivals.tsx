@@ -13,8 +13,9 @@ import { Button } from '../components/ui'
 import { stripExtension } from '../lib/kinds'
 import { useWorkspace } from '../state/workspace'
 import { PeerAvatar } from './cursors'
-import { LostNotes } from './LostChanges'
+import { LostNotes, UndoNotes } from './LostChanges'
 import { colorFor, letIn, useArrivals, useCollab, useLost } from './session'
+import { useUndoLeft } from './state'
 
 /** Everyone waiting to be let in, oldest first, with the tab they ask for. */
 function useRequests() {
@@ -26,7 +27,8 @@ export function Arrivals() {
   const list = useArrivals()
   const requests = useRequests()
   const lost = useLost((s) => Object.values(s).some((l) => l.length > 0))
-  if (!list.length && !requests.length && !lost) return null
+  const undoLeft = useUndoLeft((s) => Object.keys(s).length > 0)
+  if (!list.length && !requests.length && !lost && !undoLeft) return null
   const tabs = useWorkspace.getState().tabs
   const titleOf = (tabId: string) => {
     const title = tabs.find((t) => t.id === tabId)?.title
@@ -35,6 +37,7 @@ export function Arrivals() {
   return (
     <div className="arrivals">
       <LostNotes />
+      <UndoNotes />
       {requests.map((r) => {
         const color = r.agent && r.agent in AGENTS ? AGENTS[r.agent as AgentId].color : colorFor(r.name)
         const title = titleOf(r.tabId)

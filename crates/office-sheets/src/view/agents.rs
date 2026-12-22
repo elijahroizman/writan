@@ -38,7 +38,7 @@ impl Shift {
         (self.n > 0).then_some(Shift { n: -self.n, with: -self.with, ..self })
     }
 
-    fn axis(&self) -> Axis {
+    pub(super) fn axis(&self) -> Axis {
         if self.rows {
             Axis::Row
         } else {
@@ -68,7 +68,7 @@ impl Shift {
 
     /// `later`, made after this shift, as if it had been made before it, and this shift as it is
     /// after that. `None` when the two touch the same rows or columns.
-    fn past(self, later: Shift) -> Option<(Shift, Shift)> {
+    pub(super) fn past(self, later: Shift) -> Option<(Shift, Shift)> {
         if self.rows != later.rows {
             return Some((later, self));
         }
@@ -94,6 +94,24 @@ impl Shift {
         // Only rows this one put in: nothing without it.
         (p >= at && end <= own_end).then_some((Shift { n: 0, ..later }, Shift { n: self.n + later.n, ..self }))
     }
+
+    /// This shift, not made yet, and `first`, made from the same sheet, one after the other:
+    /// `first` as it is after this one, and this one as it is after `first`. `None` when the two
+    /// touch the same rows or columns.
+    pub(super) fn over(self, first: Shift) -> Option<(Shift, Shift)> {
+        if self.rows != first.rows {
+            return Some((first, self));
+        }
+        let end = |s: Shift| i64::from(s.at) + (-s.n).max(0);
+        let moved = |s: Shift, by: i64| u32::try_from(i64::from(s.at) + by).ok().map(|at| Shift { at, ..s });
+        if end(first) <= i64::from(self.at) {
+            Some((first, moved(self, first.n)?))
+        } else if end(self) <= i64::from(first.at) {
+            Some((moved(first, self.n)?, self))
+        } else {
+            None
+        }
+    }
 }
 
 fn same_origin(a: &Origin, b: &Origin) -> bool {
@@ -101,7 +119,7 @@ fn same_origin(a: &Origin, b: &Origin) -> bool {
 }
 
 /// Whether two cells hold the same thing. A formula's result doesn't count: it's worked out again.
-fn same_content(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
+pub(super) fn same_content(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
     let empty = SheetCell::default();
     let (a, b) = (a.unwrap_or(&empty), b.unwrap_or(&empty));
     let (fa, fb) = (crate::cell_has_formula(a), crate::cell_has_formula(b));
@@ -114,12 +132,72 @@ fn same_content(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
         }
 }
 
-fn same_cell(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
+pub(super) fn same_cell(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
     same_content(a, b) && a.and_then(|c| c.style) == b.and_then(|c| c.style)
 }
 
 fn every_cell(s: &Sheet) -> Vec<CellRef> {
     s.rows.iter().flat_map(|r| r.cells.iter().map(|c| CellRef::new(r.index, c.col))).collect()
+}
+
+/// What a cell is once `was`, what it was made, is undone to `to`, when it's `now`. Its content and
+/// its format each go back if nobody has changed them since. `None` when someone has.
+pub(super) fn cell_back(was: Option<&SheetCell>, now: Option<&SheetCell>, to: Option<&SheetCell>) -> Option<Option<SheetCell>> {
+    let style = |c: Option<&SheetCell>| c.and_then(|c| c.style);
+    if same_cell(now, was) || same_cell(now, to) {
+        return Some(to.cloned());
+    }
+    let content = if same_content(was, to) || same_content(now, to) {
+        now
+    } else if same_content(now, was) {
+        to
+    } else {
+        return None;
+    };
+    let style = if style(was) == style(to) || style(now) == style(to) {
+        style(now)
+    } else if style(now) == style(was) {
+        style(to)
+    } else {
+        return None;
+    };
+    let mut cell = content.or(now).or(to).cloned()?;
+    if content.is_none() {
+        cell = SheetCell { col: cell.col, ..Default::default() };
+    }
+    cell.style = style;
+    Some((crate::cell_has_formula(&cell) || !cell.value.is_empty() || cell.style.is_some()).then_some(cell))
+}
+
+/// Undoing rows or columns deleted from a sheet, which left `base` of `to`, when it's `now`: `to`
+/// with the cells that differ now from `base`, moved to where they were. `None` when more than
+/// cells differ. `s` puts the rows or columns back.
+pub(super) fn put_rows_back(base: &Sheet, now: &Sheet, to: &Sheet, s: Shift) -> Option<Sheet> {
+    if super::collab::pushes_off(now, s) {
+        return None;
+    }
+    let rest = |s: &Sheet| Sheet { rows: Vec::new(), ..s.clone() };
+    if !same_sheet(&rest(base), &rest(now)) || !different_rows(base, now).is_empty() {
+        return None;
+    }
+    let mut out = to.clone();
+    for at in different_cells(base, now) {
+        let mut cell = now.cell(at).cloned();
+        if let Some(c) = &mut cell {
+            if c.formula.is_none() && crate::cell_has_formula(c) {
+                return None;
+            }
+            if let Some(f) = &mut c.formula {
+                **f = adjust_formula_on(f, &now.name, true, s.axis(), s.at, s.n);
+            }
+        }
+        let to = s.cell_after(at)?;
+        if let Some(c) = &mut cell {
+            c.col = to.col;
+        }
+        put_cell(&mut out, to, cell);
+    }
+    Some(out)
 }
 
 /// What's typed in a cell, when it's not a formula, to compare.
@@ -157,7 +235,7 @@ fn same_charts(a: &[Chart], b: &[Chart]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
 }
 
-fn same_sheet(a: &Sheet, b: &Sheet) -> bool {
+pub(super) fn same_sheet(a: &Sheet, b: &Sheet) -> bool {
     a.name == b.name
         && a.merges == b.merges
         && a.hidden == b.hidden
