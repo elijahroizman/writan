@@ -364,6 +364,29 @@ fn table_edges(p: &Element, inside: bool) -> (Option<usize>, Option<usize>, Opti
     (begin, start, end)
 }
 
+/// Where a table's field is in its markup: the paragraphs it opens and ends in, and the children
+/// of those that hold its start, the first of its result, and its end.
+struct Span {
+    first: usize,
+    last: usize,
+    begin: usize,
+    start: usize,
+    end: usize,
+}
+
+impl Span {
+    /// `None` when there isn't just one table, or one of its marks can't be parted from what's
+    /// beside it: then it's left alone.
+    fn find(markup: &[Element]) -> Option<Span> {
+        let mut spans = outer_fields(markup.iter().map(|e| e.is(ns::W, "p").then(|| vec![e])));
+        spans.retain(|(.., instr)| Lists::parse(instr).is_some());
+        let [(first, last, _)] = spans[..] else { return None };
+        let (begin, start, end) = table_edges(&markup[first], false);
+        let end = if first == last { end } else { table_edges(&markup[last], true).2 };
+        Some(Span { first, last, begin: begin?, start: start?, end: end? })
+    }
+}
+
 /// Runs `f` on each run in order, those in links included.
 fn each_run(el: &mut Element, f: &mut dyn FnMut(&mut Element)) {
     if el.is(ns::W, "r") {
@@ -405,10 +428,7 @@ pub(super) fn set_pages(p: &mut Element, page: &dyn Fn(&str) -> Option<String>) 
 /// Runs [`set_pages`] on what a table lists, leaving what's beside its field in its first and last
 /// paragraphs. `None` when that can't be told apart.
 fn set_table_pages(markup: &mut [Element], page: &dyn Fn(&str) -> Option<String>) -> Option<bool> {
-    let spans = outer_fields(markup.iter().map(|e| e.is(ns::W, "p").then(|| vec![e])));
-    let (first, last, _) = spans.into_iter().find(|(.., instr)| Lists::parse(instr).is_some())?;
-    let (_, start, end) = table_edges(&markup[first], false);
-    let (start, end) = (start?, if first == last { end? } else { table_edges(&markup[last], true).2? });
+    let Span { first, last, start, end, .. } = Span::find(markup)?;
     let mut changed = false;
     for (i, p) in markup.iter_mut().enumerate().take(last + 1).skip(first) {
         let after = if i == last { p.children.split_off(end) } else { Vec::new() };
@@ -649,11 +669,7 @@ impl WordView {
             return false;
         }
         // Where in the markup the field starts and ends.
-        let spans = outer_fields(markup.iter().map(|e| e.is(ns::W, "p").then(|| vec![e])));
-        let Some((first, last, _)) = spans.into_iter().find(|(.., instr)| Lists::parse(instr).is_some()) else { return false };
-        let (_, start, end) = table_edges(&markup[first], false);
-        let end = if first == last { end } else { table_edges(&markup[last], true).2 };
-        let (Some(start), Some(end)) = (start, end) else { return false };
+        let Some(Span { first, last, start, end, .. }) = Span::find(&markup) else { return false };
 
         let is_ppr = |n: &Node| matches!(n, Node::Element(e) if e.is(ns::W, "pPr"));
         let head: Vec<Node> = markup[first].children[..start].iter().filter(|n| !is_ppr(n)).cloned().collect();
@@ -957,20 +973,12 @@ impl WordView {
         // Word's own control goes whole. Another can hold more than the table.
         let gallery = control.as_ref().and_then(|c| c.child(ns::W, "sdtPr")?.descendant(ns::W, "docPartGallery"));
         let whole = gallery.and_then(|g| g.attr_ns(ns::W, "val")) == Some("Table of Contents");
-        let spans = outer_fields(left.iter().map(|e| e.is(ns::W, "p").then(|| vec![e])));
-        let mut spans = spans.into_iter().filter(|(.., instr)| Lists::parse(instr).is_some());
-        let Some((from, to, _)) = spans.next() else { return false };
-        if toc.boxed && spans.next().is_some() {
-            return false;
-        }
+        let Some(Span { first: from, last: to, begin, end, .. }) = Span::find(&left) else { return false };
         if whole {
             left.clear();
         } else {
             // What's before and after the field in its first and last paragraphs stays, and so does
             // the end of a section.
-            let (begin, _, end) = table_edges(&left[from], false);
-            let end = if from == to { end } else { table_edges(&left[to], true).2 };
-            let (Some(begin), Some(end)) = (begin, end) else { return false };
             let is_ppr = |n: &&Node| matches!(n, Node::Element(e) if e.is(ns::W, "pPr"));
             let keep = |p: &Element, range: std::ops::Range<usize>, section: bool| {
                 let mut q = p.clone();

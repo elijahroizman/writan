@@ -510,14 +510,23 @@ fn text_in_a_run_with_a_field_mark_stays() {
 }
 
 #[test]
-fn a_table_ending_in_a_link_is_left_alone() {
+fn a_table_whose_field_is_partly_in_a_link_is_left_alone() {
     let mut host = FixedMeasurer::default();
-    let ends = format!(r#"<w:p><w:hyperlink w:anchor="x">{}{}</w:hyperlink></w:p>"#, code("end"), run("Linked words"));
-    let mut v = doc(&[format!("<w:p>{}</w:p>", begin(r"TOC \o \h")), ends, heading(1, "One")].concat());
-    let before = saved(&mut v);
-    assert!(!v.remove_table(&mut host, 0));
-    assert_eq!(update(&mut v).tables_skipped, 1);
-    assert_eq!(saved(&mut v), before);
+    let link = |inside: &str| format!(r#"<w:hyperlink w:anchor="x">{inside}{}</w:hyperlink>"#, run("Linked words"));
+    let instr = r"<w:r><w:instrText> TOC \o \h </w:instrText></w:r>";
+    let gallery = r#"<w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr>"#;
+    for odd in ["begin", "separate", "end"] {
+        let mark = |kind: &str| if kind == odd { link(&code(kind)) } else { code(kind) };
+        let table = format!("<w:p>{}{instr}{}</w:p><w:p>{}</w:p>", mark("begin"), mark("separate"), mark("end"));
+        for table in [table.clone(), format!("<w:sdt>{gallery}<w:sdtContent>{table}</w:sdtContent></w:sdt>")] {
+            let mut v = doc(&(table + &heading(1, "One")));
+            let before = saved(&mut v);
+            assert!(!v.remove_table(&mut host, 0), "{odd}");
+            assert_eq!(update(&mut v).tables_skipped, 1, "{odd}");
+            assert_eq!(v.update_table(&mut host, 0, true).tables_skipped, 1, "{odd}");
+            assert_eq!(saved(&mut v), before);
+        }
+    }
 }
 
 #[test]
