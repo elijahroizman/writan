@@ -89,10 +89,10 @@ export function pageColor(css: string, role: PageRole, dark = current): string {
 // A path marked `ik` is an equation's glyphs, so its fill is text.
 const COLORS = /(<div class="rc" style="[^"]*;background:)([^"<>]*)(")|(<div class="ln-[hv]" style="[^"]*;border-(?:top|left):[\d.]+px [a-z]+ )([^"<>]*)(")|(<path class="ik" fill=")([^"<>]*)(")|( fill=")([^"<>]*)(")|( stroke=")([^"<>]*)(")/g
 
-function mapAll(html: string, dark: DarkPage): string {
+function mapAll(html: string, dark: DarkPage, lines: PageRole): string {
   return html.replace(COLORS, (all, bgA, bg, bgZ, lineA, line, lineZ, inkA, ink, inkZ, fillA, fill, fillZ, strokeA, stroke, strokeZ) => {
     if (bgA) return bgA + pageColor(bg, 'fill', dark as typeof current) + bgZ
-    if (lineA) return lineA + pageColor(line, 'ink', dark as typeof current) + lineZ
+    if (lineA) return lineA + pageColor(line, lines, dark as typeof current) + lineZ
     if (inkA) return inkA + pageColor(ink, 'ink', dark as typeof current) + inkZ
     if (fillA) return fillA + pageColor(fill, 'fill', dark as typeof current) + fillZ
     if (strokeA) return strokeA + pageColor(stroke, 'ink', dark as typeof current) + strokeZ
@@ -104,10 +104,14 @@ function mapAll(html: string, dark: DarkPage): string {
 const CHART = '<div class="gr clip" style="'
 const CHART_ID = ' data-id="chart">'
 
-/** A page's HTML with its colors mapped for the dark page. Charts keep their real colors. */
-export function darkHtml(html: string, dark = current): string {
+/**
+ * A page's HTML with its colors mapped for the dark page. Charts keep their real colors. `lines` is
+ * what straight lines are: borders in Word and Excel, but on a slide a white one may be drawn over
+ * a dark shape, so there they're ink.
+ */
+export function darkHtml(html: string, dark = current, lines: 'border' | 'ink' = 'border'): string {
   if (!dark) return html
-  if (!html.includes(CHART_ID)) return mapAll(html, dark)
+  if (!html.includes(CHART_ID)) return mapAll(html, dark, lines)
   let out = ''
   let at = 0
   for (;;) {
@@ -127,10 +131,10 @@ export function darkHtml(html: string, dark = current): string {
       }
     }
     if (start < at || end <= start) break
-    out += mapAll(html.slice(at, start), dark) + html.slice(start, end)
+    out += mapAll(html.slice(at, start), dark, lines) + html.slice(start, end)
     at = end
   }
-  return out + mapAll(html.slice(at), dark)
+  return out + mapAll(html.slice(at), dark, lines)
 }
 
 /**

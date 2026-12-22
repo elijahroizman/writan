@@ -1,14 +1,31 @@
 // A chart on a sheet, drawn as SVG from what the engine says it shows (ChartView): columns,
 // bars, lines, areas, pies, doughnuts and scatter plots, with axes, a legend and a tooltip.
-// Charts sit on the sheet's white paper, in the workbook theme's colors, as in Excel.
+// Charts sit on the sheet's paper, in the workbook theme's colors, as in Excel. On a dark page the
+// paper, text and lines turn with it, and bars and lines keep their colors where they show.
 
 import { memo, useMemo, useState } from 'react'
+import type { DarkPage } from '../pageColorMap'
+import { mapCss } from '../pageColorMap'
 import type { ChartView } from './engine'
 
-const INK = '#404040'
-const MUTED = '#6b6b6b'
-const GRID = '#e3e3e3'
-const AXIS = '#bfbfbf'
+interface Inks {
+  paper: string
+  edge: string
+  ink: string
+  muted: string
+  grid: string
+  axis: string
+}
+const PAPER: Inks = { paper: '#ffffff', edge: '#d9d9d9', ink: '#404040', muted: '#6b6b6b', grid: '#e3e3e3', axis: '#bfbfbf' }
+const inksOn = (dark: DarkPage): Inks => ({
+  paper: mapCss(PAPER.paper, 'fill', dark),
+  edge: mapCss(PAPER.edge, 'border', dark),
+  ink: mapCss(PAPER.ink, 'ink', dark),
+  muted: mapCss(PAPER.muted, 'ink', dark),
+  grid: mapCss(PAPER.grid, 'border', dark),
+  axis: mapCss(PAPER.axis, 'border', dark),
+})
+const markOn = (color: string, dark: DarkPage) => mapCss(color, 'mark', dark)
 const FONT = 11
 const TITLE = 14
 
@@ -63,7 +80,12 @@ function seriesColor(c: ChartView, i: number) {
   return c.series[i]?.color ?? c.palette[i % c.palette.length] ?? '#4472C4'
 }
 
-export const ChartSvg = memo(function ChartSvg({ chart, width, height }: { chart: ChartView; width: number; height: number }) {
+export const ChartSvg = memo(function ChartSvg({ chart: real, width, height, dark = null }: { chart: ChartView; width: number; height: number; dark?: DarkPage | null }) {
+  const inks = useMemo(() => (dark ? inksOn(dark) : PAPER), [dark])
+  const chart = useMemo(
+    () => (dark ? { ...real, palette: real.palette.map((c) => markOn(c, dark)), series: real.series.map((s) => (s.color ? { ...s, color: markOn(s.color, dark) } : s)) } : real),
+    [real, dark],
+  )
   const [tip, setTip] = useState<Tip | null>(null)
   const pie = chart.kind === 'pie' || chart.kind === 'doughnut'
   // What the legend lists: series, or a pie's categories.
@@ -125,16 +147,16 @@ export const ChartSvg = memo(function ChartSvg({ chart, width, height }: { chart
   const hide = () => setTip(null)
 
   let plot: React.ReactNode
-  if (pie) plot = <PiePlot chart={chart} box={{ left, top, right, bottom }} show={show} hide={hide} />
-  else if (chart.kind === 'other') plot = <text x={width / 2} y={(top + bottom) / 2} textAnchor="middle" fill={MUTED} fontSize={12}>This kind of chart isn’t shown here</text>
-  else plot = <AxisPlot chart={chart} box={{ left, top, right, bottom }} show={show} hide={hide} />
+  if (pie) plot = <PiePlot inks={inks} chart={chart} box={{ left, top, right, bottom }} show={show} hide={hide} />
+  else if (chart.kind === 'other') plot = <text x={width / 2} y={(top + bottom) / 2} textAnchor="middle" fill={inks.muted} fontSize={12}>This kind of chart isn’t shown here</text>
+  else plot = <AxisPlot inks={inks} chart={chart} box={{ left, top, right, bottom }} show={show} hide={hide} />
 
   return (
     <div className="sg-chart-svg" onMouseLeave={hide}>
       <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} fontFamily="Calibri, Carlito, 'Segoe UI', sans-serif" fontSize={FONT}>
-        <rect x={0.5} y={0.5} width={width - 1} height={height - 1} fill="#fff" stroke="#d9d9d9" />
+        <rect x={0.5} y={0.5} width={width - 1} height={height - 1} fill={inks.paper} stroke={inks.edge} />
         {title && (
-          <text x={width / 2} y={pad + TITLE} textAnchor="middle" fill={INK} fontSize={TITLE}>
+          <text x={width / 2} y={pad + TITLE} textAnchor="middle" fill={inks.ink} fontSize={TITLE}>
             {clip(title, width - 2 * pad, TITLE)}
           </text>
         )}
@@ -142,7 +164,7 @@ export const ChartSvg = memo(function ChartSvg({ chart, width, height }: { chart
         {legendRows.map((it, i) => (
           <g key={i} transform={`translate(${it.x} ${it.y})`}>
             <rect x={0} y={-8} width={9} height={9} rx={2} fill={it.color} />
-            <text x={14} y={0} fill={INK}>
+            <text x={14} y={0} fill={inks.ink}>
               {clip(it.label, 140)}
             </text>
           </g>
@@ -165,13 +187,14 @@ export const ChartSvg = memo(function ChartSvg({ chart, width, height }: { chart
 })
 
 interface PlotProps {
+  inks: Inks
   chart: ChartView
   box: { left: number; top: number; right: number; bottom: number }
   show: (e: React.MouseEvent, t: Omit<Tip, 'x' | 'y'>) => void
   hide: () => void
 }
 
-function PiePlot({ chart, box, show, hide }: PlotProps) {
+function PiePlot({ inks, chart, box, show, hide }: PlotProps) {
   const s = chart.series[0]
   if (!s) return null
   const values = s.values.map((v) => (v && v > 0 ? v : 0))
@@ -180,7 +203,7 @@ function PiePlot({ chart, box, show, hide }: PlotProps) {
   const cy = (box.top + box.bottom) / 2
   const r = Math.max(4, Math.min(box.right - box.left, box.bottom - box.top) / 2 - 2)
   const hole = chart.kind === 'doughnut' ? r * 0.55 : 0
-  if (!total) return <circle cx={cx} cy={cy} r={r} fill="none" stroke={GRID} />
+  if (!total) return <circle cx={cx} cy={cy} r={r} fill="none" stroke={inks.grid} />
   let a = -Math.PI / 2
   return (
     <g>
@@ -203,7 +226,7 @@ function PiePlot({ chart, box, show, hide }: PlotProps) {
             key={i}
             d={d}
             fill={color}
-            stroke="#fff"
+            stroke={inks.paper}
             strokeWidth={2}
             fillRule="evenodd"
             onMouseMove={(e) => show(e, { title: chart.categories[i] ?? '', lines: [{ color, label: '', value: `${full(v)} (${Math.round((v / total) * 1000) / 10}%)` }] })}
@@ -215,7 +238,7 @@ function PiePlot({ chart, box, show, hide }: PlotProps) {
   )
 }
 
-function AxisPlot({ chart, box, show, hide }: PlotProps) {
+function AxisPlot({ inks, chart, box, show, hide }: PlotProps) {
   const horizontal = chart.kind === 'bar'
   const scatter = chart.kind === 'scatter'
   const stacked = chart.grouping !== 'standard' && !scatter
@@ -289,15 +312,15 @@ function AxisPlot({ chart, box, show, hide }: PlotProps) {
     els.push(
       horizontal ? (
         <g key={`g${t}`}>
-          <line x1={p} x2={p} y1={top} y2={bottom} stroke={GRID} />
-          <text x={p} y={bottom + FONT + 4} textAnchor="middle" fill={MUTED}>
+          <line x1={p} x2={p} y1={top} y2={bottom} stroke={inks.grid} />
+          <text x={p} y={bottom + FONT + 4} textAnchor="middle" fill={inks.muted}>
             {compact(t, percent)}
           </text>
         </g>
       ) : (
         <g key={`g${t}`}>
-          <line x1={left} x2={right} y1={p} y2={p} stroke={GRID} />
-          <text x={left - 6} y={p + 4} textAnchor="end" fill={MUTED}>
+          <line x1={left} x2={right} y1={p} y2={p} stroke={inks.grid} />
+          <text x={left - 6} y={p + 4} textAnchor="end" fill={inks.muted}>
             {compact(t, percent)}
           </text>
         </g>
@@ -307,7 +330,7 @@ function AxisPlot({ chart, box, show, hide }: PlotProps) {
   if (scatter) {
     for (const t of xTicks) {
       els.push(
-        <text key={`x${t}`} x={xPos(t)} y={bottom + FONT + 4} textAnchor="middle" fill={MUTED}>
+        <text key={`x${t}`} x={xPos(t)} y={bottom + FONT + 4} textAnchor="middle" fill={inks.muted}>
           {compact(t)}
         </text>,
       )
@@ -320,11 +343,11 @@ function AxisPlot({ chart, box, show, hide }: PlotProps) {
       if (i % step) return
       els.push(
         horizontal ? (
-          <text key={`c${i}`} x={left - 6} y={catPos(i) + 4} textAnchor="end" fill={MUTED}>
+          <text key={`c${i}`} x={left - 6} y={catPos(i) + 4} textAnchor="end" fill={inks.muted}>
             {clip(c, catW)}
           </text>
         ) : (
-          <text key={`c${i}`} x={catPos(i)} y={bottom + FONT + 6} textAnchor="middle" fill={MUTED}>
+          <text key={`c${i}`} x={catPos(i)} y={bottom + FONT + 6} textAnchor="middle" fill={inks.muted}>
             {clip(c, band * step - 4)}
           </text>
         ),
@@ -332,16 +355,16 @@ function AxisPlot({ chart, box, show, hide }: PlotProps) {
     })
   }
   // The baseline.
-  els.push(horizontal ? <line key="axis" x1={zero} x2={zero} y1={top} y2={bottom} stroke={AXIS} /> : <line key="axis" x1={left} x2={right} y1={zero} y2={zero} stroke={AXIS} />)
+  els.push(horizontal ? <line key="axis" x1={zero} x2={zero} y1={top} y2={bottom} stroke={inks.axis} /> : <line key="axis" x1={left} x2={right} y1={zero} y2={zero} stroke={inks.axis} />)
   if (showX && xTitle)
     els.push(
-      <text key="xt" x={(left + right) / 2} y={box.bottom - 4} textAnchor="middle" fill={MUTED}>
+      <text key="xt" x={(left + right) / 2} y={box.bottom - 4} textAnchor="middle" fill={inks.muted}>
         {clip(xTitle, right - left)}
       </text>,
     )
   if (showY && yTitle)
     els.push(
-      <text key="yt" transform={`translate(${box.left + FONT} ${(top + bottom) / 2}) rotate(-90)`} textAnchor="middle" fill={MUTED}>
+      <text key="yt" transform={`translate(${box.left + FONT} ${(top + bottom) / 2}) rotate(-90)`} textAnchor="middle" fill={inks.muted}>
         {clip(yTitle, bottom - top)}
       </text>,
     )
@@ -391,7 +414,7 @@ function AxisPlot({ chart, box, show, hide }: PlotProps) {
       }
       els.push(<path key={`l${si}`} d={line} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />)
       if (pts.length <= 40 && chart.kind === 'line')
-        pts.forEach((p, k) => els.push(<circle key={`p${si}-${k}`} cx={p[0]} cy={p[1]} r={3} fill={color} stroke="#fff" strokeWidth={1.5} />))
+        pts.forEach((p, k) => els.push(<circle key={`p${si}-${k}`} cx={p[0]} cy={p[1]} r={3} fill={color} stroke={inks.paper} strokeWidth={1.5} />))
     }
     // Hover bands, one per category.
     for (let i = 0; i < n; i++) {
@@ -411,7 +434,7 @@ function AxisPlot({ chart, box, show, hide }: PlotProps) {
             cy={valuePos(v)}
             r={4}
             fill={color}
-            stroke="#fff"
+            stroke={inks.paper}
             strokeWidth={2}
             onMouseMove={(e) => show(e, { title: s.name, lines: [{ color, label: '', value: `${full(x)}, ${full(v)}` }] })}
             onMouseLeave={hide}
