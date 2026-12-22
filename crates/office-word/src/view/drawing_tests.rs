@@ -849,3 +849,37 @@ fn a_floating_table_after_a_break_and_a_box_stays_on_its_page() {
     let lines: Vec<_> = pages.iter().flat_map(|p| spans(p, "floats")).collect();
     assert!(lines.len() == 20 && lines.iter().all(|l| l.0 <= 700.0), "{lines:?}");
 }
+
+#[test]
+fn a_box_after_a_break_stays_below_the_top_of_its_page() {
+    let mut host = FixedMeasurer::default();
+    let tall = |items: &[Item], height: f64| -> Vec<f64> {
+        items.iter().filter_map(|i| if let Item::Group { y, h, .. } = i { (*h == height).then_some(*y) } else { None }).collect()
+    };
+    let float = |from: &str, down: i64, h: i64, before: &str| {
+        let float = anchored(OVER, &at(("column", 50), (from, down)), (450, h), &shape(BOX, "", ""));
+        square(float).replacen("<w:p>", &format!("<w:p>{before}"), 1)
+    };
+    let mut pages = |body: &str| -> Vec<Vec<Item>> {
+        let mut v = WordView::open(&doc(body, "<w:p/>")).unwrap();
+        v.layout(&mut host);
+        (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect()
+    };
+    // It reaches up a little from its line. The line before the break doesn't move for it.
+    let brk = r#"<w:r><w:t>first</w:t></w:r><w:r><w:br w:type="column"/></w:r>"#;
+    let p = pages(&(float("line", -4, 80, brk) + &para("after")));
+    assert!(spans(&p[0], "first")[0].0 < 120.0 && tall(&p[0], 80.0).is_empty());
+    assert_eq!(tall(&p[1], 80.0), [96.0]);
+    // Nor is it cut off when the line it's placed from, or the one before, starts a page.
+    let words = format!("<w:r><w:t>{}</w:t></w:r>", "some words of text here ".repeat(8));
+    for above in 24..=38 {
+        let p = pages(&(para("above").repeat(above / 2) + &float("line", -12, 180, &words) + &para("after")));
+        let tops: Vec<f64> = p.iter().flat_map(|i| tall(i, 180.0)).collect();
+        assert!(tops.len() == 1 && tops[0] >= 87.0, "{above}: {tops:?}");
+    }
+    // After a page break that ends its paragraph, it's placed from the paragraph's top, and so is the
+    // room it takes.
+    let brk = r#"<w:r><w:t>second</w:t></w:r><w:r><w:br w:type="page"/></w:r>"#;
+    let p = pages(&(float("paragraph", 55, 214, "") + &float("paragraph", 138, 252, brk) + &para("after")));
+    assert_eq!((tall(&p[0], 252.0).len(), spans(&p[1], "after").len()), (1, 1));
+}

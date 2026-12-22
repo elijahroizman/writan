@@ -90,24 +90,45 @@ pub(super) fn of_table(t: &Table, own: f64, width: f64, page: PageRoom) -> Optio
 /// What's known of each table that floats: its section, its place in that one's flow, and where it goes.
 type Places = Vec<(usize, usize, Fixed)>;
 
+/// Goes in the text after all.
+const SITS: Fixed = Fixed { y: None, page: (0.0, 0.0), in_text: true };
+
+/// A table placed on a page: its place in [`Places`], and where it is on the paper.
+struct OnPaper {
+    at: usize,
+    page: usize,
+    x: (f64, f64),
+    y: f64,
+    height: f64,
+}
+
 impl WordView {
     /// Places the tables that float on their pages and cuts the pages again, until both agree.
     /// They can chase each other over a page's end: the table pushes its own paragraph to the
     /// next page, which brings the text back. One still moving a few rounds after those before it
     /// settled goes in the text. The ones after it move with it, and get rounds of their own.
     pub(super) fn settle_floats(&mut self, host: &mut dyn Measurer) {
-        let sits = Fixed { y: None, page: (0.0, 0.0), in_text: true };
         let (mut last, mut in_text) = (Places::new(), Places::new());
         let (mut settled, mut rounds) = (None, 0);
+        // Nothing moved in the last round: a table that still leaves something no room goes in the text.
+        let mut still = false;
         let most = MOST_ROUNDS.max(4 * self.sections.iter().map(|s| s.flow.floats.len()).sum::<usize>());
         for round in 1.. {
-            let mut want = self.float_places();
+            let (sunk, mut want): (Places, Places) = self.float_places(still).into_iter().partition(|w| w.2.in_text);
+            in_text.extend(sunk);
             want.extend(&in_text);
             let mut moved: Vec<(usize, usize)> = Vec::new();
             for (now, before) in [(&want, &last), (&last, &want)] {
                 moved.extend(now.iter().filter(|a| !before.iter().any(|b| near(a, b))).map(|a| (a.0, a.1)));
             }
-            let Some(&first) = moved.iter().min() else { return };
+            let Some(&first) = moved.iter().min() else {
+                if still {
+                    return;
+                }
+                still = true;
+                continue;
+            };
+            still = false;
             rounds = if Some(first) > settled { 1 } else { rounds + 1 };
             settled = settled.max(Some(first));
             if rounds == 4 || round >= most {
@@ -115,8 +136,8 @@ impl WordView {
                 moved.dedup();
                 want.retain(|w| !moved.contains(&(w.0, w.1)));
                 in_text.retain(|w| !moved.contains(&(w.0, w.1)));
-                in_text.extend(moved.iter().map(|&(si, i)| (si, i, sits)));
-                want.extend(moved.iter().map(|&(si, i)| (si, i, sits)));
+                in_text.extend(moved.iter().map(|&(si, i)| (si, i, SITS)));
+                want.extend(moved.iter().map(|&(si, i)| (si, i, SITS)));
                 (settled, rounds) = (None, 0);
             }
             for si in 0..self.sections.len() {
@@ -142,13 +163,47 @@ impl WordView {
         (sf.flow.height, sf.flow.floats) = (height, floats);
     }
 
-    /// Where the tables that float go, with the pages as they are now cut.
-    fn float_places(&self) -> Places {
+    /// Moves the tables that would go past the paper's edge to between the margins, clear of the
+    /// others placed on their page and its notes. One with no room there goes in the text, where it's split.
+    fn keep_on_paper(&self, out: &mut Places, tables: Vec<OnPaper>, settled: bool) {
+        let past = |t: &OnPaper| t.y < -0.01 || t.y + t.height > self.pages[t.page].height + 0.01;
+        let (past, mut placed): (Vec<OnPaper>, Vec<OnPaper>) = tables.into_iter().partition(past);
+        for mut t in past {
+            let p = &self.pages[t.page];
+            let top = p.body_y - p.repeat.map_or(0.0, |r| r.1);
+            let bottom = p.notes_bottom;
+            // Its notes are in the way, too, each with the line above them.
+            let notes = super::note_places(p).into_iter().map(|n| {
+                let (y, height) = (n.y + n.slice.top - super::NOTE_SEPARATOR, n.slice.bottom - n.slice.top + super::NOTE_SEPARATOR);
+                OnPaper { at: usize::MAX, page: t.page, x: (n.x, n.x + n.width), y, height }
+            });
+            let notes: Vec<OnPaper> = notes.collect();
+            let (from, down) = (t.y, t.y < 0.0);
+            t.y = if down { top } else { bottom - t.height };
+            let meets = |t: &OnPaper, o: &OnPaper| {
+                o.page == t.page && o.x.0 < t.x.1 && t.x.0 < o.x.1 && o.y < t.y + t.height - 0.01 && t.y < o.y + o.height - 0.01
+            };
+            while let Some(o) = placed.iter().chain(&notes).find(|o| meets(&t, o)) {
+                t.y = if down { o.y + o.height } else { o.y - t.height };
+            }
+            let place = &mut out[t.at].2;
+            if t.y >= top - 0.01 && t.y + t.height <= bottom + 0.01 {
+                place.y = place.y.map(|y| y + t.y - from);
+                placed.push(t);
+            } else if settled {
+                // (Until then, what's in its way can still go to another page.)
+                *place = SITS;
+            }
+        }
+    }
+
+    /// Where the tables that float go, with the pages as they are now cut: for good, when `settled`.
+    fn float_places(&self, settled: bool) -> Places {
         let blocks: &[Block] = match &self.doc.body {
             Body::Flow { blocks } => blocks,
             _ => &[],
         };
-        let mut out = Places::new();
+        let (mut out, mut on_paper) = (Places::new(), Vec::new());
         for (si, sf) in self.sections.iter().enumerate() {
             for &i in &sf.flow.floats {
                 let (BlockBox::Table(t), Some(Block::Table(model))) = (&sf.flow.blocks[i], blocks.get(sf.first as usize + i)) else {
@@ -157,6 +212,11 @@ impl WordView {
                 let Some((float, at)) = t.floating() else { continue };
                 let (page, part) = part_at(&self.pages, si, at);
                 let p = &self.pages[page];
+                // It leaves no room for a row, which can't go on the next page without taking it along.
+                if settled && part.body_y + part.content_bottom - part.top > part.notes_bottom + 0.6 {
+                    out.push((si, i, SITS));
+                    continue;
+                }
                 let last = p.parts().filter(|q| q.section == si).last() == Some(part)
                     && self.pages.get(page + 1).is_none_or(|next| next.section != si);
                 let end = if last { part.top + part.notes_bottom - part.body_y } else { part.bottom };
@@ -172,6 +232,8 @@ impl WordView {
                     };
                     let offset = pos.attr_ns(ns::W, "tblpY").and_then(|v| v.parse::<i64>().ok()).map_or(0.0, twips_px);
                     let y = along(down, t.height, pos.attr_ns(ns::W, "tblpYSpec"), offset);
+                    let x = part.body_x + t.x;
+                    on_paper.push(OnPaper { at: out.len(), page, x: (x, x + t.width), y, height: t.height });
                     out.push((si, i, Fixed { y: Some(part.top + y - part.body_y), page: stretch, in_text: false }));
                 } else if !last && t.y + t.height + float.gaps[2] > part.bottom + 0.01 {
                     // The page ends beside it: the text on the next one has nothing to go around.
@@ -179,6 +241,7 @@ impl WordView {
                 }
             }
         }
+        self.keep_on_paper(&mut out, on_paper, settled);
         out
     }
 
