@@ -230,6 +230,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const history = useRef(new History())
   const fieldsDirty = useRef(false)
   const recoveredDirtyRef = useRef(false)
+  /** The file has a certificate signature, and the user hasn't agreed to a save that makes it invalid. */
+  const signedRef = useRef(false)
   const walRef = useRef(new PdfRecoveryJournal())
   const pdfRevisionRef = useRef(0)
   const inFlightOpsRef = useRef(0)
@@ -335,6 +337,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         history.current = new History()
         fieldsDirty.current = false
         recoveredDirtyRef.current = false
+        signedRef.current = result.signed
         cleanBytes.current = null
         lastWritten.current = null
         walRef.current.reset()
@@ -1289,6 +1292,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   }, [store, awake, layoutSig, ocrLangs, ocrKick])
 
   // ── Shell integration
+  /** Finish a drawing or an entry that's still being made, and wait for it to reach the engine. */
+  const commitPending = async () => {
+    commitInk()
+    ;(document.activeElement as HTMLElement | null)?.blur?.()
+    await queue.current
+  }
   const saveBytes = async () => {
     // Rewriting an unchanged PDF breaks digital signatures and can alter unsupported content.
     // The clean bytes also cover repeated saves after an edit and undo back to the saved state.
@@ -1304,12 +1313,15 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         takeRecoveryDelta: () => walRef.current.takeDelta(),
         resetRecoveryJournal: () => walRef.current.reset(),
         getBytes: async () => {
-          commitInk()
-          ;(document.activeElement as HTMLElement | null)?.blur?.()
-          await queue.current
+          await commitPending()
           const bytes = await saveBytes()
           lastWritten.current = bytes
           return bytes
+        },
+        commitPending,
+        breaksSignature: () => signedRef.current && isDocDirty(),
+        allowBrokenSignature: () => {
+          signedRef.current = false
         },
         getPassword: () => passwordRef.current,
         // Autosave waits while you're drawing or typing into a form field or text box, since
