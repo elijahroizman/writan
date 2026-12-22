@@ -1992,6 +1992,23 @@ fn text_follows_a_wide_bullet() {
     assert_eq!((drawn[0].0.as_str(), (drawn[0].1 + drawn[0].2 - drawn[1].1).abs() < 0.02), ("➢", true), "{drawn:?}");
 }
 
+#[test]
+fn tabs_go_to_the_paragraphs_stops() {
+    let stops = r#"<a:pPr defTabSz="476250"><a:tabLst><a:tab pos="1905000" algn="r"/></a:tabLst></a:pPr>"#;
+    let body = format!("<a:p>{stops}<a:r><a:t>a\tb\tc</a:t></a:r></a:p>");
+    let drawn = text_items(&mut SlidesView::open(&text_box(&body)).unwrap());
+    // The stop is at 200 px from the text's left edge (9.6), and there's one every 50 px after it.
+    assert!((drawn[1].1 + drawn[1].2 - 209.6).abs() < 0.02 && (drawn[2].1 - 259.6).abs() < 0.02, "{drawn:?}");
+    // Numbers line up on the decimal mark of their language.
+    let price = |lang: &str| {
+        let stops = r#"<a:pPr><a:tabLst><a:tab pos="1905000" algn="dec"/></a:tabLst></a:pPr>"#;
+        let body = format!(r#"<a:p>{stops}<a:r><a:rPr lang="{lang}"/><a:t>&#9;1.234,56</a:t></a:r></a:p>"#);
+        text_items(&mut SlidesView::open(&text_box(&body)).unwrap())[0].1
+    };
+    let letter = drawn[1].2;
+    assert!((price("en-US") - (209.6 - letter)).abs() < 0.02 && (price("de-DE") - (209.6 - 5.0 * letter)).abs() < 0.02, "{letter}");
+}
+
 fn slide_xml(bytes: &[u8], index: usize) -> String {
     let v = SlidesView::open(bytes).unwrap();
     let part = v.slides()[index].part.clone().unwrap();
