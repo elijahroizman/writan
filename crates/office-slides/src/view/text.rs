@@ -44,6 +44,13 @@ impl Default for Body {
 }
 
 impl Body {
+    /// The settings in one body-properties element (`a:bodyPr`, or Word's `wps:bodyPr`).
+    pub fn of(pr: &Element) -> Body {
+        let mut b = Body::default();
+        b.apply(pr);
+        b
+    }
+
     fn apply(&mut self, pr: &Element) {
         let ins = |k: &str| pr.attr(k).and_then(|v| v.parse::<f64>().ok()).map(|v| v / 9525.0);
         for (i, k) in ["lIns", "tIns", "rIns", "bIns"].iter().enumerate() {
@@ -541,6 +548,7 @@ fn para_spec(
         label,
         mark,
         line_gap: true,
+        floats: Vec::new(),
         nowrap: !body.wrap,
     }
 }

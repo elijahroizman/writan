@@ -6,7 +6,7 @@ pub mod chart;
 mod read;
 mod write;
 
-pub use read::{diagram_frames, read, read_part_frames, read_single_slide};
+pub use read::{diagram_frames, read, read_part_frames, read_single_slide, shape_frame};
 pub use write::write;
 
 use crate::opc::{rels::kind, Package};

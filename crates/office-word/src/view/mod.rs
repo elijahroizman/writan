@@ -17,6 +17,7 @@ mod paginate;
 pub mod resolve;
 mod state;
 mod track;
+mod vml;
 
 use std::collections::HashMap;
 
@@ -161,6 +162,8 @@ pub struct WordView {
     pub(crate) styles: Styles,
     pub(crate) cache: Cache,
     pub(crate) specs: resolve::SpecCache,
+    /// The text boxes laid out for painting, until the next change.
+    boxes: drawings::BoxCache,
     pub(crate) story_cache: StoryCache,
     pub(crate) sections: Vec<SectionFlow>,
     pub(crate) pages: Vec<Page>,
@@ -711,6 +714,7 @@ impl WordView {
             styles: Styles::new(),
             cache: Cache::new(),
             specs: Default::default(),
+            boxes: Default::default(),
             story_cache: StoryCache::default(),
             sections: Vec::new(),
             pages: Vec::new(),
@@ -860,6 +864,7 @@ impl WordView {
         }
         self.stale = false;
         self.revision += 1;
+        self.boxes.clear();
         self.settle_revisions();
         // Tests: every layout also checks the tracked changes' version against a fresh list.
         #[cfg(test)]
@@ -1048,6 +1053,7 @@ impl WordView {
             let width = emu_px(section.text_width()).max(24.0);
             let slice = body.get(first as usize..=(last as usize).min(body.len().saturating_sub(1))).unwrap_or(&[]);
             let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
+            self.specs.page = (emu_px(section.margin_left), emu_px(section.page_width));
             let mut r = WordResolver {
                 doc: &self.doc,
                 extras: &self.extras,
@@ -1130,6 +1136,9 @@ impl WordView {
                             let sec_delta = sf.flow.blocks.len() as isize - old_len as isize;
                             if sec_delta == 0 && (sf.last < d_lo_body || sf.first > d_hi_body) {
                                 paginate::SectionDirty::Clean
+                            } else if flow::has_floats(&sf.flow.blocks) {
+                                let dirty_hi = sf.flow.blocks.len();
+                                paginate::SectionDirty::Partial { dirty_lo: 0, dirty_hi, delta: sec_delta, old_height }
                             } else {
                                 let dirty_lo = d_lo_body.max(sf.first).saturating_sub(sf.first) as usize;
                                 let dirty_hi = d_hi_body.saturating_add(1).min(sf.last.saturating_add(1)).saturating_sub(sf.first) as usize;
@@ -1510,10 +1519,12 @@ impl WordView {
             dash: "solid",
         });
         let links = |_: &Path, _: u32| None;
-        let WordView { doc, measure, styles, specs, .. } = self;
+        let fields = PageFields { page: p.number, pages: self.pages.len() as u32 };
+        let WordView { doc, measure, styles, specs, extras, cache, boxes, .. } = self;
         for (slice, cached) in flows {
             let blocks = word(doc).and_then(|w| w.notes.get(slice.note)).map(|n| n.blocks.as_slice()).unwrap_or(&[]);
-            let mut objects = NoteObjects { blocks };
+            let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, fields };
+            let mut objects = PageObjects { doc, story: StoryId::Note(slice.note), part: None, shapes: &mut shapes };
             let mut ctx = Ctx { host, measure, styles };
             display::paint_flow(
                 &mut ctx,
@@ -1551,19 +1562,22 @@ impl WordView {
         let mut items = Vec::new();
         let editing_story = matches!(self.story, StoryId::Story(_));
         let section = &self.sections[p.section].section.clone();
+        let fields = PageFields { page: p.number, pages: self.pages.len() as u32 };
         // Headers and footers, dimmed while the body is edited, as Word shows them.
         for story in [p.header, p.footer].into_iter().flatten() {
             let Some(flow) = self.story_flow(host, story, page) else { continue };
             let (x, y) = self.story_origin(page, story, flow.height);
             let mut out = Vec::new();
-            let mut objects = PageObjects { doc: &self.doc, story: StoryId::Story(story) };
             let links = |_: &Path, _: u32| None;
-            let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
-            let blocks = word(&self.doc).and_then(|w| w.headers.get(story)).map_or(&[][..], |s| &s.blocks);
-            let mut floating = drawings::Floating::new(&self.doc, &p, section, StoryId::Story(story));
+            let WordView { doc, extras, cache, specs, boxes, measure, styles, .. } = &mut *self;
+            let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, fields };
+            let mut ctx = Ctx { host, measure, styles };
+            let blocks = word(doc).and_then(|w| w.headers.get(story)).map_or(&[][..], |s| &s.blocks);
+            let mut floating = drawings::Floating::new(&mut shapes, &p, section, StoryId::Story(story));
             floating.collect(&mut ctx, blocks, &flow, (x, y), (f64::MIN, f64::MAX));
             let (behind, over) = floating.layers();
             out.extend(behind);
+            let mut objects = PageObjects { doc, story: StoryId::Story(story), part: None, shapes: &mut shapes };
             display::paint_flow(
                 &mut ctx,
                 &flow,
@@ -1589,18 +1603,21 @@ impl WordView {
                 items: out,
             });
         }
-        let sf = &self.sections[p.section];
-        let blocks = match &self.doc.body {
+        let hide_markup = self.specs.hide_markup;
+        let WordView { doc, extras, cache, specs, boxes, measure, styles, sections, .. } = &mut *self;
+        let sf = &sections[p.section];
+        let blocks = match &doc.body {
             Body::Flow { blocks } => blocks.as_slice(),
             _ => &[],
         };
         let links = |path: &Path, offset: u32| link_at(blocks, path, offset);
-        let mut objects = PageObjects { doc: &self.doc, story: StoryId::Body };
-        let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
-        let mut floating = drawings::Floating::new(&self.doc, &p, section, StoryId::Body);
+        let mut ctx = Ctx { host, measure, styles };
+        let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, fields };
+        let mut floating = drawings::Floating::new(&mut shapes, &p, section, StoryId::Body);
         floating.collect(&mut ctx, blocks, &sf.flow, (p.body_x, p.body_y - p.top), (p.top, p.bottom));
         let (behind, over) = floating.layers();
         items.extend(behind);
+        let mut objects = PageObjects { doc, story: StoryId::Body, part: None, shapes: &mut shapes };
         display::paint_flow(
             &mut ctx,
             &sf.flow,
@@ -1609,7 +1626,7 @@ impl WordView {
             (p.top, p.bottom),
             &mut display::Sink { objects: &mut objects, links: &links, out: &mut items },
         );
-        if !self.specs.hide_markup {
+        if !hide_markup {
             // Word's change bars: a line in the margin beside each line with a tracked change.
             change_bars(blocks, &sf.flow, p.body_x - 12.0, p.body_y - p.top, (p.top, p.bottom), &mut items);
         }
@@ -2234,10 +2251,12 @@ fn relayout_in_place(
             }
             *prev = new_box;
         }
+        // Text around a float moves with it, wherever in the section the edit was.
+        same_breaks &= !flow::has_floats(&old.flow.blocks);
     }
     // When every replaced block kept its exact height and break geometry, every block's `y` and
     // the total section height are unchanged, so restacking the whole section is unnecessary.
-    let height = if same_breaks { old.flow.height } else { flow::restack(&mut old.flow.blocks) };
+    let height = if same_breaks { old.flow.height } else { flow::settle(ctx, cache, &mut old.flow.blocks, width) };
     (FlowLayout { blocks: old.flow.blocks, height }, same_breaks)
 }
 #[allow(clippy::too_many_arguments)]
@@ -2298,8 +2317,8 @@ fn relayout(
         };
         out.push(b);
     }
-    let height = flow::restack(&mut out);
-    same_breaks &= height == old_height;
+    let height = flow::settle(ctx, cache, &mut out, width);
+    same_breaks &= height == old_height && !flow::has_floats(&out);
     (FlowLayout { blocks: out, height }, same_breaks)
 }
 
@@ -2349,12 +2368,15 @@ fn link_at(blocks: &[Block], path: &Path, offset: u32) -> Option<String> {
 }
 
 /// Draws pictures in Word text.
-struct PageObjects<'a> {
+struct PageObjects<'a, 'b> {
     doc: &'a Document,
     story: StoryId,
+    /// The part the markup is in, when that isn't the story's own: a text box's.
+    part: Option<String>,
+    shapes: &'a mut drawings::Shapes<'b>,
 }
 
-impl Objects for PageObjects<'_> {
+impl Objects for PageObjects<'_, '_> {
     fn object(&mut self, ctx: &mut Ctx, para: &Path, inline: u32, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
         let blocks: &[Block] = match self.story {
             StoryId::Body => match &self.doc.body {
@@ -2365,7 +2387,10 @@ impl Objects for PageObjects<'_> {
                 Some(s) => &s.blocks,
                 None => return,
             },
-            StoryId::Note(_) => return,
+            StoryId::Note(i) => match word(self.doc).and_then(|w| w.notes.get(i)) {
+                Some(n) => &n.blocks,
+                None => return,
+            },
         };
         let Some(p) = pos::para(blocks, para) else { return };
         if let Some(Inline::Raw { xml }) = p.content.get(inline as usize) {
@@ -2374,7 +2399,7 @@ impl Objects for PageObjects<'_> {
                 out.push(math::paint(key, &l, &math::color(xml), (x, y, w, h), Some(id)));
                 return;
             }
-            self.diagram(ctx, xml, (x, y, w, h), out);
+            self.drawing(ctx, xml, (x, y, w, h), out);
             return;
         }
         let Some(Inline::Image(img)) = p.content.get(inline as usize) else { return };
@@ -2391,20 +2416,16 @@ impl Objects for PageObjects<'_> {
             out.push(math::paint(key, &l, &math::color(xml), rect, None));
             return;
         }
-        self.diagram(ctx, xml, rect, out);
+        self.drawing(ctx, xml, rect, out);
     }
 }
 
-impl PageObjects<'_> {
-    /// A run holding an inline SmartArt diagram, drawn in `rect`.
-    fn diagram(&self, ctx: &mut Ctx, xml: &office_core::xml::Element, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
-        let part = match self.story {
-            StoryId::Body => self.doc.package.as_ref().and_then(|p| p.main_part().ok()),
-            StoryId::Story(i) => word(self.doc).and_then(|w| w.headers.get(i)).map(|s| s.part.clone()),
-            StoryId::Note(_) => None,
-        };
-        if let (Some((data, cx, cy)), Some(part)) = (resolve::inline_diagram(xml), part) {
-            out.push(diagram_item(office_slides::view::paint_diagram(self.doc, ctx, &part, data, (cx, cy), w, h), x, y, w, h));
+impl PageObjects<'_, '_> {
+    /// A run holding a drawing in the text, drawn in `rect`.
+    fn drawing(&mut self, ctx: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
+        let part = self.part.clone().or_else(|| drawings::story_part(self.doc, self.story));
+        if let Some(part) = part {
+            self.shapes.inline(ctx, &part, xml, rect, out);
         }
     }
 }
@@ -2412,43 +2433,6 @@ impl PageObjects<'_> {
 /// A diagram's drawn shapes, placed at (`x`, `y`).
 fn diagram_item(items: Vec<Item>, x: f64, y: f64, w: f64, h: f64) -> Item {
     Item::Group { x, y, w: display::r(w), h: display::r(h), rot: 0.0, fh: false, fv: false, clip: false, id: None, items }
-}
-
-/// Draws pictures in a footnote's text.
-struct NoteObjects<'a> {
-    blocks: &'a [Block],
-}
-
-impl Objects for NoteObjects<'_> {
-    fn object(&mut self, _: &mut Ctx, para: &Path, inline: u32, rect: display::Rect, out: &mut Vec<Item>) {
-        paint_image(self.blocks, para, inline, rect, out);
-    }
-
-    fn preview_image(&mut self, img: &office_core::model::Image, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
-        out.push(Item::Image { x, y, w, h, media: img.media.clone(), crop: image_crop(img), id: None });
-    }
-
-    fn preview_raw(&mut self, _: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
-        if let Some((key, l)) = math::layout_keyed(xml) {
-            out.push(math::paint(key, &l, &math::color(xml), rect, None));
-        }
-    }
-}
-
-fn paint_image(blocks: &[Block], para: &Path, inline: u32, (x, y, w, h): display::Rect, out: &mut Vec<Item>) {
-    let Some(p) = pos::para(blocks, para) else { return };
-    let id = format!("{}:{}", para.0.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("."), inline);
-    match p.content.get(inline as usize) {
-        Some(Inline::Image(img)) => {
-            out.push(Item::Image { x, y, w, h, media: img.media.clone(), crop: image_crop(img), id: Some(id) });
-        }
-        Some(Inline::Raw { xml }) => {
-            if let Some((key, l)) = math::layout_keyed(xml) {
-                out.push(math::paint(key, &l, &math::color(xml), (x, y, w, h), Some(id)));
-            }
-        }
-        _ => {}
-    }
 }
 
 /// A picture's crop (`a:srcRect`), as shares of its size cut from each side.

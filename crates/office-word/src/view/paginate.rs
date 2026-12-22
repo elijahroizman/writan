@@ -167,6 +167,11 @@ fn push_block_units(
                 }
             }
             let n = p.layout.lines.len();
+            // A line's page has room for the floats text goes around that are anchored in it.
+            let reach = |l: &office_engine::para::Line, last: bool| {
+                let here = p.spec.floats.iter().filter(|f| f.at >= l.start && (f.at < l.end || last));
+                here.map(|f| f.bottom).fold(l.top + l.height, f64::max)
+            };
             for (i, l) in p.layout.lines.iter().enumerate() {
                 let last = i + 1 == n;
                 let notes = if refs.is_empty() {
@@ -181,7 +186,7 @@ fn push_block_units(
                     sub: *sub,
                     notes,
                     top: y + p.y + l.top,
-                    bottom: y + p.y + l.top + l.height,
+                    bottom: y + p.y + reach(l, last),
                     line: i,
                     lines: n,
                     keep: p.keep,
