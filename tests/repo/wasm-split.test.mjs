@@ -43,6 +43,7 @@ test('fails when moved code can be reached without the entries, methods too', ()
   }
   // A generic function the linker merged with another's, whichever's name it kept.
   assert.doesNotThrow(() => checkSplit({ entries, always: new Set(['<alloc::vec::Vec<slides::chart::Axis>>::reserve']) }, SPLIT, SOURCE))
+  assert.doesNotThrow(() => checkSplit({ entries, always: new Set(['slides::chart::draw::{closure#2}']) }, SPLIT, SOURCE))
 })
 
 test('a build without Binaryen keeps everything in the first file, and both say so the same way', (t) => {
