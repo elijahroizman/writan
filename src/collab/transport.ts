@@ -5,7 +5,7 @@
 // security policy doesn't allow sockets to other machines. Guests reach the sharer's relay through
 // an encrypted iroh connection between the two apps (src-tauri/src/collab/p2p.rs), found through
 // the code directory or, without the internet, on the local network. In a plain browser (development and the browser tests) the
-// page talks WebSocket to a relay itself, the standalone one in src-tauri/examples/collab_relay.rs,
+// page talks WebSocket to a relay itself, the standalone one in src-tauri/relay,
 // which creates a session for whoever shares first. A relay in the cloud would be reached the same
 // way.
 

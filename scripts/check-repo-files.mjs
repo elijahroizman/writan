@@ -1,6 +1,6 @@
 // Checks repo file hygiene: no two tracked paths may differ only by case (breaks macOS/Windows
 // checkouts), and every tests/stress/{ui,native}/*.mjs file except ui/harness.mjs must be listed
-// in scripts/test-browser.mjs's `all` or `notInCI` array with a reason.
+// in scripts/test-browser.mjs's `all`, `sharing` or `notInCI` (with a reason) array.
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -123,7 +123,7 @@ export function checkRepoFiles({ root = REPO_ROOT, tracked } = {}) {
     }
   }
 
-  // 2. Every tests/stress/{ui,native}/*.mjs (except ui/harness.mjs) must be in `all` or `notInCI`.
+  // 2. Every tests/stress/{ui,native}/*.mjs (except ui/harness.mjs) must be in `all`, `sharing` or `notInCI`.
   const runnerPath = 'scripts/test-browser.mjs'
   const runnerFull = join(root, runnerPath)
   if (!existsSync(runnerFull)) {
@@ -133,6 +133,7 @@ export function checkRepoFiles({ root = REPO_ROOT, tracked } = {}) {
 
   const runnerSource = readFileSync(runnerFull, 'utf8')
   const allSlice = extractArraySlice(runnerSource, 'all')
+  const sharingSlice = extractArraySlice(runnerSource, 'sharing')
   const notInCISlice = extractArraySlice(runnerSource, 'notInCI')
 
   if (!allSlice) {
@@ -143,7 +144,7 @@ export function checkRepoFiles({ root = REPO_ROOT, tracked } = {}) {
   }
   if (!allSlice || !notInCISlice) return errors
 
-  const allEntries = parseStringArray(runnerSource, allSlice)
+  const allEntries = [...parseStringArray(runnerSource, allSlice), ...(sharingSlice ? parseStringArray(runnerSource, sharingSlice) : [])]
   const notInCIEntries = parseNotInCI(runnerSource, notInCISlice, errors)
 
   const inAll = new Set()

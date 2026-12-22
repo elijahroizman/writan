@@ -635,6 +635,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "collab-relay"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "futures-util",
+ "getrandom 0.4.4",
+ "httparse",
+ "iroh",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+ "tungstenite",
+ "ureq",
+]
+
+[[package]]
 name = "combine"
 version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"

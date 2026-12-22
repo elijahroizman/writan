@@ -3,13 +3,13 @@
 // all), the person's stay, Ctrl+Z after it brings the agent's back, and it all still works once
 // the agent has left.
 //
-// Needs the standalone relay running with MCP on, which the browser version shares through:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
-// RELAY=ws://127.0.0.1:port and MCP_URL point elsewhere. SHOTS=dir saves screenshots.
-import { launch, start, check, done } from './harness.mjs'
+// Shares through a relay of its own with MCP on (startRelay in harness.mjs), built first with:
+//   cd src-tauri && cargo build -p collab-relay
+// SHOTS=dir saves screenshots.
+import { launch, start, check, done, settled, startRelay, AGENTS } from './harness.mjs'
 
-const RELAY = process.env.RELAY ?? 'ws://127.0.0.1:47812'
-const MCP = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
+const relay = await startRelay(AGENTS)
+const MCP = relay.mcp
 const shots = process.env.SHOTS
 
 const a = await launch({
@@ -20,7 +20,7 @@ const a = await launch({
   },
 })
 const { page } = a
-await page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), RELAY)
+await relay.share(page)
 const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
 
@@ -163,6 +163,9 @@ try {
   await page.waitForFunction((id) => JSON.parse(window.__collab.tabEngines.get(id).doc.cell(0, 1, 1)).input === '', doc)
   check('every cell the agent wrote in one call goes', (await cell(0, 0)) === '' && (await cell(2, 1)) === '')
   check('the person’s cell stays', (await cell(4, 1)) === '=B2+B3')
+  // The agent writes again once its copy has the undo, so the two don't meet.
+  const gone = await settled(() => claude.call('read_document', { document: doc }), (text) => !text.includes('Rent'))
+  check('the agent’s copy has the undo', !gone.includes('Rent'), gone)
   // Two edits that together change nothing: the last alone goes, not one from before them.
   for (const [cell, text] of [['D1', 'kept'], ['E1', 'x'], ['E1', '']]) {
     await claude.call('write_cells', { document: doc, cells: { [cell]: text } })

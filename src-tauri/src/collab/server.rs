@@ -3,7 +3,7 @@
 //! Each connection gets a thread (see `socket.rs`). The relay itself sits behind one lock, and
 //! messages are queued to their connections while that lock is held, so every client sees ops
 //! in the order the relay numbered them. Nothing here needs Tauri, so the standalone relay in
-//! `examples/collab_relay.rs` runs the same code.
+//! `src-tauri/relay` runs the same code.
 //!
 //! The standalone relay serves Writan's MCP server for AI agents on the same port (`mcp.rs`), for
 //! the browser build: `/mcp/<token>` is plain HTTP, and `/bridge/<key>` is the page's WebSocket

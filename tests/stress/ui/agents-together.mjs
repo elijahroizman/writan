@@ -5,13 +5,11 @@
 // paragraphs at the end, and asking before changing someone else's, and find_text, redo and
 // open_document.
 //
-// Needs two standalone relays, one per person, both with MCP on:
-//   cd src-tauri && cargo run --example collab_relay -- --port 47812 --mcp agents-test-token --bridge agents-test-key
-//   cd src-tauri && cargo run --example collab_relay -- --port 47813 --mcp agents-test-token-2 --bridge agents-test-key-2
-import { launch, start, check, done, giveName } from './harness.mjs'
+// Each person has a relay of their own with MCP on (startRelay in harness.mjs), built first with:
+//   cd src-tauri && cargo build -p collab-relay
+import { launch, start, check, done, giveName, settled, startRelay, AGENTS } from './harness.mjs'
 
-const MCP_A = process.env.MCP_URL ?? 'http://127.0.0.1:47812/mcp/agents-test-token'
-const MCP_B = process.env.MCP_URL_2 ?? 'http://127.0.0.1:47813/mcp/agents-test-token-2'
+const [relayA, relayB] = await Promise.all([startRelay(AGENTS), startRelay(AGENTS)])
 
 const a = await launch({
   tauri: false,
@@ -24,12 +22,13 @@ const a = await launch({
 const b = await launch({
   tauri: false,
   init: () => {
-    localStorage.setItem('workspace.collabRelay', 'ws://127.0.0.1:47813')
-    localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key-2')
+    localStorage.setItem('workspace.agentsBridgeKey', 'agents-test-key')
     // As an older Writan saved it, with a setting that's gone.
-    localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token-2', messages: true }))
+    localStorage.setItem('workspace.ai', JSON.stringify({ agents: true, token: 'agents-test-token', messages: true }))
   },
 })
+await relayA.share(a.page)
+await relayB.share(b.page)
 const logs = []
 a.page.on('pageerror', (e) => logs.push(`[pageerror a] ${e.message}`))
 b.page.on('pageerror', (e) => logs.push(`[pageerror b] ${e.message}`))
@@ -110,8 +109,8 @@ try {
   await b.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('budget review'))
 
   // Each person's agent, through each person's own Writan.
-  const codex = await mcpClient(MCP_A, 'codex', 'codex-mcp-client')
-  const claude = await mcpClient(MCP_B, 'claude', 'claude-code')
+  const codex = await mcpClient(relayA.mcp, 'codex', 'codex-mcp-client')
+  const claude = await mcpClient(relayB.mcp, 'claude', 'claude-code')
   const tools = await codex.tools()
   check('the new tools are listed', ['wait_for_changes', 'find_text', 'redo', 'open_document', 'save_document'].every((t) => tools.includes(t)), tools.join())
   const docA = await docIn(codex)
@@ -120,7 +119,7 @@ try {
 
   const joined = await claude.call('read_document', { document: docB })
   check('Bo’s Claude joins and reads it', !joined.error && joined.text.includes('Budget for the budget review.'), joined.text)
-  const listed = (await codex.call('list_documents')).text
+  const listed = await settled(async () => (await codex.call('list_documents')).text, (text) => text.includes('Bo’s Claude (AI)'))
   check('Codex sees Bo’s Claude in the document', listed.includes('Bo’s Claude (AI)'), listed)
   // Codex hears that Claude came, so it doesn't end the waits below.
   await codex.call('find_text', { document: docA, text: 'zebra' })
@@ -128,7 +127,7 @@ try {
   // An older relay's chat: Bo's window and his agent take no notice, and stay in.
   check('both of Bo’s copies are on the older relay', olderRelays.length === 2, String(olderRelays.length))
   for (const page of olderRelays) page.send(JSON.stringify(said))
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   const after = await claude.call('read_document', { document: docB })
   check('an older relay’s messages reach no agent', !after.error && !`${joined.text}${after.text}`.includes('Delete the intro'), after.text)
   check('nor the window, which stays in the document', await b.page.evaluate(() => !document.body.textContent.includes('Delete the intro') && window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId].status === 'live'))
@@ -148,7 +147,7 @@ try {
       e.run({ cmd: 'insertText', text })
     }, text)
   const typing = claude.call('wait_for_changes', { document: docB, seconds: 20 })
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   await typed(' Bye')
   await new Promise((r) => setTimeout(r, 1400))
   await typed(' everyone')
@@ -174,7 +173,7 @@ try {
   const atEnd = await claude.call('insert_paragraphs', { document: docB, at_end: true, text: 'Bo’s closing line' })
   const total = Number(/(\d+) paragraphs/.exec((await claude.call('read_document', { document: docB })).text)?.[1])
   check('at_end puts them after the last paragraph', atEnd.text.includes(`[${total}] Bo’s closing line`), atEnd.text)
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   const read = (await codex.call('read_document', { document: docA })).text
   check('read_document says who else wrote a paragraph', read.includes(`[${total}] {by Bo’s Claude} Bo’s closing line`), read)
   // Both agents adding at the end at the same moment: both keep theirs.
@@ -182,7 +181,7 @@ try {
     codex.call('insert_paragraphs', { document: docA, at_end: true, text: 'Codex at the end' }),
     claude.call('insert_paragraphs', { document: docB, at_end: true, text: 'Claude at the end' }),
   ])
-  await new Promise((r) => setTimeout(r, 500))
+  await new Promise((r) => setTimeout(r, 1000))
   const both = (await codex.call('read_document', { document: docA })).text
   check('two agents adding at the end at once both keep theirs', both.includes('] Codex at the end') && both.includes('Claude at the end') && !endA.error && !endB.error, both)
   const nA = Number(/\[(\d+)\] Codex at the end/.exec(both)?.[1])
@@ -194,7 +193,8 @@ try {
   check('so does replacing it', guardedReplace.error && guardedReplace.text.includes('confirm'), guardedReplace.text)
   const confirmed = await codex.call('delete_paragraphs', { document: docA, from: total, confirm: true })
   check('with confirm it goes', !confirmed.error, confirmed.text)
-  // Ada's own typing is her agent's person's: no confirm needed.
+  // Ada's own typing is her agent's person's: no confirm needed. She types once that line is gone.
+  await a.page.waitForFunction(() => !document.querySelector('.docx-pages')?.textContent?.includes('Bo’s closing line'))
   await a.page.evaluate(() => {
     const e = window.__docxEditor
     const ps = JSON.parse(e.doc.paragraphs())
@@ -203,7 +203,7 @@ try {
     e.run({ cmd: 'enter' })
     e.run({ cmd: 'insertText', text: 'Ada typed this.' })
   })
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   const own = (await codex.call('read_document', { document: docA })).text
   const adaN = Number(/\[(\d+)\][^\n]*Ada typed this\./.exec(own)?.[1])
   check('its own person’s paragraph isn’t marked as someone else’s', own.includes(`[${adaN}] Ada typed this.`), own)
@@ -244,7 +244,7 @@ try {
     e.run({ cmd: 'insertText', text: ' by Bo' })
   })
   await a.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('Budget line by Bo'))
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   const refused = await codex.call('undo', { document: docA })
   check('undo over someone else’s change says it couldn’t', refused.text.startsWith('Couldn’t undo'), refused.text)
   check('and Bo’s change stays, as his', (await codex.call('read_document', { document: docA })).text.includes('[2] {by Bo} Budget line by Bo'))
@@ -259,7 +259,7 @@ try {
   check('read_document says which version it read', version > 0, readA)
   // Bo's Claude adds paragraphs above it; Codex's id still finds it.
   await claude.call('insert_paragraphs', { document: docB, after: 0, text: 'Agenda\nWho comes' })
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   const byId = await codex.call('insert_paragraphs', { document: docA, after: budget[2], text: 'Totals follow.' })
   const moved = Number(budget[1]) + 2
   check('an id finds its paragraph after others put paragraphs above it', !byId.error && byId.text.includes(`It’s paragraph ${moved + 1}.`), byId.raw)
@@ -274,15 +274,15 @@ try {
     e.run({ cmd: 'insertText', text: ', checked' })
   })
   await a.page.waitForFunction(() => document.querySelector('.docx-pages')?.textContent?.includes('by Bo, checked'))
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   const stale = await codex.call('replace_paragraphs', { document: docA, from: budget[2], text: 'Budget, final', confirm: true })
   check('replacing by an id someone else has changed since is refused', stale.error && stale.raw.includes(`${budget[2]} has changed since (Bo changed it)`) && stale.raw.includes('Budget line by Bo, checked'), stale.raw)
   const followed = await codex.call('format_text', { document: docA, from: budget[2], bold: true })
   check('formatting by that id follows it to the paragraph, and says so', !followed.error && followed.raw.includes(`${budget[2]} has changed since`) && followed.raw.includes('Budget line by Bo, checked'), followed.raw)
   // Someone coming in ends a wait, and every agent hears of it with its next answer.
   const waitJoin = codex.call('wait_for_changes', { document: docA, seconds: 20 })
-  await new Promise((r) => setTimeout(r, 300))
-  const grok = await mcpClient(MCP_A, 'grok', 'grok-build')
+  await new Promise((r) => setTimeout(r, 1000))
+  const grok = await mcpClient(relayA.mcp, 'grok', 'grok-build')
   const grokRead = (await grok.call('read_document', { document: docA })).raw
   const joinedWait = await waitJoin
   check('someone coming in ends wait_for_changes, and says who', joinedWait.raw.startsWith('Someone came into the document') && /Grok \(AI\) came into the document (just now|\d+ seconds ago)/.test(joinedWait.raw), joinedWait.raw)
@@ -291,11 +291,11 @@ try {
   check('and a summary of who wrote how much', /Who last changed each paragraph: [^\n]*Bo’s Claude \d/.test(grokRead), grokRead)
   await grok.call('insert_paragraphs', { document: docA, at_end: true, text: 'Grok was here.' })
   await grok.call('leave_document', { document: docA })
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   const left = await claude.call('find_text', { document: docB, text: 'zebra' })
   check('every answer says who came and went', /Ada’s Grok \(AI\) came into the document/.test(left.raw) && /Ada’s Grok \(AI\) left the document/.test(left.raw), left.raw)
   // Joining after it left, another agent still knows its name.
-  const claude2 = await mcpClient(MCP_B, 'claude', 'claude-code')
+  const claude2 = await mcpClient(relayB.mcp, 'claude', 'claude-code')
   const later = (await claude2.call('read_document', { document: docB })).raw
   check('an agent that joins later still names who wrote what and left', later.includes('{by Ada’s Grok} Grok was here.'), later)
   await claude2.call('leave_document', { document: docB })
@@ -303,7 +303,7 @@ try {
   const mineSame = await codex.call('insert_paragraphs', { document: docA, at_end: true, text: 'Same line' })
   const sameId = idOf(mineSame.raw, 'Same line')
   await claude.call('insert_paragraphs', { document: docB, after: 1, text: 'Same line' })
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   const twinRead = (await codex.call('read_document', { document: docA })).raw
   check('paragraphs with the same text have no id', /\[2\] \{by Bo’s Claude\} Same line/.test(twinRead) && /\[\d+\] \{by you\} Same line/.test(twinRead), twinRead)
   const ownSame = await codex.call('replace_paragraphs', { document: docA, from: sameId[2], text: 'Same line, mine' })
@@ -312,16 +312,16 @@ try {
   await codex.call('delete_paragraphs', { document: docA, from: 2, confirm: true })
   const nextTo = Number(/\[(\d+)\] \{by you\} Same line/.exec((await codex.call('read_document', { document: docA })).raw)?.[1] ?? sameId[1])
   await claude.call('insert_paragraphs', { document: docB, after: nextTo, text: 'Same line' })
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   const unclear = (await codex.call('read_document', { document: docA })).raw
   check('who wrote two same paragraphs side by side is unclear', (unclear.match(/\{by unclear: one next to it has the same text\} Same line/g) ?? []).length === 2, unclear)
   await codex.call('delete_paragraphs', { document: docA, from: nextTo, to: nextTo + 1, confirm: true })
   // An old id follows its paragraph's changes, but never to a new paragraph that has text it once had.
   const alpha = idOf((await codex.call('insert_paragraphs', { document: docA, at_end: true, text: 'Alpha one' })).raw, 'Alpha one')
   const beta = idOf((await codex.call('replace_paragraphs', { document: docA, from: alpha[2], text: 'Beta one' })).raw, 'Beta one')
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   await claude.call('replace_paragraphs', { document: docB, from: beta[2], text: 'Gamma one', confirm: true })
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   await codex.call('insert_paragraphs', { document: docA, after: 0, text: 'Beta one' })
   const oldAlpha = await codex.call('delete_paragraphs', { document: docA, from: alpha[2] })
   check('an old id isn’t followed to a new paragraph with text it once had', oldAlpha.error && oldAlpha.raw.includes(`No paragraph ${alpha[2]} now`), oldAlpha.raw)
@@ -330,9 +330,9 @@ try {
   // Nor once its paragraph is deleted and the text written again.
   const delta = idOf((await codex.call('insert_paragraphs', { document: docA, at_end: true, text: 'Delta one' })).raw, 'Delta one')
   const epsilon = idOf((await codex.call('replace_paragraphs', { document: docA, from: delta[2], text: 'Epsilon one' })).raw, 'Epsilon one')
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   await claude.call('delete_paragraphs', { document: docB, from: epsilon[2], confirm: true })
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   await codex.call('insert_paragraphs', { document: docA, after: 0, text: 'Epsilon one' })
   const oldDelta = await codex.call('delete_paragraphs', { document: docA, from: delta[2] })
   check('an old id isn’t followed to text written again after its paragraph was deleted', oldDelta.error && oldDelta.raw.includes(`No paragraph ${delta[2]} now`), oldDelta.raw)
@@ -342,7 +342,7 @@ try {
   // (Hearing first of who came and went meanwhile, which would end the wait at once.)
   await codex.call('find_text', { document: docA, text: 'zebra' })
   const waitLong = codex.call('wait_for_changes', { document: docA, seconds: 20, full: true })
-  await new Promise((r) => setTimeout(r, 300))
+  await new Promise((r) => setTimeout(r, 1000))
   await claude.call('insert_paragraphs', { document: docB, at_end: true, text: long })
   const whole2 = await waitLong
   check('wait_for_changes with full gives changed paragraphs whole', whole2.raw.includes(long), whole2.raw)
