@@ -373,7 +373,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     const onPaste = (e: ClipboardEvent) => {
       if (isTextTarget(e.target) || document.querySelector('.present')) return
       const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
-      const missing = files.length ? null : missingPicture(e.clipboardData, SLIDES_CLIPBOARD)
+      const missing = missingPicture(e.clipboardData, SLIDES_CLIPBOARD)
       if (!files.length && !missing) return
       e.preventDefault()
       e.stopImmediatePropagation()

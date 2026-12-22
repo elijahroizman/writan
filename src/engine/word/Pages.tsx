@@ -621,14 +621,14 @@ export function Pages({ engine, zoom, scroller }: Props) {
   }
   const onPaste = async (e: React.ClipboardEvent) => {
     e.preventDefault()
+    const missing = missingPicture(e.clipboardData, WORD_CLIPBOARD)
     const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith('image/'))
-    if (files.length) {
+    if (files.length && !missing) {
       for (const f of files) await insertImageFile(engine, f)
       return
     }
     const json = e.clipboardData.getData(WORD_CLIPBOARD) || null
     const text = e.clipboardData.getData('text/plain')
-    const missing = missingPicture(e.clipboardData, WORD_CLIPBOARD)
     if (missing) {
       try {
         const file = await missing
