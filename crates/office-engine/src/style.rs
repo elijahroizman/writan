@@ -29,6 +29,8 @@ pub struct TextStyle {
     /// Size before superscript or subscript shrank it, in pixels: where the line's height and the
     /// raised or lowered baseline come from.
     pub full_px: f64,
+    /// In a run marked right to left (`w:rtl`), which orders numbers joined by a slash its own way.
+    pub rtl: bool,
 }
 
 /// The size superscript and subscript text is drawn at, relative to the text around it (Word's).
@@ -59,6 +61,7 @@ impl TextStyle {
             symbols: drawn.map(|_| family.to_string()),
             link: false,
             full_px,
+            rtl: props.rtl == Some(true),
         }
     }
 

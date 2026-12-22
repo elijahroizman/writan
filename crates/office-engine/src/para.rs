@@ -423,7 +423,7 @@ enum PieceKind {
 /// Lays `spec` out across `width` pixels.
 pub fn layout(ctx: &mut Ctx, spec: &ParaSpec, width: f64) -> ParaLayout {
     let pieces = pieces(ctx, spec);
-    let levels = bidi_levels(&spec.text, spec.rtl);
+    let levels = bidi_levels(&bidi_text(ctx, spec), spec.rtl);
     let mut b = Builder {
         ctx,
         spec,
@@ -720,6 +720,24 @@ struct Builder<'a, 'b, 'c> {
     /// Each byte's bidi embedding level, when the paragraph has any right-to-left text or
     /// direction (`None` for plain left-to-right text, which needs no reordering).
     levels: Option<Vec<u8>>,
+}
+
+/// The text as Word orders it. In a right-to-left run Word reads numbers on either side of a slash
+/// or hyphen as two numbers, first one on the right, where the bidi algorithm keeps them as one:
+/// resolution 78/265 shows as 265/78 in Arabic. Swapping those marks for one of the same length
+/// that doesn't join numbers has that effect.
+fn bidi_text<'a>(ctx: &Ctx, spec: &'a ParaSpec) -> std::borrow::Cow<'a, str> {
+    let mut out = std::borrow::Cow::Borrowed(spec.text.as_str());
+    if !spec.rtl {
+        return out;
+    }
+    for item in &spec.items {
+        let (a, b) = (item.start as usize, item.end as usize);
+        if matches!(item.kind, ItemKind::Text(s) if ctx.styles.get(s).rtl) && spec.text[a..b].contains(['/', '-']) {
+            out.to_mut().replace_range(a..b, &spec.text[a..b].replace(['/', '-'], "*"));
+        }
+    }
+    out
 }
 
 /// The paragraph's bidi embedding levels by byte, or `None` when it's left to right with
@@ -1918,6 +1936,26 @@ mod tests {
         let l = layout(&mut ctx, &spec, 500.0);
         let f = frags_of(&spec, &l.lines[0]);
         assert_eq!((f[0].1, f[1].1), (495.0, 447.0));
+    }
+
+    #[test]
+    fn numbers_joined_by_a_slash_read_from_the_right_in_a_right_to_left_run() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let props = RunProps { size: Some(FontSize::from_points(7.5)), rtl: Some(true), ..Default::default() };
+        let run = styles.add(&mut measure, TextStyle::from_props(&props, 10.0, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 }));
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        // What's shown, from left to right.
+        let mut shown = |text: &str, style: StyleId| {
+            let mut spec = ParaSpec::plain(text, style);
+            spec.rtl = true;
+            let l = layout(&mut ctx, &spec, 200.0);
+            let mut frags = frags_of(&spec, &l.lines[0]);
+            frags.sort_by(|a, b| a.1.total_cmp(&b.1));
+            frags.into_iter().map(|f| f.0).collect::<String>()
+        };
+        assert_eq!((shown("78/265", run), shown("24-9", run)), ("265/78".into(), "9-24".into()));
+        // As Word does, only in such a run, and not in a name in Latin letters.
+        assert_eq!((shown("78/265", s), shown("A/78/265", run), shown("1,5", run)), ("78/265".into(), "A/78/265".into(), "1,5".into()));
     }
 
     #[test]
