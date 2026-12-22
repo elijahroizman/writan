@@ -3158,3 +3158,69 @@ fn endnotes_are_numbered_apart_from_footnotes_and_come_at_the_end() {
     let part = |name: &str| String::from_utf8(pkg.part(name).unwrap().to_vec()).unwrap();
     assert!(part("word/settings.xml").contains("<w:endnotePr>") && part("word/styles.xml").contains(r#"w:styleId="EndnoteText""#));
 }
+
+#[test]
+fn a_header_names_its_pages_heading_and_counts_its_sections_pages() {
+    let run = |style: &str, t: &str| format!(r#"<w:r><w:rPr><w:rStyle w:val="{style}"/></w:rPr><w:t xml:space="preserve">{t}</w:t></w:r>"#);
+    let heading = |t: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="Head"/></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>"#);
+    let clause = |n: &str| format!("<w:p>{}{}<w:r><w:t> Clause text</w:t></w:r></w:p>", run("ClauseNo", &n[..1]), run("ClauseNo", &n[1..]));
+    let page = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
+    let field = |instr: &str| {
+        let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let code = format!(r#"<w:r><w:instrText xml:space="preserve"> {instr} </w:instrText></w:r>"#);
+        format!("<w:p>{}{code}{}<w:r><w:t>saved</w:t></w:r>{}</w:p>", mark("begin"), mark("separate"), mark("end"))
+    };
+    // Page 1 has two headings, page 2 none, page 3 one, in a section of its own.
+    let sect = r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdHead"/></w:sectPr>"#;
+    let body = [
+        &heading("First part"),
+        &clause("10"),
+        &clause("11"),
+        &heading("Second part"),
+        page,
+        "<w:p><w:r><w:t>Goes on</w:t></w:r></w:p>",
+        &format!("<w:p><w:pPr>{sect}</w:pPr></w:p>"),
+        &heading("Third part"),
+        &clause("12"),
+    ];
+    let mut pkg = office_core::opc::Package::read(&markup_bytes(&body.map(String::from).concat())).unwrap();
+    let main = "word/document.xml";
+    let mut rels = pkg.rels(main).unwrap();
+    let id = rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/header", "head.xml", false);
+    pkg.put_rels(main, &rels);
+    let text = String::from_utf8(pkg.part(main).unwrap().to_vec()).unwrap().replace("rIdHead", &id);
+    let text = text.replacen("<w:document ", &format!(r#"<w:document xmlns:r="{}" "#, ns::R), usize::from(!text.contains("xmlns:r=")));
+    pkg.replace(main, text.into_bytes()).unwrap();
+    let fields =
+        [r#"STYLEREF "The Head""#, r"STYLEREF Head2 \l", "STYLEREF ClauseNo", "STYLEREF Unknown", "SECTIONPAGES", r"PAGE \* roman"];
+    let header = format!(r#"<w:hdr xmlns:w="{}">{}</w:hdr>"#, ns::W, fields.map(field).concat());
+    pkg.put("word/head.xml", header.into_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml");
+    let styles = String::from_utf8(pkg.part("word/styles.xml").unwrap().to_vec()).unwrap();
+    let own = r#"<w:style w:type="paragraph" w:styleId="Head"><w:name w:val="The Head,Head2"/></w:style>
+        <w:style w:type="character" w:styleId="ClauseNo"><w:name w:val="ClauseNo"/></w:style></w:styles>"#;
+    pkg.replace("word/styles.xml", styles.replacen("</w:styles>", own, 1).into_bytes()).unwrap();
+
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    let mut header = |v: &mut WordView, page: usize| -> Vec<String> {
+        let items = v.paint(&mut host, page).items;
+        let Item::Group { items, .. } = &items[0] else { panic!("no header") };
+        let mut lines: Vec<(f64, String)> = Vec::new();
+        for i in items {
+            let Item::Text { text, y, .. } = i else { continue };
+            match lines.last_mut().filter(|l| l.0 == *y) {
+                Some(l) => l.1.push_str(text),
+                None => lines.push((*y, text.clone())),
+            }
+        }
+        lines.into_iter().map(|l| l.1).collect()
+    };
+    assert_eq!(header(&mut v, 0), ["First part", "Second part", "10", "saved", "2", "i"]);
+    // Nothing on the page: the last before it.
+    assert_eq!(header(&mut v, 1), ["Second part", "Second part", "11", "saved", "2", "ii"]);
+    assert_eq!(header(&mut v, 2), ["Third part", "Third part", "12", "saved", "1", "iii"]);
+    // It follows an edit.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    v.insert_text("Very ");
+    assert_eq!(header(&mut v, 0)[0], "Very First part");
+}
