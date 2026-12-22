@@ -135,6 +135,14 @@ It all rests on the people comparing. A host who clicks **Let in** without askin
 
 The words are everyday nouns of 4 to 8 letters. Any two differ by at least three letters, and no two start with the same three or end with the same four. A test checks that. Changing the list, or anything the words are made from, needs a new number in the label.
 
+## When the connection drops
+
+A guest's copy comes back by itself, in the app and in a browser. The page shows that it's reconnecting, keeps the engine sharing, and stages what's typed one edit at a time. It dials the same invite with its seat and `resume`, so the host isn't asked again, first after 0.75 s and then less and less often, up to every 15 s (`lostTransport` and `reconnect` in `session.ts`). Its hello has the same client id, whose old connection the relay closes, and `since`, the last change it has. The relay answers with the changes after that. The copy applies them, sends the change that was out again if they don't include it, and then what was typed meanwhile.
+
+The relay takes a change once. When a copy's change has the id of its last one, only that copy hears it, as it was the first time. A copy has one change out at a time, so its last is the only one it can send again.
+
+Someone who sleeps or loses the network says nothing. iroh asks the other side for a sign of life every 5 seconds, and both sides give the other up after 12 seconds of nothing (`SILENCE` in `p2p.rs`). QUIC has a limit of its own, set to the same, but it starts again when iroh tries another way to the other side.
+
 ## On the local network
 
 Without the internet, the session's code is for the local network, and starts with 0. The host's app runs a second iroh endpoint for it (`P2pHost::local` in `p2p.rs`): no relays and nothing asked of any server, on UDP port 47812 when it's free, so a firewall can allow it. Everything after the lookup is the same as over the internet: QUIC, encrypted, with iroh checking the endpoint's key; the `{ session, key, name, engine }` frame; the two words; **Let in** or **Deny** for every person and every agent; and a seat for the guest's agents.
