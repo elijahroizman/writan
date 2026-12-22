@@ -353,6 +353,22 @@ fn a_row_with_turned_text_follows_the_other_cells_and_its_set_height() {
     let plain = height("", 1500, "a", &six);
     assert_eq!(height("", 4000, &long, &six), plain, "it wraps when it fits across the cell");
     assert!(height("", 700, &long, &six) > plain, "and the row grows when it doesn't");
+    // Too narrow for even one line: as long as that line, wherever its alignment puts it. (NIST
+    // SP 800-53 has 70 of these, 25 px wide.)
+    let aligned = |jc: &str| {
+        let row = turned_table("btLr", 374, "", "withdrawn", &para("a")).replacen(
+            "<w:p>",
+            &format!(r#"<w:p><w:pPr><w:jc w:val="{jc}"/></w:pPr>"#),
+            1,
+        );
+        let (v, _) = laid_out(&markup(&(row + &para("After")), Some(LETTER)));
+        body_table(&v, 0).rows[0].height
+    };
+    let left = aligned("left");
+    assert!(left > 40.0 && left < 80.0, "{left}");
+    for jc in ["center", "right", "both"] {
+        assert!((aligned(jc) - left).abs() < 1.0, "{jc}: {} not {left}", aligned(jc));
+    }
     let exact = r#"<w:trHeight w:val="600" w:hRule="exact"/>"#;
     assert!((height(exact, 1500, &long, &para("a")) - 40.0).abs() < 0.01, "an exact height stays");
 }
