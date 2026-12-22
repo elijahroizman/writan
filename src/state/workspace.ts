@@ -1167,8 +1167,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         // Keep both moved the tab to a new file, or more was typed: the version isn't for that.
         const now = get().tabs.find((t) => t.id === id)
         if (now?.path !== path || now.dirty) return false
+        const editsBefore = edits.get(id)
         const saved = await saveOver(now, path, bytes, { history: true, label })
         if (!saved) return false
+        // More was typed while the version was written: that stays, unsaved, and saves over it later.
+        if (edits.get(id) !== editsBefore) {
+          await remember(id, bytes, true)
+          return true
+        }
         await remember(id, bytes, false)
         const title = saved.path === path ? now.title : stripExtension(platform.basename(saved.path))
         set({ tabs: get().tabs.map((t) => (t.id === id ? { ...t, path: saved.path, title, bytes, loadId: t.loadId + 1, dirty: false, recovered: false } : t)) })
