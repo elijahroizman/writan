@@ -210,6 +210,8 @@ pub struct WordView {
     pub(crate) story_cache: StoryCache,
     pub(crate) sections: Vec<SectionFlow>,
     pub(crate) pages: Vec<Page>,
+    /// Each page's [`WordView::page_shown`].
+    pages_shown: Vec<(u32, &'static str)>,
     pub(crate) pagination_cache: paginate::PaginationCache,
     /// Top-level body blocks that referenced a footnote or an endnote at the last layout, in
     /// order; `None` before the first. Removing a reference can leave a paragraph's height alone,
@@ -769,6 +771,7 @@ impl WordView {
             story_cache: StoryCache::default(),
             sections: Vec::new(),
             pages: Vec::new(),
+            pages_shown: Vec::new(),
             pagination_cache: paginate::PaginationCache::default(),
             note_ref_blocks: None,
             labels: HashMap::new(),
@@ -1086,8 +1089,10 @@ impl WordView {
             });
         let mut old_flows: Vec<Option<SectionFlow>> =
             if reusable { std::mem::take(&mut self.sections).into_iter().map(Some).collect() } else { Vec::new() };
-        let old_section_meta: Vec<(f64, usize)> =
-            old_flows.iter().map(|f| f.as_ref().map_or((0.0, 0), |s| (s.flow.height, s.flow.blocks.len()))).collect();
+        let old_section_meta: Vec<(f64, usize, bool)> = old_flows
+            .iter()
+            .map(|f| f.as_ref().map_or((0.0, 0, false), |s| (s.flow.height, s.flow.blocks.len(), flow::has_floats(&s.flow.blocks))))
+            .collect();
         let mut flows = Vec::with_capacity(sections.len());
         // Pages can be kept only when the edit was to body blocks whose breaks all came out the
         // same. A header, footer or note edit clears `pagination_cache.pages` so it always repaginates.
@@ -1191,11 +1196,11 @@ impl WordView {
                         .iter()
                         .enumerate()
                         .map(|(si, sf)| {
-                            let (old_height, old_len) = old_section_meta[si];
+                            let (old_height, old_len, had_floats) = old_section_meta[si];
                             let sec_delta = sf.flow.blocks.len() as isize - old_len as isize;
                             if sec_delta == 0 && (sf.last < d_lo_body || sf.first > d_hi_body) {
                                 paginate::SectionDirty::Clean
-                            } else if flow::has_floats(&sf.flow.blocks) {
+                            } else if had_floats || flow::has_floats(&sf.flow.blocks) {
                                 let dirty_hi = sf.flow.blocks.len();
                                 paginate::SectionDirty::Partial { dirty_lo: 0, dirty_hi, delta: sec_delta, old_height }
                             } else {
@@ -1211,6 +1216,7 @@ impl WordView {
             };
             let (pages, cache) = paginate::paginate_incremental(self, host, dirty_hint.as_deref(), body_dirty_span);
             self.pages = pages;
+            self.count_pages();
             self.pagination_cache = cache;
             self.pagination_version += 1;
         }
@@ -1486,14 +1492,24 @@ impl WordView {
     /// The number a page shows and how it's written: counted through the document, except where a
     /// section starts its own.
     pub(crate) fn page_shown(&self, page: usize) -> (u32, &'static str) {
-        let (mut number, mut section) = (0, usize::MAX);
-        for p in &self.pages[..=page.min(self.pages.len() - 1)] {
-            let start = if p.section == section { None } else { self.sections[p.section].section.page_start };
+        self.pages_shown.get(page).or(self.pages_shown.last()).copied().unwrap_or((1, "decimal"))
+    }
+
+    fn count_pages(&mut self) {
+        let (mut number, mut section, mut format) = (0, usize::MAX, "decimal");
+        self.pages_shown.clear();
+        for p in &self.pages {
+            let mut start = None;
+            if p.section != section {
+                section = p.section;
+                let s = &self.sections[section].section;
+                start = s.page_start;
+                let named = s.page_format.as_deref().unwrap_or("decimal");
+                format = crate::numbering::FORMATS.into_iter().find(|f| *f == named).unwrap_or("decimal");
+            }
             number = start.unwrap_or(number + 1);
-            section = p.section;
+            self.pages_shown.push((number, format));
         }
-        let format = self.sections[section].section.page_format.as_deref().unwrap_or("decimal");
-        (number, crate::numbering::FORMATS.into_iter().find(|f| *f == format).unwrap_or("decimal"))
     }
 
     /// A header or footer laid out for a page (its fields show that page's number).
@@ -1705,12 +1721,16 @@ impl WordView {
             let own = Page { top: part.top - (part.body_y - p.body_y), bottom: part.bottom, body_x: part.body_x, ..p.clone() };
             let mut floating = drawings::Floating::new(&mut shapes, &own, &sf.section, StoryId::Body);
             floating.collect(&mut ctx, blocks, &sf.flow, (part.body_x, part.body_y - part.top), (part.top, part.bottom));
+            // Only a page's own section can start inside a table.
+            let repeat = p.repeat.filter(|_| part.section == p.section);
+            if let Some((y, height)) = repeat {
+                floating.collect(&mut ctx, blocks, &sf.flow, (part.body_x, part.body_y - height - y), (y, y + height));
+            }
             let (behind, over) = floating.layers();
             items.extend(behind);
             foreground.extend(over);
             let mut objects = PageObjects { doc, story: StoryId::Body, part: None, shapes: &mut shapes };
-            // Only a page's own section can start inside a table.
-            if let Some((y, height)) = p.repeat.filter(|_| part.section == p.section) {
+            if let Some((y, height)) = repeat {
                 display::paint_flow(
                     &mut ctx,
                     &sf.flow,
@@ -2332,6 +2352,9 @@ fn relayout_in_place(
         // When only a single table cell changed, the top-level block is still a Table so adjacent
         // paragraphs cannot change contextual spacing.
         let single_cell_only = cell_dirty.filter(|cd| from == cd.table && end == cd.table + 1);
+        // Text around a float moves with it, wherever in the section the edit was, and back when
+        // the float goes.
+        same_breaks = !flow::has_floats(&old.flow.blocks);
         let (lo, hi) = if let Some(cd) = single_cell_only {
             if cd.table < first || cd.table >= sec_end {
                 return (old.flow, true);
@@ -2370,7 +2393,6 @@ fn relayout_in_place(
             }
             *prev = new_box;
         }
-        // Text around a float moves with it, wherever in the section the edit was.
         same_breaks &= !flow::has_floats(&old.flow.blocks);
     }
     // When every replaced block kept its exact height and break geometry, every block's `y` and
@@ -2392,10 +2414,11 @@ fn relayout(
     doc_has_notes: bool,
 ) -> (FlowLayout, bool) {
     let old_height = old.flow.height;
+    let had_floats = flow::has_floats(&old.flow.blocks);
     let mut old_blocks: Vec<Option<BlockBox>> = old.flow.blocks.into_iter().map(Some).collect();
     let old_first = old.first;
     let mut out = Vec::with_capacity(slice.len());
-    let mut same_breaks = delta == 0;
+    let mut same_breaks = delta == 0 && !had_floats;
     for (k, block) in slice.iter().enumerate() {
         let i = first + k as u32;
         let old_index = if i < from {
@@ -2523,7 +2546,7 @@ impl Objects for PageObjects<'_, '_> {
                 out.push(math::paint(ctx, key, &l, &math::color(xml), (x, y, w, h), Some(id)));
                 return;
             }
-            self.drawing(ctx, xml, (x, y, w, h), out);
+            self.drawing(ctx, xml, true, (x, y, w, h), out);
             return;
         }
         let Some(Inline::Image(img)) = p.content.get(inline as usize) else { return };
@@ -2540,16 +2563,17 @@ impl Objects for PageObjects<'_, '_> {
             out.push(math::paint(ctx, key, &l, &math::color(xml), rect, None));
             return;
         }
-        self.drawing(ctx, xml, rect, out);
+        // A text box's blocks are read for the moment: its markup isn't the document's own.
+        self.drawing(ctx, xml, false, rect, out);
     }
 }
 
 impl PageObjects<'_, '_> {
     /// A run holding a drawing in the text, drawn in `rect`.
-    fn drawing(&mut self, ctx: &mut Ctx, xml: &office_core::xml::Element, rect: display::Rect, out: &mut Vec<Item>) {
+    fn drawing(&mut self, ctx: &mut Ctx, xml: &office_core::xml::Element, kept: bool, rect: display::Rect, out: &mut Vec<Item>) {
         let part = self.part.clone().or_else(|| drawings::story_part(self.doc, self.story));
         if let Some(part) = part {
-            self.shapes.inline(ctx, &part, xml, rect, out);
+            self.shapes.inline(ctx, &part, xml, kept, rect, out);
         }
     }
 }

@@ -15,7 +15,7 @@ use office_core::formats::docx::{read_blocks_to_show, val};
 use office_core::formats::{diagram, dml, pptx};
 use office_core::model::{Block, Document, Inline, Paragraph, RunProps};
 use office_core::units::Emu;
-use office_core::xml::{ns, Element};
+use office_core::xml::{ns, Element, Node};
 use office_engine::display::{self, Item};
 use office_engine::flow::{self, BlockBox, FlowLayout, ParaBox};
 use office_engine::para::{x_in_line, Ctx, Float};
@@ -177,15 +177,32 @@ fn floating_in(el: &Element, out: &mut Vec<Element>) {
 }
 
 /// What's left of some raw markup in the text when all but its floating drawings goes.
-pub(super) fn only_floating(xml: &Element) -> Option<Element> {
+pub(super) fn only_floating(xml: &Element) -> Vec<Element> {
     let mut found = Vec::new();
     floating_in(xml, &mut found);
-    found.into_iter().next()
+    found
+}
+
+/// Takes the floating drawings [`only_floating`] finds out of some markup.
+pub(super) fn strip_floating(xml: &mut Element) {
+    if !xml.in_ns(ns::W) || matches!(xml.local.as_str(), "del" | "moveFrom" | "rPr" | "pPr" | "sectPr") {
+        return;
+    }
+    if !xml.is(ns::W, "r") {
+        xml.elements_mut().for_each(strip_floating);
+        return;
+    }
+    xml.children.retain(|n| {
+        let Node::Element(e) = n else { return true };
+        let mut found = Vec::new();
+        collect(e, &mut found);
+        found.is_empty() || !found.iter().all(|d| d.is(ns::WP, "anchor"))
+    });
 }
 
 /// Whether an inline is only floating drawings, whose anchor doesn't show in the text.
 pub(super) fn floating(inline: &Inline) -> bool {
-    matches!(inline, Inline::Raw { xml } if only_floating(xml).as_ref() == Some(xml))
+    matches!(inline, Inline::Raw { xml } if only_floating(xml).first() == Some(xml))
 }
 
 /// The runs of floating drawings in some blocks, at any depth.
@@ -207,7 +224,14 @@ pub(super) fn floating_runs(blocks: &[Block], out: &mut Vec<Element>) {
 pub(super) fn drop_floating(blocks: &mut [Block]) {
     for b in blocks {
         match b {
-            Block::Paragraph(p) => p.content.retain(|i| !floating(i)),
+            Block::Paragraph(p) => {
+                p.content.retain(|i| !floating(i));
+                for i in &mut p.content {
+                    if let Inline::Raw { xml } = i {
+                        strip_floating(xml);
+                    }
+                }
+            }
             Block::Table(t) => t.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| drop_floating(&mut c.blocks)),
             Block::Raw { .. } => {}
         }
@@ -248,6 +272,10 @@ pub(super) fn inline_size(run: &Element) -> Option<(f64, f64, f64)> {
     Some((emu_px(w), emu_px(h) - depth, depth))
 }
 
+/// The furthest or biggest a float can be for text to go around it, in pixels: Word's biggest page
+/// is 22 inches.
+const MAX_REACH: f64 = 10_000.0;
+
 /// The boxes a paragraph's text goes around: its drawings with text wrapping, where they are placed
 /// from the paragraph. One placed from the page only finds its place once pages are cut, and text
 /// goes on under it.
@@ -274,6 +302,10 @@ pub(super) fn floats(p: &Paragraph, in_cell: bool, width: f64, (margin, page): (
             let place = Place { odd: true, page: edges, margin: column, column, para_y: 0.0, line_y: 0.0, char_x: 0.0 };
             let (x, y) = (place.along(d.child(ns::WP, "positionH"), true, w), place.along(vertical, false, h));
             let gap = |k: &str| d.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 9525.0;
+            // Damaged files can say anything; nothing real is past Word's biggest page.
+            if ![x, y, w, h, gap("distT"), gap("distB"), gap("distL"), gap("distR")].iter().all(|v| v.abs() < MAX_REACH) {
+                continue;
+            }
             let across = wrap.local == "wrapTopAndBottom";
             out.push(Float {
                 at,
@@ -368,10 +400,10 @@ fn placeholder(w: f64, h: f64) -> Vec<Item> {
 }
 
 impl Shapes<'_> {
-    /// Draws the drawing a run in `part` has in its text into `rect`.
-    pub fn inline(&mut self, ctx: &mut Ctx, part: &str, run: &Element, rect: display::Rect, out: &mut Vec<Item>) {
+    /// Draws the drawing a run in `part` has in its text into `rect`. `kept` is as for `drawing`.
+    pub fn inline(&mut self, ctx: &mut Ctx, part: &str, run: &Element, kept: bool, rect: display::Rect, out: &mut Vec<Item>) {
         if let Some(drawing) = inline(run) {
-            let items = self.drawing(ctx, part, &[], &drawing, matches!(drawing, Cow::Borrowed(_)));
+            let items = self.drawing(ctx, part, &[], &drawing, kept && matches!(drawing, Cow::Borrowed(_)));
             place(items, (rect.0, rect.1), (rect.2, rect.3), out);
         }
     }
@@ -804,8 +836,9 @@ impl<'a, 'b> Floating<'a, 'b> {
                 continue;
             }
             // Drawn on the page with the line its anchor is on.
-            let line = &pb.layout.lines[pb.layout.line_of(at, false)];
-            let top = pb.y + line.top;
+            let i = pb.layout.line_of(at, false);
+            let line = &pb.layout.lines[i];
+            let top = pb.y + pb.layout.anchor_top(&pb.spec, i);
             if top < rows.0 - 0.01 || top >= rows.1 - 0.01 {
                 continue;
             }
@@ -817,7 +850,7 @@ impl<'a, 'b> Floating<'a, 'b> {
                 h: self.page.height - self.page.body_y - self.margin_bottom,
             };
             // Where the text was placed around it from, when it was.
-            let line_y = pb.layout.anchor_lines.iter().find(|l| l.0 == at).map_or(top + line.bar().0, |l| pb.y + l.1);
+            let line_y = pb.layout.anchor_lines.iter().find(|l| l.0 == at).map_or(pb.y + line.top + line.bar().0, |l| pb.y + l.1);
             let place = Place {
                 odd: self.page.number % 2 == 1,
                 page,

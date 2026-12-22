@@ -28,7 +28,8 @@ struct Unit {
     sub: usize,
     top: f64,
     bottom: f64,
-    /// Its line in the paragraph (rows count as line 0 of a one-line paragraph).
+    /// Its line in the paragraph (rows count as line 0 of a one-line paragraph). The floats a line
+    /// moved down past count as a line of their own.
     line: usize,
     lines: usize,
     keep: Keep,
@@ -130,7 +131,7 @@ fn join_of(view: &WordView, si: usize, pages: &[Page]) -> Option<Join> {
         return None;
     }
     let notes = if last.footnotes.is_empty() { 0.0 } else { slices_height(&last.footnotes) + NOTE_SEPARATOR };
-    Some(Join { y: last.body_y + (last.bottom - last.top).max(0.0), bottom: last.notes_bottom - notes })
+    Some(Join { y: last.body_y + (last.bottom.max(last.content_bottom) - last.top).max(0.0), bottom: last.notes_bottom - notes })
 }
 
 /// Puts the sections that share a page on one page: the first one's, with its header and footer.
@@ -228,10 +229,11 @@ fn push_block_units(
                 }
             }
             let n = p.layout.lines.len();
+            let start = out.len();
             // A line's page has room for the floats text goes around that are anchored in it.
             let reach = |l: &office_engine::para::Line, last: bool| {
                 let here = p.spec.placed_floats(&p.layout.anchor_lines).filter(|f| f.at >= l.start && (f.at < l.end || last));
-                here.map(|f| f.bottom).fold(l.top + l.height, f64::max)
+                y + p.y + here.map(|f| f.bottom).fold(l.top, f64::max)
             };
             for (i, l) in p.layout.lines.iter().enumerate() {
                 let last = i + 1 == n;
@@ -242,17 +244,29 @@ fn push_block_units(
                     refs.retain(|(o, _)| *o >= l.end || last);
                     found
                 };
-                out.push(Unit {
+                let mut unit = Unit {
                     block: block_idx,
-                    sub: *sub,
+                    sub: 0,
                     notes,
-                    top: y + p.y + l.top,
-                    bottom: y + p.y + reach(l, last),
-                    line: i,
-                    lines: n,
+                    top: y + p.y + p.layout.anchor_top(&p.spec, i),
+                    bottom: reach(l, last).max(y + p.y + l.top + l.height),
+                    line: 0,
+                    lines: 0,
                     keep: p.keep,
                     break_after: l.ends == LineEnd::PageBreak,
-                });
+                };
+                // Text below its own floats can go on the page after them when it has to.
+                let text_top = y + p.y + l.top;
+                if text_top > unit.top + 0.01 && !l.frags.is_empty() {
+                    out.push(Unit { bottom: reach(l, last), notes: Vec::new(), break_after: false, ..unit.clone() });
+                    unit.top = text_top;
+                    unit.bottom = text_top + l.height;
+                }
+                out.push(unit);
+            }
+            let lines = out.len() - start;
+            for (line, u) in out[start..].iter_mut().enumerate() {
+                (u.sub, u.line, u.lines) = (*sub, line, lines);
                 *sub += 1;
             }
         }
@@ -804,7 +818,8 @@ fn paginate_sections(
                 footer,
                 footnotes: footnotes_out,
                 notes_bottom: joined.map_or(h - bottom_margin, |j| j.bottom),
-                content_bottom: on_page.last().map_or(top, |u| u.bottom),
+                // A float can reach below the lines after the one it's anchored on.
+                content_bottom: on_page.iter().map(|u| u.bottom).fold(top, f64::max),
                 endnotes: Vec::new(),
                 endnotes_y: 0.0,
                 more: Vec::new(),

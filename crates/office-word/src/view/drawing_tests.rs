@@ -259,6 +259,10 @@ fn deleting_text_next_to_an_anchor_keeps_the_drawing() {
         }
         let saved = Package::read(&v.save().unwrap()).unwrap();
         assert!(saved.xml("word/document.xml").unwrap().root.descendant(ns::WP, "anchor").is_some(), "back: {back}");
+        // The letter past the drawing goes.
+        let Body::Flow { blocks } = &v.doc.body else { panic!() };
+        let left = pos::para(blocks, &Path::top(0)).map(|p| text::flat(p).text.replace(text::OBJECT, "")).unwrap();
+        assert_eq!(left, if back { "acd" } else { "abd" });
         v.undo();
     }
 }
@@ -334,6 +338,12 @@ fn groups_place_their_shapes_and_pictures_in_the_groups_units() {
     let old = text.iter().find(|t| t.2 == "Old").unwrap_or_else(|| panic!("{text:?}"));
     // Half of 150 pt from the margin, and half the outline.
     assert_eq!(old.0, 200.5);
+
+    // In the text too, where one with a picture isn't read as that picture.
+    let inline = anchored("", "", (400, 200), &group).replace("wp:anchor", "wp:inline");
+    let items = WordView::open(&doc(&inline, "<w:p/>")).unwrap().paint(&mut host, 0).items;
+    assert_eq!(pictures(&items)[0].2, 100.0);
+    assert!(drawn_text(&items, (0.0, 0.0)).iter().any(|t| t.2 == "Label"));
 }
 
 #[test]
@@ -372,18 +382,21 @@ fn text_keeps_clear_of_a_box_placed_from_its_line() {
     // The anchor a few lines into a long paragraph.
     let run = &float[float.find("<w:r>").unwrap()..float.rfind("</w:p>").unwrap()];
     let words = "word ".repeat(40);
-    let body = format!("<w:p><w:r><w:t xml:space=\"preserve\">{words}</w:t></w:r>{run}<w:r><w:t>{words}</w:t></w:r></w:p>");
-    let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
-    let items = v.paint(&mut host, 0).items;
-    let Some(Item::Group { y, h, .. }) = items.iter().find(|i| matches!(i, Item::Group { x, w, .. } if *x == 100.0 && *w == 400.0)) else {
-        panic!("no box: {items:?}")
-    };
-    let (top, bottom) = (*y, y + h);
-    assert!(top > 130.0, "on the anchor's line, not the paragraph's first: {top}");
-    let text = drawn_text(&items, (0.0, 0.0));
-    let covered: Vec<_> = text.iter().filter(|t| t.1 > top && t.1 - 12.0 < bottom).collect();
-    assert!(covered.is_empty(), "the box at {top}..{bottom} covers {covered:?}");
-    assert!(text.iter().any(|t| t.1 > bottom), "the text goes on below it");
+    for props in ["", r#"<w:pPr><w:spacing w:line="480" w:lineRule="auto"/></w:pPr>"#] {
+        let body = format!("<w:p>{props}<w:r><w:t xml:space=\"preserve\">{words}</w:t></w:r>{run}<w:r><w:t>{words}</w:t></w:r></w:p>");
+        let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+        let items = v.paint(&mut host, 0).items;
+        let Some(Item::Group { y, h, .. }) = items.iter().find(|i| matches!(i, Item::Group { x, w, .. } if *x == 100.0 && *w == 400.0))
+        else {
+            panic!("no box: {items:?}")
+        };
+        let (top, bottom) = (*y, y + h);
+        assert!(top > 130.0, "on the anchor's line, not the paragraph's first: {top}");
+        let text = drawn_text(&items, (0.0, 0.0));
+        let covered: Vec<_> = text.iter().filter(|t| t.1 > top && t.1 - 12.0 < bottom).collect();
+        assert!(covered.is_empty(), "the box at {top}..{bottom} covers {covered:?}");
+        assert!(text.iter().any(|t| t.1 > bottom), "the text goes on below it");
+    }
 }
 
 #[test]
@@ -474,11 +487,108 @@ fn boxes_stay_when_tracked_or_mixed_with_what_is_deleted() {
             let xml = String::from_utf8(saved.part("word/document.xml").unwrap().to_vec()).unwrap();
             assert_eq!(xml.matches("<wp:anchor").count(), 1, "case {case}, tracking {track}: {xml}");
             assert!(track || !xml.contains("beside"), "the text beside it goes: {xml}");
+            v.resolve_revisions(true);
+            let saved = Package::read(&v.save().unwrap()).unwrap();
+            let xml = String::from_utf8(saved.part("word/document.xml").unwrap().to_vec()).unwrap();
+            assert_eq!(xml.matches("<wp:anchor").count(), 1, "case {case}, tracking {track}, accepted: {xml}");
+            assert!(!xml.contains("beside"), "{xml}");
             v.undo();
             // Copying takes the box along; cutting leaves it where it is.
             v.select_all();
             let has = |json: String| json.contains("anchor");
-            assert!(case != 0 || (has(v.copy().1) && !has(v.cut().1)));
+            assert!(case > 1 || (has(v.copy().1) && !has(v.cut().1)));
         }
     }
+}
+
+/// One that text goes around, in place of one it doesn't.
+fn square(drawing: String) -> String {
+    drawing.replace("<wp:wrapNone/>", r#"<wp:wrapSquare wrapText="bothSides"/>"#)
+}
+
+#[test]
+fn undoing_a_float_puts_back_the_table_it_moved() {
+    let mut host = FixedMeasurer::default();
+    let float = square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (300, 200), &shape(BOX, "", "")));
+    let table =
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let mut from = WordView::open(&doc(&float, "<w:p/>")).unwrap();
+    from.select_all();
+    let (text, json) = from.copy();
+    let mut v = WordView::open(&doc(&format!("<w:p/>{table}<w:p/>"), "<w:p/>")).unwrap();
+    let mut cell = |v: &mut WordView| {
+        let text = drawn_text(&v.paint(&mut host, 0).items, (0.0, 0.0));
+        text.into_iter().find(|t| t.2 == "cell").unwrap().1
+    };
+    let before = cell(&mut v);
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    v.paste(&text, Some(&json));
+    assert!(cell(&mut v) > before + 100.0, "the table goes below the float");
+    v.undo();
+    assert_eq!(cell(&mut v), before);
+}
+
+#[test]
+fn what_follows_on_the_page_starts_below_a_float() {
+    let mut host = FixedMeasurer::default();
+    // Anchored on the first of three short paragraphs, and much taller than they are.
+    let float = square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (150, 300), &shape(BOX, "", "")));
+    let end = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="9000" w:h="12000"/><w:pgMar w:top="1500" w:right="1500" w:bottom="1500" w:left="1500" w:header="600" w:footer="600"/></w:sectPr></w:pPr></w:p>"#;
+    let body = float + &para("a") + &para("b") + end + &para("next section");
+    let bytes = doc(&body, "<w:p/>");
+    let mut pkg = Package::read(&bytes).unwrap();
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let last = xml.rfind("<w:pgSz").unwrap();
+    pkg.replace("word/document.xml", format!(r#"{}<w:type w:val="continuous"/>{}"#, &xml[..last], &xml[last..]).into_bytes()).unwrap();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    let text = drawn_text(&v.paint(&mut host, 0).items, (0.0, 0.0));
+    let next = text.iter().find(|t| t.2 == "next section").unwrap_or_else(|| panic!("{text:?}"));
+    assert!(next.1 > 400.0, "{text:?}");
+}
+
+#[test]
+fn a_box_as_tall_as_the_page_doesnt_hide_its_paragraphs_text() {
+    let mut host = FixedMeasurer::default();
+    let float = square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (400, 595), &shape(BOX, "", "")));
+    let own = float.replacen("</w:p>", "<w:r><w:t>Own text</w:t></w:r></w:p>", 1);
+    // Further down, its own paragraph's line fits above it, and the next one goes to the top of
+    // the next page without the space it moved down past.
+    let lower = float.replace("<wp:posOffset>0</wp:posOffset></wp:positionV>", "<wp:posOffset>190500</wp:posOffset></wp:positionV>");
+    let lower = lower.replace(&format!(r#"cy="{}""#, 595 * 9525), &format!(r#"cy="{}""#, 575 * 9525));
+    for (body, last) in [(own + &para("After"), "Own text"), (lower + &para("After"), "After")] {
+        let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+        v.layout(&mut host);
+        assert_eq!(v.page_count(), 2);
+        assert!(matches!(&v.paint(&mut host, 0).items[..], [.., Item::Group { x, .. }] if *x == 100.0), "the box is on the first page");
+        let text = drawn_text(&v.paint(&mut host, 1).items, (0.0, 0.0));
+        assert!(text.iter().any(|x| x.2 == last && x.1 < 120.0), "{last}: {text:?}");
+    }
+}
+
+#[test]
+fn damaged_positions_dont_hang_or_move_text() {
+    let mut host = FixedMeasurer::default();
+    for offset in ["NaN", "inf", "1e300", "-1e300", "9007199254740993000"] {
+        for from in ["paragraph", "line"] {
+            let position = format!(r#"<wp:positionV relativeFrom="{from}"><wp:posOffset>{offset}</wp:posOffset></wp:positionV>"#);
+            let float = square(anchored(OVER, &position, (400, 60), &shape(BOX, "", "")));
+            let mut v = WordView::open(&doc(&(float + &para("After")), "<w:p/>")).unwrap();
+            let text = drawn_text(&v.paint(&mut host, 0).items, (0.0, 0.0));
+            assert!(text.iter().any(|t| t.2 == "After" && t.1 < 160.0), "{offset}: {text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_repeated_header_row_repeats_its_floating_picture() {
+    let mut host = FixedMeasurer::default();
+    let logo = anchored(OVER, &at(("column", 0), ("paragraph", 0)), (30, 20), PICTURE);
+    let row = |pr: &str, content: &str| format!("<w:tr>{pr}<w:tc>{content}</w:tc></w:tr>");
+    let rows: String = (0..60).map(|i| row("", &para(&i.to_string()))).collect();
+    let head = row("<w:trPr><w:tblHeader/></w:trPr>", &(logo + &para("Head")));
+    let body = format!(r#"<w:tbl><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid>{head}{rows}</w:tbl><w:p/>"#);
+    let mut v = WordView::open(&doc(&body, "<w:p/>")).unwrap();
+    let first = pictures(&v.paint(&mut host, 0).items);
+    assert_eq!(first.len(), 1);
+    assert_eq!(pictures(&v.paint(&mut host, 1).items), first);
 }
