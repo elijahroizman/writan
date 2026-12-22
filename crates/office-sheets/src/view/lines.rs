@@ -17,8 +17,8 @@ use crate::{format_of, numfmt, CellFormat};
 
 /// Excel's own column width, in characters, for a sheet that doesn't say.
 const EXCEL_WIDTH: f64 = 9.140625;
-/// The most cells made where a formatted row and a formatted column cross.
-const MAX_CROSSINGS: usize = 5_000;
+/// The most cells made where formatted rows and formatted columns cross.
+const MAX_CROSSINGS: usize = 200_000;
 /// How many of a column's longest texts of each style are measured to fit it.
 const FIT_SAMPLE: usize = 100;
 
@@ -64,14 +64,14 @@ pub(crate) fn style_at(s: &Sheet, at: CellRef) -> u32 {
     column_styles(s).find(|&(a, b, _)| (a..=b).contains(&at.col)).map_or(0, |(_, _, style)| style)
 }
 
-/// The last row and column in use. A blank cell in a row or column with a format of its own only
-/// says how the two cross, so it doesn't make the sheet any bigger.
+/// The last row and column in use. A blank cell where a row and a column with formats of their own
+/// meet only says how the two cross, so it doesn't make the sheet any bigger.
 pub(super) fn end_of_use(s: &Sheet) -> Option<CellRef> {
     let columns: Vec<_> = column_styles(s).collect();
     let mut end: Option<CellRef> = None;
     for row in &s.rows {
         let own = row_style(&row.origin).is_some();
-        let counts = |c: &&SheetCell| filled(c) || !own && !columns.iter().any(|s| (s.0..=s.1).contains(&c.col));
+        let counts = |c: &&SheetCell| filled(c) || !own || !columns.iter().any(|s| (s.0..=s.1).contains(&c.col));
         if let Some(c) = row.cells.iter().rev().find(counts) {
             end = Some(CellRef::new(row.index, end.map_or(c.col, |e| e.col.max(c.col))));
         }
@@ -190,15 +190,16 @@ impl SheetsView {
         let mut made = 0;
         let mut cross = |row: u32, col: u32| {
             if made < MAX_CROSSINGS && range.contains(CellRef::new(row, col)) {
-                made += 1;
-                cells.insert(CellRef::new(row, col));
+                made += usize::from(cells.insert(CellRef::new(row, col)));
             }
         };
-        if cols {
-            for row in s.rows.iter().filter(|r| row_style(&r.origin).is_some()) {
-                (range.start.col..=range.end.col).for_each(|c| cross(row.index, c));
+        // With every column selected, the rows' own formats change instead, further down.
+        let own_rows: Vec<u32> = s.rows.iter().filter(|r| row_style(&r.origin).is_some()).map(|r| r.index).collect();
+        if cols && !every_col {
+            for &row in &own_rows {
+                (range.start.col..=range.end.col).for_each(|c| cross(row, c));
             }
-        } else {
+        } else if !cols {
             for (a, b, _) in column_styles(s) {
                 for row in range.start.row..=range.end.row {
                     (a..=b.min(range.end.col)).for_each(|c| cross(row, c));
@@ -222,8 +223,10 @@ impl SheetsView {
             s.origin = Origin::new(root);
             let after_origin = s.origin.clone();
             steps.push(CStep::SheetMeta { sheet, before_origin, after_origin, before_size: size, after_size: size });
-        } else {
-            for row in range.start.row..=range.end.row {
+        }
+        if !cols || every_col {
+            let rows: Vec<u32> = if cols { own_rows } else { (range.start.row..=range.end.row).collect() };
+            for row in rows {
                 let s = &self.sheets()[sheet];
                 let old = s.rows.binary_search_by_key(&row, |r| r.index).ok().map(|i| s.rows[i].origin.clone());
                 let style = restyle(self, old.as_ref().and_then(row_style).unwrap_or(0));

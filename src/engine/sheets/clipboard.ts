@@ -30,12 +30,11 @@ export function forgetCopy(from: object) {
   if (last?.from === from) last = null
 }
 
-/** The formulas and formats that go with `text`, if it's what was copied from a workbook here.
- * Once another app may have copied, one cell's text isn't enough to tell: its `10` could be anyone's. */
+/** The formulas and formats that go with `text`, if it's surely what was copied from a workbook
+ * here. Once another app may have copied, the same text isn't enough to tell. */
 export function copiedWith(text: string, sure = last?.sure): string | null {
   const plain = (t: string) => t.replace(/\r\n?/g, '\n').replace(/\n$/, '')
-  if (!last || plain(last.data.text) !== plain(text)) return null
-  return sure || /[\t\n]/.test(plain(text)) ? last.data.spreadsheet : null
+  return last && sure && plain(last.data.text) === plain(text) ? last.data.spreadsheet : null
 }
 
 /** What a paste from a menu puts in: null for an empty clipboard, `unreadable` when the page isn't
