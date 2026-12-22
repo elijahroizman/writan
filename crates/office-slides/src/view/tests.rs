@@ -392,6 +392,28 @@ fn imported_columns_show_cached_values_and_categories() {
     assert!(labels.contains(&"June".to_string()));
 }
 
+/// A chart pasted with its source's look carries that theme in a part of its own.
+#[test]
+fn chart_theme_override_colors_the_series() {
+    use office_core::opc::Package;
+    use office_core::xml::ns;
+    let series = CHART_SERIES.replacen(r#"<a:srgbClr val="4472C4"/>"#, r#"<a:schemeClr val="accent1"/>"#, 1);
+    let groups = format!(r#"<c:barChart><c:barDir val="col"/>{series}</c:barChart>"#);
+    let mut pkg = Package::read(&chart_deck(&groups, false)).unwrap();
+    let part = "ppt/theme/themeOverride1.xml";
+    let xml = format!(
+        r#"<a:themeOverride xmlns:a="{}"><a:clrScheme name="Other"><a:accent1><a:srgbClr val="123456"/></a:accent1></a:clrScheme></a:themeOverride>"#,
+        ns::A
+    );
+    pkg.put(part, xml.into_bytes(), "application/vnd.openxmlformats-officedocument.themeOverride+xml");
+    pkg.relate(CHART_PART, "themeOverride", part).unwrap();
+    let mut view = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+    let items = chart_items(&view.paint(&mut FixedMeasurer::default(), 0));
+    assert!(items.iter().any(|i| matches!(i, Item::Rect { fill: Some(f), .. } if f == "#123456")), "{items:?}");
+    let info = serde_json::to_string(&view.chart_info(0, 20)).unwrap();
+    assert!(info.contains("#123456"), "the inspector shows the same color: {info}");
+}
+
 #[test]
 fn imported_scatter_without_x_values_uses_point_numbers() {
     let groups = r#"<c:scatterChart><c:scatterStyle val="marker"/><c:ser><c:yVal><c:numLit><c:ptCount val="3"/>
