@@ -1,0 +1,26 @@
+# The relay for shared documents on its own, without the app (src/main.rs), for browser tests.
+[package]
+name = "collab-relay"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# The app's tests cover the files this includes, and need the rest of the app.
+[[bin]]
+name = "collab-relay"
+path = "src/main.rs"
+test = false
+
+# What src-tauri/src/collab uses, as the app has it (src-tauri/Cargo.toml).
+[dependencies]
+base64 = "0.23"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+getrandom = "0.4"
+httparse = "1"
+iroh = "1.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "native-tls"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
+ureq = { version = "3", default-features = false, features = ["native-tls"] }

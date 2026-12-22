@@ -5,7 +5,7 @@
 //! (`background.rs`), at `/mcp` on 127.0.0.1. Only this computer and, through Tailscale Serve
 //! (`tailnet.rs`), the person's tailnet reach it, so its address holds no secret. It refuses a
 //! request with `Origin` or with a `Host` that isn't this computer's, so a web page can't drive it.
-//! The standalone relay (`examples/collab_relay.rs`) serves it on its own port (`server.rs`) for
+//! The standalone relay (`src-tauri/relay`) serves it on its own port (`server.rs`) for
 //! the browser build. That port is open to the network, so there it's at `/mcp/<token>`. Either
 //! way it speaks MCP's Streamable
 //! HTTP transport: each JSON-RPC message is a POST, answered with one JSON response. This file

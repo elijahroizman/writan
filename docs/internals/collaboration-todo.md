@@ -157,6 +157,5 @@ The relay core (`src-tauri/src/collab/relay.rs`) runs as it is; `Policy::Open` a
 
 ## Tests and tooling
 
-- `tests/stress/ui/collab.mjs` and `collab-conflicts.mjs` aren't in `npm run test:browser` or CI, because they need the relay running. CI could start `cargo run --example collab_relay` first.
 - The PowerPoint and Excel layers have no randomized convergence test like Word's `random_edits_converge` and `random_typing_in_one_paragraph_converges`.
 - The last two review fixes (dropping changes made after a lost one, and still sending what a dropped change added to the layer's tables) have tests but no second review.

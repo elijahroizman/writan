@@ -5,9 +5,11 @@
 // to an in-memory overlay (window.__fake.files) that later reads see; nothing on disk changes.
 // window.__fake.failWrite = 'message' makes every write_file reject with that message.
 import { chromium, webkit } from 'playwright'
+import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const BASE = process.env.WRITAN_URL ?? 'http://localhost:1420/'
 export const ENGINE = process.env.ENGINE ?? 'chromium'
@@ -124,6 +126,43 @@ export async function launch({ scale = Number(process.env.SCALE) || 2, viewport 
   }
   if (init) await page.addInitScript(init, initArg)
   return { browser, context, page, logs }
+}
+
+const relayBin = process.env.RELAY_BIN ?? fileURLToPath(new URL(`../../../src-tauri/target/debug/collab-relay${process.platform === 'win32' ? '.exe' : ''}`, import.meta.url))
+
+/** For startRelay: a page with localStorage `workspace.agentsBridgeKey` `agents-test-key` lets agents in. */
+export const AGENTS = ['--mcp', 'agents-test-token', '--bridge', 'agents-test-key']
+
+/**
+ * Starts a relay for this test alone, on a free port, and stops it when the test's process ends.
+ * `share(page)`, before the page loads, makes the page share through it. Build it first:
+ *   cd src-tauri && cargo build -p collab-relay
+ * RELAY_BIN=path runs another build. `args` are passed on: with AGENTS it also serves Writan's
+ * MCP server for agents at `mcp`, which the page with that bridge key answers.
+ */
+export async function startRelay(args = []) {
+  if (!existsSync(relayBin)) throw new Error(`No relay at ${relayBin}. Run: cd src-tauri && cargo build -p collab-relay`)
+  const child = spawn(relayBin, ['--port', '0', ...args], { stdio: ['ignore', 'pipe', 'inherit'] })
+  process.once('exit', () => child.kill('SIGKILL'))
+  for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => process.exit(1))
+  const port = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('The relay didn’t start within 15 seconds')), 15_000)
+    let out = ''
+    child.stdout.on('data', (chunk) => {
+      out += chunk
+      const listening = /^Relay listening on ws:\/\/[^:]+:(\d+)\//m.exec(out)
+      if (!listening) return
+      clearTimeout(timer)
+      resolve(Number(listening[1]))
+    })
+    child.once('error', reject)
+    child.once('exit', (code, signal) => reject(new Error(`The relay stopped while starting (${code ?? signal})`)))
+  })
+  // It mustn't keep the test's process alive.
+  child.unref()
+  child.stdout.unref()
+  const url = `ws://127.0.0.1:${port}`
+  return { url, mcp: `http://127.0.0.1:${port}/mcp/agents-test-token`, share: (page) => page.addInitScript((relay) => localStorage.setItem('workspace.collabRelay', relay), url) }
 }
 
 /** Runs in the page before the app: a stand-in for window.__TAURI_INTERNALS__. */
@@ -284,6 +323,19 @@ export async function start(page) {
 export async function checkPage(page) {
   check('page identity', page.url() === BASE && /Writan|Workspace/i.test(await page.title()), `${page.url()} | ${await page.title()}`)
   check('app rendered without a framework overlay', await page.locator('.app').count() > 0 && await page.locator('vite-error-overlay').count() === 0)
+}
+
+/**
+ * What `read` gives once `ok` accepts it, or after five seconds whatever it gives then, for
+ * something that takes a moment to reach the other copy. Pass the answer to check().
+ */
+export async function settled(read, ok) {
+  const until = Date.now() + 5000
+  for (;;) {
+    const value = await read()
+    if (ok(value) || Date.now() > until) return value
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
 }
 
 let failures = 0
