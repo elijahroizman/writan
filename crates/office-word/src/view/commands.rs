@@ -231,8 +231,7 @@ impl WordView {
         match self.story {
             StoryId::Body => {
                 let si = self.sections.iter().position(|s| path.0[0] >= s.first && path.0[0] <= s.last).unwrap_or(0);
-                let page = self.page_at(si, y);
-                let p = &self.pages[page];
+                let (page, p) = self.part_at(si, y);
                 (page, p.body_y - p.top)
             }
             StoryId::Story(_) => (self.story_page, 0.0),
