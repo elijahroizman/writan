@@ -29,7 +29,7 @@ import { analyticsShownOn, flushAnalytics, setAnalytics, track, useAnalytics } f
 import { listenForShortcuts } from '../state/keyboard'
 import { useRenderReport } from '../state/renderReport'
 import { MAX_NAME, personName, setPersonName } from '../state/name'
-import { getEditor, useWorkspace } from '../state/workspace'
+import { getEditor, sayLeftOut, useWorkspace } from '../state/workspace'
 import { ANALYTICS_COOKIE, getCookie } from './cookies'
 import './web.css'
 
@@ -85,6 +85,7 @@ async function downloadCopy(tabId: string) {
   editor.prepareSave?.()
   download(`${tab.title}.${KINDS[tab.kind].extensions[0]}`, await editor.getBytes())
   track('web_copy_downloaded', { kind: kindOf(tab.kind) })
+  await sayLeftOut(tabId)
 }
 
 function DownloadWritan({ place, primary }: { place: WebDownloadPlace; primary?: boolean }) {
