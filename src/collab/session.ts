@@ -12,7 +12,7 @@
 // changes the invite's address.
 
 import { stripExtension } from '../lib/kinds'
-import { isTauri } from '../lib/platform'
+import { isTauri, showMessage } from '../lib/platform'
 import { personName, useName } from '../state/name'
 import { collabHooks, getEditor, useWorkspace, wakeTab } from '../state/workspace'
 import {
@@ -226,6 +226,25 @@ function hello(link: Link, token: string, extra: Record<string, unknown> = {}) {
   link.transport?.send(JSON.stringify({ t: 'hello', v: 1, binary: true, token, client: link.client, clientKey: link.clientKey, name: link.name, ...extra, color, ...(link.agent ? { agent: link.agent, owner: link.owner } : {}) }))
 }
 
+/** The biggest change the relay takes (`MAX_FRAME` in relay.rs), less what it adds to it. */
+const MAX_CHANGE = (64 << 20) - (64 << 10)
+
+/**
+ * A change too big for the relay, usually a big picture, which would end the connection instead
+ * of being answered. Nobody would have it but this copy, so it's taken out here too: this goes in
+ * its place, a change that does nothing, and the engine puts it where the big one was. An
+ * agent's doesn't apply, so that it hears its change was lost.
+ */
+function inPlaceOf(link: Link, op: string): string {
+  const { id, base, steps } = JSON.parse(op) as { id: string; base: number; steps: { extra?: unknown } }
+  const extra = JSON.stringify(steps.extra ?? null).length < 1 << 20 ? steps.extra : undefined
+  if (!link.agent) {
+    const mb = Math.ceil(op.length / 1e6)
+    void showMessage(`It’s about ${mb} MB, and a change to a shared document can be at most ${Math.floor(MAX_CHANGE / 1e6)} MB. It was taken out again, so everyone still has the same document. If it’s a picture, make it smaller first.`, 'That’s too big to share')
+  }
+  return JSON.stringify({ id, base, steps: { steps: link.agent ? [{ k: 'too-big' }] : [], media: [], extra } })
+}
+
 /** Sends what changed here, then where the caret is if that changed. */
 function flush(link: Link) {
   if (!link.engine || link.closed) return
@@ -237,6 +256,8 @@ function flush(link: Link) {
   }
   let sent = false
   for (let op = link.engine.doc.collabTake(); op; op = link.engine.doc.collabTake()) {
+    // At most three bytes for each of a string's units, so most changes needn't be measured.
+    if (op.length * 3 > MAX_CHANGE && toUtf8.encode(op).byteLength > MAX_CHANGE) op = inPlaceOf(link, op)
     const frame = `{"t":"op",${op.slice(1)}`
     // serde_json orders the keys (`base` before `id`), and both are at the start.
     const id = /"id":"([^"]+)"/.exec(op.slice(0, 200))?.[1]
