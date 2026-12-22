@@ -405,16 +405,14 @@ try {
     const opened = await front()
     check('once it’s back, the tab is a new document with no file', opened.path === null && opened.near === at(DOTX), JSON.stringify(opened))
     await typeDocx('NEWLETTER ')
-    await storedUntil((s) => s.docs.length === 1 && s.docs[0].bytes && s.docs[0].path === null, 'the new document is kept here')
-    await page.reload()
-    await page.waitForFunction(() => window.__workspace?.useWorkspace.getState().tabs.some((t) => t.recovered && !t.path), null, { timeout: 20_000 })
-    await page.evaluate(() => { const ws = window.__workspace.useWorkspace.getState(); ws.activate(ws.tabs.find((t) => t.recovered).id) })
-    await page.waitForFunction(() => window.__docxEditor && window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId), null, { timeout: 20_000 })
+    // Longer than crash recovery waits after an edit.
+    await page.waitForTimeout(6000)
+    check('nothing of the template is kept on this computer', (await stored()).docs.length === 0)
     await page.evaluate(() => (window.__fake.savePath = '/home/eli/letter.docx'))
     await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
     const saved = await local('/home/eli/letter.docx')
     const text = saved.length ? await (await JSZip.loadAsync(saved)).file('word/document.xml').async('string') : ''
-    check('after a crash it comes back, and saves as a document', text.includes('NEWLETTER') && (await typeOf(saved)) === 'document')
+    check('it saves as a document', text.includes('NEWLETTER') && (await typeOf(saved)) === 'document')
     check('the template on the server is as it was', server.files.get(DOTX).equals(dotx))
 
     // A copy kept here takes the type of the name picked for it.
@@ -770,7 +768,7 @@ try {
     await reachable(true)
     await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === p).dirty, at(MD))
     check('coming back online runs it at once', server.files.get(MD).toString().includes('AUTOEDIT'))
-    await page.waitForTimeout(3000)
+    await page.waitForTimeout(6000)
     check('no preview of a server’s file is stored', (await stored()).previews === 0)
     await page.evaluate(() => sessionStorage.removeItem('autosave'))
     await crash()
