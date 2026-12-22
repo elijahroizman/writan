@@ -13,6 +13,7 @@ import { Download, FileDown, FileWarning } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Dialogs } from '../components/Dialogs'
 import { EditorSlot } from '../components/EditorSlot'
+import { AgentUndoButton } from '../components/AgentUndoButton'
 import { ShareButton, ShareFaces } from '../components/ShareButton'
 import { Button, CenterState, KindIcon, LinkButton, Logo, Spinner, Switch, TextField } from '../components/ui'
 import { LostChanges } from '../collab/LostChanges'
@@ -210,6 +211,7 @@ function Joined({ tabId }: { tabId: string }) {
           <span className="web-title-text">{tab.title}</span>
         </span>
         <div className="titlebar-spacer" />
+        <AgentUndoButton tabId={tabId} />
         {live && <ShareFaces />}
         {live && <ShareButton />}
         <Button className="web-report" title="Report a rendering problem with this document" onClick={() => useRenderReport.getState().open(tabId)}>

@@ -81,6 +81,8 @@ pub struct Entry<S, Sel> {
     pub before: Sel,
     /// The selection after it, restored by redo.
     pub after: Sel,
+    /// The agents' changes it takes back, when it's an undo of theirs (see [`crate::trail`]).
+    pub undoes: Option<crate::trail::Undoes>,
     kind: Option<&'static str>,
     version: u64,
     bytes: usize,
@@ -190,9 +192,17 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
         self.next_version += 1;
         let bytes = Entry::<S, Sel>::measure(&steps);
         self.undo_bytes = self.undo_bytes.saturating_add(bytes);
-        self.undo.push_back(Entry { steps, before, after, kind, version, bytes });
+        self.undo.push_back(Entry { steps, before, after, undoes: None, kind, version, bytes });
         self.enforce_budget();
         self.sealed = kind.is_none();
+    }
+
+    /// Marks the last entry as an undo of agents' changes.
+    pub fn mark_undoes(&mut self, undoes: crate::trail::Undoes) {
+        if let Some(e) = self.undo.back_mut() {
+            e.undoes = Some(undoes);
+        }
+        self.sealed = true;
     }
 
     /// Ends the current run of typing, so the next change is undone on its own.
@@ -205,7 +215,8 @@ impl<S: Step, Sel: Clone> History<S, Sel> {
     pub fn begin_group(&mut self, before: Sel) {
         self.group_depth += 1;
         if self.group.is_none() {
-            self.group = Some(Entry { steps: Vec::new(), before: before.clone(), after: before, kind: None, version: 0, bytes: 0 });
+            self.group =
+                Some(Entry { steps: Vec::new(), before: before.clone(), after: before, undoes: None, kind: None, version: 0, bytes: 0 });
         }
     }
 

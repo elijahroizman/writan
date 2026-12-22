@@ -24,6 +24,7 @@ pub mod para;
 pub mod pos;
 pub mod style;
 pub mod text;
+pub mod trail;
 
 /// FNV-1a 64-bit hasher, shared across layout caching, paragraph fingerprinting, and collab.
 pub struct Fnv(pub u64);

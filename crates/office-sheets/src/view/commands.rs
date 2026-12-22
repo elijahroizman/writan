@@ -9,6 +9,7 @@ use std::sync::Arc;
 use office_core::drawing::{Color, Rgb};
 use office_core::model::{quote_sheet, Body, CellRef, Origin, Range, Sheet, SheetCell, SheetRow, Value};
 use office_core::xml::{ns, Element, Node};
+use office_engine::collab;
 use serde::{Deserialize, Serialize};
 
 use super::{CStep, SheetSel, SheetsView};
@@ -369,11 +370,12 @@ impl SheetsView {
         let sel = self.sel;
         let before = if book { self.sheets().to_vec() } else { vec![self.sheets()[sheet].clone()] };
         let mut steps = self.shift_all(sheet, &name, axis, at, n, !book, f);
+        let shift = Some(super::Shift { sheet, rows: matches!(axis, Axis::Row), at, n, with: steps.len() as i32 });
         let main = if book {
-            CStep::Book { before, after: self.sheets().to_vec() }
+            CStep::Book { before, after: self.sheets().to_vec(), shift }
         } else {
             let before = before.into_iter().next().unwrap();
-            CStep::Sheet { sheet, before: Box::new(before), after: Box::new(self.sheets()[sheet].clone()) }
+            CStep::Sheet { sheet, before: Box::new(before), after: Box::new(self.sheets()[sheet].clone()), shift }
         };
         steps.insert(0, main);
         self.changed(if book || steps.len() > 1 { None } else { Some(sheet) });
@@ -461,7 +463,7 @@ impl SheetsView {
         let after = self.sheets().to_vec();
         self.changed(None);
         self.sel.sheet = self.sel.sheet.min(after.len().saturating_sub(1));
-        steps.insert(0, CStep::Book { before, after });
+        steps.insert(0, CStep::Book { before, after, shift: None });
         self.record(steps, sel);
     }
 
@@ -470,7 +472,8 @@ impl SheetsView {
         self.pending_cut = None;
         let mut plan = CalcPlan::default();
         if self.replica.is_some() {
-            if !self.shared_replay(e.steps.iter().rev().map(CStep::inverse).collect()) {
+            let steps = e.steps.iter().rev().map(CStep::inverse).collect();
+            if !collab::undoing(self, e.undoes, |v| v.shared_replay(steps)) {
                 return false;
             }
             self.calc = None;
@@ -482,7 +485,9 @@ impl SheetsView {
                 self.apply(s, true);
                 self.update_calc_for_step(s, true, true, &mut plan);
             }
-            self.journal_made(e.steps.iter().rev().map(CStep::inverse));
+            let undone: Vec<CStep> = e.steps.iter().rev().map(CStep::inverse).collect();
+            self.journal_made(undone.iter().cloned());
+            collab::undoing(self, e.undoes, |v| collab::made_alone(v, &undone));
         }
         self.sel = e.before;
         // Cell/structural steps always work formulas out again: history keeps cells with the
@@ -498,7 +503,7 @@ impl SheetsView {
         self.pending_cut = None;
         let mut plan = CalcPlan::default();
         if self.replica.is_some() {
-            if !self.shared_replay(e.steps.clone()) {
+            if !collab::undoing(self, e.undoes, |v| v.shared_replay(e.steps.clone())) {
                 return false;
             }
             self.calc = None;
@@ -511,6 +516,7 @@ impl SheetsView {
                 self.update_calc_for_step(s, false, true, &mut plan);
             }
             self.journal_made(e.steps.iter().cloned());
+            collab::undoing(self, e.undoes, |v| collab::made_alone(v, &e.steps));
         }
         self.sel = e.after;
         self.finish_calc(plan);
@@ -573,18 +579,18 @@ impl SheetsView {
                     s.hidden = if undo { *before } else { *after };
                 }
             }
-            CStep::RenameSheet { sheet, before, after } => {
+            CStep::RenameSheet { sheet, before, after, .. } => {
                 if let Some(s) = self.sheets_mut().get_mut(*sheet) {
                     s.name = if undo { before.clone() } else { after.clone() };
                 }
             }
-            CStep::Sheet { sheet, before, after } => {
+            CStep::Sheet { sheet, before, after, .. } => {
                 self.calc = None;
                 if let Some(s) = self.sheets_mut().get_mut(*sheet) {
                     *s = if undo { (**before).clone() } else { (**after).clone() };
                 }
             }
-            CStep::Book { before, after } => {
+            CStep::Book { before, after, .. } => {
                 self.calc = None;
                 *self.sheets_mut() = if undo { before.clone() } else { after.clone() };
             }
@@ -1084,7 +1090,8 @@ impl SheetsView {
         steps.extend(rename_package_references(&mut self.doc, &rename));
         steps.extend(self.rewrite_names(|_, f| rename.formula(f).unwrap_or_else(|| f.to_string())));
         self.sheets_mut()[sheet].name = name.clone();
-        steps.insert(0, CStep::RenameSheet { sheet, before: old, after: name });
+        let with = steps.len() as i32;
+        steps.insert(0, CStep::RenameSheet { sheet, before: old, after: name, with });
         self.changed(None);
         self.record(steps, before);
     }
@@ -1775,7 +1782,7 @@ fn has_rules(s: &Sheet) -> bool {
     s.origin.get().is_some_and(|r| r.elements().any(|e| matches!(e.local.as_str(), "conditionalFormatting" | "dataValidations" | "extLst")))
 }
 
-fn rename_sheet_references(sheet_index: usize, sheet: &mut Sheet, rename: &SheetRename<'_>) -> Vec<CStep> {
+pub(super) fn rename_sheet_references(sheet_index: usize, sheet: &mut Sheet, rename: &SheetRename<'_>) -> Vec<CStep> {
     let mut steps = Vec::new();
     let mut changed_cells = Vec::new();
     for row in &mut sheet.rows {
@@ -2359,7 +2366,7 @@ pub(crate) fn parse_typed_date(s: &str) -> Option<(crate::DateTime, &'static str
 }
 
 #[derive(Clone, Copy)]
-enum Axis {
+pub(super) enum Axis {
     Row,
     Col,
 }
@@ -2649,7 +2656,7 @@ fn adjust_formula(src: &str, sheet_name: &str, axis: Axis, at: u32, n: i64) -> S
 
 /// [`adjust_formula`] for a formula that may not be on the shifted sheet: unless `local`, only
 /// references naming `sheet_name` move.
-fn adjust_formula_on(src: &str, sheet_name: &str, local: bool, axis: Axis, at: u32, n: i64) -> String {
+pub(super) fn adjust_formula_on(src: &str, sheet_name: &str, local: bool, axis: Axis, at: u32, n: i64) -> String {
     let shift = FormulaShift { sheet_name, local, axis, at, n };
     let b = src.as_bytes();
     let mut out = String::with_capacity(src.len());
