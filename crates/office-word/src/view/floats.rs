@@ -19,8 +19,8 @@ use crate::sections::Section;
 /// The least room beside a table that text goes into, in pixels (an inch).
 const BESIDE: f64 = 96.0;
 
-/// How often the pages are cut again before every table still moving goes in the text, or twice
-/// for each table where that's more.
+/// How often the pages are cut again before every table still moving goes in the text, or the
+/// four rounds each table gets where that's more.
 const MOST_ROUNDS: usize = 60;
 
 /// What a table's place is measured from, across the page, in pixels.
@@ -99,7 +99,7 @@ impl WordView {
         let sits = Fixed { y: None, page: (0.0, 0.0), in_text: true };
         let (mut last, mut in_text) = (Places::new(), Places::new());
         let (mut settled, mut rounds) = (None, 0);
-        let most = MOST_ROUNDS.max(2 * self.sections.iter().map(|s| s.flow.floats.len()).sum::<usize>());
+        let most = MOST_ROUNDS.max(4 * self.sections.iter().map(|s| s.flow.floats.len()).sum::<usize>());
         for round in 1.. {
             let mut want = self.float_places();
             want.extend(&in_text);
