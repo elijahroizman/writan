@@ -148,12 +148,14 @@ pub fn place(
                 p.y
             }
             BlockBox::Table(t) => {
-                t.y = below(&gaps, (t.x, t.x + t.width), y + prev_after, t.height);
+                t.from = y + prev_after;
+                t.y = below(&gaps, (t.x, t.x + t.width), t.from, t.height);
                 (y, prev_after) = (t.y + t.height, 0.0);
                 t.y
             }
-            BlockBox::Preview { y: top, flow, .. } => {
-                *top = below(&gaps, (0.0, width), y + prev_after, flow.height);
+            BlockBox::Preview { y: top, flow, from, .. } => {
+                *from = y + prev_after;
+                *top = below(&gaps, (0.0, width), *from, flow.height);
                 (y, prev_after) = (*top + flow.height, 0.0);
                 *top
             }

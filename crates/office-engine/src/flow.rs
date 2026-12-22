@@ -243,6 +243,8 @@ pub enum BlockBox {
         blocks: Arc<[Block]>,
         /// The width it was given to lay out in.
         across: f64,
+        /// As [`TableBox::from`].
+        from: f64,
     },
     /// Markup with nothing to lay out.
     Empty {
@@ -289,6 +291,8 @@ pub struct TableBox {
     pub(crate) floats: Option<Box<TableFloat>>,
     /// Where in the flow it's anchored while it floats: the top of the block after it.
     pub anchor: Option<f64>,
+    /// Where it would start if nothing floated, when it was placed among what does.
+    pub from: f64,
     pub width: f64,
     pub height: f64,
 }
@@ -582,7 +586,7 @@ pub fn layout_block(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolve
         }
         Block::Raw { preview, .. } if !preview.is_empty() => {
             let flow = resolver.preview(ctx, cache, &path, preview, width);
-            BlockBox::Preview { path, y: 0.0, flow, blocks: preview.clone(), across: width }
+            BlockBox::Preview { path, y: 0.0, flow, blocks: preview.clone(), across: width, from: 0.0 }
         }
         Block::Raw { .. } => BlockBox::Empty { path, y: 0.0 },
     }
@@ -691,6 +695,15 @@ impl BlockBox {
             BlockBox::Table(t) => Some(t.across),
             BlockBox::Preview { across, .. } => Some(*across),
             BlockBox::Empty { .. } => None,
+        }
+    }
+
+    /// Where a table or a content control in the text would start if nothing floated.
+    pub fn from(&self) -> Option<f64> {
+        match self {
+            BlockBox::Table(t) if t.anchor.is_none() => Some(t.from),
+            BlockBox::Preview { from, .. } => Some(*from),
+            _ => None,
         }
     }
 
@@ -903,6 +916,7 @@ fn table(ctx: &mut Ctx, cache: &mut Cache, resolver: &mut dyn Resolver, t: &Tabl
         whole: turned || look.float.is_some(),
         floats: look.float.filter(|f| ry <= f.most).map(Box::new),
         anchor: None,
+        from: 0.0,
         height: ry,
     }
 }

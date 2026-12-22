@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use office_core::model::{Block, Body, Document, Inline};
 use office_core::xml::{ns, Element};
-use office_engine::flow::{BlockBox, FlowLayout, Keep, TableBox};
+use office_engine::flow::{BlockBox, FlowLayout, Keep};
 use office_engine::measure::Measurer;
 use office_engine::para::LineEnd;
 
@@ -470,12 +470,10 @@ impl UnitStream {
             let mut sub = 0;
             let from = self.units.len();
             push_block_units(&blocks[bi], bi, &mut sub, 0.0, body, footnotes, &mut self.units);
-            // A table or a content control moved down past a table that floats, too.
-            if !view.sections[si].flow.floats.is_empty() && !matches!(blocks[bi], BlockBox::Para(_)) {
-                let floats = |b: &BlockBox| matches!(b, BlockBox::Table(TableBox { anchor: Some(_), .. }));
-                let above = blocks[..bi].iter().rev().find(|b| !floats(b)).map_or(0.0, BlockBox::hit_bottom);
-                if let Some(u) = self.units.get_mut(from).filter(|_| !floats(&blocks[bi])) {
-                    u.top = u.top.min(above.max(0.0));
+            // A table or a content control moved down past what floats starts where it would have without.
+            if !view.sections[si].flow.floats.is_empty() {
+                if let (Some(y), Some(u)) = (blocks[bi].from(), self.units.get_mut(from)) {
+                    u.top = u.top.min(y);
                 }
             }
             self.next_block += 1;
