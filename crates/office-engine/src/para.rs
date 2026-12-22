@@ -936,9 +936,8 @@ impl Builder<'_, '_, '_> {
         self.x = self.left(first);
         if first {
             if let Some(label) = &self.spec.label {
-                // The label hangs at the first line's indent; the text starts at the paragraph's
-                // indent, or the next tab stop if the label runs past it (Word's tab after the
-                // number).
+                // The label hangs at the first line's indent; the text starts at the next stop after
+                // it, the paragraph's indent or a tab stop (Word's tab after the number).
                 let w = self.ctx.width(label.style, &label.text);
                 let at = self.x;
                 self.frags.push(Frag {
@@ -950,8 +949,7 @@ impl Builder<'_, '_, '_> {
                     space: 0.0,
                     rtl: false,
                 });
-                let after = at + w;
-                self.x = if after < self.spec.indent_start - 0.5 { self.spec.indent_start } else { self.next_stop(after).pos };
+                self.x = self.next_stop(at + w).pos;
             }
             if let (Some(label), Some(_)) = (self.frags.first(), self.spec.line_em) {
                 // PowerPoint has no tab after a label: text follows one that's wider than its indent.
@@ -1134,6 +1132,9 @@ impl Builder<'_, '_, '_> {
     }
 
     fn place_tab(&mut self, p: &Piece, style: StyleId) {
+        // Text after a center or right tab moves back from its stop, so the next stop counts from
+        // where that text really ends.
+        self.resolve_tabs();
         let Tab { pos: stop, kind, leader } = self.next_stop(self.x);
         // A stop that's set can be past the right indent, up to the margin: a contents entry's page
         // number, with the text kept clear of the numbers.
@@ -1145,7 +1146,6 @@ impl Builder<'_, '_, '_> {
             self.start_line(false);
             return self.place_tab(p, style);
         }
-        self.resolve_tabs();
         let width = if kind == TabKind::Left { (stop - self.x).max(0.0) } else { 0.0 };
         if kind != TabKind::Left {
             self.pending_tabs.push((self.frags.len(), stop, kind));
@@ -1878,6 +1878,17 @@ mod tests {
         let l = layout(&mut ctx, &spec, 500.0);
         assert_eq!(l.lines[0].frags[0].x, 0.0);
         assert_eq!(l.lines[0].frags[1].x, 24.0);
+
+        // A stop between the label and the indent comes first.
+        spec.tabs = vec![Tab { pos: 18.0, kind: TabKind::Left, leader: None }];
+        assert_eq!(layout(&mut ctx, &spec, 500.0).lines[0].frags[1].x, 18.0);
+
+        // Left, center and right, as headers and footers have them.
+        let mut spec = ParaSpec::plain("a\tbb\tccc", s);
+        spec.tabs = vec![Tab { pos: 200.0, kind: TabKind::Center, leader: None }, Tab { pos: 400.0, kind: TabKind::Right, leader: None }];
+        let l = layout(&mut ctx, &spec, 400.0);
+        let (b, c) = (&l.lines[0].frags[2], &l.lines[0].frags[4]);
+        assert_eq!((l.lines.len(), b.x + b.width / 2.0, c.x + c.width), (1, 200.0, 400.0));
     }
 
     /// Contents entries as Word sets them: a number, a tab to the hanging indent, the text kept
