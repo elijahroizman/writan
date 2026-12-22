@@ -4,6 +4,7 @@
 
 use office_core::drawing::{Rgb, Rgba};
 use office_core::model::{Baseline, RunProps, Strike};
+use office_core::symbols;
 use serde::Serialize;
 
 use crate::flow::BorderLine;
@@ -24,6 +25,8 @@ pub struct TextStyle {
     pub baseline: Option<Baseline>,
     pub caps: bool,
     pub small_caps: bool,
+    /// The symbol font whose letters this text is in (Symbol, Wingdings), drawn as Unicode.
+    pub symbols: Option<String>,
     /// Part of a hyperlink.
     pub link: bool,
     /// Size before superscript or subscript shrank it, in pixels: where the line's height and the
@@ -41,9 +44,10 @@ impl TextStyle {
         let full_px = props.size.map(|s| s.points() * 96.0 / 72.0).unwrap_or(default_px);
         let px = if props.baseline.is_some() { full_px * SCRIPT_SCALE } else { full_px };
         let family = props.font.as_deref().unwrap_or("Calibri");
+        let drawn = symbols::text_font(family);
         TextStyle {
             font: Font {
-                family: css_family(family),
+                family: css_family(drawn.unwrap_or(family)),
                 bold: props.bold.unwrap_or(false),
                 italic: props.italic.unwrap_or(false),
                 size: (px * 100.0).round().max(1.0) as u32,
@@ -56,6 +60,7 @@ impl TextStyle {
             baseline: props.baseline,
             caps: props.caps.unwrap_or(false),
             small_caps: props.small_caps.unwrap_or(false),
+            symbols: drawn.map(|_| family.to_string()),
             link: false,
             full_px,
         }
@@ -70,10 +75,12 @@ impl TextStyle {
         }
     }
 
-    /// Text as it's drawn: all capitals for caps. Small capitals are drawn by the host
+    /// Text as it's drawn: a symbol font's letters as what they draw, and all capitals for caps. Small capitals are drawn by the host
     /// (`font-variant`), and measured as capitals, which is close.
     pub fn transform<'a>(&self, text: &'a str) -> std::borrow::Cow<'a, str> {
-        if self.caps || self.small_caps {
+        if let Some(font) = &self.symbols {
+            symbols::to_unicode(font, text)
+        } else if self.caps || self.small_caps {
             std::borrow::Cow::Owned(text.to_uppercase())
         } else {
             std::borrow::Cow::Borrowed(text)
@@ -223,6 +230,13 @@ mod tests {
         assert_eq!(s.full_px, 16.0);
         assert_eq!(s.font.size, 1040);
         assert!(s.baseline_shift() > 5.0);
+    }
+
+    #[test]
+    fn symbol_fonts_draw_unicode_in_a_font_that_has_it() {
+        let props = RunProps { font: Some("Symbol".into()), caps: Some(true), ..Default::default() };
+        let s = TextStyle::from_props(&props, 14.67, &|_| Rgba { rgb: Rgb::BLACK, alpha: 1.0 });
+        assert_eq!((s.transform("Dg").as_ref(), s.font.family.contains("Times New Roman")), ("Δγ", true));
     }
 
     #[test]

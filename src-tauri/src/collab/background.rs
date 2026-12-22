@@ -36,7 +36,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener as AsyncTcpListener, TcpStream as AsyncTcpStream};
 
 use super::mcp::{self, Mcp, Opener, SharedMcp};
-use super::server::{bridge, into_blocking_std, peek_path};
+use super::server::{bridge, into_blocking_std, peek_path, read_head};
 use super::socket::runtime;
 
 /// The subcommand that runs Writan's executable as the server: `writan mcp`.
@@ -767,15 +767,9 @@ async fn controls(
     path: &str,
     by: tokio::time::Instant,
 ) {
-    // The whole head, so unread bytes don't cut the answer off when the connection closes.
-    let mut head = Vec::new();
-    let mut buf = [0u8; 1024];
-    while !head.ends_with(b"\r\n\r\n") && head.len() < 16 << 10 {
-        match tokio::time::timeout_at(by, stream.read(&mut buf)).await {
-            Ok(Ok(n)) if n > 0 => head.extend_from_slice(&buf[..n]),
-            _ => return,
-        }
-    }
+    let Some(head) = read_head(&mut stream, by).await else {
+        return;
+    };
     let from_page = String::from_utf8_lossy(&head)
         .to_ascii_lowercase()
         .contains("\norigin:");
@@ -807,7 +801,7 @@ async fn controls(
             }
             if stream.write_all(ATTACHED).await.is_ok() {
                 // EOF also covers a crash, forced quit or update, with no polling.
-                let _ = stream.read(&mut buf).await;
+                let _ = stream.read(&mut [0u8; 1024]).await;
             }
             let mut server = SERVER.lock().await;
             server.attachments -= 1;

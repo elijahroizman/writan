@@ -361,7 +361,7 @@ pub fn layout_body(
             i == 0,
             caret == Some(i),
         );
-        let layout = cache.layout_by_key(ctx, &spec, if body.wrap { width.max(1.0) } else { 100_000.0 });
+        let layout = cache.layout_by_key(ctx, &spec, width.max(1.0));
         blocks.push(BlockBox::Para(ParaBox { path: Path::top(i as u32), spec: Arc::new(spec), layout, keep: Keep::default(), y: 0.0 }));
     }
     let height = office_engine::flow::restack(&mut blocks);
@@ -542,6 +542,7 @@ fn para_spec(
         mark,
         line_gap: true,
         frame: None,
+        nowrap: !body.wrap,
     }
 }
 

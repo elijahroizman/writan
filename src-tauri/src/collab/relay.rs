@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 pub use tungstenite::{Bytes, Utf8Bytes};
 
+use super::store::{self, Head, Note, Role};
+
 /// Leading magic byte identifying a binary envelope frame:
 /// `[BINARY_MAGIC][header_len: u32 BE][UTF-8 JSON header][raw binary payload]`.
 /// JSON text frames always start with `{` (0x7B), so binary frames are self-identifying across
@@ -88,6 +90,9 @@ pub enum Outgoing {
     Send(ConnId, Utf8Bytes),
     SendBinary(ConnId, Bytes),
     Close(ConnId),
+    /// Something for the session's file (`store.rs`), before what comes after it here goes out.
+    /// The changes aren't in here: they're in `Relay::entries`.
+    Note(Note),
 }
 
 /// Where sessions come from.
@@ -128,6 +133,7 @@ struct Snapshot {
     name: String,
     kind: String,
     bytes: SnapshotBytes,
+    file: FileIn,
 }
 
 struct Member {
@@ -148,6 +154,9 @@ struct Member {
 struct ClaimedOwner {
     host: bool,
     key: Option<String>,
+    /// The id of the last change it made, and that change's `seq`. A copy has one change out at a
+    /// time, so this is the only one it can send again.
+    last: Option<(String, u64)>,
 }
 
 struct Session {
@@ -169,6 +178,9 @@ struct Session {
     /// Every client id that has joined this session and who owns it, retained across disconnects
     /// so a departed guest's attribution cannot be impersonated.
     claimed_clients: HashMap<String, ClaimedOwner>,
+    /// While the host is stopping: everyone else's changes, in the order they came, to be taken
+    /// if it goes on sharing after all. Each copy has one change out, so there are few.
+    held: Option<Vec<(ConnId, String)>>,
 }
 
 struct GoneMember {
@@ -190,6 +202,14 @@ impl Session {
             members: Vec::new(),
             gone: VecDeque::new(),
             claimed_clients: HashMap::new(),
+            held: None,
+        }
+    }
+
+    /// Forgets what a connection that's gone still had held back.
+    fn let_go(&mut self, conn: ConnId) {
+        if let Some(held) = &mut self.held {
+            held.retain(|(c, _)| *c != conn);
         }
     }
 }
@@ -255,6 +275,34 @@ struct SnapshotIn {
     kind: String,
     #[serde(default)]
     bytes: Option<String>,
+    /// For the session's file only. Nobody else is told.
+    #[serde(default)]
+    file: FileIn,
+}
+
+/// The document's file on the host's computer, and what the host's copy runs: see `store::Head`.
+#[derive(Deserialize, Default)]
+struct FileIn {
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    sha: Option<String>,
+    #[serde(default)]
+    engine: String,
+    #[serde(default)]
+    version: String,
+}
+
+/// The host is about to replace the document's file (`save`), or has (`saved`).
+#[derive(Deserialize)]
+struct SaveIn {
+    /// Which save it is, for `noted`.
+    #[serde(default)]
+    id: u64,
+    seq: u64,
+    sha: String,
+    #[serde(default)]
+    old: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +320,12 @@ struct RenameIn {
     name: String,
     #[serde(default)]
     owner: Option<String>,
+}
+
+/// Whether the host's session takes no more changes from the others.
+#[derive(Deserialize)]
+struct HoldIn {
+    on: bool,
 }
 
 #[derive(Deserialize)]
@@ -521,6 +575,51 @@ impl Relay {
         ids.iter().flat_map(|id| self.end_session(id)).collect()
     }
 
+    /// The session a connection is for, joined or not.
+    pub fn session_of(&self, conn: ConnId) -> Option<&str> {
+        self.conns.get(&conn).map(|c| c.session.as_str())
+    }
+
+    /// How a session's file starts, with the document as it opened, once the host brought that.
+    pub fn head(&self, session: &str, epoch: String) -> Option<(Head, Bytes)> {
+        let s = self.sessions.get(session)?;
+        let snapshot = s.snapshot.as_ref()?;
+        let client = s.host_client.clone()?;
+        let client_key = s.claimed_clients.get(&client)?.key.clone();
+        let head = Head {
+            v: store::VERSION,
+            role: Role::Host,
+            session: session.to_owned(),
+            epoch,
+            seq: 0,
+            engine: snapshot.file.engine.clone(),
+            version: snapshot.file.version.clone(),
+            kind: snapshot.kind.clone(),
+            name: snapshot.name.clone(),
+            token: s.token.clone(),
+            client,
+            client_key: client_key.unwrap_or_default(),
+            path: snapshot.file.path.clone(),
+            sha: snapshot.file.sha.clone(),
+            host_key: Some(s.host_key.clone()),
+            invite: None,
+            seat: None,
+        };
+        Some((head, snapshot.bytes.as_raw()?))
+    }
+
+    /// A session's changes after the first `from`, each as in `welcome`.
+    pub fn entries(&self, session: &str, from: usize) -> &[Box<RawValue>] {
+        let log = self.sessions.get(session).map_or(&[][..], |s| &s.log);
+        log.get(from..).unwrap_or_default()
+    }
+
+    /// The host's connection to a session.
+    pub fn host_conn(&self, session: &str) -> Option<ConnId> {
+        let s = self.sessions.get(session)?;
+        s.members.iter().find(|m| m.host).map(|m| m.conn)
+    }
+
     /// A new connection, for the session named in its URL. Nothing is sent until its hello.
     pub fn connect(&mut self, conn: ConnId, session: &str) {
         self.conns.insert(
@@ -627,7 +726,10 @@ impl Relay {
         }
         match &*tag.t {
             "op" => match serde_json::from_str::<OpIn>(text) {
-                Ok(op) => self.op(conn, op),
+                Ok(op) => match self.hold_back(conn, text) {
+                    Some(out) => out,
+                    None => self.op(conn, op),
+                },
                 Err(e) => vec![error(conn, "bad-message", &format!("Bad op: {e}"))],
             },
             "presence" => match serde_json::from_str::<PresenceIn>(text) {
@@ -652,6 +754,26 @@ impl Relay {
                     )]
                 }
             }
+            // The host is about to stop: everyone else sends what they have, then says so.
+            "closing" => {
+                let (id, host) = self.place(conn);
+                let mut out = Vec::new();
+                if let Some(session) = self.sessions.get(&id).filter(|_| host) {
+                    let closing = Utf8Bytes::from_static(r#"{"t":"closing"}"#);
+                    broadcast(session, Some(conn), &closing, &mut out);
+                }
+                out
+            }
+            "settled" => self.settled(conn),
+            "save" | "saved" => match serde_json::from_str::<SaveIn>(text) {
+                Ok(s) if s.sha.len() <= 64 => self.save(conn, s, tag.t == "saved"),
+                Ok(_) => vec![error(conn, "bad-message", "Bad save.")],
+                Err(e) => vec![error(conn, "bad-message", &format!("Bad save: {e}"))],
+            },
+            "hold" => match serde_json::from_str::<HoldIn>(text) {
+                Ok(h) => self.hold(conn, h.on),
+                Err(e) => vec![error(conn, "bad-message", &format!("Bad hold: {e}"))],
+            },
             "bye" => {
                 let mut out = self.disconnect(conn);
                 out.push(Outgoing::Close(conn));
@@ -671,6 +793,8 @@ impl Relay {
         let (Some(joined), Some(session)) = (c.joined, self.sessions.get_mut(&c.session)) else {
             return out;
         };
+        // If that copy comes back, it sends its change again.
+        session.let_go(conn);
         if let Some(i) = session.members.iter().position(|m| m.conn == conn) {
             let m = session.members.remove(i);
             session.gone.retain(|g| g.client != m.client);
@@ -823,6 +947,7 @@ impl Relay {
                         name: s.name,
                         kind: s.kind,
                         bytes,
+                        file: s.file,
                     })
                 }
                 _ => {
@@ -892,6 +1017,7 @@ impl Relay {
             .position(|m| m.client == hello.client)
         {
             let old = session.members.remove(i);
+            session.let_go(old.conn);
             self.conns.remove(&old.conn);
             out.push(Outgoing::Close(old.conn));
             broadcast(session, None, &leave(&old.client), &mut out);
@@ -903,6 +1029,7 @@ impl Relay {
             .or_insert_with(|| ClaimedOwner {
                 host,
                 key: hello.client_key.filter(|k| !k.is_empty()),
+                last: None,
             });
 
         if host {
@@ -1008,7 +1135,20 @@ impl Relay {
         let Some(session) = self.sessions.get_mut(&c.session) else {
             return vec![error(conn, "no-session", "The session has ended.")];
         };
+        // A copy that lost its connection before it heard its change back sends it again. Applied
+        // twice, a new paragraph would be there twice, so it only hears where the change went.
+        let last = session.claimed_clients.get_mut(client).map(|c| &mut c.last);
+        if let Some(Some((id, seq))) = &last {
+            if *id == op.id {
+                let entry = session.log[*seq as usize - 1].get();
+                let frame = format!(r#"{{"t":"op",{}"#, &entry[1..]);
+                return vec![Outgoing::Send(conn, Utf8Bytes::from(frame))];
+            }
+        }
         session.seq += 1;
+        if let Some(last) = last {
+            *last = Some((op.id.clone(), session.seq));
+        }
         let entry = json_string(&OpEntry {
             seq: session.seq,
             client,
@@ -1027,6 +1167,73 @@ impl Relay {
             .log
             .push(RawValue::from_string(entry).expect("serialized above"));
         out
+    }
+
+    /// Keeps a change for later while the host is stopping, unless it's the host's own: `None`
+    /// when it counts now. A copy has one change out at a time, so one that sends another isn't
+    /// Writan's, and is let go before it can fill the memory.
+    fn hold_back(&mut self, conn: ConnId, text: &str) -> Option<Vec<Outgoing>> {
+        let (id, host) = self.place(conn);
+        let session = self.sessions.get_mut(&id).filter(|_| !host)?;
+        let held = session.held.as_mut()?;
+        if held.iter().any(|(c, _)| *c == conn) {
+            let mut out = self.disconnect(conn);
+            out.push(Outgoing::Close(conn));
+            return Some(out);
+        }
+        held.push((conn, text.to_owned()));
+        Some(Vec::new())
+    }
+
+    /// Tells the host that a copy has nothing left to send.
+    fn settled(&self, conn: ConnId) -> Vec<Outgoing> {
+        let c = &self.conns[&conn];
+        let client = &c.joined.as_ref().expect("joined").client;
+        let host = self
+            .sessions
+            .get(&c.session)
+            .and_then(|s| s.members.iter().find(|m| m.host));
+        let text = json(&serde_json::json!({ "t": "settled", "client": client }));
+        host.map(|h| Outgoing::Send(h.conn, text))
+            .into_iter()
+            .collect()
+    }
+
+    /// The host has what it will save, so nobody else's change may count from here on (`on`): it
+    /// would look taken and not be in the file. Or it goes on sharing after all, and the changes
+    /// that came meanwhile count now. The answer to `on` comes after every change before it.
+    fn hold(&mut self, conn: ConnId, on: bool) -> Vec<Outgoing> {
+        let (id, host) = self.place(conn);
+        let Some(session) = self.sessions.get_mut(&id).filter(|_| host) else {
+            return Vec::new();
+        };
+        if on {
+            session.held.get_or_insert_default();
+            return vec![Outgoing::Send(
+                conn,
+                Utf8Bytes::from_static(r#"{"t":"held"}"#),
+            )];
+        }
+        let held = session.held.take().unwrap_or_default();
+        held.iter()
+            .flat_map(|(conn, text)| self.handle(*conn, text))
+            .collect()
+    }
+
+    /// The host's file is about to be replaced, which it may do once it hears `noted`, or was.
+    fn save(&self, conn: ConnId, s: SaveIn, done: bool) -> Vec<Outgoing> {
+        if !self.place(conn).1 {
+            return vec![error(conn, "not-host", "Only the host saves.")];
+        }
+        let SaveIn { id, seq, sha, old } = s;
+        if done {
+            return vec![Outgoing::Note(Note::Saved { seq, sha })];
+        }
+        let noted = json(&serde_json::json!({ "t": "noted", "id": id }));
+        vec![
+            Outgoing::Note(Note::Save { seq, sha, old }),
+            Outgoing::Send(conn, noted),
+        ]
     }
 
     /// Tells the others the new name as a `join` again, which takes the old one's place.
@@ -1607,6 +1814,118 @@ mod tests {
         assert_eq!(ptrs.len(), 3);
         assert_eq!(ptrs[0], ptrs[1]);
         assert_eq!(ptrs[1], ptrs[2]);
+    }
+
+    #[test]
+    fn a_host_that_stops_hears_when_everyone_is_done() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        join(&mut r, 2, &guest_hello("g"));
+        let out = r.handle(1, r#"{"t":"closing"}"#);
+        assert_eq!(to(&out, 2), vec![json!({ "t": "closing" })]);
+        assert!(to(&out, 1).is_empty());
+        let out = r.handle(2, r#"{"t":"settled"}"#);
+        assert_eq!(to(&out, 1), vec![json!({ "t": "settled", "client": "g" })]);
+        // Only the host can ask, or hold changes back.
+        assert!(r.handle(2, r#"{"t":"closing"}"#).is_empty());
+        assert!(r.handle(2, r#"{"t":"hold","on":true}"#).is_empty());
+        let op = |id: &str| format!(r#"{{"t":"op","id":"{id}","base":0,"steps":[]}}"#);
+        assert_eq!(to(&r.handle(2, &op("g:1")), 1)[0]["seq"], 1);
+    }
+
+    #[test]
+    fn changes_made_while_the_host_stops_wait_for_its_decision() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        join(&mut r, 2, &guest_hello("a"));
+        join(&mut r, 3, &guest_hello("b"));
+        let op = |id: &str| format!(r#"{{"t":"op","id":"{id}","base":0,"steps":[]}}"#);
+        let held = r.handle(1, r#"{"t":"hold","on":true}"#);
+        assert_eq!(to(&held, 1), vec![json!({ "t": "held" })]);
+        assert!(r.handle(2, &op("a:1")).is_empty());
+        assert!(r.handle(3, &op("b:1")).is_empty());
+        // The host's own still count.
+        assert_eq!(to(&r.handle(1, &op("h:1")), 2)[0]["seq"], 1);
+        // One of them goes meanwhile: it sends its change again if it comes back.
+        r.disconnect(3);
+        // It goes on sharing.
+        let out = r.handle(1, r#"{"t":"hold","on":false}"#);
+        let seen = to(&out, 1);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            (&seen[0]["id"], &seen[0]["seq"]),
+            (&json!("a:1"), &json!(2))
+        );
+        assert_eq!(to(&r.handle(2, &op("a:2")), 1)[0]["seq"], 3);
+    }
+
+    #[test]
+    fn a_change_held_back_goes_with_its_connection() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        let hello = |client: &str| {
+            let mut m: Value = serde_json::from_str(&guest_hello(client)).unwrap();
+            m["clientKey"] = json!("k");
+            m.to_string()
+        };
+        let op = |id: &str| format!(r#"{{"t":"op","id":"{id}","base":0,"steps":[]}}"#);
+        let held = |r: &Relay| r.sessions[S].held.as_ref().unwrap().len();
+        join(&mut r, 2, &hello("g"));
+        r.handle(1, r#"{"t":"hold","on":true}"#);
+        r.handle(2, &op("g:1"));
+        // A bad connection: it comes back again and again, and sends the same change each time.
+        for conn in 3..20 {
+            if conn % 2 == 0 {
+                r.disconnect(conn - 1);
+            }
+            join(&mut r, conn, &hello("g"));
+            r.handle(conn, &op("g:1"));
+            assert_eq!(held(&r), 1);
+        }
+        // Nor can one connection pile them up.
+        let out = r.handle(19, &op("g:2"));
+        assert!(closed(&out, 19));
+        assert_eq!(held(&r), 0);
+        assert!(r.handle(1, r#"{"t":"hold","on":false}"#).is_empty());
+    }
+
+    #[test]
+    fn a_change_sent_again_counts_once() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        join(&mut r, 2, &guest_hello("g"));
+        let change = r#"{"t":"op","id":"g:1","base":0,"steps":["new paragraph"]}"#;
+        let first = r.handle(2, change);
+        // The host's own, with the same id: another client's isn't the same change.
+        r.handle(1, r#"{"t":"op","id":"g:1","base":1,"steps":[]}"#);
+        // Only its sender hears it again, exactly as before.
+        let again = r.handle(2, change);
+        assert_eq!(to(&again, 2), to(&first, 2));
+        assert!(to(&again, 1).is_empty());
+        assert_eq!(r.debug_session_state(S).unwrap().0, 2);
+        // The next is new.
+        let next = r.handle(2, r#"{"t":"op","id":"g:2","base":1,"steps":[]}"#);
+        assert_eq!(to(&next, 1)[0]["seq"], 3);
+    }
+
+    #[test]
+    fn a_change_sent_again_after_coming_back_counts_once() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h"));
+        let hello = |since: Option<u64>| {
+            let mut m: Value = serde_json::from_str(&guest_hello("g")).unwrap();
+            m["clientKey"] = json!("k");
+            m["since"] = json!(since);
+            m.to_string()
+        };
+        join(&mut r, 2, &hello(None));
+        let change = r#"{"t":"op","id":"g:1","base":0,"steps":["new paragraph"]}"#;
+        r.handle(2, change);
+        r.disconnect(2);
+        join(&mut r, 3, &hello(Some(0)));
+        let again = r.handle(3, change);
+        assert_eq!(to(&again, 3)[0]["seq"], 1);
+        assert_eq!(r.debug_session_state(S).unwrap().0, 1);
     }
 
     #[test]

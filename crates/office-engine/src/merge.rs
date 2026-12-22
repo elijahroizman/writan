@@ -218,6 +218,69 @@ fn hunk(base: &[(Atom, usize)], side: &[(Atom, usize)]) -> Hunk {
     Hunk { from: prefix, to: base.len() - suffix, len: side.len() - suffix - prefix }
 }
 
+/// Whether the change from `mid` to `after`, the paragraphs of one place, is more typing where the
+/// one from `base` to `mid` was. Then the two as one merge with, or lose to, just what the first
+/// would. After a paragraph was split, only typing in the new one is, before the text it took along.
+pub fn carries_on(base: &[&Paragraph], mid: &[&Paragraph], after: &[&Paragraph]) -> bool {
+    let alike = |a: &[&Paragraph], b: &[&Paragraph]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| unchanged(a, b));
+    let Some(k) = mid.iter().zip(after).position(|(m, a)| !unchanged(m, a)) else { return false };
+    if mid.len() != after.len() || !alike(&mid[k + 1..], &after[k + 1..]) || !same_shell(mid[k], after[k]) {
+        return false;
+    }
+    // Only text: two pictures can each be small enough to share, and too big as one change.
+    fn others(p: &Paragraph) -> impl Iterator<Item = &Inline> {
+        p.content.iter().filter(|i| !matches!(i, Inline::Text(_)))
+    }
+    if !others(mid[k]).eq(others(after[k])) {
+        return false;
+    }
+    if base.len() == mid.len() {
+        alike(&base[..k], &mid[..k]) && alike(&base[k + 1..], &mid[k + 1..]) && types_on(base[k], mid[k], after[k])
+    } else {
+        base.len() + 1 == mid.len()
+            && k > 0
+            && alike(&base[..k - 1], &mid[..k - 1])
+            && alike(&base[k..], &mid[k + 1..])
+            && types_before(base[k - 1], mid[k - 1], mid[k], after[k])
+    }
+}
+
+/// [`same`] for two paragraphs, without comparing markup they share.
+fn unchanged(a: &Paragraph, b: &Paragraph) -> bool {
+    let ids = |p: &Paragraph| {
+        let runs = p.content.iter().map(|i| if let Inline::Text(r) = i { Some(r.origin.id()) } else { None });
+        runs.collect::<Option<Vec<_>>>().map(|runs| (p.origin.id(), runs))
+    };
+    a == b && (ids(a).is_some_and(|a| ids(b) == Some(a)) || same(a, b))
+}
+
+/// Whether two paragraphs differ in their text only.
+fn same_shell(a: &Paragraph, b: &Paragraph) -> bool {
+    let origins = a.origin.id() == b.origin.id() || origin_text(&a.origin) == origin_text(&b.origin);
+    origins && same(&a.props, &b.props) && same(&a.mark, &b.mark)
+}
+
+/// Whether the changes from `base` to `mid` and on to `after` are, as one, where the first was: what
+/// they replace of `base` is within what it replaced, and nothing at the same place when it only put
+/// text in. The place is where [`paragraph`] sees it, which can move as more is typed: `ab` before
+/// `abb` reads as put in between the two last letters.
+fn types_on(base: &Paragraph, mid: &Paragraph, after: &Paragraph) -> bool {
+    let (bk, mk, ak) = (run_origins(base), run_origins(mid), run_origins(after));
+    let b = atoms(base, &bk);
+    let (first, both) = (hunk(&b, &atoms(mid, &mk)), hunk(&b, &atoms(after, &ak)));
+    same_shell(base, mid) && both.from >= first.from && both.to <= first.to
+}
+
+/// Whether the change from `tail` to `after` leaves alone the text `tail` took along when `was` was
+/// split into `head` and it.
+fn types_before(was: &Paragraph, head: &Paragraph, tail: &Paragraph, after: &Paragraph) -> bool {
+    let (wk, hk, tk, ak) = (run_origins(was), run_origins(head), run_origins(tail), run_origins(after));
+    let (w, t) = (atoms(was, &wk), atoms(tail, &tk));
+    let stayed = w.iter().zip(&atoms(head, &hk)).take_while(|(a, b)| a.0 == b.0).count();
+    let along = w[stayed..].iter().rev().zip(t.iter().rev()).take_while(|(a, b)| a.0 == b.0).count();
+    hunk(&t, &atoms(after, &ak)).to <= t.len() - along
+}
+
 /// Merges two changes to one paragraph's text: typing, deleting or formatting in different
 /// places both count, and two insertions at the same place both go in, ours first. Changes
 /// that overlap don't merge. Paragraph formatting merges as a whole, its markup (a Word list,
@@ -403,5 +466,74 @@ mod tests {
         // Theirs moved an item; ours added one after the second.
         let m = keyed(&base, &[(1, "a"), (2, "b"), (6, "f"), (3, "c")], &[(3, "c"), (1, "a"), (2, "b")], k, item, false).unwrap();
         assert_eq!(m, [(3, "c"), (1, "a"), (2, "b"), (6, "f")]);
+    }
+
+    /// Every text of up to four letters over two, every place to type two letters in it (over a
+    /// letter or not), and every one letter someone else puts in, takes out or changes.
+    #[test]
+    fn joined_typing_collides_only_with_what_its_first_key_would() {
+        let words = |n: u32| (0..1u32 << n).map(move |bits| (0..n).map(|i| if bits >> i & 1 == 0 { 'a' } else { 'b' }).collect::<String>());
+        let mut joined = 0;
+        for base in (0..=4).flat_map(words) {
+            let n = base.len();
+            let edits: Vec<String> = (0..=n)
+                .flat_map(|at| (at..=n.min(at + 1)).flat_map(move |end| ["", "a", "b", "c"].map(move |c| (at, end, c))))
+                .map(|(at, end, c)| format!("{}{c}{}", &base[..at], &base[end..]))
+                .filter(|t| *t != base)
+                .collect();
+            for (at, over) in (0..=n).flat_map(|at| (at..=n.min(at + 1)).map(move |end| (at, end - at))) {
+                for typed in words(2) {
+                    let after = |k: usize| para(&format!("{}{}{}", &base[..at], &typed[..k], &base[at + over..]));
+                    let (b, first, both) = (para(&base), after(1), after(2));
+                    if !carries_on(&[&b], &[&first], &[&both]) {
+                        continue;
+                    }
+                    joined += 1;
+                    for theirs in &edits {
+                        let theirs = para(theirs);
+                        let one = paragraph(&b, &theirs, &first);
+                        let two = paragraph(&b, &theirs, &both);
+                        assert!(one.is_none() || two.is_some(), "{base}: {typed} at {at}, over {over}, against {}", text(&theirs));
+                        assert!(
+                            paragraph(&b, &first, &theirs).is_none() || paragraph(&b, &both, &theirs).is_some(),
+                            "{base}: {typed} at {at}, over {over}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(joined > 300, "{joined}");
+        // Typing "ab" before "abb" reads as put in further along with the second key.
+        assert!(!carries_on(&[&para("abb")], &[&para("aabb")], &[&para("ababb")]));
+        assert!(carries_on(&[&para("one two")], &[&para("one xtwo")], &[&para("one xytwo")]));
+    }
+
+    #[test]
+    fn only_text_carries_on() {
+        let with = |n: usize, text: &str| {
+            let mut p = para(text);
+            p.content.extend((0..n).map(|i| Inline::Raw { xml: office_core::xml::Element::new("", &format!("picture{i}")) }));
+            p
+        };
+        let carries = |base: Paragraph, mid: Paragraph, after: Paragraph| carries_on(&[&base], &[&mid], &[&after]);
+        // A picture after a picture or after typing goes on its own. Typing after one needn't.
+        assert!(!carries(with(0, "a"), with(1, "a"), with(2, "a")));
+        assert!(!carries(with(0, "a"), with(0, "ab"), with(1, "ab")));
+        assert!(carries(with(1, "a"), with(1, "ab"), with(1, "abc")));
+    }
+
+    #[test]
+    fn after_a_split_only_typing_before_the_text_it_took_along_carries_on() {
+        let on = |mid: [&str; 2], after: [&str; 2]| {
+            let (mid, after) = (mid.map(para), after.map(para));
+            carries_on(&[&para("one two")], &[&mid[0], &mid[1]], &[&after[0], &after[1]])
+        };
+        assert!(on(["one", " two"], ["one", "x two"]));
+        assert!(on(["one", "xy two"], ["one", "x two"]), "taking back what was typed there");
+        assert!(!on(["one", " two"], ["one", "two"]));
+        assert!(!on(["one", "x two"], ["one", "x two."]));
+        assert!(!on(["one", "x two"], ["one", "xtwo"]));
+        assert!(!on(["one", " two"], ["on", " two"]));
+        assert!(!on(["one", " two"], ["one!", " two"]));
     }
 }
