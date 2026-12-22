@@ -5,7 +5,7 @@ import { autosaveBlock, retryAutosave, useAutosaveStatus } from '../lib/autosave
 import { isLinux, isMac, isOmarchy, isTauri, isWindows, revealInFinder, revealLabel } from '../lib/platform'
 import { keyLabel } from '../lib/keys'
 import { NARROW_TITLEBAR, useTileFit } from '../state/tileFit'
-import { displayPath, isRemotePath } from '../lib/remote'
+import { displayPath, isRemotePath, isServerPath } from '../lib/remote'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import { useSettings } from '../state/settings'
 import { keysFor, withKeys } from '../state/shortcuts'
@@ -484,13 +484,15 @@ export function TitleBar() {
               }
               return out
             })(),
-            // A file on another computer has no folder here to show, and no versions here.
+            // A file on another computer has no folder here to show, and only a server keeps versions.
             ...(isTauri && tabs.find((t) => t.id === tabMenu.id)?.path && !isRemotePath(tabs.find((t) => t.id === tabMenu.id)?.path)
               ? [
                   { label: revealLabel, icon: <FolderOpen size={14} />, onSelect: () => void revealInFinder(tabs.find((t) => t.id === tabMenu.id)!.path!) },
                   { label: 'Version history…', icon: <History size={14} />, onSelect: () => showVersionHistory(tabMenu.id) },
                 ]
-              : []),
+              : isServerPath(tabs.find((t) => t.id === tabMenu.id)?.path)
+                ? [{ label: 'Version history…', icon: <History size={14} />, onSelect: () => showVersionHistory(tabMenu.id) }]
+                : []),
             { label: 'Close tab', shortcut: keysFor('close-tab'), separatorBefore: true, onSelect: () => void closeTab(tabMenu.id) },
             { label: 'Close other tabs', onSelect: () => void closeOthers(tabMenu.id) },
           ]}

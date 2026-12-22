@@ -71,6 +71,10 @@ Options:
 /// Runs a subcommand, or checks the paths to open. `Some(code)`: exit with it. `None`: start the
 /// app with these arguments.
 pub fn run() -> Option<i32> {
+    // `ssh` asking for a password.
+    if let Some(code) = crate::remote::askpass::run() {
+        return Some(code);
+    }
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("mcp") if args.get(2).is_some_and(|a| a == "--desktop") => {

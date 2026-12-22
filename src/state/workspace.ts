@@ -427,7 +427,21 @@ async function openToCompare(tab: DocTab, path: string) {
 /** Why a save failed, in a sentence: no "Error:" in front, never empty. */
 export function saveError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err ?? '')
-  return message.replace(/^Error:\s*/, '').trim() || 'The file couldn’t be written.'
+  return message.replace(/^Error:\s*/, '').replace('__WRITAN_OFFLINE__', '').trim() || 'The file couldn’t be written.'
+}
+
+/** Shows a file's new version in a tab that has nothing unsaved, after another program saved it. */
+export async function reloadClean(tabId: string): Promise<void> {
+  const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  // Sharing starts everyone from the bytes it has.
+  if (!tab?.path || tab.dirty || tab.deferred || collabHooks.hosting(tabId)) return
+  const before = edits.get(tabId)
+  const bytes = await platform.readFile(tab.path).catch(() => null)
+  const now = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  // Typed in meanwhile: its next save finds the conflict.
+  if (!bytes || !now || now.dirty || now.path !== tab.path || now.loadId !== tab.loadId || edits.get(tabId) !== before || saving.has(tabId)) return
+  await remember(tabId, bytes, false)
+  useWorkspace.getState().reloadBytes(tabId, bytes)
 }
 
 /** Autosave plugs in here (see lib/autosave.ts); until it does, nothing autosaves. */

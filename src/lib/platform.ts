@@ -444,6 +444,8 @@ export async function showMessage(message: string, title?: string): Promise<void
 }
 
 export async function showError(message: string, title?: string): Promise<void> {
+  // What marks a server that can't be reached (lib/servers.ts) is for the page, not the person.
+  message = message.replaceAll('__WRITAN_OFFLINE__', '')
   await showDialog({
     kind: 'error',
     title: title ?? message,
