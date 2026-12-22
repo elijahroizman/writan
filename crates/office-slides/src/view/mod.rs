@@ -18,6 +18,7 @@ mod placeholder;
 mod table_style;
 mod templates;
 mod text;
+mod upright;
 
 use office_core::model::{Block, Body, Document, Frame, FrameContent, Kind, Paragraph, RunProps, Slide, SlideSize, TextBody};
 use office_core::{Compiler, Pptx};

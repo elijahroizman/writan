@@ -44,20 +44,14 @@ impl Drawer<'_, '_, '_> {
             }
         }
         // Where along the lines and across them the box stays put.
-        let side = |s: u8| s as f64 / 2.0;
         let align = flow.flow.blocks.iter().find_map(|b| if let BlockBox::Para(p) = b { Some((p.spec.align, p.spec.rtl)) } else { None });
         let start = match align {
             Some((Align::Center, _)) => 0.5,
             Some((Align::Right, false) | (Align::Left | Align::Justify, true)) => 1.0,
             _ => 0.0,
         };
-        let top = side(settings.anchor);
-        let (fx, fy) = match settings.vertical {
-            90 => (1.0 - top, start),
-            270 => (top, 1.0 - start),
-            _ => (start, top),
-        };
-        let (was, now) = (b.point(fx, fy), to.point(fx, fy));
+        let stays = |b: Boxed| b.for_text(settings.vertical).point(start, settings.anchor as f64 / 2.0);
+        let (was, now) = (stays(b), stays(to));
         (to.x, to.y) = (to.x + was.0 - now.0, to.y + was.1 - now.1);
         Some(to)
     }
@@ -75,7 +69,7 @@ fn extent(flow: &TextFlow, body: &Body) -> (f64, f64) {
         }
         after = p.layout.space_after;
     }
-    let [l, t, r, b] = body.insets;
+    let [l, t, r, b] = body.text_insets();
     // The space after the last paragraph doesn't count.
     (length * SHARE + EXTRA + l + r, (flow.flow.height - after) * SHARE + EXTRA + t + b)
 }
