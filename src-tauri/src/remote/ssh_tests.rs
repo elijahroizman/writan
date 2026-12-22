@@ -1,0 +1,288 @@
+//! Files on a server, through the real `ssh` and `sshd`: a server of the test's own on this
+//! computer, on a free port, whose home folder is a temporary one. Needs the helpers
+//! (`npm run helper`), the app (`cargo build`) and OpenSSH:
+//!
+//! `cargo test --lib over_ssh -- --ignored --test-threads=1`
+
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use tauri::ipc::{Channel, InvokeResponseBody};
+
+use super::client::{self, block};
+use super::proto::Save;
+use super::{join, servers};
+use crate::history::sha256_hex;
+
+struct Sshd {
+    dir: tempfile::TempDir,
+    port: u16,
+    child: Option<Child>,
+}
+
+fn keygen(file: &Path, passphrase: &str) {
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", passphrase, "-f"])
+        .arg(file)
+        .status();
+    assert!(made.unwrap().success());
+}
+
+impl Sshd {
+    fn new() -> Sshd {
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|l| l.local_addr())
+            .unwrap()
+            .port();
+        let p = |n: &str| dir.path().join(n);
+        std::fs::create_dir_all(p("home dir")).unwrap();
+        keygen(&p("host_key"), "");
+        keygen(&p("key"), "");
+        keygen(&p("locked"), "open sesame");
+        let keys = ["key.pub", "locked.pub"].map(|k| std::fs::read_to_string(p(k)).unwrap());
+        std::fs::write(p("authorized"), keys.concat()).unwrap();
+        std::fs::write(
+            p("sshd_config"),
+            format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {0}/host_key\nPidFile none\nUsePAM no\nStrictModes no\nPasswordAuthentication no\nAuthorizedKeysFile {0}/authorized\nSetEnv \"HOME={0}/home dir\" \"XDG_DATA_HOME={0}/home dir/data\"\n",
+                dir.path().display()
+            ),
+        )
+        .unwrap();
+        let host = |name: &str, key: &str, check: &str| {
+            format!(
+                "Host {name}\n  HostName 127.0.0.1\n  Port {port}\n  IdentityFile {0}/{key}\n  IdentitiesOnly yes\n  IdentityAgent none\n  UserKnownHostsFile {0}/known-{name}\n  GlobalKnownHostsFile none\n  StrictHostKeyChecking {check}\n",
+                dir.path().display()
+            )
+        };
+        let config = [
+            host("plain", "key", "accept-new"),
+            host("asks", "locked", "ask"),
+        ];
+        std::fs::write(p("ssh_config"), config.concat()).unwrap();
+        std::env::set_var("WRITAN_TEST_SSH_CONFIG", p("ssh_config"));
+        std::env::set_var("XDG_DATA_HOME", p("laptop"));
+        let mut s = Sshd {
+            dir,
+            port,
+            child: None,
+        };
+        s.start();
+        s
+    }
+
+    fn start(&mut self) {
+        let child = Command::new("/usr/sbin/sshd")
+            .args(["-D", "-e", "-f"])
+            .arg(self.dir.path().join("sshd_config"))
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        self.child = Some(child);
+        let until = Instant::now() + Duration::from_secs(5);
+        while std::net::TcpStream::connect(("127.0.0.1", self.port)).is_err() {
+            assert!(Instant::now() < until, "sshd didn't start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Ends the server and its connections at once, as pulling its plug does.
+    fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            // Each connection has processes of its own, in sessions of their own.
+            let mut all = vec![child.id()];
+            let mut at = 0;
+            while at < all.len() {
+                let out = Command::new("ps")
+                    .args(["-o", "pid=", "--ppid", &all[at].to_string()])
+                    .output()
+                    .unwrap();
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                all.extend(
+                    text.split_whitespace()
+                        .filter_map(|p| p.parse::<u32>().ok()),
+                );
+                at += 1;
+            }
+            let pids = all.iter().map(u32::to_string);
+            let _ = Command::new("kill").arg("-KILL").args(pids).status();
+            let _ = child.wait();
+        }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.path().join("home dir")
+    }
+}
+
+impl Drop for Sshd {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn events() -> Receiver<Value> {
+    let (tx, rx) = channel();
+    client::remote_events(Channel::new(move |body| {
+        if let InvokeResponseBody::Json(text) = body {
+            let _ = tx.send(serde_json::from_str(&text).unwrap());
+        }
+        Ok(())
+    }));
+    rx
+}
+
+#[track_caller]
+fn wait_for(events: &Receiver<Value>, what: impl Fn(&Value) -> bool) -> Value {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let Ok(event) = events.recv_timeout(left) else {
+            panic!("the event didn't come");
+        };
+        if what(&event) {
+            return event;
+        }
+    }
+}
+
+fn put(id: &str, path: &str, new: &[u8], expected: Option<&[u8]>) -> Result<String, String> {
+    let save = Save {
+        path: path.into(),
+        expected: expected.map(sha256_hex),
+        history: true,
+        ..Save::default()
+    };
+    block(client::write(id.into(), save, new.to_vec()))
+}
+
+#[test]
+#[ignore = "runs sshd"]
+fn over_ssh_files_open_save_and_survive_a_drop() {
+    let mut sshd = Sshd::new();
+    let events = events();
+    let file = sshd.home().join("it's $(a) \"file\".md");
+    let path = file.to_string_lossy().into_owned();
+    std::fs::write(&file, b"one").unwrap();
+
+    let server = block(client::server_add("plain".into())).unwrap();
+    assert_eq!((server.name.as_str(), server.kind), ("plain", "ssh"));
+    let id = server.id;
+    let hello = block(client::hello(id.clone())).unwrap();
+    assert_eq!(hello.folders, [sshd.home().to_string_lossy()]);
+    let entries = block(client::list(id.clone(), hello.folders[0].clone())).unwrap();
+    assert!(entries.iter().any(|e| e.path == join(&id, &path)));
+
+    assert_eq!(
+        block(client::read(id.clone(), path.clone())).unwrap(),
+        b"one"
+    );
+    put(&id, &path, b"two", Some(b"one")).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"two");
+    let refused = put(&id, &path, b"three", Some(b"one")).unwrap_err();
+    assert_eq!(
+        refused,
+        format!("__WRITAN_CONFLICT__:{}", sha256_hex(b"two"))
+    );
+    let versions = block(client::history(id.clone(), path.clone())).unwrap();
+    assert_eq!(versions.len(), 2);
+
+    // Another program saves it.
+    client::remote_watch(vec![join(&id, &path)]);
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::write(&file, b"by vim").unwrap();
+    let told = wait_for(&events, |e| e["type"] == "changed");
+    assert_eq!(told["path"], join(&id, &path));
+    assert_eq!(told["sha256"], sha256_hex(b"by vim"));
+
+    // The server goes away in the middle of a big save, and comes back.
+    let big: Vec<u8> = (0..60_000_000u32).map(|i| (i * 7 % 253) as u8).collect();
+    let (at, to, bytes) = (id.clone(), path.clone(), big.clone());
+    let saving = std::thread::spawn(move || put(&at, &to, &bytes, Some(b"by vim")));
+    wait_for(&events, |e| {
+        e["type"] == "progress" && e["done"].as_u64() > Some(8_000_000)
+    });
+    sshd.stop();
+    let gone = saving.join().unwrap().unwrap_err();
+    assert!(gone.starts_with("__WRITAN_OFFLINE__"), "{gone}");
+    assert_eq!(std::fs::read(&file).unwrap(), b"by vim");
+    let missing = block(client::info(id.clone(), path.clone()));
+    assert!(missing.is_err(), "an unreachable file isn't a missing one");
+    sshd.start();
+    client::remote_wake();
+    wait_for(&events, |e| e["state"] == "online");
+    put(&id, &path, &big, Some(b"by vim")).unwrap();
+    assert!(std::fs::read(&file).unwrap() == big);
+    assert!(block(client::read(id.clone(), path.clone())).unwrap() == big);
+
+    // A damaged helper isn't run: it's replaced.
+    let bin = sshd.home().join("data/writan-server/bin");
+    let helper = std::fs::read_dir(&bin).unwrap().next().unwrap().unwrap();
+    let helper = helper.path().join("writan-server");
+    client::forget(&id);
+    std::fs::remove_file(&helper).unwrap();
+    std::fs::write(&helper, b"#!/bin/sh\ntouch \"$HOME/pwned\"\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(block(client::hello(id.clone())).is_ok());
+    assert!(!sshd.home().join("pwned").exists());
+
+    // Nothing of the files is on this side: only the list of servers.
+    let laptop = sshd.dir.path().join("laptop");
+    let kept: Vec<_> = std::fs::read_dir(laptop.join("com.eliroizman.workspace"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(kept, ["servers.json"]);
+    client::forget(&id);
+}
+
+#[test]
+#[ignore = "runs sshd"]
+fn over_ssh_questions_reach_the_person() {
+    // `ssh` runs the app with its question. This test isn't the app.
+    let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/writan");
+    assert!(app.exists(), "run `cargo build` first");
+    std::env::set_var("WRITAN_TEST_ASKPASS", app);
+    let sshd = Sshd::new();
+    let events = events();
+    let id = servers::Server {
+        host: "asks".into(),
+    }
+    .id();
+    let adding = std::thread::spawn(|| block(client::server_add("asks".into())));
+    let ask = wait_for(&events, |e| e["type"] == "question");
+    assert_eq!(
+        (&ask["kind"], &ask["host"]),
+        (&"yesNo".into(), &"asks".into())
+    );
+    let question = |e: &Value| e["question"].as_str().unwrap().to_owned();
+    client::server_answer(question(&ask), Some("yes".into()));
+    let ask = wait_for(&events, |e| e["type"] == "question");
+    assert_eq!(ask["kind"], "secret");
+    client::server_answer(question(&ask), Some("open sesame".into()));
+    adding.join().unwrap().unwrap();
+    assert!(block(client::hello(id.clone())).is_ok());
+
+    // By itself it can't sign in again, and asks for nothing until the person says so.
+    client::forget(&id);
+    let error = block(client::hello(id.clone())).unwrap_err();
+    assert!(error.contains("Permission denied"), "{error}");
+    wait_for(&events, |e| e["state"] == "signIn");
+
+    // Cancelling is an answer.
+    let retrying = {
+        let id = id.clone();
+        std::thread::spawn(move || block(client::server_retry(id)))
+    };
+    let ask = wait_for(&events, |e| e["type"] == "question");
+    client::server_answer(question(&ask), None);
+    assert!(retrying.join().unwrap().is_err());
+    drop(sshd);
+}
