@@ -26,8 +26,7 @@ try {
     if (!s.rightOpen.pdf) s.toggleRight('pdf')
     return !!window.__workspace.getEditor(s.activeId)
   })
-  await page.getByRole('button', { name: 'Rotate right', exact: true }).waitFor()
-  await page.waitForFunction(() => [...document.querySelectorAll('button')].some(b => b.textContent.includes('Rotate right') && !b.disabled))
+  await page.locator('button[aria-label="Rotate right"]:enabled').waitFor()
   const original = await (await page.request.get(new URL(sample, base).href)).body()
   const hash = bytes => createHash('sha256').update(bytes).digest('hex')
   const save = async suffix => {
