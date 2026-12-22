@@ -13,7 +13,7 @@
 //! formats. An index from before sharing started is the same on every copy and goes as it is,
 //! which keeps the file's own style entries exactly. A newer one goes as its [`CellFormat`],
 //! and the receiver finds or adds that format. A row's `s` and a column's `style` are indexes
-//! too, but nothing adds them, so they stay inside the markup as they are. A conditional
+//! too, and a newer one goes in the markup as the format's JSON (`style="#{…}"`). A conditional
 //! formatting rule's `dxfId` is an index into the style sheet's differential formats, which
 //! grow the same way, so a newer one goes as the format's markup (`dxfId="#<dxf…/>"`) and the
 //! receiver finds or adds it.
@@ -54,6 +54,7 @@ impl CStep {
             CStep::InsertSheet { index, sheet } => CStep::RemoveSheet { index: *index, sheet: Arc::clone(sheet) },
             CStep::RemoveSheet { index, sheet } => CStep::InsertSheet { index: *index, sheet: Arc::clone(sheet) },
             CStep::MoveSheet { from, to } => CStep::MoveSheet { from: *to, to: *from },
+            CStep::HideSheet { sheet, before, after } => CStep::HideSheet { sheet: *sheet, before: *after, after: *before },
             CStep::RenameSheet { sheet, before, after } => {
                 CStep::RenameSheet { sheet: *sheet, before: after.clone(), after: before.clone() }
             }
@@ -187,6 +188,7 @@ fn step_references_sheet(step: &CStep, sheet_name: &str) -> bool {
         | CStep::Merges { .. }
         | CStep::RemoveSheet { .. }
         | CStep::MoveSheet { .. }
+        | CStep::HideSheet { .. }
         | CStep::RenameSheet { .. } => false,
     }
 }
@@ -280,6 +282,7 @@ impl SheetsView {
                 | CStep::RowOrigin { sheet: i, .. }
                 | CStep::Merges { sheet: i, .. }
                 | CStep::RenameSheet { sheet: i, .. }
+                | CStep::HideSheet { sheet: i, .. }
                 | CStep::Charts { sheet: i, .. }, ..] => {
                     json!({ "id": l.id, "what": "sheet", "sheet": sheet(*i), "restore": false })
                 }
@@ -469,7 +472,7 @@ impl SheetsView {
                 .map(|r| SentRow {
                     index: r.index,
                     cells: r.cells.iter().map(|c| self.checked_cell(c)).collect(),
-                    origin: r.origin.clone(),
+                    origin: self.sent_row(&r.origin),
                 })
                 .collect(),
             merges: s.merges.clone(),
@@ -488,8 +491,8 @@ impl SheetsView {
         fingerprint(&(size, xml))
     }
 
-    fn row_origin_fingerprint(origin: Option<&Origin>) -> String {
-        let xml = origin.and_then(|o| o.get()).map(|e| e.to_xml_string());
+    fn row_origin_fingerprint(&self, origin: Option<&Origin>) -> String {
+        let xml = origin.and_then(|o| self.sent_row(o).get().map(|e| e.to_xml_string()));
         fingerprint(&xml)
     }
 
@@ -532,7 +535,11 @@ impl SheetsView {
             rows: s
                 .rows
                 .iter()
-                .map(|r| SentRow { index: r.index, cells: r.cells.iter().map(|c| self.sent_cell(c)).collect(), origin: r.origin.clone() })
+                .map(|r| SentRow {
+                    index: r.index,
+                    cells: r.cells.iter().map(|c| self.sent_cell(c)).collect(),
+                    origin: self.sent_row(&r.origin),
+                })
                 .collect(),
             merges: s.merges.clone(),
             hidden: s.hidden,
@@ -544,8 +551,74 @@ impl SheetsView {
         }
     }
 
+    /// A newer style index in an attribute as the format it names, which every copy reads alike.
+    fn sent_style(&self, el: &mut Element, attr: &str) {
+        if let Some(i) = el.attr(attr).and_then(|v| v.parse::<u32>().ok()).filter(|&i| i as usize >= self.shared_styles) {
+            if let Ok(format) = serde_json::to_string(&self.cell_format(i)) {
+                el.set_attr("", attr, format!("#{format}"));
+            }
+        }
+    }
+
+    /// [`Self::sent_style`] back in this copy's terms.
+    fn real_style(&mut self, el: &mut Element, attr: &str) {
+        let Some(format) = el.attr(attr).and_then(|v| v.strip_prefix('#')).map(serde_json::from_str::<CellFormat>) else { return };
+        let i = format.map(|f| crate::excel_mut(&mut self.doc).styles.add(&f)).unwrap_or(0);
+        el.set_attr("", attr, i.to_string());
+    }
+
+    fn sent_row(&self, origin: &Origin) -> Origin {
+        let newer = |v: &str| v.parse::<usize>().is_ok_and(|i| i >= self.shared_styles);
+        match origin.get().filter(|e| e.attr("s").is_some_and(newer)) {
+            Some(row) => {
+                let mut row = row.clone();
+                self.sent_style(&mut row, "s");
+                Origin::new(row)
+            }
+            None => origin.clone(),
+        }
+    }
+
+    fn real_row(&mut self, origin: Origin) -> Origin {
+        match origin.get().filter(|e| e.attr("s").is_some_and(|v| v.starts_with('#'))) {
+            Some(row) => {
+                let mut row = row.clone();
+                self.real_style(&mut row, "s");
+                Origin::new(row)
+            }
+            None => origin,
+        }
+    }
+
+    /// A sheet's markup with each newer style in its columns as the format it names.
+    fn sent_columns(&self, origin: &Origin) -> Origin {
+        let newer = |v: &str| v.parse::<usize>().is_ok_and(|i| i >= self.shared_styles);
+        let cols = origin.get().and_then(|r| r.child(ns::X, "cols"));
+        if !cols.is_some_and(|c| c.elements().any(|c| c.attr("style").is_some_and(newer))) {
+            return origin.clone();
+        }
+        let mut root = origin.get().unwrap().clone();
+        for col in root.child_mut(ns::X, "cols").unwrap().elements_mut() {
+            self.sent_style(col, "style");
+        }
+        Origin::new(root)
+    }
+
+    fn real_columns(&mut self, origin: Origin) -> Origin {
+        let cols = origin.get().and_then(|r| r.child(ns::X, "cols"));
+        if !cols.is_some_and(|c| c.elements().any(|c| c.attr("style").is_some_and(|v| v.starts_with('#')))) {
+            return origin;
+        }
+        let mut root = origin.get().unwrap().clone();
+        for col in root.child_mut(ns::X, "cols").unwrap().elements_mut() {
+            self.real_style(col, "style");
+        }
+        Origin::new(root)
+    }
+
     /// A sheet's markup with each newer `dxfId` as the format it names, which every copy reads alike.
     fn sent_origin(&self, origin: &Origin) -> Origin {
+        let origin = &self.sent_columns(origin);
         let Some(root) = origin.get() else { return origin.clone() };
         let newer = |e: &Element| e.attr("dxfId").and_then(|v| v.parse::<usize>().ok()).filter(|&i| i >= self.shared_dxfs);
         let rules = || root.children_named(ns::X, "conditionalFormatting").flat_map(|cf| cf.children_named(ns::X, "cfRule"));
@@ -566,6 +639,7 @@ impl SheetsView {
 
     /// A sent sheet's markup in this copy's terms: each format sent whole finds or takes an index.
     fn real_origin(&mut self, origin: Origin) -> Origin {
+        let origin = self.real_columns(origin);
         let Some(root) = origin.get() else { return origin };
         let sent = |e: &Element| e.attr("dxfId").is_some_and(|v| v.starts_with('#'));
         if !root.children_named(ns::X, "conditionalFormatting").flat_map(|cf| cf.children_named(ns::X, "cfRule")).any(sent) {
@@ -607,7 +681,8 @@ impl SheetsView {
         };
         for r in s.rows {
             let cells = r.cells.into_iter().map(|c| self.real_cell(c)).collect();
-            sheet.rows.push(SheetRow { index: r.index, cells, origin: r.origin });
+            let origin = self.real_row(r.origin);
+            sheet.rows.push(SheetRow { index: r.index, cells, origin });
         }
         sheet
     }
@@ -708,12 +783,12 @@ impl SheetsView {
         let row = step["row"].as_u64()? as u32;
         let s = self.sheets().get(index)?;
         let before = s.rows.binary_search_by_key(&row, |r| r.index).ok().map(|i| s.rows[i].origin.clone());
-        if Self::row_origin_fingerprint(before.as_ref()) != step["before"].as_str()? {
+        if self.row_origin_fingerprint(before.as_ref()) != step["before"].as_str()? {
             return None;
         }
-        let old = before.as_ref().map(|o| SentRowOrigin { origin: o.clone() });
+        let old = before.as_ref().map(|o| SentRowOrigin { origin: self.sent_row(o) });
         let sent: Option<SentRowOrigin> = take_content(&old, &step["after"])?;
-        let after = sent.map(|r| r.origin);
+        let after = sent.map(|r| self.real_row(r.origin));
         apply_row_origin(&mut self.sheets_mut()[index], row, after.as_ref());
         Some(CStep::RowOrigin { sheet: index, row, before, after })
     }
@@ -745,10 +820,10 @@ impl SheetsView {
     }
 
     fn take_remove_sheet(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
-        if self.sheets().len() <= 1 {
+        let index = self.map_sheet(step["index"].as_u64()? as usize, since)?;
+        if !self.another_shows(index) {
             return None;
         }
-        let index = self.map_sheet(step["index"].as_u64()? as usize, since)?;
         let current = self.sheets().get(index)?;
         if fingerprint(&self.checked_sheet_struct(current)) != step["before"].as_str()? {
             return None;
@@ -767,6 +842,17 @@ impl SheetsView {
         let s = self.sheets_mut().remove(from);
         self.sheets_mut().insert(to, s);
         Some(CStep::MoveSheet { from, to })
+    }
+
+    fn take_hide_sheet(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
+        let index = self.map_sheet(step["sheet"].as_u64()? as usize, since)?;
+        let after = step["hidden"].as_bool()?;
+        // Two copies hiding the last two sheets that show would leave none.
+        if self.sheets().get(index)?.hidden == after || after && !self.another_shows(index) {
+            return None;
+        }
+        self.sheets_mut()[index].hidden = after;
+        Some(CStep::HideSheet { sheet: index, before: !after, after })
     }
 
     fn take_rename_sheet(&mut self, step: &Value, since: &[&CStep]) -> Option<CStep> {
@@ -896,13 +982,13 @@ impl Shared for SheetsView {
                 })
             }
             CStep::RowOrigin { sheet, row, before, after } => {
-                let old = before.as_ref().map(|o| SentRowOrigin { origin: o.clone() });
-                let new = after.as_ref().map(|o| SentRowOrigin { origin: o.clone() });
+                let old = before.as_ref().map(|o| SentRowOrigin { origin: self.sent_row(o) });
+                let new = after.as_ref().map(|o| SentRowOrigin { origin: self.sent_row(o) });
                 json!({
                     "k": "rowOrigin",
                     "sheet": sheet,
                     "row": row,
-                    "before": Self::row_origin_fingerprint(before.as_ref()),
+                    "before": self.row_origin_fingerprint(before.as_ref()),
                     "after": send_content(&old, &new),
                 })
             }
@@ -927,6 +1013,7 @@ impl Shared for SheetsView {
                 "from": from,
                 "to": to,
             }),
+            CStep::HideSheet { sheet, after, .. } => json!({ "k": "hideSheet", "sheet": sheet, "hidden": after }),
             CStep::RenameSheet { sheet, before, after } => json!({
                 "k": "renameSheet",
                 "sheet": sheet,
@@ -979,6 +1066,7 @@ impl Shared for SheetsView {
             "insertSheet" => self.take_insert_sheet(step),
             "removeSheet" => self.take_remove_sheet(step, since),
             "moveSheet" => self.take_move_sheet(step, since),
+            "hideSheet" => self.take_hide_sheet(step, since),
             "renameSheet" => self.take_rename_sheet(step, since),
             "sheet" => self.take_sheet(step, since),
             "book" => self.take_book(step),

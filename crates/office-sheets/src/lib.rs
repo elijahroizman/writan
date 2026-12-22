@@ -449,9 +449,9 @@ fn sheet_mut(doc: &mut Document, index: usize) -> Option<&mut Sheet> {
 
 // ---- formats ----
 
-/// A cell's format (the default for a cell without one).
+/// A cell's format. A cell that isn't there has its row's or column's.
 pub fn format_of(doc: &Document, sheet_index: usize, at: CellRef) -> CellFormat {
-    let style = sheet(doc, sheet_index).and_then(|s| s.cell(at)).and_then(|c| c.style).unwrap_or(0);
+    let style = sheet(doc, sheet_index).map_or(0, |s| view::lines::style_at(s, at));
     match excel(doc) {
         Some(x) => x.styles.format(style),
         None => CellFormat::default(),
