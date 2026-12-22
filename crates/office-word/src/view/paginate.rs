@@ -506,9 +506,13 @@ fn balance_last_page(
     let (total, flow_height) = (flow.blocks.len(), flow.height);
     let mut stream = UnitStream::new(start_block, total);
     stream.ensure(usize::MAX - 1, view, si, ids);
-    let units = stream.units.get(start_sub..).filter(|u| !u.is_empty())?;
+    // All of the first paragraph, for keeping its lines together, though it can start before the page.
+    let (units, begin) = (&stream.units, start_sub);
+    if begin >= units.len() {
+        return None;
+    }
     let mut heights: HashMap<usize, f64> = HashMap::new();
-    for &n in units.iter().flat_map(|u| &u.notes) {
+    for &n in units[begin..].iter().flat_map(|u| &u.notes) {
         let h = view.note_cached(host, n, note_w).map_or(0.0, |c| c.flow.height);
         heights.insert(n, h);
     }
@@ -525,8 +529,8 @@ fn balance_last_page(
     };
     // Where each column starts, at height `h`, if the lines go in the columns there are.
     let cut_at = |h: f64| -> Option<Vec<usize>> {
-        let mut starts = vec![0];
-        let (mut first, mut top, mut i) = (0, units[0].top, 1);
+        let mut starts = vec![begin];
+        let (mut first, mut top, mut i) = (begin, units[begin].top, begin + 1);
         while i < units.len() {
             if units[i].bottom - top > h + 0.01 {
                 let cut = adjust(units, i, first);
@@ -551,7 +555,7 @@ fn balance_last_page(
         (0..starts.len()).all(fit).then_some(starts)
     };
     // From the tallest line to the longest column as paginated, which fits.
-    let tallest = units.iter().map(|u| u.bottom - u.top).fold(0.0, f64::max);
+    let tallest = units[begin..].iter().map(|u| u.bottom - u.top).fold(0.0, f64::max);
     let longest = on_page.iter().map(|p| p.content_bottom - p.top).fold(0.0, f64::max);
     let (mut lo, mut hi) = (tallest, longest.max(tallest));
     fits(hi)?;
@@ -1265,7 +1269,7 @@ fn paginate_sections(
                     .collect()
             };
             // While an earlier note still continues past this page, new ones queue behind it.
-            let defer = !carry.is_empty();
+            let mut defer = !carry.is_empty();
             let sep = if slices.is_empty() && !new_notes.is_empty() && !defer { NOTE_SEPARATOR } else { 0.0 };
             let mut add = sep;
             for &n in new_notes.iter().filter(|_| !defer) {
@@ -1380,6 +1384,10 @@ fn paginate_sections(
                     (notes_h, carried, page_notes, fresh) = (0.0, 0, Vec::new(), true);
                     continue;
                 }
+            }
+            if starts_page && carried > 0 && notes_h + add > below - (u_bottom - page_top) + 0.01 {
+                // The notes going on from the page before leave its first line's no room: they wait.
+                (defer, add) = (true, 0.0);
             }
             notes_h += add;
             for &n in &new_notes {

@@ -620,3 +620,74 @@ fn a_picture_after_a_column_break_in_its_paragraph_can_be_clicked() {
     assert!(v.click(&mut host, 0, right.body_x + 12.0, right.body_y + 10.0, false, 2));
     assert_eq!(v.state().math_tag.as_deref(), Some(tag.as_str()));
 }
+
+/// Random sections of one, two, three and uneven columns with breaks, notes, tables and headings,
+/// opened and edited: [`check_pages`] after each step.
+#[test]
+fn random_documents_with_columns_keep_their_pages_right() {
+    // The last one broke levelling a page that starts partway through a paragraph.
+    for seed in (1..=250u64).chain([16281]) {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut random = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let kind = if random(3) == 0 { "endnote" } else { "footnote" };
+        let (mut body, mut notes, mut blocks) = (String::new(), Vec::new(), 0);
+        let sections = 1 + random(4);
+        for section in 0..sections {
+            for i in 0..random(60) {
+                blocks += 1;
+                body += &match random(14) {
+                    0 => COLUMN_BREAK.to_string(),
+                    1 => r#"<w:p><w:r><w:t>P</w:t><w:br w:type="page"/><w:t>Q</w:t></w:r></w:p>"#.to_string(),
+                    2 | 3 => {
+                        let most = if random(4) == 0 { 300 } else { 20 };
+                        notes.push("note words ".repeat(1 + random(most) as usize));
+                        noted_para("N", kind, notes.len())
+                    }
+                    4 => {
+                        let row = r#"<w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr>"#;
+                        let rows = row.repeat(1 + random(8) as usize);
+                        format!(r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid>{rows}</w:tbl>"#)
+                    }
+                    5 => r#"<w:p><w:pPr><w:keepNext/><w:keepLines/></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p>"#.to_string(),
+                    _ => para(&format!("{section}.{i} {}", "word ".repeat(random(70) as usize))),
+                };
+            }
+            blocks += 1;
+            let start = if section > 0 && random(4) > 0 { ONE } else { "" };
+            let cols = match random(4) {
+                0 => "",
+                1 => r#"<w:cols w:num="2" w:space="720"/>"#,
+                2 => r#"<w:cols w:num="3" w:space="360"/>"#,
+                _ => r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#,
+            };
+            let properties = sect(&format!("{start}{cols}"));
+            body += &if section + 1 < sections { ends("End", &properties) } else { format!("{}{properties}", para("End")) };
+        }
+        let mut host = FixedMeasurer::default();
+        let mut v = open_noted(&body, kind, &notes.iter().map(String::as_str).collect::<Vec<_>>());
+        for step in 0..8 {
+            check_pages(&mut v, &mut host, &format!("document {seed}, step {step}"));
+            if random(5) == 0 {
+                v.undo();
+                continue;
+            }
+            let block = random(blocks) as u32;
+            if !matches!(v.blocks(StoryId::Body).get(block as usize), Some(Block::Paragraph(_))) {
+                continue;
+            }
+            match random(3) {
+                0 => type_at(&mut v, block, "wraps on and on "),
+                1 => type_at(&mut v, block, &"wraps on ".repeat(40)),
+                _ => {
+                    type_at(&mut v, block, "x");
+                    v.enter();
+                }
+            }
+        }
+    }
+}
