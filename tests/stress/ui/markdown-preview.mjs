@@ -94,11 +94,16 @@ try {
   await page.locator('.view[data-active="true"] .canvas-bar button[title^="Edit with preview"]').click()
   await page.waitForSelector('.view[data-active="true"] .md-split.mode-split .cm-content', { timeout: 10000 })
 
-  // Code in the source reads on the page in light and dark.
+  // Code reads in light and dark: in the source, in the Read view's code blocks, and printed, where
+  // paper is white whichever is on.
+  const codeColors = [...['keyword', 'string', 'number', 'name', 'attr', 'type'].map((name) => `--md-code-${name}`), '--fg-muted', '--md-code']
   for (const mode of ['light', 'dark']) {
     await page.evaluate((mode) => window.__workspace.useWorkspace.getState().setThemeMode(mode), mode)
-    const low = await lowContrast(page, ['keyword', 'string', 'number', 'name'].map((name) => `--md-code-${name}`), '--md-paper')
-    assert.deepEqual(low, [], `code colors too faint on a ${mode} page`)
+    assert.deepEqual(await lowContrast(page, codeColors, '--md-paper'), [], `code colors too faint in the source on a ${mode} page`)
+    assert.deepEqual(await lowContrast(page, codeColors, '--md-code-bg'), [], `code colors too faint in a ${mode} code block`)
+    await page.emulateMedia({ media: 'print' })
+    assert.deepEqual(await lowContrast(page, codeColors, '--md-code-bg', 'md-print'), [], `code colors too faint printed from ${mode} mode`)
+    await page.emulateMedia({ media: null })
   }
 
   // Wait for both local PNG images to resolve to blob: URLs.
