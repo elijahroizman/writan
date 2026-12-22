@@ -54,12 +54,13 @@ export async function checkVersion(payload: string, code: string): Promise<void>
   }
   const web = internet && (await hasWebBuild(version, engine)) ? webLink(code, version) : null
   const newerThere = newer(version, BUILD.version)
-  const theirs = newerThere ? 'a newer version' : newer(BUILD.version, version) ? 'an older version' : 'a different build'
+  const older = newer(BUILD.version, version)
+  const theirs = newerThere ? 'a newer version' : older ? 'an older version' : 'a different build'
   // A copy that follows stable releases doesn't get a nightly by updating.
   const update = !isWeb && newerThere && (!isNightlyVersion(version) || getUpdateChannel() === 'nightly')
   const ways: string[] = []
   if (update) ways.push('update yours')
-  else if (!isWeb && !newerThere) ways.push('ask them to update theirs')
+  else if (!isWeb && older) ways.push('ask them to update theirs')
   if (web) ways.push(isWeb ? 'open it in their version' : 'open the document in your browser')
   const what = ways.length ? `To edit together, ${ways.join(', or ')}.` : 'You both need the same version to edit together.'
   throw new OtherVersion(`The person sharing has ${theirs} of Writan (${displayVersion(version)}). ${what}`, update, web)
