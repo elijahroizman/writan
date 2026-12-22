@@ -6,6 +6,8 @@
 //! big-endian length and that many bytes. A file's bytes go as frames of at most `CHUNK`, ended by
 //! an empty one.
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -108,7 +110,7 @@ pub enum Request {
         path: String,
         sha256: String,
     },
-    /// Answers, then sends a `Changed` each time one of these files is saved, replaced or deleted,
+    /// Answers, then sends a `Changed` for each of these files as it is now, and each time one is saved, replaced or deleted,
     /// until the app closes the stream. Its own saves are told too.
     Watch {
         paths: Vec<String>,
@@ -273,6 +275,9 @@ pub async fn read_json<T: for<'de> Deserialize<'de>>(
         .map_err(|_| "The other computer sent something unexpected.".into())
 }
 
+/// How long a piece may take to go. A side that stopped reading takes none.
+const PIECE: Duration = Duration::from_secs(60);
+
 /// Sends `bytes` in pieces, and the empty frame that ends them.
 pub async fn write_pieces(
     send: &mut (impl AsyncWrite + Unpin),
@@ -280,7 +285,9 @@ pub async fn write_pieces(
     mut sent: impl FnMut(usize),
 ) -> Result<(), String> {
     for piece in bytes.chunks(CHUNK) {
-        write_frame(send, piece).await?;
+        tokio::time::timeout(PIECE, write_frame(send, piece))
+            .await
+            .map_err(|_| "nothing went for a minute".to_owned())??;
         sent(piece.len());
     }
     write_frame(send, &[]).await

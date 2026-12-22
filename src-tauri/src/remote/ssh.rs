@@ -312,7 +312,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_script_is_safe_in_any_login_shell() {
+    fn the_script_has_nothing_that_ends_or_changes_its_quotes() {
         let s = script();
         let inner = s
             .strip_prefix("exec sh -c '")
