@@ -244,6 +244,18 @@ impl SlidesView {
         b.frames
     }
 
+    /// The color a slide's background is filled with: white when nothing sets one, None for a picture or a gradient.
+    pub(super) fn background_color(&self, at: usize) -> Option<Color> {
+        let slide = self.slides().get(at)?;
+        let (layout, master) = self.art.chain(slide.layout.as_deref());
+        let (bg, _) = super::draw::background_of(slide, layout, master);
+        if bg.is_none() {
+            return Some(Color::rgb(office_core::drawing::Rgb(255, 255, 255)));
+        }
+        let css = super::draw::background(&super::text::Paint::new(&self.doc, slide), bg)?;
+        office_core::drawing::Rgb::parse(css.strip_prefix('#')?).map(Color::rgb)
+    }
+
     /// The theme's light or dark color, whichever reads better on `fill` (white on a dark
     /// accent, near-black on a yellow one), as the slide at `at` shows them.
     pub(super) fn ink_on(&self, at: usize, fill: &Color) -> &'static str {

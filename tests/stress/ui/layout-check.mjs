@@ -113,6 +113,20 @@ try {
   await pale.waitFor({ state: 'detached' })
   check('and the fix makes it easy to read', (await contrastOf()) === '#000000', await contrastOf())
 
+  // With a thin dark strip behind part of it, black would read worse there: listed, without a fix.
+  await page.evaluate(() => {
+    const e = window.__slides
+    const body = e.elements.find((x) => x.placeholder === 'body')
+    e.run({ cmd: 'textStyle', patch: { color: '#e8efe9' } })
+    const id = Number(e.run({ cmd: 'insertShape', preset: 'rect' }))
+    e.run({ cmd: 'line', hex: null, width: 0 })
+    e.run({ cmd: 'fill', hex: '101010' })
+    e.run({ cmd: 'setBox', id, x: body.x + 41, y: body.y, w: 3, h: body.height, rot: 0 })
+    e.run({ cmd: 'restack', how: 'back' })
+  })
+  await pale.waitFor()
+  check('no fix that lowers the contrast of any of the text', (await pale.locator('.check-fix').count()) === 0, await pale.innerText())
+
   // A Word document.
   await open(page, `${samples}/L1-layout-check.docx`)
   await page.locator('.view[data-active=true] .docx-page').first().waitFor()

@@ -2421,6 +2421,15 @@ fn new_shapes_have_readable_centered_text() {
     assert_eq!(look(&mut v).color.as_deref(), Some("#ffffff"));
     v.set_fill(None);
     assert_eq!(look(&mut v).color.as_deref(), Some("#000000"));
+    // On a slide with a dark background of its own, that's white.
+    let dark = r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:bg><p:bgPr><a:solidFill><a:srgbClr val="101820"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree/></p:cSld></p:sld>"#;
+    let mut on_dark = SlidesView::open(&deck(&[&[]])).unwrap();
+    if let Body::Slides { slides, .. } = &mut on_dark.doc.body {
+        slides[0].origin = office_core::model::Origin::new(office_core::xml::parse_element(dark).unwrap());
+    }
+    on_dark.insert_shape("rect");
+    on_dark.set_fill(None);
+    assert_eq!(look(&mut on_dark).color.as_deref(), Some("#ffffff"));
     // A color picked for the text stays.
     v.text_style(&serde_json::from_str(r##"{"color":"#ff0000"}"##).unwrap());
     v.set_fill(Some("1f3864"));
@@ -2469,6 +2478,10 @@ fn objects_line_up_with_the_slide() {
     v.align_frames(&mut host, "right", true);
     v.align_frames(&mut host, "bottom", true);
     assert_eq!(at(&mut v), ((w - 200.0).round(), (h - 100.0).round()));
+    // A turned one lines up by the edges it shows: on its side, it's 100 wide.
+    v.set_box(&mut host, id, Boxed { x: 300.0, y: 300.0, w: 200.0, h: 100.0, rot: 90.0, ..Default::default() });
+    v.align_frames(&mut host, "left", true);
+    assert_eq!(at(&mut v), (-50.0, 300.0));
 }
 
 #[test]
