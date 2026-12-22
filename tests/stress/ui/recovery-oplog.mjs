@@ -2,8 +2,9 @@
 // verifies 0 editor.getBytes() calls on disk-backed edits, WAL delta persistence across crash
 // reloads (including undo and crash-after-crash), and clean WAL deletion on save/discard.
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
-import { launch, start, open, done } from './harness.mjs'
+import { copyFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { launch, start, open, done, giveName, TMP } from './harness.mjs'
 
 const DOCX = resolve(import.meta.dirname, '../../../scripts/tour/Library Update.docx')
 const PPTX = resolve(import.meta.dirname, '../../../scripts/tour/Spring Launch.pptx')
@@ -230,6 +231,52 @@ try {
   assert.ok(wordText.includes('WAL_WORD_ALPHA') && wordText.includes('WAL_WORD_BETA'), 'Word WAL edits should survive crash reload')
   await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
   await waitForIdb((s) => s.docs.length === 0 && s.ops.length === 0, 'word save clears docs and WAL')
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
+
+  // ── 2b. Word: typing in a paragraph after commenting on it. The saved copy has the comment's
+  // markers and the open document doesn't, so that typing takes a new copy; typing elsewhere is kept as before.
+  // On a file of its own: a reload forgets what was saved over the other.
+  const COMMENTED = join(TMP, 'recovery-commented.docx')
+  copyFileSync(DOCX, COMMENTED)
+  await open(page, COMMENTED)
+  await page.waitForFunction(() => window.__docxEditor, null, { timeout: 20_000 })
+  // The file has a comment of its own.
+  await page.locator('.comment-text').waitFor()
+  const [commented, other] = await page.evaluate(() => {
+    const e = window.__docxEditor
+    const [a, b] = JSON.parse(e.doc.paragraphs()).filter((p) => p.path.length === 1 && p.text.trim().length > 20)
+    e.run({ cmd: 'select', anchor: [a.path, 0], focus: [a.path, 5] })
+    return [a.path, b.path]
+  })
+  await page.getByRole('button', { name: /Add comment/ }).click()
+  await page.getByPlaceholder('Add a comment').fill('Kept?')
+  await page.getByRole('button', { name: 'Comment', exact: true }).click()
+  await giveName(page, 'Ada')
+  await waitForIdb((s) => s.docs.length === 1, 'the copy with the comment')
+  const typeIn = (path, text) =>
+    page.evaluate(
+      ([path, text]) => {
+        window.__docxEditor.run({ cmd: 'select', anchor: [path, 8], focus: [path, 8] })
+        window.__docxEditor.run({ cmd: 'insertText', text })
+      },
+      [path, text],
+    )
+  const before = await readIdb()
+  await typeIn(commented, 'IN_COMMENTED')
+  await waitForIdb((s) => s.docs[0]?.byteLength !== before.docs[0].byteLength || s.ops.length > 0, 'typing in the commented paragraph')
+  await instrumentGetBytes()
+  await typeIn(other, 'IN_OTHER')
+  await waitForIdb((s) => s.ops.length >= 1, 'typing in another')
+  assert.equal(await page.evaluate(() => window.__getBytesCount), 0, 'typing in an uncommented paragraph should write no full copy')
+  await page.reload()
+  await page.waitForFunction(() => window.__docxEditor && document.querySelector('.comment-text'), null, { timeout: 20_000 })
+  await page.waitForTimeout(400)
+  const recovered = await page.evaluate(() => JSON.parse(window.__docxEditor.doc.paragraphs()).map((p) => p.text).join('\n'))
+  assert.ok(recovered.includes('IN_COMMENTED'), 'typing in a commented paragraph should survive a crash')
+  assert.ok(recovered.includes('IN_OTHER'), 'and what was typed after it')
+  assert.equal(await page.locator('.comment-text').first().textContent(), 'Kept?')
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().save())
+  await waitForIdb((s) => s.docs.length === 0 && s.ops.length === 0, 'commented word save clears docs and WAL')
   await page.evaluate(() => window.__workspace.useWorkspace.getState().closeTab())
 
   // ── 3. Slides: shape move via op-log WAL, 0 getBytes calls, survives crash reload

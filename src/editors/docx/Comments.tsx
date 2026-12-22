@@ -791,6 +791,18 @@ export class CommentStore {
     this.emit()
   }
 
+  /**
+   * The paragraphs `write` puts new threads' markers in, by id, for crash recovery: undefined
+   * before any comment has changed, null when one's paragraph is gone and `write` picks another.
+   */
+  markedParagraphs(editor: Editor): string[] | null | undefined {
+    if (!this.touched) return undefined
+    this.relocate(editor)
+    const there = new Set(editor.query({ type: 'paragraphs' }).map((p) => p.paraId))
+    const ids = this.threads.filter((t) => !t.inFile).map((t) => t.anchor.paraId)
+    return ids.every((id) => there.has(id)) ? ids : null
+  }
+
   /** The saved document with the threads written in. */
   async write(editor: Editor, bytes: Uint8Array) {
     await this.loading
