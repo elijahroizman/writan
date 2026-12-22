@@ -97,9 +97,10 @@ function deleted(bytes, indices, then = () => {}) {
     pdfium.FPDFPage_Delete(doc, i)
   }
   const restored = then(doc, opened, removed) ?? new Map()
+  const current = pageNums(doc)
   const raw = save(doc)
   close()
-  const out = pagesRemoved(raw.slice(), { removed, restored, opened })
+  const out = pagesRemoved(raw.slice(), { removed, restored, opened, current })
   return { raw: raw.subarray(0, compact(raw)), out: out.subarray(0, compact(out)) }
 }
 
@@ -203,5 +204,5 @@ test('nothing changes without deleted or moved pages', () => {
   const raw = save(doc)
   const opened = pageNums(doc)
   close()
-  assert.equal(pagesRemoved(raw, { removed: new Map(), restored: new Map(), opened }), raw)
+  assert.equal(pagesRemoved(raw, { removed: new Map(), restored: new Map(), opened, current: opened }), raw)
 })
