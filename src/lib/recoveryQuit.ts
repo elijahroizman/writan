@@ -1,24 +1,8 @@
-// What crash recovery (lib/recovery.ts) does when Writan quits or restarts, or the window reloads. Apart, since starting up doesn't need it.
+// What crash recovery (lib/recovery.ts) does when Writan quits or restarts. Apart, since starting up doesn't need it.
 
 import { getEditor, useWorkspace } from '../state/workspace'
-import { cancel, cancelCompact, compactTimers, dropHolds, dropKeys, enqueue, forceFullSnapshot, inFlightTabs, keep, onServer, opLogStart, quitting, rescheduleAfterFlight, revisions, schedule, settled, stopped, store, stored, storedMeta, timers, unadoptedOldIds, walRangeFor, walState, withStore, withWal } from './recovery'
+import { cancel, cancelCompact, compactTimers, dropHolds, dropKeys, enqueue, flushRecovery, forceFullSnapshot, inFlightTabs, keep, onServer, opLogStart, quitting, rescheduleAfterFlight, revisions, schedule, stopped, stored, storedMeta, timers, unadoptedOldIds, walRangeFor, walState, withStore, withWal } from './recovery'
 import { isServerPath } from './remote'
-
-/** Copies the changes still waiting for their timer now, before the window reloads. */
-export async function flushRecovery(): Promise<void> {
-  // A copy already under way schedules another when it ends, so go round until nothing waits, for
-  // a few seconds at most: the app reloads a page that takes longer.
-  const by = Date.now() + 4000
-  while ((timers.size || inFlightTabs.size) && Date.now() < by) {
-    const pending = [...timers.entries()]
-    for (const [, { timer }] of pending) window.clearTimeout(timer)
-    await Promise.all(pending.map(([id, { asRecovered }]) => store(id, asRecovered)))
-    // A busy editor puts its copy off: give it a moment, and the page its input, before trying again.
-    if (timers.size || inFlightTabs.size) await new Promise((resolve) => setTimeout(resolve, 50))
-  }
-  // Writes and deletions already queued.
-  await settled()
-}
 
 /**
  * Before a restart that should come back where it was (installing an update): copy every unsaved
@@ -48,15 +32,16 @@ export async function discardRecovery(kept: string[] = []): Promise<void> {
   for (const id of [...timers.keys()]) cancel(id)
   for (const id of [...compactTimers.keys()]) cancelCompact(id)
   rescheduleAfterFlight.clear()
-  // One under way has to be among what's deleted.
+  // One under way has to be among what's deleted, also for a tab that's closed by now.
+  const underWay = [...inFlightTabs].filter((id) => !kept.includes(id))
   for (const by = Date.now() + 4000; inFlightTabs.size && Date.now() < by; ) await new Promise((resolve) => setTimeout(resolve, 20))
   forceFullSnapshot.clear()
   for (const id of kept) keep(id)
   const gone = new Set([...onServer.keys(), ...opLogStart.keys()])
   const { tabs } = useWorkspace.getState()
   // A write that hasn't come through by now isn't in `stored`, but its tab is here.
-  const ids = [...new Set([...stored, ...walState.keys(), ...unadoptedOldIds.keys(), ...unadoptedOldIds.values(), ...tabs.flatMap((t) => (kept.includes(t.id) ? [] : t.id))])]
-  const servers = ids.filter((id) => onServer.has(id) || isServerPath(tabs.find((t) => t.id === id)?.path))
+  const ids = [...new Set([...underWay, ...stored, ...walState.keys(), ...unadoptedOldIds.keys(), ...unadoptedOldIds.values(), ...tabs.flatMap((t) => (kept.includes(t.id) ? [] : t.id))])]
+  const servers = ids.filter((id) => onServer.has(id) || underWay.includes(id) || isServerPath(tabs.find((t) => t.id === id)?.path))
   onServer.clear()
   opLogStart.clear()
   stored.clear()

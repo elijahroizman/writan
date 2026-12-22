@@ -345,6 +345,11 @@ const content = async (path) => {
   }, at(path)), 'base64')
   return isZip(bytes) ? (await (await JSZip.loadAsync(bytes)).file('word/document.xml').async('string')).replace(/<[^>]+>/g, '') : bytes.toString()
 }
+/** The text in the server's copy of an Office file. */
+const storedText = async (path) => {
+  const zip = await JSZip.loadAsync(server.files.get(path))
+  return (await Promise.all(Object.values(zip.files).filter((f) => f.name.endsWith('.xml')).map((f) => f.async('string')))).join('').replace(/<[^>]+>/g, '')
+}
 const times = (text, word) => text.split(word).length - 1
 
 const latin = (s) => Buffer.from(s, 'latin1')
@@ -473,7 +478,7 @@ const kinds = [
   { name: 'Word', path: DOCX, bytes: docx, type: typeDocx },
 ]
 /** About keys, and edits that are saved, moved or discarded while they're being stored. server-unsaved-races.mjs runs these, since all together would take longer than a browser test may in CI. */
-const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'pdf', 'part', 'elsewhere']
+const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'pdf', 'part', 'elsewhere', 'reload']
 /** Runs the parts named on the command line, or all but those. */
 const wanted = process.argv.includes('--races') ? RACES : process.argv.slice(2)
 async function part(name, run) {
@@ -813,9 +818,21 @@ try {
       await page.waitForTimeout(2500)
       s = await stored()
       check(`${name}, part of the edits: nor does typing change that`, server.files.get(path) === original && s.ops.length === 2)
+      const slow = gate('write_file')
       await save()
-      await storedUntil((s) => !s.docs.length && !s.ops.length && !s.keys, 'saving it clears the log')
+      await slow.reached
       check(`${name}, part of the edits: until the person saves it`, server.files.get(path) !== original)
+      const saved = sha(server.files.get(path))
+      await type('THIRDEDIT ')
+      await page.waitForTimeout(1500)
+      slow.open()
+      // Autosave would soon clear it.
+      const next = gate('write_file')
+      s = await storedUntil((s) => s.docs[0]?.base === saved && s.edits.includes('THIR'), 'what was typed during the save is kept, on what was saved').catch(() => null)
+      check(`${name}, part of the edits: what’s typed while that save is under way is kept`, !!s, s ? '' : JSON.stringify(await stored().then((s) => [s.docs, s.ops, s.edits.slice(0, 600)])) + saved)
+      next.open()
+      for (const until = Date.now() + 10_000; !(await storedText(path)).includes('THIRDEDIT') && Date.now() < until; ) await page.waitForTimeout(100)
+      check(`${name}, part of the edits: and autosaved again`, (await storedText(path)).includes('THIRDEDIT'))
       await page.evaluate(() => sessionStorage.removeItem('autosave'))
       await crash()
       await clean()
@@ -870,26 +887,43 @@ try {
 
   await part('discard', async () => {
     // Quitting without them while they're being stored for the first time, for a moment or for longer than Writan waits.
-    for (const [how, held] of [['', 300], [', slowly,', 5500]]) {
+    for (const [how, held, closed] of [['', 300], [', slowly,', 5500], [', slowly, in a tab closed before that,', 5500, true]]) {
     await clean()
     await openFile(MD)
     const lock = await lockRows()
     await typeMd('LOSTEDIT ')
     for (const until = Date.now() + 5000; !laptop.keys.size && Date.now() < until; ) await page.waitForTimeout(50)
     await page.waitForTimeout(300)
-    await page.evaluate(() => window.__fake.emit('menu', 'quit'))
+    if (closed) await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
+    else await page.evaluate(() => window.__fake.emit('menu', 'quit'))
     await dialog().waitFor()
     await dialog().getByRole('button', { name: /Don.t Save/ }).click()
+    if (closed) {
+      await page.waitForFunction(() => !window.__workspace.useWorkspace.getState().tabs.length)
+      await page.evaluate(() => window.__fake.emit('menu', 'quit'))
+    }
     await page.waitForTimeout(held)
     await lock.open()
     await page.waitForFunction(() => window.__remote.quit === 1)
     await page.waitForTimeout(500)
     const s = await stored()
     check(`edits discarded while they were${how} being stored are gone`, !s.docs.length && !s.ops.length && !s.keys, JSON.stringify([s.docs, s.ops, s.keys]))
-    await crash(MD)
-    await ready(MD)
+    await crash()
+    await openFile(MD)
     check('and don’t come back', !(await tab(MD)).dirty && !(await content(MD)).includes('LOSTEDIT'))
     }
+  })
+
+  await part('reload', async () => {
+    // The app's own files have just changed: what isn't loaded by now can't be.
+    await openFile(MD)
+    await page.route(/recoveryQuit/, (r) => r.abort())
+    await typeMd('KEYEDIT ')
+    await Promise.all([page.waitForEvent('load'), page.evaluate(() => window.__fake.emit('frontend-reload', null))])
+    await page.unroute(/recoveryQuit/)
+    await page.waitForFunction((p) => window.__workspace?.useWorkspace.getState().tabs.some((t) => t.path === p && t.dirty), at(MD), { timeout: 8000 }).catch(() => {})
+    await ready(MD)
+    check('a reload keeps the last edits without loading anything', (await content(MD)).includes('KEYEDIT'))
   })
 
   await part('stuck', async () => {

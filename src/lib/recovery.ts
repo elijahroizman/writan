@@ -159,9 +159,6 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 /** Store operations run one at a time, in the order they were asked for. */
 let queue: Promise<unknown> = Promise.resolve()
 
-/** Resolves once every write and deletion asked for so far is through. */
-export const settled = () => queue
-
 /** Fire-and-forget enqueue (logs and absorbs errors). */
 export function enqueue(op: () => Promise<unknown>): Promise<void> {
   const next = queue.then(op).catch((err) => console.warn('Crash recovery:', err))
@@ -421,7 +418,7 @@ async function compact(tabId: string) {
   }
 }
 
-export async function store(tabId: string, asRecovered = false) {
+async function store(tabId: string, asRecovered = false) {
   timers.delete(tabId)
   if (stopped()) return
   if (inFlightTabs.has(tabId)) {
@@ -766,6 +763,12 @@ export function startRecovery(): () => void {
     }
     for (const old of before.tabs) {
       const tab = byId.get(old.id)
+      // Saved by hand, and typed in meanwhile: from here on it's kept and autosaved like any other.
+      if (old.recovered === 'part' && tab?.dirty && tab.recovered !== 'part') {
+        forceFullSnapshot.add(tab.id)
+        schedule(tab.id)
+        autosaveHooks.edited(tab.id)
+      }
       // A Save As that left changes unsaved moved the document: keep the copy's name and place current.
       if (tab?.dirty && stored.has(tab.id) && (tab.path !== old.path || tab.title !== old.title)) schedule(tab.id)
     }
@@ -785,4 +788,21 @@ export function startRecovery(): () => void {
     recoveryHooks.keep = () => {}
     recoveryHooks.online = () => {}
   }
+}
+
+/** Copies the changes still waiting for their timer now, before the window reloads. Here since
+ * what's loaded already is there also when the app's files have just changed (lib/frontend.ts). */
+export async function flushRecovery(): Promise<void> {
+  // A copy already under way schedules another when it ends, so go round until nothing waits, for
+  // a few seconds at most: the app reloads a page that takes longer.
+  const by = Date.now() + 4000
+  while ((timers.size || inFlightTabs.size) && Date.now() < by) {
+    const pending = [...timers.entries()]
+    for (const [, { timer }] of pending) window.clearTimeout(timer)
+    await Promise.all(pending.map(([id, { asRecovered }]) => store(id, asRecovered)))
+    // A busy editor puts its copy off: give it a moment, and the page its input, before trying again.
+    if (timers.size || inFlightTabs.size) await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+  // Writes and deletions already queued.
+  await queue
 }
