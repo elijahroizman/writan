@@ -6854,6 +6854,7 @@ dependencies = [
  "base64 0.23.1",
  "block2",
  "cairo-rs",
+ "crc32fast",
  "futures-util",
  "getrandom 0.4.4",
  "gtk",
