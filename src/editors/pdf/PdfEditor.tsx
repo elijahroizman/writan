@@ -220,7 +220,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [findAt, setFindAt] = useState<{ key: number; n: number } | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; index: number } | null>(null)
   const [selected, setSelected] = useState<{ key: number; id: string } | null>(null)
-  const [ink, setInk] = useState<{ key: number; strokes: Stroke[]; committing?: boolean } | null>(null)
+  const [ink, setInk] = useState<{ key: number; strokes: Stroke[]; /** Those before, until the page shows them. */ drying?: Stroke[]; committing?: boolean } | null>(null)
   const [draft, setDraft] = useState<{ key: number; x: number; y: number } | null>(null)
   // For autosave's busy(): what's on screen, so updated once React commits it.
   const draftRef = useRef(draft)
@@ -411,7 +411,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       engine.onMissingLetters = (letters) => {
         const some = [...letters]
         void platform.showMessage(
-          `What you typed is saved, but ${some.length > 1 ? 'these letters don’t' : 'this letter doesn’t'} show in the PDF. ${platform.isTauri ? 'Install a font that has them, then type the text again.' : 'The Writan app can use the fonts on your computer.'}`,
+          `What you typed is saved, but ${some.length > 1 ? 'these letters don’t' : 'this letter doesn’t'} show in the PDF. ${platform.isTauri ? 'Install a font that has them, then delete the text and type it again.' : 'The Writan app can use the fonts on your computer.'}`,
           `Writan has no font for “${some.slice(0, 12).join('')}${some.length > 12 ? '…' : ''}”`,
         )
       }
@@ -903,15 +903,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       opacity: 1,
     } as PdfAnnotationObject).then(async () => {
       await afterRender(session.key)
-      setInk((cur) => (cur === null || cur.committing ? null : cur))
+      setInk((cur) => (cur === null || cur.committing ? null : { ...cur, drying: undefined }))
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inkColor, inkThickness])
 
   const addStroke = (key: number, stroke: Stroke) => {
     if (inkRef.current && inkRef.current.key !== key) commitInk()
-    const session = inkRef.current && inkRef.current.key === key && !inkRef.current.committing ? inkRef.current : { key, strokes: [] }
-    const next = { key, strokes: [...session.strokes, stroke] }
+    const last = inkRef.current?.key === key ? inkRef.current : { key, strokes: [] }
+    const session = last.committing ? { key, strokes: [], drying: [...(last.drying ?? []), ...last.strokes] } : last
+    const next = { ...session, strokes: [...session.strokes, stroke] }
     inkRef.current = next
     setInk(next)
     window.clearTimeout(inkTimer.current)
@@ -1569,7 +1570,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           hits={hits}
           currentHit={hits && currentMatch && currentMatch[0] === index ? currentMatch[1] : -1}
           selection={selection}
-          pendingInk={ink?.key === p.key ? ink.strokes : EMPTY_STROKES}
+          pendingInk={ink?.key !== p.key ? EMPTY_STROKES : ink.drying ? [...ink.drying, ...ink.strokes] : ink.strokes}
           tool={tool}
           selectedId={selected?.key === p.key ? selected.id : null}
           inkColor={inkColor}

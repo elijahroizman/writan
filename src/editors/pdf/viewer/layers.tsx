@@ -328,6 +328,11 @@ function FormField({
   const text = useRef<HTMLInputElement & HTMLTextAreaElement>(null)
   /** What the field showed when it was clicked. */
   const atFocus = useRef('')
+  /** The answer given here that the page hasn't been read with yet. */
+  const sent = useRef<string | null>(null)
+  useEffect(() => {
+    sent.current = null
+  }, [annot])
   const nativeSpelling = useFieldSpelling(text, () => !f.password)
   // Once typed in, a field keeps its text whatever `defaultValue` says: show an answer given on another page.
   useEffect(() => {
@@ -410,13 +415,17 @@ function FormField({
       setFocused(false)
       const { value } = e.currentTarget
       // Left as it was: an answer given on another page meanwhile stays.
-      if (value === atFocus.current) e.currentTarget.value = f.value
-      else if (value !== f.value) onChange({ text: value })
+      const now = sent.current ?? f.value
+      if (value === atFocus.current) e.currentTarget.value = now
+      else if (value !== now) {
+        sent.current = value
+        onChange({ text: value })
+      }
     },
     onKeyDown: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
       if (e.key === 'Enter' && !f.multiline) e.currentTarget.blur()
       if (e.key === 'Escape') {
-        e.currentTarget.value = f.value
+        e.currentTarget.value = sent.current ?? f.value
         e.currentTarget.blur()
       }
     },

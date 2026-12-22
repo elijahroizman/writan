@@ -21,7 +21,7 @@ import { ALIAS, dropXfa, joinFields, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
-import { scanFonts, unreadable, type FontScan } from './fontScan'
+import { fontKey, scanFonts, unreadable, type FontScan } from './fontScan'
 import { byCode, glyphFonts, joinedSides, lastSection, otherFonts, withFonts, withoutFonts, type Placed, type Undo } from './otherScripts'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
@@ -384,8 +384,8 @@ function findBlanks(key: number, pc: PageCtx) {
     if (!font) continue
     let about = outside.get(font)
     if (!about) {
-      const name = fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len)).replace(/^[A-Z]{6}\+/, '')
-      outside.set(font, (about = { outside: mod.FPDFFont_GetIsEmbedded(font) === 0 && !/symbol|dingbats/i.test(name), unknown: unknownFonts.has(name) }))
+      const name = fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len))
+      outside.set(font, (about = { outside: mod.FPDFFont_GetIsEmbedded(font) === 0 && !/symbol|dingbats/i.test(name), unknown: unknownFonts.has(fontKey(name)) }))
     }
     if (about.outside && (unmapped ? about.unknown : !hasCharacter(code))) found.add(unmapped ? '\ufffd' : char)
   }
@@ -2715,16 +2715,16 @@ async function restoreAnnotation(token: number) {
 }
 
 /** What a form field holds, to tell whether an edit changed it: its value, and which of its buttons or options is picked. And its object number, and in how many places PDFium's form knows it shows. */
-function fieldState(key: number, id: string): { state: string; field: number; places: number } {
+function fieldState(key: number, id: string): { state: string; value: string; field: number; places: number } {
   const pc = ctx().acquirePage(indexOf(key))
   const annot = internals.getAnnotationByName(pc.pagePtr, id)
   try {
-    if (!annot) return { state: '', field: 0, places: 0 }
+    if (!annot) return { state: '', value: '', field: 0, places: 0 }
     return pc.withFormHandle((form) => {
       const picked = [mod.FPDFAnnot_IsChecked(form, annot)]
       for (let i = mod.FPDFAnnot_GetOptionCount(form, annot) - 1; i >= 0; i--) picked.push(mod.FPDFAnnot_IsOptionSelected(form, annot, i))
-      const state = `${picked.map(Number)} ${wide((buf, len) => mod.EPDFAnnot_GetFormFieldRawValue(form, annot, buf, len))}`
-      return { state, field: mod.EPDFAnnot_GetFormFieldObjectNumber(form, annot), places: mod.FPDFAnnot_GetFormControlCount(form, annot) }
+      const value = wide((buf, len) => mod.EPDFAnnot_GetFormFieldRawValue(form, annot, buf, len))
+      return { state: `${picked.map(Number)} ${value}`, value, field: mod.EPDFAnnot_GetFormFieldObjectNumber(form, annot), places: mod.FPDFAnnot_GetFormControlCount(form, annot) }
     })
   } finally {
     if (annot) mod.FPDFPage_CloseAnnot(annot)
@@ -2800,7 +2800,7 @@ async function setField(key: number, annot: PdfAnnotationObject, value: { text: 
   // PDFium draws the button again even when it's already so, over the form's own drawing.
   if ('checked' in value && before.state.startsWith(value.checked ? '1' : '0')) return false
   // Nor is an answer it already has put in again: that would clear the drawing Writan made of it.
-  if ('text' in value && value.text === fieldValue(key, annot.id)) return false
+  if ('text' in value && value.text === before.value) return false
   const others = insertedPagesOf(key, annot.id)
   fillingForm = true
   try {

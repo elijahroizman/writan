@@ -18,6 +18,9 @@ interface Ref {
 }
 type Dict = Map<string, Value>
 
+/** A font's name to compare with another reader's: without a subset's tag, and only its ASCII, since readers take other bytes differently. */
+export const fontKey = (name: string) => name.replace(/^[A-Z]{6}\+/, '').replace(/[^\x21-\x7e]/g, '')
+
 const isDict = (v: Value | undefined): v is Dict => v instanceof Map
 const isRef = (v: Value | undefined): v is Ref => typeof v === 'object' && v !== null && 'r' in v
 const isStr = (v: Value | undefined): v is Str => typeof v === 'object' && v !== null && 's' in v
@@ -605,7 +608,7 @@ export interface FontScan {
   wants: FontWant[]
   /** Whether a font that isn't in the file has letters in other scripts, such as Arabic (otherScripts.ts). */
   others: boolean
-  /** Names of fonts that aren't in the file and don't say what their codes stand for, so nobody can tell what they show. */
+  /** Names (fontKey) of fonts that aren't in the file and don't say what their codes stand for, so nobody can tell what they show. */
   unknown: Set<string>
   /** Whether some of the file couldn't be read, so there may be more. */
   unread: boolean
@@ -655,7 +658,12 @@ export async function scanFonts(b: Uint8Array, inflate: Inflate, password = ''):
       if (charset !== undefined) return want(charset)
       // An identity encoding: what its text is, its ToUnicode says.
       const cmap = await pdf.stream(dict.get('ToUnicode'))
-      if (!cmap) unknown.add(name)
+      if (!cmap) {
+        // PDFium calls it by the name of the font under it, which can differ: Foo-Identity-H and Foo.
+        const under = await pdf.get(cid.get('BaseFont'))
+        unknown.add(fontKey(typeof under === 'string' ? under.slice(1) : name))
+        unknown.add(fontKey(name))
+      }
       const letters = cmap ? unicodeOf(cmap) : ''
       if (OTHER_SCRIPTS.test(letters)) others = true
       else if (EAST_ASIAN.test(letters)) want(eastAsianScript(letters, name), name)
