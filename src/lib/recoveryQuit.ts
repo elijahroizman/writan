@@ -18,7 +18,7 @@ export async function keepUnsaved(): Promise<string[]> {
   await flushRecovery()
   return useWorkspace
     .getState()
-    .tabs.filter((t) => t.dirty && !(stored.has(t.id) && !timers.has(t.id) && !inFlightTabs.has(t.id) && !forceFullSnapshot.has(t.id) && t.recovered !== 'part'))
+    .tabs.filter((t) => t.dirty && !((!getEditor(t.id)?.busy?.() || getEditor(t.id)?.openEntry) && stored.has(t.id) && !timers.has(t.id) && !inFlightTabs.has(t.id) && !forceFullSnapshot.has(t.id) && t.recovered !== 'part'))
     .map((t) => t.id)
 }
 
