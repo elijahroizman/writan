@@ -1531,6 +1531,42 @@ fn imported_deck() -> Vec<u8> {
     pkg.to_bytes().unwrap()
 }
 
+#[test]
+fn text_runs_in_columns_and_is_edited_there() {
+    use office_core::opc::Package;
+    let mut pkg = Package::read(&deck(&[&["one\ntwo\nthree\nfour\nfive"]])).unwrap();
+    let part = "ppt/slides/slide1.xml";
+    let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+    assert!(xml.contains("<a:bodyPr"));
+    for rtl in [false, true] {
+        // The box is 576 by 96 px, so each column is (576 - 2 * 9.6 - 24) / 2 wide, and two lines of 28.8 fit.
+        let columns = format!(r#"<a:bodyPr numCol="2" spcCol="228600" rtlCol="{}""#, rtl as u8);
+        pkg.replace(part, xml.replace("<a:bodyPr", &columns).into_bytes()).unwrap();
+        let mut v = SlidesView::open(&pkg.to_bytes().unwrap()).unwrap();
+        let mut host = FixedMeasurer::default();
+        let items = v.paint(&mut host, 0).items;
+        let Some(Item::Group { items, x: gx, y: gy, .. }) = items.iter().find(|i| matches!(i, Item::Group { .. })) else { panic!() };
+        let at: Vec<(&str, f64, f64)> =
+            items.iter().filter_map(|i| if let Item::Text { text, x, y, .. } = i { Some((text.as_str(), *x, *y)) } else { None }).collect();
+        let (first, second) = if rtl { (300.0, 9.6) } else { (9.6, 300.0) };
+        let lefts: Vec<f64> = at.iter().map(|t| t.1).collect();
+        let rows = at.iter().take_while(|t| t.1 == first).count();
+        assert!(rows > 1 && rows < 5, "{at:?}");
+        assert_eq!(lefts[rows..], vec![second; 5 - rows], "{at:?}");
+        assert_eq!(at[0].2, at[rows].2, "both columns start at the top");
+        // A click on the second column's first line puts the caret there.
+        v.begin_edit(&mut host, 2, Some((gx + second + 1.0, gy + at[rows].2 - 4.0)));
+        let caret = v.text_overlay(&mut host).unwrap().caret.unwrap();
+        assert_eq!(caret.0, second);
+        assert!(caret.1 < at[rows].2 && caret.1 + caret.2 > at[rows].2 - 1.0, "{caret:?} {at:?}");
+        // Everything picked is a rectangle for each line, in its column.
+        v.select_all_text();
+        let rects = v.text_overlay(&mut host).unwrap().rects;
+        assert_eq!(rects.iter().filter(|r| r.0 == first).count(), rows, "{rects:?}");
+        assert_eq!(rects.len(), 5);
+    }
+}
+
 fn slide_xml(bytes: &[u8], index: usize) -> String {
     let v = SlidesView::open(bytes).unwrap();
     let part = v.slides()[index].part.clone().unwrap();

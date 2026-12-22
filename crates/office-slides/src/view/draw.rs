@@ -14,7 +14,7 @@ use office_engine::pos::Path;
 
 use super::art::{Art, ArtSet};
 use super::table_style::{self, TableStyles};
-use super::text::{self, emu_px, Body, Cascade, Paint};
+use super::text::{self, emu_px, Body, Cascade, Paint, TextFlow};
 
 /// A frame's box on the slide, in pixels.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
@@ -408,7 +408,7 @@ impl Drawer<'_, '_, '_> {
         body: &office_core::model::TextBody,
         b: &Boxed,
         look: &Look,
-    ) -> (f64, f64, Body, FlowLayout) {
+    ) -> (f64, f64, Body, TextFlow) {
         let sctx = SlideCtx::new(self.doc, self.art, slide);
         let c = text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f);
         self.text_flow_with_rect(&sctx, f, body, b, look, &c, None)
@@ -424,7 +424,7 @@ impl Drawer<'_, '_, '_> {
         look: &Look,
         c: &Cascade<'_>,
         rect: Option<(f64, f64, f64, f64)>,
-    ) -> (f64, f64, Body, FlowLayout) {
+    ) -> (f64, f64, Body, TextFlow) {
         let settings = c.body();
         let resolved = crate::resolve_with_templates(self.doc, sctx.tpl_layout, sctx.tpl_master, f).paragraphs;
         let (l, t, rr, bb) = rect.unwrap_or_else(|| self.text_rect(f, b));
@@ -445,9 +445,10 @@ impl Drawer<'_, '_, '_> {
             caret,
         );
         let room = bh - settings.insets[1] - settings.insets[3];
+        let flow = TextFlow::new(flow, &settings, width, room);
         let dy = match settings.anchor {
-            1 => (room - flow.height) / 2.0,
-            2 => room - flow.height,
+            1 => (room - flow.height()) / 2.0,
+            2 => room - flow.height(),
             _ => 0.0,
         };
         (l + settings.insets[0], t + settings.insets[1] + dy, settings, flow)
@@ -470,18 +471,20 @@ impl Drawer<'_, '_, '_> {
         let links = |_: &Path, _: u32| None;
         if sctx.animated_text.contains(&f.id) {
             // Each paragraph in a group of its own, for the slideshow to build one at a time.
-            for (i, block) in flow.blocks.iter().enumerate() {
+            for (i, block) in flow.flow.blocks.iter().enumerate() {
                 let office_engine::flow::BlockBox::Para(p) = block else { continue };
                 let h = p.layout.lines.last().map_or(0.0, |l| l.top + l.height);
                 let mut lines = Vec::new();
-                display::paint_para(
-                    self.ctx,
-                    p,
-                    x,
-                    -p.y,
-                    (f64::MIN, f64::MAX),
-                    &mut Sink { objects: &mut NoObjects, links: &links, out: &mut lines },
-                );
+                for &(from, to, left) in &flow.columns {
+                    display::paint_para(
+                        self.ctx,
+                        p,
+                        x + left,
+                        -p.y - from.max(0.0),
+                        (from, to),
+                        &mut Sink { objects: &mut NoObjects, links: &links, out: &mut lines },
+                    );
+                }
                 items.push(Item::Group {
                     x: 0.0,
                     y: r(y + p.y),
@@ -496,14 +499,16 @@ impl Drawer<'_, '_, '_> {
                 });
             }
         } else {
-            display::paint_flow(
-                self.ctx,
-                &flow,
-                x,
-                y,
-                (f64::MIN, f64::MAX),
-                &mut Sink { objects: &mut NoObjects, links: &links, out: &mut items },
-            );
+            for &(from, to, left) in &flow.columns {
+                display::paint_flow(
+                    self.ctx,
+                    &flow.flow,
+                    x + left,
+                    y - from.max(0.0),
+                    (from, to),
+                    &mut Sink { objects: &mut NoObjects, links: &links, out: &mut items },
+                );
+            }
         }
         if settings.vertical != 0 {
             let (w, h) = (b.h, b.w);
