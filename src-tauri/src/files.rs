@@ -222,6 +222,16 @@ pub fn path_info(path: String) -> Result<PathInfo, String> {
     Ok(info_of(&path))
 }
 
+/// Whether two paths lead to one file on this computer: through a link, a hard link, or another
+/// way of writing the name. Files on another computer, and paths that don't lead to a file, don't.
+#[tauri::command(async)]
+pub fn same_file(a: String, b: String) -> bool {
+    if crate::remote::split(&a).is_some() || crate::remote::split(&b).is_some() {
+        return false;
+    }
+    same_file::is_same_file(&a, &b).unwrap_or(false)
+}
+
 /// A folder's contents for the folder sidebar: subfolders first, then files, each by name
 /// (natural order, ignoring case). Hidden files are left out.
 #[tauri::command]
@@ -292,6 +302,32 @@ mod tests {
             "/Users/e/Résumé.docx"
         );
         assert_eq!(percent_decode("plain").unwrap(), "plain");
+    }
+
+    #[test]
+    fn same_file_sees_through_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        fs::write(path("signed.pdf"), b"one").unwrap();
+        fs::write(path("other.pdf"), b"one").unwrap();
+        assert!(same_file(path("signed.pdf"), path("signed.pdf")));
+        // The same bytes don't make the same file.
+        assert!(!same_file(path("signed.pdf"), path("other.pdf")));
+        assert!(!same_file(path("signed.pdf"), path("missing.pdf")));
+        assert!(!same_file(
+            "remote:pc:/a.pdf".into(),
+            "remote:pc:/a.pdf".into()
+        ));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(path("signed.pdf"), path("link.pdf")).unwrap();
+            fs::hard_link(path("signed.pdf"), path("hard.pdf")).unwrap();
+            assert!(same_file(path("link.pdf"), path("signed.pdf")));
+            assert!(same_file(path("hard.pdf"), path("signed.pdf")));
+            // Changed by another app since: still the same file.
+            fs::write(path("signed.pdf"), b"two").unwrap();
+            assert!(same_file(path("link.pdf"), path("signed.pdf")));
+        }
     }
 
     #[test]

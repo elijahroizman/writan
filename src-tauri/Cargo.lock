@@ -6896,6 +6896,7 @@ dependencies = [
  "objc2-web-kit",
  "png",
  "proptest",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",
