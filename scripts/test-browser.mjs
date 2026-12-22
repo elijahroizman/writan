@@ -109,6 +109,7 @@ const all = [
   'tests/stress/ui/edit-picture.mjs',
   'tests/stress/ui/recovery-oplog.mjs',
   'tests/stress/ui/pdf-form-summary.mjs',
+  'tests/stress/ui/pdf-form-save.mjs',
   'tests/stress/ui/pdf-recovery-wal.mjs',
   'tests/stress/ui/updater.mjs',
 ]

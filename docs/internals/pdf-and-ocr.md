@@ -20,6 +20,10 @@ The Form section counts fillable fields: text, check box, radio button, combo an
 
 PDFium writes a picture again for each stamp that shows it, and keeps objects nothing uses any more, such as drawings an edit replaced and what a deleted page drew. `compact` (`src/editors/pdf/engine/compact.ts`) takes both out of each saved, extracted and flattened file, in the same buffer. Pictures count as the same only when their bytes, settings and masks all match. In an encrypted file they're compared in a decrypted copy, made only when pictures or pages were added since it was opened and two pictures have the same size and settings. A file PDFium didn't lay out as expected is saved as PDFium wrote it, and so is one with a certificate signature whose byte range still fits. An unchanged document never gets this far: the editor saves its original bytes. `tests/properties/pdf-compact.test.mjs` checks this.
 
+## Drawings PDFium makes
+
+To show a page, PDFium draws each form field and mark that has no drawing (`/AP`) of its own, into the open document. The worker notes which annotations have none before a page is first used (`watchPages` in `src/editors/pdf/engine/worker.ts`), and `dropMadeDrawings` takes the made ones out again before a save, an extraction, or a page is copied or deleted. A field that was filled in, and a mark that was changed, keep theirs. Flattening draws the answers that have no drawing. `tests/stress/ui/pdf-form-save.mjs` checks this.
+
 ## PDF crash recovery
 
 The editor stores annotation, form and page edits in a write-ahead log. When a PDF opens, the editor replays the log in order after any password prompt. If an edit fails, the editor keeps the changes it already applied and warns the user before it clears the pending edits from the tab.
