@@ -698,11 +698,15 @@ fn a_box_is_edited_and_moved_together() {
     assert_eq!(saved(&mut room.views[0], "word/header1.xml"), saved(&mut room.views[1], "word/header1.xml"));
     // Two people put a picture in boxes at once: each keeps the one it is.
     room.views[0].exit_header_footer();
+    click_text(&mut room.views[1], &mut host, "Boxed");
+    room.views[1].move_caret(&mut host, Move::DocEnd, false);
+    room.views[1].enter();
+    room.sync();
+    click_text(&mut room.views[0], &mut host, "Boxed");
     for (i, byte) in [(0, 11), (1, 22)] {
-        click_text(&mut room.views[i], &mut host, "Boxed");
         room.views[i].insert_image(vec![byte], "image/png", 10.0, 10.0);
-        room.sync();
     }
+    room.sync();
     let parts: Vec<Vec<Vec<u8>>> = (0..2)
         .map(|i| {
             let pkg = office_core::opc::Package::read(&room.views[i].save().unwrap()).unwrap();
@@ -719,10 +723,16 @@ fn a_box_is_edited_and_moved_together() {
         .collect();
     assert_eq!(parts[0], [[11], [22]]);
     assert_eq!(parts[0], parts[1]);
-    // Moved by one and typed in by the other at once: both count, or neither's is half there.
-    room.views[0].leave_box(false);
-    click_text(&mut room.views[1], &mut host, "Boxed");
-    room.views[1].insert_text("z");
+    // One moves the box as the other types in it, and someone types elsewhere: all of it counts.
+    room.views[0].leave_box(true);
+    let (page, was) = frame(&mut room.views[0], &mut host).unwrap();
+    room.views[1].insert_text("typed meanwhile");
+    room.views[0].place_drawing(&mut host, page, (was.0 + 30.0, was.1), (was.2, was.3));
+    room.sync();
+    assert!(body(&mut room.views[0]).contains("typed meanwhile"));
+    assert_eq!(frame(&mut room.views[1], &mut host), None);
+    room.views[1].leave_box(true);
+    assert!((frame(&mut room.views[1], &mut host).unwrap().1 .0 - was.0 - 30.0).abs() < 0.6);
     room.views[0].set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
     room.views[0].insert_text("top ");
     room.sync();

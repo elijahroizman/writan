@@ -456,7 +456,7 @@ impl WordView {
         }
         self.history.seal();
         self.begin_group();
-        if sized.is_none() {
+        if sized.is_none() && down {
             if let Some(to) = self.anchor_there(host, &id, page != was, (page, x, y)) {
                 id = self.anchor_at(id, &to);
             }

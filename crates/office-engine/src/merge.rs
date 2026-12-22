@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use office_core::model::{Inline, Origin, Paragraph, Run};
-use office_core::xml::ns;
+use office_core::xml::{ns, Element, Node};
 use serde::Serialize;
 
 /// An origin's markup, for comparing, without the Word paragraph ids each copy may give at a
@@ -294,6 +294,9 @@ pub fn shares_text(was: &Paragraph, now: &Paragraph) -> bool {
 /// that overlap don't merge. Paragraph formatting merges as a whole, its markup (a Word list,
 /// say) too.
 pub fn paragraph(base: &Paragraph, ours: &Paragraph, theirs: &Paragraph) -> Option<Paragraph> {
+    if let Some([base, ours, theirs]) = markup_merged([base, ours, theirs]) {
+        return paragraph(&base, &ours, &theirs);
+    }
     let props = pick(&base.props, &ours.props, &theirs.props, false)?;
     let mark = pick(&base.mark, &ours.mark, &theirs.mark, false)?;
     let (bo, oo, to) = (origin_text(&base.origin), origin_text(&ours.origin), origin_text(&theirs.origin));
@@ -335,6 +338,77 @@ pub fn paragraph(base: &Paragraph, ours: &Paragraph, theirs: &Paragraph) -> Opti
         build(&out, ours, theirs)
     };
     Some(Paragraph { props, content, mark, origin })
+}
+
+/// The three with each piece of raw markup that changed on both sides as it is with both changes, such as a
+/// text box that one side moved and the other typed in. `None` where there's nothing like that.
+fn markup_merged(all: [&Paragraph; 3]) -> Option<[Paragraph; 3]> {
+    fn raw(p: &Paragraph) -> impl Iterator<Item = (usize, &Element)> {
+        p.content.iter().enumerate().filter_map(|(i, x)| if let Inline::Raw { xml } = x { Some((i, xml)) } else { None })
+    }
+    let count = raw(all[0]).count();
+    if count == 0 || all.iter().any(|p| raw(p).count() != count) {
+        return None;
+    }
+    let mut out: Option<[Paragraph; 3]> = None;
+    for (((i, b), (j, o)), (k, t)) in raw(all[0]).zip(raw(all[1])).zip(raw(all[2])) {
+        if b == o || b == t || o == t {
+            continue;
+        }
+        let Some(merged) = markup(b, o, t) else { continue };
+        let out = out.get_or_insert_with(|| all.map(Clone::clone));
+        for (p, at) in out.iter_mut().zip([i, j, k]) {
+            p.content[at] = Inline::Raw { xml: merged.clone() };
+        }
+    }
+    out
+}
+
+/// Merges two changes to some markup that are in different parts of it.
+fn markup(base: &Element, ours: &Element, theirs: &Element) -> Option<Element> {
+    if theirs == base || theirs == ours {
+        return Some(ours.clone());
+    }
+    if ours == base {
+        return Some(theirs.clone());
+    }
+    if [ours, theirs].iter().any(|e| e.local != base.local || e.ns != base.ns) {
+        return None;
+    }
+    let attrs = if theirs.attrs == base.attrs || theirs.attrs == ours.attrs {
+        ours.attrs.clone()
+    } else if ours.attrs == base.attrs {
+        theirs.attrs.clone()
+    } else {
+        return None;
+    };
+    let (b, o, t) = (&base.children, &ours.children, &theirs.children);
+    let children = if b.len() == o.len() && b.len() == t.len() {
+        let one = |((b, o), t): ((&Node, &Node), &Node)| match (b, o, t) {
+            _ if t == b || t == o => Some(o.clone()),
+            _ if o == b => Some(t.clone()),
+            (Node::Element(b), Node::Element(o), Node::Element(t)) => markup(b, o, t).map(Node::Element),
+            _ => None,
+        };
+        b.iter().zip(o).zip(t).map(one).collect::<Option<Vec<_>>>()?
+    } else {
+        // One put something in, or took it out.
+        let changed = |side: &[Node]| {
+            let prefix = b.iter().zip(side).take_while(|(a, b)| a == b).count();
+            let rest = b.len().min(side.len()) - prefix;
+            let suffix = b.iter().rev().zip(side.iter().rev()).take(rest).take_while(|(a, b)| a == b).count();
+            (prefix, b.len() - suffix, side.len() - suffix)
+        };
+        let ((of, ot, oe), (tf, tt, te)) = (changed(o), changed(t));
+        if ot <= tf {
+            [&o[..oe], &b[ot..tf], &t[tf..]].concat()
+        } else if tt <= of {
+            [&t[..te], &b[tt..of], &o[of..]].concat()
+        } else {
+            return None;
+        }
+    };
+    Some(Element { attrs, children, ..ours.clone() })
 }
 
 /// The inlines for a merged paragraph's atoms. Atoms from one inline go back into one run; a run
@@ -456,6 +530,43 @@ mod tests {
         p2.origin = Origin::new(parse_element(&format!(r#"<w:p xmlns:w="{}"/>"#, ns::W)).unwrap());
         assert_eq!(origin_text(&p1.origin), origin_text(&p2.origin));
         assert!(same(&p1, &p2));
+    }
+
+    #[test]
+    fn a_text_box_merges_part_by_part() {
+        let with = |xml: &str, text: &str| {
+            let mut p = para(text);
+            p.content.push(Inline::Raw { xml: office_core::xml::parse_element(xml).unwrap() });
+            p
+        };
+        let xml = |p: &Paragraph| match &p.content[1] {
+            Inline::Raw { xml } => xml.to_xml_string(),
+            _ => panic!("{p:?}"),
+        };
+        let base = with("<b><at x='1'/><t><p>one</p><p>two</p></t></b>", "a");
+        // Moved and typed in, with text beside it.
+        let merged = paragraph(
+            &base,
+            &with("<b><at x='5'/><t><p>one</p><p>two</p></t></b>", "ab"),
+            &with("<b><at x='1'/><t><p>one!</p><p>two</p></t></b>", "a"),
+        )
+        .unwrap();
+        assert_eq!(
+            (text(&merged).chars().next_back(), xml(&merged)),
+            (text(&merged).chars().next_back(), "<b><at x=\"5\"/><t><p>one!</p><p>two</p></t></b>".into())
+        );
+        assert!(text(&merged).starts_with("ab"));
+        // One adds a paragraph where the other doesn't type, whichever came first.
+        let (more, typed) = (
+            with("<b><at x='1'/><t><p>one</p><p>two</p><p>3</p></t></b>", "a"),
+            with("<b><at x='1'/><t><p>uno</p><p>two</p></t></b>", "a"),
+        );
+        for (o, t) in [(&more, &typed), (&typed, &more)] {
+            assert_eq!(xml(&paragraph(&base, o, t).unwrap()), "<b><at x=\"1\"/><t><p>uno</p><p>two</p><p>3</p></t></b>");
+        }
+        // Not two changes to one thing.
+        assert!(paragraph(&base, &typed, &with("<b><at x='1'/><t><p>ein</p><p>two</p></t></b>", "a")).is_none());
+        assert!(paragraph(&base, &typed, &with("<b/>", "a")).is_none());
     }
 
     #[test]
