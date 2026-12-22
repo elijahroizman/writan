@@ -2,7 +2,6 @@
 // computer the note is on: a `remote:` note's folder is a `remote:` path too (lib/remote.ts).
 
 import { pictureFormat, PICTURE_EXTENSIONS, type PictureFormat } from './images/formats'
-import { pictureSources } from './markdownPictures'
 import * as platform from './platform'
 
 /** Folders in a note's own folder that pictures go in, the first one found first. */
@@ -32,9 +31,9 @@ export function pastedPictures(data: DataTransfer | null): Promise<PastedPicture
  * The folder for a new picture, and how the note's links write it: the one the note's pictures are
  * already in, one with a usual name, or the note's own. Only folders inside the note's own.
  */
-async function pictureFolder(dir: string, markdown: string): Promise<{ path: string; link: string }> {
+async function pictureFolder(dir: string, addresses: string[]): Promise<{ path: string; link: string }> {
   const linked = new Set<string>()
-  for (const src of pictureSources(markdown)) {
+  for (const src of addresses) {
     const folder = src.slice(0, Math.max(0, src.lastIndexOf('/')))
     if (!folder || /^([a-z][\w+.-]*:|\/)|\\/i.test(folder)) continue
     let plain = folder
@@ -63,8 +62,11 @@ function stamp(now: Date): string {
   return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}`
 }
 
-/** Saves a picture for the note at `notePath`, never over another file. Returns its link's address. */
-export async function savePastedPicture(notePath: string, markdown: string, picture: PastedPicture): Promise<string> {
+/**
+ * Saves a picture for the note at `notePath`, whose pictures are at `addresses`, never over another
+ * file. Returns its link's address.
+ */
+export async function savePastedPicture(notePath: string, addresses: string[], picture: PastedPicture): Promise<string> {
   let { bytes } = picture
   let format = pictureFormat(bytes, picture.type)
   if (!KEPT.has(format)) {
@@ -73,7 +75,7 @@ export async function savePastedPicture(notePath: string, markdown: string, pict
     bytes = converted.bytes
     format = converted.type === 'image/png' ? 'png' : 'jpeg'
   }
-  const folder = await pictureFolder(platform.dirname(notePath), markdown)
+  const folder = await pictureFolder(platform.dirname(notePath), addresses)
   const name = `pasted-${stamp(new Date())}`
   for (let n = 1; ; n++) {
     const file = `${name}${n > 1 ? `-${n}` : ''}.${PICTURE_EXTENSIONS[format!][0]}`
