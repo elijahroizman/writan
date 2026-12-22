@@ -9,8 +9,8 @@
 //! a built-in style first used, a new header or footer. They're sent along with the change as
 //! what to do again (`extra`), and doing it again is a no-op where it's been done.
 
-use office_core::model::{Block, Body, Origin, Paragraph};
-use office_core::xml::parse_element;
+use office_core::model::{Block, Body, Inline, Origin, Paragraph};
+use office_core::xml::{ns, parse_element, Element};
 use office_engine::collab::{self, fingerprint, send_content, take_content, Replica, Shared};
 use office_engine::display;
 use office_engine::edit::Splice;
@@ -200,11 +200,40 @@ impl WordView {
     }
 
     pub fn recovery_start(&mut self) {
+        self.recovery_marked = None;
         if self.replica.is_some() {
             self.journal = None;
             return;
         }
         self.journal = Some(collab::Journal::new(&self.doc));
+    }
+
+    /// The page has changed the comments, and writes their markers only into the copies it saves:
+    /// in the paragraphs `ids`, and beside or in place of those the document has. An edit to such
+    /// a paragraph doesn't fit the copy recovery starts from, so it takes a new one.
+    pub fn recovery_marked(&mut self, ids: Vec<String>) {
+        self.recovery_marked = Some(ids);
+    }
+
+    fn changes_marked(&self, steps: &[WStep]) -> bool {
+        fn marked(b: &Block, ids: &[String]) -> bool {
+            // One can be in a link or a tracked change.
+            let comment = |x: &Element| {
+                ["commentRangeStart", "commentRangeEnd", "commentReference"]
+                    .iter()
+                    .any(|m| x.is(ns::W, m) || x.descendant(ns::W, m).is_some())
+            };
+            match b {
+                Block::Paragraph(p) => {
+                    para_id(p).is_some_and(|id| ids.iter().any(|x| x == id))
+                        || p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if comment(xml)))
+                }
+                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).any(|b| marked(b, ids)),
+                Block::Raw { xml, .. } => comment(xml),
+            }
+        }
+        let Some(ids) = &self.recovery_marked else { return false };
+        steps.iter().any(|s| matches!(s, WStep::Text(StoryId::Body, s) if s.removed.iter().any(|b| marked(b, ids))))
     }
 
     pub fn recovery_take(&mut self) -> collab::JournalTake {
@@ -291,8 +320,9 @@ impl WordView {
             r.made(steps.iter().filter(|s| !matches!(s, WStep::External(_))).cloned());
         }
         collab::made_alone(self, steps);
+        let marked = self.changes_marked(steps);
         if let Some(j) = &mut self.journal {
-            if steps.iter().any(|s| matches!(s, WStep::External(_))) {
+            if marked || steps.iter().any(|s| matches!(s, WStep::External(_))) {
                 j.invalidate();
             } else {
                 j.made(steps.iter().cloned());
@@ -303,6 +333,9 @@ impl WordView {
     /// Notes steps undone or redone while not shared.
     pub(crate) fn replayed_alone(&mut self, steps: &[WStep]) {
         collab::made_alone(self, steps);
+        if self.changes_marked(steps) {
+            self.journal_invalidate();
+        }
         if let Some(j) = &mut self.journal {
             j.made(steps.iter().cloned());
         }
@@ -2063,6 +2096,52 @@ mod tests {
         assert_eq!(office_core::model::blocks_text(&word(&back.doc).unwrap().notes[0].blocks).replace('\u{fffc}', ""), " kept");
         back.layout(&mut host);
         assert_eq!(back.pages[0].footnotes.len(), 1);
+    }
+
+    #[test]
+    fn recovery_starts_over_when_a_paragraph_the_page_marked_changes() {
+        // The second is marked in the saved copy only, and the third has the file's own comment.
+        let mut doc = Document::new(Kind::Word);
+        doc.body = Body::Flow { blocks: ["One", "Two", "Three"].iter().map(|t| Block::Paragraph(Paragraph::text(*t))).collect() };
+        crate::add_comment(&mut doc, 2, "Wes", None, None, "Hm").unwrap();
+        let b = Compiler::new().with_layer(Words).write_as::<office_core::Docx>(&doc).unwrap();
+        let taken = |block: u32, marked: bool, undo: bool| {
+            let mut v = WordView::open(&b).unwrap();
+            caret(&mut v, block, 0);
+            if undo {
+                v.insert_text("x");
+            }
+            let id = v.paragraph_states()[1].0.clone();
+            v.recovery_start();
+            if marked {
+                v.recovery_marked(vec![id]);
+            }
+            if undo {
+                assert!(v.undo());
+            } else {
+                v.insert_text("x");
+            }
+            matches!(v.recovery_take(), collab::JournalTake::Delta(_))
+        };
+        for undo in [false, true] {
+            assert_eq!([0, 1, 2].map(|i| taken(i, true, undo)), [true, false, false], "undo: {undo}");
+            assert_eq!([0, 1, 2].map(|i| taken(i, false, undo)), [true; 3], "undo: {undo}");
+        }
+    }
+
+    #[test]
+    fn recovery_starts_over_when_a_comment_starts_in_a_link() {
+        // It ends in the next paragraph, where its reference is.
+        let body = r#"<w:p><w:hyperlink w:anchor="x"><w:commentRangeStart w:id="0"/><w:r><w:t>One</w:t></w:r></w:hyperlink></w:p><w:p><w:r><w:t>Two</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p><w:p><w:r><w:t>Three</w:t></w:r></w:p>"#;
+        for (block, delta) in [(0, false), (1, false), (2, true)] {
+            let v = &mut marked_room(body).0.views.remove(0);
+            v.collab_stop();
+            v.recovery_start();
+            v.recovery_marked(Vec::new());
+            caret(v, block, 0);
+            v.insert_text("x");
+            assert_eq!(matches!(v.recovery_take(), collab::JournalTake::Delta(_)), delta, "paragraph {block}");
+        }
     }
 
     #[test]

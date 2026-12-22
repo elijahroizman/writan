@@ -722,6 +722,14 @@ impl WordDoc {
         office_word::word(&self.view.doc).is_some_and(|w| !w.comments.is_empty())
     }
 
+    /// Says which paragraphs, by id, the copy recovery starts from has comment markers in that the
+    /// document hasn't: an edit to one of them, or to one with a marker of its own, takes a new
+    /// copy. After `recoveryStart`, once the comments have changed.
+    #[wasm_bindgen(js_name = recoveryMarked)]
+    pub fn recovery_marked(&mut self, ids: Vec<String>) {
+        self.view.recovery_marked(ids);
+    }
+
     /// Goes up whenever `revisions` may give a different list, so the host can keep the one it has.
     #[wasm_bindgen(js_name = revisionsVersion)]
     pub fn revisions_version(&mut self) -> f64 {

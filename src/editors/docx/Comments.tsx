@@ -158,6 +158,7 @@ export class CommentStore {
   private editVersion = 0
   private listeners = new Set<() => void>()
   private loading: Promise<void> | null = null
+  private loaded = true
   private snapshot: RelocateSnapshot | null = null
   private lastPainted: PaintedState | null = null
   private highlightsActive = false
@@ -242,6 +243,7 @@ export class CommentStore {
     this.lastPainted = null
     this.highlightsActive = false
     this.anchorsDirty = true
+    this.loaded = false
     this.loading = (async () => {
       if (!original || !editor.hasComments()) return
       // Read from original when paragraph ids already exist; fall back to the engine's save so
@@ -255,7 +257,9 @@ export class CommentStore {
       this.threads = [...loaded, ...this.threads].sort((a, b) => a.anchor.index - b.anchor.index || a.anchor.start - b.anchor.start)
       this.anchorsDirty = true
       this.relocate(editor)
-    })().catch((error) => console.error('Could not read comments', error))
+    })()
+      .catch((error) => console.error('Could not read comments', error))
+      .finally(() => (this.loaded = true))
     this.emit()
   }
 
@@ -791,12 +795,38 @@ export class CommentStore {
     this.emit()
   }
 
-  /** The saved document with the threads written in. */
-  async write(editor: Editor, bytes: Uint8Array) {
-    await this.loading
-    if (!this.touched) return bytes
+  /**
+   * The comments as `write` puts them in, or null before any has changed. A new thread's anchor
+   * names a paragraph that's there: the nearest, when its own is gone.
+   */
+  private capture(editor: Editor) {
+    if (!this.touched) return null
     this.relocate(editor)
-    return writeComments(bytes, this.threads, this.deleted)
+    const paragraphs = editor.query({ type: 'paragraphs' })
+    const there = new Set(paragraphs.map((p) => p.paraId))
+    const threads = structuredClone(this.threads)
+    for (const t of threads) {
+      if (t.inFile || there.has(t.anchor.paraId)) continue
+      t.anchor.paraId = paragraphs[Math.min(t.anchor.index, paragraphs.length - 1)]?.paraId ?? t.anchor.paraId
+    }
+    return { threads, deleted: new Set(this.deleted) }
+  }
+
+  /** The paragraphs a copy saved now has new threads' markers in, by id, for crash recovery. */
+  markedParagraphs(editor: Editor): string[] | undefined {
+    return this.capture(editor)?.threads.filter((t) => !t.inFile).map((t) => t.anchor.paraId)
+  }
+
+  /** The saved document with the threads written in: as they were with `bytes`, whatever is edited while it's written. */
+  async write(editor: Editor, bytes: Uint8Array) {
+    const now = this.capture(editor)
+    if (!now) return bytes
+    if (!this.loaded) {
+      await this.loading
+      const known = new Set(now.threads.map((t) => t.id))
+      now.threads.push(...this.threads.filter((t) => t.inFile && !known.has(t.id)))
+    }
+    return writeComments(bytes, now.threads, now.deleted)
   }
 }
 

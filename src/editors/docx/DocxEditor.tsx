@@ -313,6 +313,16 @@ function DocxWorkbench({
     max: 4,
   })
 
+  // Starts keeping edits for crash recovery, on top of a saved copy, which has the comments'
+  // markers. The engine's document doesn't have those of comments made here.
+  const startRecovery = useCallback(() => {
+    commentsVerAtReset.current = comments.getEditVersion()
+    const doc = editorRef.current?.doc
+    doc?.recoveryStart()
+    const marked = hostRef.current ? comments.markedParagraphs(hostRef.current) : undefined
+    if (marked) doc?.recoveryMarked(marked)
+  }, [comments])
+
   useEffect(
     () =>
       registerEditor(tab.id, {
@@ -331,8 +341,7 @@ function DocxWorkbench({
           comments.markSaved()
           commentsChanged.current = false
           linksChangedRef.current = false
-          commentsVerAtReset.current = comments.getEditVersion()
-          editorRef.current?.doc.recoveryStart()
+          startRecovery()
         },
         takeRecoveryDelta: () => {
           const ed = editorRef.current
@@ -342,8 +351,7 @@ function DocxWorkbench({
         },
         resetRecoveryJournal: () => {
           linksChangedRef.current = false
-          commentsVerAtReset.current = comments.getEditVersion()
-          editorRef.current?.doc.recoveryStart()
+          startRecovery()
         },
         preview: async () => {
           const ed = editorRef.current
@@ -389,7 +397,7 @@ function DocxWorkbench({
           },
         },
       }),
-    [tab.id, comments, commentsChanged],
+    [tab.id, comments, commentsChanged, startRecovery],
   )
 
   // Comments follow their text as the document changes.
