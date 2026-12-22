@@ -363,7 +363,7 @@ impl Extras {
             for a in root.children_named(ns::W, "abstractNum") {
                 let Some(id) = a.attr_ns(ns::W, "abstractNumId") else { continue };
                 let mut levels = vec![LevelLook::default(); 9];
-                for l in a.children_named(ns::W, "lvl") {
+                for l in crate::numbering::definition(root, a).children_named(ns::W, "lvl") {
                     if let Some(i) = l.attr_ns(ns::W, "ilvl").and_then(|v| v.parse::<usize>().ok()).filter(|i| *i < 9) {
                         levels[i] = read_level(l);
                     }
@@ -433,14 +433,19 @@ mod tests {
     fn list_level_indents() {
         let numbering = parse_element(&format!(
             r#"<w:numbering {W}>
-              <w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>
+              <w:abstractNum w:abstractNumId="1"><w:numStyleLink w:val="Terms"/></w:abstractNum>
+              <w:abstractNum w:abstractNumId="0"><w:styleLink w:val="Terms"/><w:lvl w:ilvl="0"><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>
               <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+              <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
             </w:numbering>"#
         ))
         .unwrap();
         let e = Extras::read(None, Some(&XmlDoc::new(numbering)), None);
-        let l = &e.levels["1"][0];
-        assert_eq!(l.indent_start, Some(Emu::from_twips(720)));
-        assert_eq!(l.first_line, Some(Emu::from_twips(-360)));
+        // The second list has its levels from the first, through a list style.
+        for list in ["1", "2"] {
+            let l = &e.levels[list][0];
+            assert_eq!(l.indent_start, Some(Emu::from_twips(720)));
+            assert_eq!(l.first_line, Some(Emu::from_twips(-360)));
+        }
     }
 }

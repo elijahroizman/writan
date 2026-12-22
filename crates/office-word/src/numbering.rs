@@ -45,7 +45,7 @@ impl Numbering {
         for a in doc.root.children_named(ns::W, "abstractNum") {
             let Some(id) = a.attr_ns(ns::W, "abstractNumId") else { continue };
             let mut levels: Vec<Level> = (0..9).map(default_level).collect();
-            for l in a.children_named(ns::W, "lvl") {
+            for l in definition(&doc.root, a).children_named(ns::W, "lvl") {
                 let Some(i) = l.attr_ns(ns::W, "ilvl").and_then(|v| v.parse::<usize>().ok()).filter(|i| *i < 9) else { continue };
                 levels[i] = read_level(l, i as u8);
             }
@@ -168,6 +168,14 @@ impl Numbering {
             f(Some((&num, abs, levels, level, &counts)));
         }
     }
+}
+
+/// The definition whose levels `list`, a `w:abstractNum`, uses: its own, or the one of the list
+/// style it names (`w:numStyleLink`), which says so with `w:styleLink`.
+pub(crate) fn definition<'a>(root: &'a Element, list: &'a Element) -> &'a Element {
+    let Some(style) = list.child(ns::W, "numStyleLink").and_then(val) else { return list };
+    let defines = |a: &&Element| a.child(ns::W, "styleLink").and_then(val) == Some(style);
+    root.children_named(ns::W, "abstractNum").find(defines).unwrap_or(list)
 }
 
 type Counted<'a> = (&'a str, &'a str, &'a [Level], usize, &'a [u32; 9]);
@@ -485,6 +493,14 @@ mod tests {
         let labels =
             n.labels([Some(("1".into(), 0)), Some(("1".into(), 1)), Some(("2".into(), 0)), Some(("2".into(), 0)), Some(("0".into(), 0))]);
         assert_eq!(labels, [Some("Step 1:".into()), Some("•".into()), Some("Step 10:".into()), Some("Step 11:".into()), None]);
+    }
+
+    #[test]
+    fn a_list_takes_its_numbers_from_the_list_style_it_names() {
+        let xml = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:numStyleLink w:val="Terms"/></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:styleLink w:val="Terms"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="(%1)"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#;
+        let n = Numbering::parse(&office_core::xml::parse(xml.as_bytes()).unwrap());
+        let labels = n.labels(["1", "1", "2"].map(|num| Some((num.to_string(), 0))));
+        assert_eq!(labels, ["(a)", "(b)", "(a)"].map(|l| Some(l.to_string())));
     }
 
     #[test]
