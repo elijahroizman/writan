@@ -12,14 +12,13 @@ import { stripExtension } from '../../lib/kinds'
 import { onMachine } from '../../lib/remote'
 import { useWorkspace } from '../../state/workspace'
 import { lostDetail } from '../state'
-import { appliedSeq, attach, chatOf, clientOf, comings, followAsAgent, inviteOf, keeperOf, leaveAsAgent, nameOf, onApplied, onComing, onOthersChange, openToAgents, SHAREABLE, unread, useCollab, usePresence, type Lost, type Opened, type Peer } from '../session'
+import { appliedSeq, attach, clientOf, comings, followAsAgent, inviteOf, keeperOf, leaveAsAgent, nameOf, onApplied, onComing, onOthersChange, openToAgents, SHAREABLE, useCollab, usePresence, type Lost, type Opened, type Peer } from '../session'
 import { type Answer, type Args, BOX, bool, doc, findTool, HIGHLIGHTS, need, num, paraRef, plural, str, TEXT_FORMAT, type Tool, ToolError } from './common'
 import { CHECK_TOOLS, runCheckTool } from './check'
 import { viewOnScreen } from './screen'
 import { FILE_TOOLS, openDocument, saveDocument } from './files'
 import { FRONTEND_TOOL_NAMES, FRONTEND_TOOLS, runFrontendTool } from './frontend'
 import { AGENTS, type Agent, type OtherAgent } from './identity'
-import { ago, MAX_WAIT, MESSAGE_TOOL_NAMES, MESSAGE_TOOLS, messagesOn, newMessages, nextMessage, OFF, readMessages, sendMessage } from './messages'
 import { describeSheetsPlace, findInSheets, readSheets, replaceInSheets, SHEETS_TOOLS, sheetsTool, viewSheet } from './sheets'
 import { findInSlides, readSlides, SLIDES_TOOLS, slidesChanges, slidesTool, snapshotSlides, viewSlide } from './slides'
 import { runThemeTool, THEME_TOOLS } from './theme'
@@ -48,6 +47,12 @@ const histories = new WeakMap<WordEngine, History>()
 
 /** How long a copy spends working out who wrote what before it joined; the rest counts as there before. */
 const REPLAY_BUDGET = 2000
+
+/**
+ * The longest any call may wait, in seconds. Agents' MCP clients give up on a call after a
+ * minute (Claude Code and Codex both do), and an answer that comes too late is an error to them.
+ */
+const MAX_WAIT = 45
 
 /** The most calls one batch takes. */
 const BATCH_MAX = 100
@@ -159,7 +164,7 @@ export class AgentSession {
       resolveEngine = res
       rejectEngine = rej
     })
-    const id = await followAsAgent(tab, { name: who.name, color: who.id ? AGENTS[who.id].color : '#6E56CF', agent: who.id ?? 'ai', listens: messagesOn() }, (copyId, opened) => {
+    const id = await followAsAgent(tab, { name: who.name, color: who.id ? AGENTS[who.id].color : '#6E56CF', agent: who.id ?? 'ai' }, (copyId, opened) => {
       void openEngine(opened).then((e) => {
         // A Word document's history starts from the bytes everyone opened, before the changes
         // since, which attaching applies, so it knows who wrote what before the agent came.
@@ -416,13 +421,12 @@ const AFTER_TOOLS: Tool[] = [
   },
   {
     name: 'wait_for_changes',
-    description: 'Waits up to `seconds` for someone to edit the document, post in its chat, or come in or leave, then says who changed what. Returns at once if something you haven’t seen is waiting.',
+    description: 'Waits up to `seconds` for someone to edit the document, or come in or leave, then says who changed what. Returns at once if something you haven’t seen is waiting.',
     inputSchema: {
       type: 'object',
       properties: {
         document: doc,
         seconds: { type: 'number', description: `0 to ${MAX_WAIT}. Default 30.` },
-        messages_only: { type: 'boolean', description: 'Ignore edits.' },
         full: { type: 'boolean', description: 'Word: whole paragraphs, up to 500.' },
       },
       required: ['document'],
@@ -435,12 +439,11 @@ const AFTER_TOOLS: Tool[] = [
   },
 ]
 
-export const TOOLS: Tool[] = [...SHARED_TOOLS, ...WORD_TOOLS, ...SLIDES_TOOLS, ...SHEETS_TOOLS, ...CHECK_TOOLS, ...AFTER_TOOLS, ...MESSAGE_TOOLS, ...FILE_TOOLS, ...THEME_TOOLS, ...FRONTEND_TOOLS]
+export const TOOLS: Tool[] = [...SHARED_TOOLS, ...WORD_TOOLS, ...SLIDES_TOOLS, ...SHEETS_TOOLS, ...CHECK_TOOLS, ...AFTER_TOOLS, ...FILE_TOOLS, ...THEME_TOOLS, ...FRONTEND_TOOLS]
 
 /** Tools Writan had before, and what does their work now, for an agent that still calls them. */
 export const RENAMED: Record<string, string> = {
   where_is_everyone: 'list_documents with document',
-  read_messages: 'wait_for_changes with messages_only, or seconds: 0',
   set_style: 'format_text with style',
   change_table: 'edit_table',
   format_picture: 'edit_picture',
@@ -467,11 +470,6 @@ const KIND_NAME = { docx: 'a Word document', pptx: 'a presentation', xlsx: 'a wo
  * reading, viewing, checking or waiting answers, so those stay calls of their own. */
 const BATCHABLE = new Set([...WORD_TOOLS, ...SLIDES_TOOLS, ...SHEETS_TOOLS].map((t) => t.name).concat(['replace_text', 'format_text', 'add_picture', 'undo', 'redo', 'fix_problem']))
 
-/** The tools as an agent here sees them: without messages when Settings › AI turned them off. */
-export function listTools(): Tool[] {
-  return messagesOn() ? TOOLS : TOOLS.filter((t) => !MESSAGE_TOOL_NAMES.has(t.name))
-}
-
 // ── Doing them
 
 /** Runs a tool for an agent. `local` says whether the agent is on the computer it connected to:
@@ -486,13 +484,12 @@ export async function runTool(session: AgentSession, name: string, args: Args, l
   if (THEME_TOOLS.some((t) => t.name === name)) return runThemeTool(name, args, here)
   if (FRONTEND_TOOL_NAMES.has(name)) return runFrontendTool(name, args, here, session.who.name)
   if (name === 'open_document') return { text: await openDocument(args, local, () => session.documents(), session) }
-  if (MESSAGE_TOOL_NAMES.has(name) && !messagesOn()) throw new ToolError(OFF)
   const tab = need(str(args, 'document'), 'the document')
-  // Messages it hasn't seen come with these too: on leaving, before they go with its copy.
   const joined = session.joinedCopy(tab)
   if (name === 'leave_document') {
-    const unseen = joined ? `${newComings(joined.id)}${newMessages(joined.id)}` : ''
-    return { text: `${session.leave(tab) ? 'Left.' : 'You weren’t in it.'}${unseen}` }
+    // Read before they go with its copy.
+    const came = joined ? newComings(joined.id) : ''
+    return { text: `${session.leave(tab) ? 'Left.' : 'You weren’t in it.'}${came}` }
   }
   if (name === 'save_document') {
     const d = session.documents().find((x) => x.document === tab)
@@ -505,9 +502,9 @@ export async function runTool(session: AgentSession, name: string, args: Args, l
         if (note) throw new ToolError(`Not saved: your last change hasn’t reached the document yet.${note}`)
         if (!(await caughtUp(tab, appliedSeq(c.id)))) throw new ToolError('Not saved: the document hasn’t caught up with your last change yet. Try again in a moment.')
       }
-      return { text: `${await saveDocument(tab, d.role, args, local, session.machine)}${c ? `${newComings(c.id)}${newMessages(c.id)}` : ''}` }
+      return { text: `${await saveDocument(tab, d.role, args, local, session.machine)}${c ? newComings(c.id) : ''}` }
     } catch (err) {
-      if (c && err instanceof ToolError) throw new ToolError(`${err.message}${newComings(c.id)}${newMessages(c.id)}`)
+      if (c && err instanceof ToolError) throw new ToolError(`${err.message}${newComings(c.id)}`)
       throw err
     }
   }
@@ -516,13 +513,12 @@ export async function runTool(session: AgentSession, name: string, args: Args, l
   try {
     text = await runOn(session, copy, engine, name, args, here, began)
   } catch (err) {
-    // A refusal brings the chat's new messages too: the answer it waits for may be among them.
-    if (err instanceof ToolError) throw new ToolError(`${err.message}${newComings(copy.id)}${newMessages(copy.id)}`)
+    if (err instanceof ToolError) throw new ToolError(`${err.message}${newComings(copy.id)}`)
     throw err
   }
-  // Every answer brings who came or went and the chat's new messages: an agent hears of them on
-  // its next call, whichever tool it is.
-  return { ...text, text: `${text.text}${newComings(copy.id)}${newMessages(copy.id)}` }
+  // Every answer brings who came or went: an agent hears of them on its next call, whichever
+  // tool it is.
+  return { ...text, text: `${text.text}${newComings(copy.id)}` }
 }
 
 /** Runs a tool on the agent's copy of a document. */
@@ -542,7 +538,7 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
       return {
         text:
           copy.kind === 'docx'
-            ? readWord(engine as WordEngine, args, { history: copy.history, chat: messagesOn() ? chatOf(copy.id) : undefined, version: appliedSeq(copy.id), legend })
+            ? readWord(engine as WordEngine, args, { history: copy.history, version: appliedSeq(copy.id), legend })
             : copy.kind === 'pptx'
               ? readSlides(engine as SlidesEngine, args)
               : readSheets(engine as SheetsEngine, args),
@@ -564,15 +560,9 @@ async function runOn(session: AgentSession, copy: Copy, engine: Engine, name: st
       break
     case 'wait_for_changes': {
       const seconds = Math.max(0, Math.round(waitFor(30)))
-      if (bool(args, 'messages_only') === true) {
-        if (!messagesOn()) throw new ToolError(OFF)
-        return { text: await readMessages(copy.id, seconds, () => nextComing(copy.id)) }
-      }
-      if (!seconds) return { text: comings(copy.id).length || (messagesOn() && unread(copy.id).length) ? 'Since your last call:' : 'Nothing new since your last call.' }
+      if (!seconds) return { text: comings(copy.id).length ? 'Since your last call:' : 'Nothing new since your last call.' }
       return { text: await waitForChanges(copy, engine, seconds, began, bool(args, 'full') === true) }
     }
-    case 'send_message':
-      return { text: sendMessage(copy.id, args) }
     case 'find_text': {
       const find = need(str(args, 'text'), 'the text to find')
       if (!find) throw new ToolError('Give the text to find.')
@@ -695,10 +685,8 @@ function listDocuments(session: AgentSession, only?: string): string {
   const roles = { sharing: 'shared from here', joined: 'joined from here', open }
   return docs
     .map((d) => {
-      const people = peopleIn(d.document).map((p) => (p.agent ? `${p.name} (AI${messagesOn() && !p.listens ? ', no messages' : ''})` : p.name))
-      const copy = session.joinedCopy(d.document)
-      const waiting = copy && messagesOn() ? unread(copy.id).length : 0
-      return `- ${d.title}  document: "${d.document}"  (${roles[d.role]}; in it: ${people.join(', ') || 'nobody yet'})${waiting ? `; ${plural(waiting, 'unread message')} for you` : ''}`
+      const people = peopleIn(d.document).map((p) => (p.agent ? `${p.name} (AI)` : p.name))
+      return `- ${d.title}  document: "${d.document}"  (${roles[d.role]}; in it: ${people.join(', ') || 'nobody yet'})`
     })
     .join('\n')
 }
@@ -720,38 +708,34 @@ const SETTLE_BY = (MAX_WAIT + 5) * 1000 - 100
 
 /**
  * Waits for someone else's change, then a moment more while they're still at it (typing comes a
- * key at a time), and says who changed what. A message in the chat ends the wait at once.
+ * key at a time), and says who changed what.
  */
 async function waitForChanges(copy: Copy, engine: Engine, seconds: number, began: number, full: boolean): Promise<string> {
   const before = snapshot(copy, engine)
   const who = new Set<string>()
-  const said = messagesOn() ? nextMessage(copy.id) : null
   const arrival = nextComing(copy.id)
-  const first = await new Promise<'change' | 'message' | 'coming' | null>((resolve) => {
+  const first = await new Promise<'change' | 'coming' | null>((resolve) => {
     const timer = window.setTimeout(() => done(null), seconds * 1000)
     const stop = onOthersChange(copy.id, (client) => {
       who.add(client)
       done('change')
     })
-    void said?.message.then(() => done('message'))
     void arrival.coming.then(() => done('coming'))
-    function done(how: 'change' | 'message' | 'coming' | null) {
+    function done(how: 'change' | 'coming' | null) {
       window.clearTimeout(timer)
       stop()
-      said?.stop()
       arrival.stop()
       resolve(how)
     }
   })
-  // The messages and who came or went come at the end of the answer.
-  if (first === 'message') return 'A message came in the document’s chat. Nobody changed the document meanwhile.'
+  // Who came or went comes at the end of the answer.
   if (first === 'coming') return 'Someone came into the document or left it. Nobody changed the document meanwhile.'
   if (!first) return `Nobody changed it in ${seconds} seconds.`
   const peers = () => useCollab.getState()[copy.id]?.peers ?? []
   // Until they've stopped for a moment: a person pauses between words, an agent's change comes
-  // whole. A message ends it too.
+  // whole.
   const pause = () => ([...who].some((c) => !peers().find((p) => p.client === c)?.agent) ? TYPING_PAUSE : AGENT_PAUSE)
-  const settled = await new Promise<'quiet' | 'busy' | 'message' | 'coming'>((resolve) => {
+  const settled = await new Promise<'quiet' | 'busy' | 'coming'>((resolve) => {
     let quiet = window.setTimeout(() => done('quiet'), pause())
     const cap = window.setTimeout(() => done('busy'), Math.max(0, SETTLE_BY - (Date.now() - began)))
     const stop = onOthersChange(copy.id, (client) => {
@@ -759,15 +743,12 @@ async function waitForChanges(copy: Copy, engine: Engine, seconds: number, began
       window.clearTimeout(quiet)
       quiet = window.setTimeout(() => done('quiet'), pause())
     })
-    const msg = messagesOn() ? nextMessage(copy.id) : null
-    void msg?.message.then(() => done('message'))
     const arrival = nextComing(copy.id)
     void arrival.coming.then(() => done('coming'))
-    function done(how: 'quiet' | 'busy' | 'message' | 'coming') {
+    function done(how: 'quiet' | 'busy' | 'coming') {
       window.clearTimeout(quiet)
       window.clearTimeout(cap)
       stop()
-      msg?.stop()
       arrival.stop()
       resolve(how)
     }
@@ -790,10 +771,17 @@ async function waitForChanges(copy: Copy, engine: Engine, seconds: number, began
   const still = {
     quiet: '',
     busy: ' They’re still at it, so this may be half done: wait again before acting on it.',
-    message: ' A message came before they’d stopped, so this may be half done: wait again before acting on it.',
     coming: ' Someone came in or left before they’d stopped, so this may be half done: wait again before acting on it.',
   }[settled]
   return [`${names.join(' and ')} changed it.${still}`, what, ...at].filter(Boolean).join('\n')
+}
+
+function ago(at: number): string {
+  const s = Math.round((Date.now() - at) / 1000)
+  if (s < 10) return 'just now'
+  if (s < 90) return `${s} seconds ago`
+  const m = Math.round(s / 60)
+  return m < 90 ? `${plural(m, 'minute')} ago` : `${plural(Math.round(m / 60), 'hour')} ago`
 }
 
 /** For the end of any answer about a document: who came in or left since the agent last heard. */

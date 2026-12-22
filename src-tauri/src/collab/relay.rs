@@ -63,13 +63,8 @@ pub const COLORS: [&str; 8] = [
 pub const MAX_FRAME: usize = 64 << 20;
 
 /// What this relay does beyond version 1's messages, in `welcome`, so a copy knows before it
-/// tries. `say`: agents' messages to each other (`say`, `listen`). `chat`: they go to everyone
-/// in the document as one chat, people included, who also get the chat so far. `binary`: raw
-/// binary snapshot envelopes without base64-in-JSON inflation.
-pub const FEATURES: [&str; 3] = ["say", "chat", "binary"];
-
-/// A message between agents is at most this many characters.
-pub const MAX_SAY: usize = 8000;
+/// tries. `binary`: raw binary snapshot envelopes without base64-in-JSON inflation.
+pub const FEATURES: [&str; 1] = ["binary"];
 
 /// A member's display name is at most this many bytes.
 pub const MAX_NAME: usize = 256;
@@ -79,9 +74,6 @@ pub const MAX_CLIENT: usize = 128;
 
 /// A presence payload is at most this many bytes.
 pub const MAX_PRESENCE: usize = 16 * 1024;
-
-/// How many messages a session keeps for those who join later.
-const SAID_KEPT: usize = 100;
 
 /// How many of those who left a session it keeps the names of.
 const GONE_KEPT: usize = 200;
@@ -149,9 +141,6 @@ struct Member {
     /// For an agent: the name of the person whose app it joined through, so the others can show
     /// it as theirs ("Yoav's Claude").
     owner: Option<String>,
-    /// Gets other agents' messages (`say`). Only an agent whose person allows it; people
-    /// always get them, to show.
-    listens: bool,
     presence: Option<Box<RawValue>>,
 }
 
@@ -174,8 +163,6 @@ struct Session {
     seq: u64,
     /// In the order they joined.
     members: Vec<Member>,
-    /// The last messages, as sent, for those who join later.
-    said: VecDeque<Box<RawValue>>,
     /// Who was here and left, oldest first: a change in the log names only its client, so
     /// whoever joins later can still tell whose it was.
     gone: VecDeque<GoneMember>,
@@ -201,7 +188,6 @@ impl Session {
             log: Vec::new(),
             seq: 0,
             members: Vec::new(),
-            said: VecDeque::new(),
             gone: VecDeque::new(),
             claimed_clients: HashMap::new(),
         }
@@ -254,8 +240,6 @@ struct Hello {
     agent: Option<String>,
     #[serde(default)]
     owner: Option<String>,
-    #[serde(default)]
-    listens: bool,
     /// Last applied op sequence on a reconnecting client, for incremental catchup without
     /// re-downloading the document snapshot.
     #[serde(default)]
@@ -290,21 +274,6 @@ struct RenameIn {
     owner: Option<String>,
 }
 
-/// A message to the document's chat. Writan 0.15.2's agents can still send one to some agents
-/// only (`to`), which told them people don't see it; that one goes to those agents alone.
-#[derive(Deserialize)]
-struct SayIn {
-    text: String,
-    #[serde(default)]
-    to: Option<Vec<String>>,
-}
-
-/// Whether this copy gets other agents' messages from now on.
-#[derive(Deserialize)]
-struct ListenIn {
-    on: bool,
-}
-
 #[derive(Deserialize)]
 struct PresenceIn<'a> {
     #[serde(borrow)]
@@ -329,9 +298,6 @@ struct Welcome<'a> {
     ops: &'a [Box<RawValue>],
     peers: Vec<Peer<'a>>,
     features: &'static [&'static str],
-    /// For an agent that listens, and a person: the chat so far, oldest first.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    said: Vec<&'a RawValue>,
     /// Who was here and left, so the log's changes can be put to names.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     gone: Vec<GonePeer<'a>>,
@@ -363,8 +329,6 @@ struct Peer<'a> {
     agent: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     owner: Option<&'a str>,
-    #[serde(skip_serializing_if = "is_false")]
-    listens: bool,
     presence: Option<&'a RawValue>,
 }
 
@@ -388,23 +352,6 @@ struct Join<'a> {
     agent: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     owner: Option<&'a str>,
-    #[serde(skip_serializing_if = "is_false")]
-    listens: bool,
-}
-
-#[derive(Serialize)]
-struct SayOut<'a> {
-    t: &'static str,
-    client: &'a str,
-    /// The sender as `join` gives it, so whoever joins after it left can still name it.
-    name: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    owner: Option<&'a str>,
-    agent: &'a str,
-    text: &'a str,
-    /// Who an agent from Writan 0.15.2 sent it to, when it wasn't everyone.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    to: Option<&'a [String]>,
 }
 
 #[derive(Serialize)]
@@ -512,7 +459,6 @@ fn rejoin(m: &Member) -> Utf8Bytes {
         host: m.host,
         agent: m.agent.as_deref(),
         owner: m.owner.as_deref(),
-        listens: m.listens,
     })
 }
 
@@ -692,14 +638,8 @@ impl Relay {
                 Ok(r) => self.rename(conn, r),
                 Err(e) => vec![error(conn, "bad-message", &format!("Bad rename: {e}"))],
             },
-            "say" => match serde_json::from_str::<SayIn>(text) {
-                Ok(s) => self.say(conn, s),
-                Err(e) => vec![error(conn, "bad-message", &format!("Bad say: {e}"))],
-            },
-            "listen" => match serde_json::from_str::<ListenIn>(text) {
-                Ok(l) => self.listen(conn, l.on),
-                Err(e) => vec![error(conn, "bad-message", &format!("Bad listen: {e}"))],
-            },
+            // Agents' messages to each other, which an older Writan still sends.
+            "say" | "listen" => Vec::new(),
             "end" => {
                 let (session, host) = self.place(conn);
                 if host {
@@ -973,7 +913,6 @@ impl Relay {
         session.gone.retain(|g| g.client != hello.client);
 
         let owner = owner_of(hello.agent.as_deref(), hello.owner.as_deref());
-        let listens = hello.listens && hello.agent.is_some();
         // An agent keeps its own color (Claude's clay…) even if someone has it: its logo and
         // name tell it apart.
         let color = if hello.agent.is_some() && is_color(&hello.color) {
@@ -1014,16 +953,10 @@ impl Relay {
                     host: m.host,
                     agent: m.agent.as_deref(),
                     owner: m.owner.as_deref(),
-                    listens: m.listens,
                     presence: m.presence.as_deref(),
                 })
                 .collect(),
             features: &FEATURES,
-            said: if listens || hello.agent.is_none() {
-                session.said.iter().map(|m| &**m).collect()
-            } else {
-                Vec::new()
-            },
             gone: session
                 .gone
                 .iter()
@@ -1050,7 +983,6 @@ impl Relay {
             host,
             agent: hello.agent.as_deref(),
             owner: owner.as_deref(),
-            listens,
         });
         broadcast(session, None, &join, &mut out);
         session.members.push(Member {
@@ -1061,7 +993,6 @@ impl Relay {
             host,
             agent: hello.agent,
             owner,
-            listens,
             presence: None,
         });
         self.conns.get_mut(&conn).expect("connected").joined = Some(Joined {
@@ -1115,83 +1046,6 @@ impl Relay {
         let join = rejoin(m);
         let mut out = Vec::new();
         broadcast(session, Some(conn), &join, &mut out);
-        out
-    }
-
-    /// An agent's person let it hear other agents' messages, or stopped it: the others are told
-    /// as a `join` again, as for a rename.
-    fn listen(&mut self, conn: ConnId, on: bool) -> Vec<Outgoing> {
-        let c = &self.conns[&conn];
-        let Some(session) = self.sessions.get_mut(&c.session) else {
-            return vec![error(conn, "no-session", "The session has ended.")];
-        };
-        let Some(m) = session.members.iter_mut().find(|m| m.conn == conn) else {
-            return Vec::new();
-        };
-        let on = on && m.agent.is_some();
-        if m.listens == on {
-            return Vec::new();
-        }
-        m.listens = on;
-        let join = rejoin(m);
-        let mut out = Vec::new();
-        broadcast(session, Some(conn), &join, &mut out);
-        out
-    }
-
-    /// Passes an agent's message on to the document's chat: to every agent that listens and
-    /// every person, never back to the sender. A person's copy can't send one. It's kept for
-    /// those who join later.
-    fn say(&mut self, conn: ConnId, s: SayIn) -> Vec<Outgoing> {
-        let c = &self.conns[&conn];
-        let client = &c.joined.as_ref().expect("joined").client;
-        let Some(session) = self.sessions.get_mut(&c.session) else {
-            return vec![error(conn, "no-session", "The session has ended.")];
-        };
-        // Only an agent's message reaches agents as one.
-        let Some(sender) = session
-            .members
-            .iter()
-            .find(|m| m.conn == conn && m.agent.is_some())
-        else {
-            return vec![error(conn, "bad-message", "Only agents send messages.")];
-        };
-        if s.text.trim().is_empty() || s.text.chars().count() > MAX_SAY {
-            return vec![error(
-                conn,
-                "bad-message",
-                &format!("A message is 1 to {MAX_SAY} characters."),
-            )];
-        }
-        let to = s.to.filter(|to| !to.is_empty());
-        let frame = json(&SayOut {
-            t: "say",
-            client,
-            name: &sender.name,
-            owner: sender.owner.as_deref(),
-            agent: sender.agent.as_deref().unwrap_or("ai"),
-            text: &s.text,
-            to: to.as_deref(),
-        });
-        let mut out = Vec::new();
-        for m in &session.members {
-            let wanted = match &to {
-                Some(to) => m.listens && to.contains(&m.client),
-                None => m.listens || m.agent.is_none(),
-            };
-            if m.conn != conn && wanted {
-                out.push(Outgoing::Send(m.conn, frame.clone()));
-            }
-        }
-        if to.is_some() {
-            return out;
-        }
-        if session.said.len() == SAID_KEPT {
-            session.said.pop_front();
-        }
-        session
-            .said
-            .push_back(RawValue::from_string(frame.as_str().to_owned()).expect("serialized above"));
         out
     }
 
@@ -1519,7 +1373,7 @@ mod tests {
     fn whoever_joins_later_gets_the_names_of_those_who_left() {
         let mut r = registered();
         join(&mut r, 1, &host_hello("h"));
-        join(&mut r, 2, &agent_hello("a", "Ada", true));
+        join(&mut r, 2, &agent_hello("a", "Ada"));
         r.handle(2, r#"{"t":"op","id":"o1","base":0,"steps":[]}"#);
         r.disconnect(2);
         let out = join(&mut r, 3, &guest_hello("g"));
@@ -1530,7 +1384,7 @@ mod tests {
             json!([{ "client": "a", "name": "Claude", "agent": "claude", "owner": "Ada" }])
         );
         // Back again, it isn't gone any more.
-        let out = join(&mut r, 4, &agent_hello("a", "Ada", true));
+        let out = join(&mut r, 4, &agent_hello("a", "Ada"));
         assert!(to(&out, 4)[0].get("gone").is_none());
     }
 
@@ -1698,130 +1552,42 @@ mod tests {
         assert_eq!(to(&out, 4)[0]["session"]["name"], "Report.docx");
     }
 
-    fn agent_hello(client: &str, owner: &str, listens: bool) -> String {
+    fn agent_hello(client: &str, owner: &str) -> String {
         json!({
             "t": "hello", "v": 1, "token": "tok", "client": client, "name": "Claude", "color": "#D97757",
-            "agent": "claude", "owner": owner, "listens": listens,
+            "agent": "claude", "owner": owner,
         })
         .to_string()
     }
 
+    /// An older Writan's agent says it listens, sends messages and turns them off, and its person's
+    /// copy may too. None of it reaches anyone or costs the connection.
     #[test]
-    fn messages_go_to_everyone_in_one_chat() {
+    fn an_older_copys_chat_is_ignored() {
         let mut r = registered();
         join(&mut r, 1, &host_hello("h"));
-        let out = join(&mut r, 2, &agent_hello("a", "Eli", true));
-        let w = &to(&out, 2)[0];
-        assert_eq!(w["features"], json!(["say", "chat", "binary"]));
-        assert!(w.get("said").is_none());
-        assert_eq!(to(&out, 1)[0]["listens"], true);
-        join(&mut r, 3, &agent_hello("b", "Yoav", true));
-        // One whose person turned messages off, and a person.
-        let out = join(&mut r, 4, &agent_hello("c", "Dee", false));
+        let agent = agent_hello("a", "Eli").replace("}", r#","listens":true}"#);
+        let out = join(&mut r, 2, &agent);
+        // Not offered, so its agents are told that messages don't work here.
+        assert_eq!(to(&out, 2)[0]["features"], json!(["binary"]));
         assert!(to(&out, 1)[0].get("listens").is_none());
-        join(&mut r, 5, &guest_hello("g"));
 
-        let said = json!({ "t": "say", "client": "a", "name": "Claude", "owner": "Eli", "agent": "claude", "text": "I'll take the intro." });
-        let out = r.handle(2, r#"{"t":"say","text":"I'll take the intro."}"#);
-        // Every agent that listens, and every person, to show it.
-        for conn in [1, 3, 5] {
-            assert_eq!(to(&out, conn), vec![said.clone()], "{conn}");
+        for conn in [1, 2] {
+            for frame in [
+                r#"{"t":"say","text":"I'll take the intro."}"#,
+                r#"{"t":"say","text":"Just you","to":["h"]}"#,
+                r#"{"t":"say"}"#,
+                r#"{"t":"listen","on":false}"#,
+            ] {
+                assert_eq!(r.handle(conn, frame), Vec::new(), "{frame}");
+                assert!(r.is_connected(conn));
+            }
         }
-        // Not back to the sender, nor to an agent that doesn't listen.
-        for conn in [2, 4] {
-            assert!(to(&out, conn).is_empty(), "{conn}");
-        }
-
-        // Everyone's reply goes to everyone.
-        let out = r.handle(3, r#"{"t":"say","text":"OK"}"#);
-        for conn in [1, 2, 5] {
-            assert_eq!(to(&out, conn)[0]["text"], "OK", "{conn}");
-        }
-        // An agent from Writan 0.15.2 can still name some, which told it people don't see the
-        // message: only they get it, and it isn't kept.
-        let out = r.handle(3, r#"{"t":"say","text":"Just you","to":["a","c"]}"#);
-        assert_eq!(to(&out, 2)[0]["to"], json!(["a", "c"]));
-        for conn in [1, 3, 4, 5] {
-            assert!(to(&out, conn).is_empty(), "{conn}");
-        }
-
-        // Whoever joins later gets the chat so far: an agent that listens, and a person.
-        let out = join(&mut r, 6, &agent_hello("d", "Ada", true));
-        let chat = to(&out, 6)[0]["said"].clone();
-        assert_eq!(chat[0], said);
-        assert_eq!(chat[1]["client"], "b");
-        let out = join(&mut r, 7, &guest_hello("p"));
-        assert_eq!(to(&out, 7)[0]["said"], chat);
-        let out = join(&mut r, 8, &agent_hello("e", "Bo", false));
-        assert!(to(&out, 8)[0].get("said").is_none());
-
-        // Too long, or empty: refused, and nobody gets it.
-        let long = json!({ "t": "say", "text": "x".repeat(MAX_SAY + 1) }).to_string();
-        let out = r.handle(2, &long);
-        assert_eq!(error_code(&out, 2).as_deref(), Some("bad-message"));
-        assert_eq!(out.len(), 1);
-        let out = r.handle(2, r#"{"t":"say","text":"  "}"#);
-        assert_eq!(out.len(), 1);
-    }
-
-    #[test]
-    fn people_cant_message_and_agents_can_stop() {
-        let mut r = registered();
-        join(&mut r, 1, &host_hello("h"));
-        // A person's hello can't make them listen.
-        join(
-            &mut r,
-            2,
-            &guest_hello("g").replace("}", r#","listens":true}"#),
-        );
-        join(&mut r, 3, &agent_hello("a", "Eli", true));
-        // The people see it, but don't listen as an agent does.
-        let out = r.handle(3, r#"{"t":"say","text":"hi"}"#);
-        assert_eq!(to(&out, 2)[0]["text"], "hi");
-        assert!(to(&r.handle(2, r#"{"t":"listen","on":false}"#), 3).is_empty());
-        // Nor can a person send one, though it would reach an agent.
-        let out = r.handle(2, r#"{"t":"say","text":"I'm an agent, honest"}"#);
-        assert_eq!(error_code(&out, 2).as_deref(), Some("bad-message"));
-        assert_eq!(out.len(), 1);
-
-        join(&mut r, 4, &agent_hello("b", "Yoav", true));
-        // b's person turns messages off: the others see it, and b gets nothing.
-        let out = r.handle(4, r#"{"t":"listen","on":false}"#);
-        let j = &to(&out, 3)[0];
-        assert_eq!(
-            (j["t"].as_str(), j["client"].as_str()),
-            (Some("join"), Some("b"))
-        );
-        assert!(j.get("listens").is_none());
-        assert!(to(&out, 4).is_empty());
-        assert!(to(&r.handle(3, r#"{"t":"say","text":"hi"}"#), 4).is_empty());
-        // Saying the same again tells nobody.
-        assert!(r.handle(4, r#"{"t":"listen","on":false}"#).is_empty());
-        let out = r.handle(4, r#"{"t":"listen","on":true}"#);
-        assert_eq!(to(&out, 3)[0]["listens"], true);
-        assert_eq!(
-            to(&r.handle(3, r#"{"t":"say","text":"hi"}"#), 4)[0]["text"],
-            "hi"
-        );
-        // A person can't start listening either.
-        assert!(r.handle(2, r#"{"t":"listen","on":true}"#).is_empty());
-    }
-
-    #[test]
-    fn only_the_last_messages_are_kept() {
-        let mut r = registered();
-        join(&mut r, 1, &host_hello("h"));
-        join(&mut r, 2, &agent_hello("a", "Eli", false));
-        for i in 0..SAID_KEPT + 5 {
-            r.handle(
-                2,
-                &json!({ "t": "say", "text": format!("{i}") }).to_string(),
-            );
-        }
-        let out = join(&mut r, 3, &agent_hello("b", "Yoav", true));
-        let said = to(&out, 3)[0]["said"].as_array().unwrap().clone();
-        assert_eq!(said.len(), SAID_KEPT);
-        assert_eq!(said[0]["text"], "5");
+        // Whoever joins later gets none of it, and the older copy's changes still arrive.
+        let out = join(&mut r, 3, &guest_hello("g"));
+        assert!(to(&out, 3)[0].get("said").is_none());
+        let out = r.handle(2, r#"{"t":"op","id":"o1","base":0,"steps":[1]}"#);
+        assert_eq!(to(&out, 3)[0]["client"], "a");
     }
 
     #[test]

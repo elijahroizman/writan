@@ -2057,75 +2057,6 @@ button.section-title:hover {
   }
 }
 
-/* ───────────────────────── Agents view (AgentChatPanel.tsx) ───────────────────────── */
-
-/* The agents in a shared document and their chat, docked in the inspector's column. */
-.agent-row {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: 32px;
-  padding: 0 6px;
-  border-radius: var(--radius-sm);
-}
-
-.agent-row-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.pane .agent-row .share-avatar,
-.pane .chat-list .share-avatar {
-  width: 22px;
-  height: 22px;
-  box-shadow: none;
-}
-
-.pane > .sidebar-scroll > .chat-panel {
-  flex-shrink: 1;
-  min-height: 120px;
-}
-
-.pane .chat-list {
-  flex: 1;
-  min-height: 0;
-  max-height: none;
-  margin: 0;
-  padding: 4px 6px 8px;
-  gap: 12px;
-}
-
-.pane .chat-name {
-  font-weight: 500;
-}
-
-.pane .chat-meta {
-  font-size: 13px;
-  gap: 7px;
-}
-
-.pane .chat-meta time {
-  color: var(--fg-faint);
-  font-size: 12px;
-}
-
-.pane .chat-text {
-  margin-top: 2px;
-  font-size: 13px;
-  line-height: 18px;
-  color: var(--fg-muted);
-}
-
-.pane .chat-para {
-  padding: 0 4px;
-  border-radius: 4px;
-  background: var(--selected);
-  color: var(--fg);
-  font-size: 12px;
-}
-
 /* ───────────────────────── Switch & checkbox ───────────────────────── */
 
 .switch {
@@ -2569,10 +2500,6 @@ button.section-title:hover {
   color: var(--fg);
 }
 
-.share-faces.on {
-  background: var(--selected);
-}
-
 .share-stack {
   display: inline-flex;
 }
@@ -2643,9 +2570,7 @@ button.section-title:hover {
 /* Lists drop the ring that parts faces in the title bar; an agent keeps the one in its color,
    so its white circle shows on a white panel. */
 .share-people .share-avatar.agent,
-.share-ask .share-avatar.agent,
-.chat-list .share-avatar.agent,
-.agent-row .share-avatar.agent {
+.share-ask .share-avatar.agent {
   box-shadow: inset 0 0 0 1.5px var(--peer);
 }
 

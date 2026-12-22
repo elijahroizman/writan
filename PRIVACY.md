@@ -50,7 +50,6 @@ Each of these also carries:
 - what you type, search for or paste
 - links in your documents
 - your name, or the names of people you share with
-- what you or AI agents say in a shared document's chat
 - error messages
 - your location
 
