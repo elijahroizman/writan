@@ -216,7 +216,7 @@ export const AnnotationLayer = memo(function AnnotationLayer({
           if (a.field.kind === 'signature' && annots.some((o) => o.type === PdfAnnotationSubtype.STAMP && covers(o.box, a.box))) return null
           return <FormField key={a.id} annot={a} unit={unit} onChange={(value) => actions.setField(indexRef.current, a, value)} onSign={() => actions.signField(indexRef.current, a)} />
         }
-        if (!selectable || a.id === selectedId || isHidden(a)) return null
+        if (!selectable || a.id === selectedId || a.type === PdfAnnotationSubtype.POPUP || isHidden(a)) return null
         const root = rootOf(annots, a)
         // A reply often lies over what it replies to.
         const words = noteText(root)

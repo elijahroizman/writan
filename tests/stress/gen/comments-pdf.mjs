@@ -6,7 +6,7 @@ const { decodeString, entries, parse, scanDict, get } = await import('../../../s
 
 // ── A page with every kind of comment
 
-const mark = (type, rect, body) => `<< /Type /Annot /Subtype /${type} /Rect [${rect.join(' ')}] /P 3 0 R ${body} >>`
+export const mark = (type, rect, body) => `<< /Type /Annot /Subtype /${type} /Rect [${rect.join(' ')}] /P 3 0 R ${body} >>`
 const RICH = '/RC (<?xml version="1.0"?><body xmlns="http://www.w3.org/1999/xhtml"><p>Is this <b>right</b>?</p></body>)'
 /** By object number, from 5. Most have no /NM, as in files from many apps. */
 const MARKS = {
@@ -35,16 +35,19 @@ const objects = [
   '<< /Length 21 >>\nstream\n0 0 1 rg 9 9 9 9 re f\nendstream',
   ...Object.values(MARKS),
 ]
-let pdf = '%PDF-1.7\n'
-const at = objects.map((o, i) => {
-  const from = pdf.length
-  pdf += `${i + 1} 0 obj\n${o}\nendobj\n`
-  return from
-})
-const xref = pdf.length
-pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+/** A file with these objects, numbered from 1, the catalog first, as Latin-1 text. */
+export function makePdf(objects) {
+  let pdf = '%PDF-1.7\n'
+  const at = objects.map((o, i) => {
+    const from = pdf.length
+    pdf += `${i + 1} 0 obj\n${o}\nendobj\n`
+    return from
+  })
+  const xref = pdf.length
+  return `${pdf}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${at.map((n) => `${String(n).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+}
 /** The file, as Latin-1 text. */
-export const commentsPdf = pdf
+export const commentsPdf = makePdf(objects)
 
 // ── Reading what was saved
 
@@ -56,14 +59,14 @@ const plain = (d) =>
       return [key, /^(\(|<(?!<))/.test(text) ? decodeString(text) : text.replace(/\s+/g, ' ').replace(/ ?([[\]<>/()]) ?/g, '$1').replace(/\d*\.\d+/g, (n) => Number(Number(n).toFixed(4)))]
     }),
   )
-/** The marks on page 1, by object number, and the ones kept in the list itself. */
-export function marksIn(bytes) {
+/** The marks on a page, by object number. */
+export function marksIn(bytes, index = 0) {
   const p = parse(bytes)
-  const page = p.dictOf(p.pages()[0])
+  const page = p.dictOf(p.pages()[index])
   const refs = p.listOf(get(page, 'Annots')).filter((n) => p.dictOf(n))
   return new Map(refs.map((n) => [n, plain(p.dictOf(n))]))
 }
-export const ORIGINAL = marksIn(Uint8Array.from(Buffer.from(pdf, 'latin1')))
+export const ORIGINAL = marksIn(Uint8Array.from(Buffer.from(commentsPdf, 'latin1')))
 /** The one kept in the list, which PDFium makes an object. */
 export const IN_LIST = plain(scanDict(Buffer.from(DIRECT, 'latin1'), 0, DIRECT.length))
 /** Every mark but the ones in `touched` is as it was in the file. */

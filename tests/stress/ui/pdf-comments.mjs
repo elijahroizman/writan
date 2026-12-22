@@ -12,9 +12,10 @@ mkdirSync(TMP, { recursive: true })
 const file = join(TMP, 'comments.pdf')
 writeFileSync(file, pdf, 'latin1')
 
-/** The same file, with a password only for its owner, that doesn't let comments be changed. */
+/** The same file, encrypted with a password only for its owner: one that doesn't let comments be changed, and one that lets everything. */
 const closed = join(TMP, 'comments-closed.pdf')
-{
+const encrypted = join(TMP, 'comments-encrypted.pdf')
+for (const [path, permissions] of [[closed, 0xfffffffc & ~(1 << 5)], [encrypted, 0xfffffffc]]) {
   const pdfium = await initPdfium()
   pdfium.PDFiumExt_Init()
   const { wasmExports: x } = pdfium.pdfium
@@ -22,14 +23,13 @@ const closed = join(TMP, 'comments-closed.pdf')
   const ptr = x.malloc(bytes.length)
   pdfium.pdfium.HEAPU8.set(bytes, ptr)
   const doc = pdfium.FPDF_LoadMemDocument(ptr, bytes.length, '')
-  // Everything but adding and changing annotations.
-  assert.ok(pdfium.EPDF_SetEncryption(doc, '', 'owner', 0xfffffffc & ~(1 << 5)))
+  assert.ok(pdfium.EPDF_SetEncryption(doc, '', 'owner', permissions))
   const writer = pdfium.PDFiumExt_OpenFileWriter()
   assert.ok(pdfium.PDFiumExt_SaveAsCopy(doc, writer))
   const size = pdfium.PDFiumExt_GetFileWriterSize(writer)
   const out = x.malloc(size)
   pdfium.PDFiumExt_GetFileWriterData(writer, out, size)
-  writeFileSync(closed, pdfium.pdfium.HEAPU8.slice(out, out + size))
+  writeFileSync(path, pdfium.pdfium.HEAPU8.slice(out, out + size))
 }
 
 // ── In the app
@@ -334,6 +334,25 @@ try {
   await page.getByText('doesn’t allow its marks and comments').waitFor()
   await page.getByRole('button', { name: 'OK' }).click()
   assert.equal(await dirty(), false)
+
+  // Encrypted, a deleted comment still goes from the file, and the rest can still be read.
+  await open(page, encrypted)
+  await view.locator('.page[data-page-number="1"][data-loaded="true"]').waitFor()
+  await view.locator('.annot-hit').first().waitFor()
+  await pick(410, 610, 'Leave me')
+  await button('Delete comment').click()
+  await card.waitFor({ state: 'detached' })
+  bytes = await engineBytes()
+  assert.ok(Buffer.from(bytes).includes('/Encrypt'))
+  marks = marksIn(bytes)
+  assert.equal(marks.size, nums.length)
+  assert.ok(!marks.has(16) && !Buffer.from(bytes).includes('WritanRemoved'))
+  const words = await page.evaluate(async (bytes) => {
+    const engine = [...window.__pdfEngines].at(-1)
+    const { pages } = await engine.call('open', [Uint8Array.from(bytes).buffer, ''])
+    return (await engine.call('annotations', [pages[0].key])).map((a) => a.raw.contents)
+  }, [...bytes])
+  assert.ok(words.includes('Yes, checked.') && !words.includes('Leave me'))
 
   console.log('Comments can be edited, answered and deleted, and only they change in the file.')
 } finally {
