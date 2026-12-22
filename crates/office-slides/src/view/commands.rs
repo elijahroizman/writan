@@ -31,7 +31,7 @@ use super::placeholder;
 use super::text::TextFlow;
 use super::{find_frame, find_frame_mut, from_blocks, new_frame_id, text_blocks, Editing, SStep, Sel, SlidesView};
 
-fn px_emu(v: f64) -> Emu {
+pub(super) fn px_emu(v: f64) -> Emu {
     Emu((v * 9525.0).round() as i64)
 }
 
@@ -168,6 +168,7 @@ impl SlidesView {
     pub(crate) fn record(&mut self, steps: Vec<SStep>, before: Sel, kind: Option<&'static str>) {
         let after = self.sel.clone();
         self.shared_made(&steps);
+        self.note_retyped(&steps);
         self.history.record(steps, before, after, kind);
         self.goal_x = None;
     }
@@ -786,6 +787,7 @@ impl SlidesView {
     /// move with it.
     pub fn set_box(&mut self, host: &mut dyn Measurer, id: u32, to: Boxed) {
         let Boxed { x, y, w, h, rot, .. } = to;
+        let was = self.drawer_boxes(host, self.sel.active).into_iter().find(|(i, _)| *i == id);
         self.with_frames(host, &[id], None, |fr, b| {
             let mut xf = fr.shape.xfrm.clone().unwrap_or_else(|| xfrm_of(&b));
             xf.x = px_emu(x);
@@ -818,6 +820,9 @@ impl SlidesView {
             }
             fr.shape.xfrm = Some(xf);
         });
+        if was.is_some_and(|(_, b)| (b.w - w).abs() > 0.01 || (b.h - h).abs() > 0.01) {
+            self.to_fit.push((self.sel.active, id));
+        }
     }
 
     pub fn flip(&mut self, host: &mut dyn Measurer, horizontal: bool) {
@@ -2705,7 +2710,7 @@ impl SlidesView {
 }
 
 /// A box as an `a:xfrm`.
-fn xfrm_of(b: &Boxed) -> Xfrm {
+pub(super) fn xfrm_of(b: &Boxed) -> Xfrm {
     Xfrm {
         x: px_emu(b.x),
         y: px_emu(b.y),
@@ -3231,6 +3236,11 @@ fn for_each_shape(frame: &mut Frame, cb: &mut dyn FnMut(&mut Frame)) {
         FrameContent::Shape { .. } => cb(frame),
         _ => {}
     }
+}
+
+/// Whether what's in a frame changed, its markup too.
+pub(super) fn content_changed(was: &Frame, now: &Frame) -> bool {
+    was.content != now.content || !same_origins(std::slice::from_ref(was), std::slice::from_ref(now))
 }
 
 /// Whether the frames (and everything inside them) still have the origins they had.

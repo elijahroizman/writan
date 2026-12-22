@@ -452,6 +452,7 @@ impl SlidesDoc {
                 out = serde_json::json!({ "matched": all.len(), "changed": v.replace(&all, &self.query, &text) });
             }
         }
+        v.fit_text(&mut m);
         v.sync_caret();
         Ok(json(&out))
     }
