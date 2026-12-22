@@ -60,6 +60,9 @@ pub(super) fn draw(
     if chart.series.is_empty() {
         return None;
     }
+    let theme = data::theme(package, target, paint);
+    let own = theme.as_ref().map(|t| paint.on_theme(t));
+    let paint = own.as_ref().unwrap_or(paint);
     if radial(group) && chart.kind == ChartKind::Other {
         chart.kind = ChartKind::Pie;
     }
