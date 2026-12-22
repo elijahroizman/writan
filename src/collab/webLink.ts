@@ -14,7 +14,12 @@ export function webAlias(version: string): string {
   return 'v' + version.toLowerCase().replace(/-nightly\./, '-n').replace(/[^a-z0-9]+/g, '-')
 }
 
-/** The link to `code` in this version's web build. */
-export function webLink(code: string): string {
-  return `https://${webAlias(__APP_VERSION__)}.${WEB_DOMAIN}/#${code}`
+/** The link to `code` in this version's web build, or in `version`'s. */
+export function webLink(code: string, version = __APP_VERSION__): string {
+  return `${webBuild(version)}/#${code}`
+}
+
+/** Where a version's web build is, if it has one. */
+export function webBuild(version: string): string {
+  return `https://${webAlias(version)}.${WEB_DOMAIN}`
 }

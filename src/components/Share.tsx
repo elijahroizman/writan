@@ -10,11 +10,13 @@ import { cancelJoins, parseCode, parseInvite } from '../collab/transport'
 import { PeerAvatar } from '../collab/cursors'
 import { AGENTS, type AgentId } from '../collab/agents/identity'
 import { askForNetwork, NETWORK_ASK, NETWORK_DENIED, openNetworkSettings, whileNetworkAllowed } from '../collab/network'
+import { OtherVersion } from '../collab/version'
 import { webLink } from '../collab/webLink'
 import { hasOpenModal } from '../lib/editorFocus'
-import { isMac, isTauri, isWeb } from '../lib/platform'
+import { isMac, isTauri, isWeb, openExternal } from '../lib/platform'
 import { askName, useName } from '../state/name'
 import { showJoinDialog, showSharePanel, useSharePanel } from '../state/modals'
+import { openUpdatePanel } from '../state/update'
 import { useWorkspace } from '../state/workspace'
 import { canShare, ShareButton } from './ShareButton'
 import { Button, IconButton, Modal, Spinner, TextField } from './ui'
@@ -287,6 +289,8 @@ export function JoinDialog() {
   const usable = !!parseCode(code) || (!isTauri && !!parseInvite(code))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** Why the last try failed, when the person sharing has another version: what else to do. */
+  const [other, setOther] = useState<OtherVersion | null>(null)
   const [network, setNetwork] = useState<Network>(null)
   /** Goes up when the dialog closes, so an attempt from before doesn't open anything. */
   const attempts = useRef(0)
@@ -298,6 +302,7 @@ export function JoinDialog() {
     attempts.current++
     setBusy(false)
     setError(null)
+    setOther(null)
     setNetwork(null)
     useSharePanel.setState({ joining: false })
   }
@@ -306,6 +311,7 @@ export function JoinDialog() {
     if (!who) return
     setBusy(true)
     setError(null)
+    setOther(null)
     // Closing the dialog (or trying again) makes this attempt stale: it opens nothing then,
     // and says nothing.
     const attempt = ++attempts.current
@@ -331,6 +337,7 @@ export function JoinDialog() {
       if (cancelled()) return
       setNetwork(null)
       setError(String((err as Error)?.message ?? err))
+      if (err instanceof OtherVersion) setOther(err)
     } finally {
       if (attempts.current === attempt) setBusy(false)
     }
@@ -365,6 +372,21 @@ export function JoinDialog() {
           />
           <NetworkNote state={network} />
           {error && <p className="share-error">{error}</p>}
+          {other && (other.update || other.web) && (
+            <div className="share-other">
+              {other.update && (
+                <Button
+                  onClick={() => {
+                    close()
+                    openUpdatePanel()
+                  }}
+                >
+                  Update
+                </Button>
+              )}
+              {other.web && <Button onClick={() => void openExternal(other.web!)}>Open in browser</Button>}
+            </div>
+          )}
         </div>
         <div className="dialog-actions">
           <Button onClick={close}>

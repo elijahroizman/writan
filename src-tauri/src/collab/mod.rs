@@ -40,7 +40,7 @@ use serde::Serialize;
 use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
 use tauri::{AppHandle, Emitter, Runtime};
 
-use p2p::{DirectoryEntry, HostEvents, P2pClient, P2pHost};
+use p2p::{Build, DirectoryEntry, HostEvents, P2pClient, P2pHost};
 use server::RelayBridge;
 use server::Server;
 
@@ -275,7 +275,8 @@ pub fn collab_network_settings() {
 
 /// Shares a document: starts the relay if need be and makes a session for it. The page then
 /// connects to `localUrl` and says hello with `hostKey` and the document. `name` and `kind` are
-/// for the page's own records; guests see the ones in the host's hello.
+/// for the page's own records; guests see the ones in the host's hello. `build` is the page's
+/// engine, which guests need the same of.
 ///
 /// With `private`, only agents on this computer can join, through the MCP server, until
 /// `collab_publish` gives it a code. Otherwise it gets one now (see `collab_publish`).
@@ -286,6 +287,7 @@ pub async fn collab_share<R: Runtime>(
     kind: String,
     internet: Option<bool>,
     private: Option<bool>,
+    build: Build,
 ) -> Result<ShareInfo, String> {
     let _ = (name, kind);
     let (session, token, host_key, port) = {
@@ -300,7 +302,7 @@ pub async fn collab_share<R: Runtime>(
     let published = if private.unwrap_or(false) {
         None
     } else {
-        Some(publish(&app, &session, &token, internet.unwrap_or(true)).await?)
+        Some(publish(&app, &session, &token, internet.unwrap_or(true), build).await?)
     };
     Ok(ShareInfo {
         local_url: format!("ws://127.0.0.1:{port}/v1/{session}"),
@@ -319,8 +321,9 @@ pub async fn collab_publish<R: Runtime>(
     app: AppHandle<R>,
     session: String,
     token: String,
+    build: Build,
 ) -> Result<Published, String> {
-    publish(&app, &session, &token, true).await
+    publish(&app, &session, &token, true, build).await
 }
 
 /// Gives `session` its code. Unless `internet` is false, the code goes in the directory, for
@@ -331,6 +334,7 @@ async fn publish<R: Runtime>(
     session: &str,
     token: &str,
     internet: bool,
+    build: Build,
 ) -> Result<Published, String> {
     let (port, bridge) = {
         let slot = SERVER.lock().unwrap();
@@ -341,7 +345,7 @@ async fn publish<R: Runtime>(
         (server.port(), server.bridge())
     };
     let online = if internet {
-        Some(share_online(app, bridge, session, token).await)
+        Some(share_online(app, bridge, session, token, build.clone()).await)
     } else {
         None
     };
@@ -350,7 +354,7 @@ async fn publish<R: Runtime>(
         // An internet code is never answered on the local network, where it would still work
         // after it's been replaced.
         other => (
-            share_nearby(app, session, token).await?,
+            share_nearby(app, session, token, build).await?,
             false,
             other.and_then(Result::err),
         ),
@@ -372,12 +376,13 @@ async fn share_online<R: Runtime>(
     bridge: RelayBridge,
     session: &str,
     token: &str,
+    build: Build,
 ) -> Result<String, String> {
     let host = {
         let mut slot = P2P_HOST.lock().await;
         if slot.is_none() {
             let events = Arc::new(AppHostEvents { app: app.clone() });
-            *slot = Some(Arc::new(P2pHost::start(bridge, events).await?));
+            *slot = Some(Arc::new(P2pHost::start(bridge, events, build).await?));
         }
         slot.clone().expect("set above")
     };
@@ -399,6 +404,7 @@ async fn share_nearby<R: Runtime>(
     app: &AppHandle<R>,
     session: &str,
     token: &str,
+    build: Build,
 ) -> Result<String, String> {
     let bridge = SERVER
         .lock()
@@ -409,7 +415,9 @@ async fn share_nearby<R: Runtime>(
     let mut slot = LAN_HOST.lock().await;
     if slot.is_none() {
         let events = Arc::new(AppHostEvents { app: app.clone() });
-        *slot = Some(Arc::new(P2pHost::local(bridge, events).await?));
+        *slot = Some(Arc::new(
+            P2pHost::local(bridge, events, build.clone()).await?,
+        ));
     }
     let host = slot.clone().expect("set above");
     let added = (|| {
@@ -420,6 +428,7 @@ async fn share_nearby<R: Runtime>(
             key,
             id,
             port,
+            build,
         };
         let server = SERVER.lock().unwrap();
         let server = server
@@ -671,6 +680,7 @@ pub async fn collab_connect(
 /// An AI agent in this app joins a document its person joined with their `seat` and which `agent`
 /// it is, and no `attempt`: closing the Join dialog doesn't give it up.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // The page passes them by name.
 pub async fn collab_connect_p2p(
     url: String,
     name: String,
@@ -678,6 +688,7 @@ pub async fn collab_connect_p2p(
     seat: Option<String>,
     agent: Option<String>,
     resume: Option<bool>,
+    engine: String,
     events: Channel<InvokeResponseBody>,
 ) -> Result<P2pConnInfo, String> {
     let invite = p2p::parse_invite(&url)?;
@@ -694,6 +705,7 @@ pub async fn collab_connect_p2p(
         seat: seat.unwrap_or_default(),
         agent,
         resume: resume.unwrap_or(false),
+        engine,
     };
     let joined = p2p::connect(
         invite,

@@ -143,6 +143,8 @@ export interface EditorHandle {
   prepareSave?(): void
   /** Content revision, excluding caret and selection changes. */
   getRevision?(): number | string
+  /** Whether comments were added or changed here since the document opened. They don't reach others while sharing. */
+  hasOwnComments?(): boolean
   /** Called after a successful save so the editor can reset its own dirty state. */
   markSaved?(): void
   find?(): void
@@ -1080,7 +1082,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const keeper = collabHooks.keeper(first.id)
       if (keeper !== null && !opts?.to && !opts?.onlyIf) {
         if (!opts?.saveAs) {
-          await platform.showMessage(`${keeper} has the file and saves it. Your changes are already with them. To keep a copy of your own, use Save As.`, 'Nothing to save here')
+          await platform.showMessage(
+            getEditor(first.id)?.hasOwnComments?.()
+              ? `${keeper} has the file and saves it. Your changes go to them, but your comments don’t: comments aren’t shared yet. To keep them, use Save As for a copy of your own.`
+              : `${keeper} has the file and saves it. Your changes are already with them. To keep a copy of your own, use Save As.`,
+            'Nothing to save here',
+          )
           return false
         }
         // A copy of your own, apart from the tab, which goes on following theirs.
