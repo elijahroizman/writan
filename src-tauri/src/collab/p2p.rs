@@ -42,7 +42,7 @@ use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 
 use super::client::MAX_INCOMING;
 use super::directory;
-use super::relay::{Bytes, BINARY_MAGIC, MAX_FRAME};
+use super::relay::{hashed, Bytes, Seat, BINARY_MAGIC, MAX_FRAME};
 use super::server::RelayBridge;
 use super::socket::{Cmd, WRITE_TIMEOUT};
 use words::{dial_error, refusal, GuestSide, HostSide, HUNG_UP, NO_WORDS, UNEXPECTED};
@@ -337,8 +337,14 @@ struct Entry {
     /// When the host was asked about people who aren't let in, or not yet (`MAX_TRIES`).
     tries: VecDeque<Instant>,
     room: Option<Room>,
-    /// The guests let in so far, by their seat: their names, for their agents'.
-    seats: HashMap<String, String>,
+}
+
+/// Someone waiting to be let in.
+struct Asking {
+    session: String,
+    /// For a guest's agent: the hash of that guest's seat.
+    seat: Option<String>,
+    answer: oneshot::Sender<bool>,
 }
 
 impl Entry {
@@ -361,8 +367,8 @@ struct Inner {
     sessions: HashMap<String, Entry>,
     /// Sessions being put in the directory, which keep the endpoint open too.
     registering: usize,
-    /// Guests waiting to be let in, by request id: the session and the host's answer.
-    approvals: HashMap<String, (String, oneshot::Sender<bool>)>,
+    /// Guests waiting to be let in, by request id.
+    approvals: HashMap<String, Asking>,
     closed: bool,
 }
 
@@ -452,7 +458,6 @@ impl P2pHost {
                 waiting: 0,
                 tries: VecDeque::new(),
                 room: None,
-                seats: HashMap::new(),
             },
         );
         Ok(key)
@@ -553,7 +558,6 @@ impl P2pHost {
                     url,
                     secret: room.host_secret,
                 }),
-                seats: HashMap::new(),
             },
         );
         Ok(room.code)
@@ -607,14 +611,38 @@ impl P2pHost {
     /// The host's answer to a request to join. False when it's no longer waiting.
     pub fn answer(&self, request: &str, allow: bool) -> bool {
         let waiting = self.inner.lock().unwrap().approvals.remove(request);
-        waiting.is_some_and(|(_, tx)| tx.send(allow).is_ok())
+        waiting.is_some_and(|a| a.answer.send(allow).is_ok())
+    }
+
+    /// Turns away agents still waiting to join with a seat that has ended (`Relay::remove`).
+    pub fn turn_away(&self, session: &str, seat: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        inner
+            .approvals
+            .retain(|_, a| a.session != session || a.seat.as_deref() != Some(seat));
+    }
+
+    /// Gives `session` another key, so that nobody can ask to join with the code there was: whoever
+    /// is removed knows it. Seats don't need it. `None` when it isn't shared here.
+    pub fn change_key(&self, session: &str) -> Result<Option<String>, String> {
+        let key = super::random_text(16)?;
+        let mut inner = self.inner.lock().unwrap();
+        Ok(inner.sessions.get_mut(session).map(|s| {
+            s.key.clone_from(&key);
+            key
+        }))
+    }
+
+    /// The build guests need.
+    pub fn build(&self) -> Build {
+        self.inner.lock().unwrap().build.clone()
     }
 
     /// Stops letting anyone into `session` and takes its code out of the directory. Whoever is
     /// still waiting is turned away.
     pub fn unregister(&self, session: &str) {
         let mut inner = self.inner.lock().unwrap();
-        inner.approvals.retain(|_, (s, _)| s != session);
+        inner.approvals.retain(|_, a| a.session != session);
         if let Some(Entry {
             room: Some(room),
             code,
@@ -709,10 +737,14 @@ fn refuse(error: &str) -> Answer {
     }
 }
 
-/// Checks a guest's key, or an agent's seat, and that their engine is this app's. The key and the
-/// seat last as long as the session, though a new code replaces the key.
+/// Checks a guest's key, or an agent's `seat`, and that their engine is this app's. The key and the
+/// seat last as long as the session, though a new code replaces the key and the host can end a seat.
 /// For an agent joining with a guest's seat, that guest's name.
-fn check(inner: &mut Inner, join: &Join) -> Result<Option<String>, (&'static str, &'static str)> {
+fn check(
+    inner: &mut Inner,
+    join: &Join,
+    seat: Option<Seat>,
+) -> Result<Option<String>, (&'static str, &'static str)> {
     let no = |why| Err((why, refusal(why)));
     let Some(s) = inner.sessions.get_mut(&join.session) else {
         return no("no-session");
@@ -723,18 +755,11 @@ fn check(inner: &mut Inner, join: &Join) -> Result<Option<String>, (&'static str
         }
         None
     } else {
-        // Every seat is compared, so how long it takes doesn't say which came close.
-        let found = s.seats.iter().fold(None, |found, (seat, name)| {
-            if constant_time_eq(seat.as_bytes(), join.seat.as_bytes()) {
-                Some(name.clone())
-            } else {
-                found
-            }
-        });
-        if found.is_none() || (join.agent.is_none() && !join.resume) {
-            return no("no-seat");
+        match seat {
+            Some(seat) if seat.removed => return no("removed"),
+            Some(seat) if join.agent.is_some() || join.resume => Some(seat.name),
+            _ => return no("no-seat"),
         }
-        found
     };
     // Before the host is asked. A guest's page checks first (src/collab/version.ts), so this is for
     // Writan from before it did, which shows the message as it is.
@@ -784,8 +809,12 @@ async fn peer(
     let Ok(Some((conn, mut send, mut recv, text))) = opened else {
         return;
     };
-    match admit(&conn, me, &mut send, &mut recv, &text, &inner, &*events).await {
-        Some(session) => relay(&conn, send, recv, &session, &bridge, permit).await,
+    let admitted = admit(
+        &conn, me, &mut send, &mut recv, &text, &inner, &bridge, &*events,
+    )
+    .await;
+    match admitted {
+        Some((session, seat)) => relay(&conn, send, recv, &session, seat, &bridge, permit).await,
         None => finish(&mut send).await,
     }
     conn.close(0u32.into(), b"");
@@ -815,7 +844,8 @@ async fn compare(
     Some(side.open(&guest.value))
 }
 
-/// Answers a guest's `Join`. The session they're let into, if they are.
+/// Answers a guest's `Join`. The session they're let into and the hash of their seat, if they are.
+#[allow(clippy::too_many_arguments)]
 async fn admit(
     conn: &Connection,
     me: EndpointId,
@@ -823,13 +853,16 @@ async fn admit(
     recv: &mut RecvStream,
     text: &str,
     inner: &Shared,
+    bridge: &RelayBridge,
     events: &dyn HostEvents,
-) -> Option<String> {
+) -> Option<(String, String)> {
     let Ok(join) = serde_json::from_str::<Join>(text) else {
         let _ = answer(send, &refuse("bad-message")).await;
         return None;
     };
-    let checked = check(&mut inner.lock().unwrap(), &join);
+    let theirs = (!join.seat.is_empty()).then(|| hashed(&join.seat));
+    let seat = theirs.as_ref().and_then(|s| bridge.seat(&join.session, s));
+    let checked = check(&mut inner.lock().unwrap(), &join, seat);
     let owner = match checked {
         Ok(v) => v,
         Err((why, message)) => {
@@ -878,9 +911,12 @@ async fn admit(
             }
         };
         if asks.is_ok() && !resuming {
-            inner
-                .approvals
-                .insert(request.clone(), (join.session.clone(), tx));
+            let asking = Asking {
+                session: join.session.clone(),
+                seat: theirs.clone(),
+                answer: tx,
+            };
+            inner.approvals.insert(request.clone(), asking);
         }
         asks
     };
@@ -939,6 +975,15 @@ async fn admit(
             false,
         );
     }
+    // Removed meanwhile, the guest's agent that was waiting too.
+    let ended = |s: &String| {
+        let seat = bridge.seat(&join.session, s);
+        seat.is_none_or(|s| s.removed)
+    };
+    if token.is_some() && theirs.as_ref().is_some_and(ended) {
+        let _ = answer(send, &refuse("removed")).await;
+        return None;
+    }
     let token = match token {
         Some(t) if decision == Some(true) => t,
         Some(_) => {
@@ -955,17 +1000,19 @@ async fn admit(
             return None;
         }
     };
-    // A person gets a seat for their agents; an agent doesn't pass one on.
-    let seat = if resuming {
-        join.seat.clone()
-    } else if owner.is_none() {
-        let seat = super::random_text(16).ok()?;
-        let mut inner = inner.lock().unwrap();
-        let s = inner.sessions.get_mut(&join.session)?;
-        s.seats.insert(seat.clone(), name);
-        seat
-    } else {
-        String::new()
+    // A person gets a seat, for their agents too; an agent doesn't pass one on.
+    let (seat, theirs) = match theirs {
+        Some(theirs) if resuming => (join.seat.clone(), theirs),
+        Some(theirs) => (String::new(), theirs),
+        None => {
+            let seat = super::random_text(16).ok()?;
+            let theirs = hashed(&seat);
+            if !bridge.let_in(&join.session, &theirs, &name) {
+                let _ = answer(send, &refuse("no-session")).await;
+                return None;
+            }
+            (seat, theirs)
+        }
     };
     let ok = Answer {
         ok: true,
@@ -974,7 +1021,7 @@ async fn admit(
         ..Answer::default()
     };
     answer(send, &ok).await.ok()?;
-    Some(join.session)
+    Some((join.session, theirs))
 }
 
 /// Carries a guest's relay messages until either side stops. The guest counts against
@@ -984,10 +1031,11 @@ async fn relay(
     mut send: SendStream,
     mut recv: RecvStream,
     session: &str,
+    seat: String,
     bridge: &RelayBridge,
     permit: OwnedSemaphorePermit,
 ) {
-    let (id, mut out) = bridge.connect_async(session);
+    let (id, mut out) = bridge.connect_guest(session, Some(seat));
     let writer = async {
         while let Some(cmd) = out.recv().await {
             let res = match cmd {
@@ -1315,7 +1363,6 @@ mod tests {
                 waiting: 0,
                 tries: VecDeque::new(),
                 room: None,
-                seats: HashMap::new(),
             },
         );
     }
@@ -2577,6 +2624,113 @@ mod tests {
             let closed = tokio::time::timeout(SILENCE * 3, rx.recv()).await.unwrap();
             assert_eq!(closed.as_deref(), Some("<closed>"));
             assert!(began.elapsed() < SILENCE + Duration::from_secs(6));
+        });
+    }
+
+    fn hello_from(client: &str, name: &str) -> String {
+        serde_json::json!({ "t": "hello", "v": 1, "token": "tok", "client": client, "clientKey": client, "name": name })
+            .to_string()
+    }
+
+    fn coming_back(name: &str, seat: &str) -> Guest {
+        Guest {
+            seat: seat.into(),
+            resume: true,
+            ..person(name)
+        }
+    }
+
+    const REMOVED: &str = "The person sharing removed you from this document.";
+
+    /// Two people called Lee, over real connections. One is removed while typing with an agent of
+    /// theirs waiting to join, and the other isn't touched. Then the other, while away.
+    #[test]
+    fn someone_removed_is_told_and_cant_come_back() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let events = Arc::new(Events::default());
+            let (server, host) = sharing(events.clone()).await;
+            let (h, _hrx) = server.bridge().connect_async("doc");
+            server.bridge().handle(h, HOST_HELLO);
+            let lets_in = let_everyone_in(&host);
+            let to = || invite(&host, "doc", "key");
+            let (lee, _, seat, mut rx) = join_as(to(), person("Lee")).await.unwrap();
+            let (other, _, others_seat, mut others) = join_as(to(), person("Lee")).await.unwrap();
+            lets_in.abort();
+            assert!(lets_in.await.is_err());
+            for (client, id) in [(&lee, "lee"), (&other, "other")] {
+                assert!(client.send(hello_from(id, "Lee")));
+            }
+            assert!(next(&mut rx).await.contains("welcome"));
+            assert!(next(&mut others).await.contains("welcome"));
+
+            // An agent of theirs that the host hasn't answered yet.
+            events.requests.lock().unwrap().clear();
+            let agent = || Guest {
+                name: "Claude".into(),
+                seat: seat.clone(),
+                agent: Some("claude".into()),
+                resume: false,
+                engine: String::new(),
+            };
+            let asking = tokio::spawn(join_as(to(), agent()));
+            while events.requests.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            // Typing all the while.
+            let typing = tokio::spawn(async move {
+                for n in 1.. {
+                    let op = format!(r#"{{"t":"op","id":"lee:{n}","base":0,"steps":[{n}]}}"#);
+                    if !lee.send(op) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let gone = server.seat_of("doc", "lee").unwrap();
+            assert_eq!(gone, hashed(&seat));
+            for _ in 0..2 {
+                server.remove("doc", &gone);
+                host.turn_away("doc", &gone);
+            }
+            let mut heard = Vec::new();
+            while heard.last().map(String::as_str) != Some("<closed>") {
+                heard.push(next(&mut rx).await);
+            }
+            let end = r#"{"reason":"removed","t":"end"}"#;
+            assert_eq!(heard[heard.len() - 2], end);
+            tokio::time::timeout(Duration::from_secs(5), typing)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(asking.await.unwrap().err().unwrap(), REMOVED);
+            // The request leaves the host's screen too.
+            assert!(!events.requests.lock().unwrap().last().unwrap().2);
+
+            for who in [coming_back("Lee", &seat), agent()] {
+                assert_eq!(join_as(to(), who).await.err().unwrap(), REMOVED);
+            }
+            assert!(other.send(r#"{"t":"op","id":"other:1","base":0,"steps":[1]}"#.into()));
+            while !next(&mut others).await.contains(r#""id":"other:1""#) {}
+
+            // The code they knew doesn't even let them ask.
+            let key = host.change_key("doc").unwrap().unwrap();
+            events.requests.lock().unwrap().clear();
+            assert!(guest(to(), "Lee").await.err().unwrap().contains("expired"));
+            assert!(events.requests.lock().unwrap().is_empty());
+
+            // The other Lee drops, comes back, drops, and is removed while away.
+            other.close();
+            let back = || join_as(to(), coming_back("Lee", &others_seat));
+            back().await.unwrap().0.close();
+            let theirs = server.seat_of("doc", "other").unwrap();
+            server.remove("doc", &theirs);
+            assert_eq!(back().await.err().unwrap(), REMOVED);
+
+            // With the new code, they ask like anyone.
+            let _lets_in = let_everyone_in(&host);
+            let again = join_as(invite(&host, "doc", &key), person("Lee")).await;
+            assert_ne!(again.unwrap().2, seat);
         });
     }
 }
