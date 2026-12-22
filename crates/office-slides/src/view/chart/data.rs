@@ -1,11 +1,13 @@
 //! The inspector addresses series in part order. The plot uses c:order instead.
 use super::*;
 use crate::view::{find_frame, find_frame_mut, SlidesView};
+use office_core::drawing::Theme;
 use office_core::formats::{
     pptx,
     xlsx::chart::{read_data, read_series},
 };
 use office_core::model::{FrameContent, SeriesCache};
+use office_core::opc::Package;
 use serde::Serialize;
 
 #[derive(Clone, Debug, Serialize)]
@@ -70,6 +72,9 @@ fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameConten
     let target = chart_part.clone().or_else(|| pptx::chart_target(pkg, part?, xml))?;
     let xml = pptx::chart::edited(pkg, &target, edits)?;
     let root = &xml.root;
+    let theme = theme(pkg, &target, paint);
+    let own = theme.as_ref().map(|t| paint.on_theme(t));
+    let paint = own.as_ref().unwrap_or(paint);
     if !bounded_cache(root) {
         return None;
     }
@@ -123,6 +128,13 @@ fn info(doc: &Document, paint: &Paint, part: Option<&str>, content: &FrameConten
         office_core::formats::xlsx::chart::chart_title(root.child(ns::C, "chart")?, single_name)
     };
     (!series.is_empty()).then_some(ChartInfo { title: title.unwrap_or_default(), series })
+}
+
+/// The slide's theme as the chart's own `themeOverride` part changes it, if it has one.
+pub(super) fn theme(pkg: &Package, target: &str, paint: &Paint) -> Option<Theme> {
+    let (_, part) = pkg.related(target, "themeOverride").ok()?.into_iter().next()?;
+    let xml = pkg.xml_shared(&part).ok()?;
+    paint.theme().unwrap_or(&Theme::office()).overridden(&xml)
 }
 
 pub(super) fn groups(plot: &Element) -> impl Iterator<Item = &Element> {
