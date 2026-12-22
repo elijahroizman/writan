@@ -2980,11 +2980,20 @@ fn cell_look(cell: &Cell) -> Option<Box<RunProps>> {
     (!look.is_empty()).then(|| Box::new(look))
 }
 
-/// Narrows a table's columns alike to fit in `room`.
+/// Narrows a table's columns alike to fit in `room`, and the widths its cells have in the file.
 fn fit_columns(t: &mut Table, room: Emu) {
     let total: i64 = t.columns.iter().map(|c| c.0).sum();
     if total > room.0 {
         t.columns.iter_mut().for_each(|c| c.0 = (c.0 as f64 * room.0 as f64 / total as f64) as i64);
+        for (c, cell) in t.rows.iter_mut().flat_map(|r| r.cells.iter_mut().enumerate()) {
+            let Some(mut tc) = cell.origin.get().cloned() else { continue };
+            let width: i64 = t.columns.iter().skip(c).take(cell.col_span.max(1) as usize).map(|w| w.twips()).sum();
+            let Some(tcw) = tc.child_mut(ns::W, "tcPr").and_then(|p| p.child_mut(ns::W, "tcW")) else { continue };
+            if tcw.attr_ns(ns::W, "type") == Some("dxa") {
+                tcw.set_attr(ns::W, "w", width.to_string());
+                cell.origin = Origin::new(tc);
+            }
+        }
     }
 }
 

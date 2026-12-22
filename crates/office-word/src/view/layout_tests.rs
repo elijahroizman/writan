@@ -721,8 +721,13 @@ fn one_table_with_no_place_doesnt_take_the_ones_after_it_along() {
         );
         floating(&tblp, w, rows, "Inside") + &para(&PROSE.repeat(text))
     };
-    let (v, _) = laid_out(&markup(&tables.iter().map(one).collect::<String>(), Some(LETTER)));
+    let five = tables.iter().map(one).collect::<String>();
+    let (v, _) = laid_out(&markup(&five, Some(LETTER)));
     assert_eq!(v.sections[0].flow.floats, [0, 2, 6, 8]);
+    // However many of those there are.
+    let page = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
+    let (v, _) = laid_out(&markup(&(five + page).repeat(20), Some(LETTER)));
+    assert_eq!(v.sections[0].flow.floats.len(), 80);
 }
 
 #[test]
@@ -753,6 +758,15 @@ fn inserting_columns_keeps_a_table_as_wide_as_it_can_be() {
             last = now;
         }
         assert_eq!(body_table(&v, 0).cols.len(), 9);
+        // The file says the same of each cell as of its column.
+        let saved = saved_document(&mut v);
+        let said = |tag: &str| -> Vec<i64> {
+            let tag = format!("<w:{tag} ");
+            let widths = saved.split(&tag).skip(1);
+            widths.map(|s| s.split("w:w=\"").nth(1).unwrap().split('"').next().unwrap().parse().unwrap()).collect()
+        };
+        let (grid, cells) = (said("gridCol"), said("tcW"));
+        assert!(grid.len() == 8 && grid.iter().zip(&cells).all(|(g, c)| (g - c).abs() <= 1), "{grid:?} {cells:?}");
     }
 }
 
