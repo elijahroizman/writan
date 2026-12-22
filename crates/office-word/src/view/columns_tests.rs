@@ -401,4 +401,60 @@ fn columns_with_footnotes_still_end_level_before_a_continuous_break() {
     let places = note_places(&v.pages[0]);
     assert_eq!(places.len(), 1);
     assert!((places[0].x - parts[1].body_x).abs() < 0.01 && places[0].y > parts[3].body_y);
+    // Only its own column's clicks go to it, those in the space beside it too.
+    let y = places[0].y + (places[0].slice.top + places[0].slice.bottom) / 2.0;
+    assert_eq!(v.note_at(0, parts[1].body_x + 280.0, y), Some(places[0].slice.note));
+    assert_eq!(v.note_at(0, parts[2].body_x + 5.0, y), None);
+}
+
+/// Each block's width in section `si`.
+fn block_widths(v: &WordView, si: usize) -> Vec<i64> {
+    let width = |b: &BlockBox| match b {
+        BlockBox::Para(p) => p.layout.width,
+        BlockBox::Table(t) => t.width,
+        _ => 0.0,
+    };
+    v.sections[si].flow.blocks.iter().map(|b| width(b).round() as i64).collect()
+}
+
+#[test]
+fn text_in_uneven_columns_never_passes_its_column_and_an_edit_lays_out_as_opening_does() {
+    let uneven =
+        r#"<w:type w:val="continuous"/><w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#;
+    // Long enough that widening one paragraph after another doesn't come to an end by itself.
+    let text: String = (0..400).map(|i| para(&format!("{i} {}", "word ".repeat(20 + (i * 37) % 90)))).collect();
+    let mut host = FixedMeasurer::default();
+    let mut v = open(&format!("{}{text}{}", ends("Heading", &sect("")), sect(uneven)));
+    let check = |v: &mut WordView, host: &mut FixedMeasurer, label: &str| {
+        v.layout(host);
+        let blocks = &v.sections[1].flow.blocks;
+        for part in v.pages.iter().flat_map(Page::parts).filter(|q| q.section == 1) {
+            let column = [384.0, 192.0][part.column as usize];
+            for b in blocks.iter().filter(|b| b.top_y() < part.bottom - 0.01 && b.bottom_y() > part.top + 0.01) {
+                let BlockBox::Para(p) = b else { continue };
+                assert!(p.layout.width <= column + 0.01, "{label}: {} in a column {column} wide", p.layout.width);
+            }
+        }
+        let edited = block_widths(v, 1);
+        v.fonts_changed();
+        v.layout(host);
+        assert_eq!(edited, block_widths(v, 1), "{label}");
+    };
+    check(&mut v, &mut host, "opened");
+    // In the columns, and in the section above them, which moves where they start.
+    for (block, text) in [(3, "wide text "), (200, "wide text "), (0, "a longer heading that wraps ")] {
+        v.set_selection(Selection::caret(Pos::new(Path::top(block), 0)));
+        v.insert_text(&text.repeat(12));
+        check(&mut v, &mut host, &format!("typed in {block}"));
+    }
+}
+
+#[test]
+fn a_table_in_uneven_columns_is_as_wide_as_the_column_it_is_in() {
+    let cols = r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2880"/></w:cols>"#;
+    let table = r#"<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>"#;
+    let (v, _) =
+        laid(&format!("{}{table}<w:p><w:r><w:br w:type=\"column\"/></w:r></w:p>{table}{}{}", para("Top"), para("End"), sect(cols)));
+    let widths = block_widths(&v, 0);
+    assert_eq!((widths[1], widths[3]), (384, 192), "{widths:?}");
 }

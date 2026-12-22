@@ -585,8 +585,8 @@ impl WordDoc {
 
     /// The table of contents or of figures at a point on a page, by the block of the body it's in.
     #[wasm_bindgen(js_name = contentsAt)]
-    pub fn contents_at(&self, page: usize, y: f64) -> Option<usize> {
-        self.view.table_at(page, y)
+    pub fn contents_at(&self, page: usize, x: f64, y: f64) -> Option<usize> {
+        self.view.table_at(page, x, y)
     }
 
     /// Whether a point on a page is in its header (`header`) or footer (`footer`) area.
