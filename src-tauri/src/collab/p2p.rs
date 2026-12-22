@@ -1617,7 +1617,7 @@ mod tests {
                 seat,
                 agent: Some("claude".into()),
                 resume: false,
-            engine: String::new(),
+                engine: String::new(),
             };
             let (client, token, _, mut grx) =
                 join_as(invite(&host, "doc", "key"), theirs).await.unwrap();
