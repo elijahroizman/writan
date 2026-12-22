@@ -270,7 +270,11 @@ impl Drawer<'_, '_, '_> {
         let text_color = style.and_then(|s| s.child(ns::A, "fontRef")).and_then(Color::in_drawingml);
         // Its own effects, even none, before what it inherits and the theme's that its style names.
         let own_effects = f.origin.get().and_then(|o| o.child(ns::P, "spPr"));
-        let effects = match own_effects.into_iter().chain(inherited("effectRef").copied()).find_map(|s| s.child(ns::A, "effectLst")) {
+        let effects = match own_effects
+            .into_iter()
+            .chain(inherited("effectRef").copied())
+            .find_map(|s| s.child(ns::A, "effectLst").or_else(|| s.child(ns::A, "effectDag")))
+        {
             Some(list) => Effects::parse(paint, list, None),
             None => style
                 .and_then(|s| s.child(ns::A, "effectRef"))

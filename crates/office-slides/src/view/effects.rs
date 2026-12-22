@@ -118,7 +118,9 @@ fn times(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
 }
 
 fn px(el: &Element, k: &str) -> f64 {
-    el.attr(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0).max(0.0) / 9525.0
+    let v = el.attr(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0) / 9525.0;
+    // More than any slide is big, and small enough to draw.
+    v.clamp(0.0, 1e5)
 }
 
 /// What a frame draws, for its effects.
@@ -135,7 +137,8 @@ pub struct Drawn {
 impl Effects {
     /// Reads an `a:effectLst`. `with` is the color a theme's is used with.
     pub fn parse(paint: &Paint, list: &Element, with: Option<&Color>) -> Effects {
-        let get = |name: &str| list.child(ns::A, name);
+        // An `effectDag`, which PowerPoint doesn't write, isn't read: it's effects this can't draw.
+        let get = |name: &str| list.child(ns::A, name).filter(|_| list.local.as_str() == "effectLst");
         let color = |e: &Element| Some(paint.color(&themed(Color::in_drawingml(e)?, with)));
         Effects {
             // An old preset one is close to a plain one that isn't blurred.

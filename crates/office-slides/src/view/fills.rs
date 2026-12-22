@@ -381,12 +381,14 @@ pub fn boxed(b: [f64; 4]) -> String {
     format!("M{l} {t}H{rr}V{b}H{l}Z")
 }
 
+/// A percentage as a share. No slide has one past a million percent, and a PDF can't hold where that
+/// would put things.
 pub fn percent(v: &str) -> Option<f64> {
     let v = match v.strip_suffix('%') {
         Some(p) => p.parse::<f64>().ok()? / 100.0,
         None => v.parse::<f64>().ok()? / 100_000.0,
     };
-    v.is_finite().then_some(v)
+    v.is_finite().then_some(v.clamp(-1e4, 1e4))
 }
 
 /// The point a gradient goes out from, along one side: the one that stays put when the whole side is

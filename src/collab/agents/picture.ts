@@ -279,10 +279,21 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: Styles
 
 /** Draws a layer's items on a canvas of their own, then shows that as the layer says. */
 function apart(ctx: CanvasRenderingContext2D, it: Layer, draw: (ctx: CanvasRenderingContext2D) => void) {
-  const at = ctx.getTransform()
+  const whole = ctx.getTransform()
   // One picture pixel for each of the layer's, on average.
-  const scale = Math.sqrt(Math.abs(at.a * at.d - at.b * at.c))
-  let canvas = like(ctx.canvas)
+  const scale = Math.sqrt(Math.abs(whole.a * whole.d - whole.b * whole.c))
+  // Only where the layer is, as a slide can have a hundred: its box, and the blur around it.
+  const past = Math.ceil((it.blur ?? 0) * scale * 3) + 2
+  const corners = [[0, 0], [it.w, 0], [0, it.h], [it.w, it.h]].map(([x, y]) => whole.transformPoint({ x, y }))
+  const span = (values: number[], end: number) => {
+    const from = Math.max(-past, Math.floor(Math.min(...values)) - past)
+    return [from, Math.min(end + past, Math.ceil(Math.max(...values)) + past) - from]
+  }
+  const [left, width] = span(corners.map((p) => p.x), ctx.canvas.width)
+  const [top, height] = span(corners.map((p) => p.y), ctx.canvas.height)
+  if (!(width > 0 && height > 0)) return
+  const at = new DOMMatrix().translate(-left, -top).multiply(whole)
+  let canvas = like({ width, height })
   const on = canvas.getContext('2d')!
   on.setTransform(at)
   draw(on)
@@ -333,7 +344,7 @@ function apart(ctx: CanvasRenderingContext2D, it: Layer, draw: (ctx: CanvasRende
   ctx.globalAlpha *= it.alpha ?? 1
   // Safari's canvas has no filters: a reflection there is as sharp as what it reflects.
   if (it.blur && !it.tint && 'filter' in ctx) ctx.filter = `blur(${it.blur * scale}px)`
-  ctx.drawImage(canvas, 0, 0)
+  ctx.drawImage(canvas, left, top)
   ctx.restore()
   canvas.width = canvas.height = 0
 }
