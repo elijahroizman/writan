@@ -352,8 +352,9 @@ pub struct WordView {
     pub(crate) external_steps: Vec<String>,
     /// Whose edits these are, for the tracked changes they make (see `track`).
     pub(crate) author: String,
-    /// The tracked changes made here with no name to sign them, by id, until there's one.
-    pub(crate) unsigned: std::cell::RefCell<std::collections::BTreeSet<String>>,
+    /// The tracked changes made here with no name to sign them, by id, lowest first, until there's
+    /// one.
+    pub(crate) unsigned: std::cell::RefCell<Vec<u64>>,
     /// The time now, for the tracked changes edits make; the host sets it.
     pub(crate) now: Option<String>,
     /// A document setting outside the undo history (tracking changes) changed since saving.
@@ -1675,12 +1676,19 @@ impl WordView {
         {
             self.story_cache.header_misses += 1;
         }
-        let longest = &self.style_index.longest(i);
+        let fields =
+            PageFields { page: 1, pages: 1, section_pages: 1, format: "decimal", chapter: "", styles: &self.style_index.longest(i) };
+        let Some((flow, dynamic)) = self.lay_story(host, i, width, fields) else { return 0.0 };
+        let height = flow.height;
+        let static_flow = (!dynamic).then(|| std::sync::Arc::new(flow));
+        self.story_cache.insert_header(key, height, static_flow);
+        height
+    }
+
+    /// Lays out a header or footer with its fields as given. Says whether it has any.
+    fn lay_story(&mut self, host: &mut dyn Measurer, story: usize, width: f64, fields: PageFields) -> Option<(FlowLayout, bool)> {
         let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
-        let Some(blocks) = word(doc).and_then(|wd| wd.headers.get(i)).map(|s| s.blocks.as_slice()) else {
-            return 0.0;
-        };
-        let dynamic = blocks_have_page_fields(blocks);
+        let blocks = word(doc)?.headers.get(story)?.blocks.as_slice();
         let labels = HashMap::new();
         let mut ctx = Ctx { host, measure, styles };
         let mut r = WordResolver {
@@ -1689,17 +1697,13 @@ impl WordView {
             story: blocks,
             labels: &labels,
             label_prefix: &[],
-            fields: Some(PageFields { page: 1, pages: 1, section_pages: 1, format: "decimal", chapter: "", styles: longest }),
+            fields: Some(fields),
             note: None,
             grid: None,
             page: None,
             specs,
         };
-        let flow = flow::layout(&mut ctx, cache, &mut r, blocks, &[], width);
-        let height = flow.height;
-        let static_flow = (!dynamic).then(|| std::sync::Arc::new(flow));
-        self.story_cache.insert_header(key, height, static_flow);
-        height
+        Some((flow::layout(&mut ctx, cache, &mut r, blocks, &[], width), blocks_have_page_fields(blocks)))
     }
 
     /// The number a page shows and how it's written: counted through the document, except where a
@@ -1735,24 +1739,8 @@ impl WordView {
             chapter: &chapter,
             styles: &style_refs,
         };
-        let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
-        let blocks = word(doc)?.headers.get(story)?.blocks.as_slice();
-        let dynamic = blocks_have_page_fields(blocks);
-        let labels = HashMap::new();
-        let mut ctx = Ctx { host, measure, styles };
-        let mut r = WordResolver {
-            doc,
-            extras,
-            story: blocks,
-            labels: &labels,
-            label_prefix: &[],
-            fields: Some(fields),
-            note: None,
-            grid: None,
-            page: None,
-            specs,
-        };
-        let flow = std::sync::Arc::new(flow::layout(&mut ctx, cache, &mut r, blocks, &[], width));
+        let (flow, dynamic) = self.lay_story(host, story, width, fields)?;
+        let flow = std::sync::Arc::new(flow);
         if !dynamic {
             self.story_cache.insert_header(key, flow.height, Some(flow.clone()));
         }
