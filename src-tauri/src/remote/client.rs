@@ -940,9 +940,12 @@ pub fn remote_events(events: Channel<Value>) {
             .map(|(id, s)| server_event(id, s))
             .collect()
     };
-    for event in now.into_iter().chain(super::askpass::unanswered()) {
+    for event in now {
         tell(event);
     }
+    super::askpass::repeat(|question| {
+        tell(question);
+    });
 }
 
 /// The `remote:` files the page has open. Their servers are kept connected.
