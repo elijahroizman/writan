@@ -214,8 +214,14 @@ collabHooks.hosting = (tabId) => {
   return share?.role === 'host' && !share.private && (share.status === 'live' || share.status === 'connecting')
 }
 
+/** For tabs that are about to stop sharing: whose last changes each waits for, once that has taken
+ * long enough to show (Collecting.tsx). */
+export const useCollecting = create<Record<string, { title: string; names: string[] }>>(() => ({}))
+
 /** Runtime hooks wired by session.ts once sharing is actually loaded. */
 export const collabRuntime = {
+  /** Stops waiting for them, in every tab. */
+  skipCollecting: () => {},
   attach: (_tabId: string, _engine: CollabEngine): (() => void) => () => {},
 }
 

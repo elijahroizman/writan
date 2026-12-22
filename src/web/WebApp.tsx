@@ -199,7 +199,7 @@ function Joined({ tabId }: { tabId: string }) {
     : share?.status === 'disconnected'
       ? 'Lost the connection to the person sharing. Download a copy to keep your changes.'
       : share
-        ? 'Sharing has stopped. This copy is yours now: download a copy to keep it.'
+        ? (share.message ?? 'Sharing has stopped. This copy is yours now: download a copy to keep it.')
         : 'You left the document. Download a copy to keep it.'
   useEffect(() => {
     if (tab) document.title = `${tab.title} · Writan`
@@ -304,6 +304,7 @@ export default function WebApp() {
       // What's being typed in a cell counts too.
       getEditor(tabId)?.prepareSave?.()
       const status = useCollab.getState()[tabId]?.status
+      engineOf(tabId)?.doc.collabStage()
       if (status !== 'live' || engineOf(tabId)?.doc.collabPending()) e.preventDefault()
     }
     window.addEventListener('beforeunload', onLeave)
