@@ -3,7 +3,7 @@ import type { EditorProps } from '../../App'
 import { FindBar } from '../../components/Workbench'
 import { documentReady } from '../../lib/analytics/documents'
 import { registerActiveEditorFocus } from '../../lib/editorFocus'
-import { registerEditor, useWorkspace } from '../../state/workspace'
+import { registerEditor, saveNear, useWorkspace } from '../../state/workspace'
 import { mountViewer, type ImageSearchResult, type ImageViewer } from './viewer'
 import './image.css'
 
@@ -22,14 +22,16 @@ export default function ImageEditor({ tab, active }: EditorProps) {
     if (!host.current) return
     let opened: string | null = null
     const path = tab.path && !tab.path.startsWith('browser:') ? tab.path : null
+    const near = () => saveNear(useWorkspace.getState().tabs.find((t) => t.id === tab.id) ?? tab)
     const viewer = mountViewer(host.current, {
       bytes: tab.bytes,
       title: () => useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.title ?? tab.title,
       path,
+      near,
       active,
       onChange: () => useWorkspace.getState().markDirty(tab.id, true),
       onOpenCopy: ({ bytes, name }) => {
-        opened = useWorkspace.getState().openUnsaved(bytes, name, { replace: opened, near: path })
+        opened = useWorkspace.getState().openUnsaved(bytes, name, { replace: opened, near: near() })
       },
       onSearchChanged: (result) => setFound(result),
     })

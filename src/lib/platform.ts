@@ -373,8 +373,17 @@ export async function pickSavePath(suggestedName: string, kind: DocKind, near?: 
     filters: [{ name: KINDS[kind].label, extensions: kind === 'txt' ? [ext] : (KINDS[kind].saveExtensions ?? KINDS[kind].extensions) }],
   })
   if (!path) return null
-  // The macOS save panel can drop the extension if the user deletes it.
-  return kindFromPath(path) ? path : `${path}.${ext}`
+  if (kindFromPath(path)) return path
+  // The dialog can leave out the extension if the user deletes it, and then hasn't asked about
+  // the file this becomes.
+  return confirmReplace(`${path}.${ext}`)
+}
+
+/** `path`, or null when a file is there and the user keeps it. */
+export async function confirmReplace(path: string): Promise<string | null> {
+  if (!(await pathExists(path))) return path
+  const ok = await confirmDialog(`“${basename(path)}” already exists. Saving replaces it.`, { title: 'Replace file?', okLabel: 'Replace', danger: true })
+  return ok ? path : null
 }
 
 /** Asks a yes-or-no question in the app's own dialog. Resolves true for the OK button. */
