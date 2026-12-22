@@ -17,6 +17,9 @@
 //! localStorage `workspace.agentsBridgeKey` to `<key>`. Unlike the app's address, it has a token,
 //! because this relay listens on every interface.
 //!
+//! `--files <folder>` keeps every session in a file there while it's shared, as the app does
+//! (`keep.rs`).
+//!
 //! `--p2p` also shares every session over the internet, as the app does: it puts each new one in
 //! the code directory (`WRITAN_JOIN_URL`, or Writan's) and prints `code <session> <code>`. Guests,
 //! such as the web build (docs/internals/web.md), join with the code and are let in after a
@@ -40,12 +43,14 @@ mod collab {
     pub mod client;
     pub mod codes;
     pub mod directory;
+    mod keep;
     pub mod mcp;
     pub mod p2p;
     mod random;
     pub mod relay;
     pub mod server;
     pub mod socket;
+    pub mod store;
     pub mod tailnet;
 
     pub(crate) use random::random_text;
@@ -56,6 +61,7 @@ fn main() {
     let mut mcp: Option<String> = None;
     let mut bridge: Option<String> = None;
     let mut p2p = false;
+    let mut files = None;
     let mut build = Build::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -69,15 +75,19 @@ fn main() {
             "--mcp" => mcp = args.next(),
             "--bridge" => bridge = args.next(),
             "--p2p" => p2p = true,
+            "--files" => files = args.next(),
             "--engine" => build.engine = args.next().unwrap_or_default(),
             "--version" => build.version = args.next().unwrap_or_default(),
             _ => exit(&format!(
-                "unknown argument {arg}; usage: collab-relay [--port N] [--mcp TOKEN --bridge KEY] [--p2p --engine ID --version V]"
+                "unknown argument {arg}; usage: collab-relay [--port N] [--files DIR] [--mcp TOKEN --bridge KEY] [--p2p --engine ID --version V]"
             )),
         }
     }
     let server = Server::start(Policy::Open, &[port])
         .unwrap_or_else(|e| exit(&format!("couldn't listen on port {port}: {e}")));
+    if let Some(files) = files {
+        server.keep_files(files.into());
+    }
     println!(
         "Relay listening on ws://0.0.0.0:{}/v1/<session>",
         server.port()
