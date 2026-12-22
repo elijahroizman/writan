@@ -1883,6 +1883,47 @@ fn a_workbook_writan_works_out_whole_is_saved_without_asking_excel_to_recalculat
 }
 
 #[test]
+fn a_model_that_iterates_keeps_its_circular_results() {
+    // Excel settled the loop A2 -> A3 -> A2 with iterative calculation on. A4 reads it, and
+    // would be an error if it were 0.
+    let rows = r#"<row r="1"><c r="A1"><v>100</v></c><c r="B1"><f>A1*2</f><v>200</v></c></row><row r="2"><c r="A2"><f>A1+A3</f><v>111.11</v></c></row><row r="3"><c r="A3"><f>A2*0.1</f><v>11.11</v></c></row><row r="4"><c r="A4"><f>1/A2</f><v>0.009</v></c></row>"#;
+    let mut package = Package::read(&workbook_with(rows)).unwrap();
+    let workbook = String::from_utf8(package.part("xl/workbook.xml").unwrap().to_vec()).unwrap();
+    let workbook = workbook.replace("</workbook>", r#"<calcPr calcId="191029" iterate="1"/></workbook>"#);
+    package.replace("xl/workbook.xml", workbook.into_bytes()).unwrap();
+    let bytes = package.to_bytes().unwrap();
+    let loop_results = [("A2", 111.11), ("A3", 11.11), ("A4", 0.009)];
+    // The clock is known at open in the app, and set later elsewhere.
+    for now in [None, Some(46000.5)] {
+        let mut view = SheetsView::open_with_now(&bytes, "model.xlsx", now).unwrap();
+        view.set_now(46000.5);
+        assert!(view.circular().is_empty(), "nothing to warn about");
+        assert!(!view.kept(0, CellRef::parse("A2").unwrap()), "nor to mark, before an edit");
+        let saved = view.save().unwrap();
+        assert!(sheet_xml(&saved, "xl/worksheets/sheet1.xml").contains("<v>111.11</v>"));
+
+        // An edit the loop reads: Writan leaves the loop, and what reads it, to Excel.
+        view.set_input(0, CellRef::parse("A1").unwrap(), "200");
+        assert_eq!(number(&view, "B1"), Value::Number(400.0));
+        for (at, n) in loop_results {
+            assert_eq!(number(&view, at), Value::Number(n), "{at}");
+            assert!(view.kept(0, CellRef::parse(at).unwrap()), "{at} is marked");
+        }
+        assert!(view.circular().is_empty());
+        let workbook = sheet_xml(&view.save().unwrap(), "xl/workbook.xml");
+        assert!(workbook.contains(r#"fullCalcOnLoad="1""#) && workbook.contains(r#"iterate="1""#), "{workbook}");
+
+        // A circular formula typed here has no result to keep: it's 0, and says so until it's gone.
+        view.set_input(0, CellRef::parse("C1").unwrap(), "=C1+1");
+        view.set_input(0, CellRef::parse("A1").unwrap(), "300");
+        view.recalculate();
+        assert_eq!(view.circular(), &[(0, CellRef::parse("C1").unwrap())]);
+        assert_eq!(number(&view, "C1"), Value::Number(0.0));
+        assert_eq!(number(&view, "A2"), Value::Number(111.11));
+    }
+}
+
+#[test]
 fn a_formula_writan_cannot_read_keeps_its_result() {
     // Excel wrote it, so a formula Writan can't parse keeps Excel's result.
     let bytes = workbook_with(

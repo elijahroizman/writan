@@ -67,6 +67,9 @@ pub struct Sheets;
 pub struct Excel {
     pub styles: StyleSheet,
     pub date_system: DateSystem,
+    /// The workbook has Excel work formulas that refer to themselves out by repetition
+    /// (`<calcPr iterate="1"/>`), so their stored results mean something. Writan keeps them.
+    pub iterate: bool,
     pub names: Vec<DefinedName>,
     /// Some formulas keep the result the file had because Writan can't work them out: saving
     /// tells Excel to work out every formula again when it opens the file (`fullCalcOnLoad`).
@@ -148,6 +151,7 @@ impl Default for Excel {
         Excel {
             styles: StyleSheet::new_default(),
             date_system: DateSystem::default(),
+            iterate: false,
             names: Vec::new(),
             recalc_on_open: false,
             date_order: None,
@@ -176,6 +180,7 @@ impl Layer for Sheets {
             Some(true) => DateSystem::From1904,
             _ => DateSystem::From1900,
         };
+        let iterate = workbook.and_then(|w| w.child(ns::X, "calcPr")).and_then(|c| c.attr("iterate")).and_then(parse_bool) == Some(true);
         let names = workbook
             .and_then(|w| w.child(ns::X, "definedNames"))
             .into_iter()
@@ -198,7 +203,7 @@ impl Layer for Sheets {
         }
         let styles = styles.unwrap_or_else(StyleSheet::new_default);
         let date_order = date_order_of(&styles);
-        doc.extensions.insert(Excel { styles, date_system, names, recalc_on_open: false, date_order, locale_date_order: None });
+        doc.extensions.insert(Excel { styles, date_system, iterate, names, recalc_on_open: false, date_order, locale_date_order: None });
         if doc.kind == Kind::Csv {
             format_csv_fields(doc);
         }
@@ -599,8 +604,8 @@ pub struct Recalculation {
 
 /// Works out every formula in the workbook again and puts the results in the cells, as Excel
 /// does when it recalculates. `now` (a serial number) is what NOW() and TODAY() give; without
-/// one they're #N/A. A formula in a circular reference comes to 0, as in Excel. A formula
-/// Writan can't work out, and every formula that reads one, keeps the result stored in the
+/// one they're #N/A. A formula in a circular reference comes to 0, as in Excel, unless the
+/// workbook iterates ([`Excel::iterate`]), when it keeps its stored result. A formula Writan can't work out, and every formula that reads one, keeps the result stored in the
 /// file, and the workbook is marked for Excel to work it out on open. Returns how many
 /// formulas there were.
 pub fn recalculate(doc: &mut Document, now: Option<f64>) -> usize {
@@ -756,7 +761,7 @@ pub(crate) fn open_evaluate_with_engine(doc: &mut Document, now: Option<f64>) ->
         return (false, Vec::new(), None);
     }
     let circular = match engine.cycle_keys() {
-        Some(keys) => evaluate_parsed(doc, now, &engine.parsed, keys, Some(&engine.tables)),
+        Some(keys) => evaluate_parsed(doc, now, &engine.parsed, keys, &[], Some(&engine.tables)),
         None => Vec::new(),
     };
     if now.is_some() {
@@ -873,6 +878,8 @@ pub(crate) struct Known<'a> {
     pub(crate) arrays: Option<&'a Arrays>,
     /// Whether a formula Writan can't work out keeps its stored result rather than the guess.
     pub(crate) keep_stored: bool,
+    /// The formulas that were circular before the pass, and so show 0 rather than a result.
+    pub(crate) circular: &'a [(usize, CellRef)],
 }
 
 /// The formulas in a circular reference among `keys`, worked out without keeping any result.
@@ -881,9 +888,10 @@ pub(crate) fn evaluate_parsed(
     now: Option<f64>,
     formulas: &FxHashMap<CellKey, Rc<Expr>>,
     keys: &[CellKey],
+    circular: &[(usize, CellRef)],
     tables_cached: Option<&[Table]>,
 ) -> Vec<(usize, CellRef)> {
-    evaluate_subset(doc, now, formulas, keys, Known { tables: tables_cached, keep_stored: true, ..Known::default() }).circular
+    evaluate_subset(doc, now, formulas, keys, Known { tables: tables_cached, keep_stored: true, circular, ..Known::default() }).circular
 }
 
 /// Evaluates `keys` using `formulas`, as `known` says.
@@ -894,7 +902,7 @@ pub(crate) fn evaluate_subset(
     keys: &[CellKey],
     known: Known<'_>,
 ) -> SubsetEval {
-    let Known { active_subset, kept: kept_before, tables: tables_cached, arrays, keep_stored } = known;
+    let Known { active_subset, kept: kept_before, tables: tables_cached, arrays, keep_stored, circular: circular_before } = known;
     let no_arrays = Arrays::default();
     let arrays = arrays.unwrap_or(&no_arrays);
     let Body::Workbook { sheets } = &doc.body else { return SubsetEval::default() };
@@ -953,6 +961,12 @@ pub(crate) fn evaluate_subset(
     // to itself. If the fast acyclic pass encountered no back-edge or depth cutoff, there are
     // guaranteed to be no cycles and Tarjan's SCC pass can be skipped completely.
     let mut circular: FxHashSet<CellKey> = FxHashSet::default();
+    // In a workbook that iterates, a circular formula keeps the result Excel got to, and so does
+    // whatever reads it: where Excel would get to next depends on its order and when it stops.
+    // One with no result (it was just typed) shows 0 and is reported, as without iterating.
+    let iterate = keep_stored && x.is_some_and(|x| x.iterate);
+    let was_zero: FxHashSet<CellKey> = circular_before.iter().filter(|_| iterate).map(|&(s, at)| (s, at.row, at.col)).collect();
+    let holds = |book: &Workbook, k: &CellKey| iterate && !was_zero.contains(k) && book.keeps_stored(k);
     if saw_cycle {
         book.done.clear();
         book.spilled.clear();
@@ -971,9 +985,12 @@ pub(crate) fn evaluate_subset(
                 break;
             }
             circular.extend(found);
-            book.done = circular.iter().map(|&k| (k, V::Num(0.0))).collect();
+            book.done = circular.iter().map(|&k| (k, if holds(&book, &k) { book.stored_v(k.0, k.1, k.2) } else { V::Num(0.0) })).collect();
             book.spilled.clear();
             book.kept.clear();
+            if iterate {
+                book.kept.extend(&circular);
+            }
             book.reads.clear();
             book.lookup_caches.clear();
             book.lookup_seen.clear();
@@ -987,6 +1004,10 @@ pub(crate) fn evaluate_subset(
     let results = keys
         .iter()
         .filter_map(|k| {
+            if circular.contains(k) && holds(&book, k) {
+                kept.push(*k);
+                return None;
+            }
             // A circular formula is 0 whatever it reads.
             if book.kept.contains(k) && !circular.contains(k) {
                 kept.push(*k);
@@ -1015,7 +1036,7 @@ pub(crate) fn evaluate_subset(
             }
         }
     }
-    let mut circular: Vec<CellKey> = circular.into_iter().collect();
+    let mut circular: Vec<CellKey> = circular.into_iter().filter(|k| !holds(&book, k)).collect();
     circular.sort_unstable();
     SubsetEval { results, circular: circular.into_iter().map(|(s, r, c)| (s, CellRef::new(r, c))).collect(), kept }
 }

@@ -607,6 +607,7 @@ impl CalcEngine {
             tables: Some(&self.tables),
             arrays: Some(&self.arrays),
             keep_stored: true,
+            circular: previous_circular,
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &dirty, known);
 
@@ -619,13 +620,25 @@ impl CalcEngine {
     }
 
     /// Evaluates all formulas in `doc` using the cached parsed ASTs and cached tables.
-    pub(crate) fn evaluate_all(&mut self, doc: &mut Document, now: Option<f64>) -> Vec<(usize, CellRef)> {
+    /// `previous_circular` as for [`Self::evaluate_incremental`].
+    pub(crate) fn evaluate_all(
+        &mut self,
+        doc: &mut Document,
+        now: Option<f64>,
+        previous_circular: &[(usize, CellRef)],
+    ) -> Vec<(usize, CellRef)> {
         if self.parsed.is_empty() {
             return Vec::new();
         }
         let mut all_keys: Vec<CellKey> = self.parsed.keys().copied().collect();
         all_keys.sort_unstable();
-        let known = crate::Known { tables: Some(&self.tables), arrays: Some(&self.arrays), keep_stored: true, ..crate::Known::default() };
+        let known = crate::Known {
+            tables: Some(&self.tables),
+            arrays: Some(&self.arrays),
+            keep_stored: true,
+            circular: previous_circular,
+            ..crate::Known::default()
+        };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &all_keys, known);
         self.kept = ev.kept.iter().copied().collect();
         apply_results(doc, ev.results);
@@ -644,6 +657,7 @@ impl CalcEngine {
             tables: Some(&self.tables),
             arrays: Some(&self.arrays),
             keep_stored: true,
+            ..crate::Known::default()
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, keys, known);
         self.kept.extend(ev.kept.iter().copied());

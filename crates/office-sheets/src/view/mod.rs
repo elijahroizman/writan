@@ -789,7 +789,8 @@ impl SheetsView {
             return;
         }
         // A circular reference's cached result is whatever the app that saved it got to round
-        // the loop, so it is 0 instead, before the formulas that read it are worked out.
+        // the loop, so it is 0 instead, before the formulas that read it are worked out. (Not in
+        // a workbook that iterates: Excel put it there on purpose, and it isn't in the list.)
         // Without the clock, NOW() would make some look circular.
         if self.calc.is_none() {
             let (engine, _) = crate::calc::CalcEngine::build(&self.doc);
@@ -802,7 +803,7 @@ impl SheetsView {
         }
         let calc = self.calc.as_ref().unwrap();
         self.circular = match calc.cycle_keys() {
-            Some(keys) => crate::evaluate_parsed(&self.doc, self.now, &calc.parsed, keys, Some(&calc.tables)),
+            Some(keys) => crate::evaluate_parsed(&self.doc, self.now, &calc.parsed, keys, &self.circular, Some(&calc.tables)),
             None => Vec::new(),
         };
         let mut zeroed = false;
@@ -924,7 +925,7 @@ impl SheetsView {
             self.calc = Some(engine);
         }
         let mut calc = self.calc.take().unwrap();
-        let circular = calc.evaluate_all(&mut self.doc, self.now);
+        let circular = calc.evaluate_all(&mut self.doc, self.now, &self.circular);
         self.has_formulas = calc.formula_count() > 0;
         self.circular = circular;
         self.calc = if self.has_formulas { Some(calc) } else { None };
