@@ -187,6 +187,13 @@ export async function clearAllHistory(): Promise<void> {
   await invoke('history_clear_all')
 }
 
+/** The clipboard's picture as PNG, on Linux, where a paste event leaves pictures out. Empty when there's none. */
+export async function clipboardPicture(): Promise<Uint8Array> {
+  const { invoke } = await core()
+  const data = await invoke<ArrayBuffer | number[] | null>('clipboard_picture')
+  return new Uint8Array(data ?? [])
+}
+
 /** Fetch a public https resource (used for video thumbnails). */
 export async function fetchBytes(url: string): Promise<Uint8Array> {
   if (!isTauri) {

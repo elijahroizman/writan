@@ -21,7 +21,8 @@ const MAX_PICTURES = 100
 const MAX_BYTES = 25 * 1024 * 1024
 const WORD_READY = new Set(['png', 'jpeg', 'gif'])
 
-function sources(markdown: string): string[] {
+/** The addresses of the pictures `markdown` shows, each once. */
+export function pictureSources(markdown: string): string[] {
   const found = new Set<string>()
   for (const m of markdown.matchAll(/!\[[^\]\n]*\]\(\s*(<[^>\n]+>|[^\s)]+)[^)\n]*\)/g)) {
     found.add(m[1].replace(/^<|>$/g, ''))
@@ -53,7 +54,7 @@ async function read(src: string, notePath: string | null): Promise<Uint8Array | 
 /** Each picture `markdown` shows that can be read, as PNG, JPEG or GIF. One that can't be read is left out. */
 export async function notePictures(markdown: string, notePath: string | null, signal?: AbortSignal): Promise<NotePicture[]> {
   const out: NotePicture[] = []
-  for (const src of sources(markdown)) {
+  for (const src of pictureSources(markdown)) {
     signal?.throwIfAborted()
     try {
       let bytes = await read(src, notePath)

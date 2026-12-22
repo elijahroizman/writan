@@ -19,6 +19,7 @@ import { canAutoFocusEditor, registerActiveEditorFocus } from '../../lib/editorF
 import { editPicture } from '../../lib/editPicture'
 import { kindFromPath } from '../../lib/kinds'
 import { TextFile } from '../../lib/textcodec'
+import { type PastedPicture, pastedPictures, savePastedPicture } from '../../lib/pastePicture'
 import * as platform from '../../lib/platform'
 import { onSameMachine } from '../../lib/remote'
 import { getEditor, registerEditor, useWorkspace } from '../../state/workspace'
@@ -145,7 +146,7 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   findOpenRef.current = findOpen
   const savedDoc = useRef<Text | null>(null)
   const viewRef = useRef<EditorView | null>(null)
-  /** Where pictures opened in the Images editor start in the source, kept up to date as it changes. */
+  /** Where pictures opened in the Images editor start, and pasted ones go, kept up to date as the source changes. */
   const pictureSpots = useRef(new Set<{ pos: number }>())
   const sourceHost = useRef<HTMLDivElement>(null)
   const previewRef = useRef<HTMLDivElement>(null)
@@ -596,6 +597,62 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
   }, [scrollPreviewToLine])
   useEffect(() => () => cancelAnimationFrame(syncFrame.current), [])
 
+  /** Saves pasted pictures near the note and links them where the caret was. An unsaved note is saved first. */
+  const pastePictures = useCallback(
+    async (view: EditorView, pasted: Promise<PastedPicture[]>) => {
+      const { from, to } = view.state.selection.main
+      const start = { pos: from }
+      const end = { pos: to }
+      pictureSpots.current.add(start).add(end)
+      try {
+        const pictures = await pasted
+        if (!pictures.length) return
+        const notePath = () => useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.path
+        if (!notePath()) {
+          const ok = await platform.confirmDialog('A pasted picture is saved as a file near its note, so the note needs a place first. If you cancel, the picture stays on the clipboard.', {
+            title: 'Save this note to paste the picture',
+            okLabel: 'Save…',
+            kind: 'info',
+          })
+          if (!ok || !(await useWorkspace.getState().save(tab.id))) return
+        }
+        const path = notePath()
+        if (!path) return
+        const links: string[] = []
+        let failure: unknown = null
+        for (const picture of pictures) {
+          try {
+            links.push(`![](${await savePastedPicture(path, view.state.doc.toString(), picture)})`)
+          } catch (err) {
+            failure = err
+            break
+          }
+        }
+        // The tab may have closed while a slow computer saved the picture.
+        if (links.length && viewRef.current === view) {
+          const insert = links.join('\n')
+          const { main } = view.state.selection
+          const stayed = main.from === start.pos && main.to === end.pos
+          view.dispatch({
+            changes: { from: start.pos, to: end.pos, insert },
+            selection: stayed ? { anchor: start.pos + insert.length } : undefined,
+            scrollIntoView: stayed,
+            userEvent: 'input.paste',
+            // Its own undo step, never joined to typing just before it.
+            annotations: isolateHistory.of('full'),
+          })
+        }
+        if (failure) throw failure
+      } catch (err) {
+        await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t paste the picture')
+      } finally {
+        pictureSpots.current.delete(start)
+        pictureSpots.current.delete(end)
+      }
+    },
+    [tab.id],
+  )
+
   // CodeMirror lives as long as the tab; it's hidden rather than destroyed in preview mode.
   useEffect(() => {
     if (!sourceHost.current) return
@@ -630,6 +687,13 @@ export default function MarkdownEditor({ tab, active }: EditorProps) {
             // Hidden in Read mode, where its own layout changes must not move the preview.
             scroll: () => {
               if (modeRef.current !== 'read') syncPreviewToSource()
+            },
+            paste: (e, view) => {
+              const pasted = view.state.readOnly ? null : pastedPictures(e.clipboardData)
+              if (!pasted) return false
+              e.preventDefault()
+              void pastePictures(view, pasted)
+              return true
             },
           }),
         ],
