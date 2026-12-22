@@ -49,7 +49,7 @@ export default function AskLayer() {
   }, [asking, active])
   return (
     <>
-      {asking && <AskBox key={asking.tab} tab={asking.tab} anchor={asking.anchor} text={asking.text} agent={asking.agent} selection={asking.selection} />}
+      {asking && <AskBox key={`${asking.tab} ${asking.id}`} tab={asking.tab} anchor={asking.anchor} text={asking.text} agent={asking.agent} selection={asking.selection} />}
       {Object.values(asks)
         .filter((a) => a.tab === active)
         .map((a) => (

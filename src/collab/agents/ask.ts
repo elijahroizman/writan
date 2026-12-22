@@ -51,9 +51,12 @@ export interface Ask {
 interface AskState {
   /** The box, while it's open, and what had the focus before it. `text` and `agent` are a
    * failed ask's, to change or send again. */
-  asking: { tab: string; anchor: Anchor; focus: HTMLElement | null; text?: string; agent?: AskAgent; selection?: string } | null
+  asking: { id: number; tab: string; anchor: Anchor; focus: HTMLElement | null; text?: string; agent?: AskAgent; selection?: string } | null
   asks: Record<string, Ask>
 }
+
+/** Tells one opening of the box from the next. */
+let boxes = 0
 
 export const useAsk = create<AskState>(() => ({ asking: null, asks: {} }))
 
@@ -90,7 +93,7 @@ export function toggleAsk() {
   const tab = useWorkspace.getState().activeId
   const failed = Object.values(useAsk.getState().asks).findLast((a) => a.tab === tab && a.state === 'failed')
   const focus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  useAsk.setState({ asking: { tab, anchor: anchorIn(tab), focus, ...(failed ? { text: failed.instruction, agent: failed.agent } : {}) } })
+  useAsk.setState({ asking: { id: ++boxes, tab, anchor: anchorIn(tab), focus, ...(failed ? { text: failed.instruction, agent: failed.agent } : {}) } })
   if (failed) dismissAsk(failed.id)
 }
 
@@ -100,7 +103,7 @@ export function askAgain(id: string) {
   const a = useAsk.getState().asks[id]
   if (!a) return
   const focus = document.activeElement instanceof HTMLElement && !document.activeElement.closest('.ask-note') ? document.activeElement : null
-  useAsk.setState({ asking: { tab: a.tab, anchor: a.anchor, focus, text: a.instruction, agent: a.agent, selection: a.selection } })
+  useAsk.setState({ asking: { id: ++boxes, tab: a.tab, anchor: a.anchor, focus, text: a.instruction, agent: a.agent, selection: a.selection } })
   dismissAsk(id)
 }
 

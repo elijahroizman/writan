@@ -308,7 +308,7 @@ try {
   const headerNow = await codex.call('set_header_footer', { document: docId, which: 'header', text: 'Final' })
   check('and says what it replaced', !headerNow.error && /which said “Draft”/.test(headerNow.text), headerNow.text)
   const framed = (await codex.call('read_document', { document: docId })).text
-  check('read_document gives both', framed.includes('header: “Final”') && framed.includes('footer: “Menu\nPage {page} of {pages}”') && framed.includes('[page break]'), framed)
+  check('read_document gives both', framed.includes('Header: “Final”') && framed.includes('Footer: “Menu\nPage {page} of {pages}”') && framed.includes('[page break]'), framed)
   await a.page.waitForFunction(() => /Page 1 of 2/.test(document.querySelector('.docx-pages')?.textContent ?? ''))
   check('the person sees the page number', true)
   for (const undone of ['Final', 'Draft', 'footer', 'break']) await codex.call('undo', { document: docId }).then((r) => check(`undo takes back the ${undone}`, !r.error && /Undone/.test(r.text), r.text))

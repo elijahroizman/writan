@@ -228,8 +228,15 @@ function headersFooters(e: WordEngine): string[] {
       if (text) pages.set(text, [...(pages.get(text) ?? []), n])
     }
     return [...pages].map(([text, on]) => {
-      const [first, last] = [on[0], on[on.length - 1]]
-      const where = on.length === e.state.page.total ? '' : on.length === 1 ? ` on page ${first}` : on.length === last - first + 1 ? ` on pages ${first}–${last}` : ` on ${plural(on.length, 'page')}, first page ${first}`
+      // As runs, like 1, 3–5, 7.
+      const runs: [number, number][] = []
+      for (const n of on) {
+        const run = runs[runs.length - 1]
+        if (run?.[1] === n - 1) run[1] = n
+        else runs.push([n, n])
+      }
+      const pagesOf = runs.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join(', ')
+      const where = on.length === e.state.page.total ? '' : ` on ${on.length === 1 ? 'page' : 'pages'} ${pagesOf}`
       return `${name}${where}: “${text}”`
     })
   })
@@ -1031,8 +1038,9 @@ async function wordEdit(e: WordEngine, paras: Para[], at: At, name: string, args
         e.run({ cmd: 'exitHeaderFooter' })
       }
       const from = text ? Array.from({ length: e.state.page.total }, (_, i) => i + 1).find((n) => headerFooter(e, n, which) !== null) : undefined
-      const hidden = from !== undefined && from > page ? ` It shows from page ${from} on: this document’s first page has none.` : ''
-      return { text: `${text ? `Set the ${which}` : `Emptied the ${which}`}${was ? `, which said “${clip(was)}”` : ''}.${hidden} view_document shows it.` }
+      const none = 'this document’s first page has none of its own'
+      const hidden = !text ? '' : from === undefined ? ` No page shows it yet: ${none}. It will show from the second page on.` : from > page ? ` It shows from page ${from} on: ${none}.` : ''
+      return { text: `${text ? `Set the ${which}` : `Emptied the ${which}`}${was ? `, which said “${clip(was)}”` : ''}.${hidden}${text && from === undefined ? '' : ' view_document shows it.'}` }
     }
     case 'edit_picture': {
       const n = need(at('paragraph'), 'paragraph')
