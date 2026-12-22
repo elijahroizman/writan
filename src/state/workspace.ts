@@ -48,6 +48,8 @@ export interface DocTab {
   recovered?: boolean | 'part'
   /** Sequential crash-recovery op-log deltas to replay on top of `bytes` when the editor opens. */
   recoveryOps?: string[]
+  /** What a crash left half typed: its editor opens that entry again (`openEntry`). */
+  openEntry?: string
   /** True when the tab opened from unsaved in-memory bytes (e.g. duplicating a dirty tab) rather than disk. */
   startsDirty?: boolean
   /**
@@ -180,6 +182,11 @@ export interface EditorHandle {
    * PDF form field or text box). Autosave waits for it; the Save command doesn't.
    */
   busy?(): boolean
+  /** The document without the entry `busy` is about, which stays open. Crash recovery uses it, so an
+   * open cell doesn't hold up what's in the others. */
+  committedBytes?(): Promise<Uint8Array>
+  /** What's still being typed in a cell, and where, for crash recovery to keep beside the document. */
+  openEntry?(): string | null
   /** Whether what's being typed can't go in the document: a cell's data validation stops it. It stays in the cell, and what's saved doesn't have it. */
   refuses?(): boolean
   /** Home's preview of the document, drawn from what the editor already has (see lib/previews). */
@@ -583,6 +590,8 @@ export interface RecoveredDoc {
   walGen?: string
   /** Sequential WAL delta ops recorded after `bytes` (not stored on the base `docs` row). */
   ops?: (string | Uint8Array)[]
+  /** What was still being typed (`openEntry`), encrypted like `ops`. */
+  entry?: string | Uint8Array
 }
 
 /** Crash recovery plugs in here (see lib/recovery.ts); until it does, nothing is kept. */
@@ -1710,7 +1719,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
       else tabs.splice(Math.max(0, Math.min(doc.index, tabs.length)), 0, tab)
       keptEdits.set(tab.id, doc)
     } else if (open) {
-      tab = { ...open, bytes: doc.bytes, recoveryOps: doc.ops?.length ? (doc.ops as string[]) : undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
+      tab = { ...open, bytes: doc.bytes, recoveryOps: doc.ops?.length ? (doc.ops as string[]) : undefined, openEntry: doc.entry as string | undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
       tabs[tabs.indexOf(open)] = tab
     } else {
       const onDisk = !!doc.path && !doc.path.startsWith('browser:') && kindFromPath(doc.path) === doc.kind && (await platform.pathExists(doc.path).catch(() => false))
@@ -1720,7 +1729,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
         title: doc.title,
         path: onDisk ? doc.path : null,
         bytes: doc.bytes,
-        recoveryOps: doc.ops?.length ? (doc.ops as string[]) : undefined,
+        recoveryOps: doc.ops?.length ? (doc.ops as string[]) : undefined, openEntry: doc.entry as string | undefined,
         loadId: 0,
         dirty: true,
         recovered: true,

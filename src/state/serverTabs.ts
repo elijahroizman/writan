@@ -33,13 +33,15 @@ export function loadKeptEdits(tabId: string): Promise<void> {
       const { key, delta, ops = [] } = kept
       const [path, base] = [kept.path!, kept.base!]
       const edits = delta && (await decrypt(key, delta))
-      const log = await Promise.all(ops.map(async (op) => new TextDecoder().decode(await decrypt(key, op as Uint8Array))))
+      const text = async (sealed: string | Uint8Array) => new TextDecoder().decode(await decrypt(key, sealed as Uint8Array))
+      const log = await Promise.all(ops.map(text))
+      const openEntry = kept.entry && (await text(kept.entry))
       const bytes = edits ? await unsavedApply(path, base, edits) : await unsavedBase(path, base)
       // Closed or discarded meanwhile.
       if (keptEdits.get(tabId) !== kept) return
       keptEdits.delete(tabId)
       useWorkspace.setState((s) => ({
-        tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, bytes, recoveryOps: log.length ? log : undefined, deferred: false, waiting: undefined, loadId: t.loadId + 1 } : t)),
+        tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, bytes, recoveryOps: log.length ? log : undefined, openEntry, deferred: false, waiting: undefined, loadId: t.loadId + 1 } : t)),
       }))
       // Only its editor can save them (lib/recovery.ts), also if nobody looks at the tab.
       wakeTab(tabId)
