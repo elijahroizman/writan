@@ -17,7 +17,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { engineId } from './engine-id.mjs'
+import { EDITORS, engineId } from './engine-id.mjs'
 import { findExecutable } from './wasm-tools.mjs'
 
 const script = fileURLToPath(import.meta.url)
@@ -272,7 +272,14 @@ const pdfJobs = [makeJob('office-pdf-wasm', 'src/lib/pdf/wasm', ['office-pdf', '
 // Built with its own feature graph so office-word's office-math/omml-read (office-core) doesn't
 // unify into the standalone math module.
 const mathJobs = [makeJob('office-math-wasm', 'src/math/wasm', ['office-math', 'office-math-wasm'], [])]
-const staleOffice = officeJobs.filter(job => !isFresh(job))
+// Which engine these are, for sharing (scripts/engine-id.mjs). It stays beside the modules and the
+// page imports it from there, so it goes wherever they do: a dev server that's still running, or a
+// changed interface that has the installed app's modules. Taken before the build, from what's built.
+const idFile = join(root, 'src/engine/wasm/engine-id.json')
+const idJson = `${JSON.stringify({ engine: engineId(root) })}\n`
+// Modules of another engine aren't this source's, whatever the files' times say.
+const sameEngine = existsSync(idFile) && readFileSync(idFile, 'utf8') === idJson
+const staleOffice = officeJobs.filter(job => !isFresh(job) || (!sameEngine && EDITORS.includes(job.pkg)))
 const stalePdf = pdfJobs.filter(job => !isFresh(job))
 const staleMath = mathJobs.filter(job => !isFresh(job))
 
@@ -296,11 +303,6 @@ if (process.argv.includes('--web')) {
   staleWeb = webJobs.filter(job => !isFresh(job))
 }
 
-// Which engine these are, for sharing (scripts/engine-id.mjs). It stays beside the modules and the
-// page imports it from there, so it goes wherever they do: a dev server that's still running, or a
-// changed interface that has the installed app's modules. Taken before the build, from what's built.
-const idFile = join(root, 'src/engine/wasm/engine-id.json')
-const id = engineId(root)
 if (staleOffice.length) rmSync(idFile, { force: true })
 
 // Run the workspace groups sequentially on the shared Cargo target dir while collab-wasm builds
@@ -325,4 +327,4 @@ if (existsSync(engineOut)) {
     }
   }
 }
-writeFileSync(idFile, `${JSON.stringify({ engine: id })}\n`)
+writeFileSync(idFile, idJson)

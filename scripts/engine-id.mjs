@@ -14,7 +14,7 @@ import { join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** The modules the editors of documents people share load (scripts/engine.mjs). */
-const EDITORS = ['office-word-wasm', 'office-slides-wasm', 'office-sheets-wasm']
+export const EDITORS = ['office-word-wasm', 'office-slides-wasm', 'office-sheets-wasm']
 
 /** Those crates and every crate of ours they're built from. */
 function engineCrates(crates) {
