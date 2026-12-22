@@ -122,6 +122,7 @@ const all = [
   'tests/stress/ui/pdf-form-save.mjs',
   'tests/stress/ui/pdf-undrawn-page.mjs',
   'tests/stress/ui/pdf-close-focused-field.mjs',
+  'tests/stress/ui/pdf-other-letters.mjs',
   'tests/stress/ui/pdf-recovery-wal.mjs',
   'tests/stress/ui/updater.mjs',
 ]

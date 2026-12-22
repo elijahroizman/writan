@@ -318,7 +318,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   }, [store, pageKeys])
 
   const refreshDirty = useCallback(() => {
-    markDirty(tab.id, isDocDirty())
+    markDirty(tab.id, isDocDirty() || inFlightOpsRef.current > 0)
     setHistoryVersion((v) => v + 1)
   }, [markDirty, tab.id])
 
@@ -365,6 +365,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             )
             if (storeRef.current !== s) return
           } else walRef.current.reset()
+          await s.engine.drawing
+          if (storeRef.current !== s) return
           useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId, { keepBytes: true })
         }
         s.setPages(openedPages)
@@ -391,6 +393,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     let cancelled = false
     void PdfEngine.create().then((engine) => {
       if (cancelled) return engine.destroy()
+      engine.onMissingLetters = (letters) => {
+        const some = [...letters]
+        void platform.showMessage(
+          `What you typed is saved, but ${some.length > 1 ? 'these letters don’t' : 'this letter doesn’t'} show in the PDF. ${platform.isTauri ? 'Install a font that has them, then type the text again.' : 'The Writan app can use the fonts on your computer.'}`,
+          `Writan has no font for “${some.slice(0, 12).join('')}${some.length > 12 ? '…' : ''}”`,
+        )
+      }
       s = new DocStore(engine)
       storeRef.current = s
       void openWith('')
@@ -415,6 +424,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const [busy, setBusy] = useState(false)
   const run = useCallback((fn: () => Promise<void>) => {
     inFlightOpsRef.current++
+    // It counts as a change from now, so closing the tab asks about it.
+    markDirty(tab.id, true)
     const next = queue.current.then(async () => {
       setBusy(true)
       try {
@@ -424,11 +435,14 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       } finally {
         inFlightOpsRef.current = Math.max(0, inFlightOpsRef.current - 1)
         setBusy(false)
+        refreshDirty()
       }
+      // The next edit, and a save, wait for this one's drawing.
+      await storeRef.current?.engine.drawing
     })
     queue.current = next
     return next
-  }, [])
+  }, [markDirty, refreshDirty, tab.id])
 
   /** Do something, remember how to undo it, and mark the tab edited. */
   const perform = useCallback(
@@ -444,23 +458,33 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   const call = useCallback(<T,>(fn: (s: DocStore) => Promise<T>) => fn(storeRef.current!), [])
   const indexOfKey = (key: number) => storeRef.current?.pages.findIndex((p) => p.key === key) ?? -1
-  const touch = (key: number, highlight?: Box) => storeRef.current?.touch(indexOfKey(key), highlight)
+  /** Draw a page again, once its text is ready to be. */
+  const touch = (key: number, highlight?: Box) => {
+    const now = () => storeRef.current?.touch(indexOfKey(key), highlight)
+    const drawing = storeRef.current?.engine.drawing
+    if (drawing) void drawing.then(now)
+    else now()
+  }
   const setDocPages = (p: PageInfo[]) => storeRef.current!.setPages(p)
 
   const undo = useCallback(
-    () =>
-      run(async () => {
+    async () => {
+      if (!history.current.canUndo && !inFlightOpsRef.current) return
+      await run(async () => {
         if (await history.current.undo()) pdfRevisionRef.current++
         refreshDirty()
-      }),
+      })
+    },
     [run, refreshDirty],
   )
   const redo = useCallback(
-    () =>
-      run(async () => {
+    async () => {
+      if (!history.current.canRedo && !inFlightOpsRef.current) return
+      await run(async () => {
         if (await history.current.redo()) pdfRevisionRef.current++
         refreshDirty()
-      }),
+      })
+    },
     [run, refreshDirty],
   )
 
@@ -584,6 +608,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   const extract = async (indices: number[]) => {
     try {
       const keys = indices.map(keyAt)
+      await queue.current
       const bytes = new Uint8Array(await call((s) => s.engine.call('extract', [keys])))
       const name = `${tab.title} (page${indices.length > 1 ? 's' : ''} ${indices.map((i) => i + 1).join(', ')})`
       const path = await platform.pickSavePath(name, 'pdf', saveNear(tab))
@@ -759,8 +784,12 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           else walRef.current.invalidate()
           pdfRevisionRef.current++
           fieldsDirty.current = true
-          touch(key)
           refreshDirty()
+          const shown = await call((s) => s.engine.call('drawField', [key, annot.raw])).catch((err) => {
+            if (!isCancelled(err)) console.error('Drawing an answer failed', err)
+            return [key]
+          })
+          shown.forEach((k) => touch(k))
         })
       },
       signField: (index, annot) => {
@@ -1364,6 +1393,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           else viewer.current?.setZoom(1)
         },
         print: async () => {
+          await queue.current
           const s = storeRef.current
           if (s) await printPdf(s)
         },
@@ -1407,17 +1437,22 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
       return
     }
     commitInk()
-    const timer = window.setTimeout(() => {
+    let shown = false
+    const timer = window.setTimeout(async () => {
       setAwake(false)
+      await queue.current
       // With nothing unsaved, stop the engine too; it reopens the file when the tab is shown.
       const s = storeRef.current
-      if (s && store && !isDocDirty()) {
+      if (!shown && s && store && !isDocDirty() && !inFlightOpsRef.current) {
         history.current = new History()
         refreshDirty()
         s.engine.suspend(cleanBytes.current ?? tab.bytes ?? new Uint8Array(), passwordRef.current, (r) => s.reopened(r.pages))
       }
     }, SLEEP_AFTER_MS)
-    return () => window.clearTimeout(timer)
+    return () => {
+      shown = true
+      window.clearTimeout(timer)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, visible])
 
