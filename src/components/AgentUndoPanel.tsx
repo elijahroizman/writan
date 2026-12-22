@@ -63,7 +63,7 @@ export function AgentUndoPanel({ tabId, anchor }: { tabId: string; anchor: React
     <div ref={panel} className="share-panel agent-undo-panel" role="dialog" aria-labelledby="agent-undo-title" tabIndex={-1} style={{ left: pos.x, top: pos.y }}>
       <header className="share-head">
         <h2 id="agent-undo-title">Undo agents’ edits</h2>
-        <p>{asked ? 'You have no edits of your own left to undo. Undoing an agent’s keeps everyone else’s.' : 'Your own edits stay, and so do everyone else’s.'}</p>
+        <p>{asked && !note ? 'You have no edits of your own left to undo. Undoing an agent’s keeps everyone else’s.' : 'Your own edits stay, and so do everyone else’s.'}</p>
       </header>
       <div className="share-sec">
         {agents.map((a) => {
