@@ -83,11 +83,17 @@ pub struct SpecCache {
     table_styles: HashMap<(usize, Option<String>), TableLookStyle>,
     /// Per-pass cache of the default run style (no direct props, outside table cells) for each
     /// paragraph style id, avoiding repeated style-chain resolution and CSS family formatting.
-    base_styles: HashMap<Option<String>, (StyleId, Option<StyleId>, bool)>,
+    base_styles: BaseStyles,
     pass: u32,
     /// Tracked changes show as the text would be with them all accepted, without their marks
     /// (Word's "No Markup"), instead of inserted text underlined and deleted text struck through.
     pub hide_markup: bool,
+    /// In a shape: the color its style gives text without one of its own.
+    text_color: Option<Rgba>,
+    /// In a shape whose text isn't wrapped to fit it.
+    nowrap: bool,
+    /// The page's left margin and width, for floats placed from its edge.
+    pub page: (f64, f64),
     /// Authors of tracked changes in the order they were first drawn: each one's color.
     pub authors: Vec<String>,
 }
@@ -117,12 +123,33 @@ impl SpecCache {
         AUTHOR_COLORS[i % AUTHOR_COLORS.len()]
     }
 
+    /// Starts laying out a shape's text in the color the shape gives it. Answers what
+    /// [`Self::leave_box`] needs to go back to the text around it.
+    pub fn enter_box(&mut self, color: Option<Rgba>, nowrap: bool) -> OutsideBox {
+        self.nowrap = nowrap;
+        OutsideBox { text_color: std::mem::replace(&mut self.text_color, color), base_styles: std::mem::take(&mut self.base_styles) }
+    }
+
+    pub fn leave_box(&mut self, outside: OutsideBox) {
+        self.nowrap = false;
+        self.text_color = outside.text_color;
+        self.base_styles = outside.base_styles;
+    }
+
     pub fn clear(&mut self) {
         self.map.clear();
         self.tables.clear();
         self.table_styles.clear();
         self.base_styles.clear();
     }
+}
+
+type BaseStyles = HashMap<Option<String>, (StyleId, Option<StyleId>, bool)>;
+
+/// What a [`SpecCache`] keeps aside while it lays out a shape's text.
+pub struct OutsideBox {
+    text_color: Option<Rgba>,
+    base_styles: BaseStyles,
 }
 
 /// Tracked changes' colors, one per author, dark enough to read on white paper.
@@ -153,6 +180,9 @@ impl<'a> WordResolver<'a> {
             TextStyle::from_props(props, DEFAULT_PX, &|c| paint_color(theme, c))
         };
         s.link = link;
+        if let Some(color) = self.specs.text_color.filter(|_| props.color.is_none()) {
+            s.color = color;
+        }
         ctx.styles.add(ctx.measure, s)
     }
 
@@ -521,10 +551,11 @@ impl WordResolver<'_> {
     /// Everything a paragraph's spec depends on: its content and properties, where it is (list
     /// labels, table-style parts and neighbors' styles depend on that), and the page numbers its
     /// fields show.
-    fn spec_key(&self, path: &Path, p: &Paragraph) -> u64 {
+    fn spec_key(&self, path: &Path, p: &Paragraph, width: f64) -> u64 {
         let mut h = super::fingerprint::Fnv::default();
         super::fingerprint::paragraph(&mut h, p);
         path.0.hash(&mut h);
+        [width, self.specs.page.0, self.specs.page.1].map(f64::to_bits).hash(&mut h);
         list_label(self.labels, self.label_prefix, path).hash(&mut h);
         for delta in [-1, 1] {
             self.sibling(path, delta).map(|q| (&q.props.style, q.origin.id())).hash(&mut h);
@@ -539,6 +570,8 @@ impl WordResolver<'_> {
             }
         }
         self.specs.hide_markup.hash(&mut h);
+        self.specs.nowrap.hash(&mut h);
+        self.specs.text_color.map(|c| (c.rgb, c.alpha.to_bits())).hash(&mut h);
         if let Some((table_path, _, _)) = path.cell() {
             if let Some(Block::Table(t)) = blocks_at(self.story, table_path.container()).and_then(|b| b.get(table_path.block() as usize)) {
                 (t.rows.len(), t.columns.len(), &t.style, t.origin.id()).hash(&mut h);
@@ -565,14 +598,13 @@ impl Resolver for WordResolver<'_> {
     }
 
     fn para(&mut self, ctx: &mut Ctx, path: &Path, p: &Paragraph, width: f64) -> (Arc<ParaSpec>, Keep) {
-        let _ = width;
-        let key = self.spec_key(path, p);
+        let key = self.spec_key(path, p, width);
         let pass = self.specs.pass;
         if let Some((spec, keep, used)) = self.specs.map.get_mut(&key) {
             *used = pass;
             return (spec.clone(), *keep);
         }
-        let (spec, keep) = self.build_spec(ctx, path, p);
+        let (spec, keep) = self.build_spec(ctx, path, p, width);
         let spec = Arc::new(spec);
         self.specs.map.insert(key, (spec.clone(), keep, pass));
         (spec, keep)
@@ -619,7 +651,7 @@ impl WordResolver<'_> {
         }
     }
 
-    fn build_spec(&mut self, ctx: &mut Ctx, path: &Path, p: &Paragraph) -> (ParaSpec, Keep) {
+    fn build_spec(&mut self, ctx: &mut Ctx, path: &Path, p: &Paragraph, width: f64) -> (ParaSpec, Keep) {
         let resolved = match word(self.doc) {
             Some(w) => w.styles.resolve_para(&p.props),
             None => p.props.clone(),
@@ -786,6 +818,10 @@ impl WordResolver<'_> {
                         end,
                         kind: ItemKind::Object { width: emu_px(w), height: emu_px(h), depth: 0.0, inline: i as u32 },
                     });
+                }
+                Inline::Raw { xml } if !matches!(&field, Some((_, false, _))) && super::drawings::inline_size(xml).is_some() => {
+                    let (width, height) = super::drawings::inline_size(xml).unwrap();
+                    items.push(Item { start, end, kind: ItemKind::Object { width, height, depth: 0.0, inline: i as u32 } });
                 }
                 Inline::Raw { xml } => {
                     let shown = match raw_show(xml) {
@@ -959,7 +995,8 @@ impl WordResolver<'_> {
             label,
             mark,
             line_gap: true,
-            nowrap: false,
+            floats: super::drawings::floats(p, path.cell().is_some(), width, self.specs.page),
+            nowrap: self.specs.nowrap,
         };
         let keep = Keep {
             with_next: extras.keep_next.unwrap_or(false),
