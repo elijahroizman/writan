@@ -41,8 +41,10 @@ fn main() {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["share", folder] => share(folder),
         ["open", code] => {
-            let machine = tauri::async_runtime::block_on(pair::remote_pair_join(code.into()))
-                .expect("enter the code");
+            let (tx, rx) = mpsc::channel();
+            let joining = pair::remote_pair_join(code.into(), channel(tx));
+            let machine = tauri::async_runtime::block_on(joining).expect("enter the code");
+            println!("words {}", rx.recv().expect("the words")["words"]);
             run(json!(machine));
         }
         ["open"] => {
@@ -70,6 +72,7 @@ fn share(folder: &str) {
         match msg["type"].as_str() {
             Some("request") => {
                 println!("{} asks: allowing", msg["name"]);
+                println!("words {}", msg["words"]);
                 pair::remote_pair_answer(msg["request"].as_str().unwrap().into(), true);
             }
             Some("paired") => return println!("let in {}", msg["machine"]["name"]),
