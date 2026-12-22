@@ -6,7 +6,7 @@ import { kindFromPath } from '../lib/kinds'
 import type { DirEntry } from '../lib/platform'
 import { showAddServer } from '../state/servers'
 import { basename, isTauri, listDir, revealInFinder, revealLabel } from '../lib/platform'
-import { copyablePath, displayPath, isRemotePath, type Machine, machineName, parseRemotePath, useRemote } from '../lib/remote'
+import { copyablePath, displayPath, isOffline, isRemotePath, type Machine, machineName, parseRemotePath, useRemote } from '../lib/remote'
 import { folderName, useFolder } from '../state/folder'
 import { keysFor } from '../state/shortcuts'
 import { useWorkspace } from '../state/workspace'
@@ -19,33 +19,33 @@ const MachineFolders = lazy(() => import('./MachineFolders').then((m) => ({ defa
 
 export { folderFiles, startFolderPalette }
 
-/** A folder's entries, read when it's first shown and again after a refresh. */
-const cache = new Map<string, Promise<DirEntry[]>>()
+/** A folder's entries, read when it's first shown and again after a refresh. `null`: its server can't be reached. */
+const cache = new Map<string, Promise<DirEntry[] | null>>()
 let cacheRev = -1
 function entriesOf(path: string, rev: number) {
   if (rev !== cacheRev) {
     cache.clear()
     cacheRev = rev
   }
-  let hit = cache.get(path)
-  if (!hit) {
-    hit = listDir(path).catch(() => [])
-    cache.set(path, hit)
-  }
-  return hit
+  const hit = cache.get(path)
+  if (hit) return hit
+  const asked: Promise<DirEntry[] | null> = listDir(path).catch((err) => (isOffline(err) ? null : []))
+  cache.set(path, asked)
+  return asked
 }
 
+/** What was there before the server went away stays. Once it's back, lib/servers.ts has the tree read again. */
 function useEntries(path: string) {
   const rev = useFolder((s) => s.rev)
-  const [entries, setEntries] = useState<DirEntry[] | null>(null)
+  const [read, setRead] = useState<{ path: string; entries: DirEntry[] | null } | null>(null)
   useEffect(() => {
     let live = true
-    void entriesOf(path, rev).then((e) => live && setEntries(e))
+    void entriesOf(path, rev).then((entries) => live && setRead((was) => (!entries && was?.path === path ? was : { path, entries })))
     return () => {
       live = false
     }
   }, [path, rev])
-  return entries
+  return read
 }
 
 type Menu = { x: number; y: number; entry: DirEntry }
@@ -172,8 +172,10 @@ const DirChildren = memo(function DirChildren({
   openPaths: ReadonlySet<string>
   onMenu(m: Menu): void
 }) {
-  const entries = useEntries(path)
-  if (!entries) return null
+  const read = useEntries(path)
+  if (!read) return null
+  if (!read.entries) return depth === 0 ? <p className="explorer-empty faint">Can’t reach {machineName(parseRemotePath(path)!.id)}.</p> : null
+  const { entries } = read
   const shown = entries.filter((e) => e.isDir || showAll || kindFromPath(e.name))
   if (!shown.length && depth === 0) return <p className="explorer-empty faint">{showAll ? 'This folder is empty.' : 'No documents in this folder.'}</p>
   return (
