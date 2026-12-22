@@ -123,6 +123,8 @@ test('resources a page inherits, forms it draws, and the form’s fonts are look
 test('a wrong cross-reference table, a damaged file and an encrypted one', async () => {
   // Every offset is off by 7: the objects are found by looking through the file.
   assert.deepEqual(await scan(classic([CATALOG, PAGES, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR], { shift: 7 })), [{ charset: 0, face: 'Arial' }])
+  const good = classic([CATALOG, PAGES, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR]).toString('latin1')
+  assert.deepEqual(await scan(Buffer.from(good.replace(/startxref\n\d+/, 'startxref\n3'), 'latin1')), [{ charset: 0, face: 'Arial' }])
   assert.deepEqual(await scan(Buffer.from('%PDF-1.7\nnot a PDF at all')), [])
   assert.deepEqual(await scan(Buffer.alloc(0)), [])
   // An encrypted file's object streams can't be read here; its names can.

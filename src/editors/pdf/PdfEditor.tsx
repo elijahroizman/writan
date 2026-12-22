@@ -1375,9 +1375,9 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         },
         beforeSnapshot: async () => {
           const engine = storeRef.current?.engine
-          while (engine?.drawing) {
-            await engine.drawing
+          while (engine?.drawing || inFlightOpsRef.current > 0) {
             await queue.current
+            await engine?.drawing
           }
         },
         // Without the field or drawing that's still open. An operation on its way would be both in these

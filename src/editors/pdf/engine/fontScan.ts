@@ -335,6 +335,18 @@ class Pdf {
     if (!this.entries.has(num) && this.entries.size < MAX_ENTRIES) this.entries.set(num, entry)
   }
 
+  /** For a file whose cross-reference table can't be read: its last trailer, and every object found by looking for it. */
+  repair(): boolean {
+    let at = -1
+    for (let i = find(this.b, 'trailer'); i >= 0; i = find(this.b, 'trailer', i + 7)) at = i
+    const trailer = at < 0 ? undefined : new Reader(this.b, at + 7).value()
+    if (!isDict(trailer) || !trailer.has('Root')) return false
+    this.trailer = trailer
+    this.encrypted = trailer.has('Encrypt')
+    this.scan()
+    return true
+  }
+
   private table(r: Reader) {
     const { b } = this
     for (;;) {
@@ -548,7 +560,7 @@ function unpredict(data: Uint8Array, columns: number): Uint8Array {
  */
 export async function scanFonts(b: Uint8Array, inflate: Inflate): Promise<FontWant[]> {
   const pdf = new Pdf(b, inflate)
-  if (!(await pdf.load())) return []
+  if (!(await pdf.load()) && !pdf.repair()) return []
   const root = await pdf.get(pdf.trailer.get('Root'))
   if (!isDict(root)) return []
   const wants = new Map<string, FontWant>()

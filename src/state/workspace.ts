@@ -393,9 +393,14 @@ async function currentDigest(path: string): Promise<string | null> {
   return (await platform.pathExists(path)) ? digest(await platform.readFile(path)) : null
 }
 
-/** Whether `path` is the file a tab has open, also when it's written another way (a link, or other capitals). */
+/**
+ * Whether `path` is the file a tab has open, also when it's written another way (a link, or other
+ * capitals). By the file itself where the backend can tell, so also after another app changed it;
+ * otherwise by its contents.
+ */
 export async function isOwnFile(tab: DocTab, path: string): Promise<boolean> {
   if (path === tab.path) return true
+  if (tab.path && (await platform.sameFile(path, tab.path).catch(() => false))) return true
   const own = await diskDigest(tab.id)
   return !!own && (await currentDigest(path)) === own
 }
