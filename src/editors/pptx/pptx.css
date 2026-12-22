@@ -97,12 +97,6 @@
   color: var(--fg-faint);
 }
 
-.slide-preview {
-  position: relative;
-  overflow: hidden;
-  background: #fff;
-}
-
 .url-field {
   display: flex;
   flex-direction: column;

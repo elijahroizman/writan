@@ -49,10 +49,11 @@ export const SlideImage = memo(function SlideImage({ engine, index, revision, wi
       {shown && (
         <div
           className="slide-surface"
-          // zoom scales like a transform without making a layer of its own. Inside a rounded
-          // overflow clip, WebKitGTK cuts a transformed layer a hair tighter and the preview's
-          // white background shows as a bright crescent at the corners.
-          style={{ width: engine.width, height: engine.height, zoom: scale }}
+          // Not `zoom`: WebKitGTK and Safari draw zoomed text at 9 px or more, whatever the zoom,
+          // while its place shrinks, so a thumbnail's lines pile up. A transformed layer is cut a
+          // hair tighter than its rounded clip there, so the white is the surface's, not the
+          // preview's, where it would show at the corners.
+          style={{ width: engine.width, height: engine.height, transform: `scale(${scale})` }}
           // Drawn per revision, so this changes only when the slide does.
           dangerouslySetInnerHTML={{ __html: shown.html }}
           data-revision={revision}
