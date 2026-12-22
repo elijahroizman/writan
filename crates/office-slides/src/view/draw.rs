@@ -14,6 +14,8 @@ use office_engine::para::{Ctx, ParaSpec};
 use office_engine::pos::Path;
 
 use super::art::{Art, ArtSet};
+use super::effects;
+use super::fills::{self, Area, SizeOf};
 use super::table_style::{self, TableStyles};
 use super::text::{self, emu_px, Body, Cascade, Paint, TextFlow};
 
@@ -666,26 +668,57 @@ pub struct ShapeArt {
     pub text_color: Option<Rgba>,
     /// The outline's, in pixels: 0 without one.
     pub line_width: f64,
+    /// Its shadow and glow, which are in `items` already: for text that stands for a shape.
+    pub casts: Vec<effects::Cast>,
 }
 
 /// Draws `shape` (a `p:sp` or `p:cxnSp` in `part` of `doc`'s package), `w` by `h` pixels big, without its text. For documents
-/// other than presentations, whose shapes say how they look the way a slide's do.
-pub fn paint_shape(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, w: f64, h: f64) -> Option<ShapeArt> {
+/// other than presentations, whose shapes say how they look the way a slide's do. `turned` is how it's
+/// turned and flipped on the page, which whoever draws it does, and `size` says how big a picture is.
+pub fn paint_shape(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, a: Area, size: SizeOf) -> Option<ShapeArt> {
+    let (w, h) = (a.w, a.h);
     let frame = office_core::formats::pptx::shape_frame(doc.package.as_ref()?, part, shape)?;
     let (art, tables, mut cache) = (ArtSet { parts: Default::default() }, TableStyles::default(), flow::Cache::new());
     let slide = Slide::default();
     let sctx = SlideCtx::new(doc, &art, &slide);
     let d = Drawer { doc, art: &art, tables: &tables, ctx, cache: &mut cache, graphics: &mut Default::default(), caret: None };
     let b = Boxed { w, h, ..Default::default() };
-    let look = d.look_with(&sctx.paint, &frame, &text::cascade_with(doc, None, None, &frame));
+    let mut look = d.look_with(&sctx.paint, &frame, &text::cascade_with(doc, None, None, &frame));
     let mut items = Vec::new();
     let connector = matches!(frame.content, FrameContent::Shape { connector: true, .. });
+    let media = |id: &str| {
+        let pkg = doc.package.as_ref()?;
+        pkg.target(part, pkg.rels_shared(part).ok()?.get(id)?)
+    };
+    let rich = if connector { None } else { fills::rich(&sctx.paint, shape, &a, &media, size) };
+    if rich.is_some() {
+        // (For its outline, which the fill is shown through.)
+        look.fill = Some("#ffffff".into());
+    }
     let rect = d.outline(&frame, &b, &look, connector, &mut items);
+    let casts = effects::casts(&sctx.paint, shape, &a);
+    let behind: Vec<Item> = casts.iter().filter_map(|c| c.of(&items, look.fill.is_some(), w, h)).collect();
+    if let Some(rich) = rich {
+        let shown = std::mem::take(&mut items);
+        for mut item in shown {
+            if let Item::Path { d, fill, stroke, .. } = &mut item {
+                if fill.take().is_some() {
+                    items.push(fills::through(d.clone(), w, h, rich.clone()));
+                }
+                if stroke.is_none() {
+                    continue;
+                }
+            }
+            items.push(item);
+        }
+    }
+    items.splice(0..0, behind);
     Some(ShapeArt {
         items,
         text_rect: rect.unwrap_or_else(|| d.text_rect(&frame, &b)),
         text_color: look.text_color.map(|c| sctx.paint.color(&c)),
         line_width: look.line.map_or(0.0, |l| l.1),
+        casts,
     })
 }
 
@@ -699,6 +732,10 @@ pub(super) fn shift(item: &mut Item, dx: f64, dy: f64) {
         | Item::Rect { x, y, .. } => {
             *x = r(*x + dx);
             *y = r(*y + dy);
+        }
+        Item::Layer(l) => {
+            l.x = r(l.x + dx);
+            l.y = r(l.y + dy);
         }
         Item::Line { x1, y1, x2, y2, .. } => {
             *x1 = r(*x1 + dx);

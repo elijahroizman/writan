@@ -19,8 +19,9 @@ use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item};
 use office_engine::para::Ctx;
-use office_slides::view::ShapeArt;
+use office_slides::view::{through, Area, ShapeArt};
 
+use super::commands::image_size;
 use super::drawings::Shapes;
 use super::resolve::resolved_latex_spec;
 
@@ -91,9 +92,33 @@ on_demand! {
     }
 
     /// The outline and fill of `shape`, a picture's say, drawn the way a slide's are.
-    fn outline(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, w: f64, h: f64) -> Option<ShapeArt>, else None;
+    fn outline(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, area: Area) -> Option<ShapeArt>, else None;
     {
-        office_slides::view::paint_shape(doc, ctx, part, shape, w, h)
+        let size = |media: &str| {
+            let (w, h) = image_size(doc.package.as_ref()?.part(media).ok()?)?;
+            Some((f64::from(w), f64::from(h)))
+        };
+        office_slides::view::paint_shape(doc, ctx, part, shape, area, &size)
+    }
+
+    /// A picture that's more than a rectangle: cut to `shape`'s outline, with that one's shadow and line.
+    fn framed(doc: &Document, ctx: &mut Ctx, part: &str, shape: &Element, area: Area, picture: Item) -> Vec<Item>, else vec![picture];
+    {
+        // (Drawn as if it were filled, for its outline and the shadow of all of it.)
+        let Some(art) = outline(doc, ctx, part, shape, area) else { return vec![picture] };
+        let mut out = Vec::new();
+        for mut item in art.items {
+            if let Item::Path { d, fill, stroke, .. } = &mut item {
+                if fill.take().is_some() {
+                    out.push(through(d.clone(), area.w, area.h, vec![picture.clone()]));
+                }
+                if stroke.is_none() {
+                    continue;
+                }
+            }
+            out.push(item);
+        }
+        out
     }
 
     /// An equation laid out, from its LaTeX or its Office Math (`eq`). `None` without the math font too.
@@ -169,8 +194,10 @@ fn draws(el: &Element) -> bool {
     let this = match el.local.as_str() {
         "graphicData" => diagram::is_diagram(el),
         "wsp" | "wgp" | "wpc" | "chart" | "pict" | "object" | "oMath" | "oMathPara" => true,
-        // A picture's border.
+        // A picture's border, its shadow, or a shape it's cut to.
         "ln" => el.child(ns::A, "solidFill").is_some(),
+        "outerShdw" | "prstShdw" | "glow" => el.in_ns(ns::A),
+        "prstGeom" => el.attr("prst").is_some_and(|p| p != "rect"),
         _ => false,
     };
     this || el.elements().any(draws)

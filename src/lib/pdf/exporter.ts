@@ -1032,6 +1032,40 @@ function bucketItemsBySlices(items: readonly PdfPaintItem[], slices: ReadonlyArr
   return buckets
 }
 
+/** Gradients, pictures cut to a shape and shadows, which the PDF engine doesn't draw, as pictures of them. */
+async function layersAsPictures(items: PaintItem[], styles: PaintStyles, lookup: (id: string) => { bytes: Uint8Array; type: string } | null, extraMedia: Map<string, Uint8Array>): Promise<PaintItem[]> {
+  const has = (list: PaintItem[]): boolean => list.some((it) => it.t === 'group' && (it.path || it.alpha !== undefined || it.blur || it.m || has(it.items)))
+  if (!has(items)) return items
+  const { isLayer, layerPicture } = await import('../../collab/agents/picture')
+  const urls: string[] = []
+  const load = async (id: string) => {
+    const found = lookup(id)
+    if (!found) return
+    urls.push(URL.createObjectURL(new Blob([found.bytes as Uint8Array<ArrayBuffer>], { type: found.type })))
+    return urls[urls.length - 1]
+  }
+  const walk = async (list: PaintItem[]): Promise<PaintItem[]> => {
+    const out: PaintItem[] = []
+    for (const it of list) {
+      if (it.t !== 'group') out.push(it)
+      else if (!isLayer(it)) out.push({ ...it, items: await walk(it.items) })
+      else {
+        const drawn = await layerPicture(it, styles, load)
+        if (!drawn) continue
+        const media = `layer:${extraMedia.size}`
+        extraMedia.set(media, drawn.png)
+        out.push({ t: 'image', media, x: drawn.x, y: drawn.y, w: drawn.w, h: drawn.h })
+      }
+    }
+    return out
+  }
+  try {
+    return await walk(items)
+  } finally {
+    urls.forEach((url) => URL.revokeObjectURL(url))
+  }
+}
+
 export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, title?: string, signal?: AbortSignal): Promise<Uint8Array> {
   let word: WordPdfSnapshot | WordEngine
   if ('pages' in source) {
@@ -1047,6 +1081,11 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
     const extraMedia = new Map<string, Uint8Array>()
     const overlayCache = new Map<string, TextOverlayMeta>()
     const pages: PdfPageInput[] = []
+    const lookup = (id: string) => {
+      if ('pages' in word) return word.media.get(id) ?? null
+      const b = word.doc.media(id)
+      return b ? { bytes: b, type: word.doc.mediaType(id) ?? '' } : null
+    }
     // Opening the file already took a while, so breathe before the first page too.
     let lastYield = 'pages' in word ? performance.now() : -Infinity
     for (let i = 0; i < count; i++) {
@@ -1058,8 +1097,9 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
       let p = 'pages' in word ? word.pages[i] : word.paintStandalone(i)
       // Better no PDF than one with an empty box for a picture.
       if ('drewWhole' in word && !(await word.drewWhole())) p = word.paintStandalone(i)
-      walkItems(p.items, ctx)
-      const items = await prepareTextOverlays(p.items, styleSheet, ctx, extraMedia, overlayCache, signal)
+      const drawn = await layersAsPictures(p.items, styleSheet, lookup, extraMedia)
+      walkItems(drawn, ctx)
+      const items = await prepareTextOverlays(drawn, styleSheet, ctx, extraMedia, overlayCache, signal)
       pages.push({
         widthPt: p.width * PX_TO_PT,
         heightPt: p.height * PX_TO_PT,
@@ -1076,11 +1116,7 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
     const [{ pack: mediaPack, hasSvg }, fontPack] = await Promise.all([
       resolveMediaPack(
         ctx.mediaKeys,
-        (id) => {
-          if ('pages' in word) return word.media.get(id) ?? null
-          const b = word.doc.media(id)
-          return b ? { bytes: b, type: word.doc.mediaType(id) ?? '' } : null
-        },
+        lookup,
         extraMedia,
         signal,
       ),

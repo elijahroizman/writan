@@ -243,7 +243,7 @@ impl<'a> WordResolver<'a> {
         let frame = run.border.as_ref().and_then(border_line);
         let RunExtras { spacing, raise, scale, outline, .. } = *run;
         let plain = spacing.is_none_or(|v| v == 0.0) && raise.is_none_or(|v| v == 0.0) && scale.is_none_or(|v| v == 1.0);
-        if shading.is_none() && frame.is_none() && plain && outline != Some(true) {
+        if shading.is_none() && frame.is_none() && plain && outline != Some(true) && run.art.is_none() {
             return id;
         }
         let mut s = ctx.styles.get(id).clone();
@@ -251,6 +251,14 @@ impl<'a> WordResolver<'a> {
         s.raise = raise.unwrap_or(0.0);
         s.scale = scale.unwrap_or(1.0);
         s.outline = outline == Some(true);
+        if let Some(art) = &run.art {
+            let line = art.line.as_ref().map(|(c, w)| (paint_color(self.theme(), c), *w));
+            match (&art.fill, line) {
+                (Some(Some(c)), line) => (s.color, s.stroke) = (paint_color(self.theme(), c), line),
+                (Some(None), Some((c, w))) => (s.color, s.outline, s.line) = (c, true, Some(w)),
+                (_, line) => s.stroke = line,
+            }
+        }
         if let Some(c) = shading {
             let behind = paint_color(self.theme(), c);
             s.highlight = Some(behind);
@@ -1195,7 +1203,10 @@ impl WordResolver<'_> {
                         continue;
                     }
                     let rpr = r.origin.get().and_then(|o| o.child(ns::W, "rPr"));
-                    let plain = !rpr.is_some_and(|e| RUN_EXTRAS.iter().any(|x| e.child(ns::W, x).is_some()));
+                    let plain = !rpr.is_some_and(|e| {
+                        RUN_EXTRAS.iter().any(|x| e.child(ns::W, x).is_some())
+                            || e.child(ns::W14, "textFill").or(e.child(ns::W14, "textOutline")).is_some()
+                    });
                     if let (Some((style, cs, is_rtl)), true) =
                         (base_default, plain && r.props.is_empty() && r.link.is_none() && (self.specs.hide_markup || r.tracked.is_empty()))
                     {
