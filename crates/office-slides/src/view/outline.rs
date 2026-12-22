@@ -2,10 +2,6 @@
 //! back so a fill can be placed in what they cover, and a line shortened to make room for its
 //! arrowhead.
 
-use std::fmt::Write;
-
-use office_engine::display::r;
-
 pub type Pt = [f64; 2];
 
 /// A piece of an outline, after the point the piece before it ended on.
@@ -248,17 +244,24 @@ impl Run {
     }
 }
 
+/// `text` with numbers for its `~`s and strings for its `^`s (see [`office_engine::html::put`]).
+pub fn text(text: &str, numbers: &[f64], strings: &[&str]) -> String {
+    let mut out = String::new();
+    office_engine::html::put(&mut out, text, numbers, strings);
+    out
+}
+
 /// Outlines as SVG, moved by (`dx`, `dy`).
 pub fn write(runs: &[Run], dx: f64, dy: f64) -> String {
     let mut out = String::new();
-    let p = |v: Pt| format!("{} {}", r(v[0] + dx), r(v[1] + dy));
+    let at = |out: &mut String, letter: &str, v: Pt| office_engine::html::put(out, "^~ ~", &[v[0] + dx, v[1] + dy], &[letter]);
     for run in runs {
-        let _ = write!(out, "M{}", p(run.start));
+        at(&mut out, "M", run.start);
         for seg in &run.segs {
-            let _ = match *seg {
-                Seg::Line(a) => write!(out, "L{}", p(a)),
-                Seg::Cubic(a, b, c) => write!(out, "C{} {} {}", p(a), p(b), p(c)),
-            };
+            match *seg {
+                Seg::Line(a) => at(&mut out, "L", a),
+                Seg::Cubic(a, b, c) => [("C", a), (" ", b), (" ", c)].into_iter().for_each(|(l, v)| at(&mut out, l, v)),
+            }
         }
         if run.closed {
             out.push('Z');

@@ -6,4 +6,6 @@ Raw content controls are preserved on save; rendering/editing their contents rem
 
 `legacy.ppt` and `legacy-no-slides.ppt` (old PowerPoint files) come from `make-legacy-ppt.py` (Python stdlib only).
 
+`shadows.pptx` (`tests/stress/ui/slides-shadows.mjs`) comes from `make-shadows-sample.py` (Python stdlib only).
+
 `dark-pages.docx`, `.pptx`, `.xlsx` and `.pdf` (dark pages in dark mode, `tests/stress/ui/dark-pages.mjs`) come from `make-dark-pages-samples.py`, which needs python-docx, python-pptx, openpyxl, reportlab and Pillow.

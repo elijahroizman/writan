@@ -27,6 +27,9 @@ function ensureReady(): Promise<unknown> {
   return ready
 }
 
+// Loading starts with the worker. A failure is the first request's to report.
+ensureReady().catch(() => {})
+
 self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
   const msg = event.data
   try {

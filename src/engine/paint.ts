@@ -46,6 +46,8 @@ export interface LayerLook {
   tint?: string
   /** They're blurred, by this standard deviation. */
   blur?: number
+  /** Together they fill a box this far in from the group's edges, with corners rounded this much across and down. */
+  round?: [inset: number, rx: number, ry: number]
   /** The edges of `path` fade out over this far inside it. */
   soft?: number
   /** They fade in one direction (a CSS gradient's angle): how far across and how solid that starts, and ends. */
@@ -227,11 +229,42 @@ const dashAttr = (dash: string | undefined, q: string) =>
 const mask = (it: { w: number; h: number }, svg: string) =>
   `;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22${n(it.w)}%22 height=%22${n(it.h)}%22%3E${svg}%3C/svg%3E') 0 0/${n(it.w)}px ${n(it.h)}px no-repeat`
 
+const SVG = "url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22"
+
+/** A layer's matrix, about the point `past` in from its element's corner both ways. */
+const matrixCss = (it: LayerLook, past = 0) =>
+  // A share of the size needs more than hundredths.
+  it.m ? `;transform-origin:${past ? `${n(past)}px ${n(past)}px` : '0 0'};transform:matrix(${it.m.map((v) => (Math.round(v * 1e4) / 1e4).toString()).join(',')})` : ''
+
+/**
+ * A shadow or glow of outlines alone, which most are: its color, through a picture of them blurred.
+ * WebKit without a graphics card takes many times as long to blur elements.
+ */
+function castHtml(it: Extract<PaintItem, { t: 'group' }>): string {
+  const past = Math.ceil(it.blur! * 3) + 1
+  const [w, h] = [n(it.w + 2 * past), n(it.h + 2 * past)]
+  // The style sheets place what's in a `gr`.
+  const start = `<div class="${it.round ? 'gr' : 'rc'}" style="left:${n(it.x - past)}px;top:${n(it.y - past)}px;width:${w}px;height:${h}px${it.alpha === undefined ? '' : `;opacity:${n(it.alpha)}`}${matrixCss(it, past)}`
+  if (it.round) {
+    const [inset, rx, ry] = it.round
+    const at = past + inset
+    return `${start};overflow:hidden"><div class="rc" style="left:${n(at - it.w - 2 * past)}px;top:${n(at)}px;width:${n(it.w - 2 * inset)}px;height:${n(it.h - 2 * inset)}px;border-radius:${n(rx)}px/${n(ry)}px;box-shadow:${w}px 0 ${n(2 * it.blur!)}px;color:${esc(it.tint!)}"></div></div>`
+  }
+  const paths = it.items.map((p) =>
+    p.t === 'path'
+      ? `%3Cpath transform=%22translate(${n(p.x)} ${n(p.y)})%22 d=%22${esc(p.d)}%22${p.fill ? '' : ' fill=%22none%22'}${p.stroke ? ` stroke=%22%23000%22 stroke-width=%22${n(p.sw ?? 0)}%22${dashAttr(p.dash, '%22')}` : ''}/%3E`
+      : '',
+  )
+  return (
+    `${start};-webkit-mask:${SVG} width=%22${w}%22 height=%22${h}%22%3E%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22${-past}%22 y=%22${-past}%22 width=%22${w}%22 height=%22${h}%22%3E%3CfeGaussianBlur stdDeviation=%22${n(it.blur!)}%22/%3E%3C/filter%3E` +
+    `%3Cg filter=%22url(%23f)%22 transform=%22translate(${past} ${past})%22 stroke-linejoin=%22round%22%3E${paths.join('')}%3C/g%3E%3C/svg%3E') 0 0/${w}px ${h}px no-repeat;background:${esc(it.tint!)}"></div>`
+  )
+}
+
 /** What a layer does to its items, in CSS. Nothing refers to an element by id: the page has a slide's HTML several times. */
 function layerCss(it: Extract<PaintItem, { t: 'group' }>): string {
   let css = it.alpha === undefined ? '' : `;opacity:${n(it.alpha)}`
-  // A share of the size needs more than hundredths.
-  if (it.m) css += `;transform-origin:0 0;transform:matrix(${it.m.map((v) => (Math.round(v * 1e4) / 1e4).toString()).join(',')})`
+  css += matrixCss(it)
   if (it.blur) css += `;filter:blur(${n(it.blur)}px)`
   if (it.fade) {
     const [angle, from, solid, to, clear] = it.fade
@@ -323,6 +356,10 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
         break
       }
       case 'group': {
+        if (it.tint && it.blur && it.items.every((p) => p.t === 'path')) {
+          out += castHtml(it)
+          break
+        }
         const tf: string[] = []
         if (it.rot) tf.push(`rotate(${n(it.rot)}deg)`)
         if (it.fh || it.fv) tf.push(`scale(${it.fh ? -1 : 1},${it.fv ? -1 : 1})`)

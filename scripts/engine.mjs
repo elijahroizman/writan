@@ -223,12 +223,12 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
  * always resolve one unified feature graph, then runs wasm-bindgen for every module that was
  * marked stale or whose compiled raw `.wasm` digest changed (e.g. via Cargo feature unification).
  */
-async function build(staleJobs, workspaceJobs = staleJobs) {
+async function build(staleJobs, workspaceJobs = staleJobs, cargoArgs = []) {
   if (!staleJobs.length) return
   const { cwd, target } = workspaceJobs[0]
   await run(
     'cargo',
-    ['build', ...cargoProfileArgs, '--target', 'wasm32-unknown-unknown', ...workspaceJobs.flatMap(j => ['-p', j.pkg])],
+    ['build', ...cargoProfileArgs, ...cargoArgs, '--target', 'wasm32-unknown-unknown', ...workspaceJobs.flatMap(j => ['-p', j.pkg])],
     { cwd, env: wasmEnvFor(workspaceJobs[0]) },
   )
   const staleSet = new Set(staleJobs.map(j => j.pkg))
@@ -258,8 +258,11 @@ const convert = ['office-sheets', 'office-slides', 'office-word', 'office-conver
 // its format uses it, and start a fresh instance from the compiled code. The conversion worker
 // is ended instead (src/lib/workerRpc.ts), so its module doesn't need one.
 const reset = ['--experimental-reset-state-function']
+// Built on its own, as small as it can be in office-slides: SmartArt is a small part of what that
+// draws, and few documents have any, but every one loads it. PowerPoint's module stays quick.
+const wordJobs = [makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset)]
+const wordArgs = profile === 'release' ? ['--config', 'profile.release.package.office-slides.opt-level="z"'] : []
 const officeJobs = [
-  makeJob('office-word-wasm', 'src/engine/wasm', [...sharedCrates, ...word], reset),
   makeJob('office-slides-wasm', 'src/engine/wasm', [...sharedCrates, ...slides], reset),
   makeJob('office-sheets-wasm', 'src/engine/wasm', [...sharedCrates, ...sheets], reset),
   makeJob('office-convert-wasm', 'src/engine/wasm', [...sharedCrates, ...convert], []),
@@ -280,6 +283,7 @@ const idJson = `${JSON.stringify({ engine: engineId(root) })}\n`
 // Modules of another engine aren't this source's, whatever the files' times say.
 const sameEngine = existsSync(idFile) && readFileSync(idFile, 'utf8') === idJson
 const staleOffice = officeJobs.filter(job => !isFresh(job) || (!sameEngine && EDITORS.includes(job.pkg)))
+const staleWord = wordJobs.filter(job => !isFresh(job) || !sameEngine)
 const stalePdf = pdfJobs.filter(job => !isFresh(job))
 const staleMath = mathJobs.filter(job => !isFresh(job))
 
@@ -303,13 +307,14 @@ if (process.argv.includes('--web')) {
   staleWeb = webJobs.filter(job => !isFresh(job))
 }
 
-if (staleOffice.length) rmSync(idFile, { force: true })
+if (staleOffice.length || staleWord.length) rmSync(idFile, { force: true })
 
 // Run the workspace groups sequentially on the shared Cargo target dir while collab-wasm builds
 // in parallel in its own target dir.
 await Promise.all([
   (async () => {
     await build(staleOffice, officeJobs)
+    await build(staleWord, wordJobs, wordArgs)
     await build(stalePdf, pdfJobs)
     await build(staleMath, mathJobs)
   })(),

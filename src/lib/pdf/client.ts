@@ -67,6 +67,11 @@ export class PdfEngineClient {
     return res.bytes
   }
 
+  /** Gets the engine loading while an export still has work to do on the page. */
+  start(): void {
+    this.rpc.start()
+  }
+
   dispose(): void {
     this.rpc.dispose(new DOMException('PDF engine client disposed', 'AbortError'))
   }
