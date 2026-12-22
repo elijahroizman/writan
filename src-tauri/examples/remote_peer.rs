@@ -22,6 +22,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::ipc::{Channel, InvokeResponseBody};
+use writan_lib::remote::proto::Save;
 use writan_lib::remote::{self, client, pair};
 
 fn channel(tx: mpsc::Sender<Value>) -> Channel<Value> {
@@ -83,7 +84,11 @@ fn run(machine: Value) {
         println!("it shares no folder");
         return;
     };
-    let hidden = client::block(client::read(id.clone(), format!("{folder}/.ssh/config")));
+    let hidden = client::block(client::read(
+        id.clone(),
+        format!("{folder}/.ssh/config"),
+        false,
+    ));
     println!(
         "a hidden file in the shared folder: {:?}",
         hidden.map(|b| b.len())
@@ -93,7 +98,7 @@ fn run(machine: Value) {
     println!("markdown files: {files:?}");
     if let Some(file) = files.first() {
         let (_, path) = remote::split(file).expect("a remote path");
-        let before = client::block(client::read(id.clone(), path.into())).expect("read");
+        let before = client::block(client::read(id.clone(), path.into(), false)).expect("read");
         println!("read {} bytes", before.len());
         let digest: String = Sha256::digest(&before)
             .iter()
@@ -103,24 +108,31 @@ fn run(machine: Value) {
         after.extend_from_slice(b"\nWritten from the other computer.\n");
         let saved = client::block(client::write(
             id.clone(),
-            path.into(),
+            Save {
+                path: path.into(),
+                expected: Some(digest.clone()),
+                ..Save::default()
+            },
             after.clone(),
-            Some(digest.clone()),
             false,
         ))
         .expect("write");
         println!("saved, digest {saved}");
         let stale = client::block(client::write(
             id.clone(),
-            path.into(),
+            Save {
+                path: path.into(),
+                expected: Some(digest),
+                ..Save::default()
+            },
             after.clone(),
-            Some(digest),
             false,
         ));
         println!("a save from a stale copy: {stale:?}");
-        let again = client::block(client::read(id.clone(), path.into())).expect("read again");
+        let again =
+            client::block(client::read(id.clone(), path.into(), false)).expect("read again");
         println!("read back matches: {}", again == after);
-        let outside = client::block(client::read(id.clone(), "/etc/hostname".into()));
+        let outside = client::block(client::read(id.clone(), "/etc/hostname".into(), false));
         println!("a file outside the shared folders: {outside:?}");
     }
 

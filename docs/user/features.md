@@ -153,15 +153,44 @@ Writan's layout follows the window's size on every system, down to its smallest,
 
 Type in **Find a file** to search every document under the folder by name. ⇧⌘E hides and shows the sidebar. The folder (and which subfolders were expanded) comes back the next time you open Writan, and Home's Recent list has the folders you've opened, under All and Folders. Dropping a folder on the window opens it too. The list refreshes when you come back to Writan from another app; the **⋯** menu also has **Refresh**, **Collapse all folders** and **Close folder**. Drag the sidebar's edge to make it wider.
 
+## Files on a server
+
+Writan opens files on a Linux computer you reach with `ssh` as if they were on this one. If `ssh bbb` works in a terminal, it works here too, also over Tailscale.
+
+1. In **Settings › Other computers**, click **Add a server**.
+2. Pick one of the hosts from your `~/.ssh/config`, or type what you'd type after `ssh`, such as `eli@example.com`.
+3. If `ssh` needs a password, a passphrase or a code, or hasn't seen the server before, Writan shows its question. The answer goes to `ssh`, and Writan doesn't keep it.
+
+The server's home folder then opens in the sidebar. There's nothing to install or type on the server: Writan puts a small helper of its own in `~/.local/share/writan-server` there, which runs only while you're connected. The server can't open anything on your computer.
+
+**The files stay on the server.** You edit the server's copy, and Writan doesn't put a copy on this computer, not even a temporary one or a preview. Autosave, **Find a file** and version history work as usual, and the versions are kept on the server. When another program or an agent on the server changes an open file, its tab shows the new version, unless you have unsaved edits. Then Writan [asks what to keep](#when-the-file-changed-somewhere-else) when it saves.
+
+LaTeX is the exception: TeX runs on your computer and needs the file there, so a `.tex` file on a server can be edited but not made into a PDF. Save a copy on your computer for that.
+
+**If the connection drops**, keep typing. Only your unsaved edits are kept on this computer, so a crash can't lose them, and they're deleted once the server has them. Writan connects again by itself, saves what's waiting, and goes on with a big file where it stopped. If the server wants a password again, it waits until you click **Retry**. A tab you close or quit with before the server has your changes doesn't lose them without asking, and after a restart they come back once the server can be reached.
+
+**AI agents on the server**, such as Claude Code or Codex in an `ssh` session, can work in the documents you have open from it, as you watch. Once you've connected to the server from Writan, run one of these there, and start a new session in the agent:
+
+```sh
+claude mcp add --scope user writan -- ~/.local/share/writan-server/mcp   # Claude Code
+codex mcp add writan -- ~/.local/share/writan-server/mcp                 # Codex
+```
+
+Do this once per server. Updating Writan doesn't change the command, and there's nothing else to install or keep running. If `XDG_DATA_HOME` is set on the server, `writan-server` is in that folder instead. The agent sees only the Word, PowerPoint and Excel files open in Writan from that server, never your computer's, and can open and save others there by path while you have a file from the server open. When none is open, or Writan isn't connected, its tools say so. With two computers connected, agents reach the one that opened a file from the server last.
+
+**Remove** in **Settings › Other computers** takes a server off the list. To take Writan off the server too, delete `~/.local/share/writan-server` there, which also deletes the versions it kept.
+
+The server needs Linux on an x86-64 or ARM64 processor. Your computer needs `ssh`, which Macs, Windows 10 and 11, and nearly every Linux have.
+
 ## Files on your other computers
 
-Writan opens files that live on your other computers as if they were on this one, with no SSH, sync folder or upload. Both computers run Writan, or the other one runs `writan serve`.
+For a computer you can't reach with `ssh`, such as another Mac or a Windows PC, use a code instead. Both computers run Writan, or the other one runs `writan serve`.
 
 1. Click **Add a computer** on either computer. It shows a six-digit code. Enter it on the other computer, or click **Pair** next to a computer listed as on your tailnet. The computer that showed the code asks once whether to allow it.
 
 A paired computer can open every folder in your home folder, except hidden ones like `~/.ssh` and the folders apps keep their settings in. To share less, open **Settings › Other computers** on the computer with the files, choose **Chosen folders** next to **Share**, and click **Add folder…**. Then only the folders listed there are visible to other computers.
 
-Your paired computers then appear under **Computers** in the folder sidebar, each with the folders it shares. Click a folder to open it in the sidebar. Its files open in tabs, autosave works as usual, and the other computer saves each change to its own disk. If someone changed the file there since you opened it, Writan [asks what to keep](#when-the-file-changed-somewhere-else). **Replace** isn't available for these files yet, since their versions can't be kept. **Forget** in **Settings › Other computers** removes a computer, and the **×** next to a folder stops sharing it. Either takes effect at once. Version history and **Show in Finder** work only for files on this computer.
+Your paired computers then appear under **Computers** in the folder sidebar, each with the folders it shares. Click a folder to open it in the sidebar. Its files open in tabs, autosave works as usual, and the other computer saves each change to its own disk. If someone changed the file there since you opened it, Writan [asks what to keep](#when-the-file-changed-somewhere-else). **Replace** needs a Writan on that computer that's as new as yours, to keep the other version there. **Forget** in **Settings › Other computers** removes a computer, and the **×** next to a folder stops sharing it. Either takes effect at once. Version history works for files on this computer and on servers, and **Show in Finder** only for files on this one.
 
 The connection is encrypted end to end. It goes straight between the computers when it can, and otherwise through a relay that can't read it. The computer with the files keeps serving them after Writan quits and after a restart, even with background MCP turned off.
 

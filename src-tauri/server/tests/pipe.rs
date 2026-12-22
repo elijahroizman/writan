@@ -124,6 +124,9 @@ async fn opens_saves_and_keeps_versions() {
     // A watch tells of a save by another program.
     let (r, mut watch) = ask(&h, json!({ "op": "watch", "paths": [file] })).await;
     assert_eq!(r.error, None);
+    // It starts with what's there, which may have changed while nobody was connected.
+    let now: Changed = proto::read_json(&mut watch, MAX_ANSWER).await.unwrap();
+    assert_eq!(now.sha256, Some(sha256_hex(&new)));
     std::fs::write(&file, b"by vim").unwrap();
     let told: Changed = proto::read_json(&mut watch, MAX_ANSWER).await.unwrap();
     assert_eq!(told.sha256, Some(sha256_hex(b"by vim")));

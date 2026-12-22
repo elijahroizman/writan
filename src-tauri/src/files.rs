@@ -12,12 +12,18 @@ pub(crate) use writan_server::files::*;
 /// Commands that touch the disk are `async`: Tauri runs plain commands on the main thread, so
 /// reading a big file there would freeze the window, and several reads would queue behind each other.
 ///
-/// A path on another computer (`remote:<id>:<path>`) is read there (`remote/`).
+/// A path on another computer (`remote:<id>:<path>`) is read there (`remote/`). With `hold`, its
+/// server keeps the version it sends, for a document someone is about to edit.
 #[tauri::command(async)]
-pub fn read_file(path: String) -> Result<Response, String> {
+pub fn read_file(path: String, hold: Option<bool>) -> Result<Response, String> {
     if let Some((id, there)) = crate::remote::split(&path) {
-        return crate::remote::client::block(crate::remote::client::read(id.into(), there.into()))
-            .map(Response::new);
+        let bytes = crate::remote::client::block(crate::remote::client::read(
+            id.into(),
+            there.into(),
+            hold.unwrap_or(false),
+        ))?;
+        crate::remote::delta::remember(&path, &bytes);
+        return Ok(Response::new(bytes));
     }
     fs::read(&path)
         .map(Response::new)
@@ -70,7 +76,8 @@ fn history_worker() -> &'static std::sync::mpsc::SyncSender<HistoryJob> {
 /// With `x-keep-current`, the file on disk goes into version history first, whether or not
 /// history is on, and nothing is saved if it can't be kept.
 /// With an `x-history` header the save is also kept in version history (see history.rs),
-/// named by the percent-encoded `x-history-label` if there is one.
+/// named by the percent-encoded `x-history-label` if there is one. With `x-hold`, a server keeps the
+/// saved version for the edits made after it.
 #[tauri::command(async)]
 pub fn write_file<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -85,19 +92,25 @@ pub fn write_file<R: tauri::Runtime>(
     let no_clobber = header("x-no-clobber").is_some();
     let expected = header("x-expected-sha256");
     let keep_current = header("x-keep-current").is_some();
-    // Another computer's file is saved there, without this computer's version history.
+    // Another computer's file is saved there, and its versions are kept there.
     if let Some((id, there)) = crate::remote::split(&path.to_string_lossy()) {
-        if keep_current {
-            // Its Writan would save without keeping the file, so don't send it.
-            return Err("Writan can’t keep the other version on that computer yet, so nothing was replaced. Choose Keep both instead.".into());
-        }
-        return crate::remote::client::block(crate::remote::client::write(
+        let save = writan_server::proto::Save {
+            path: there.into(),
+            expected: expected.map(str::to_owned),
+            create: no_clobber,
+            history: header("x-history").is_some(),
+            label: header("x-history-label").map(percent_decode).transpose()?,
+            keep_current,
+            ..Default::default()
+        };
+        let saved = crate::remote::client::block(crate::remote::client::write(
             id.into(),
-            there.into(),
+            save,
             bytes.clone(),
-            expected.map(str::to_owned),
-            no_clobber,
-        ));
+            header("x-hold").is_some(),
+        ))?;
+        crate::remote::delta::remember(&path.to_string_lossy(), bytes);
+        return Ok(saved);
     }
     let seen = check_unchanged(&path, expected.filter(|_| !no_clobber))?;
     let history = header("x-history").and_then(|_| crate::history::history_root(&app));
@@ -201,13 +214,12 @@ fn agent(global: Option<Duration>, body: Option<Duration>) -> ureq::Agent {
 }
 
 #[tauri::command(async)]
-pub fn path_info(path: String) -> PathInfo {
+pub fn path_info(path: String) -> Result<PathInfo, String> {
     if let Some((id, there)) = crate::remote::split(&path) {
-        // One that can't be reached reads as missing, like a file on a drive that's gone.
-        return crate::remote::client::block(crate::remote::client::info(id.into(), there.into()))
-            .unwrap_or_default();
+        let (id, there) = (id.to_owned(), there.to_owned());
+        return crate::remote::client::block(crate::remote::client::info(id, there));
     }
-    info_of(&path)
+    Ok(info_of(&path))
 }
 
 /// A folder's contents for the folder sidebar: subfolders first, then files, each by name

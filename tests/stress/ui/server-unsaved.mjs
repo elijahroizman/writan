@@ -1,0 +1,746 @@
+// Unsaved edits to files on a server (docs/internals/servers.md, src/lib/recovery.ts): nothing of
+// the file itself is stored on this computer, and the edits come back after a crash, whether the
+// server can be reached, can't be, or no longer has the version they were made on. The server is
+// faked here, outside the page, so it outlasts a reload. Its deltas are simpler than the app's,
+// which src-tauri/src/remote/delta.rs tests.
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { join, resolve } from 'node:path'
+import { deflateRawSync } from 'node:zlib'
+import JSZip from 'jszip'
+import { launch, start, check, done, shot } from './harness.mjs'
+
+const ID = 's123456789'
+const at = (path) => `remote:${ID}:${path}`
+const MD = '/home/eli/notes.md'
+const OTHER = '/home/eli/other.md'
+const DOCX = '/home/eli/report.docx'
+const CSV = '/home/eli/people.csv'
+const LOCAL = fileURLToPath(new URL('../README.md', import.meta.url))
+const MARKER = 'ZEBRA-QUARTZ-1187'
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const lines = (n) => Array.from({ length: n }, (_, i) => `Paragraph ${i} of the file on the server${i === Math.floor(n * 0.7) ? ` ${MARKER}` : ''}.`)
+
+const markdown = Buffer.from(lines(300).join('\n\n') + '\n')
+// Quoted where Writan wouldn't, so saving it changes every line.
+const csv = Buffer.from('id,name\r\n' + lines(300).map((t, i) => `${i},"${t}"`).join('\r\n') + '\r\n')
+const docx = await (async () => {
+  const zip = await JSZip.loadAsync(readFileSync(resolve(import.meta.dirname, '../../../scripts/tour/Library Update.docx')))
+  const xml = await zip.file('word/document.xml').async('string')
+  const end = xml.includes('<w:sectPr') ? xml.lastIndexOf('<w:sectPr') : xml.indexOf('</w:body>')
+  const added = lines(200).map((t) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`).join('')
+  zip.file('word/document.xml', xml.slice(0, end) + added + xml.slice(end))
+  return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+})()
+
+// ── The server
+
+const server = {
+  online: true,
+  files: new Map(),
+  /** Versions it still has, by digest: those held. The files as they are now it has anyway. */
+  versions: new Map(),
+  holds: new Set(),
+  log: [],
+  /** Requests that wait: command → a promise, or null to go ahead. */
+  gate: {},
+  arrived: {},
+}
+const has = (path, digest) => (sha(server.files.get(path) ?? '') === digest ? server.files.get(path) : server.versions.get(digest))
+function put(path, bytes) {
+  const old = server.files.get(path)
+  if (old && server.holds.has(`${path} ${sha(old)}`)) server.versions.set(sha(old), old)
+  server.files.set(path, bytes)
+}
+
+/** Where the new bytes are in the old ones, by blocks of 16. What isn't stays readable, so a search finds it. */
+function pieces(base, next) {
+  const [a, b] = [base.toString('latin1'), next.toString('latin1')]
+  const blocks = new Map()
+  for (let i = 0; i + 16 <= a.length; i += 16) if (!blocks.has(a.slice(i, i + 16))) blocks.set(a.slice(i, i + 16), i)
+  const out = []
+  let fresh = 0
+  for (let i = 0; i < b.length; ) {
+    const from = blocks.get(b.slice(i, i + 16))
+    if (from === undefined) {
+      i++
+      continue
+    }
+    let len = 16
+    while (i + len < b.length && a[from + len] === b[i + len]) len++
+    if (i > fresh) out.push(b.slice(fresh, i))
+    out.push([from, len])
+    fresh = i += len
+  }
+  if (fresh < b.length) out.push(b.slice(fresh))
+  return out
+}
+const patch = (base, list) => Buffer.concat(list.map((p) => (typeof p === 'string' ? Buffer.from(p, 'latin1') : base.subarray(p[0], p[0] + p[1]))))
+const isZip = (b) => b.subarray(0, 2).toString() === 'PK'
+async function diff(base, next) {
+  if (!isZip(next)) return Buffer.from(JSON.stringify({ file: pieces(base, next) }))
+  const [a, b] = await Promise.all([JSZip.loadAsync(base), JSZip.loadAsync(next)])
+  const parts = {}
+  for (const name of Object.keys(b.files)) {
+    const old = (await a.file(name)?.async('nodebuffer')) ?? Buffer.alloc(0)
+    parts[name] = pieces(old, await b.files[name].async('nodebuffer'))
+  }
+  return Buffer.from(JSON.stringify({ parts }))
+}
+async function apply(base, delta) {
+  const d = JSON.parse(delta.toString())
+  if (!d.parts) return patch(base, d.file)
+  const [a, out] = [await JSZip.loadAsync(base), new JSZip()]
+  for (const [name, s] of Object.entries(d.parts)) out.file(name, patch((await a.file(name)?.async('nodebuffer')) ?? Buffer.alloc(0), s))
+  return out.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+}
+
+/** The versions the app has hashes of. A crash forgets them. */
+let hashed = new Map()
+const offline = () => {
+  if (!server.online) throw '__WRITAN_OFFLINE__ ssh: connect to host bbb port 22: No route to host'
+}
+async function answer(cmd, { path, sha256, body, expected }) {
+  server.log.push(sha256 ? `${cmd} ${sha256.slice(0, 6)}` : cmd)
+  const bytes = body === undefined ? null : Buffer.from(body, 'base64')
+  const file = path?.replace(`remote:${ID}:`, '')
+  const passes = async () => {
+    server.arrived[cmd]?.()
+    await server.gate[cmd]
+    offline()
+  }
+  const base = () => {
+    const found = has(file, sha256)
+    if (!found) throw '__WRITAN_GONE__'
+    hashed.set(sha256, found)
+    return found
+  }
+  switch (cmd) {
+    case 'read_file':
+      await passes()
+      if (!server.files.has(file)) throw 'No such file'
+      hashed.set(sha(server.files.get(file)), server.files.get(file))
+      return server.files.get(file)
+    case 'path_info':
+      await passes()
+      return { exists: server.files.has(file), isDir: false, size: 1, modifiedMs: 1 }
+    case 'write_file': {
+      offline()
+      const now = server.files.get(file)
+      if (expected && now && sha(now) !== expected) throw `__WRITAN_CONFLICT__:${sha(now)}`
+      put(file, bytes)
+      hashed.set(sha(bytes), bytes)
+      // It's saved, and the answer may still get lost.
+      await passes()
+      return sha(bytes)
+    }
+    case 'unsaved_hold':
+      await passes()
+      if (!has(file, sha256)) return false
+      server.holds.add(`${file} ${sha256}`)
+      return true
+    case 'unsaved_release':
+      await passes()
+      server.holds.delete(`${file} ${sha256}`)
+      server.versions.delete(sha256)
+      return null
+    case 'unsaved_base':
+      await passes()
+      return base()
+    case 'unsaved_diff': {
+      server.arrived[cmd]?.()
+      await server.gate[cmd]
+      if (!hashed.has(sha256)) offline()
+      return diff(hashed.get(sha256) ?? base(), bytes)
+    }
+    case 'unsaved_apply':
+      await passes()
+      return apply(base(), bytes)
+  }
+}
+
+const { browser, context, page, logs } = await launch({
+  init: ({ id }) => {
+    localStorage.setItem('workspace.settings', JSON.stringify({ version: 2, autosave: { enabled: sessionStorage.getItem('autosave') === '1', delay: 1, kinds: {} } }))
+    if (sessionStorage.getItem('slowRecovery')) {
+      const open = IDBFactory.prototype.open
+      IDBFactory.prototype.open = function (name, ...rest) {
+        const req = open.call(this, name, ...rest)
+        if (name === 'writan-recovery') Object.defineProperty(req, 'onsuccess', { set: (fn) => req.addEventListener('success', (e) => setTimeout(() => fn.call(req, e), 1000)) })
+        return req
+      }
+    }
+    const real = window.__TAURI_INTERNALS__.invoke
+    const text = (bytes) => btoa(Array.from(new Uint8Array(bytes), (b) => String.fromCharCode(b)).join(''))
+    const remote = (window.__remote = { events: null, index: 0, retries: 0, quit: 0, forgot: [] })
+    remote.emit = (message) => window[`_${remote.events?.id}`]?.({ message, index: remote.index++ })
+    const ours = ['read_file', 'path_info', 'write_file', 'unsaved_hold', 'unsaved_release', 'unsaved_base', 'unsaved_diff', 'unsaved_apply']
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args, opts) => {
+      const headers = opts?.headers
+      const path = headers?.['x-path'] ? decodeURIComponent(headers['x-path']) : args?.path
+      if (ours.includes(cmd) && path?.startsWith('remote:')) {
+        const reply = await window.__server(cmd, { path, sha256: args?.sha256 ?? headers?.['x-sha256'], expected: headers?.['x-expected-sha256'], body: headers ? text(args) : undefined })
+        if ('error' in reply) throw reply.error
+        return reply.bytes === undefined ? reply.value : Uint8Array.from(atob(reply.bytes), (c) => c.charCodeAt(0)).buffer
+      }
+      switch (cmd) {
+        case 'write_file_supports_cas':
+          return true
+        case 'remote_status':
+          return { name: 'laptop', allFolders: true, folders: [], machines: [{ id, name: 'bbb', kind: 'ssh' }] }
+        case 'remote_folders':
+          return []
+        case 'remote_events':
+          remote.events = args.events
+          remote.emit({ type: 'state', id, state: (await window.__server('online', {})).value ? 'online' : 'offline' })
+          return null
+        case 'server_retry':
+          remote.retries++
+          return null
+        case 'unsaved_forget':
+          remote.forgot.push(args.path)
+          return null
+        case 'quit_app':
+          remote.quit++
+          return null
+      }
+      return real(cmd, args, opts)
+    }
+  },
+  initArg: { id: ID },
+})
+await context.exposeBinding('__server', async (_, cmd, args) => {
+  if (cmd === 'online') return { value: server.online }
+  try {
+    const value = await answer(cmd, args)
+    return Buffer.isBuffer(value) ? { bytes: value.toString('base64') } : { value }
+  } catch (error) {
+    return { error: String(error) }
+  }
+})
+
+// ── What the tests do
+
+async function reachable(online) {
+  server.online = online
+  await page.evaluate(({ id, state }) => window.__remote.emit({ type: 'state', id, state }), { id: ID, state: online ? 'online' : 'offline' })
+}
+/** The page goes, as in a crash: nothing gets to finish. Then `path`'s tab, if it's back, is shown. */
+async function crash(path) {
+  hashed = new Map()
+  await page.reload()
+  await page.waitForFunction(() => window.__workspace)
+  if (!path) return
+  await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p), at(path))
+  await activate(path)
+}
+const tab = (path) => page.evaluate((path) => {
+  const t = window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === path)
+  return t && { id: t.id, dirty: t.dirty, waiting: t.waiting, deferred: !!t.deferred }
+}, at(path))
+const openFile = async (path) => {
+  await page.evaluate((p) => window.__workspace.useWorkspace.getState().openPaths([p]), at(path))
+  await ready(path)
+}
+const ready = (path) => page.waitForFunction((path) => {
+  const { useWorkspace, getEditor } = window.__workspace
+  const t = useWorkspace.getState().tabs.find((t) => t.path === path)
+  return t && !t.waiting && !t.deferred && getEditor(t.id)
+}, at(path), { timeout: 20_000 })
+const activate = (path) => page.evaluate((path) => {
+  const ws = window.__workspace.useWorkspace.getState()
+  ws.activate(ws.tabs.find((t) => t.path === path).id)
+}, at(path))
+const typeMd = async (text) => {
+  await page.evaluate(() => window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId)?.viewMode?.('write'))
+  const cm = page.locator('.view[data-active="true"] .cm-content')
+  await cm.waitFor()
+  await cm.focus()
+  await page.keyboard.press('Control+Home')
+  await page.keyboard.type(text)
+}
+const typeDocx = async (text) => {
+  await page.waitForFunction(() => window.__docxEditor, null, { timeout: 20_000 })
+  await page.evaluate((text) => window.__docxEditor.run({ cmd: 'insertText', text }), text)
+}
+/** The document's text as its editor has it now. */
+const content = async (path) => {
+  const bytes = Buffer.from(await page.evaluate(async (path) => {
+    const { useWorkspace, getEditor } = window.__workspace
+    const editor = getEditor(useWorkspace.getState().tabs.find((t) => t.path === path).id)
+    let b
+    // Word's is there before its document is.
+    for (const until = Date.now() + 15_000; !b; ) b = await editor.getBytes().catch((err) => (Date.now() > until ? Promise.reject(err) : new Promise((r) => setTimeout(r, 100))))
+    return btoa(Array.from(b, (c) => String.fromCharCode(c)).join(''))
+  }, at(path)), 'base64')
+  return isZip(bytes) ? (await (await JSZip.loadAsync(bytes)).file('word/document.xml').async('string')).replace(/<[^>]+>/g, '') : bytes.toString()
+}
+const times = (text, word) => text.split(word).length - 1
+
+/** Everything the page has stored, as one string of bytes, and the recovery rows. */
+const stored = () => page.evaluate(async () => {
+  const seen = []
+  const add = (v) => {
+    if (v instanceof ArrayBuffer) v = new Uint8Array(v)
+    if (ArrayBuffer.isView(v)) for (let i = 0; i < v.length; i += 8192) seen.push(String.fromCharCode(...v.subarray(i, i + 8192)))
+    else if (v && typeof v === 'object') Object.entries(v).forEach(([k, x]) => (seen.push(` ${k}:`), add(x)))
+    else seen.push(String(v))
+  }
+  const rows = {}
+  for (const { name, version } of await indexedDB.databases()) {
+    const db = await new Promise((ok, no) => Object.assign(indexedDB.open(name, version), { onsuccess: (e) => ok(e.target.result), onerror: no }))
+    for (const store of db.objectStoreNames) {
+      const all = await new Promise((ok) => (db.transaction(store).objectStore(store).getAll().onsuccess = (e) => ok(e.target.result)))
+      add(all)
+      rows[store] = all
+    }
+    db.close()
+  }
+  for (const s of [localStorage, sessionStorage]) for (const k of Object.keys(s)) add(s.getItem(k))
+  for (const name of await caches.keys()) for (const req of await (await caches.open(name)).keys()) add(await (await (await caches.open(name)).match(req)).arrayBuffer())
+  return {
+    all: seen.join(''),
+    docs: (rows.docs ?? []).map((d) => ({ id: d.id, path: d.path, base: d.base, server: d.server, bytes: !!d.bytes, delta: d.delta?.length ?? 0, gen: d.walGen })),
+    ops: (rows.ops ?? []).map((o) => ({ id: o.docId, gen: o.gen, op: o.op })),
+    holds: rows.holds ?? [],
+    previews: (rows.previews ?? []).length,
+  }
+})
+async function storedUntil(ok, what) {
+  let s
+  for (const until = Date.now() + 15_000; Date.now() < until; await page.waitForTimeout(100)) {
+    s = await stored()
+    if (ok(s)) return s
+  }
+  throw new Error(`Timed out waiting until ${what}: ${JSON.stringify({ ...s, all: undefined })}`)
+}
+/** Pieces of the file as it's compressed: its own, and what deflate makes of its text. */
+async function packed(bytes) {
+  const text = isZip(bytes) ? await (await JSZip.loadAsync(bytes)).file('word/document.xml').async('nodebuffer') : bytes
+  return [bytes, ...[1, 6, 9].map((level) => deflateRawSync(text, { level }))].flatMap((b) => [0.3, 0.5, 0.7].map((p) => b.subarray(Math.floor(b.length * p), Math.floor(b.length * p) + 24).toString('latin1')))
+}
+async function nothingOf(name, bytes, s) {
+  const near = [MARKER, Buffer.from(MARKER).toString('base64').slice(2, 18), 'Paragraph 150 of']
+  const found = [...near, ...(isZip(bytes) ? await packed(bytes) : (await packed(bytes)).slice(3))].filter((x) => s.all.includes(x))
+  check(`${name}: nothing of the file is stored on this computer`, !found.length && !s.docs.some((d) => d.bytes), JSON.stringify(found))
+}
+const dialog = () => page.locator('.dialog')
+const click = async (label) => {
+  await dialog().getByRole('button', { name: label, exact: true }).click()
+  await dialog().waitFor({ state: 'detached' })
+}
+/** Holds back a request until `open()`. `reached` resolves when one is there. */
+function gate(cmd) {
+  let open
+  server.gate[cmd] = new Promise((r) => (open = r))
+  const reached = new Promise((r) => (server.arrived[cmd] = r))
+  return { reached, open: () => (delete server.gate[cmd], delete server.arrived[cmd], open()) }
+}
+const save = () => page.evaluate(() => void window.__workspace.useWorkspace.getState().save(undefined, { quiet: true }).catch(() => {}))
+/** Everything saved, closed and as it was at the start. */
+async function clean() {
+  for (const cmd of Object.keys(server.gate)) delete server.gate[cmd]
+  if (!server.online) await reachable(true)
+  await page.evaluate(async () => {
+    const { useWorkspace } = window.__workspace
+    useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => ({ ...t, dirty: false, recovered: false, waiting: undefined })) }))
+    for (const t of [...useWorkspace.getState().tabs]) await useWorkspace.getState().closeTab(t.id)
+  })
+  await storedUntil((s) => !s.docs.length && !s.ops.length && !s.holds.length, 'nothing is stored')
+  server.files = new Map([[MD, markdown], [OTHER, Buffer.from('# Other\n')], [DOCX, docx], [CSV, csv]])
+  server.versions.clear()
+  server.log = []
+}
+/** SHOTS=<folder> saves pictures there. */
+const picture = (name, target) => (process.env.SHOTS ? shot(page, join(process.env.SHOTS, `${name}.png`), target) : null)
+
+const kinds = [
+  { name: 'Markdown', path: MD, bytes: markdown, type: typeMd },
+  { name: 'Word', path: DOCX, bytes: docx, type: typeDocx },
+]
+/** Runs the parts named on the command line, or all. */
+const wanted = process.argv.slice(2)
+async function part(name, run) {
+  if (wanted.length && !wanted.includes(name)) return
+  await clean()
+  try {
+    await run()
+  } catch (err) {
+    check(`${name}: finished`, false, String(err?.stack ?? err).slice(0, 600))
+    const now = await page.evaluate(() => ({ tabs: window.__workspace.useWorkspace.getState().tabs.map((t) => ({ ...t, bytes: t.bytes?.length })), text: document.querySelector('.view[data-active="true"]')?.textContent.slice(0, 300) }))
+    console.log(JSON.stringify({ ...now, stored: { ...(await stored()), all: undefined }, holds: [...server.holds], versions: [...server.versions.keys()], log: server.log.slice(-25) }).slice(0, 4000))
+    await crash()
+  }
+}
+
+try {
+  await start(page)
+
+  for (const { name, path, bytes, type } of kinds) {
+    await part(`edits-${name}`, async () => {
+      await openFile(path)
+      await type('FIRSTEDIT ')
+      let s = await storedUntil((s) => s.docs.length === 1 && s.holds.some((h) => h.placed), 'the edit is stored')
+      await nothingOf(`${name}, first edit`, bytes, s)
+      check(`${name}: the edit is stored on the version it was made on`, s.docs[0].base === sha(bytes) && s.docs[0].server === true && s.all.includes('FIRSTEDIT'))
+      check(`${name}: the server holds that version`, server.holds.has(`${path} ${sha(bytes)}`))
+
+      // The editor can't give a list of its edits: a delta then, not a snapshot.
+      await page.evaluate(() => {
+        const { getEditor, useWorkspace } = window.__workspace
+        const e = getEditor(useWorkspace.getState().activeId)
+        if (e.takeRecoveryDelta) e.takeRecoveryDelta = () => null
+      })
+      await type('SECONDEDIT ')
+      s = await storedUntil((s) => s.docs[0]?.delta > 0 && s.all.includes('SECONDEDIT'), 'a delta is stored')
+      await nothingOf(`${name}, as a delta`, bytes, s)
+
+      put(path, Buffer.concat([bytes]))
+      await crash(path)
+      await ready(path)
+      let text = await content(path)
+      check(`${name}: after a crash the edits are back, once each`, times(text, 'FIRSTEDIT') === 1 && times(text, 'SECONDEDIT') === 1 && text.includes(MARKER))
+      check(`${name}: and unsaved`, (await tab(path)).dirty)
+
+      await type('THIRDEDIT ')
+      s = await storedUntil((s) => s.all.includes('THIRDEDIT'), 'the third edit is stored')
+      await nothingOf(`${name}, after recovery`, bytes, s)
+      await crash(path)
+      await ready(path)
+      text = await content(path)
+      check(`${name}: edits made after that survive another crash`, ['FIRSTEDIT', 'SECONDEDIT', 'THIRDEDIT'].every((e) => times(text, e) === 1))
+
+      // On a slow computer the editor may still be settling after the crash, which counts as a change
+      // made during the save. Then it takes another, as autosave would do.
+      for (let i = 0; i < 5 && (await tab(path)).dirty; i++) {
+        await save()
+        await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === p).dirty, at(path), { timeout: 4000 }).catch(() => {})
+      }
+      const now = () => `${path} ${sha(server.files.get(path))}`
+      await storedUntil((s) => !s.docs.length && !s.ops.length && s.holds.length === 1 && server.holds.size === 1 && server.holds.has(now()), 'the save clears it')
+      check(`${name}: a save clears them, and only the version the open tab has now is held`, sha(server.files.get(path)) !== sha(bytes))
+    })
+
+    // A save lands while newer edits exist, and the app crashes at each step after it.
+    for (const [cmd, step] of [
+      ['write_file', 'before the app hears of it'],
+      ['unsaved_hold', 'before the new version is held'],
+      ['unsaved_diff', 'before the edits are on the new version'],
+      ['unsaved_release', 'before the old version is let go'],
+      [null, 'after all of it'],
+    ]) {
+      await part(`save-${name}-${cmd}`, async () => {
+        await openFile(path)
+        await type('FIRSTEDIT ')
+        await storedUntil((s) => s.docs.length === 1 && s.all.includes('FIRSTEDIT') && s.holds.some((h) => h.placed), 'the first edit is stored')
+        const landed = gate('write_file')
+        await save()
+        await landed.reached
+        const saved = sha(server.files.get(path))
+        await type('NEWEREDIT ')
+        await storedUntil((s) => s.all.includes('NEWEREDIT'), 'the newer edit is stored')
+        if (cmd !== 'write_file') {
+          const stop = cmd && gate(cmd)
+          landed.open()
+          if (stop) await stop.reached
+          else await storedUntil((s) => s.docs[0]?.base === saved && s.holds.length === 1, 'the edits are on the new version')
+        }
+        const s = await stored()
+        const moved = cmd === 'unsaved_release' || cmd === null
+        check(`${name}, crash ${step}: the edits are on the ${moved ? 'new' : 'old'} version`, s.docs.length === 1 && s.docs[0].base === (moved ? saved : sha(bytes)))
+        check(`${name}, crash ${step}: which the server holds`, server.holds.has(`${path} ${s.docs[0].base}`))
+        await nothingOf(`${name}, crash ${step}`, bytes, s)
+        for (const c of Object.keys(server.gate)) delete server.gate[c]
+        await crash(path)
+        await ready(path)
+        const text = await content(path)
+        check(`${name}, crash ${step}: every edit is back, once`, times(text, 'FIRSTEDIT') === 1 && times(text, 'NEWEREDIT') === 1 && times(text, MARKER) === 1, `${times(text, 'FIRSTEDIT')} ${times(text, 'NEWEREDIT')} ${times(text, MARKER)}`)
+        await storedUntil((s) => s.holds.length === 1 && server.holds.size === 1, 'only the version in use is held')
+        check(`${name}, crash ${step}: no other version stays held`, true)
+      })
+    }
+  }
+
+  await part('csv', async () => {
+    await openFile(CSV)
+    await page.waitForFunction(() => window.__sheets)
+    await page.evaluate(() => window.__sheets.run({ cmd: 'input', sheet: 0, row: 3, col: 1, text: 'CSVEDIT' }))
+    const s = await storedUntil((s) => s.docs.length === 1 && s.all.includes('CSVEDIT') && s.holds.some((h) => h.placed), 'the edit is stored')
+    await nothingOf('CSV', csv, s)
+    await crash(CSV)
+    await ready(CSV)
+    const text = await content(CSV)
+    check('CSV: the edit is back', times(text, 'CSVEDIT') === 1 && text.includes(MARKER))
+  })
+
+  await part('mixed', async () => {
+    // A launch while the server is away, with files from here and from there open.
+    const paths = () => page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.map((t) => t.path))
+    const recents = () => page.evaluate(() => window.__workspace.useWorkspace.getState().recents.map((r) => r.path))
+    const opened = async (path) => {
+      await page.evaluate((p) => window.__workspace.useWorkspace.getState().openPaths([p]), path)
+      await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p), path)
+    }
+    for (const p of [at(OTHER), LOCAL, at(MD)]) await opened(p)
+    await ready(MD)
+    const all = JSON.stringify([at(OTHER), LOCAL, at(MD)])
+    await page.waitForFunction((n) => JSON.parse(localStorage.getItem('workspace.session') ?? '{}').paths?.length === n, 3)
+    await reachable(false)
+    for (const launch of ['first', 'second']) {
+      await crash(MD)
+      const view = page.locator('.view[data-active="true"]')
+      await view.getByText('Waiting for bbb').waitFor()
+      check(`${launch} launch offline: every tab is there, in order`, JSON.stringify(await paths()) === all, JSON.stringify(await paths()))
+      await activate(OTHER)
+      await view.getByText('“other” opens when bbb can be reached.').waitFor()
+      await page.evaluate((p) => {
+        const ws = window.__workspace.useWorkspace.getState()
+        ws.activate(ws.tabs.find((t) => t.path === p).id)
+      }, LOCAL)
+      await page.waitForFunction((p) => {
+        const { useWorkspace, getEditor } = window.__workspace
+        return getEditor(useWorkspace.getState().tabs.find((t) => t.path === p).id)
+      }, LOCAL)
+      check(`${launch} launch offline: the file from here opens`, !(await dialog().count()))
+      check(`${launch} launch offline: nothing leaves Recent`, (await recents()).filter((p) => [at(OTHER), LOCAL, at(MD)].includes(p)).length === 3)
+      const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('workspace.session')).paths)
+      check(`${launch} launch offline: the saved session keeps them`, JSON.stringify(saved) === all, JSON.stringify(saved))
+    }
+    await reachable(true)
+    await page.waitForFunction((ps) => window.__workspace.useWorkspace.getState().tabs.filter((t) => ps.includes(t.path)).every((t) => !t.waiting), [at(OTHER), at(MD)])
+    await activate(MD)
+    await ready(MD)
+    await activate(OTHER)
+    await ready(OTHER)
+    check('they open when the server is back', (await content(MD)).includes(MARKER) && (await content(OTHER)).includes('Other'))
+  })
+
+  await part('offline', async () => {
+    await openFile(OTHER)
+    await openFile(MD)
+    await storedUntil((s) => s.holds.length === 2 && s.holds.every((h) => h.placed), 'the open versions are held')
+    await reachable(false)
+    await typeMd('AWAYEDIT ')
+    const s = await storedUntil((s) => s.docs.length === 1, 'an edit is stored while the server is away')
+    await nothingOf('Offline', markdown, s)
+    check('the server held that version before the first edit', server.holds.has(`${MD} ${sha(markdown)}`))
+    await crash(MD)
+    const view = page.locator('.view[data-active="true"]')
+    await view.getByText('Waiting for bbb').waitFor()
+    const text = await view.textContent()
+    check('the tab says which server it waits for, and that the edits are kept', /unsaved edits to “notes” are kept on this computer/.test(text), text)
+    check('and what ssh said, without a code', /No route to host/.test(text) && !text.includes('__WRITAN'), text)
+    await picture('waiting-edits')
+    await view.getByRole('button', { name: 'Retry' }).click()
+    await page.waitForFunction(() => window.__remote.retries === 1)
+    await view.getByText('Waiting for bbb').waitFor()
+    check('Retry connects, and a failed one goes on waiting', true)
+    check('a tab without edits stays too', !!(await tab(OTHER)))
+    await activate(OTHER)
+    await view.getByText('“other” opens when bbb can be reached.').waitFor()
+    await activate(MD)
+    await crash(OTHER)
+    await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p && t.dirty), at(MD))
+    check('and after another launch', !!(await tab(OTHER)) && (await tab(MD)).dirty)
+    await activate(OTHER)
+    await view.getByText('“other” opens when bbb can be reached.').waitFor()
+    check('the edits are still stored', (await stored()).all.includes('AWAYEDIT'))
+    await reachable(true)
+    await ready(MD)
+    await ready(OTHER)
+    check('both open by themselves when the server is back', (await content(MD)).includes('AWAYEDIT') && !(await tab(OTHER)).dirty)
+    await storedUntil((s) => s.holds.some((h) => h.placed), 'the version is held')
+    check('and the version is held then', server.holds.has(`${MD} ${sha(markdown)}`))
+  })
+
+  await part('early', async () => {
+    await openFile(MD)
+    await typeMd('EARLYEDIT ')
+    await storedUntil((s) => s.docs.length === 1 && s.holds.some((h) => h.placed), 'the edit is stored')
+    server.files.set(MD, Buffer.from('# Somebody else’s\n'))
+    server.versions.set(sha(markdown), markdown)
+    await page.evaluate(() => sessionStorage.setItem('slowRecovery', '1'))
+    await crash(MD)
+    await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p && t.dirty), at(MD))
+    await ready(MD)
+    check('a server that’s online before the stored edits are read keeps their version', (await content(MD)).includes('EARLYEDIT') && server.holds.has(`${MD} ${sha(markdown)}`))
+    await page.evaluate(() => sessionStorage.removeItem('slowRecovery'))
+  })
+
+  await part('gone', async () => {
+    await openFile(MD)
+    await typeMd('LOSTEDIT ')
+    await storedUntil((s) => s.docs.length === 1 && s.holds.some((h) => h.placed), 'the edit is stored')
+    server.holds.clear()
+    server.files.set(MD, Buffer.from('# Somebody else’s\n'))
+    await crash(MD)
+    const view = page.locator('.view[data-active="true"]')
+    await view.getByText('Your unsaved edits couldn’t be put back').waitFor()
+    const text = await view.textContent()
+    check('it says the version is gone and the edits are kept', /bbb no longer has the version of “notes”/.test(text) && /still kept on this computer/.test(text), text)
+    await picture('edits-gone')
+    await view.getByRole('button', { name: 'Keep edits' }).click()
+    await ready(MD)
+    check('Keep edits opens the file as it is now', (await content(MD)).includes('Somebody') && !(await tab(MD)).dirty)
+    check('with the edits still stored', (await stored()).all.includes('LOSTEDIT'))
+    await crash(MD)
+    await view.getByRole('button', { name: 'Discard edits' }).waitFor()
+    check('and offered again the next time', true)
+
+    await page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
+    await dialog().waitFor()
+    check('closing asks about them', /Keep your unsaved edits to “notes”/.test(await dialog().textContent()))
+    await picture('edits-gone-close', '.dialog')
+    await click('Cancel')
+    await view.getByRole('button', { name: 'Discard edits' }).click()
+    await ready(MD)
+    await storedUntil((s) => !s.docs.length, 'they are deleted')
+    check('Discard edits deletes them and opens the file', !(await tab(MD)).dirty && !(await stored()).all.includes('LOSTEDIT'))
+  })
+
+  await part('close', async () => {
+    const close = () => page.evaluate(() => void window.__workspace.useWorkspace.getState().closeTab())
+    const edit = async () => {
+      if (!(await tab(MD))) await openFile(MD)
+      await typeMd('CLOSEEDIT ')
+      await storedUntil((s) => s.docs.length === 1, 'the edit is stored')
+      if (server.online) await reachable(false)
+      await close()
+      await dialog().waitFor()
+    }
+    await edit()
+    const text = await dialog().textContent()
+    check('closing says the server doesn’t have the changes', text.includes('bbb doesn’t have your changes to “notes” yet'), text)
+    check('with a choice of what to do', JSON.stringify(await dialog().getByRole('button').allTextContents()) === JSON.stringify(['Discard', 'Cancel', 'Save a copy…', 'Wait for bbb']))
+    await picture('close-offline', '.dialog')
+    await click('Cancel')
+    check('Cancel leaves the tab', (await tab(MD))?.dirty)
+
+    await close()
+    await dialog().waitFor()
+    await click('Wait for bbb')
+    check('Wait keeps it open', (await tab(MD))?.dirty)
+    await reachable(true)
+    await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p), at(MD))
+    check('and closes it once the server has the changes', server.files.get(MD).toString().includes('CLOSEEDIT'))
+    await storedUntil((s) => !s.docs.length && !s.holds.length, 'nothing is left')
+    check('and the app forgets its hashes', await page.evaluate((p) => window.__remote.forgot.includes(p), at(MD)))
+
+    server.files.set(MD, markdown)
+    await edit()
+    await click('Wait for bbb')
+    await typeMd('MORE ')
+    await reachable(true)
+    await page.waitForTimeout(1500)
+    check('typing in it again keeps it open', (await tab(MD))?.dirty)
+    await reachable(false)
+
+    await close()
+    await dialog().waitFor()
+    await page.evaluate(() => (window.__fake.savePath = null))
+    await click('Save a copy…')
+    check('Save a copy, cancelled, leaves the tab', !!(await tab(MD)))
+    await close()
+    await dialog().waitFor()
+    await page.evaluate(() => (window.__fake.savePath = '/home/eli/copy.md'))
+    await click('Save a copy…')
+    await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p), at(MD))
+    check('Save a copy saves one here and closes the tab', await page.evaluate(() => new TextDecoder().decode(window.__fake.files.get('/home/eli/copy.md')).includes('CLOSEEDIT')))
+    await storedUntil((s) => !s.docs.length, 'the edits are gone')
+
+    await reachable(true)
+    await edit()
+    await click('Discard')
+    await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p), at(MD))
+    await storedUntil((s) => !s.docs.length, 'the edits are deleted')
+    check('Discard deletes the edits', server.files.get(MD).equals(markdown))
+    check('and the hold is released when the server is back', server.holds.size === 1)
+    await reachable(true)
+    await storedUntil((s) => !s.holds.length, 'the hold is released')
+    check('as it is', !server.holds.size)
+
+    // A tab still waiting after a launch can be told to wait too.
+    await edit()
+    await click('Cancel')
+    await crash(MD)
+    await page.getByText('Waiting for bbb').waitFor()
+    await close()
+    await dialog().waitFor()
+    check('a tab that isn’t open yet has no copy to save', !(await dialog().textContent()).includes('Save a copy'))
+    await click('Wait for bbb')
+    await reachable(true)
+    await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p), at(MD), { timeout: 20_000 })
+    check('it opens, saves and closes when the server is back', server.files.get(MD).toString().includes('CLOSEEDIT'))
+  })
+
+  await part('quit', async () => {
+    await openFile(MD)
+    await openFile(DOCX)
+    await reachable(false)
+    await typeDocx('QUITEDIT ')
+    await activate(MD)
+    await typeMd('QUITEDIT ')
+    const quit = () => page.evaluate(() => window.__fake.emit('menu', 'quit'))
+    await quit()
+    await dialog().waitFor()
+    const text = await dialog().textContent()
+    check('quitting says the changes are kept', text.includes('Quit before bbb has your changes?') && text.includes('Your changes to 2 files are kept on this computer and come back'), text)
+    check('with Quit and Cancel', JSON.stringify(await dialog().getByRole('button').allTextContents()) === JSON.stringify(['Cancel', 'Quit']))
+    await picture('quit', '.dialog')
+    await click('Cancel')
+    check('Cancel doesn’t quit', (await page.evaluate(() => window.__remote.quit)) === 0)
+    await quit()
+    await dialog().waitFor()
+    await click('Quit')
+    await page.waitForFunction(() => window.__remote.quit === 1)
+    const s = await stored()
+    check('the edits are still stored', s.docs.length === 2 && s.all.includes('QUITEDIT'))
+    await nothingOf('After quitting', docx, s)
+    server.online = true
+    await crash(MD)
+    await ready(MD)
+    await activate(DOCX)
+    await ready(DOCX)
+    check('and come back at the next launch', (await content(MD)).includes('QUITEDIT') && (await content(DOCX)).includes('QUITEDIT'))
+  })
+
+  await part('autosave', async () => {
+    await page.evaluate(() => sessionStorage.setItem('autosave', '1'))
+    await crash()
+    await openFile(MD)
+    await reachable(false)
+    await typeMd('AUTOEDIT ')
+    await page.waitForFunction(() => /Couldn’t autosave/.test(document.querySelector('.autosave-chip')?.textContent ?? ''))
+    const why = await page.locator('.autosave-chip').getAttribute('title')
+    check('a failed autosave says why, without a code', /No route to host/.test(why) && !why.includes('__WRITAN'), why)
+    await reachable(true)
+    await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === p).dirty, at(MD))
+    check('coming back online runs it at once', server.files.get(MD).toString().includes('AUTOEDIT'))
+    await page.waitForTimeout(3000)
+    check('no preview of a server’s file is stored', (await stored()).previews === 0)
+    await page.evaluate(() => sessionStorage.removeItem('autosave'))
+    await crash()
+  })
+
+  await part('copies', async () => {
+    // Save As to this computer while edits are unsaved, a duplicate, and a copy that isn't a file.
+    await openFile(MD)
+    await typeMd('DUPEDIT ')
+    await storedUntil((s) => s.docs.length === 1, 'the edit is stored')
+    await page.evaluate(() => window.__workspace.useWorkspace.getState().duplicateTab())
+    await page.waitForFunction(() => window.__workspace.useWorkspace.getState().tabs.length === 2)
+    await typeMd('INCOPY ')
+    let s = await storedUntil((s) => s.docs.length === 2 && s.all.includes('INCOPY'), 'the duplicate is stored')
+    await nothingOf('A duplicate', markdown, s)
+    await page.evaluate((near) => window.__workspace.useWorkspace.getState().openUnsaved(new TextEncoder().encode('ZEBRA-QUARTZ-1187 converted'), 'converted.md', { near }), at(MD))
+    await typeMd('INCONVERTED ')
+    await page.waitForTimeout(2500)
+    s = await stored()
+    check('a copy of a server’s file that isn’t a file yet isn’t stored', !s.all.includes('INCONVERTED') && s.docs.length === 2)
+  })
+} catch (err) {
+  check('run finished', false, String(err?.stack ?? err))
+} finally {
+  await done(browser, logs)
+}

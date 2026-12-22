@@ -1,7 +1,7 @@
 // One tab's editor, loaded the first time it's needed. The app's shell (App.tsx) and the web
 // shell for guests of a shared document (web/WebApp.tsx) both show documents through it.
 
-import { Component, memo, useEffect, useState } from 'react'
+import { Component, lazy, memo, Suspense, useEffect, useState } from 'react'
 import type { ComponentType, ErrorInfo, ReactNode } from 'react'
 import { CenterState } from './ui'
 import type { DocKind } from '../lib/kinds'
@@ -11,6 +11,8 @@ import { trackError } from '../lib/analytics/usage'
 import { ensureTabLoaded, useWoken, useWorkspace } from '../state/workspace'
 import { cachedEditor, loadEditor, type EditorProps } from './editorLoader'
 import { warmMarkdownWorker } from '../editors/markdown/startWorker'
+
+const WaitingTab = lazy(() => import('./WaitingTab').then((m) => ({ default: m.WaitingTab })))
 
 export { loadEditor, loadedEditors, OFFICE_KINDS, warmEditor, type EditorProps } from './editorLoader'
 
@@ -107,7 +109,11 @@ export const EditorSlot = memo(function EditorSlot({ tab, active, pane }: Editor
       onFocusCapture={visible ? () => useWorkspace.getState().activate(tab.id) : undefined}
     >
       {shown &&
-        (tab.deferred ? (
+        (tab.waiting ? (
+          <Suspense fallback={<CenterState spinner />}>
+            <WaitingTab tab={tab} />
+          </Suspense>
+        ) : tab.deferred ? (
           <CenterState spinner />
         ) : (
           <EditorBoundary key={tab.loadId} name={tab.title} tabId={tab.id} kind={tab.kind}>

@@ -664,7 +664,27 @@ pub fn keep_current(root: &Path, file: &Path) -> std::io::Result<String> {
     // the first save once it's on again keeps that one too.
     log.disk = disk;
     add_version_hashed(root, log, hash.clone(), size, "outside", None, file)?;
+    // What replaces the file goes to the disk itself, so this has to be there before it: after a
+    // power cut there must be the old file or its version.
+    let object = object_path(root, &hash).ok_or(std::io::ErrorKind::InvalidInput)?;
+    sync(&object)?;
+    sync(&log_path(root, &key))?;
     Ok(hash)
+}
+
+/// Puts a file, and the names that lead to it, on the disk itself.
+fn sync(file: &Path) -> std::io::Result<()> {
+    // Windows syncs only what's open for writing.
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(file)?
+        .sync_all()?;
+    #[cfg(unix)]
+    for dir in file.ancestors().skip(1).take(3) {
+        fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 // ── Holds: versions someone's unsaved edits are based on
@@ -697,6 +717,16 @@ fn held(root: &Path, hash: &str) -> bool {
     }
 }
 
+/// Whether anyone holds version `hash` of the file at `key`.
+fn held_for(root: &Path, key: &str, hash: &str) -> bool {
+    let mark = format!("-{}-{hash}", &sha256_hex(key.as_bytes())[..16]);
+    fs::read_dir(root.join("holds")).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().ends_with(&mark))
+    })
+}
+
 /// Keeps version `hash` of `file` for `who`. False when that version is neither the file now nor
 /// among its versions.
 pub fn hold(root: &Path, who: &str, file: &Path, hash: &str) -> std::io::Result<bool> {
@@ -716,7 +746,7 @@ pub fn hold(root: &Path, who: &str, file: &Path, hash: &str) -> std::io::Result<
     }
     let _pin = pin_object(hash);
     let known = object_exists(root, hash)
-        && (marker.exists()
+        && (held_for(root, &key, hash)
             || list(root, &key).iter().any(|v| v.hash == hash)
             || sha256_file(file).is_ok_and(|h| h == hash));
     if !known {
@@ -730,7 +760,11 @@ pub fn hold(root: &Path, who: &str, file: &Path, hash: &str) -> std::io::Result<
             return Ok(false);
         }
     }
-    fs::write(marker, b"")?;
+    // The app counts on it from here, after a power cut too.
+    let object = object_path(root, hash).ok_or(std::io::ErrorKind::InvalidInput)?;
+    sync(&object)?;
+    fs::write(&marker, b"")?;
+    sync(&marker)?;
     Ok(true)
 }
 
@@ -754,13 +788,7 @@ pub fn by_hash(root: &Path, file: &Path, hash: &str) -> std::io::Result<Option<V
         }
     }
     let key = file.to_string_lossy();
-    let mark = format!("-{}-{hash}", &sha256_hex(key.as_bytes())[..16]);
-    let held = fs::read_dir(root.join("holds")).is_ok_and(|entries| {
-        entries
-            .flatten()
-            .any(|e| e.file_name().to_string_lossy().ends_with(&mark))
-    });
-    if !held && !list(root, &key).iter().any(|v| v.hash == hash) {
+    if !held_for(root, &key, hash) && !list(root, &key).iter().any(|v| v.hash == hash) {
         return Ok(None);
     }
     match read_object(root, hash) {

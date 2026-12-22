@@ -21,6 +21,7 @@ import {
   tailnetOffers,
   useRemote,
 } from '../lib/remote'
+import { showAddServer } from '../state/servers'
 import { Button, IconButton, Modal, Segmented, SettingsRow, SettingsSection, Spinner, TextField } from './ui'
 
 const message = (err: unknown) => String((err as Error)?.message ?? err)
@@ -47,8 +48,31 @@ export function ComputersPage() {
     if (next && next !== status.name) void setComputerName(next).catch((err) => showError(message(err), 'Couldn’t rename this computer'))
   }
   const forget = (m: Machine) => void forgetMachine(m.id).catch((err) => showError(message(err), `Couldn’t forget ${m.name}`))
+  const servers = status.machines.filter((m) => m.kind === 'ssh')
+  const paired = status.machines.filter((m) => m.kind !== 'ssh')
   return (
     <>
+      <SettingsSection
+        title="Servers"
+        hint="Open and edit files on a Linux computer you reach with ssh. They stay there."
+        actions={
+          <Button variant="quiet" onClick={showAddServer}>
+            <Plus size={14} /> Add a server
+          </Button>
+        }
+      >
+        {servers.length ? (
+          servers.map((m) => (
+            <SettingsRow key={m.id} label={m.name}>
+              <Button variant="quiet" onClick={() => forget(m)}>
+                Remove
+              </Button>
+            </SettingsRow>
+          ))
+        ) : (
+          <SettingsRow label="No servers yet" hint="Add one to see its files in the sidebar." />
+        )}
+      </SettingsSection>
       <SettingsSection
         title="This computer"
         hint={all ? 'Computers you pair with can open every folder in your home folder, except hidden ones.' : 'Computers you pair with can open these folders.'}
@@ -96,8 +120,8 @@ export function ComputersPage() {
           </Button>
         }
       >
-        {status.machines.length ? (
-          status.machines.map((m) => (
+        {paired.length ? (
+          paired.map((m) => (
             <SettingsRow key={m.id} label={m.name}>
               <Button variant="quiet" onClick={() => forget(m)}>
                 Forget

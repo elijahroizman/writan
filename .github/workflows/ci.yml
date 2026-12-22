@@ -133,6 +133,7 @@ jobs:
             relay:
               - 'src-tauri/src/collab/**'
               - 'src-tauri/relay/**'
+              - 'src-tauri/server/**'
               - 'src-tauri/Cargo.toml'
               - 'src-tauri/Cargo.lock'
               - '.cargo/**'
@@ -495,9 +496,16 @@ jobs:
       - run: cargo test --doc
       # Without the app's zstd, as the helper a server gets is built.
       - run: cargo nextest run -p writan-server
+      # The helper goes inside the app, which then opens files on an sshd of the test's own.
       - name: Build the server helper
         working-directory: .
         run: node scripts/helper.mjs
+      - name: Files over SSH
+        run: |
+          command -v sshd >/dev/null || [ -x /usr/sbin/sshd ] || sudo apt-get install -y --no-install-recommends openssh-server
+          sudo mkdir -p /run/sshd
+          cargo build
+          cargo test --lib over_ssh -- --ignored --test-threads=1
 
   app-macos-lint:
     name: App lint on macOS
@@ -784,7 +792,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: src-tauri/target/debug/collab-relay
-          key: collab-relay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/src/collab/**', 'src-tauri/relay/**', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.cargo/**', 'src-tauri/.cargo/**') }}
+          key: collab-relay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/src/collab/**', 'src-tauri/relay/**', 'src-tauri/server/**', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.cargo/**', 'src-tauri/.cargo/**') }}
       - uses: swatinem/rust-cache@v2
         if: matrix.shard == 'sharing' && steps.relay.outputs.cache-hit != 'true'
         with:

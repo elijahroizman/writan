@@ -24,3 +24,4 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "proces
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "native-tls"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
+writan-server = { path = "../server", features = ["zstd"] }

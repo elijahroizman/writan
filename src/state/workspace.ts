@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { DocKind } from '../lib/kinds'
 import { KINDS, isKnownKind, kindFromPath, stripExtension } from '../lib/kinds'
 import * as platform from '../lib/platform'
-import { isRemotePath } from '../lib/remote'
+import { isOffline, isRemotePath, isServerPath } from '../lib/remote'
 import type { PluginInfo } from '../plugins/catalog'
 import { pluginForKind } from '../plugins/catalog'
 import { useFolder } from './folder'
@@ -36,6 +36,8 @@ export interface DocTab {
   bytes: Uint8Array | null
   /** A restored file whose bytes have not been read yet; they load the first time the tab is shown. */
   deferred?: boolean
+  /** Why a file on a server isn't open yet (components/WaitingTab.tsx). It's `deferred` meanwhile. */
+  waiting?: WaitingFor
   /** Bumped to make the editor reload `bytes` (revert, external reload). */
   loadId: number
   dirty: boolean
@@ -60,6 +62,18 @@ export interface DocTab {
   embeddedIn?: string
   /** The file this tab without one was made from (a converted copy): its save dialog starts there. */
   near?: string | null
+}
+
+export interface WaitingFor {
+  /**
+   * `offline`: its server can't be reached, and it opens once it can. The other two are about kept
+   * edits: `gone`, the server no longer has the version they were made on, and `failed`, putting
+   * them back didn't work.
+   */
+  state: 'connecting' | 'offline' | 'gone' | 'failed'
+  /** Unsaved edits to it are kept on this computer (lib/recovery.ts). */
+  edits: boolean
+  message?: string
 }
 
 /** The file a tab's save dialogs start beside: its own, or the one it came from. */
@@ -206,6 +220,16 @@ export function wakeTab(tabId: string) {
 
 const pendingDeferredLoads = new Map<string, Promise<void>>()
 
+/** Edits kept of a server's file, for a tab that waits to have them put back. */
+export const keptEdits = new Map<string, { path: string; base: string; delta?: Uint8Array; ops?: string[] }>()
+
+export function setWaiting(tabId: string, waiting: WaitingFor) {
+  useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId && t.deferred ? { ...t, waiting } : t)) }))
+}
+
+/** Puts the edits kept of a server's file back on the version they were made on. */
+const loadKeptEdits = async (tabId: string): Promise<void> => (await import('./serverTabs')).loadKeptEdits(tabId)
+
 /**
  * Reads a restored tab's file the first time anyone shows it. Inactive restored tabs therefore
  * cost no disk read, memory or digest at launch. Deduplicated per tab. A file that went missing
@@ -215,6 +239,8 @@ export function ensureTabLoaded(tabId: string): Promise<void> {
   const inflight = pendingDeferredLoads.get(tabId)
   if (inflight) return inflight
   const initial = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  // Shown while it waits for its server: that may be back.
+  if (initial?.waiting?.state === 'offline' && initial.waiting.edits) return loadKeptEdits(tabId)
   if (!initial?.deferred || !initial.path || initial.dirty || initial.recovered) return Promise.resolve()
   const { path, title } = initial
   // Snapshot cold-engine state before overlapping editor/WASM loading with the disk read.
@@ -223,14 +249,14 @@ export function ensureTabLoaded(tabId: string): Promise<void> {
   const started = openClock()
   const job = (async () => {
     try {
-      const bytes = await platform.readFile(path)
+      const bytes = await platform.readFile(path, { hold: true })
       const now = useWorkspace.getState().tabs.find((t) => t.id === tabId)
       // Recovery may have supplied newer unsaved bytes while this read was in flight.
       if (!now?.deferred || now.path !== path || now.dirty || now.recovered) return
       await remember(tabId, bytes, false)
       openRead(tabId, path, initial.kind, bytes.length, started, { source: 'restore', background: false, engineCold: cold })
       useWorkspace.setState((state) => ({
-        tabs: state.tabs.map((t) => (t.id === tabId && t.deferred && !t.dirty && !t.recovered ? { ...t, bytes, deferred: false } : t)),
+        tabs: state.tabs.map((t) => (t.id === tabId && t.deferred && !t.dirty && !t.recovered ? { ...t, bytes, deferred: false, waiting: undefined } : t)),
       }))
     } catch (err) {
       // This read can lose a race with crash recovery, which already replaced the shell with the
@@ -241,8 +267,17 @@ export function ensureTabLoaded(tabId: string): Promise<void> {
         return !!t?.deferred && !t.recovered && !t.dirty
       }
       if (!stillShell()) return
-      const missing = !(await platform.pathExists(path).catch(() => false))
-      if (!stillShell()) return
+      // A server that can't be reached says nothing about the file: the tab waits for it.
+      const wait = (err: unknown) => {
+        if (!isOffline(err)) return false
+        serverHooks.failed(path, err)
+        setWaiting(tabId, { state: 'offline', edits: false, message: saveError(err) })
+        return true
+      }
+      if (wait(err)) return
+      let away: unknown
+      const missing = !(await platform.pathExists(path).catch((e) => void (away = e)))
+      if (!stillShell() || wait(away)) return
       if (missing) useWorkspace.getState().removeRecent(path)
       openFailed(path, initial.kind, 'read')
       disk.delete(tabId)
@@ -264,6 +299,7 @@ const edits = new Map<string, number>()
 /** Bytes last read by a tab, or a digest of its last successful write. */
 type DiskState = { bytes: Uint8Array } | { digest: string }
 const disk = new Map<string, DiskState>()
+export const forgetDisk = (tabId: string) => void disk.delete(tabId)
 /** How each picture tab opened out of a document saves (`openPicture`). */
 const pictureWriters = new Map<string, (bytes: Uint8Array) => boolean>()
 const saves = new Map<string, Promise<void>>()
@@ -354,7 +390,7 @@ async function saveOver(tab: DocTab, path: string, bytes: Uint8Array, opts: Save
     if (guard.expectedSha256 && !(await platform.supportsCasWrite()) && (await currentDigest(path)) !== guard.expectedSha256) {
       throw new platform.SaveConflict()
     }
-    return platform.writeFile(path, bytes, { history: opts.history, label: opts.label, ...guard })
+    return platform.writeFile(path, bytes, { hold: true, history: opts.history, label: opts.label, ...guard })
   }
   let guard: platform.WriteGuard = { expectedSha256: (await diskDigest(tab.id)) ?? undefined }
   let asked = false
@@ -401,7 +437,7 @@ async function saveBeside(path: string, bytes: Uint8Array, opts: SaveOptions): P
     const to = `${folder}${name} (my version${n > 1 ? ` ${n}` : ''})${ext}`
     if (useWorkspace.getState().tabs.some((t) => t.path === to) || (await platform.pathExists(to))) continue
     try {
-      return { path: to, digest: await platform.writeFile(to, bytes, { history: opts.history, label: opts.label, noClobber: true }) }
+      return { path: to, digest: await platform.writeFile(to, bytes, { hold: true, history: opts.history, label: opts.label, noClobber: true }) }
     } catch (err) {
       // Another file took the name in the meantime: try the next one.
       if (!(await platform.pathExists(to))) throw err
@@ -429,7 +465,21 @@ async function openToCompare(tab: DocTab, path: string) {
 /** Why a save failed, in a sentence: no "Error:" in front, never empty. */
 export function saveError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err ?? '')
-  return message.replace(/^Error:\s*/, '').trim() || 'The file couldn’t be written.'
+  return message.replace(/^Error:\s*/, '').replace('__WRITAN_OFFLINE__', '').trim() || 'The file couldn’t be written.'
+}
+
+/** Shows a file's new version in a tab that has nothing unsaved, after another program saved it. */
+export async function reloadClean(tabId: string): Promise<void> {
+  const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  // Sharing starts everyone from the bytes it has.
+  if (!tab?.path || tab.dirty || tab.deferred || collabHooks.hosting(tabId)) return
+  const before = edits.get(tabId)
+  const bytes = await platform.readFile(tab.path, { hold: true }).catch(() => null)
+  const now = useWorkspace.getState().tabs.find((t) => t.id === tabId)
+  // Typed in meanwhile: its next save finds the conflict.
+  if (!bytes || !now || now.dirty || now.path !== tab.path || now.loadId !== tab.loadId || edits.get(tabId) !== before || saving.has(tabId)) return
+  await remember(tabId, bytes, false)
+  useWorkspace.getState().reloadBytes(tabId, bytes)
 }
 
 /** Autosave plugs in here (see lib/autosave.ts); until it does, nothing autosaves. */
@@ -478,7 +528,12 @@ export interface RecoveredDoc {
   kind: DocKind
   title: string
   path: string | null
-  bytes: Uint8Array
+  /** Null for a file on a server, which must have no copy here. */
+  bytes: Uint8Array | null
+  /** It's a file on a server: the edits are `delta` and then `ops`, on the server's version `base`. */
+  server?: boolean
+  /** Edits as a delta on version `base`. Missing when `ops` are all of them. */
+  delta?: Uint8Array
   /** Digest of the file as that tab last read or wrote it, to tell whether it changed since. */
   base: string | null
   /** Where the tab was in the tab bar. */
@@ -500,6 +555,18 @@ export const recoveryHooks = {
   load: async (): Promise<RecoveredDoc[]> => [],
   /** Those documents are open again: [their old tab id, the tab now showing them]. */
   adopt: (_pairs: [string, string][]) => {},
+  /** Leave a tab's stored edits for the next launch, whatever becomes of the tab. */
+  keep: (_tabId: string) => {},
+  /** A server can be reached again. */
+  online: (_server: string) => {},
+}
+
+/** Tabs from servers plug in here (see state/serverTabs.ts). */
+export const serverHooks = {
+  /** Whether the server a file is on is known to be out of reach. */
+  away: (_path: string | null): boolean => false,
+  /** A command for a file on a server failed, maybe because it can't be reached. */
+  failed: (_path: string | null, _err: unknown) => {},
 }
 
 /** Digest of the file as a tab last read or wrote it; null if it has none. */
@@ -660,7 +727,7 @@ function loadThemeMode(): ThemeMode {
 }
 const initialThemeMode = loadThemeMode()
 
-const newId = () => Math.random().toString(36).slice(2, 10)
+export const newId = () => Math.random().toString(36).slice(2, 10)
 
 export const useWorkspace = create<WorkspaceState>((set, get) => {
   const activeDoc = (id?: string) => {
@@ -822,7 +889,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         }
         const kind = kindFromPath(path)
         // A folder (dropped on the window, from Finder or the command line) opens in the sidebar.
-        if (!kind && (await platform.isDirectory(path))) {
+        const folder = !kind && (await platform.isDirectory(path).catch((err) => void failures.push(saveError(err))))
+        if (folder === undefined) continue
+        if (folder) {
           useFolder.getState().open(path)
           continue
         }
@@ -853,18 +922,23 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const read = await Promise.all(
         toRead.map(async ({ path, kind }): Promise<DocTab | null> => {
           const title = stripExtension(platform.basename(path))
-          if (deferInactive && path !== opts.lazyExcept) {
+          // A restored tab from a server never holds up the others: its server may take a while, or be away.
+          if (deferInactive && (path !== opts.lazyExcept || isServerPath(path))) {
             return { id: newId(), kind, title, path, bytes: null, deferred: true, loadId: 0, dirty: false }
           }
           try {
-            const bytes = await platform.readFile(path)
+            const bytes = await platform.readFile(path, { hold: true })
             const id = newId()
             await remember(id, bytes, false)
             return { id, kind, title, path, bytes, loadId: 0, dirty: false }
           } catch (err) {
+            if (isOffline(err)) {
+              serverHooks.failed(path, err)
+              return { id: newId(), kind, title, path, bytes: null, deferred: true, waiting: { state: 'offline', edits: false, message: saveError(err) }, loadId: 0, dirty: false }
+            }
             openFailed(path, kind, 'read')
-            failures.push(String(err))
-            if (!(await platform.pathExists(path))) get().removeRecent(path)
+            failures.push(saveError(err))
+            if (!(await platform.pathExists(path).catch(() => true))) get().removeRecent(path)
             return null
           }
         }),
@@ -1134,7 +1208,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
                 const ok = await platform.confirmDialog(`“${platform.basename(savePath)}” already exists. Saving replaces it.`, { title: 'Replace file?', okLabel: 'Replace', danger: true })
                 if (!ok) return false
               }
-              saved = { path: savePath, digest: await platform.writeFile(savePath, bytes, { history: how.history, label: how.label }) }
+              saved = { path: savePath, digest: await platform.writeFile(savePath, bytes, { hold: true, history: how.history, label: how.label }) }
             }
             const { path: savedPath, digest: writtenDigest } = saved
             unconfirmed.delete(tab.id)
@@ -1151,6 +1225,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
             return true
           })
         } catch (err) {
+          serverHooks.failed(first.path, err)
           if (opts?.quiet) throw err
           await platform.showError(saveError(err), `Couldn’t save “${first.title}”`)
           return false
@@ -1202,6 +1277,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     revert: async (id) => {
       const tab = activeDoc(id)
       if (!tab?.path) return
+      if (tab.waiting) return (await import('./serverTabs')).retryWaiting(tab.id)
       // Loading other bytes ends the tab's sharing (session.ts, `attach`).
       const sharing = collabHooks.hosting(tab.id)
       if (tab.dirty || sharing) {
@@ -1211,13 +1287,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         if (!ok) return
       }
       try {
-        const bytes = await platform.readFile(tab.path)
+        const bytes = await platform.readFile(tab.path, { hold: true })
         await remember(tab.id, bytes, false)
         set({
           tabs: get().tabs.map((t) => (t.id === tab.id ? { ...t, bytes, loadId: t.loadId + 1, dirty: false, recovered: false } : t)),
         })
       } catch (err) {
-        await platform.showError(String(err))
+        await platform.showError(saveError(err))
       }
     },
 
@@ -1237,7 +1313,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const guestDone = guest && (await collabHooks.settled(tab.id))
       // A guest whose changes haven't gone is asked, whatever autosave would say.
       const ask = guest ? !guestDone : !!get().tabs.find((t) => t.id === tab.id)?.dirty && !(await autosaveHooks.flush(tab.id))
-      if (ask) {
+      if (ask && !guest && isServerPath(tab.path) && (tab.waiting || serverHooks.away(tab.path))) {
+        if (!(await (await import('./serverTabs')).closeWithoutServer(tab.id))) return false
+      } else if (ask) {
         get().activate(tab.id)
         const resume = autosaveHooks.hold(tab.id)
         const choice = await platform.askSaveChanges(tab.title)
@@ -1274,6 +1352,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       disk.delete(tabId)
       unconfirmed.delete(tabId)
       compareTabs.delete(tabId)
+      keptEdits.delete(tabId)
       pictureWriters.delete(tabId)
       useWoken.setState((s) => {
         if (!(tabId in s)) return s
@@ -1294,12 +1373,12 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
 
     duplicateTab: async (id) => {
       const tab = activeDoc(id)
-      if (!tab) return
+      if (!tab || tab.waiting) return
       try {
         // Unsaved edits come along (and the copy starts out unsaved too); otherwise read the file fresh.
         const fromEditor = tab.dirty || !tab.path || tab.path.startsWith('browser:')
         const editor = fromEditor ? getEditor(tab.id) : undefined
-        const bytes = fromEditor ? ((await editor?.getBytes()) ?? tab.bytes) : await platform.readFile(tab.path!)
+        const bytes = fromEditor ? ((await editor?.getBytes()) ?? tab.bytes) : await platform.readFile(tab.path!, { hold: true })
         const base = tab.title.replace(/ \(\d+\)$/, '')
         const copies = get().tabs.filter((t) => t.path === tab.path && t.path !== null).length
         const id = newId()
@@ -1318,8 +1397,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           loadId: 0,
           dirty: tab.dirty,
           group: undefined,
-          // A copy of a picture out of a document is a picture of its own.
+          // A copy of a picture out of a document is a picture of its own, but it still came from there.
           embeddedIn: undefined,
+          near: tab.path ? undefined : saveNear(tab),
         })
       } catch (err) {
         await platform.showError(String(err))
@@ -1492,7 +1572,8 @@ async function reopen(session: Session) {
   if (!session.paths.length) return
   // A kind this build no longer has (a plugin that was removed) is left out, with no error.
   const known = session.paths.filter((path) => kindFromPath(path))
-  const found = await Promise.all(known.map((path) => platform.pathExists(path)))
+  // Asking a server can take a while, or not work at all. Its tabs find out when they're shown.
+  const found = await Promise.all(known.map((path) => isServerPath(path) || platform.pathExists(path).catch(() => false)))
   const existing = known.filter((_, i) => found[i])
   const { openPaths } = useWorkspace.getState()
   // Open in order without moving focus around, reading only the active tab upfront.
@@ -1530,7 +1611,15 @@ async function recover(session: Session): Promise<Map<string, string>> {
     const taken = new Set(pairs.map(([, id]) => id))
     const open = doc.path ? tabs.find((t) => t.path === doc.path && t.kind === doc.kind && !taken.has(t.id)) : undefined
     let tab: DocTab
-    if (open) {
+    if (doc.server) {
+      // The version the edits were made on has to come from the server first (loadKeptEdits).
+      const waiting: WaitingFor = { state: 'connecting', edits: true }
+      const shell = { kind: doc.kind, title: doc.title, path: doc.path, bytes: null, deferred: true, waiting, dirty: true, recovered: true }
+      tab = open ? { ...open, ...shell } : { ...shell, id: newId(), loadId: 0 }
+      if (open) tabs[tabs.indexOf(open)] = tab
+      else tabs.splice(Math.max(0, Math.min(doc.index, tabs.length)), 0, tab)
+      keptEdits.set(tab.id, { path: doc.path!, base: doc.base!, delta: doc.delta, ops: doc.ops })
+    } else if (open) {
       tab = { ...open, bytes: doc.bytes, recoveryOps: doc.ops?.length ? doc.ops : undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
       tabs[tabs.indexOf(open)] = tab
     } else {
@@ -1557,6 +1646,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
   if (!pairs.length) return new Map()
   useWorkspace.setState({ tabs, activeId })
   recoveryHooks.adopt(pairs)
+  for (const [, id] of pairs) if (keptEdits.has(id)) void loadKeptEdits(id)
   return new Map(pairs)
 }
 
@@ -1581,7 +1671,8 @@ async function restoreSplit(session: Session, recovered: Map<string, string>) {
   if (missing !== -1) {
     const other = sides[1 - missing]!
     const tab = tabs.find((t) => t.id === other)!
-    if (!saved.paths[missing] || saved.paths[missing] !== tab.path || tab.dirty) return
+    // One from a server may not have loaded, and waiting for it would hold up the launch.
+    if (!saved.paths[missing] || saved.paths[missing] !== tab.path || tab.dirty || isServerPath(tab.path)) return
     await useWorkspace.getState().duplicateTab(other)
     sides[missing] = useWorkspace.getState().activeId
     if (sides[missing] === other) return

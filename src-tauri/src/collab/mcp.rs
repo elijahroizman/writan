@@ -9,7 +9,8 @@
 //! the browser build. That port is open to the network, so there it's at `/mcp/<token>`. Either
 //! way it speaks MCP's Streamable
 //! HTTP transport: each JSON-RPC message is a POST, answered with one JSON response. This file
-//! only handles the transport and the session handshake. The tools are the page's
+//! only handles the transport and the sessions; what's said in them is in `writan_server::mcp`,
+//! which the helper on a server speaks too. The tools are the page's
 //! (`src/collab/agents/tools.ts`), because the page has the document engine: every `tools/list`
 //! and `tools/call` goes to it over a WebSocket at `/bridge/<key>`, which only this computer can
 //! open, and its answer comes back the same way. An agent then joins a document through the
@@ -29,11 +30,9 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use tungstenite::Utf8Bytes;
+use writan_server::mcp::{self as shared, error as json_rpc_error, CALL_TIMEOUT};
 
 use super::socket::Cmd;
-
-/// The MCP versions this server speaks, newest first.
-const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// A request body bigger than this is refused.
 const MAX_BODY: usize = 8 << 20;
@@ -73,10 +72,6 @@ impl Read for Deadline<'_> {
     }
 }
 
-/// How long a tool call may take in the page. Waiting for someone else's change can take a
-/// minute by itself.
-const CALL_TIMEOUT: Duration = Duration::from_secs(150);
-
 /// A session nobody has used for this long is forgotten (and its agent leaves its documents).
 const IDLE: Duration = Duration::from_secs(4 * 60 * 60);
 
@@ -92,28 +87,6 @@ const CLOSED: &str =
 
 /// Opens Writan, for a call that came while it was closed.
 pub type Opener = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
-
-/// What the server says about itself to every agent.
-const INSTRUCTIONS: &str = "Writan is a word processor, presentation and spreadsheet app. \
-These tools edit the documents open in it while people edit them too. People see your name, \
-caret and changes as you make them.
-
-- Start with list_documents, then read_document, which joins the document. Call leave_document \
-when you're done.
-- Look after you change a document: view_document shows the page, slide or cells you changed as \
-people see them, a screenshot when it's on screen. Text can run out of its box without any \
-error.
-- Before you finish, run check_document. It measures the layout with the real fonts and lists \
-problems like overflowing text, shapes nearly lined up and hard-to-read colors. fix_problem fixes \
-them.
-- Make small changes. Stay out of where others are working unless asked, and read a part again \
-before editing it if time has passed.
-- To make several changes you've already planned, like the shapes on a few slides, send them in \
-one batch call instead of one call each.
-- In Word, name paragraphs by id, like #k3f9x2. Their numbers change.
-- To change how Writan itself looks, use a theme for colors and CSS (read_app_theme with guide: \
-true, then set_app_theme). For anything else, like moving a sidebar or reshaping tabs, change \
-Writan's frontend (read_app_frontend with guide: true). view_app shows the window.";
 
 /// An agent connected through MCP.
 struct Session {
@@ -205,7 +178,7 @@ impl Mcp {
     fn fail_calls(&mut self, bridge: u64) {
         self.calls.retain(|_, (b, tx)| {
             if *b == bridge {
-                let _ = tx.send(json!({ "error": { "code": -32603, "message": "Writan closed before it answered. Try again." } }));
+                let _ = tx.send(shared::closed_early());
                 false
             } else {
                 true
@@ -537,10 +510,6 @@ fn refuse(mut stream: &TcpStream, status: &str) {
     }
 }
 
-fn json_rpc_error(id: &Value, code: i64, message: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
-}
-
 /// A value from a URL's query string (`agent=codex`), with `+` and `%xx` decoded.
 fn query_value(query: &str, name: &str) -> Option<String> {
     let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
@@ -625,11 +594,6 @@ fn post(stream: &TcpStream, mcp: &SharedMcp, req: &Request) {
             );
             return;
         };
-        let wanted = msg["params"]["protocolVersion"].as_str().unwrap_or("");
-        let version = VERSIONS
-            .iter()
-            .find(|v| **v == wanted)
-            .unwrap_or(&VERSIONS[0]);
         {
             let mut guard = mcp.lock().unwrap();
             let Some(m) = current(&mut guard, req.generation) else {
@@ -672,16 +636,12 @@ fn post(stream: &TcpStream, mcp: &SharedMcp, req: &Request) {
                 },
             );
         }
-        let body = json!({
-            "jsonrpc": "2.0",
-            "id": id.unwrap_or(Value::Null),
-            "result": {
-                "protocolVersion": version,
-                "capabilities": { "tools": {} },
-                "serverInfo": { "name": "writan", "title": "Writan", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": INSTRUCTIONS,
-            },
-        })
+        let body = shared::initialize(
+            &id.unwrap_or(Value::Null),
+            &msg["params"],
+            env!("CARGO_PKG_VERSION"),
+            false,
+        )
         .to_string();
         respond(
             stream,
@@ -835,13 +795,8 @@ fn call_page(
         m.calls.remove(&call);
     }
     match answer {
-        Ok(msg) => match msg.get("error") {
-            Some(e) if !e.is_null() => json!({ "jsonrpc": "2.0", "id": id, "error": e }),
-            _ => {
-                json!({ "jsonrpc": "2.0", "id": id, "result": msg.get("result").cloned().unwrap_or(json!({})) })
-            }
-        },
-        Err(_) => json_rpc_error(id, -32603, "Writan took too long to answer."),
+        Ok(msg) => shared::reply(id, msg),
+        Err(_) => json_rpc_error(id, -32603, shared::TOO_LONG),
     }
 }
 
