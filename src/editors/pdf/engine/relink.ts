@@ -52,7 +52,7 @@ interface Dict extends Text {
 }
 
 /** The dictionary that opens at `start` (on its <<), up to its closing >>, or null. */
-function scanDict(bytes: Uint8Array, start: number, to: number): (Text & { end: number }) | null {
+export function scanDict(bytes: Uint8Array, start: number, to: number): (Text & { end: number }) | null {
   let i = start
   let mask = ''
   let depth = 0
@@ -139,7 +139,7 @@ function valueEnd(m: string, i: number): number {
 }
 
 /** A dictionary's entries by key: where the key starts, and where its value starts and ends. */
-function entries(d: Text): Map<string, [number, number, number]> {
+export function entries(d: Text): Map<string, [number, number, number]> {
   const m = d.mask
   const out = new Map<string, [number, number, number]>()
   const skip = (i: number) => {
@@ -157,7 +157,7 @@ function entries(d: Text): Map<string, [number, number, number]> {
   return out
 }
 
-function get(d: Text, key: string): Text | undefined {
+export function get(d: Text, key: string): Text | undefined {
   const e = entries(d).get(key)
   return e && { text: d.text.slice(e[1], e[2]), mask: d.mask.slice(e[1], e[2]) }
 }

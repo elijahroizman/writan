@@ -8,6 +8,7 @@ import type { PdfAnnotationObject, PdfDocumentObject, PdfPageObject, PdfBookmark
 import { AppearanceMode, PDF_FORM_FIELD_FLAG, PDF_FORM_FIELD_TYPE, PdfActionType, PdfAnnotationFlags, PdfAnnotationSubtype, PdfPageFlattenFlag, PdfPageFlattenResult, PdfZoomMode } from '@embedpdf/models'
 import { init } from '@embedpdf/pdfium'
 import { mergeBoxes, mergeFigureRows, overlaps, unionBox } from './boxes'
+import { compact } from './compact'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
 import { Priority } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
@@ -1849,6 +1850,7 @@ function printable(annot: PdfAnnotationObject): PdfAnnotationObject {
 async function createAnnotation(key: number, annot: PdfAnnotationObject, image: ArrayBuffer | null) {
   const p = page(key)
   forgetPage(key)
+  if (image) picturesAdded = true
   const id = await task(engine.createPageAnnotation(doc!, p, printable(clean(annot, p.index)), (image ? { data: image } : undefined) as never))
   if (annot.type === PdfAnnotationSubtype.FREETEXT && ((p.rotation % 4) + 4) % 4 !== 0) {
     rotateFreeTextAppearance(p, annot, id as string)
@@ -1949,6 +1951,7 @@ async function restoreAnnotation(token: number) {
   removedAnnots.delete(token)
   forgetPage(saved.page)
   const p = page(saved.page)
+  if (saved.appearance) picturesAdded = true
   return task(engine.createPageAnnotation(doc!, p, printable(clean(saved.annot, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
 }
 
@@ -2214,6 +2217,7 @@ function move(key: number, to: number) {
 function duplicate(key: number) {
   const index = indexOf(key)
   const docPtr = ctx().docPtr
+  picturesAdded = true
   if (!withIndices([index], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, docPtr, ptr, 1, index + 1))) throw new Error('Couldn’t duplicate the page')
   return readPages()
 }
@@ -2303,7 +2307,11 @@ function restoreParents(docPtr: number, from: number, count: number) {
 /** The open document as PDFium saves it, without its encryption, so its strings can be read. */
 function plainCopy(docPtr: number): Uint8Array {
   const bytes = saveDocument(docPtr)
-  if (!mod.EPDF_IsEncrypted(docPtr)) return bytes
+  return mod.EPDF_IsEncrypted(docPtr) ? decrypted(bytes) : bytes
+}
+
+/** A saved copy of the open document without its encryption. Its objects keep their numbers. */
+function decrypted(bytes: Uint8Array): Uint8Array {
   const copy = openSource(bytes, openPassword)
   try {
     mod.EPDF_RemoveEncryption(copy.docPtr)
@@ -2315,6 +2323,8 @@ function plainCopy(docPtr: number): Uint8Array {
 
 /** Whether pages inserted into the open document brought form fields: each save adds the ones still on its pages to its form (joinFields). */
 let joinOnSave = false
+/** Whether pictures or pages were added to the open document, so a picture may be in it twice. */
+let picturesAdded = false
 
 /**
  * Copy pages (all, or `indices`) of the PDF in `bytes` into `destPtr` at `at`; returns how many.
@@ -2322,6 +2332,7 @@ let joinOnSave = false
  * `destPtr`, which is the open document, under names it doesn't use yet.
  */
 function importPages(destPtr: number, bytes: Uint8Array, password: string, at: number, { indices, saved = false, join = false }: { indices?: number[]; saved?: boolean; join?: boolean } = {}) {
+  if (join) picturesAdded = true
   let src = openSource(bytes, password)
   try {
     const all = mod.FPDF_GetPageCount(src.docPtr)
@@ -2402,6 +2413,7 @@ function restorePages(token: number) {
   if (!saved) throw new Error('Nothing to restore')
   deletedPages.delete(token)
   const docPtr = ctx().docPtr
+  picturesAdded = true
   // Ascending order, so each page lands where it was.
   saved.at.forEach((at, i) => withIndices([saved.trashIndices[i]], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, trashDoc, ptr, 1, at)))
   return readPages()
@@ -2410,12 +2422,12 @@ function restorePages(token: number) {
 async function extract(keys: number[]) {
   const indices = keys.map(indexOf)
   const docPtr = ctx().docPtr
-  if (!indices.some((i) => mod.EPDFPage_GetAnnotCountRaw(docPtr, i) > 0)) return task(engine.extractPages(doc!, indices))
+  if (!indices.some((i) => mod.EPDFPage_GetAnnotCountRaw(docPtr, i) > 0)) return trimmed(new Uint8Array(await task(engine.extractPages(doc!, indices))))
   // Pages with form fields or popups go through importPages, so their links come along.
   const out = mod.FPDF_CreateNewDocument()
   try {
     importPages(out, saveDocument(docPtr), openPassword, 0, { indices, saved: true })
-    return saveDocument(out).buffer
+    return trimmed(saveDocument(out))
   } finally {
     mod.FPDF_CloseDocument(out)
   }
@@ -2443,6 +2455,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   setPages(opened.pages)
   hasForms = mod.FPDF_GetFormType(ctx().docPtr) !== 0
   joinOnSave = false
+  picturesAdded = false
   const pages = opened.pages.map(info)
   const meta: DocMeta = {}
   try {
@@ -2462,12 +2475,19 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms }
 }
 
-async function save(): Promise<ArrayBuffer> {
-  const saved = await task(engine.saveAsCopy(doc!))
-  if (!joinOnSave) return saved
-  const bytes = new Uint8Array(saved)
-  const joined = joinFields(bytes)
-  return joined === bytes ? saved : (joined.buffer as ArrayBuffer)
+function save(): ArrayBuffer {
+  const bytes = saveDocument(ctx().docPtr)
+  return trimmed(joinOnSave ? joinFields(bytes) : bytes)
+}
+
+/** The bytes of a file PDFium saved, without what nothing in it uses. They're changed in place. */
+function trimmed(bytes: Uint8Array): ArrayBuffer {
+  // Comparing an encrypted file's pictures takes a decrypted copy, so only when there may be repeats.
+  const length = compact(bytes, picturesAdded ? decrypted : undefined)
+  const buffer = bytes.buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }
+  if (length === buffer.byteLength) return buffer
+  // Shrinks the buffer without a second copy, where the browser can.
+  return buffer.transfer?.(length) ?? buffer.slice(0, length)
 }
 
 /**
@@ -2503,7 +2523,7 @@ function printShownMarks(pagePtr: number) {
  * The open document is untouched.
  */
 async function flatten(saved?: ArrayBuffer): Promise<ArrayBuffer> {
-  const bytes = saved ?? await save()
+  const bytes = saved ?? save()
   const copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
   try {
     const c = internals.cache.getContext(FLAT_ID)
@@ -2521,7 +2541,7 @@ async function flatten(saved?: ArrayBuffer): Promise<ArrayBuffer> {
       }
     }
     c.pageCache.forceReleaseAll()
-    return await task(engine.saveAsCopy(copy))
+    return trimmed(saveDocument(c.docPtr))
   } finally {
     await task(engine.closeDocument(copy)).catch(() => {})
   }
