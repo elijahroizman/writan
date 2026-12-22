@@ -163,7 +163,7 @@ The server's home folder then opens in the sidebar. There's nothing to install o
 
 **The files stay on the server.** You edit the server's copy, and Writan doesn't put a copy on this computer, not even a temporary one or a preview. Autosave, **Find a file** and version history work as usual, and the versions are kept on the server. When another program or an agent on the server changes an open file, its tab shows the new version, unless you have unsaved edits. Then Writan [asks what to keep](#when-the-file-changed-somewhere-else) when it saves.
 
-**If the connection drops**, keep typing. Only your unsaved edits are kept on this computer, so a crash can't lose them, and they're deleted once the server has them. Writan connects again by itself, saves what's waiting, and goes on with a big file where it stopped. If the server wants a password again, it waits until you click **Retry**.
+**If the connection drops**, keep typing. Only your unsaved edits are kept on this computer, so a crash can't lose them, and they're deleted once the server has them. Writan connects again by itself, saves what's waiting, and goes on with a big file where it stopped. If the server wants a password again, it waits until you click **Retry**. A tab you close or quit with before the server has your changes doesn't lose them without asking, and after a restart they come back once the server can be reached.
 
 **Remove** in **Settings › Other computers** takes a server off the list. To take Writan off the server too, delete `~/.local/share/writan-server` there, which also deletes the versions it kept.
 
