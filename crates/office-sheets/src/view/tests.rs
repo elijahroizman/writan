@@ -210,12 +210,12 @@ fn setting_the_clock_preserves_imported_formula_caches() {
 #[test]
 fn setting_the_clock_calculates_formulas_without_cached_results() {
     // As openpyxl writes them: formulas with no result, or an empty `v`. B1's cached result
-    // is kept even though it is wrong; C1's `v` under `t="str"` is empty, so it is worked
-    // out like the rest — and shows the error its unsupported formula comes to.
+    // is kept even though it is wrong; C1 has no `v` either, so it is worked out like the
+    // rest — and shows the error its unsupported formula comes to.
     let bytes = SheetsView::blank(Kind::Sheets).save().unwrap();
     let mut package = Package::read(&bytes).unwrap();
     let source = format!(
-        r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1"><v>2</v></c><c r="B1"><f>A1*100</f><v>7</v></c><c r="C1" t="str"><f>"x"&amp;NOPE()</f><v></v></c></row><row r="2"><c r="A2"><v>3</v></c><c r="B2"><f>SUM(A1:A2)</f></c><c r="C2"><f>B2+B1</f><v></v></c><c r="D2"><f>NOW()</f></c></row></sheetData></worksheet>"#,
+        r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1"><v>2</v></c><c r="B1"><f>A1*100</f><v>7</v></c><c r="C1" t="str"><f>"x"&amp;NOPE()</f></c></row><row r="2"><c r="A2"><v>3</v></c><c r="B2"><f>SUM(A1:A2)</f></c><c r="C2"><f>B2+B1</f><v></v></c><c r="D2"><f>NOW()</f></c></row></sheetData></worksheet>"#,
         ns::X
     );
     package.replace("xl/worksheets/sheet1.xml", source.into_bytes()).unwrap();
@@ -252,7 +252,7 @@ fn a_string_formula_saved_without_its_result_shows_on_open() {
     let bytes = SheetsView::blank(Kind::Sheets).save().unwrap();
     let mut package = Package::read(&bytes).unwrap();
     let source = format!(
-        r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1" t="str"><f>"Lost"</f><v/></c><c r="B1" t="str"><f>"x"&amp;NOPE()</f><v></v></c></row></sheetData></worksheet>"#,
+        r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1" t="str"><f>"Lost"</f><v/></c><c r="B1" t="str"><f>"x"&amp;NOPE()</f><v></v></c><c r="C1" t="str"><f>LEN(B1)</f><v></v></c></row></sheetData></worksheet>"#,
         ns::X
     );
     package.replace("xl/worksheets/sheet1.xml", source.into_bytes()).unwrap();
@@ -260,16 +260,20 @@ fn a_string_formula_saved_without_its_result_shows_on_open() {
     let mut view = SheetsView::open(&bytes, "report.xlsx").unwrap();
     view.set_now(46000.5);
     assert_eq!(view.cell_info(0, CellRef::new(0, 0)).display, "Lost");
-    // A formula the evaluator cannot reproduce gets the same answer every other uncached
-    // formula gets.
-    assert_eq!(view.sheets()[0].value(CellRef::new(0, 1)), &Value::Error("#NAME?".into()));
+    // One the evaluator cannot reproduce stays the empty text it is in Excel, without a mark,
+    // and what reads it isn't worked out from a guess either.
+    for col in [1, 2] {
+        assert_eq!(view.sheets()[0].value(CellRef::new(0, col)), &Value::Text("".into()));
+        assert!(!view.kept(0, CellRef::new(0, col)));
+    }
 
     // Saved, the worked-out result is cached, so it shows on the next open before the
     // clock is set.
     let saved = view.save().unwrap();
     let xml = sheet_xml(&saved, "xl/worksheets/sheet1.xml");
     assert!(xml.contains(r#"<c r="A1" t="str"><f>"Lost"</f><v>Lost</v></c>"#), "{xml}");
-    assert!(xml.contains(r#"<c r="B1" t="e"><f>"x"&amp;NOPE()</f><v>#NAME?</v></c>"#), "{xml}");
+    assert!(xml.contains(r#"<c r="B1" t="str"><f>"x"&amp;NOPE()</f><v></v></c>"#), "{xml}");
+    assert!(sheet_xml(&saved, "xl/workbook.xml").contains(r#"fullCalcOnLoad="1""#), "nor may it have been worked out");
     let back = SheetsView::open(&saved, "report.xlsx").unwrap();
     assert_eq!(back.cell_info(0, CellRef::new(0, 0)).display, "Lost");
     assert_eq!(back.cell_info(0, CellRef::new(0, 0)).input, "=\"Lost\"");
@@ -1870,6 +1874,24 @@ fn a_formula_writan_cannot_work_out_keeps_excels_result_and_so_do_its_readers() 
     assert!(view.undo());
     for (at, n) in [("A1", 1.0), ("B1", 42.0), ("C1", 84.0), ("D1", 2.0), ("E1", 7.0), ("F1", 84.0)] {
         assert_eq!(number(&view, at), Value::Number(n), "{at} after undo");
+    }
+}
+
+#[test]
+fn an_empty_text_result_writan_cannot_work_out_stays_empty_after_an_edit() {
+    let bytes = workbook_with(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="str"><f>MyMacro(A1)</f><v></v></c><c r="C1"><f>IF(B1="",A1,0)</f><v>1</v></c></row>"#,
+    );
+    // The clock is known at open in the app, and set later elsewhere.
+    for now in [None, Some(46000.5)] {
+        let mut view = SheetsView::open_with_now(&bytes, "macro.xlsx", now).unwrap();
+        view.set_now(46000.5);
+        assert_eq!(number(&view, "B1"), Value::Text("".into()));
+        view.set_input(0, CellRef::parse("A1").unwrap(), "5");
+        assert_eq!(number(&view, "B1"), Value::Text("".into()));
+        // A new formula in the cell has no stored result.
+        view.set_input(0, CellRef::parse("B1").unwrap(), "=MyMacro(2)");
+        assert_eq!(number(&view, "B1"), Value::Error("#NAME?".into()));
     }
 }
 
