@@ -341,3 +341,26 @@ export async function loadFontsForOcrLayers(layers: ReadonlyArray<{ words: Reado
   }
   return packFonts(needed)
 }
+
+export type FontVariantName = 'regular' | 'bold' | 'italic' | 'bold-italic'
+
+/** Whether the computer has `family`, in this variant or at least the regular one. */
+export async function hasInstalledFont(family: string, variant: FontVariantName): Promise<boolean> {
+  return !!((await systemFont(family, variant)) ?? (variant === 'regular' ? null : await systemFont(family, 'regular')))
+}
+
+/**
+ * The fonts for a form field's or text box's text: the bundled one for `family`, the bundled ones
+ * for its letters, and `installed` families from the computer.
+ */
+export async function loadFontsForText(text: string, family: string, variant: FontVariantName, installed: string[]): Promise<Uint8Array> {
+  const bold = variant.startsWith('bold')
+  const needed = new Set<string>()
+  addVariant(needed, familyBucket(family) ?? 'liberation-sans', bold, variant.endsWith('italic'))
+  if (ARABIC_RE.test(text)) addVariant(needed, 'noto-arabic', bold, false)
+  if (MATH_RE.test(text)) needed.add('noto-math:regular')
+  if (EXTENDED_NON_LATIN_RE.test(text)) needed.add('noto-sans:regular')
+  const system = new Map<string, string>()
+  for (const name of installed) for (const v of new Set([variant, 'regular'])) system.set(`${SYSTEM_PREFIX}${keyName(name)}:${v}`, name)
+  return packFonts(needed, system)
+}
