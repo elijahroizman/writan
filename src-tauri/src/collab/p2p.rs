@@ -33,7 +33,9 @@ use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use iroh::endpoint::{presets, Connection, Incoming, PortmapperConfig, RecvStream, SendStream};
+use iroh::endpoint::{
+    presets, Connection, Incoming, PortmapperConfig, QuicTransportConfig, RecvStream, SendStream,
+};
 use iroh::{Endpoint, EndpointAddr, EndpointId};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
@@ -76,6 +78,11 @@ const APPROVAL: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
 const HELLO: Duration = Duration::from_secs(10);
 /// Sharing waits this long for the endpoint to reach n0's relays, so its address has one.
 const ONLINE: Duration = Duration::from_secs(5);
+/// A side that says nothing for this long is gone: asleep, off the network, or crashed. iroh asks
+/// every 5 seconds, so that's two misses. A guest that was only out of reach comes back by itself.
+/// It's also QUIC's own limit, of which the shorter of the two sides' counts, so the host's holds
+/// for guests in a browser too. iroh's is 30.
+const SILENCE: Duration = Duration::from_secs(12);
 /// What's still being sent when a stream ends gets this long to arrive.
 const DRAIN: Duration = Duration::from_secs(2);
 /// Guests that haven't said hello to the relay yet, at once, across sessions.
@@ -196,6 +203,26 @@ fn trim_scratch(buf: &mut Vec<u8>) {
     if buf.capacity() > SCRATCH_CAP {
         buf.clear();
         buf.shrink_to(SCRATCH_CAP);
+    }
+}
+
+fn transport() -> QuicTransportConfig {
+    let silence = SILENCE.try_into().expect("fits a QUIC timeout");
+    QuicTransportConfig::builder()
+        .max_idle_timeout(Some(silence))
+        .build()
+}
+
+/// Finishes once nothing has come from the other side for `SILENCE`. QUIC's own limit starts again
+/// when iroh looks for another way to the other side, so it can take twice as long.
+async fn silent(conn: &Connection) {
+    let mut heard = conn.stats().udp_rx.datagrams;
+    let mut quiet = 0;
+    while quiet < SILENCE.as_secs() {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let now = conn.stats().udp_rx.datagrams;
+        quiet = if now == heard { quiet + 1 } else { 0 };
+        heard = now;
     }
 }
 
@@ -359,6 +386,7 @@ impl P2pHost {
         build: Build,
     ) -> Result<Self, String> {
         let endpoint = Endpoint::builder(presets::N0)
+            .transport_config(transport())
             .alpns(vec![ALPN.to_vec()])
             .bind()
             .await
@@ -1004,6 +1032,7 @@ async fn relay(
     tokio::select! {
         () = writer => {}
         () = reader => {}
+        () = silent(conn) => {}
         _ = conn.closed() => {}
     }
     bridge.disconnect(id);
@@ -1012,7 +1041,9 @@ async fn relay(
 /// An endpoint for the local network only: no relays and no address lookup (`presets::Minimal`),
 /// and no asking the router to open a port to the internet (UPnP, PCP, NAT-PMP).
 fn local_builder() -> iroh::endpoint::Builder {
-    Endpoint::builder(presets::Minimal).portmapper_config(PortmapperConfig::Disabled)
+    Endpoint::builder(presets::Minimal)
+        .transport_config(transport())
+        .portmapper_config(PortmapperConfig::Disabled)
 }
 
 /// A guest's connection to a host.
@@ -1069,7 +1100,10 @@ pub async fn connect(
     let endpoint = if local {
         local_builder().bind().await
     } else {
-        Endpoint::bind(presets::N0).await
+        Endpoint::builder(presets::N0)
+            .transport_config(transport())
+            .bind()
+            .await
     }
     .map_err(|e| format!("Couldn't connect: {e}"))?;
     connect_with(
@@ -1138,10 +1172,12 @@ async fn connect_with(
         let reason = tokio::select! {
             r = writer => r,
             r = reader => r,
+            () = silent(&conn) => "The other side stopped answering.".to_owned(),
         };
         conn.close(0u32.into(), b"");
-        endpoint.close().await;
+        // Told first: with no network, closing the endpoint can take a while.
         on_closed(reason);
+        endpoint.close().await;
     });
     Ok((P2pClient { tx }, token, seat))
 }
@@ -2506,6 +2542,41 @@ mod tests {
             let now = Instant::now();
             assert!(!s.may_ask(now));
             assert!(s.may_ask(now + TRY_WINDOW));
+        });
+    }
+
+    /// A host whose computer sleeps says nothing, not even that it's going.
+    #[test]
+    fn a_host_that_goes_silent_is_noticed() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (sleep, slept) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let server = Server::start(Policy::Registered, &[0]).unwrap();
+            server.register("doc", "tok", "hk");
+            // Everything of iroh's is on this one thread, which then stops.
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let host = Arc::new(host(&server, Arc::default()).await);
+                add(&host, "doc", "tok", "key");
+                let _host_lets_in = let_everyone_in(&host);
+                tx.send(invite(&host, "doc", "key")).unwrap();
+                while slept.try_recv().is_err() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                std::thread::sleep(SILENCE * 3);
+            });
+        });
+        let invite = rx.recv().unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (_client, _, mut rx) = guest(invite, "Alex").await.unwrap();
+            sleep.send(()).unwrap();
+            let began = std::time::Instant::now();
+            let closed = tokio::time::timeout(SILENCE * 3, rx.recv()).await.unwrap();
+            assert_eq!(closed.as_deref(), Some("<closed>"));
+            assert!(began.elapsed() < SILENCE + Duration::from_secs(6));
         });
     }
 }
