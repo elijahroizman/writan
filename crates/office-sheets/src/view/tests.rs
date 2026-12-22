@@ -2,7 +2,7 @@ use office_core::model::{CellRef, Origin, Range, Value};
 use office_core::opc::Package;
 use office_core::xml::{ns, Element};
 use office_engine::display::Item;
-use office_engine::measure::FixedMeasurer;
+use office_engine::measure::{FixedMeasurer, Font, Measurer, Metrics};
 
 use super::*;
 
@@ -210,12 +210,12 @@ fn setting_the_clock_preserves_imported_formula_caches() {
 #[test]
 fn setting_the_clock_calculates_formulas_without_cached_results() {
     // As openpyxl writes them: formulas with no result, or an empty `v`. B1's cached result
-    // is kept even though it is wrong; C1's `v` under `t="str"` is empty, so it is worked
-    // out like the rest — and shows the error its unsupported formula comes to.
+    // is kept even though it is wrong; C1 has no `v` either, so it is worked out like the
+    // rest — and shows the error its unsupported formula comes to.
     let bytes = SheetsView::blank(Kind::Sheets).save().unwrap();
     let mut package = Package::read(&bytes).unwrap();
     let source = format!(
-        r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1"><v>2</v></c><c r="B1"><f>A1*100</f><v>7</v></c><c r="C1" t="str"><f>"x"&amp;NOPE()</f><v></v></c></row><row r="2"><c r="A2"><v>3</v></c><c r="B2"><f>SUM(A1:A2)</f></c><c r="C2"><f>B2+B1</f><v></v></c><c r="D2"><f>NOW()</f></c></row></sheetData></worksheet>"#,
+        r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1"><v>2</v></c><c r="B1"><f>A1*100</f><v>7</v></c><c r="C1" t="str"><f>"x"&amp;NOPE()</f></c></row><row r="2"><c r="A2"><v>3</v></c><c r="B2"><f>SUM(A1:A2)</f></c><c r="C2"><f>B2+B1</f><v></v></c><c r="D2"><f>NOW()</f></c></row></sheetData></worksheet>"#,
         ns::X
     );
     package.replace("xl/worksheets/sheet1.xml", source.into_bytes()).unwrap();
@@ -252,7 +252,7 @@ fn a_string_formula_saved_without_its_result_shows_on_open() {
     let bytes = SheetsView::blank(Kind::Sheets).save().unwrap();
     let mut package = Package::read(&bytes).unwrap();
     let source = format!(
-        r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1" t="str"><f>"Lost"</f><v/></c><c r="B1" t="str"><f>"x"&amp;NOPE()</f><v></v></c></row></sheetData></worksheet>"#,
+        r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1" t="str"><f>"Lost"</f><v/></c><c r="B1" t="str"><f>"x"&amp;NOPE()</f><v></v></c><c r="C1" t="str"><f>LEN(B1)</f><v></v></c></row></sheetData></worksheet>"#,
         ns::X
     );
     package.replace("xl/worksheets/sheet1.xml", source.into_bytes()).unwrap();
@@ -260,16 +260,20 @@ fn a_string_formula_saved_without_its_result_shows_on_open() {
     let mut view = SheetsView::open(&bytes, "report.xlsx").unwrap();
     view.set_now(46000.5);
     assert_eq!(view.cell_info(0, CellRef::new(0, 0)).display, "Lost");
-    // A formula the evaluator cannot reproduce gets the same answer every other uncached
-    // formula gets.
-    assert_eq!(view.sheets()[0].value(CellRef::new(0, 1)), &Value::Error("#NAME?".into()));
+    // One the evaluator cannot reproduce stays the empty text it is in Excel, without a mark,
+    // and what reads it isn't worked out from a guess either.
+    for col in [1, 2] {
+        assert_eq!(view.sheets()[0].value(CellRef::new(0, col)), &Value::Text("".into()));
+        assert!(!view.kept(0, CellRef::new(0, col)));
+    }
 
     // Saved, the worked-out result is cached, so it shows on the next open before the
     // clock is set.
     let saved = view.save().unwrap();
     let xml = sheet_xml(&saved, "xl/worksheets/sheet1.xml");
     assert!(xml.contains(r#"<c r="A1" t="str"><f>"Lost"</f><v>Lost</v></c>"#), "{xml}");
-    assert!(xml.contains(r#"<c r="B1" t="e"><f>"x"&amp;NOPE()</f><v>#NAME?</v></c>"#), "{xml}");
+    assert!(xml.contains(r#"<c r="B1" t="str"><f>"x"&amp;NOPE()</f><v></v></c>"#), "{xml}");
+    assert!(sheet_xml(&saved, "xl/workbook.xml").contains(r#"fullCalcOnLoad="1""#), "nor may it have been worked out");
     let back = SheetsView::open(&saved, "report.xlsx").unwrap();
     assert_eq!(back.cell_info(0, CellRef::new(0, 0)).display, "Lost");
     assert_eq!(back.cell_info(0, CellRef::new(0, 0)).input, "=\"Lost\"");
@@ -628,24 +632,21 @@ fn typed_currency_uses_that_symbol_and_impossible_dates_stay_text() {
 }
 
 #[test]
-fn fit_columns_truncates_on_character_boundaries() {
-    let sample = crate::numfmt::format(&Value::Number(123.45), "0.00 \"€\"", crate::DateSystem::default()).text;
-    assert_eq!(sample, "123.45 €");
-    assert!(sample.len() > 9 && !sample.is_char_boundary(9), "byte 9 sits inside the euro sign");
-
-    let mut v = SheetsView::blank(Kind::Sheets);
-    let wide = CellRef::new(0, 0);
-    let euro = CellRef::new(0, 1);
-    v.sheets_mut()[0].set(wide, Value::Number(1_234_567.89));
-    v.sheets_mut()[0].set(euro, Value::Number(123.45));
-    for at in [wide, euro] {
-        let mut f = crate::format_of(&v.doc, 0, at);
-        f.number_format = "0.00 \"€\"".into();
-        crate::set_format(&mut v.doc, 0, at, &f);
-    }
+fn csv_columns_fit_whole_dates_and_amounts() {
+    let csv = "2026-12-22,\"1,234,567.89 €\",0.12345678901\n";
+    let mut v = SheetsView::open(csv.as_bytes(), "a.csv").unwrap();
     let mut host = FixedMeasurer::default();
     v.fit_columns(&mut host, 0);
-    assert!(v.grid(0).width(0) > v.grid(0).default_width);
+    let texts: Vec<String> = v
+        .paint(&mut host, 0, 0, 1, 0, 3)
+        .items
+        .iter()
+        .filter_map(|i| if let Item::Group { items, .. } = i { items.first() } else { None })
+        .filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None })
+        .collect();
+    assert_eq!(texts[..2], ["2026-12-22", "1,234,567.89 €"]);
+    // A long number gives up decimals before it takes more room.
+    assert!(texts[2].starts_with("0.123") && texts[2].len() < 12, "{texts:?}");
 }
 
 fn put_shared(v: &mut SheetsView, at: CellRef, value: Value, formula: Option<&str>, si: &str, range: Option<&str>) {
@@ -1874,12 +1875,166 @@ fn a_formula_writan_cannot_work_out_keeps_excels_result_and_so_do_its_readers() 
 }
 
 #[test]
+fn an_empty_text_result_writan_cannot_work_out_stays_empty_after_an_edit() {
+    let bytes = workbook_with(
+        r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1" t="str"><f>MyMacro(A1)</f><v></v></c><c r="C1"><f>IF(B1="",A1,0)</f><v>1</v></c></row>"#,
+    );
+    // The clock is known at open in the app, and set later elsewhere.
+    for now in [None, Some(46000.5)] {
+        let mut view = SheetsView::open_with_now(&bytes, "macro.xlsx", now).unwrap();
+        view.set_now(46000.5);
+        assert_eq!(number(&view, "B1"), Value::Text("".into()));
+        view.set_input(0, CellRef::parse("A1").unwrap(), "5");
+        assert_eq!(number(&view, "B1"), Value::Text("".into()));
+        // A new formula in the cell has no stored result.
+        view.set_input(0, CellRef::parse("B1").unwrap(), "=MyMacro(2)");
+        assert_eq!(number(&view, "B1"), Value::Error("#NAME?".into()));
+    }
+}
+
+#[test]
 fn a_workbook_writan_works_out_whole_is_saved_without_asking_excel_to_recalculate() {
     let bytes = workbook_with(r#"<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>A1*2</f><v>2</v></c></row>"#);
     let mut view = SheetsView::open(&bytes, "plain.xlsx").unwrap();
     view.set_input(0, CellRef::parse("A1").unwrap(), "4");
     assert_eq!(number(&view, "B1"), Value::Number(8.0));
     assert!(!sheet_xml(&view.save().unwrap(), "xl/workbook.xml").contains("fullCalcOnLoad"));
+}
+
+#[test]
+fn a_model_that_iterates_keeps_its_circular_results() {
+    // Excel settled the loop A2 -> A3 -> A2 with iterative calculation on. A4 reads it, and
+    // would be an error if it were 0.
+    let rows = r#"<row r="1"><c r="A1"><v>100</v></c><c r="B1"><f>A1*2</f><v>200</v></c></row><row r="2"><c r="A2"><f>A1+A3</f><v>111.11</v></c></row><row r="3"><c r="A3"><f>A2*0.1</f><v>11.11</v></c></row><row r="4"><c r="A4"><f>1/A2</f><v>0.009</v></c></row>"#;
+    let mut package = Package::read(&workbook_with(rows)).unwrap();
+    let workbook = String::from_utf8(package.part("xl/workbook.xml").unwrap().to_vec()).unwrap();
+    let workbook = workbook.replace("</workbook>", r#"<calcPr calcId="191029" iterate="1"/></workbook>"#);
+    package.replace("xl/workbook.xml", workbook.into_bytes()).unwrap();
+    let bytes = package.to_bytes().unwrap();
+    let loop_results = [("A2", 111.11), ("A3", 11.11), ("A4", 0.009)];
+    // The clock is known at open in the app, and set later elsewhere.
+    for now in [None, Some(46000.5)] {
+        let mut view = SheetsView::open_with_now(&bytes, "model.xlsx", now).unwrap();
+        view.set_now(46000.5);
+        assert!(view.circular().is_empty(), "nothing to warn about");
+        assert!(!view.kept(0, CellRef::parse("A2").unwrap()), "nor to mark, before an edit");
+        let saved = view.save().unwrap();
+        assert!(sheet_xml(&saved, "xl/worksheets/sheet1.xml").contains("<v>111.11</v>"));
+
+        // An edit the loop reads: Writan leaves the loop, and what reads it, to Excel.
+        view.set_input(0, CellRef::parse("A1").unwrap(), "200");
+        assert_eq!(number(&view, "B1"), Value::Number(400.0));
+        for (at, n) in loop_results {
+            assert_eq!(number(&view, at), Value::Number(n), "{at}");
+            assert!(view.kept(0, CellRef::parse(at).unwrap()), "{at} is marked");
+        }
+        assert!(view.circular().is_empty());
+        let workbook = sheet_xml(&view.save().unwrap(), "xl/workbook.xml");
+        assert!(workbook.contains(r#"fullCalcOnLoad="1""#) && workbook.contains(r#"iterate="1""#), "{workbook}");
+
+        // A circular formula typed here has no result to keep: it's 0, and says so until it's gone.
+        view.set_input(0, CellRef::parse("C1").unwrap(), "=C1+1");
+        view.set_input(0, CellRef::parse("A1").unwrap(), "300");
+        view.recalculate();
+        assert_eq!(view.circular(), &[(0, CellRef::parse("C1").unwrap())]);
+        assert_eq!(number(&view, "C1"), Value::Number(0.0));
+        assert_eq!(number(&view, "A2"), Value::Number(111.11));
+    }
+}
+
+/// A workbook with iterative calculation on, with these rows on each sheet.
+pub(super) fn iterating(sheets: &[&str]) -> Vec<u8> {
+    let mut view = SheetsView::blank(Kind::Sheets);
+    for _ in 1..sheets.len() {
+        view.add_sheet();
+    }
+    let mut package = Package::read(&view.save().unwrap()).unwrap();
+    for (i, rows) in sheets.iter().enumerate() {
+        let xml = format!(r#"<worksheet xmlns="{}"><sheetData>{rows}</sheetData></worksheet>"#, ns::X);
+        package.replace(&format!("xl/worksheets/sheet{}.xml", i + 1), xml.into_bytes()).unwrap();
+    }
+    let workbook = String::from_utf8(package.part("xl/workbook.xml").unwrap().to_vec()).unwrap();
+    let workbook = workbook.replace("</workbook>", r#"<calcPr calcId="191029" iterate="1"/></workbook>"#);
+    package.replace("xl/workbook.xml", workbook.into_bytes()).unwrap();
+    package.to_bytes().unwrap()
+}
+
+#[test]
+fn a_new_circular_formulas_zero_doesnt_reach_another_cell() {
+    let rows = r#"<row r="1"><c r="A1"><f>A2+1</f><v>10</v></c></row><row r="2"><c r="A2"><f>A1*0.9</f><v>9</v></c></row>"#;
+    let open = || SheetsView::open_with_now(&iterating(&["", rows]), "loop.xlsx", Some(46000.5)).unwrap();
+    let stored = |view: &SheetsView, sheet: usize, at: &str| view.sheets()[sheet].value(CellRef::parse(at).unwrap()).clone();
+    let a1 = CellRef::new(0, 0);
+
+    let mut view = open();
+    view.set_input(0, a1, "=A1+1");
+    assert_eq!(view.circular(), &[(0, a1)]);
+    view.delete_sheet(0);
+    assert_eq!((stored(&view, 0, "A1"), stored(&view, 0, "A2")), (Value::Number(10.0), Value::Number(9.0)));
+    assert!(view.circular().is_empty());
+    view.undo();
+    assert_eq!((stored(&view, 1, "A1"), stored(&view, 1, "A2")), (Value::Number(10.0), Value::Number(9.0)));
+
+    // The same on one sheet: the warning goes with its cell, and the loop that takes its place keeps its results.
+    let mut view = open();
+    view.set_input(1, CellRef::new(0, 1), "=B1+1");
+    view.shift_rows(1, 0, 1);
+    assert_eq!(view.circular(), &[(1, CellRef::new(1, 1))]);
+    view.shift_cols(1, 1, -1);
+    assert!(view.circular().is_empty());
+    assert_eq!((stored(&view, 1, "A2"), stored(&view, 1, "A3")), (Value::Number(10.0), Value::Number(9.0)));
+}
+
+#[test]
+fn what_reads_a_result_writan_cannot_work_out_is_kept_and_marked() {
+    // C1 reads the loop A1, and F1 the macro's empty text E1. Neither B1 nor D1 is in those.
+    let rows = r#"<row r="1"><c r="A1"><f>A2+1</f><v>10</v></c><c r="B1"><v>1</v></c><c r="C1"><f>A1+B1</f><v>11</v></c><c r="D1"><v>1</v></c><c r="E1" t="str"><f>MyMacro(H1)</f><v></v></c><c r="F1"><f>IF(E1="",D1,0)</f><v>1</v></c></row><row r="2"><c r="A2"><f>A1*0.9</f><v>9</v></c></row>"#;
+    for now in [None, Some(46000.5)] {
+        let mut view = SheetsView::open_with_now(&iterating(&[rows]), "kept.xlsx", now).unwrap();
+        view.set_now(46000.5);
+        let marked = |view: &SheetsView| {
+            ["A1", "A2", "C1", "E1", "F1"].into_iter().filter(|at| view.kept(0, CellRef::parse(at).unwrap())).collect::<Vec<_>>()
+        };
+        assert!(marked(&view).is_empty());
+        for (input, reader, result) in [("B1", "C1", 11.0), ("D1", "F1", 1.0)] {
+            view.set_input(0, CellRef::parse(input).unwrap(), "5");
+            assert_eq!(number(&view, reader), Value::Number(result), "{reader} isn't worked out from what may be out of date");
+        }
+        assert_eq!(marked(&view), ["C1", "F1"], "and the results they read are still the file's");
+    }
+}
+
+#[test]
+fn undo_puts_back_results_writan_cannot_work_out() {
+    let rows = r#"<row r="1"><c r="A1"><f>A2+1</f><v>10</v></c><c r="B1"><f>A2*2</f><v>18</v></c><c r="C1" t="str"><f>MyMacro(1)</f><v></v></c><c r="D1"><f>LEN(C1)+5</f><v>5</v></c></row><row r="2"><c r="A2"><f>A1*0.9</f><v>9</v></c></row>"#;
+    let mut view = SheetsView::open_with_now(&iterating(&[rows]), "loop.xlsx", Some(46000.5)).unwrap();
+    let all = |view: &SheetsView| ["A1", "A2", "B1", "C1", "D1"].map(|at| number(view, at));
+    let opened = all(&view);
+    let edited = |view: &mut SheetsView| {
+        view.set_input(0, CellRef::new(0, 0), "100");
+        view.set_input(0, CellRef::new(0, 2), "abc");
+        assert_eq!(
+            (number(view, "A2"), number(view, "B1"), number(view, "D1")),
+            (Value::Number(90.0), Value::Number(180.0), Value::Number(8.0))
+        );
+        all(view)
+    };
+    let after = edited(&mut view);
+    view.undo();
+    view.undo();
+    assert_eq!(all(&view), opened);
+    assert!(sheet_xml(&view.save().unwrap(), "xl/worksheets/sheet1.xml").contains("<f>A1*0.9</f><v>9</v>"));
+    view.redo();
+    view.redo();
+    assert_eq!(all(&view), after);
+
+    // Nor does it take a workbook that iterates.
+    let rows = r#"<row r="1"><c r="B1"><f>NOPE(1)</f><v>42</v></c><c r="C1"><f>B1*2</f><v>84</v></c></row>"#;
+    let mut view = SheetsView::open_with_now(&workbook_with(rows), "model.xlsx", Some(46000.5)).unwrap();
+    view.set_input(0, CellRef::new(0, 1), "5");
+    assert_eq!(number(&view, "C1"), Value::Number(10.0));
+    view.undo();
+    assert_eq!(number(&view, "C1"), Value::Number(84.0));
 }
 
 #[test]
@@ -2079,6 +2234,124 @@ fn a_spilling_sum_fills_every_cell() {
     let Body::Workbook { sheets } = &doc.body else { unreachable!() };
     let v = |a: &str| sheets[0].value(CellRef::parse(a).unwrap()).clone();
     assert_eq!((v("B2"), v("C2")), (Value::Number(14.0), Value::Number(16.0)));
+}
+
+/// A cell's texts as they're drawn, each with its style.
+fn drawn(view: &mut SheetsView, at: &str) -> Vec<(String, TextStyle)> {
+    let at = CellRef::parse(at).unwrap();
+    let paint = view.paint(&mut FixedMeasurer::default(), 0, at.row, at.row + 1, at.col, at.col + 1);
+    let mut out = Vec::new();
+    for item in &paint.items {
+        let Item::Group { items, .. } = item else { continue };
+        for item in items {
+            let Item::Text { s, text, .. } = item else { continue };
+            out.push((text.clone(), view.styles.get(para::StyleId(*s)).clone()));
+        }
+    }
+    out
+}
+
+#[test]
+fn formatting_inside_a_cell_shows_saves_and_follows_edits() {
+    use office_core::model::Baseline::{Subscript, Superscript};
+    // "Race" in the cell's own bold and a raised 3; a red word whose run leaves bold out, so it
+    // isn't; and a cell of its own style with a format that puts room around text.
+    let strings = r#"<si><r><t>Race</t></r><r><rPr><vertAlign val="superscript"/><sz val="11"/><rFont val="Arial"/><family val="2"/></rPr><t>3</t></r></si><si><r><rPr><sz val="20"/><color rgb="FFFF0000"/><rFont val="Arial"/></rPr><t>CO</t></r><r><rPr><vertAlign val="subscript"/><sz val="11"/><rFont val="Arial"/></rPr><t xml:space="preserve">2 </t></r></si>"#;
+    let mut package = Package::read(&workbook_with("")).unwrap();
+    let mut view = SheetsView::blank(Kind::Sheets);
+    let bold = Range::parse("A1:A2").unwrap();
+    view.format(0, bold, &FormatPatch { bold: Some(true), number_format: Some("_(@_)".into()), ..Default::default() });
+    let styled = Package::read(&view.save().unwrap()).unwrap();
+    package.replace("xl/styles.xml", styled.part("xl/styles.xml").unwrap().to_vec()).unwrap();
+    let is = strings.replace("<si>", "<is>").replace("</si>", "</is>");
+    let (a, b) = is.split_at(is.find("</is>").unwrap() + 5);
+    let sheet = format!(
+        r#"<worksheet xmlns="{}"><sheetData><row r="1"><c r="A1" s="1" t="inlineStr">{a}</c><c r="B1"><v>1</v></c></row><row r="2"><c r="A2" s="1" t="inlineStr">{b}</c></row></sheetData></worksheet>"#,
+        ns::X
+    );
+    package.replace("xl/worksheets/sheet1.xml", sheet.into_bytes()).unwrap();
+    let bytes = package.to_bytes().unwrap();
+    let mut view = SheetsView::open(&bytes, "rich.xlsx").unwrap();
+
+    let race = drawn(&mut view, "A1");
+    let text = |d: &[(String, TextStyle)]| d.iter().map(|(t, _)| t.trim().to_string()).filter(|t| !t.is_empty()).collect::<Vec<_>>();
+    assert_eq!(text(&race), ["Race", "3"]);
+    let find = |d: &[(String, TextStyle)], t: &str| d.iter().find(|x| x.0.contains(t)).unwrap().1.clone();
+    assert!(find(&race, "Race").font.bold && find(&race, "Race").baseline.is_none());
+    assert!(!find(&race, "3").font.bold && find(&race, "3").baseline == Some(Superscript));
+    let co2 = drawn(&mut view, "A2");
+    assert!(!find(&co2, "CO").font.bold && find(&co2, "CO").color.rgb == Rgb(255, 0, 0) && find(&co2, "CO").full_px > 26.0);
+    assert_eq!(find(&co2, "2").baseline, Some(Subscript));
+
+    // Another cell's edit leaves the markup as it was.
+    view.set_input(0, CellRef::parse("B1").unwrap(), "2");
+    assert!(sheet_xml(&view.save().unwrap(), "xl/worksheets/sheet1.xml").contains(a));
+
+    // Entering the same text again changes nothing. A changed word keeps the mark after it, and
+    // new text has only the cell's format.
+    let a1 = CellRef::parse("A1").unwrap();
+    let edits = view.history.version();
+    view.set_input(0, a1, "Race3");
+    assert_eq!(view.history.version(), edits);
+    view.set_input(0, a1, "Races and more3");
+    assert_eq!(text(&drawn(&mut view, "A1")), ["Races and more", "3"]);
+    assert_eq!(find(&drawn(&mut view, "A1"), "3").baseline, Some(Superscript));
+    // The mark alone, taken away.
+    view.set_input(0, a1, "Races and more");
+    assert!(drawn(&mut view, "A1").iter().all(|(_, s)| s.baseline.is_none()));
+    view.undo();
+
+    // A change to the cell's font reaches every part, and can be undone.
+    view.format(0, bold, &FormatPatch { italic: Some(true), color: Some("0000FF".into()), ..Default::default() });
+    for at in ["A1", "A2"] {
+        assert!(drawn(&mut view, at).iter().all(|(_, s)| s.font.italic && s.color.rgb == Rgb(0, 0, 255)), "{at}");
+    }
+    let mut back = SheetsView::open(&view.save().unwrap(), "rich.xlsx").unwrap();
+    assert_eq!(drawn(&mut back, "A2"), drawn(&mut view, "A2"), "and is saved");
+    view.undo();
+    assert_eq!(find(&drawn(&mut view, "A2"), "CO").color.rgb, Rgb(255, 0, 0));
+    view.set_input(0, a1, "Total");
+    assert_eq!(view.sheets()[0].value(a1), &Value::Text("Total".into()));
+}
+
+#[test]
+fn a_number_with_a_footnote_mark_stays_text_with_its_mark() {
+    use office_core::model::{Baseline, Run, RunProps};
+    let run = |text: &str, baseline| Run { text: text.into(), props: RunProps { baseline, ..Default::default() }, ..Default::default() };
+    let mut view = SheetsView::blank(Kind::Sheets);
+    let a1 = CellRef::new(0, 0);
+    let label = |text: &str| Value::Rich(vec![run(text, None), run("4", Some(Baseline::Superscript))].into());
+    view.sheets_mut()[0].set(a1, label("123"));
+    view.set_input(0, a1, "2234");
+    assert_eq!(view.sheets()[0].value(a1), &label("223"));
+    // The same through a replacement, and in what a rule for the cell is asked.
+    view.replace(&[(0, a1)], "22", "9");
+    assert_eq!(view.sheets()[0].value(a1), &label("93"));
+    // Something else altogether is what it says.
+    view.set_input(0, a1, "57.5");
+    assert_eq!(view.sheets()[0].value(a1), &Value::Number(57.5));
+}
+
+#[test]
+fn fitting_a_column_measures_a_short_heading_in_large_type() {
+    use office_core::model::{Run, RunProps};
+    let text = |text: &str, points: f64| {
+        let props = RunProps { size: Some(FontSize::from_points(points)), ..Default::default() };
+        Value::Rich(vec![Run { text: text.into(), props, ..Default::default() }].into())
+    };
+    let mut host = FixedMeasurer::default();
+    let mut fitted = |heading: bool| {
+        let mut view = SheetsView::blank(Kind::Sheets);
+        for row in 1..=150 {
+            view.sheets_mut()[0].set(CellRef::new(row, 0), text(&format!("a label, no. {row:03}"), 8.0));
+        }
+        if heading {
+            view.sheets_mut()[0].set(CellRef::new(0, 0), text("HEADINGS", 48.0));
+        }
+        view.fit_width(&mut host, 0, 0, 0);
+        view.grid(0).width(0)
+    };
+    assert!(fitted(true) > fitted(false) * 1.5);
 }
 
 #[test]
@@ -2629,6 +2902,93 @@ fn sparse_axis_matches_dense_oracle_across_hidden_custom_and_boundaries() {
 }
 
 #[test]
+fn column_widths_are_in_digits_of_the_default_font_and_numbers_that_fit_in_excel_show() {
+    // Arial 12, whose digits are 9 pixels wide: 7.05 characters are 63 pixels, and a column that
+    // says nothing is 80.
+    let mut package = Package::read(&workbook_with(r#"<row r="1"><c r="A1" s="0"><v>123456</v></c></row>"#)).unwrap();
+    let styles = String::from_utf8(package.part("xl/styles.xml").unwrap().to_vec()).unwrap();
+    let arial = with_first_font(&styles, r#"<font><sz val="12"/><name val="Arial"/></font>"#);
+    package.replace("xl/styles.xml", arial.into_bytes()).unwrap();
+    let sheet = String::from_utf8(package.part("xl/worksheets/sheet1.xml").unwrap().to_vec()).unwrap();
+    let cols = r#"<cols><col min="1" max="1" width="7.0546875" customWidth="1"/></cols><sheetData>"#;
+    package.replace("xl/worksheets/sheet1.xml", sheet.replace("<sheetData>", cols).into_bytes()).unwrap();
+    let mut view = SheetsView::open(&package.to_bytes().unwrap(), "arial.xlsx").unwrap();
+    assert_eq!((view.grid(0).width(0), view.grid(0).width(1)), (63.0, 80.0));
+    // The font is the Normal style's, wherever it is in the list, and the theme's if it goes by that.
+    let mut package = Package::read(&view.save().unwrap()).unwrap();
+    let xml = String::from_utf8(package.part("xl/styles.xml").unwrap().to_vec()).unwrap();
+    let from = |tag: &str| xml.find(&format!("<{tag} ")).or(xml.find(&format!("<{tag}>"))).unwrap();
+    let to = |tag: &str| xml.find(&format!("</{tag}>")).unwrap() + tag.len() + 3;
+    let styled = |normal: &str| {
+        let fonts = format!(r#"<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>{normal}</fonts>"#);
+        let base = r#"<cellStyleXfs count="2"><xf fontId="0"/><xf fontId="1"/></cellStyleXfs>"#;
+        let named = r#"<cellStyles count="1"><cellStyle name="Normal" xfId="1" builtinId="0"/></cellStyles>"#;
+        let xml = xml.replace(&xml[from("fonts")..to("fonts")], &fonts);
+        let xml = xml.replace(&xml[xml.find("<cellStyleXfs").unwrap()..xml.find("</cellStyleXfs>").unwrap() + 15], base);
+        xml.replace(&xml[xml.find("<cellStyles").unwrap()..xml.find("</cellStyles>").unwrap() + 13], named)
+    };
+    for (normal, theme, wide) in [
+        (r#"<font><sz val="12"/><name val="Arial"/></font>"#, None, 63.0),
+        (r#"<font><sz val="12"/><name val="Calibri"/><scheme val="minor"/></font>"#, Some("Arial"), 63.0),
+        (r#"<font><sz val="12"/><name val="Calibri"/><scheme val="minor"/></font>"#, None, 56.0),
+    ] {
+        package.replace("xl/styles.xml", styled(normal).into_bytes()).unwrap();
+        let mut view = SheetsView::open(&package.to_bytes().unwrap(), "normal.xlsx").unwrap();
+        if let Some(name) = theme {
+            let mut fonts = office_core::drawing::Theme::office();
+            fonts.fonts.minor.latin = name.into();
+            view.doc_mut().theme = Some(fonts);
+        }
+        assert_eq!(view.grid(0).width(0), wide, "{normal} {theme:?}");
+        view.set_column_width(0, 0, Some(90.0));
+        assert_eq!(crate::column_width(&view.doc, 0, 0), Some(if wide == 63.0 { 10.0 } else { 11.25 }));
+        assert_eq!(view.grid(0).width(0), 90.0);
+    }
+    view.set_column_width(0, 1, Some(200.0));
+    let mut back = SheetsView::open(&view.save().unwrap(), "arial.xlsx").unwrap();
+    assert_eq!((back.grid(0).width(0), back.grid(0).width(1), back.grid(0).width(2)), (63.0, 200.0, 80.0));
+
+    // Calibri 11: ten digits are 74 pixels here and 70 in Excel, whose column for them is 75.
+    struct Calibri;
+    impl Measurer for Calibri {
+        fn width(&mut self, font: &Font, text: &str) -> f64 {
+            text.chars().count() as f64 * font.px() * 0.507
+        }
+        fn metrics(&mut self, font: &Font) -> Metrics {
+            FixedMeasurer::default().metrics(font)
+        }
+    }
+    let mut view = SheetsView::blank(Kind::Sheets);
+    view.set_input(0, CellRef::new(0, 0), "1234567890");
+    let shown = |view: &mut SheetsView, px: f64| {
+        view.set_column_width(0, 0, Some(px));
+        let paint = view.paint(&mut Calibri, 0, 0, 1, 0, 1);
+        let Some(Item::Group { x, w, items, .. }) = paint.items.iter().find(|i| matches!(i, Item::Group { .. })) else { panic!() };
+        let [Item::Text { x: at, w: text_w, text, .. }] = items.as_slice() else { panic!() };
+        assert!(*at >= -0.5 && at + text_w <= w + 0.5 && x + w <= px + 0.5, "{px}: {text} isn't cut");
+        text.clone()
+    };
+    assert_eq!(shown(&mut view, 75.0), "1234567890");
+    // Nor does a number that needs more than its cell run out of it, however it's aligned.
+    for align in ["right", "left", "center"] {
+        view.format(
+            0,
+            Range::parse("A1").unwrap(),
+            &FormatPatch { align: Some(align.into()), number_format: Some("0".into()), ..Default::default() },
+        );
+        assert_eq!(shown(&mut view, 75.0), "1234567890");
+        assert!(shown(&mut view, 72.0).starts_with("##"), "{align}");
+    }
+}
+
+/// A style sheet with its first font replaced.
+fn with_first_font(styles: &str, font: &str) -> String {
+    let start = styles.find("<font>").unwrap();
+    let end = styles.find("</font>").unwrap() + "</font>".len();
+    format!("{}{font}{}", &styles[..start], &styles[end..])
+}
+
+#[test]
 fn sparse_grid_handles_far_rows_hidden_shift_undo_frozen_and_print() {
     let base = SheetsView::blank(Kind::Sheets).save().unwrap();
     let mut pkg = Package::read(&base).unwrap();
@@ -2641,13 +3001,13 @@ fn sparse_grid_handles_far_rows_hidden_shift_undo_frozen_and_print() {
     let g = v.grid(0);
     assert_eq!(g.rows, 100_001 + 200);
     assert_eq!(g.frozen, (2, 1));
-    // Overlapping `<col>` preserves last-wins (`col 1` = width 10 -> 75px, `col 0` & `2` = width 20 -> 145px, `col 3` hidden = 0px).
-    assert_eq!(g.width(0), 145.0);
-    assert_eq!(g.width(1), 75.0);
-    assert_eq!(g.width(2), 145.0);
+    // Overlapping `<col>` preserves last-wins (`col 1` = width 10 -> 70px, `col 0` & `2` = width 20 -> 140px, `col 3` hidden = 0px).
+    assert_eq!(g.width(0), 140.0);
+    assert_eq!(g.width(1), 70.0);
+    assert_eq!(g.width(2), 140.0);
     assert_eq!(g.width(3), 0.0);
-    assert_eq!(g.x(4), 145.0 + 75.0 + 145.0);
-    assert_eq!(g.col_at(145.0 + 75.0 + 145.0), 4, "hidden col 3 is skipped");
+    assert_eq!(g.x(4), 140.0 + 70.0 + 140.0);
+    assert_eq!(g.col_at(140.0 + 70.0 + 140.0), 4, "hidden col 3 is skipped");
     // Row 0 = 40px, row 1 = 0px (hidden), rows 2..100000 = 20px each, row 100000 = 60px.
     assert_eq!(g.height(0), 40.0);
     assert_eq!(g.height(1), 0.0);
@@ -2847,4 +3207,36 @@ fn a_new_chart_goes_past_filled_cells_and_other_charts() {
     let x = v.grid(0).x(4);
     v.move_chart(0, 0, x, y, 100.0, 100.0);
     assert!(v.covering_charts(0).is_empty());
+}
+
+#[test]
+fn text_centered_across_a_selection_uses_the_empty_cells_after_it() {
+    let mut view = SheetsView::blank(Kind::Sheets);
+    let title = "A title wider than its own column";
+    for (at, text) in [("A1", title), ("E1", "next"), ("A2", "short"), ("C2", "stop")] {
+        view.set_input(0, CellRef::parse(at).unwrap(), text);
+    }
+    let across = FormatPatch { align: Some("centerContinuous".into()), ..Default::default() };
+    view.format(0, Range::parse("A1:F2").unwrap(), &across);
+    let mut boxes = |c0: u32, c1: u32| -> Vec<(String, f64, f64)> {
+        let paint = view.paint(&mut FixedMeasurer::default(), 0, 0, 2, c0, c1);
+        let group = |i: &Item| match i {
+            Item::Group { x, w, items, .. } => match items.as_slice() {
+                [Item::Text { x: at, w: text_w, text, .. }] => {
+                    // Its middle is the middle of the cells it has.
+                    assert!((at + text_w / 2.0 - w / 2.0).abs() < 1.0, "{text}");
+                    Some((text.clone(), *x, *w))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        paint.items.iter().filter_map(group).collect()
+    };
+    // The title has A to D, and "short" stops at C2.
+    let all = boxes(0, 6);
+    assert_eq!(all[0], (title.to_string(), 0.0, 256.0));
+    assert_eq!(all[2], ("short".to_string(), 0.0, 128.0));
+    // Scrolled so that only the title's last cell shows, it's still drawn in the same place.
+    assert!(boxes(3, 6).contains(&all[0]));
 }

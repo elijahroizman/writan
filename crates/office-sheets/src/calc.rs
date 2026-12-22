@@ -15,7 +15,7 @@
 
 use std::rc::Rc;
 
-use office_core::model::{Body, CellRef, Document, SheetCell};
+use office_core::model::{Body, CellRef, Document, SheetCell, Value};
 use office_engine::{FxBuildHasher, FxHashMap};
 
 use crate::formula::{self, Expr, Op};
@@ -159,6 +159,9 @@ pub(crate) struct CalcEngine {
     /// Formulas that were due to be worked out again but kept the result stored in the file,
     /// because they use something Writan can't work out or read a formula that does.
     pub(crate) kept: FxHashSet<CellKey>,
+    /// Those of `kept` that nothing here has changed anything for since the file was opened. What
+    /// they show is what the file says, so they aren't marked.
+    untouched: FxHashSet<CellKey>,
     /// Array formulas, and the cells they fill.
     arrays: crate::Arrays,
 }
@@ -200,6 +203,7 @@ impl CalcEngine {
             sheet_names,
             tables,
             kept: FxHashSet::default(),
+            untouched: FxHashSet::default(),
             arrays: crate::Arrays::default(),
         };
         let mut uncached = Vec::new();
@@ -276,6 +280,7 @@ impl CalcEngine {
             sheet_names: FxHashMap::default(),
             tables: Vec::new(),
             kept: FxHashSet::default(),
+            untouched: FxHashSet::default(),
             arrays: crate::Arrays::default(),
         }
     }
@@ -285,6 +290,7 @@ impl CalcEngine {
     }
 
     /// The formulas to work out to find every circular reference, or `None` when there can't be one.
+    #[cfg(test)]
     pub(crate) fn cycle_keys(&self) -> Option<&[CellKey]> {
         self.cycle_keys.as_deref()
     }
@@ -408,6 +414,7 @@ impl CalcEngine {
             table.remap_index(map);
         }
         self.kept = self.kept.drain().map(map_key).collect();
+        self.untouched = self.untouched.drain().map(map_key).collect();
         self.arrays.anchors = self.arrays.anchors.drain().map(|(k, v)| (map_key(k), v)).collect();
         self.arrays.children = self.arrays.children.drain().map(|(k, v)| (map_key(k), map_key(v))).collect();
     }
@@ -450,6 +457,7 @@ impl CalcEngine {
         self.always_dirty.remove(&key);
         self.unresolved_sheet_formulas.remove(&key);
         self.kept.remove(&key);
+        self.untouched.remove(&key);
         if let Some(keys) = &mut self.cycle_keys {
             if let Ok(i) = keys.binary_search(&key) {
                 keys.remove(i);
@@ -582,6 +590,29 @@ impl CalcEngine {
         (queue, visited)
     }
 
+    /// The formulas in a circular reference that show 0, for a workbook just opened. Those that
+    /// keep Excel's result are noted, so that what reads them isn't worked out from it.
+    pub(crate) fn find_circular(&mut self, doc: &Document, now: Option<f64>, before: &[(usize, CellRef)]) -> Vec<(usize, CellRef)> {
+        for k in self.untouched.drain() {
+            self.kept.remove(&k);
+        }
+        let Some(keys) = &self.cycle_keys else { return Vec::new() };
+        let (circular, held) = crate::evaluate_parsed(doc, now, &self.parsed, keys, before, Some(&self.tables));
+        self.kept.extend(held.iter().copied());
+        self.untouched.extend(held);
+        circular
+    }
+
+    /// Whether the formula at `key` was due to be worked out again but shows the file's result.
+    pub(crate) fn not_worked_out(&self, key: &CellKey) -> bool {
+        self.kept.contains(key) && !self.untouched.contains(key)
+    }
+
+    /// Whether any formula is [`Self::not_worked_out`].
+    pub(crate) fn any_not_worked_out(&self) -> bool {
+        self.kept.len() > self.untouched.len()
+    }
+
     /// Evaluates only the formulas `changed_cells` can reach (and volatiles, and the formulas
     /// that were circular), reading stored values for every other cell. A circular reference
     /// goes through a changed cell or a formula that was circular, so the pass finds them all.
@@ -592,6 +623,7 @@ impl CalcEngine {
         now: Option<f64>,
         changed_cells: &[CellKey],
         previous_circular: &[(usize, CellRef)],
+        changes: Option<&mut Changes>,
     ) -> (Vec<(usize, CellRef)>, Vec<CellKey>) {
         if self.parsed.is_empty() {
             return (Vec::new(), Vec::new());
@@ -607,28 +639,44 @@ impl CalcEngine {
             tables: Some(&self.tables),
             arrays: Some(&self.arrays),
             keep_stored: true,
+            circular: previous_circular,
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &dirty, known);
 
         for k in &dirty {
             self.kept.remove(k);
+            self.untouched.remove(k);
         }
         self.kept.extend(ev.kept.iter().copied());
-        apply_results(doc, ev.results);
+        apply_results(doc, ev.results, changes);
         (ev.circular, dirty)
     }
 
     /// Evaluates all formulas in `doc` using the cached parsed ASTs and cached tables.
-    pub(crate) fn evaluate_all(&mut self, doc: &mut Document, now: Option<f64>) -> Vec<(usize, CellRef)> {
+    /// `previous_circular` as for [`Self::evaluate_incremental`].
+    pub(crate) fn evaluate_all(
+        &mut self,
+        doc: &mut Document,
+        now: Option<f64>,
+        previous_circular: &[(usize, CellRef)],
+        changes: Option<&mut Changes>,
+    ) -> Vec<(usize, CellRef)> {
         if self.parsed.is_empty() {
             return Vec::new();
         }
         let mut all_keys: Vec<CellKey> = self.parsed.keys().copied().collect();
         all_keys.sort_unstable();
-        let known = crate::Known { tables: Some(&self.tables), arrays: Some(&self.arrays), keep_stored: true, ..crate::Known::default() };
+        let known = crate::Known {
+            tables: Some(&self.tables),
+            arrays: Some(&self.arrays),
+            keep_stored: true,
+            circular: previous_circular,
+            ..crate::Known::default()
+        };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, &all_keys, known);
         self.kept = ev.kept.iter().copied().collect();
-        apply_results(doc, ev.results);
+        self.untouched.clear();
+        apply_results(doc, ev.results, changes);
         ev.circular
     }
 
@@ -644,11 +692,22 @@ impl CalcEngine {
             tables: Some(&self.tables),
             arrays: Some(&self.arrays),
             keep_stored: true,
+            ..crate::Known::default()
         };
         let ev = crate::evaluate_subset(doc, now, &self.parsed, keys, known);
+        // An empty text the file has is a result like any other it has.
+        // A library that never worked it out writes the same, so Excel is asked to all the same.
+        let blank = |&(s, r, c): &CellKey| match &doc.body {
+            Body::Workbook { sheets } => sheets.get(s).and_then(|s| s.cell(CellRef::new(r, c))).is_some_and(crate::stored_blank),
+            _ => false,
+        };
+        self.untouched.extend(ev.kept.iter().copied().filter(blank));
         self.kept.extend(ev.kept.iter().copied());
+        if !ev.kept.is_empty() {
+            crate::excel_mut(doc).recalc_on_open = true;
+        }
         let count = ev.results.len();
-        apply_results(doc, ev.results);
+        apply_results(doc, ev.results, None);
         count
     }
 
@@ -1053,11 +1112,24 @@ impl CalcEngine {
     }
 }
 
-fn apply_results(doc: &mut Document, results: Vec<(CellKey, office_core::model::Value)>) {
+/// A formula's result as it was and became.
+pub(crate) type Result = (CellKey, Value, Value);
+
+/// The results one pass changes, unless it works out more than `most` formulas.
+pub(crate) struct Changes {
+    pub(crate) most: usize,
+    pub(crate) results: Vec<Result>,
+}
+
+fn apply_results(doc: &mut Document, results: Vec<(CellKey, Value)>, mut changes: Option<&mut Changes>) {
+    changes = changes.filter(|c| results.len() <= c.most);
     if let Body::Workbook { sheets } = &mut doc.body {
         for ((s, r, c), value) in results {
             let cell = sheets[s].cell_mut(CellRef::new(r, c));
             if cell.value != value {
+                if let Some(changes) = &mut changes {
+                    changes.results.push(((s, r, c), cell.value.clone(), value.clone()));
+                }
                 cell.value = value;
             }
         }
@@ -1389,7 +1461,7 @@ mod tests {
         if let Body::Workbook { sheets } = &mut doc.body {
             sheets[0].set(CellRef::new(0, 0), office_core::model::Value::Number(5.0));
         }
-        engine.evaluate_incremental(&mut doc, None, &[(0, 0, 0)], &[]);
+        engine.evaluate_incremental(&mut doc, None, &[(0, 0, 0)], &[], None);
         let Body::Workbook { sheets } = &doc.body else { unreachable!() };
         assert_eq!(sheets[1].value(CellRef::parse("B1").unwrap()), &office_core::model::Value::Number(5.0));
         assert_eq!(sheets[1].value(CellRef::parse("B3").unwrap()), &office_core::model::Value::Number(15.0));

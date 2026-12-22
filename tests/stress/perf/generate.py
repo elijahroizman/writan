@@ -584,6 +584,19 @@ with open(os.path.join(out, "large-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows)))
 with open(os.path.join(out, "normal-sheet.xlsx"), "wb") as f:
     f.write(xlsx("".join(rows[:250])))
+# The same with formatting inside cells, as published tables have: a bold word and a raised
+# footnote mark in every row's label, and a mark in a tenth of the other cells.
+mark = '<r><rPr><vertAlign val="superscript"/><sz val="11"/><rFont val="Calibri"/></rPr><t>{}</t></r>'
+label = '<r><rPr><b/><sz val="11"/><rFont val="Calibri"/></rPr><t>Total </t></r><r><t>assets</t></r>'
+noted = []
+for r, row in enumerate(rows[:250], 1):
+    row = row.replace(f"<is><t>row {r}</t></is>", f"<is>{label}{mark.format(r % 9 + 1)}</is>")
+    for c in range(2 + r % 5, 21, 10):
+        at, n = f"{chr(64 + c)}{r}", r * 97 + c
+        row = row.replace(f'<c r="{at}"><v>{n}</v></c>', f'<c r="{at}" t="inlineStr"><is><r><t>{n}</t></r>{mark.format(2)}</is></c>')
+    noted.append(row)
+with open(os.path.join(out, "footnoted-sheet.xlsx"), "wb") as f:
+    f.write(xlsx("".join(noted)))
 # A year of a bank account's activity, the way a US bank exports it: dates, quoted amounts with
 # thousands separators, and amounts that end in 0.
 lines = ["Posting Date,Description,Amount,Balance"]

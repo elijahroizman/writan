@@ -1530,6 +1530,12 @@ mod tests {
         assert!(v.autofill(0, range("B1:B2"), range("B1:B5")));
         assert_eq!(displays(&v, 0, &["B1", "B2", "B3", "B4", "B5"]), ["9:00 AM", "9:30 AM", "10:00 AM", "10:30 AM", "11:00 AM"]);
 
+        // A date by its Japanese era steps by a day.
+        v.sheets_mut()[0].set(cell("C1"), Value::Number(46022.0));
+        v.format(0, range("C1:C1"), &FormatPatch { number_format: Some("[$-411]gge".into()), ..Default::default() });
+        assert!(v.autofill(0, range("C1:C1"), range("C1:C2")));
+        assert_eq!(v.sheets()[0].value(cell("C2")), &Value::Number(46023.0));
+
         // UTF-8 numbered text filled right.
         v.set_input(0, cell("A5"), "Étude 1");
         v.set_input(0, cell("B5"), "Étude 2");

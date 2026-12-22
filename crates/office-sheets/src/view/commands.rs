@@ -171,15 +171,50 @@ impl SheetsView {
         self.record(vec![step], before);
     }
 
-    pub(super) fn record(&mut self, steps: Vec<CStep>, before: SheetSel) {
+    pub(super) fn record(&mut self, mut steps: Vec<CStep>, before: SheetSel) {
         let mut plan = CalcPlan::default();
         for s in &steps {
             self.update_calc_for_step(s, false, false, &mut plan);
         }
         let after = self.sel;
         self.shared_made(&steps);
-        self.history.record(steps, before, after, None);
+        // A workbook known to have results Writan can't work out keeps every one a change replaces.
+        // For any other this is only in case, so not after a change to a great many.
+        let known = crate::excel(&self.doc).is_some_and(|x| x.iterate || x.recalc_on_open);
+        self.results = Some(crate::calc::Changes { most: if known { usize::MAX } else { 10_000 }, results: Vec::new() });
         self.finish_calc(plan);
+        if let Some(changes) = self.results.take().filter(|c| !c.results.is_empty()) {
+            steps.push(CStep::Results(changes.results));
+        }
+        self.history.record(steps, before, after, None);
+    }
+
+    /// Moves the addresses of the circular formulas that show 0 with their cells.
+    fn move_circular(&mut self, step: &CStep, undo: bool) {
+        let circular = &mut self.circular;
+        match step {
+            CStep::InsertSheet { index, .. } | CStep::RemoveSheet { index, .. } => {
+                if matches!(step, CStep::InsertSheet { .. }) != undo {
+                    circular.iter_mut().filter(|(s, _)| s >= index).for_each(|(s, _)| *s += 1);
+                } else {
+                    circular.retain(|(s, _)| s != index);
+                    circular.iter_mut().filter(|(s, _)| s > index).for_each(|(s, _)| *s -= 1);
+                }
+            }
+            CStep::Sheet { shift: Some(shift), .. } | CStep::Book { shift: Some(shift), .. } => {
+                let n = if undo { -shift.n } else { shift.n };
+                circular.retain_mut(|(s, at)| {
+                    let line = if shift.rows { &mut at.row } else { &mut at.col };
+                    if *s != shift.sheet || *line < shift.at {
+                        return true;
+                    }
+                    let moved = i64::from(*line) + n;
+                    *line = u32::try_from(moved).unwrap_or(0);
+                    moved >= i64::from(shift.at)
+                });
+            }
+            _ => {}
+        }
     }
 
     fn has_sheet_scoped_names(&self) -> bool {
@@ -188,6 +223,7 @@ impl SheetsView {
 
     fn update_calc_for_step(&mut self, step: &CStep, undo: bool, is_history_replay: bool, plan: &mut CalcPlan) {
         self.note_step_formulas(step);
+        self.move_circular(step, undo);
         match step {
             CStep::Cells { sheet, cells } => {
                 if let Some(calc) = &mut self.calc {
@@ -203,7 +239,12 @@ impl SheetsView {
                     }
                 }
             }
-            CStep::SheetMeta { .. } | CStep::RowOrigin { .. } | CStep::Merges { .. } | CStep::HideSheet { .. } | CStep::Charts { .. } => {}
+            CStep::SheetMeta { .. }
+            | CStep::RowOrigin { .. }
+            | CStep::Merges { .. }
+            | CStep::HideSheet { .. }
+            | CStep::Charts { .. }
+            | CStep::Results(_) => {}
             CStep::InsertSheet { index, sheet } if !undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::RemoveSheet { index, sheet } if undo => self.calc_after_insert_sheet(*index, sheet, plan),
             CStep::InsertSheet { index, sheet } => self.calc_after_remove_sheet(*index, sheet, plan),
@@ -565,9 +606,12 @@ impl SheetsView {
         let mut sel = if undo { e.before } else { e.after };
         let mixed = self.history.is_mixed(&e);
         if self.replica.is_some() || mixed {
-            let steps = if undo { e.steps.iter().rev().map(CStep::inverse).collect() } else { e.steps.clone() };
+            let steps = if undo { shareable(&e.steps).rev().map(CStep::inverse).collect() } else { shareable(&e.steps).cloned().collect() };
             let whole = e.undoes.is_some();
+            let stayed = std::mem::take(&mut self.undo_stays);
             let done = collab::undoing(self, e.undoes.clone(), |v| v.shared_replay(steps, if undo { &e.steps } else { &[] }, whole, mixed));
+            let all = self.undo_stays == Stays::Nothing;
+            self.undo_stays = self.undo_stays.max(stayed);
             self.calc = None;
             plan.full = e.steps.iter().any(|s| matches!(s, CStep::Cells { .. }) || step_changes_values(s));
             // Others may have moved the cells since.
@@ -575,11 +619,19 @@ impl SheetsView {
                 sel = SheetSel { sheet, anchor: at, focus: at };
             }
             let nothing = done.is_empty();
+            // The results that came of it stay with what's kept of it, for when it's undone or redone
+            // alone. While shared, each copy works out its own.
+            let results: Vec<CStep> = e.steps.iter().filter(|s| !nothing && matches!(s, CStep::Results(_))).cloned().collect();
+            if all && self.replica.is_none() {
+                results.iter().for_each(|s| self.put_results(s, undo));
+            }
             // What puts the workbook back as it is now.
+            let mut kept: Vec<CStep> = if undo { done.iter().rev().map(CStep::inverse).collect() } else { done };
+            kept.extend(results);
             if undo {
-                self.history.undone(done.iter().rev().map(CStep::inverse).collect());
+                self.history.undone(kept);
             } else {
-                self.history.redone(done);
+                self.history.redone(kept);
             }
             if nothing {
                 self.history_without(&e.steps, undo);
@@ -601,8 +653,9 @@ impl SheetsView {
                 }
                 steps.extend(e.steps);
             }
-            self.journal_made(steps.iter().cloned());
-            collab::undoing(self, e.undoes, |v| collab::made_alone(v, &steps));
+            let shared: Vec<CStep> = shareable(&steps).cloned().collect();
+            self.journal_made(shared.iter().cloned());
+            collab::undoing(self, e.undoes, |v| collab::made_alone(v, &shared));
         }
         sel.sheet = sel.sheet.min(self.sheets().len().saturating_sub(1));
         self.sel = sel;
@@ -612,6 +665,20 @@ impl SheetsView {
         self.finish_calc(plan);
         self.changed(None);
         Some(true)
+    }
+
+    /// Puts formulas' results back where someone else has changed the workbook since: those that are
+    /// still what the change made them.
+    fn put_results(&mut self, step: &CStep, undo: bool) {
+        let CStep::Results(results) = step else { return };
+        for ((sheet, row, col), before, after) in results {
+            let (was, to) = if undo { (after, before) } else { (before, after) };
+            let at = CellRef::new(*row, *col);
+            let formula = self.sheets().get(*sheet).and_then(|s| s.cell(at)).filter(|c| crate::cell_has_formula(c));
+            if formula.is_some_and(|c| c.value == *was) {
+                self.sheets_mut()[*sheet].cell_mut(at).value = to.clone();
+            }
+        }
     }
 
     pub(crate) fn apply(&mut self, step: &CStep, undo: bool) {
@@ -695,6 +762,13 @@ impl SheetsView {
                 self.doc.origin = origin.clone();
                 crate::excel_mut(&mut self.doc).names = names.clone();
             }
+            CStep::Results(results) => {
+                for ((sheet, row, col), before, after) in results {
+                    if let Some(s) = self.sheets_mut().get_mut(*sheet) {
+                        s.cell_mut(CellRef::new(*row, *col)).value = if undo { before.clone() } else { after.clone() };
+                    }
+                }
+            }
             CStep::Part { name, before, after } => {
                 self.calc = None;
                 if let Some(pkg) = &mut self.doc.package {
@@ -734,7 +808,9 @@ impl SheetsView {
         if rule.kind == "list" && rule.items(&self.doc, sheet, at, self.now).iter().any(|i| i.to_lowercase() == trimmed.to_lowercase()) {
             return None;
         }
-        let value = if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
+        let value = if self.edited_runs(sheet, at, input).is_some() {
+            Value::Text(input.into())
+        } else if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             Value::Bool(trimmed.eq_ignore_ascii_case("true"))
         } else if let Some((n, _)) = office_core::formats::typed::parse(trimmed, system) {
             Value::Number(n)
@@ -742,6 +818,13 @@ impl SheetsView {
             Value::Text(input.into())
         };
         crate::validation::refusal(&self.doc, sheet, at, &value, self.now)
+    }
+
+    /// A cell's text with formatting inside it, edited to `input`: what didn't change keeps its
+    /// formatting. It stays text even if it looks like a number, as a footnote's `12` does.
+    fn edited_runs(&self, sheet: usize, at: CellRef, input: &str) -> Option<std::sync::Arc<[office_core::model::Run]>> {
+        let Value::Rich(runs) = self.sheets().get(sheet)?.value(at) else { return None };
+        super::rich::with_text(runs, input)
     }
 
     fn put_input(&mut self, sheet: usize, at: CellRef, input: &str) {
@@ -754,6 +837,12 @@ impl SheetsView {
             (Value::Empty, Some(f))
         } else if trimmed.is_empty() {
             (Value::Empty, None)
+        } else if let Some(runs) = self.edited_runs(sheet, at, input) {
+            let edited = Value::Rich(runs);
+            if self.sheets()[sheet].value(at) == &edited {
+                return;
+            }
+            (edited, None)
         } else if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             (Value::Bool(trimmed.eq_ignore_ascii_case("true")), None)
         } else if let Some((n, fmt)) = office_core::formats::typed::parse(trimmed, system) {
@@ -872,7 +961,18 @@ impl SheetsView {
     pub(super) fn format_steps(&mut self, sheet: usize, range: Range, cells: &[CellRef], p: &FormatPatch) -> Option<CStep> {
         let mut style_map: HashMap<u32, Option<u32>> = HashMap::new();
         let no_borders = p.borders.is_none();
+        let font = p.font.is_some() || p.size.is_some() || p.color.is_some() || [p.bold, p.italic, p.underline, p.strike] != [None; 4];
         self.cell_changes(sheet, cells, |v, at| {
+            // Formatting inside the cell would hide a change to the whole of it.
+            if font {
+                let cell = crate::sheet_mut(&mut v.doc, sheet)
+                    .and_then(|s| s.rows.binary_search_by_key(&at.row, |r| r.index).ok().map(|i| &mut s.rows[i]));
+                let cell = cell.and_then(|r| r.cells.binary_search_by_key(&at.col, |c| c.col).ok().map(|i| &mut r.cells[i]));
+                if let Some(value @ Value::Rich(_)) = cell.map(|c| &mut c.value) {
+                    let Value::Rich(runs) = &*value else { unreachable!() };
+                    *value = Value::Rich(super::rich::format(runs, p));
+                }
+            }
             let old_style = crate::sheet(&v.doc, sheet).map_or(0, |s| super::lines::style_at(s, at));
             if no_borders {
                 if let Some(&new_style) = style_map.get(&old_style) {
@@ -900,7 +1000,8 @@ impl SheetsView {
         let before_origin = s.origin.clone();
         let size = s.size;
         let before_sel = self.sel;
-        crate::set_column_width(&mut self.doc, sheet, col, px.map(|p| ((p - 5.0) / 7.0).max(0.0)));
+        let unit = crate::widths::CharWidth::of(&self.doc);
+        crate::set_column_width(&mut self.doc, sheet, col, px.map(|p| unit.chars(p)));
         let Some(s) = self.sheets().get(sheet) else { return };
         let after_origin = s.origin.clone();
         if before_origin.id() == after_origin.id() || before_origin.get() == after_origin.get() {
@@ -1614,6 +1715,11 @@ struct CalcPlan {
     changed_cells: Vec<crate::CellKey>,
 }
 
+/// A change's steps without the results that came of it, which each copy works out for itself.
+fn shareable(steps: &[CStep]) -> impl DoubleEndedIterator<Item = &CStep> {
+    steps.iter().filter(|s| !matches!(s, CStep::Results(_)))
+}
+
 /// Whether a recorded step can change what a formula comes to: a cell's value or formula (a
 /// cell's origin can carry the markup of a shared formula the `formula` field doesn't hold), a
 /// sheet's name or tables, or the sheets, defined names and imported parts the formulas read.
@@ -1655,6 +1761,7 @@ fn step_changes_values(step: &CStep) -> bool {
         | CStep::Merges { .. }
         | CStep::MoveSheet { .. }
         | CStep::HideSheet { .. }
+        | CStep::Results(_)
         | CStep::Charts { .. } => false,
     }
 }
@@ -1921,22 +2028,13 @@ pub(super) fn rename_sheet_references(sheet_index: usize, sheet: &mut Sheet, ren
     if !changed_cells.is_empty() {
         steps.push(CStep::Cells { sheet: sheet_index, cells: changed_cells });
     }
-    let charts_need_rename = sheet.charts.iter().any(|chart| {
-        chart.series.iter().any(|series| {
-            [series.name_ref.as_deref(), series.categories.as_deref(), Some(series.values.as_str())]
-                .into_iter()
-                .flatten()
-                .any(|f| rename.formula(f).is_some())
-        })
-    });
+    let charts_need_rename = sheet.charts.iter().any(|chart| chart.refs().any(|f| rename.formula(f).is_some()));
     if charts_need_rename {
         let before = sheet.charts.clone();
         for chart in &mut sheet.charts {
-            for series in &mut chart.series {
-                for formula in [series.name_ref.as_mut(), series.categories.as_mut(), Some(&mut series.values)].into_iter().flatten() {
-                    if let Some(next) = rename.formula(formula) {
-                        *formula = next;
-                    }
+            for formula in chart.refs_mut() {
+                if let Some(next) = rename.formula(formula) {
+                    *formula = next;
                 }
             }
         }
@@ -2026,14 +2124,7 @@ pub(super) fn cell_references_sheet(cell: &SheetCell, sheet_name: &str) -> bool 
 }
 
 pub(super) fn charts_reference_sheet(charts: &[office_core::model::Chart], sheet_name: &str) -> bool {
-    charts.iter().any(|chart| {
-        chart.series.iter().any(|series| {
-            [series.name_ref.as_deref(), series.categories.as_deref(), Some(series.values.as_str())]
-                .into_iter()
-                .flatten()
-                .any(|f| formula_references_sheet(f, sheet_name))
-        })
-    })
+    charts.iter().any(|chart| chart.refs().any(|f| formula_references_sheet(f, sheet_name)))
 }
 
 pub(super) fn sheet_origin_references_sheet(origin: &Origin, sheet_name: &str) -> bool {
