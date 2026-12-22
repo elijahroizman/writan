@@ -4,7 +4,7 @@
 
 use super::chart::{group_kind, val};
 use crate::drawing::{Color, Fill, Line};
-use crate::model::{AxisLook, ChartGrouping, ChartKind, ChartLook, GroupLook, Ink, SeriesLook};
+use crate::model::{AxisLook, ChartGrouping, ChartKind, ChartLook, GroupLook, Ink, LabelLook, SeriesLook};
 use crate::xml::{ns, Element};
 
 pub(super) fn read_look(root: &Element) -> Option<ChartLook> {
@@ -107,7 +107,30 @@ fn read_axis(ax: &Element) -> AxisLook {
         reversed: scaling.is_some_and(|s| val(s, "orientation") == Some("maxMin")),
         hidden: on(ax, "delete") || val(ax, "tickLblPos") == Some("none"),
         far: matches!(val(ax, "axPos"), Some("r" | "t")),
+        format: format_code(ax),
     }
+}
+
+/// A `numFmt` that says more than General. One linked to the cells holds a copy of their format.
+fn format_code(el: &Element) -> Option<String> {
+    el.child(ns::C, "numFmt")?.attr("formatCode").filter(|f| !f.is_empty() && !f.eq_ignore_ascii_case("general")).map(str::to_string)
+}
+
+fn read_label(el: &Element) -> Option<LabelLook> {
+    if on(el, "delete") {
+        return None;
+    }
+    let linked = el.child(ns::C, "numFmt").and_then(|f| f.attr("sourceLinked")).and_then(crate::units::parse_bool) == Some(true);
+    let label = LabelLook {
+        series: on(el, "showSerName"),
+        category: on(el, "showCatName"),
+        value: on(el, "showVal"),
+        percent: on(el, "showPercent"),
+        text: el.path(ns::C, &["tx", "rich"]).map(Element::text).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+        format: format_code(el).filter(|_| !linked),
+        place: val(el, "dLblPos").map(str::to_string),
+    };
+    label.says_something().then_some(label)
 }
 
 fn read_series_look(s: &Element, g: &Element, kind: ChartKind, group: usize) -> SeriesLook {
@@ -117,6 +140,7 @@ fn read_series_look(s: &Element, g: &Element, kind: ChartKind, group: usize) -> 
     let symbol = marker.and_then(|m| val(m, "symbol"));
     let styled = |on: &[&str]| val(g, "scatterStyle").is_none_or(|v| on.contains(&v));
     let scatter = kind == ChartKind::Scatter;
+    let labels = s.child(ns::C, "dLbls").or_else(|| g.child(ns::C, "dLbls"));
     SeriesLook {
         group,
         index: val(s, "idx").and_then(|v| v.parse().ok()).unwrap_or(0),
@@ -145,6 +169,12 @@ fn read_series_look(s: &Element, g: &Element, kind: ChartKind, group: usize) -> 
                 let i = val(p, "idx")?.parse().ok()?;
                 Some((i, ink(p.child(ns::C, "spPr").and_then(Fill::in_children))?))
             })
+            .collect(),
+        label: labels.and_then(read_label),
+        own_labels: labels
+            .into_iter()
+            .flat_map(|l| l.children_named(ns::C, "dLbl"))
+            .filter_map(|l| Some((val(l, "idx")?.parse().ok()?, read_label(l))))
             .collect(),
     }
 }
