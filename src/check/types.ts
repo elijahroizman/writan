@@ -15,6 +15,8 @@ export type ProblemKind =
   | 'empty-heading'
   | 'number-as-text'
   | 'broken-reference'
+  | 'title-style'
+  | 'covered-cells'
 
 /** Where a problem is, to select it. */
 export type Place =

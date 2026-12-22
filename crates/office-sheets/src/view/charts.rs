@@ -211,6 +211,73 @@ impl SheetsView {
             .collect()
     }
 
+    /// The cells with something in them under a box in grid pixels, as the smallest range that
+    /// holds them all.
+    fn filled_under(&self, sheet: usize, (x, y, w, h): (f64, f64, f64, f64)) -> Option<Range> {
+        let (grid, s) = (self.grids.get(&sheet)?, self.sheets().get(sheet)?);
+        // A cell a chart's edge only touches isn't under it.
+        const EDGE: f64 = 2.0;
+        let (c0, r0) = (grid.col_at(x + EDGE), grid.row_at(y + EDGE));
+        let (c1, r1) = (grid.col_at((x + w - EDGE).max(x)), grid.row_at((y + h - EDGE).max(y)));
+        let from = s.rows.partition_point(|r| r.index < r0);
+        let mut found: Option<Range> = None;
+        for row in s.rows[from..].iter().take_while(|r| r.index <= r1) {
+            for c in row.cells.iter().filter(|c| (c0..=c1).contains(&c.col)) {
+                // Rows and columns that are hidden have nothing to cover.
+                if (c.value.is_empty() && !crate::cell_has_formula(c)) || grid.height(row.index) == 0.0 || grid.width(c.col) == 0.0 {
+                    continue;
+                }
+                let at = CellRef::new(row.index, c.col);
+                let r = found.get_or_insert(Range { start: at, end: at });
+                r.start = CellRef::new(r.start.row.min(at.row), r.start.col.min(at.col));
+                r.end = CellRef::new(r.end.row.max(at.row), r.end.col.max(at.col));
+            }
+        }
+        found
+    }
+
+    /// How far right of `x` a chart's box goes to have no filled cells under it and no chart but
+    /// `skip`, itself.
+    fn clear_x(&mut self, sheet: usize, (mut x, y, w, h): (f64, f64, f64, f64), skip: Option<usize>) -> f64 {
+        self.grid(sheet);
+        let grid = &self.grids[&sheet];
+        let Some(s) = self.sheets().get(sheet) else { return x };
+        let gap = grid.default_width.min(64.0) / 2.0;
+        let others: Vec<_> =
+            s.charts.iter().enumerate().filter(|(i, _)| Some(*i) != skip).map(|(_, c)| grid.chart_rect(&c.anchor)).collect();
+        let start = x;
+        // Each step passes a column or a chart; a sheet this full keeps the chart where it was.
+        for _ in 0..1000 {
+            let past = match self.filled_under(sheet, (x, y, w, h)) {
+                Some(r) => grid.x(r.end.col.saturating_add(1)),
+                None => match others.iter().find(|(ox, oy, ow, oh)| *ox < x + w && x < ox + ow && *oy < y + h && y < oy + oh) {
+                    Some((ox, _, ow, _)) => ox + ow,
+                    None => return x,
+                },
+            };
+            if past + gap <= x {
+                break;
+            }
+            x = past + gap;
+        }
+        start
+    }
+
+    /// The charts that cover cells with something in them, for the layout check: each one's index,
+    /// the cells, and how far right it would have to go to cover none.
+    pub fn covering_charts(&mut self, sheet: usize) -> Vec<(usize, String, f64)> {
+        self.grid(sheet);
+        let grid = &self.grids[&sheet];
+        let boxes: Vec<_> = self.sheets().get(sheet).into_iter().flat_map(|s| &s.charts).map(|c| grid.chart_rect(&c.anchor)).collect();
+        let mut out = Vec::new();
+        for (i, b) in boxes.into_iter().enumerate() {
+            let Some(cells) = self.filled_under(sheet, b) else { continue };
+            let cells = if cells.start == cells.end { cells.start.to_string() } else { cells.to_string() };
+            out.push((i, cells, self.clear_x(sheet, b, Some(i))));
+        }
+        out
+    }
+
     /// Makes a chart of the cells in `range` (or, for one cell, the block of filled cells around
     /// it), beside them. Returns its index, or none if there's nothing to plot.
     pub fn add_chart(&mut self, sheet: usize, range: Range, kind: ChartKind) -> Option<usize> {
@@ -222,6 +289,8 @@ impl SheetsView {
         let x = grid.x(range.end.col.saturating_add(1)) + grid.default_width.min(64.0) / 2.0;
         let y = grid.y(range.start.row) + grid.default_height.min(20.0) / 2.0;
         let (w, h) = (480.0, 288.0);
+        let x = self.clear_x(sheet, (x, y, w, h), None);
+        let grid = &self.grids[&sheet];
         let anchor = ChartAnchor { from: grid.point_at(x, y), to: Some(grid.point_at(x + w, y + h)), size: None };
         let legend = (series.len() > 1 || !kind.has_axes()).then_some(LegendPosition::Bottom);
         let chart = Chart { kind, grouping: ChartGrouping::Standard, title, legend, series, anchor, source: None, ..Default::default() };
