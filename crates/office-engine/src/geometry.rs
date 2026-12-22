@@ -7,8 +7,8 @@
 //! text rectangle, and `p` starts a path (w, h, fill, stroke, extrusionOk; `-` means
 //! an omitted size). Uppercase SVG command letters encode the DrawingML commands;
 //! `A` retains DrawingML's wR, hR, stAng, swAng rather than SVG arc operands.
-//! A `OnceLock` compiles it into indexed operands, so preset rendering allocates
-//! only the returned paths and their strings. Custom XML uses the same compiler.
+//! Each preset is compiled into indexed operands the first time it's drawn, so rendering it again
+//! allocates only the returned paths and their strings. Custom XML uses the same compiler.
 
 use std::{fmt::Write, sync::OnceLock};
 
@@ -50,9 +50,9 @@ pub struct Geometry {
 /// e.g. `("adj", "val 25000")`. Unknown presets, malformed overrides of known
 /// adjustments, and negative or non-finite dimensions return `None`.
 pub fn preset(name: &str, w: f64, h: f64, adjust: &[(String, String)]) -> Option<Geometry> {
-    let presets = definitions();
-    let index = presets.binary_search_by_key(&name, |(name, _)| *name).ok()?;
-    presets[index].1.evaluate(w, h, adjust)
+    let presets = presets();
+    let preset = &presets[presets.binary_search_by_key(&name, |p| p.name).ok()?];
+    preset.definition().evaluate(w, h, adjust)
 }
 
 /// Compile and evaluate an `a:custGeom`, including its adjustments and text box.
@@ -66,7 +66,7 @@ pub fn custom(cust_geom: &Element, w: f64, h: f64) -> Option<Geometry> {
 
 /// Every supported ECMA-376 preset name, in lexical order.
 pub fn preset_names() -> impl Iterator<Item = &'static str> {
-    definitions().iter().map(|(name, _)| *name)
+    presets().iter().map(|p| p.name)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -486,32 +486,44 @@ fn xml_points<const N: usize>(cmd: &Element, guides: &[Guide]) -> Option<[Operan
     Some(out)
 }
 
-fn definitions() -> &'static [(&'static str, Definition)] {
-    static DEFINITIONS: OnceLock<Vec<(&'static str, Definition)>> = OnceLock::new();
-    DEFINITIONS.get_or_init(|| parse_definitions(include_str!("geometry/presets.dat")))
+/// An entry of the table. Compiling them all takes longer than opening most documents.
+struct Preset {
+    name: &'static str,
+    source: &'static str,
+    compiled: OnceLock<Definition>,
+}
+
+impl Preset {
+    fn definition(&self) -> &Definition {
+        self.compiled.get_or_init(|| Definition::from_table(self.source).unwrap_or_else(|| panic!("invalid embedded preset {}", self.name)))
+    }
+}
+
+fn presets() -> &'static [Preset] {
+    static PRESETS: OnceLock<Vec<Preset>> = OnceLock::new();
+    PRESETS.get_or_init(|| read_table(include_str!("geometry/presets.dat")))
 }
 
 /// The table's entries by name. A checkout with CRLF line endings (Git's default on Windows)
 /// must still give `rect`, not `rect\r`.
-fn parse_definitions(table: &'static str) -> Vec<(&'static str, Definition)> {
-    let mut definitions: Vec<_> = table
+fn read_table(table: &'static str) -> Vec<Preset> {
+    let mut presets: Vec<_> = table
         .split('@')
         .skip(1)
         .map(|entry| {
             let (name, source) = entry.split_once('\n').expect("preset name");
-            let name = name.trim_end_matches('\r');
-            (name, Definition::from_table(source).unwrap_or_else(|| panic!("invalid embedded preset {name}")))
+            Preset { name: name.trim_end_matches('\r'), source, compiled: OnceLock::new() }
         })
         .collect();
-    definitions.sort_unstable_by_key(|(name, _)| *name);
-    definitions
+    presets.sort_unstable_by_key(|p| p.name);
+    presets
 }
 
 /// Every preset in a table in `presets.dat`'s format, evaluated at `w` by `h`: for checking that
 /// a table reads the same whatever its line endings. Not for drawing; use [`preset`].
 #[doc(hidden)]
 pub fn evaluate_table(table: &'static str, w: f64, h: f64) -> Vec<(&'static str, Option<Geometry>)> {
-    parse_definitions(table).into_iter().map(|(name, d)| (name, d.evaluate(w, h, &[]))).collect()
+    read_table(table).iter().map(|p| (p.name, p.definition().evaluate(w, h, &[]))).collect()
 }
 
 /// Append a rounded decimal without allocating a temporary string.

@@ -406,8 +406,8 @@ fn embedded_presets_include_rect() {
 #[test]
 fn presets_from_a_crlf_checkout_keep_their_names() {
     let crlf: &'static str = Box::leak(include_str!("presets.dat").replace('\n', "\r\n").into_boxed_str());
-    let definitions = parse_definitions(crlf);
-    assert_eq!(definitions.len(), parse_definitions(include_str!("presets.dat")).len());
-    assert!(definitions.iter().any(|(name, _)| *name == "rect"));
-    assert!(definitions.iter().all(|(name, _)| !name.ends_with('\r')));
+    let presets = read_table(crlf);
+    assert_eq!(presets.len(), read_table(include_str!("presets.dat")).len());
+    assert!(presets.iter().any(|p| p.name == "rect"));
+    assert!(presets.iter().all(|p| !p.name.ends_with('\r')));
 }
