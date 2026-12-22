@@ -11,12 +11,12 @@ use office_core::model::{Align, Block, Document, Inline, LineSpacing, Paragraph,
 use office_core::units::Emu;
 use office_core::xml::{ns, Element};
 use office_engine::flow::{self, BorderLine, Cache, CellLook, FlowLayout, Keep, Resolver, TableLook};
-use office_engine::para::{self, Ctx, Item, ItemKind, Label, ParaSpec, Spacing, StyleId, Tab};
+use office_engine::para::{self, Ctx, FrameSide, Item, ItemKind, Label, ParaFrame, ParaSpec, Spacing, StyleId, Tab};
 use office_engine::pos::{blocks_at, Path};
 use office_engine::style::TextStyle;
 use office_engine::{text, FxHashMap};
 
-use super::extras::{Border, Borders, Extras, TableLookStyle};
+use super::extras::{Border, Borders, Extras, ParaExtras, RunExtras, TableLookStyle};
 use crate::{list_of, word, StyleKind};
 
 pub fn emu_px(e: Emu) -> f64 {
@@ -155,6 +155,58 @@ impl<'a> WordResolver<'a> {
         ctx.styles.add(ctx.measure, s)
     }
 
+    /// [`Self::style`] with the shading and border the text has.
+    fn shaded_style(&self, ctx: &mut Ctx, props: &RunProps, link: bool, run: &RunExtras) -> StyleId {
+        let id = self.style(ctx, props, link);
+        let shading = run.shading.as_ref().and_then(Option::as_ref).filter(|_| props.highlight.is_none());
+        let frame = run.border.as_ref().and_then(border_line);
+        if shading.is_none() && frame.is_none() {
+            return id;
+        }
+        let mut s = ctx.styles.get(id).clone();
+        if let Some(c) = shading {
+            s.highlight = Some(paint_color(self.theme(), c));
+        }
+        s.frame = frame.map(Box::new);
+        ctx.styles.add(ctx.measure, s)
+    }
+
+    /// The shading and borders of the paragraph at `path`, if it has any. Paragraphs next to each
+    /// other with the same borders and indents are in one box, as in Word.
+    fn para_frame(&self, path: &Path, p: &Paragraph, extras: &ParaExtras) -> Option<Box<ParaFrame>> {
+        let line = |i: usize| extras.borders[i].as_ref().and_then(|b| Some(FrameSide { line: border_line(&b.line)?, space: b.space }));
+        let fill = extras.shading.as_ref().and_then(Option::as_ref).map(|c| paint_color(self.theme(), c).css());
+        let mut sides = [line(0), line(1), line(2), line(3)];
+        let between = line(4);
+        let bare = between.is_none() && sides.iter().all(Option::is_none);
+        if fill.is_none() && bare {
+            return None;
+        }
+        let indents = |p: &Paragraph| {
+            let r = word(self.doc).map_or_else(|| p.props.clone(), |w| w.styles.resolve_para(&p.props));
+            let px = |e: Option<Emu>| e.map_or(0, |e| e.0);
+            // Where the box starts: a hanging first line is inside it.
+            (px(r.indent_start) + px(r.indent_first_line).min(0), px(r.indent_end))
+        };
+        // Whether the neighbor is in this paragraph's box, and shaded the same.
+        let joins = |delta: i64| -> Option<bool> {
+            let q = self.sibling(path, delta)?;
+            let other = self.extras.para(self.para_style_id(q).as_deref(), q.origin.get().and_then(|o| o.child(ns::W, "pPr")));
+            let shaded = fill.is_some() && other.shading == extras.shading;
+            (other.borders == extras.borders && indents(q) == indents(p) && (shaded || !bare)).then_some(shaded)
+        };
+        let next = joins(1);
+        let joins_previous = joins(-1).is_some();
+        let closing = sides[2].as_ref().filter(|_| sides[0].is_some()).map(|s| s.line.clone());
+        if joins_previous {
+            sides[0] = between;
+        }
+        if next.is_some() {
+            sides[2] = None;
+        }
+        Some(Box::new(ParaFrame { fill, sides, joins_next: next.is_some(), joins_previous, fills_gap: next == Some(true), closing }))
+    }
+
     /// The run formatting text has in this paragraph, styles and table style included.
     fn run_props_with(&self, p: &Paragraph, direct: &RunProps, cell_override: Option<&(Option<bool>, Option<Color>)>) -> RunProps {
         let mut r = match word(self.doc) {
@@ -226,6 +278,15 @@ impl<'a> WordResolver<'a> {
     fn para_style_id(&self, p: &Paragraph) -> Option<String> {
         p.props.style.clone().or_else(|| word(self.doc)?.styles.default_of(StyleKind::Paragraph).map(|s| s.id.clone()))
     }
+}
+
+/// A paragraph's or text's border as it's drawn, unless it's set to none. Word gives each line of
+/// a double border the width the file names.
+fn border_line(b: &Border) -> Option<BorderLine> {
+    let style = b.style?;
+    let width = if style == "double" { b.width * 3.0 } else { b.width };
+    let color = b.color.as_ref().map_or_else(|| "#000000".into(), |c| format!("#{}", c.to_ascii_lowercase()));
+    Some(BorderLine { width, color, style })
 }
 
 /// Which conditional parts of a table style apply to a cell, from most to least specific, as
@@ -525,8 +586,9 @@ impl WordResolver<'_> {
         super::fingerprint::paragraph(&mut h, p);
         path.0.hash(&mut h);
         list_label(self.labels, self.label_prefix, path).hash(&mut h);
+        let indents = |q: &Paragraph| [q.props.indent_start, q.props.indent_end, q.props.indent_first_line].map(|e| e.map(|e| e.0));
         for delta in [-1, 1] {
-            self.sibling(path, delta).map(|q| (&q.props.style, q.origin.id())).hash(&mut h);
+            self.sibling(path, delta).map(|q| (&q.props.style, q.origin.id(), indents(q))).hash(&mut h);
         }
         self.fields.map(|f| (f.page, f.pages)).hash(&mut h);
         self.note.map(|(id, kind)| (id, kind, self.extras.note_label(kind, id))).hash(&mut h);
@@ -641,14 +703,15 @@ impl WordResolver<'_> {
             } else {
                 let empty = RunProps::default();
                 let props = self.run_props_with(p, &empty, None);
-                let style = self.style(ctx, &props, false);
+                let shade = self.extras.run(style_id.as_deref(), None, None);
+                let style = self.shaded_style(ctx, &props, false, &shade);
                 let cs = has_complex_override(&props)
                     .then(|| {
                         let complex = complex_props(&props);
                         if complex == props {
                             None
                         } else {
-                            Some(self.style(ctx, &complex, false))
+                            Some(self.shaded_style(ctx, &complex, false, &shade))
                         }
                     })
                     .flatten();
@@ -734,8 +797,10 @@ impl WordResolver<'_> {
                         items.push(Item { start, end, kind: ItemKind::Hidden });
                         continue;
                     }
+                    let rpr = r.origin.get().and_then(|o| o.child(ns::W, "rPr"));
+                    let plain = !rpr.is_some_and(|e| e.child(ns::W, "shd").is_some() || e.child(ns::W, "bdr").is_some());
                     if let (Some((style, cs, is_rtl)), true) =
-                        (base_default, r.props.is_empty() && r.link.is_none() && (self.specs.hide_markup || r.tracked.is_empty()))
+                        (base_default, plain && r.props.is_empty() && r.link.is_none() && (self.specs.hide_markup || r.tracked.is_empty()))
                     {
                         match cs {
                             None => split_text(&r.text, start, style, &mut items),
@@ -751,7 +816,8 @@ impl WordResolver<'_> {
                     if !self.specs.hide_markup {
                         self.mark_tracked(&mut props, &r.tracked);
                     }
-                    let style = self.style(ctx, &props, r.link.is_some());
+                    let shade = self.extras.run(style_id.as_deref(), r.props.style.as_deref(), rpr);
+                    let style = self.shaded_style(ctx, &props, r.link.is_some(), &shade);
                     if !has_complex_override(&props) {
                         split_text(&r.text, start, style, &mut items);
                     } else {
@@ -761,7 +827,7 @@ impl WordResolver<'_> {
                         } else {
                             // Word shows complex-script text (and all of a right-to-left run) in
                             // its own font, size, bold and italic.
-                            let cs = self.style(ctx, &complex, r.link.is_some());
+                            let cs = self.shaded_style(ctx, &complex, r.link.is_some(), &shade);
                             for (a, b, is_cs) in script_runs(&r.text, props.rtl == Some(true)) {
                                 split_text(&r.text[a..b], start + a as u32, if is_cs { cs } else { style }, &mut items);
                             }
@@ -953,6 +1019,7 @@ impl WordResolver<'_> {
             label,
             mark,
             line_gap: true,
+            frame: self.para_frame(path, p, &extras),
         };
         let keep = Keep {
             with_next: extras.keep_next.unwrap_or(false),

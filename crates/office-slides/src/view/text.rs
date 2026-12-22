@@ -541,6 +541,7 @@ fn para_spec(
         label,
         mark,
         line_gap: true,
+        frame: None,
     }
 }
 
