@@ -1092,7 +1092,7 @@ async function printSlides(engine: SlidesEngine) {
       {pages.map((p) => (
         <div key={p.id} className="print-page pptx-print-page">
           <div className="slide-preview" style={{ width, height: engine.height * scale }}>
-            <div className="slide-surface" style={{ width: engine.width, height: engine.height, zoom: scale }} dangerouslySetInnerHTML={{ __html: p.html }} data-revision={p.revision} />
+            <div className="slide-surface" style={{ width: engine.width, height: engine.height, transform: `scale(${scale})` }} dangerouslySetInnerHTML={{ __html: p.html }} data-revision={p.revision} />
           </div>
         </div>
       ))}
