@@ -120,6 +120,9 @@ export interface Share {
   internetError?: string | null
   /** For the host: shared with this computer's AI agents only, with no code yet (`openToAgents`). */
   private?: boolean
+  /** For the host: why the session isn't kept in a file any more, so that it can't go on after
+   * Writan quits. Nothing shows it yet, since none can (docs/internals/collaboration-todo.md). */
+  unkept?: 'full' | 'slow' | 'big' | 'failed'
 }
 
 /** Shared tabs, by tab id. */
