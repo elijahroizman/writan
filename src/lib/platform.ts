@@ -570,6 +570,23 @@ export async function onCloseRequested(shouldClose: () => Promise<boolean>): Pro
   })
 }
 
+/** Asks about a guest's copy of a document `host` shares, whose last changes haven't reached them.
+ * `refused`: among them what's typed in a cell that doesn't allow it, which no copy can have. */
+export async function askSaveCopy(name: string, host: string, refused: boolean): Promise<'save' | 'discard' | 'cancel'> {
+  const answer = await showDialog({
+    kind: 'warning',
+    title: `Your last changes to “${name}” haven’t reached ${host}`,
+    message: refused ? 'The cell you’re typing in doesn’t allow that value, so a copy won’t have it either. To keep it, cancel and change it first.' : 'If you go on, they won’t. Save a copy to keep them.',
+    buttons: [
+      { label: 'Don’t Save', value: 'discard', danger: true },
+      { label: 'Cancel', value: 'cancel' },
+      { label: 'Save a Copy…', value: 'save', primary: true },
+    ],
+    cancelValue: 'cancel',
+  })
+  return answer as 'save' | 'discard' | 'cancel'
+}
+
 /** “Do you want to save the changes…?”, asked before a document with unsaved changes closes. */
 export async function askSaveChanges(name: string): Promise<'save' | 'discard' | 'cancel'> {
   const answer = await showDialog({

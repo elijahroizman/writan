@@ -18,6 +18,13 @@ pub trait Step: Clone {
         false
     }
 
+    /// Takes in a later step that carries on in the same place, so the two go to the other copies
+    /// as one. A change someone else makes meanwhile must collide with the joined step only where
+    /// it would with this one.
+    fn follow(&mut self, _next: &Self) -> bool {
+        false
+    }
+
     /// Rough heap + inline memory footprint in bytes, used to enforce History's byte budget.
     fn approx_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
