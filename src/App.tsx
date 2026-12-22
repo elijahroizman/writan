@@ -33,7 +33,7 @@ import { engineKindOf, type EngineKind } from './engine/kind'
 import { blurNonModalOverlay } from './lib/editorFocus'
 import * as platform from './lib/platform'
 import { flushAutosave, holdAutosave, startAutosave } from './lib/autosave'
-import { isRemotePath, isServerPath, machineName, parseRemotePath, startRemote, useRemote } from './lib/remote'
+import { isRemotePath, isServerPath, startRemote, useRemote } from './lib/remote'
 import { useServersOn, watchForServers } from './state/servers'
 import { useAi } from './state/ai'
 import { installUpdateIfReady as installUpdate, openUpdatePanel, scheduleUpdateChecks as startUpdateChecks } from './state/update'
@@ -51,7 +51,7 @@ import { useTex } from './state/tex'
 import { syncMenu } from './state/shortcuts'
 import { listenForShortcuts } from './state/keyboard'
 import type { DocTab } from './state/workspace'
-import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, serverHooks, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
+import { collabHooks, getEditor, HOME_TAB_ID, persistSession, pruneRecents, restoreSession, SPLIT_KINDS, stripEntries, useWorkspace } from './state/workspace'
 import { preloadable } from './lib/preloadable'
 
 const CommandPalette = preloadable(() => import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette })))
@@ -679,8 +679,10 @@ async function confirmDiscardAll(): Promise<boolean> {
     }
     // Autosaved tabs just save; only the rest need asking about.
     await flushAutosave()
-    const kept = await keepForServers()
-    if (!(await review(useWorkspace.getState().tabs.filter((t) => !t.embeddedIn && !kept.includes(t.id)))) || !(await confirmKept(kept))) {
+    // Only a file on a server can be out of reach.
+    const servers = useWorkspace.getState().tabs.some((t) => t.dirty && isServerPath(t.path)) ? await import('./state/serverTabs') : null
+    const kept = (await servers?.keepForServers()) ?? []
+    if (!(await review(useWorkspace.getState().tabs.filter((t) => !t.embeddedIn && !kept.includes(t.id)))) || (servers && !(await servers.confirmKept(kept)))) {
       sessionFrozen = false
       return false
     }
@@ -696,28 +698,6 @@ async function confirmDiscardAll(): Promise<boolean> {
   } finally {
     if (!leaving) for (const go of resume) go()
   }
-}
-
-/**
- * The tabs whose edits a server doesn't have because it can't be reached, with those edits kept on
- * this computer for the next launch.
- */
-async function keepForServers(): Promise<string[]> {
-  const tabs = useWorkspace.getState().tabs.filter((t) => !t.embeddedIn && t.dirty && isServerPath(t.path) && (t.waiting || serverHooks.away(t.path)))
-  if (!tabs.length) return []
-  const missing = new Set(await (await loadRecovery()).keepUnsaved())
-  return tabs.map((t) => t.id).filter((id) => !missing.has(id))
-}
-
-/** Says that those edits stay on this computer. Returns false if the person would rather not quit. */
-async function confirmKept(kept: string[]): Promise<boolean> {
-  const tabs = useWorkspace.getState().tabs.filter((t) => t.dirty && kept.includes(t.id))
-  if (!tabs.length) return true
-  const servers = [...new Set(tabs.map((t) => machineName(parseRemotePath(t.path!)!.id)))]
-  return platform.confirmDialog(
-    `Your changes to ${tabs.length === 1 ? `“${tabs[0].title}”` : `${tabs.length} files`} are kept on this computer and come back when you open Writan again.`,
-    { title: `Quit before ${servers.length === 1 ? `${servers[0]} has` : 'your servers have'} your changes?`, okLabel: 'Quit' },
-  )
 }
 
 let sessionFrozen = false

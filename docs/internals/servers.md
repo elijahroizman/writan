@@ -76,7 +76,7 @@ After `ready`, standard input and output carry [yamux](https://github.com/hashic
 
 ## In the page
 
-`components/Servers.tsx`, `lib/servers.ts` and `state/serverTabs.ts` are loaded once someone has a server or adds one (`state/servers.ts`), so they cost nobody else anything at startup.
+What only servers need is loaded once someone has one, adds one, or has a file from one open (`state/servers.ts`), so it costs nobody else anything at startup: `components/Servers.tsx`, `lib/servers.ts`, `state/serverTabs.ts`, and crash recovery's part in `lib/serverEdits.ts` and `lib/serverHolds.ts`.
 
 ## Connection state
 

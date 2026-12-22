@@ -2,8 +2,7 @@ import { create } from 'zustand'
 import type { DocKind } from '../lib/kinds'
 import { KINDS, isKnownKind, kindFromPath, stripExtension } from '../lib/kinds'
 import * as platform from '../lib/platform'
-import { isOffline, isRemotePath, isServerPath, machineName, parseRemotePath } from '../lib/remote'
-import { isGone, unsavedApply, unsavedBase } from '../lib/unsaved'
+import { isOffline, isRemotePath, isServerPath } from '../lib/remote'
 import type { PluginInfo } from '../plugins/catalog'
 import { pluginForKind } from '../plugins/catalog'
 import { useFolder } from './folder'
@@ -222,65 +221,14 @@ export function wakeTab(tabId: string) {
 const pendingDeferredLoads = new Map<string, Promise<void>>()
 
 /** Edits kept of a server's file, for a tab that waits to have them put back. */
-const keptEdits = new Map<string, { path: string; base: string; delta?: Uint8Array; ops?: string[] }>()
-const pendingEdits = new Map<string, Promise<void>>()
+export const keptEdits = new Map<string, { path: string; base: string; delta?: Uint8Array; ops?: string[] }>()
 
-function setWaiting(tabId: string, waiting: WaitingFor) {
+export function setWaiting(tabId: string, waiting: WaitingFor) {
   useWorkspace.setState((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId && t.deferred ? { ...t, waiting } : t)) }))
 }
 
-/** Gets the version kept edits were made on from its server and puts them back on it. */
-function loadKeptEdits(tabId: string): Promise<void> {
-  const inflight = pendingEdits.get(tabId)
-  if (inflight) return inflight
-  const kept = keptEdits.get(tabId)
-  if (!kept) return Promise.resolve()
-  const job = (async () => {
-    try {
-      const { path, base, delta, ops } = kept
-      const bytes = delta ? await unsavedApply(path, base, delta) : await unsavedBase(path, base)
-      // Closed or discarded meanwhile.
-      if (keptEdits.get(tabId) !== kept) return
-      keptEdits.delete(tabId)
-      useWorkspace.setState((s) => ({
-        tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, bytes, recoveryOps: ops?.length ? ops : undefined, deferred: false, waiting: undefined, loadId: t.loadId + 1 } : t)),
-      }))
-    } catch (err) {
-      if (keptEdits.get(tabId) !== kept) return
-      serverHooks.failed(kept.path, err)
-      setWaiting(tabId, { state: isOffline(err) ? 'offline' : isGone(err) ? 'gone' : 'failed', edits: true, message: saveError(err) })
-    }
-  })().finally(() => pendingEdits.delete(tabId))
-  pendingEdits.set(tabId, job)
-  return job
-}
-
-/** Tries again to open a tab that waits for its server. */
-export async function retryWaiting(tabId: string): Promise<void> {
-  const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
-  if (!tab?.waiting) return
-  await (tab.waiting.edits ? loadKeptEdits(tabId) : ensureTabLoaded(tabId))
-}
-
-/**
- * Opens the file as it is on its server instead of with the edits that couldn't be put back.
- * They're deleted, or kept for the next launch to try again.
- */
-export function leaveKeptEdits(tabId: string, discard: boolean) {
-  const { tabs, activeId, split } = useWorkspace.getState()
-  if (!tabs.find((t) => t.id === tabId)?.waiting?.edits) return
-  keptEdits.delete(tabId)
-  if (!discard) recoveryHooks.keep(tabId)
-  disk.delete(tabId)
-  // A tab of its own, since kept edits are stored under this one's id.
-  const id = newId()
-  useWorkspace.setState({
-    tabs: tabs.map((t) => (t.id === tabId ? { ...t, id, dirty: false, recovered: false, waiting: undefined, deferred: true, loadId: t.loadId + 1 } : t)),
-    activeId: activeId === tabId ? id : activeId,
-    split: split && [split[0] === tabId ? id : split[0], split[1] === tabId ? id : split[1]],
-  })
-  if (activeId === tabId || split?.includes(tabId)) void ensureTabLoaded(id)
-}
+/** Puts the edits kept of a server's file back on the version they were made on. */
+const loadKeptEdits = async (tabId: string): Promise<void> => (await import('./serverTabs')).loadKeptEdits(tabId)
 
 /**
  * Reads a restored tab's file the first time anyone shows it. Inactive restored tabs therefore
@@ -351,6 +299,7 @@ const edits = new Map<string, number>()
 /** Bytes last read by a tab, or a digest of its last successful write. */
 type DiskState = { bytes: Uint8Array } | { digest: string }
 const disk = new Map<string, DiskState>()
+export const forgetDisk = (tabId: string) => void disk.delete(tabId)
 /** How each picture tab opened out of a document saves (`openPicture`). */
 const pictureWriters = new Map<string, (bytes: Uint8Array) => boolean>()
 const saves = new Map<string, Promise<void>>()
@@ -778,7 +727,7 @@ function loadThemeMode(): ThemeMode {
 }
 const initialThemeMode = loadThemeMode()
 
-const newId = () => Math.random().toString(36).slice(2, 10)
+export const newId = () => Math.random().toString(36).slice(2, 10)
 
 export const useWorkspace = create<WorkspaceState>((set, get) => {
   const activeDoc = (id?: string) => {
@@ -1328,7 +1277,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
     revert: async (id) => {
       const tab = activeDoc(id)
       if (!tab?.path) return
-      if (tab.waiting) return retryWaiting(tab.id)
+      if (tab.waiting) return (await import('./serverTabs')).retryWaiting(tab.id)
       // Loading other bytes ends the tab's sharing (session.ts, `attach`).
       const sharing = collabHooks.hosting(tab.id)
       if (tab.dirty || sharing) {
@@ -1365,7 +1314,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       // A guest whose changes haven't gone is asked, whatever autosave would say.
       const ask = guest ? !guestDone : !!get().tabs.find((t) => t.id === tab.id)?.dirty && !(await autosaveHooks.flush(tab.id))
       if (ask && !guest && isServerPath(tab.path) && (tab.waiting || serverHooks.away(tab.path))) {
-        if (!(await closeWithoutServer(tab.id))) return false
+        if (!(await (await import('./serverTabs')).closeWithoutServer(tab.id))) return false
       } else if (ask) {
         get().activate(tab.id)
         const resume = autosaveHooks.hold(tab.id)
@@ -1523,36 +1472,6 @@ if (typeof matchMedia !== 'undefined') {
     const { themeMode } = useWorkspace.getState()
     if (themeMode === 'system') useWorkspace.setState({ theme: systemTheme() })
   })
-}
-
-/** Asks about a tab whose edits its server doesn't have. Whether the tab can close. */
-async function closeWithoutServer(tabId: string): Promise<boolean> {
-  const { activate, tabs } = useWorkspace.getState()
-  activate(tabId)
-  const tab = tabs.find((t) => t.id === tabId)!
-  if (tab.waiting?.state === 'gone' || tab.waiting?.state === 'failed') {
-    const choice = await platform.askStrandedEdits(tab.title)
-    if (choice === 'keep') recoveryHooks.keep(tabId)
-    return choice !== 'cancel'
-  }
-  const editor = getEditor(tabId)
-  // The server may come back meanwhile, and what the person discards mustn't be saved then.
-  const resume = autosaveHooks.hold(tabId)
-  let close = false
-  try {
-    // Right after a launch it may not be loaded yet.
-    const { closeOnceSaved } = await import('./serverTabs')
-    const choice = await platform.askServerLacksEdits(tab.title, machineName(parseRemotePath(tab.path!)!.id), !!editor)
-    if (choice === 'wait') closeOnceSaved(tabId)
-    if (choice === 'copy') {
-      editor!.prepareSave?.()
-      close = await platform.saveBytesAs(platform.basename(tab.path!), await editor!.getBytes(), tab.path)
-    } else close = choice === 'discard'
-  } catch (err) {
-    await platform.showError(saveError(err), `Couldn’t save a copy of “${tab.title}”`)
-  }
-  if (!close) resume()
-  return close
 }
 
 /** Files whose plugin is off: offer to turn each plugin on. Resolves to the files that can open now. */

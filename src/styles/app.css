@@ -1986,19 +1986,6 @@ button.section-title:hover {
   font-size: 15px;
 }
 
-.waiting-detail {
-  font-size: 12px;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-
-.waiting-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-}
-
 .drop-overlay {
   position: fixed;
   inset: 0;
