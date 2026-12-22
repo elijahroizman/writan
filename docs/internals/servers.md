@@ -117,7 +117,7 @@ A command that fails because the server can't be reached rejects with `__WRITAN_
 
 Crash recovery (`src/lib/recovery.ts`) normally keeps a copy of the file as a base and the edits since. For a file on a server the base would be a copy of the file, so it keeps only:
 
-- the path, and the digest of the version the edits were made on, which the server `hold`s for this computer
+- the path, and the digest of the version the edits were made on, which the server `hold`s for this computer from when the file is opened until its tab closes and nothing is unsaved
 - the editor's own list of edits, for Word, Excel, PowerPoint and PDF
 - otherwise a delta (`delta.rs`): which stretches of the base to copy, and the new bytes between them. For an Office file it's made over the unpacked parts, since a small edit changes a whole compressed part.
 
@@ -141,7 +141,7 @@ Closing a tab with edits a server that can't be reached doesn't have asks: wait 
 - Access control lists and extended attributes aren't copied to the new file. The owner, group and mode are, as far as the account may.
 - Two programs saving within the same instant: the helper looks at the file again right before the rename, which leaves a gap of microseconds.
 - A server's files can't be searched by their content, as local ones can't.
-- **LaTeX.** TeX runs on this computer, so compiling a `.tex` file from a server puts its source, the PDF and TeX's own files in the app's cache folder (`tex/<tab>/`) until the tab closes.
+- **LaTeX.** TeX runs on this computer and reads files, so a `.tex` file on a server isn't compiled (`PluginEditor.tsx`). Its source can be edited.
 - A question to an agent (**Ask**) can go to its command line in a temporary file, deleted when the agent is done. It has the text the question is about.
 
 ## Testing
