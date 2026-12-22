@@ -1578,6 +1578,39 @@ try {
     })
     const mainThread = summarizeMainThread({ typing: await finishProbe(page) })
     console.log(JSON.stringify({ type, ...stats, mainThread, errors: logs, failures }, null, 2))
+  } else if (type === 'pptx-photos') {
+    // A deck of camera photos: what the thumbnails cost, and typing in a text box that grows.
+    const file = `${root}generated/photo-deck.pptx`
+    const tOpen = performance.now()
+    await open(page, file)
+    await page.waitForSelector('.view[data-active="true"] .sc-slide .slide-surface > *', { timeout: 60000 })
+    const firstPaintMs = performance.now() - tOpen
+    // Every picture in the thumbnails is there and decoded.
+    const picturesMs = await page.evaluate(async (from) => {
+      const pictures = () => [...document.querySelectorAll('.view[data-active="true"] .slide-item img')]
+      while (!pictures().length || !pictures().every((img) => img.src && img.complete)) await new Promise(requestAnimationFrame)
+      await Promise.all(pictures().map((img) => img.decode()))
+      return performance.timeOrigin + performance.now() - from
+    }, performance.timeOrigin + tOpen)
+    const stats = await page.evaluate(async () => {
+      const e = window.__slides
+      const box = e.elements.find((x) => x.type !== 'image' && x.text.length > 20)
+      const height = () => e.elements.find((x) => x.id === box.id).height
+      const from = height()
+      e.run({ cmd: 'beginEdit', id: Number(box.id), x: null, y: null })
+      e.run({ cmd: 'moveCaret', to: 'end', extend: false })
+      const times = []
+      for (const letter of ' more words that make the box grow as they are typed'.repeat(6)) {
+        const t = performance.now()
+        e.run({ cmd: 'insertText', text: letter })
+        times.push(performance.now() - t)
+        if (times.length % 10 === 0) await new Promise((r) => setTimeout(r, 0))
+      }
+      times.sort((a, b) => a - b)
+      return { medianKeyMs: times[times.length >> 1], p95KeyMs: times[Math.floor(times.length * 0.95)], grewPx: height() - from }
+    })
+    const mainThread = summarizeMainThread({ all: await finishProbe(page) })
+    console.log(JSON.stringify({ type, file, appMs, firstPaintMs, picturesMs, ...stats, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'pptx-navigation') {
     // Jump outside the mounted filmstrip. Timing setActive alone misses the frame when
     // the new canvas is ready but the sidebar is still showing an empty window.
