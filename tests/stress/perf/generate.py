@@ -93,9 +93,15 @@ with open(os.path.join(out, "large-document.docx"), "wb") as f:
 with open(os.path.join(out, "normal-document.docx"), "wb") as f:
     f.write(docx("".join(pages[: 6 * 8])))
 
-# The same normal-sized prose in two columns of text, as a newsletter has it.
-with open(os.path.join(out, "columns-document.docx"), "wb") as f:
-    f.write(docx("".join(pages[: 6 * 8]), '<w:sectPr><w:cols w:num="2" w:space="720"/></w:sectPr>'))
+# Normal-sized documents of the same prose in two columns of text, as a newsletter has it: columns
+# of one width, and of two. Without page breaks, so the text goes on from column to column.
+flowing = "".join(pages[: 12 * 8]).replace('<w:r><w:br w:type="page"/></w:r>', "")
+for name, cols in [
+    ("columns-document", '<w:cols w:num="2" w:space="720"/>'),
+    ("uneven-columns-document", '<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2546"/></w:cols>'),
+]:
+    with open(os.path.join(out, f"{name}.docx"), "wb") as f:
+        f.write(docx(flowing, f"<w:sectPr>{cols}</w:sectPr>"))
 
 # A normal-sized document with equations: the same 6 pages, with a display equation after every
 # few paragraphs and an inline one in others. Half are Word's own Office Math, half Writan's LaTeX

@@ -94,8 +94,9 @@ pub(crate) struct CachedEndnotes {
     pub(crate) first_page_slices: Vec<NoteSlice>,
     pub(crate) extra_pages: Vec<Vec<NoteSlice>>,
     pub(crate) first_extra_even: bool,
-    /// The column the first page added for them was in, and whether it was on the section's first page.
-    pub(crate) first_extra_slot: (usize, bool),
+    /// The next column after the text, whether it's on the section's first page, and the room that
+    /// page has when it's shared.
+    first_extra_slot: (usize, bool, Option<Join>),
 }
 
 /// Cached pagination state from the previous layout pass.
@@ -476,7 +477,7 @@ fn balances(view: &WordView, si: usize) -> bool {
 /// flow y to flow y, in a slot, with these lines and rows.
 type MakeColumn<'a> = dyn FnMut(&mut WordView, &mut dyn Measurer, f64, f64, Slot, &[Unit], Vec<NoteSlice>, &mut Vec<Page>) + 'a;
 
-/// Spreads the lines on section `si`'s last page over its columns as evenly as they go, keeping
+/// Spreads the lines on section `si`'s last page, after its last column break, over the columns left as evenly as they go, keeping
 /// lines together as pagination does: the shortest height they all fit in. Answers where the next
 /// column goes, when it changed them. Each column keeps its footnotes whole at its bottom; a page
 /// with notes going on from the page before, endnotes or repeated table rows is left as it is.
@@ -492,7 +493,8 @@ fn balance_last_page(
     checkpoints: &mut Vec<PageCheckpoint>,
     make: &mut MakeColumn,
 ) -> Option<Slot> {
-    let k0 = (sec_start..pages.len()).rev().find(|&k| pages[k].column == 0)?;
+    // What comes before a column break stays where it is.
+    let k0 = (sec_start..pages.len()).rev().find(|&k| pages[k].column == 0 || checkpoints[k - 1].ended_with_break_after)?;
     let on_page = &pages[k0..];
     let plain = |p: &Page| p.footnotes.iter().all(|n| n.top <= 0.0) && p.endnotes.is_empty() && p.repeat.is_none();
     if !on_page.iter().all(plain) || !checkpoints[k0..].iter().all(|c| c.is_body_page && c.carry_in.is_empty() && c.carry_out.is_empty()) {
@@ -526,11 +528,10 @@ fn balance_last_page(
         let mut starts = vec![0];
         let (mut first, mut top, mut i) = (0, units[0].top, 1);
         while i < units.len() {
-            let forced = units[i - 1].col_break;
-            if forced || units[i].bottom - top > h + 0.01 {
-                let cut = if forced { i } else { adjust(units, i, first) };
+            if units[i].bottom - top > h + 0.01 {
+                let cut = adjust(units, i, first);
                 starts.push(cut);
-                if starts.len() > ncols {
+                if slot.0 + starts.len() > ncols {
                     return None;
                 }
                 (first, top, i) = (cut, units[cut].top, cut + 1);
@@ -573,7 +574,7 @@ fn balance_last_page(
     for (c, &a) in starts.iter().enumerate() {
         let end = starts.get(c + 1).copied();
         let on = &units[a..end.unwrap_or(units.len())];
-        let at = (c, slot.1);
+        let at = (slot.0 + c, slot.1);
         let (top, bottom) = (units[a].top, end.map_or(flow_height.max(units[a].top), |b| units[b].top));
         let start_block_y = view.sections[si].flow.blocks[units[a].block].top_y();
         let notes = notes_of(a, end.unwrap_or(units.len())).0;
@@ -888,7 +889,8 @@ fn paginate_sections(
             };
 
         let join = join_of(view, si, &pages);
-        let same_join = Join::same(join, old_cache.joins.get(si).copied().flatten());
+        let old_join = old_cache.joins.get(si).copied().flatten();
+        let same_join = Join::same(join, old_join);
         joins.push(join);
         // The room it starts in, unless it turns out not to fit there.
         let under = std::cell::Cell::new(join);
@@ -948,6 +950,21 @@ fn paginate_sections(
             out
         };
 
+        // The body's height in a column on the section's page `n`: less on one it shares.
+        let height_on = |n: usize| under.get().filter(|_| n == 0).map_or(avail, |j| j.bottom - j.y);
+        // Where a note goes on when the next column is at `slot`: on the next page when what's
+        // left of a shared page is too short for a line of it.
+        let note_slot = |view: &mut WordView, host: &mut dyn Measurer, slot: Slot, (note, from): (usize, f64)| -> Slot {
+            let room = (height_on(slot.1) - NOTE_SEPARATOR).max(0.0);
+            let fits = |n: &super::CachedNote| n.cut(from, room).is_some_and(|cut| cut > from + 1e-6 || cut >= n.flow.height - 0.01);
+            let shared = slot.1 == 0 && under.get().is_some();
+            if shared && view.note_cached(host, note, note_w).is_some_and(|n| !fits(&n)) {
+                (0, 1)
+            } else {
+                slot
+            }
+        };
+
         let make_page = |view: &mut WordView,
                          host: &mut dyn Measurer,
                          top: f64,
@@ -962,7 +979,7 @@ fn paginate_sections(
             let header = pick(&stories[0], n == 0, number.is_multiple_of(2));
             let footer = pick(&stories[1], n == 0, number.is_multiple_of(2));
             let hh = view.story_height_cached(host, header, text_w);
-            let repeat = on_page.first().and_then(|first| repeated_rows(&view.sections[si].flow, first, avail));
+            let repeat = on_page.first().and_then(|first| repeated_rows(&view.sections[si].flow, first, height_on(n)));
             let repeat_h = repeat.map_or(0.0, |(_, height)| height);
             let own_y = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 }) + repeat_h;
             let body_y = joined.map_or(own_y, |j| j.y + repeat_h);
@@ -1014,6 +1031,9 @@ fn paginate_sections(
             index_in_section = pages.len() - sec_start_page;
             converged = true;
             need_endnotes = true;
+            if pages.get(sec_start_page).is_some_and(|p| !p.joins) {
+                under.set(None);
+            }
         }
 
         // Determine prefix reuse and suffix convergence parameters for partial edits in this section.
@@ -1057,6 +1077,10 @@ fn paginate_sections(
                     let last_kept_cp = &old_sec_cps[keep - 1];
                     let last_kept_page = &old_sec_pages[keep - 1];
                     index_in_section = keep;
+                    // It found no room under the section before.
+                    if !pages[sec_start_page].joins {
+                        under.set(None);
+                    }
                     slot = last_kept_cp.next;
                     resume_block = last_kept_cp.next_block;
                     resume_sub = last_kept_cp.next_sub;
@@ -1083,10 +1107,13 @@ fn paginate_sections(
         let mut fresh = true;
         // The body's height below the header rows the page repeats.
         let mut below = avail;
-        let mut repeat_h = 0.0;
 
         // Pre-compute the slice of body-page checkpoints in `old_sec_cps` for O(log P) convergence lookup.
         let old_body_len = old_sec_cps.iter().take_while(|cp| cp.is_body_page).count();
+        // Where the section's first page was shared, and its last page, whose columns were made
+        // level together: they're kept or made again as one.
+        let old_under = old_join.filter(|_| old_sec_pages.first().is_some_and(|p| p.joins));
+        let old_level = old_sec_cps.last().map(|cp| cp.slot.1).filter(|_| balances(view, si));
 
         while !converged && stream.ensure(i, view, si, &footnotes) {
             if fresh {
@@ -1105,7 +1132,10 @@ fn paginate_sections(
                                     let next_num = next_number(&pages, old_p.joins);
                                     let parity_ok = !has_even_hf || next_num.is_multiple_of(2) == old_p.number.is_multiple_of(2);
                                     // In the same column, on a page whose place in the section counts the same.
-                                    let same_slot = old_cp.slot.0 == slot.0 && (old_cp.slot.1 == 0) == (slot.1 == 0);
+                                    let same_slot = old_cp.slot.0 == slot.0
+                                        && (old_cp.slot.1 == 0) == (slot.1 == 0)
+                                        && (slot.1 > 0 || Join::same(under.get(), old_under))
+                                        && (slot.0 == 0 || old_level != Some(old_cp.slot.1));
                                     let pages_on = slot.1 as isize - old_cp.slot.1 as isize;
                                     let new_y = view.sections[si].flow.blocks[u0.block].top_y();
                                     let dy = new_y - old_cp.start_block_y;
@@ -1172,8 +1202,9 @@ fn paginate_sections(
                 fresh = false;
                 page_carry_in = carry.clone();
                 let u_h = stream.units[i].bottom - stream.units[i].top;
-                repeat_h = repeated_rows(&view.sections[si].flow, &stream.units[i], avail).map_or(0.0, |(_, height)| height);
-                below = avail - repeat_h;
+                let height = height_on(slot.1);
+                let repeat_h = repeated_rows(&view.sections[si].flow, &stream.units[i], height).map_or(0.0, |(_, height)| height);
+                below = height - repeat_h;
                 let room = below - u_h - NOTE_SEPARATOR;
                 slices.extend(place_notes(view, host, note_w, &mut carry, room, false));
                 carried = slices.len();
@@ -1193,7 +1224,6 @@ fn paginate_sections(
             let starts_page = i == first_unit;
             // On a page of its own, or in the room under the section before.
             let joined = under.get().filter(|_| slot.1 == 0);
-            let below = joined.map_or(below, |j| j.bottom - j.y - repeat_h);
 
             if !starts_page && u_line == 0 && u_page_break_before {
                 let start_u = &stream.units[first_unit];
@@ -1271,7 +1301,7 @@ fn paginate_sections(
                         max_block_read,
                         next_block,
                         next_sub,
-                        ended_with_break_after: u_break_after,
+                        ended_with_break_after: u_break_after || u_col_break,
                         start_block_y,
                         carry_in: std::mem::take(&mut page_carry_in),
                         carry_out: carry.clone(),
@@ -1294,6 +1324,14 @@ fn paginate_sections(
                     slices.clear();
                     carry.clear();
                     i = first_unit;
+                    (notes_h, carried, page_notes, fresh) = (0.0, 0, Vec::new(), true);
+                    continue;
+                }
+                if joined.is_some() && starts_page {
+                    // Nor does it fit in what's left of this column: it goes on to the next page.
+                    slot = (0, 1);
+                    slices.clear();
+                    carry = std::mem::take(&mut page_carry_in);
                     (notes_h, carried, page_notes, fresh) = (0.0, 0, Vec::new(), true);
                     continue;
                 }
@@ -1437,7 +1475,8 @@ fn paginate_sections(
             // Footnotes still continuing after the section's last line get pages of their own.
             while !carry.is_empty() {
                 let c_in = carry.clone();
-                let on_page = place_notes(view, host, note_w, &mut carry, avail - NOTE_SEPARATOR, true);
+                slot = note_slot(view, host, slot, carry[0]);
+                let on_page = place_notes(view, host, note_w, &mut carry, height_on(slot.1) - NOTE_SEPARATOR, true);
                 make_page(view, host, flow_height, flow_height, slot, &[], on_page, &mut pages);
                 let next = next_slot(slot, ncols, false);
                 checkpoints.push(non_body_checkpoint(total_blocks, c_in, carry.clone(), slot, next));
@@ -1458,11 +1497,12 @@ fn paginate_sections(
                 })
                 .max(0.0);
             let next_extra_even = next_number(&pages, false).is_multiple_of(2);
+            let first_extra_slot = (slot.0, slot.1 == 0, under.get().filter(|_| slot.1 == 0));
             let can_reuse_slices = old_cache.endnotes.as_ref().is_some_and(|ce| {
                 ce.order == endnotes
                     && ce.text_w_bits == note_w.to_bits()
                     && (ce.extra_pages.is_empty() || !has_even_hf || ce.first_extra_even == next_extra_even)
-                    && (ce.extra_pages.is_empty() || ce.first_extra_slot == (slot.0, slot.1 == 0))
+                    && (ce.extra_pages.is_empty() || ce.first_extra_slot == first_extra_slot)
                     && ((ce.first_room - first_room).abs() < 1e-4
                         || (ce.first_page_slices.is_empty()
                             && (first_room <= ce.first_room + 1e-4
@@ -1478,6 +1518,7 @@ fn paginate_sections(
                     p.endnotes = ce.first_page_slices.clone();
                 }
                 for extra_slices in &ce.extra_pages {
+                    slot = extra_slices.first().map_or(slot, |s| note_slot(view, host, slot, (s.note, s.top)));
                     make_page(view, host, flow_height, flow_height, slot, &[], Vec::new(), &mut pages);
                     if let Some(p) = pages.last_mut() {
                         p.endnotes_y = p.body_y + NOTE_SEPARATOR;
@@ -1494,7 +1535,6 @@ fn paginate_sections(
                 }
             } else {
                 let mut y = y0;
-                let first_extra_slot = (slot.0, slot.1 == 0);
                 let mut pending: Vec<(usize, f64)> = endnotes.iter().map(|&n| (n, 0.0)).collect();
                 let mut fresh_en = false;
                 let mut first_page_slices = Vec::new();
@@ -1518,6 +1558,7 @@ fn paginate_sections(
                     if pending.is_empty() {
                         break;
                     }
+                    slot = note_slot(view, host, slot, pending[0]);
                     make_page(view, host, flow_height, flow_height, slot, &[], Vec::new(), &mut pages);
                     let next = next_slot(slot, ncols, false);
                     checkpoints.push(endnote_checkpoint(total_blocks, slot, next));

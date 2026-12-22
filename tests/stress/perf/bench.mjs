@@ -532,8 +532,10 @@ try {
     const { mainThread, ...rest } = stats
     console.log(JSON.stringify({ type, file, appMs, ...rest, mainThread: summarizeMainThread({ typing: mainThread }), errors: logs, failures }, null, 2))
   } else if (type === 'docx-columns') {
-    // A normal-sized document in two columns of text: opening it, typing at the top of the first
-    // column and of a second one, and moving the caret up and down across where one column ends.
+    // A normal-sized document in two columns of text, of one width or two: opening it, typing at
+    // the top of the first column and of a second one, and moving the caret up and down across
+    // where one column ends. `caretX` is where the click went: right of 420 is the
+    // second column.
     const file = target ?? `${root}generated/columns-document.docx`
     await resetProbe(page)
     await watchWordPaint(page)
@@ -562,8 +564,9 @@ try {
       e.run({ cmd: 'move', to: 'docStart', extend: false })
       const first = await typing()
       // The second column of the second page, a little below its top (A4, one-inch margins).
-      e.run({ cmd: 'click', page: 1, x: 440, y: 130, extend: false, count: 1 })
+      e.run({ cmd: 'click', page: 1, x: 560, y: 130, extend: false, count: 1 })
       const caret = JSON.parse(e.doc.selection()).focus[0].join('.')
+      const caretX = Math.round(e.overlay.caret?.[1] ?? -1)
       const second = await typing()
       const movesPhase = await probe.measure(async () => {
         const runs = []
@@ -579,6 +582,7 @@ try {
       return {
         pages: e.state.page.total,
         caret,
+        caretX,
         firstColumnKeyMs: median(first.result),
         secondColumnKeyMs: median(second.result),
         keyP95Ms: [...first.result, ...second.result].sort((a, b) => a - b)[57],

@@ -225,6 +225,16 @@ impl Page {
         row.filter(|p| x >= p.body_x - 0.01).last().unwrap_or(first)
     }
 
+    /// The left edge of the column of text at `x`: the last that starts before it, or the first.
+    fn column_at(&self, x: f64) -> f64 {
+        let column = self.parts().map(|q| q.body_x).filter(|&left| x >= left - 0.01).fold(f64::NEG_INFINITY, f64::max);
+        if column.is_finite() {
+            column
+        } else {
+            self.parts().map(|q| q.body_x).fold(f64::INFINITY, f64::min)
+        }
+    }
+
     /// The bottom of the body's lowest line on the page.
     fn body_bottom(&self) -> f64 {
         self.parts().map(|p| p.body_y + (p.bottom - p.top).max(0.0)).fold(self.body_y, f64::max)
@@ -1857,6 +1867,9 @@ impl WordView {
     /// Draws the lines between columns of text (`w:sep`): in the middle of the space between two
     /// columns, as tall as the longest column of that section on the page.
     fn paint_column_lines(&self, p: &Page, out: &mut Vec<Item>) {
+        if p.more.is_empty() {
+            return;
+        }
         let parts: Vec<PagePart> = p.parts().collect();
         for (i, part) in parts.iter().enumerate() {
             let section = &self.sections[part.section].section;
@@ -2144,8 +2157,7 @@ impl WordView {
     pub fn note_at(&self, page: usize, x: f64, y: f64) -> Option<usize> {
         let p = self.pages.get(page)?;
         // Beside a note is still its column, but a column next to it isn't.
-        let column = p.parts().map(|q| q.body_x).filter(|&left| x >= left - 0.01).fold(f64::NEG_INFINITY, f64::max);
-        let column = if column.is_finite() { column } else { p.parts().map(|q| q.body_x).fold(f64::INFINITY, f64::min) };
+        let column = p.column_at(x);
         note_places(p)
             .into_iter()
             .filter(|n| y >= n.y + n.slice.top && y < n.y + n.slice.bottom)
@@ -2274,7 +2286,9 @@ impl WordView {
                 hit_flow(&mut ctx, &sections[p.section].flow, fx, fy)
             }
             StoryId::Note(note) => {
-                let n = note_places(&p).into_iter().find(|n| n.slice.note == note)?;
+                // Going on from one column to the next, it's on the page twice.
+                let off = |n: &NotePlace| (n.x - p.column_at(x)).abs();
+                let n = note_places(&p).into_iter().filter(|n| n.slice.note == note).min_by(|a, b| off(a).total_cmp(&off(b)))?;
                 let cached = self.note_cached(host, note, n.width)?;
                 let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
                 hit_flow(&mut ctx, &cached.flow, x - n.x, (y - n.y).clamp(n.slice.top, (n.slice.bottom - 0.01).max(n.slice.top)))
@@ -3045,6 +3059,9 @@ pub(crate) struct NoteStack {
 /// sections sharing a column one under another, above the bottom of the text area; endnotes
 /// follow the text they end.
 pub(crate) fn note_stacks(p: &Page) -> Vec<NoteStack> {
+    if p.footnotes.is_empty() && p.endnotes.is_empty() {
+        return Vec::new();
+    }
     let parts: Vec<PagePart> = p.parts().collect();
     let range = |r: (u32, u32), list: &[NoteSlice]| list.get(r.0 as usize..r.1 as usize).unwrap_or(&[]).to_vec();
     let mut out = Vec::new();
@@ -3057,6 +3074,11 @@ pub(crate) fn note_stacks(p: &Page) -> Vec<NoteStack> {
         let mut notes = Vec::new();
         let (mut bottom, mut last) = (f64::NEG_INFINITY, parts[i]);
         for (j, q) in parts.iter().enumerate().skip(i) {
+            // Notes of another width in between: the ones after them go above, on their own.
+            let across = q.body_x < parts[i].body_x + parts[i].notes_w && parts[i].body_x < q.body_x + q.notes_w;
+            if !same(q) && across && q.footnotes.0 < q.footnotes.1 {
+                break;
+            }
             if !done[j] && same(q) {
                 done[j] = true;
                 notes.extend(range(q.footnotes, &p.footnotes));
