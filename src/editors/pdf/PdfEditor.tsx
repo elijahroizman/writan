@@ -395,6 +395,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           `Writan has no font for “${some.slice(0, 12).join('')}${some.length > 12 ? '…' : ''}”`,
         )
       }
+      engine.onFonts = () => storeRef.current?.redraw()
       s = new DocStore(engine)
       storeRef.current = s
       void openWith('')

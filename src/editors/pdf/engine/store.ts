@@ -257,6 +257,14 @@ export class DocStore {
     for (const key of this.thumbListeners.keys()) this.emitThumb(key)
   }
 
+  /** Draw every page again: the same document, with fonts it was missing. */
+  redraw() {
+    for (const { key } of this.pages) this.revs.set(key, this.rev(key) + 1)
+    for (const key of this.keyListeners.keys()) this.emitKey(key)
+    for (const key of this.thumbListeners.keys()) this.emitThumb(key)
+    this.emitRev()
+  }
+
   rev(key: number) {
     return this.revs.get(key) ?? 0
   }

@@ -344,6 +344,12 @@ export async function loadFontsForOcrLayers(layers: ReadonlyArray<{ words: Reado
 
 export type FontVariantName = 'regular' | 'bold' | 'italic' | 'bold-italic'
 
+/** A bundled font as it's stored, WOFF2. */
+export const bundledFont = (key: string): Promise<Uint8Array> => fetchFont(key)
+
+/** The computer's regular face of `family`, or null. */
+export const installedFont = (family: string): Promise<Uint8Array | null> => systemFont(family, 'regular')
+
 /** Whether the computer has `family`, in this variant or at least the regular one. */
 export async function hasInstalledFont(family: string, variant: FontVariantName): Promise<boolean> {
   return !!((await systemFont(family, variant)) ?? (variant === 'regular' ? null : await systemFont(family, 'regular')))

@@ -2,7 +2,7 @@
 // hands all of its memory back; the compiled WebAssembly module is shared between them.
 
 import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url'
-import type { Api, Bitmap, Boot, Method, OpenResult, Request, Response, UndrawnText } from './protocol'
+import type { Api, Bitmap, Boot, FontWant, Method, OpenResult, Request, Response, UndrawnText } from './protocol'
 import { Priority } from './protocol'
 
 export { Priority }
@@ -64,6 +64,11 @@ export class PdfEngine {
   /** Called once for letters someone typed that no font has, so the PDF can't show them. */
   onMissingLetters: ((letters: string) => void) | null = null
   private told = new Set<string>()
+  /** Called when a font came for text the pages were drawn without, so they can be drawn again. */
+  onFonts: (() => void) | null = null
+  /** The scripts a font was looked for already, and the search in progress. */
+  private looked = new Set<number>()
+  private looking = Promise.resolve()
   /**
    * Settles once the text of the edits so far is drawn, which can take a font from the computer.
    * The edits themselves are in by then, so they're recorded first and only drawing waits for this.
@@ -101,6 +106,7 @@ export class PdfEngine {
     workerStopped()
     for (const p of this.pending.values()) p.reject(new Cancelled())
     this.pending.clear()
+    this.looked.clear()
     this.suspended = { bytes, password, onResume }
   }
 
@@ -156,6 +162,7 @@ export class PdfEngine {
   private onResponse(res: Response) {
     const p = this.pending.get(res.id)
     this.pending.delete(res.id)
+    if (res.wantsFonts) this.findFonts(res.wantsFonts)
     if (!p) {
       // Cancelled after the worker had started: free any bitmap it sent.
       discardBitmap(res.result as Bitmap | undefined)
@@ -174,6 +181,25 @@ export class PdfEngine {
       }
       p.resolve(res.result)
     }
+  }
+
+  /** Get the worker the fonts it asked for. One search at a time, so none is found twice. */
+  private findFonts(wants: FontWant[]) {
+    if (!this.onFonts) return
+    const { worker } = this
+    this.looking = this.looking.then(async () => {
+      try {
+        if (this.worker !== worker) return
+        const charsets = [...new Set(wants.map((w) => w.charset))].filter((c) => !this.looked.has(c))
+        for (const c of charsets) this.looked.add(c)
+        const found = charsets.length ? await (await import('./missingFonts')).findPageFonts(charsets) : []
+        // A worker that has stopped takes its fonts with it. The next one asks again.
+        if (this.worker !== worker) return
+        if (await this.call('useFonts', [found, wants])) this.onFonts?.()
+      } catch (err) {
+        if (!isCancelled(err)) console.warn('No fonts for this PDF', err)
+      }
+    })
   }
 
   /** Draw what edits wrote. It stays written even when it can't be drawn. */
