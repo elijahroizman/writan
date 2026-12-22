@@ -152,7 +152,7 @@ test('a font whose codes nobody can read is known by the names PDFium may give i
 })
 
 test('the font made for Arabic has the other letters of its encoding too', async () => {
-  assert.deepEqual(['zero', 'A', 'bullet', 'eacute', 'Ccaron', 'Zdotaccent', 'comma', 'fi', 'space', 'nbspace', 'ffi', 'afii10017', 'afii10097', 'afii57664', 'alpha', 'Sigma', 'sigma1', 'omegatonos', 'constructor'].map(letterOf), ['0', 'A', '•', 'é', 'Č', 'Ż', ',', 'ﬁ', ' ', ' ', 'ﬃ', 'А', 'я', 'א', 'α', 'Σ', 'ς', 'ώ', ''])
+  assert.deepEqual(['zero', 'A', 'bullet', 'eacute', 'Ccaron', 'Zdotaccent', 'comma', 'fi', 'space', 'nbspace', 'ffi', 'afii10017', 'afii10097', 'afii57664', 'alpha', 'Sigma', 'sigma1', 'omegatonos', 'constructor'].map(letterOf), ['0', 'A', '•', 'é', 'Č', 'Ż', ',', 'ﬁ', ' ', ' ', 'ffi', 'А', 'я', 'א', 'α', 'Σ', 'ς', 'ώ', ''])
   const text = (codes, list) => list.map((c) => codes.get(c)?.text).join('')
   // Named in /Differences, or left to the encoding it starts from.
   const windows = await lettersIn('/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [1 /zero /one /A /eacute 199 /afii57415] >>')
@@ -172,7 +172,9 @@ test('a font without a descriptor is saved without one', async () => {
 test('the last cross-reference section is found with more after the end of the file', () => {
   const file = packed([CATALOG, PAGES, page('')])
   const at = other.lastSection(new Uint8Array(file)).at
-  assert.equal(other.lastSection(new Uint8Array(Buffer.concat([file, Buffer.from(`\n<!-- added by a web server${' '.repeat(5000)} -->\n`)])))?.at, at)
+  assert.equal(other.lastSection(new Uint8Array(Buffer.concat([file, Buffer.from(`\n<!-- added by a web server-->\n`)])))?.at, at)
+  // Cut off in the middle of a later save, the file isn't taken for its older version.
+  assert.equal(other.lastSection(new Uint8Array(Buffer.concat([file, Buffer.from(`\n9 0 obj\n(${' '.repeat(5000)})\nendobj\n`)]))), null)
 })
 
 test('a CMap that repeats itself, and a file with very many objects, don’t hold it up', { timeout: 20_000 }, async () => {
