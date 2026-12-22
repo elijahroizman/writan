@@ -16,7 +16,7 @@ import { ALIAS, joinFields, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import { WESTERN } from './protocol'
-import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, PageFont, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
+import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, PageFont, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
 
@@ -145,39 +145,58 @@ function openForm(pagePtr: number) {
 // ── Text whose font isn't in the file
 
 const fonts = new Map<number, PageFont>()
-/** Scripts the open file has needed a font for, and the ones not reported yet. */
-const missedFonts = new Set<number>()
-let wantsFonts: number[] = []
-/** While a page is drawn, PDFium asks for a font again for each letter's font that lacks the letter. */
+/** PDF fonts whose text is in a script the file doesn't declare, by the name PDFium asks for them by. */
+const faces = new Map<string, number>()
+const MAX_FACES = 32
+/** What was asked for already, and what goes out with the next response. */
+const wanted = new Set<string>()
+let wantsFonts: FontWant[] = []
+/** While a page is drawn, PDFium asks for a font for the letters each of the file's fonts lacks. */
 let drawingPage = false
 let askedWhileDrawing = false
+/** The fonts PDFium asked for without naming a script. */
+const askedFaces = new Set<string>()
 /** PDFium's form code guesses a script from what a field holds (Chinese for curly quotes), so it isn't listened to. */
 let fillingForm = false
 /** Pages looked through by `checkLetters`. */
 const checkedPages = new Set<number>()
+const MAX_CHECKED_PAGES = 4096
+/** Whether anything in the open file was changed, so it can't be opened again without losing that. */
+let edited = false
+const EDITS = new Set<Method>(['createAnnotation', 'updateAnnotation', 'removeAnnotation', 'restoreAnnotation', 'setField', 'drawText', 'rotate', 'move', 'duplicate', 'insertBlank', 'insertPdf', 'insertPdfs', 'deletePages', 'restorePages'])
+/** Pages whose annotations the editor has, by position. */
+const idPages = new Set<number>()
 
-function missFont(charset: number) {
-  if (missedFonts.has(charset)) return
-  missedFonts.add(charset)
-  wantsFonts.push(charset)
+const isEastAsian = (charset: number) => charset === 128 || charset === 129 || charset === 134 || charset === 136
+
+function wantFont(charset: number, face?: string) {
+  const id = face ? `${charset} ${face}` : String(charset)
+  if (wanted.has(id) || (face && wanted.size >= MAX_FACES)) return
+  wanted.add(id)
+  wantsFonts.push({ charset, face })
 }
 
 /**
  * PDFium keeps the first font it's given for a document, and a worker can't wait for one here. So
- * a font it lacks is only noted, the main thread finds one, and the file is opened again with it.
+ * a font it lacks is only noted, the main thread finds one, and `useFonts` opens the file again with it.
  */
 function watchFonts() {
-  const { addFunction, setValue, stringToUTF8 } = mod.pdfium
-  const map = (_: number, _weight: number, _italic: number, charset: number, _pitch: number, _face: number, exact: number) => {
+  const { addFunction, setValue, stringToUTF8, UTF8ToString } = mod.pdfium
+  const map = (_: number, _weight: number, _italic: number, charset: number, _pitch: number, facePtr: number, exact: number) => {
     if (exact) setValue(exact, 0, 'i32')
-    const eastAsian = charset === 128 || charset === 129 || charset === 134 || charset === 136
-    if (!eastAsian && !drawingPage) return 0
-    const wanted = eastAsian ? charset : WESTERN
-    if (fonts.has(wanted)) return wanted + 1
-    if (fillingForm) return 0
-    if (eastAsian) missFont(wanted)
-    else askedWhileDrawing = true
-    return 0
+    if (isEastAsian(charset)) {
+      if (fonts.has(charset)) return charset + 1
+      if (!fillingForm) wantFont(charset)
+      return 0
+    }
+    const face = UTF8ToString(facePtr)
+    const script = faces.get(face)
+    if (script !== undefined && fonts.has(script)) return script + 1
+    if (!fillingForm && askedFaces.size < 256) askedFaces.add(face)
+    if (!drawingPage) return 0
+    askedWhileDrawing = true
+    // PDFium looks for a letter its first choice lacks in Helvetica. Other fonts keep the look they had.
+    return face === 'Helvetica' && fonts.has(WESTERN) ? WESTERN + 1 : 0
   }
   const data = (_: number, handle: number, table: number, buffer: number, size: number) => {
     const font = fonts.get(handle - 1)?.data
@@ -206,21 +225,111 @@ function watchFonts() {
   mod.FPDF_SetSystemFontInfo(info)
 }
 
-/** Whether the page has letters outside Western European ones in a font that isn't in the file. */
+/** The script of East Asian text: by its letters, or for Chinese characters alone, by its font's name or the person's language. */
+function eastAsianScript(letters: string, font: string): number {
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(letters)) return 128
+  if (/\p{Script=Hangul}/u.test(letters)) return 129
+  if (/gothic|mincho|meiryo|heisei|ryumin|koz(min|go)|hiragino|ipa|japan/i.test(font)) return 128
+  if (/batang|gulim|dotum|malgun|myeongjo|korea/i.test(font)) return 129
+  if (/mingliu|jhenghei|dfkai|big5|msung|mhei|heiti ?tc|songti ?tc/i.test(font)) return 136
+  if (/simsun|simhei|yahei|dengxian|fangsong|kaiti|stsong|stheiti|gb2312|heiti ?sc|songti ?sc/i.test(font)) return 134
+  const language = navigator.language.toLowerCase()
+  if (language.startsWith('ja')) return 128
+  if (language.startsWith('ko')) return 129
+  return /^zh-(tw|hk|mo|hant)/.test(language) ? 136 : 134
+}
+
+const EAST_ASIAN = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Han}]/u
+
+/** Look for letters on the page that a font outside the file should draw and PDFium's own can't. */
 function checkLetters(key: number, pc: PageCtx) {
-  askedWhileDrawing = false
-  if (missedFonts.has(WESTERN) || checkedPages.has(key)) return
+  if (checkedPages.has(key)) return
+  if (checkedPages.size >= MAX_CHECKED_PAGES) checkedPages.clear()
   checkedPages.add(key)
   const text = pc.getTextPage()
   const count = mod.FPDFText_CountChars(text)
+  const embedded = new Map<number, boolean>()
+  const eastAsian = new Map<number, string>()
   for (let i = 0; i < count; i++) {
     const code = mod.FPDFText_GetUnicode(text, i)
-    // Latin Extended, Greek, Cyrillic, Armenian and Hebrew: what the font has.
-    if (code < 0x100 || code > 0x5ff || !NEEDS_FONT.test(String.fromCharCode(code))) continue
+    if (code < 0x100) continue
+    const letter = String.fromCodePoint(code)
+    // Latin Extended, Greek, Cyrillic, Armenian and Hebrew: what the bundled font has.
+    const western = code <= 0x5ff && NEEDS_FONT.test(letter)
+    if (!western && !EAST_ASIAN.test(letter)) continue
     const obj = mod.FPDFText_GetTextObject(text, i)
     const font = obj && mod.FPDFTextObj_GetFont(obj)
-    if (font && mod.FPDFFont_GetIsEmbedded(font) === 0) return missFont(WESTERN)
+    if (!font) continue
+    if (!embedded.has(font)) embedded.set(font, mod.FPDFFont_GetIsEmbedded(font) !== 0)
+    if (embedded.get(font)) continue
+    if (western) wantFont(WESTERN)
+    else if ((eastAsian.get(font)?.length ?? 0) < 200) eastAsian.set(font, (eastAsian.get(font) ?? '') + letter)
   }
+  for (const [font, letters] of eastAsian) {
+    const name = baseFontName(font)
+    // PDFium asks for it without its style. The standard fonts are left alone: other text uses them too.
+    const face = [...askedFaces].filter((f) => name.startsWith(f)).sort((a, b) => b.length - a.length)[0]
+    if (face && !/^(Helvetica|Times|Courier|Symbol|ZapfDingbats)/.test(face)) wantFont(eastAsianScript(letters, name), face)
+  }
+}
+
+/** A font's name in the file, without the tag of a subset. */
+function baseFontName(font: number): string {
+  const length = mod.FPDFFont_GetBaseFontName(font, 0, 0)
+  if (!length) return ''
+  const buf = scratch(length)
+  try {
+    mod.FPDFFont_GetBaseFontName(font, buf, length)
+    return mod.pdfium.UTF8ToString(buf).replace(/^[A-Z]{6}\+/, '')
+  } finally {
+    free(buf)
+  }
+}
+
+/** Calls `fn` with each annotation of a page and its place, without loading the page. */
+function eachId(index: number, fn: (annot: number, i: number) => void) {
+  const { docPtr } = ctx()
+  for (let i = mod.EPDFPage_GetAnnotCountRaw(docPtr, index) - 1; i >= 0; i--) {
+    const annot = mod.EPDFPage_GetAnnotRaw(docPtr, index, i)
+    if (!annot) continue
+    fn(annot, i)
+    mod.FPDFPage_CloseAnnot(annot)
+  }
+}
+
+/**
+ * Open the file again so PDFium asks for its fonts again. This is one request, so none that's waiting
+ * is lost, and one that comes later finds the same pages and annotations: those without an id were
+ * given one when they were read, and get the same one again, so a field someone is typing in goes on working.
+ */
+async function useFonts(found: PageFont[], wants: FontWant[]): Promise<boolean> {
+  for (const font of found) fonts.set(font.charset, font)
+  for (const { charset, face } of wants) if (face) faces.set(face, charset)
+  if (!doc || edited || !wants.some((w) => fonts.has(w.charset))) return false
+  const { filePtr } = ctx() as DocCtx & { filePtr?: number }
+  if (!filePtr || !fileLength) return false
+  const ids = [...idPages].map((index) => {
+    const page = new Map<number, string>()
+    eachId(index, (annot, i) => page.set(i, annotString(annot, 'NM')))
+    return [index, page] as const
+  })
+  await open(heap().HEAPU8.slice(filePtr, filePtr + fileLength).buffer, openPassword)
+  for (const [index, page] of ids) {
+    idPages.add(index)
+    eachId(index, (annot, i) => {
+      const id = page.get(i)
+      if (id && annotString(annot, 'NM') !== id) setAnnotString(annot, 'NM', id)
+    })
+  }
+  return true
+}
+
+function setAnnotString(annot: number, key: string, value: string) {
+  const bytes = 2 * (value.length + 1)
+  const buf = scratch(bytes)
+  mod.pdfium.stringToUTF16(value, buf, bytes)
+  mod.FPDFAnnot_SetStringValue(annot, key, buf)
+  free(buf)
 }
 
 const canMakeBitmaps = typeof createImageBitmap === 'function' && typeof ImageData === 'function'
@@ -1752,6 +1861,7 @@ function topFromPdfY(index: number, y: number | undefined) {
 }
 
 async function annotations(key: number): Promise<Annot[]> {
+  idPages.add(indexOf(key))
   const list = await task(engine.getPageAnnotations(doc!, page(key)))
   const out: Annot[] = []
   for (const raw of list) {
@@ -1954,7 +2064,7 @@ async function createAnnotation(key: number, annot: PdfAnnotationObject, image: 
 const NEEDS_FONT = /[^\t\n\r\x20-\x7e\xa0-\xff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]/u
 
 /** Annotations waiting for `drawText`, by id: their last edit, and how the drawing is turned. */
-const undrawn = new Map<string, { token: number; matrix: number[] | null }>()
+const awaitingText = new Map<string, { token: number; matrix: number[] | null }>()
 /** What the request being answered left undrawn; goes out with its response. */
 let undrawnNow: UndrawnText[] = []
 
@@ -1969,13 +2079,13 @@ function fontOf(font: number | undefined): Pick<TextBox, 'family' | 'bold' | 'it
 
 function leaveUndrawn(key: number, id: string, box: TextBox, matrix: number[] | null) {
   const token = nextToken++
-  undrawn.set(id, { token, matrix })
+  awaitingText.set(id, { token, matrix })
   undrawnNow.push({ key, id, token, box })
 }
 
 function noteFreeText(key: number, annot: PdfAnnotationObject, id: string) {
   if (annot.type !== PdfAnnotationSubtype.FREETEXT) return
-  undrawn.delete(id)
+  awaitingText.delete(id)
   if (!NEEDS_FONT.test(annot.contents)) return
   const opacity = Math.round(255 * Math.min(1, Math.max(0, annot.opacity ?? 1)))
   const { strokeColor, strokeWidth } = annot as { strokeColor?: string; strokeWidth?: number }
@@ -1998,29 +2108,39 @@ function noteFreeText(key: number, annot: PdfAnnotationObject, id: string) {
   leaveUndrawn(key, id, box, TURNS[((page(key).rotation % 4) + 4) % 4] ?? null)
 }
 
-/** Every widget of a field: a field can show in several places, on several pages. */
-async function widgetsOf(key: number, annot: PdfWidgetAnnoObject): Promise<{ key: number; widget: PdfWidgetAnnoObject }[]> {
-  const p = page(key)
-  const pc = ctx().acquirePage(p.index)
-  let shared: boolean
+/**
+ * The keys of the pages a field shows on, the edited one first. PDFium draws a new answer only where
+ * it was typed, so this also has it draw the field's other places again.
+ */
+function fieldPages(key: number, id: string): number[] {
+  const pages = [key]
+  const pc = ctx().acquirePage(indexOf(key))
   const form = openForm(pc.pagePtr)
+  const edited = internals.getAnnotationByName(pc.pagePtr, id)
   try {
-    const a = internals.getAnnotationByName(pc.pagePtr, annot.id)
-    shared = !!a && mod.FPDFAnnot_GetFormControlCount(form.handle, a) > 1
-    if (a) mod.FPDFPage_CloseAnnot(a)
+    if (!edited || mod.FPDFAnnot_GetFormControlCount(form.handle, edited) < 2) return pages
+    const field = mod.EPDFAnnot_GetFormFieldObjectNumber(form.handle, edited)
+    const button = [PDF_FORM_FIELD_TYPE.CHECKBOX, PDF_FORM_FIELD_TYPE.RADIOBUTTON].includes(mod.FPDFAnnot_GetFormFieldType(form.handle, edited))
+    const { docPtr } = ctx()
+    for (const p of doc!.pages) {
+      const at = info(p).key
+      for (let i = mod.EPDFPage_GetAnnotCountRaw(docPtr, p.index) - 1; i >= 0; i--) {
+        const annot = mod.EPDFPage_GetAnnotRaw(docPtr, p.index, i)
+        if (!annot) continue
+        if (mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET && mod.EPDFAnnot_GetFormFieldObjectNumber(form.handle, annot) === field) {
+          if (!pages.includes(at)) pages.push(at)
+          // A button only switches between the drawings it has.
+          if (!button) mod.EPDFAnnot_GenerateFormFieldAP(annot)
+        }
+        mod.FPDFPage_CloseAnnot(annot)
+      }
+    }
+    return pages
   } finally {
+    if (edited) mod.FPDFPage_CloseAnnot(edited)
     form.close()
     pc.release()
   }
-  const out: { key: number; widget: PdfWidgetAnnoObject }[] = []
-  for (const other of shared ? doc!.pages : [p]) {
-    if (mod.EPDFPage_GetAnnotCountRaw(ctx().docPtr, other.index) === 0) continue
-    for (const widget of await task(engine.getPageAnnotations(doc!, other))) {
-      if (widget.type !== PdfAnnotationSubtype.WIDGET || (shared ? widget.field.name !== annot.field.name : widget.id !== annot.id)) continue
-      out.push({ key: other.objectNumber || -1 - other.index, widget })
-    }
-  }
-  return out
 }
 
 /** PDFium's fields hold 16 bits a character, so an emoji typed into one comes out as another character. */
@@ -2042,22 +2162,45 @@ function setFieldValue(key: number, id: string, text: string) {
   }
 }
 
-async function noteField(key: number, annot: PdfWidgetAnnoObject, typed: string | null) {
-  const { field } = annot
-  undrawn.delete(annot.id)
-  const list = field.type === PDF_FORM_FIELD_TYPE.LISTBOX
-  const choices = field.type === PDF_FORM_FIELD_TYPE.COMBOBOX || list ? field.options : []
-  if (!NEEDS_FONT.test(typed ?? choices.map((o) => o.label).join(''))) return
-  if (field.flag & PDF_FORM_FIELD_FLAG.TEXT_PASSWORD && typed !== null) return
-  if (typed && /[\u{10000}-\u{10ffff}]/u.test(typed)) {
-    const most = field.type === PDF_FORM_FIELD_TYPE.TEXTFIELD ? field.maxLen : 0
-    setFieldValue(key, annot.id, most ? [...typed].slice(0, most).join('') : typed)
+/** What a text field holds. */
+function fieldValue(key: number, id: string): string {
+  const pc = ctx().acquirePage(indexOf(key))
+  const form = openForm(pc.pagePtr)
+  const a = internals.getAnnotationByName(pc.pagePtr, id)
+  try {
+    return a ? wide((buf, len) => mod.FPDFAnnot_GetFormFieldValue(form.handle, a, buf, len)) : ''
+  } finally {
+    if (a) mod.FPDFPage_CloseAnnot(a)
+    form.close()
+    pc.release()
   }
-  for (const { key: at, widget } of await widgetsOf(key, annot)) {
+}
+
+/**
+ * After setField: draw a field's new answer everywhere it shows. Returns the keys of those pages.
+ * It's apart from setField so that an answer counts as soon as it's in, whatever happens to its drawing.
+ */
+async function drawField(key: number, annot: PdfAnnotationObject): Promise<number[]> {
+  const { id, field } = annot as PdfWidgetAnnoObject
+  const pages = fieldPages(key, id)
+  pages.forEach(forgetPage)
+  const list = field.type === PDF_FORM_FIELD_TYPE.LISTBOX
+  const typed = field.type === PDF_FORM_FIELD_TYPE.TEXTFIELD
+  const choices = field.type === PDF_FORM_FIELD_TYPE.COMBOBOX || list ? field.options : []
+  if (!typed && !NEEDS_FONT.test(choices.map((o) => o.label).join(''))) return pages
+  // PDFium draws dots for a password.
+  if (typed && (field.flag & PDF_FORM_FIELD_FLAG.TEXT_PASSWORD || !NEEDS_FONT.test(fieldValue(key, id)))) return pages
+  const widgets: { key: number; widget: PdfWidgetAnnoObject }[] = []
+  for (const at of pages) {
+    for (const widget of await task(engine.getPageAnnotations(doc!, page(at)))) {
+      if (widget.type === PdfAnnotationSubtype.WIDGET && (widget.id === id || (field.name && widget.field.name === field.name))) widgets.push({ key: at, widget })
+    }
+  }
+  for (const { key: at, widget } of widgets) {
     const f = widget.field
     const options = f.type === PDF_FORM_FIELD_TYPE.COMBOBOX || f.type === PDF_FORM_FIELD_TYPE.LISTBOX ? f.options : []
-    const text = list ? options.map((o) => o.label).join('\n') : typed !== null ? f.value : (options.find((o) => o.isSelected)?.label ?? '')
-    undrawn.delete(widget.id)
+    const text = list ? options.map((o) => o.label).join('\n') : typed ? f.value : (options.find((o) => o.isSelected)?.label ?? '')
+    awaitingText.delete(widget.id)
     if (!NEEDS_FONT.test(text)) continue
     const pc = ctx().acquirePage(page(at).index)
     const a = internals.getAnnotationByName(pc.pagePtr, widget.id)
@@ -2069,7 +2212,7 @@ async function noteField(key: number, annot: PdfWidgetAnnoObject, typed: string 
       // PDFium turned its own drawing as the field asks (/MK /R): turn this one the same way.
       const m = mod.EPDFAnnot_GetAPMatrix(a, AppearanceMode.Normal, buf) ? [0, 4, 8, 12].map((o) => Math.round(getF(buf + o))) : [1, 0, 0, 1]
       const quarter = m[0] === 0
-      const multiline = !!(typed !== null && f.flag & PDF_FORM_FIELD_FLAG.TEXT_MULTIPLINE)
+      const multiline = !!(typed && f.flag & PDF_FORM_FIELD_FLAG.TEXT_MULTIPLINE)
       const box: TextBox = {
         ...fontOf(widget.fontFamily),
         text,
@@ -2094,13 +2237,14 @@ async function noteField(key: number, annot: PdfWidgetAnnoObject, typed: string 
       pc.release()
     }
   }
+  return pages
 }
 
 function drawText(drawings: TextDrawing[]) {
   for (const { key, id, token, pdf } of drawings) {
-    const waiting = undrawn.get(id)
+    const waiting = awaitingText.get(id)
     if (waiting?.token !== token || !byKey.has(key)) continue
-    undrawn.delete(id)
+    awaitingText.delete(id)
     const pc = ctx().acquirePage(indexOf(key))
     const annot = internals.getAnnotationByName(pc.pagePtr, id)
     try {
@@ -2225,7 +2369,12 @@ async function setField(key: number, annot: PdfAnnotationObject, value: { text: 
   const v = 'text' in value ? { kind: 'text' as const, text: value.text } : 'checked' in value ? { kind: 'checked' as const, checked: value.checked } : { kind: 'selection' as const, index: value.option, isSelected: true }
   fillingForm = true
   await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v)).finally(() => (fillingForm = false))
-  if (!('checked' in value)) await noteField(key, annot as PdfWidgetAnnoObject, 'text' in value ? value.text : null)
+  awaitingText.delete(annot.id)
+  if ('text' in value && /[\u{10000}-\u{10ffff}]/u.test(value.text)) {
+    const { field } = annot as PdfWidgetAnnoObject
+    const most = field.type === PDF_FORM_FIELD_TYPE.TEXTFIELD ? field.maxLen : 0
+    setFieldValue(key, annot.id, most ? [...value.text].slice(0, most).join('') : value.text)
+  }
 }
 
 // ── Search and outline
@@ -2712,9 +2861,12 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   forgetPhotos()
   forgetPages()
   seeThroughs.clear()
-  undrawn.clear()
-  missedFonts.clear()
+  awaitingText.clear()
   checkedPages.clear()
+  askedFaces.clear()
+  askedWhileDrawing = false
+  idPages.clear()
+  edited = false
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
@@ -2835,7 +2987,9 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
   removeAnnotation,
   restoreAnnotation,
   setField,
+  drawField,
   drawText,
+  useFonts,
   search: searchPage,
   searchBatch,
   outline,
@@ -2906,6 +3060,7 @@ async function runNext() {
   const transfer: Transferable[] = []
   try {
     await ready
+    if (EDITS.has(req.method)) edited = true
     const result = await (api[req.method] as (...a: unknown[]) => unknown)(...req.args)
     response.result = result
     if (result instanceof ArrayBuffer) transfer.push(result)
@@ -2958,7 +3113,7 @@ self.onmessage = (e: MessageEvent<Request | Boot>) => {
   tick.port2.postMessage(0)
 }
 
-async function boot({ module, wasmUrl, fonts: found }: Boot) {
+async function boot({ module, wasmUrl }: Boot) {
   const overrides: Record<string, unknown> = {}
   if (module) {
     overrides.instantiateWasm = (imports: WebAssembly.Imports, done: (instance: WebAssembly.Instance, module: WebAssembly.Module) => void) => {
@@ -2970,7 +3125,6 @@ async function boot({ module, wasmUrl, fonts: found }: Boot) {
   }
   mod = await init(overrides)
   engine = new PdfiumNative(mod, { fontFallback: null })
-  for (const font of found) fonts.set(font.charset, font)
   watchFonts()
   internals = engine as unknown as NativeInternals
   // Open pages keep their decoded images; let them go soon after use. Six cover the pages on screen
