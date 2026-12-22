@@ -325,45 +325,6 @@ fn split_marks(p: &mut Element) {
     }
 }
 
-/// Where a table's field is among a paragraph's children: the one it opens in, the first of its
-/// result, and the one it ends in. `inside` when the paragraph starts within it. `None` for a mark
-/// inside something else, such as a link, which can't be parted there.
-fn table_edges(p: &Element, inside: bool) -> (Option<usize>, Option<usize>, Option<usize>) {
-    let (mut begin, mut start, mut end, mut done) = (None, None, None, false);
-    // The fields open: where each starts, its code, and whether it's the table.
-    let mut open: Vec<(usize, String, bool)> = Vec::new();
-    if inside {
-        open.push((0, String::new(), true));
-    }
-    for (i, n) in p.children.iter().enumerate() {
-        let Node::Element(c) = n else { continue };
-        field_marks(c, &mut |mark| match mark {
-            _ if done => {}
-            Mark::Begin => open.push((i, String::new(), false)),
-            Mark::Code(code) => {
-                if let Some((_, instr, false)) = open.last_mut() {
-                    instr.push_str(&code.text());
-                }
-            }
-            Mark::Separate => {
-                if let [(at, instr, table)] = &mut open[..] {
-                    if !*table && Lists::parse(instr).is_some() {
-                        let plain = |i: usize| matches!(&p.children[i], Node::Element(e) if e.is(ns::W, "r"));
-                        (begin, start, *table) = (Some(*at).filter(|at| plain(*at)), plain(i).then_some(i + 1), true);
-                    }
-                }
-            }
-            Mark::End => {
-                if let Some((.., true)) = open.pop() {
-                    end = c.is(ns::W, "r").then_some(i);
-                    done = true;
-                }
-            }
-        });
-    }
-    (begin, start, end)
-}
-
 /// Where a table's field is in its markup: the paragraphs it opens and ends in, and the children
 /// of those that hold its start, the first of its result, and its end.
 struct Span {
@@ -378,12 +339,43 @@ impl Span {
     /// `None` when there isn't just one table, or one of its marks can't be parted from what's
     /// beside it: then it's left alone.
     fn find(markup: &[Element]) -> Option<Span> {
-        let mut spans = outer_fields(markup.iter().map(|e| e.is(ns::W, "p").then(|| vec![e])));
-        spans.retain(|(.., instr)| Lists::parse(instr).is_some());
-        let [(first, last, _)] = spans[..] else { return None };
-        let (begin, start, end) = table_edges(&markup[first], false);
-        let end = if first == last { end } else { table_edges(&markup[last], true).2 };
-        Some(Span { first, last, begin: begin?, start: start?, end: end? })
+        // The fields open: where each begins, its code, and where its result starts. A place is a
+        // paragraph and a child of it, `None` for one that isn't a plain run.
+        type Place = Option<(usize, usize)>;
+        let mut open: Vec<(Place, String, Option<Place>)> = Vec::new();
+        let mut found = Vec::new();
+        for (i, p) in markup.iter().enumerate() {
+            if !p.is(ns::W, "p") {
+                open.clear();
+                continue;
+            }
+            for (k, n) in p.children.iter().enumerate() {
+                let Node::Element(c) = n else { continue };
+                let place = c.is(ns::W, "r").then_some((i, k));
+                field_marks(c, &mut |mark| match mark {
+                    Mark::Begin => open.push((place, String::new(), None)),
+                    Mark::Code(code) => {
+                        if let Some((_, instr, None)) = open.last_mut() {
+                            instr.push_str(&code.text());
+                        }
+                    }
+                    Mark::Separate => {
+                        if let Some((.., start)) = open.last_mut() {
+                            *start = Some(place);
+                        }
+                    }
+                    Mark::End => {
+                        if let Some((begin, instr, start)) = open.pop() {
+                            if open.is_empty() && Lists::parse(&instr).is_some() {
+                                found.push((begin, start.flatten(), place));
+                            }
+                        }
+                    }
+                });
+            }
+        }
+        let [(Some((first, begin)), Some((at, start)), Some((last, end)))] = found[..] else { return None };
+        (at == first).then_some(Span { first, last, begin, start: start + 1, end })
     }
 }
 
@@ -742,7 +734,14 @@ impl WordView {
         new[0].children.splice(at..at, head);
         // The field's end is in a paragraph of its own, as Word leaves it, or ends the last entry.
         let ends_section = markup[last].path(ns::W, &["pPr", "sectPr"]).is_some();
-        if toc.within < toc.last {
+        // The next heading's paragraph stays as it is, unless a field in the old entries ended there.
+        let mut marks = 0;
+        markup[last].children[..end].iter().for_each(|n| {
+            if let Node::Element(e) = n {
+                field_marks(e, &mut |_| marks += 1);
+            }
+        });
+        if toc.within < toc.last && marks == 0 {
             new.push(markup[last].clone());
         } else if (last > first && !last_has_entry) || ends_section {
             let mut p = markup[last].clone();
