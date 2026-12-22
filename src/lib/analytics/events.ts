@@ -82,8 +82,12 @@ export type AgentName = 'claude' | 'codex' | 'antigravity' | 'grok' | 'hermes' |
 
 /** Why a guest of the web build couldn't join (web/WebApp.tsx). */
 export type WebJoinFailure =
-  /** The person sharing didn't let them in, or didn't answer in time. */
+  /** The person sharing didn't let them in. */
   | 'denied'
+  /** The person sharing didn't answer in time. */
+  | 'no-answer'
+  /** The person sharing has another version. */
+  | 'version'
   /** The code was replaced with a new one. */
   | 'expired'
   /** Nobody shares with that code, or the document isn't shared any more. */

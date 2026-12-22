@@ -55,6 +55,8 @@ struct Join<'a> {
     seat: Option<&'a str>,
     #[serde(skip_serializing_if = "is_false")]
     resume: bool,
+    /// This build's engine, which has to be the host's.
+    engine: &'a str,
 }
 
 fn is_false(v: &bool) -> bool {
@@ -160,14 +162,17 @@ fn error(message: impl Into<String>) -> JsError {
     JsError::new(&message.into())
 }
 
-/// Joins the session `entry` (the directory's `endpointAddr`, as JSON) as `name`. `waiting` is
+/// Joins the session `entry` (the directory's `endpointAddr`, as JSON) as `name`, with
+/// this build's `engine` (scripts/engine-id.mjs). `waiting` is
 /// called once the host has been asked; the promise resolves once they let this copy in. After
 /// that `on_message` gets each relay message (a string for JSON text, or a `Uint8Array` for a
 /// binary snapshot envelope), and `on_closed` why the connection ended, once.
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)] // JavaScript calls it, from one place (webJoin.ts).
 pub async fn join(
     entry: String,
     name: String,
+    engine: String,
     seat: Option<String>,
     resume: bool,
     waiting: js_sys::Function,
@@ -176,7 +181,7 @@ pub async fn join(
 ) -> Result<Guest, JsError> {
     let entry: Entry = serde_json::from_str(&entry).map_err(|_| error("That isn’t an internet invite."))?;
     let endpoint = Endpoint::bind(presets::N0).await.map_err(|e| error(format!("Couldn’t connect over the internet: {e}")))?;
-    let joined = admit(&endpoint, &entry, &name, seat.as_deref(), resume, &waiting).await;
+    let joined = admit(&endpoint, &entry, &name, &engine, seat.as_deref(), resume, &waiting).await;
     let (conn, mut send, mut recv, answer) = match joined {
         Ok(v) => v,
         Err(e) => {
@@ -235,6 +240,7 @@ async fn admit(
     endpoint: &Endpoint,
     entry: &Entry,
     name: &str,
+    engine: &str,
     seat: Option<&str>,
     resume: bool,
     waiting: &js_sys::Function,
@@ -243,7 +249,7 @@ async fn admit(
     let (conn, send, mut recv) = timeout(HANDSHAKE, async {
         let conn = endpoint.connect(entry.addr.clone(), ALPN).await.map_err(|e| unreachable(e.to_string()))?;
         let (mut send, recv) = conn.open_bi().await.map_err(|e| unreachable(e.to_string()))?;
-        let join = Join { session: &entry.session, key: &entry.key, name, seat, resume };
+        let join = Join { session: &entry.session, key: &entry.key, name, seat, resume, engine };
         write_frame(&mut send, serde_json::to_string(&join).unwrap_or_default().as_bytes()).await?;
         Ok::<_, String>((conn, send, recv))
     })

@@ -1,6 +1,9 @@
 /** The version in package.json (vite.config.ts `define`). */
 declare const __APP_VERSION__: string
 
+/** Which engine this build has: 16 hex digits (scripts/engine-id.mjs, vite.config.ts). */
+declare const __ENGINE_ID__: string
+
 /** A build for macOS or Windows, which reads scans with the system's own text recognition (vite.config.ts). */
 declare const __SYSTEM_OCR__: boolean
 
@@ -17,6 +20,7 @@ declare module 'virtual:collab-wasm' {
   export function join(
     entry: string,
     name: string,
+    engine: string,
     seat: string | null,
     resume: boolean,
     waiting: () => void,
