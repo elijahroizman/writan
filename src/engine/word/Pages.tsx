@@ -781,8 +781,12 @@ function contentsItems(engine: WordEngine, at: { page: number; y: number }): Men
   return [
     { label: 'Update table', onSelect: () => updateContents(engine, block, false) },
     { label: 'Update page numbers only', onSelect: () => updateContents(engine, block, true) },
-    { label: 'Remove table', onSelect: () => void engine.runAndReveal({ cmd: 'removeContents', block }) },
+    { label: 'Remove table', onSelect: () => removeContents(engine, block) },
   ]
+}
+
+function removeContents(engine: WordEngine, block: number) {
+  if (!engine.runAndReveal<boolean>({ cmd: 'removeContents', block })) void showMessage('Writan can’t remove this table on its own, so it was left as it is.', 'Remove table').then(() => engine.focus())
 }
 
 function updateContents(engine: WordEngine, block: number, pagesOnly: boolean) {
