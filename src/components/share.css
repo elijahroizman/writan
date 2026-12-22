@@ -179,6 +179,11 @@
   padding: 0 10px;
 }
 
+/* The dialog holds the focus itself while neither button should have it. */
+.pair-dialog:focus {
+  outline: none;
+}
+
 .share-ask:has(.join-words) {
   height: auto;
   flex-wrap: wrap;
