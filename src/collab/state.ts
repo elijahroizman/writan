@@ -126,8 +126,9 @@ export interface Share {
   internetError?: string | null
   /** For the host: shared with this computer's AI agents only, with no code yet (`openToAgents`). */
   private?: boolean
-  /** For the host: why the session isn't kept in a file any more, so that it can't go on after
-   * Writan quits. Nothing shows it yet, since none can (docs/internals/collaboration-todo.md). */
+  /** For the host: it goes on after a pause, which the title bar says for a moment. */
+  again?: boolean
+  /** For the host: why the session isn't kept in a file now, so that it ends when the tab closes. */
   unkept?: 'full' | 'slow' | 'big' | 'failed'
 }
 

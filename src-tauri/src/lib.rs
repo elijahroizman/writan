@@ -450,7 +450,7 @@ pub fn run() {
             collab::collab_pause,
             collab::collab_resume,
             collab::collab_forget,
-            collab::collab_old,
+            collab::collab_at_launch,
             collab::collab_old_done,
             collab::collab_find,
             collab::collab_connect,

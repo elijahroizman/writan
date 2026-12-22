@@ -7,7 +7,7 @@
 //!
 //! No session goes away by itself with changes that may be nowhere else. At launch, one that hasn't
 //! been used for 14 days is deleted if the document's file has everything in it, and the person is
-//! asked about any other ([`old`]).
+//! asked about any other ([`at_launch`]).
 
 use std::collections::HashMap;
 use std::fs;
@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use super::server::Server;
 use super::store::{self, Contents, Fate, Left, Note, OnDisk, OpenError, Record, Store};
 
 /// Closing a document's tab writes the last of its session. Opening it again waits this long for
@@ -135,12 +136,21 @@ pub struct Opened {
     pub saved: bool,
 }
 
-/// Opens the session paused for the document at `path`, whose file holds `sha` now.
-pub fn open(root: &Path, path: &str, sha: &str, choice: Choice) -> Result<Found, OpenError> {
+/// Opens the session paused for the document at `path`. `sha` is what the file holds, for one that
+/// can't be read from here.
+pub fn open(
+    root: &Path,
+    path: &str,
+    sha: Option<&str>,
+    choice: Choice,
+) -> Result<Found, OpenError> {
     let Some((store, mut contents, own)) = take(root, path)? else {
         return Ok(Found::Nothing);
     };
-    match contents.on_disk(&own, Some(sha)) {
+    // What's there now: the page may have read it a while ago, or opened what a crash left.
+    let sha = digest(path).or(sha.map(str::to_owned));
+    let sha = sha.as_deref();
+    match contents.on_disk(&own, sha) {
         OnDisk::Holds(_) => {}
         // Said now, so that it's known after the next save too.
         OnDisk::Unnoted(_, note) => {
@@ -158,10 +168,43 @@ pub fn open(root: &Path, path: &str, sha: &str, choice: Choice) -> Result<Found,
         }
     }
     Ok(Found::Open(Box::new(Opened {
-        saved: contents.all_saved(&own, Some(sha)),
+        saved: contents.all_saved(&own, sha),
         store,
         contents,
     })))
+}
+
+/// How the document goes on.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "t", rename_all = "lowercase", rename_all_fields = "camelCase")]
+pub enum Resumed {
+    Changed {
+        session: String,
+    },
+    Open {
+        session: String,
+        token: String,
+        host_key: String,
+        /// For the host's own connection.
+        local_url: String,
+        /// Whether the file has everything the document has.
+        saved: bool,
+    },
+}
+
+/// Has `server` go on with a session. `None` when it has it already.
+pub fn go_on(server: &Server, opened: Opened) -> Option<Resumed> {
+    let head = &opened.contents.head;
+    let (port, session) = (server.port(), &head.session);
+    let resumed = Resumed::Open {
+        local_url: format!("ws://127.0.0.1:{port}/v1/{session}"),
+        session: session.clone(),
+        token: head.token.clone(),
+        host_key: head.host_key.clone().unwrap_or_default(),
+        saved: opened.saved,
+    };
+    let gone_on = server.resume(opened.store, &opened.contents);
+    gone_on.then_some(resumed)
 }
 
 /// Opens what `find` finds, once it's closed. `None` when nothing is there, or it's open here or in
@@ -200,37 +243,48 @@ fn digest(path: &str) -> Option<String> {
     Some(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// What a launch finds.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct AtLaunch {
+    /// The files of the documents that go on when they're open again.
+    pub paths: Vec<String>,
+    pub old: Vec<Old>,
+}
+
 /// At launch: takes away sessions that ended, and those not used for 14 days whose documents have
-/// everything in them. Returns the others that old.
-pub fn old(root: &Path, now: SystemTime) -> io::Result<Vec<Old>> {
-    let mut old = Vec::new();
+/// everything in them. The person is asked about the others that old.
+pub fn at_launch(root: &Path, now: SystemTime) -> io::Result<AtLaunch> {
+    let mut found = AtLaunch::default();
     store::left(root, |left| {
         let (folder, used, contents) = match left {
-            Left::Paused(contents, used) => (
-                format!("host-{}", contents.head.session),
-                used,
-                Some(contents),
-            ),
+            Left::Paused(contents, used) => {
+                let folder = format!("host-{}", contents.head.session);
+                (folder, used, Some(contents))
+            }
             Left::Bad(folder, used) => (folder, used, None),
         };
+        let paths = contents.iter().flat_map(|c| c.paths());
+        let paths: Vec<String> = paths.map(str::to_owned).collect();
         // Reading the document is only for one that's old enough.
         let saved = || {
-            let mut paths = contents
-                .iter()
-                .flat_map(|c| c.paths().into_iter().map(move |p| (c, p)));
-            paths.any(|(c, path)| c.all_saved(path, digest(path).as_deref()))
+            let saved = |c: &Contents, p: &String| c.all_saved(p, digest(p).as_deref());
+            let contents = contents.as_ref();
+            contents.is_some_and(|c| paths.iter().any(|p| saved(c, p)))
         };
         match store::fate(saved, used, now) {
+            Fate::Keep if contents.as_ref().is_some_and(|c| can_go_on(c)) => {
+                found.paths.extend(paths);
+            }
             Fate::Keep => {}
             Fate::Delete => drop(store::forget(root, &folder)),
-            Fate::Ask => old.push(Old {
+            Fate::Ask => found.old.push(Old {
                 folder,
-                name: contents.as_ref().map(|c| c.head.name.clone()),
-                path: contents.and_then(|c| c.paths().first().map(|p| (*p).to_owned())),
+                name: contents.map(|c| c.head.name),
+                path: paths.into_iter().next(),
             }),
         }
     })?;
-    Ok(old)
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -308,7 +362,8 @@ mod tests {
 
         /// The document is opened, with that in it: what was paused for it.
         fn opened(&self, path: &str, text: &str, choice: Choice) -> Found {
-            open(&self.root, path, &sha(text), choice).unwrap()
+            fs::write(path, text).unwrap();
+            open(&self.root, path, None, choice).unwrap()
         }
 
         fn folders(&self) -> Vec<String> {
@@ -542,10 +597,10 @@ mod tests {
         bytes[30] ^= 1;
         fs::write(&log, bytes).unwrap();
         let now = SystemTime::now();
-        assert_eq!(old(&desk.root, now + DAY * 13).unwrap(), []);
+        assert_eq!(at_launch(&desk.root, now + DAY * 13).unwrap().old, []);
         assert_eq!(desk.folders().len(), 6);
         let ask = || {
-            let mut ask = old(&desk.root, now + DAY * 15).unwrap();
+            let mut ask = at_launch(&desk.root, now + DAY * 15).unwrap().old;
             ask.sort_by(|a, b| a.folder.cmp(&b.folder));
             ask
         };

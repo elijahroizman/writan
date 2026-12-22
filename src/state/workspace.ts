@@ -46,6 +46,8 @@ export interface DocTab {
    * the editor is back to what it loaded (undo).
    */
   recovered?: boolean
+  /** Those bytes were kept while the document was shared from here, so the session has them too. */
+  wasShared?: boolean
   /** Sequential crash-recovery op-log deltas to replay on top of `bytes` when the editor opens. */
   recoveryOps?: string[]
   /** True when the tab opened from unsaved in-memory bytes (e.g. duplicating a dirty tab) rather than disk. */
@@ -563,6 +565,8 @@ export interface RecoveredDoc {
   /** Where the tab was in the tab bar. */
   index: number
   savedAt: number
+  /** It was shared from here then. */
+  shared?: boolean
   /** Generation token matching this base snapshot to its WAL entries in `writan-recovery-wal`. */
   walGen?: string
   /** Sequential WAL delta ops recorded after `bytes` (not stored on the base `docs` row). */
@@ -1678,7 +1682,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
       else tabs.splice(Math.max(0, Math.min(doc.index, tabs.length)), 0, tab)
       keptEdits.set(tab.id, { path: doc.path!, base: doc.base!, delta: doc.delta, ops: doc.ops })
     } else if (open) {
-      tab = { ...open, bytes: doc.bytes, recoveryOps: doc.ops?.length ? doc.ops : undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true }
+      tab = { ...open, bytes: doc.bytes, recoveryOps: doc.ops?.length ? doc.ops : undefined, deferred: false, loadId: open.loadId + 1, dirty: true, recovered: true, wasShared: doc.shared }
       tabs[tabs.indexOf(open)] = tab
     } else {
       const onDisk = !!doc.path && !doc.path.startsWith('browser:') && kindFromPath(doc.path) === doc.kind && (await platform.pathExists(doc.path).catch(() => false))
@@ -1692,6 +1696,7 @@ async function recover(session: Session): Promise<Map<string, string>> {
         loadId: 0,
         dirty: true,
         recovered: true,
+        wasShared: doc.shared,
       }
       tabs.splice(Math.max(0, Math.min(doc.index, tabs.length)), 0, tab)
     }

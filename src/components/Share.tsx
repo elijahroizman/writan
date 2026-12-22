@@ -41,6 +41,15 @@ function NetworkNote({ state }: { state: Network }) {
 
 const Avatar = PeerAvatar
 
+/** Why sharing can't go on after the tab closes: the app couldn't keep it on this computer. */
+const ENDS = 'Closing the document or quitting ends sharing.'
+const UNKEPT = {
+  full: `This computer’s disk is full. ${ENDS} Free some space and Writan tries again.`,
+  slow: `This computer’s disk is too slow at the moment. ${ENDS}`,
+  failed: `Writan couldn’t write to this computer’s disk. ${ENDS}`,
+  big: `There have been too many changes to keep. ${ENDS}`,
+}
+
 export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.RefObject<HTMLButtonElement | null> }) {
   const state = useCollab((s) => s[tabId])
   const tab = useWorkspace((s) => s.tabs.find((t) => t.id === tabId))
@@ -252,6 +261,7 @@ export function SharePanel({ tabId, anchor }: { tabId: string; anchor: React.Ref
             </div>
           )}
           {error && <p className="share-error">{error}</p>}
+          {host && isTauri && <p className="share-note">{state.unkept ? UNKEPT[state.unkept] : 'Closing the document or quitting pauses sharing until you open it again.'}</p>}
           <div className="share-sec">
             {waiting.map((r) => {
               const peer: Peer = { client: r.request, name: r.name, color: r.agent && r.agent in AGENTS ? AGENTS[r.agent as AgentId].color : colorFor(r.name), ...(r.agent ? { agent: r.agent } : {}) }

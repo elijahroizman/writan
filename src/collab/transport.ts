@@ -145,6 +145,7 @@ export async function host(name: string, kind: string, isPrivate = false): Promi
 /** Gives a private session (`host` with `isPrivate`) a code, so people can join it too. */
 export async function publish(session: string, local: Invite): Promise<Published> {
   if (!isTauri) return browserPublished(local)
+  await listenOnce()
   const { invoke } = await import('@tauri-apps/api/core')
   return published(await invoke<PublishedInfo>('collab_publish', { session, token: local.token, build: BUILD }))
 }
@@ -154,6 +155,13 @@ export async function unhost(session: string): Promise<void> {
   if (!isTauri) return
   const { invoke } = await import('@tauri-apps/api/core')
   await invoke('collab_unshare', { session })
+}
+
+/** The document is closed here: the relay tells everyone, and keeps the session for when it's open again. */
+export async function pauseHost(session: string): Promise<void> {
+  if (!isTauri) return
+  const { invoke } = await import('@tauri-apps/api/core')
+  await invoke('collab_pause', { session })
 }
 
 /** Gives an internet-shared session a new code; the old one stops working. */
@@ -178,6 +186,8 @@ export async function approveJoin(request: string, allow: boolean): Promise<void
 /** What the sharer's app says about guests asking to join. */
 export interface HostEvents {
   joinRequest(request: JoinRequest): void
+  /** A session that went on without the internet is there now. */
+  published(session: string, published: Published): void
 }
 
 let hostEvents: HostEvents | null = null
@@ -192,6 +202,7 @@ function listenOnce() {
   listening ??= (async () => {
     const { listen } = await import('@tauri-apps/api/event')
     await listen<JoinRequest>('collab-join-request', (e) => hostEvents?.joinRequest(e.payload))
+    await listen<PublishedInfo & { session: string }>('collab-published', (e) => hostEvents?.published(e.payload.session, published(e.payload)))
   })()
   return listening
 }

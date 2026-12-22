@@ -1207,6 +1207,16 @@ pub fn set_aside(root: &Path, session: &str) -> Result<PathBuf, OpenError> {
     Ok(bad)
 }
 
+/// The ids of the sessions there are, open or not.
+pub fn sessions(root: &Path) -> impl Iterator<Item = String> {
+    let all = fs::read_dir(root).into_iter().flatten().flatten();
+    all.filter_map(|entry| {
+        let name = entry.file_name().into_string().ok()?;
+        let session = name.strip_prefix("host-")?;
+        (!session.contains('.')).then(|| session.to_owned())
+    })
+}
+
 /// A session that isn't open.
 pub enum Left {
     /// A document shared from here that can be resumed, and when it was last written.
