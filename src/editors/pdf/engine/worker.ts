@@ -152,8 +152,8 @@ function openForm(pagePtr: number) {
 const pageFonts = new Map<number, PageFont>()
 /** The charsets asked of the main thread already, found or not. */
 const askedCharsets = new Set<number>()
-/** The file's fonts that need one of those, by `faceKey`, for the open file. */
-const fontFaces = new Map<string, number>()
+/** The file's fonts that need one of those, by `faceKey`, for the open file. Two of one name can need different ones. */
+const fontFaces = new Map<string, number[]>()
 const MAX_FACES = 64
 /** What `scanFonts` makes of a file, started as soon as it arrives. */
 const fontScans = new WeakMap<ArrayBuffer, Promise<FontWant[]>>()
@@ -223,7 +223,12 @@ async function getPageFonts(bytes: ArrayBuffer) {
   const wants = await scanFor(bytes)
   fontScans.delete(bytes)
   fontFaces.clear()
-  for (const { charset, face } of wants) if (face && fontFaces.size < MAX_FACES) fontFaces.set(faceKey(face), charset)
+  for (const { charset, face } of wants) {
+    if (!face || fontFaces.size >= MAX_FACES) continue
+    // An East Asian font goes first: those have Greek, Cyrillic and Latin letters too.
+    const charsets = fontFaces.get(faceKey(face)) ?? []
+    if (!charsets.includes(charset)) fontFaces.set(faceKey(face), isEastAsian(charset) ? [charset, ...charsets] : [...charsets, charset])
+  }
   const asking = wants.filter((w, i) => !askedCharsets.has(w.charset) && wants.findIndex((x) => x.charset === w.charset) === i)
   if (!asking.length) return
   for (const { charset } of asking) askedCharsets.add(charset)
@@ -240,8 +245,8 @@ function watchFonts() {
     if (exact) setValue(exact, 0, 'i32')
     if (fillingForm) return 0
     if (isEastAsian(charset)) return pageFonts.has(charset) ? charset + 1 : 0
-    const wanted = fontFaces.size ? fontFaces.get(faceKey(UTF8ToString(facePtr))) : undefined
-    return wanted !== undefined && pageFonts.has(wanted) ? wanted + 1 : 0
+    const wanted = fontFaces.size ? fontFaces.get(faceKey(UTF8ToString(facePtr)))?.find((c) => pageFonts.has(c)) : undefined
+    return wanted === undefined ? 0 : wanted + 1
   }
   const data = (_: number, handle: number, table: number, buffer: number, size: number) => {
     const font = pageFonts.get(handle - 1)?.data

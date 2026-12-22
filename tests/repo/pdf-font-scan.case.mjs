@@ -130,6 +130,23 @@ test('a wrong cross-reference table, a damaged file and an encrypted one', async
   assert.deepEqual(await scan(classic([CATALOG, PAGES, page('/F 4 0 R'), japanese('90ms-RKSJ-H', 'Japan1')], { trailer: '/Encrypt << /Filter /Standard >>' })), [{ charset: 128 }])
 })
 
+test('an object stream that needs itself ends', { timeout: 5000 }, async () => {
+  const good = packed([CATALOG, PAGES, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR]).toString('latin1')
+  // Its length is said to be in object 5, which is packed in it. Padded, so no offset moves.
+  const bad = good.replace(/(\/ObjStm.*?\/Filter \/FlateDecode) \/Length \d+/, (all, start) => {
+    const swapped = start.replace('/Type /ObjStm', '/Type/ObjStm').replace('/Filter /FlateDecode', '/Filter/FlateDecode')
+    return `${swapped}/Length 5 0 R`.padEnd(all.length)
+  })
+  assert.notEqual(bad, good)
+  assert.equal(bad.length, good.length)
+  await scan(Buffer.from(bad, 'latin1'))
+})
+
+test('a cross-reference stream of empty rows ends', { timeout: 5000 }, async () => {
+  const good = packed([CATALOG, PAGES, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR]).toString('latin1')
+  assert.deepEqual(await scan(Buffer.from(good.replace('/W [1 4 2]', '/W [0 0 0]').replace(/\/Size \d+/, '/Size 999999999999'), 'latin1')), [])
+})
+
 test('a page tree that loops ends', async () => {
   const loop = '<< /Type /Pages /Kids [2 0 R 3 0 R] /Count 1 >>'
   assert.deepEqual(await scan(classic([CATALOG, loop, page('/F 4 0 R'), arial('/afii10017'), DESCRIPTOR])), [{ charset: 0, face: 'Arial' }])

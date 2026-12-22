@@ -227,8 +227,8 @@ function trimSystemFonts() {
 }
 
 /** The installed face of `family` closest to the variant, from the app (src-tauri/src/system_fonts.rs). */
-function systemFont(family: string, variant: string): Promise<Uint8Array | null> {
-  const key = `${family.toLowerCase()}:${variant}`
+function systemFont(family: string, variant: string, cff = false): Promise<Uint8Array | null> {
+  const key = `${family.toLowerCase()}:${variant}${cff ? ':cff' : ''}`
   const cached = systemFontCache.get(key)
   if (cached) {
     systemFontCache.delete(key)
@@ -240,7 +240,7 @@ function systemFont(family: string, variant: string): Promise<Uint8Array | null>
   }
   const pending = (async () => {
     const { invoke } = await import('@tauri-apps/api/core')
-    const bytes = await invoke<ArrayBuffer>('system_font', { family, bold: variant.startsWith('bold'), italic: variant.endsWith('italic') })
+    const bytes = await invoke<ArrayBuffer>('system_font', { family, bold: variant.startsWith('bold'), italic: variant.endsWith('italic'), ...(cff ? { cff } : {}) })
     return bytes.byteLength ? new Uint8Array(bytes) : null
   })().catch(() => {
     // Retry a failed command on the next export. Only an empty reply means a missing face.
@@ -347,8 +347,8 @@ export type FontVariantName = 'regular' | 'bold' | 'italic' | 'bold-italic'
 /** A bundled font as it's stored, WOFF2. */
 export const bundledFont = (key: string): Promise<Uint8Array> => fetchFont(key)
 
-/** The computer's regular face of `family`, or null. */
-export const installedFont = (family: string): Promise<Uint8Array | null> => systemFont(family, 'regular')
+/** The computer's regular face of `family`, or null. It can have CFF outlines, which PDFium draws but an export can't embed. */
+export const installedFont = (family: string): Promise<Uint8Array | null> => systemFont(family, 'regular', true)
 
 /** Whether the computer has `family`, in this variant or at least the regular one. */
 export async function hasInstalledFont(family: string, variant: FontVariantName): Promise<boolean> {
