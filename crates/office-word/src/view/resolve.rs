@@ -324,6 +324,18 @@ impl<'a> WordResolver<'a> {
     }
 }
 
+/// The style of the numbers beside lines: Word's Line Number style, over the document's defaults.
+pub(super) fn line_number_style(doc: &Document, ctx: &mut Ctx) -> StyleId {
+    let theme = doc.theme.as_ref();
+    let direct = RunProps { style: Some("LineNumber".into()), ..Default::default() };
+    let mut props = word(doc).map_or_else(RunProps::default, |w| w.styles.resolve_run(&ParaProps::default(), &direct, theme));
+    if props.font.is_none() {
+        props.font = Some(DEFAULT_FONT.into());
+    }
+    let s = TextStyle::from_props(&props, DEFAULT_PX, &|c| paint_color(theme, c));
+    ctx.styles.add(ctx.measure, s)
+}
+
 /// A paragraph's or text's border as it's drawn, unless it's set to none. Word gives each line of
 /// a double border the width the file names.
 pub(super) fn border_line(b: &Border) -> Option<BorderLine> {
@@ -1304,6 +1316,7 @@ impl WordResolver<'_> {
             together: extras.keep_lines.unwrap_or(false),
             page_break_before: extras.page_break_before.unwrap_or(false),
             widows: extras.widow_control.unwrap_or(true),
+            uncounted: extras.suppress_line_numbers.unwrap_or(false),
         };
         (spec, keep)
     }

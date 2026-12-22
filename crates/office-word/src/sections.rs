@@ -44,6 +44,9 @@ pub struct Section {
     /// The lines around its pages (`w:pgBorders`), as the file has them.
     #[serde(skip)]
     pub page_borders: Option<Box<Element>>,
+    /// Numbers beside its lines (`w:lnNumType`).
+    #[serde(skip)]
+    pub line_numbers: Option<LineNumbers>,
     /// How far apart the lines of the section's grid are, for text to sit on (`w:docGrid`, in
     /// Chinese, Japanese and Korean documents).
     #[serde(default)]
@@ -82,6 +85,7 @@ impl Default for Section {
             headers: Vec::new(),
             footers: Vec::new(),
             page_borders: None,
+            line_numbers: None,
             line_pitch: None,
             page_start: None,
             page_format: None,
@@ -97,6 +101,48 @@ fn column_space() -> Emu {
 
 /// The most columns laid out; Word allows 45, at a width no text fits in.
 const MAX_COLUMNS: usize = 16;
+
+/// Where line numbers start again from their first number.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LineRestart {
+    Page,
+    Section,
+    /// They go on through the document.
+    Never,
+}
+
+/// Numbers beside a section's lines (`w:lnNumType`).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct LineNumbers {
+    /// Only multiples of this are shown.
+    pub count_by: u32,
+    /// The first line's number.
+    pub first: u32,
+    /// From the text to the numbers; `None` for Word's automatic quarter inch.
+    pub distance: Option<Emu>,
+    pub restart: LineRestart,
+}
+
+impl LineNumbers {
+    fn parse(el: &Element) -> Option<LineNumbers> {
+        let num = |k: &str| el.attr_ns(ns::W, k).and_then(|v| v.parse::<i64>().ok());
+        let count_by = num("countBy").unwrap_or(1);
+        if count_by < 1 {
+            return None;
+        }
+        Some(LineNumbers {
+            count_by: count_by.min(100) as u32,
+            // Word writes one less than the number the numbering starts at.
+            first: num("start").unwrap_or(0).clamp(0, 32766) as u32 + 1,
+            distance: el.attr_ns(ns::W, "distance").and_then(|v| Emu::parse(v, Emu::PER_TWIP)).filter(|d| d.0 > 0),
+            restart: match el.attr_ns(ns::W, "restart") {
+                Some("newSection") => LineRestart::Section,
+                Some("continuous") => LineRestart::Never,
+                _ => LineRestart::Page,
+            },
+        })
+    }
+}
 
 impl Section {
     /// Whether its page numbers are worked out here as Word has them. Ones with the chapter's
@@ -149,6 +195,7 @@ impl Section {
             headers: refs("headerReference"),
             footers: refs("footerReference"),
             page_borders: sect.child(ns::W, "pgBorders").filter(|b| b.elements().next().is_some()).map(|b| Box::new(b.clone())),
+            line_numbers: sect.child(ns::W, "lnNumType").and_then(LineNumbers::parse),
             line_pitch: sect
                 .child(ns::W, "docGrid")
                 .filter(|g| g.attr_ns(ns::W, "type").is_some_and(|t| t != "default"))

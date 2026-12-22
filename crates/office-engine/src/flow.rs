@@ -25,6 +25,8 @@ pub struct Keep {
     pub page_break_before: bool,
     /// Avoid a paragraph's first or last line alone on a page.
     pub widows: bool,
+    /// Its lines aren't counted where lines are numbered.
+    pub uncounted: bool,
 }
 
 /// A line around a table cell.

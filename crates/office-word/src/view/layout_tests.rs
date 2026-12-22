@@ -172,3 +172,59 @@ fn page_borders_are_drawn_on_the_pages_the_section_says() {
     assert!((lines[0].1 - (96.0 - 32.67)).abs() < 0.1, "{lines:?}");
     assert!(red(&mut v, &mut host, 1).is_empty());
 }
+
+#[test]
+fn line_numbers_are_drawn_beside_the_lines_word_counts() {
+    // Every second line, starting again on each page, a quarter inch left of the text.
+    let body: String = (0..70)
+        .map(|i| {
+            if i == 1 {
+                r#"<w:p><w:pPr><w:suppressLineNumbers/></w:pPr><w:r><w:t>Not counted</w:t></w:r></w:p>"#.to_string()
+            } else {
+                para(&format!("Line {i}"))
+            }
+        })
+        .collect::<String>()
+        + &table("", &[4000], &para("In a table"));
+    let numbered = |attrs: &str| LETTER.replace("</w:sectPr>", &format!(r#"<w:lnNumType {attrs}/></w:sectPr>"#));
+    let numbers = |v: &mut WordView, host: &mut FixedMeasurer, page: usize| -> Vec<(String, f64, f64)> {
+        let items = v.paint(host, page).items;
+        items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { text, x, y, w, .. } if text.parse::<u32>().is_ok() && x + w < 96.0 => Some((text.clone(), x + w, *y)),
+                _ => None,
+            })
+            .collect()
+    };
+    let (mut v, mut host) = laid_out(&markup(&body, Some(&numbered(r#"w:countBy="2""#))));
+    assert!(v.page_count() >= 2);
+    let first = numbers(&mut v, &mut host, 0);
+    assert_eq!(first.iter().take(3).map(|n| n.0.as_str()).collect::<Vec<_>>(), ["2", "4", "6"], "{first:?}");
+    assert!(first.iter().all(|n| (n.1 - 72.0).abs() < 0.02), "ends a quarter inch left of the text: {first:?}");
+    // "Line 0" is 1 and "Line 2" is 2: the paragraph between isn't counted.
+    let page = v.paint(&mut host, 0).items;
+    let y_of = |t: &str| {
+        page.iter().find_map(|i| match i {
+            Item::Text { text, y, .. } if text == t => Some(*y),
+            _ => None,
+        })
+    };
+    assert_eq!(Some(first[0].2), y_of("Line 2"));
+    let second = numbers(&mut v, &mut host, 1);
+    assert_eq!(second[0].0, "2", "starts again on the next page: {second:?}");
+
+    // Going on through the document, from 10.
+    let (mut v, mut host) = laid_out(&markup(&body, Some(&numbered(r#"w:countBy="1" w:start="9" w:restart="continuous""#))));
+    let first = numbers(&mut v, &mut host, 0);
+    let second = numbers(&mut v, &mut host, 1);
+    assert_eq!(first[0].0, "10");
+    let last: u32 = first.last().unwrap().0.parse().unwrap();
+    assert_eq!(second[0].0, (last + 1).to_string());
+    let all: Vec<String> = (0..v.page_count()).flat_map(|p| numbers(&mut v, &mut host, p)).map(|n| n.0).collect();
+    assert_eq!(
+        all,
+        (10..79).map(|n| n.to_string()).collect::<Vec<_>>(),
+        "every body paragraph's line but the one that turns numbering off, none in the table"
+    );
+}
