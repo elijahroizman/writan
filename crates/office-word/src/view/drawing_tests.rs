@@ -713,3 +713,27 @@ fn a_box_after_a_page_break_in_its_paragraph_is_on_the_next_page() {
     assert_eq!((boxes(&first), boxes(&second)), (vec![], vec![100.0]));
     assert!(spans(&first, "before")[0].0 < 120.0 && spans(&second, "after")[0].0 > 200.0);
 }
+
+#[test]
+fn a_box_isnt_in_the_way_of_text_after_a_page_or_column_break() {
+    let mut host = FixedMeasurer::default();
+    let float = square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (80, 300), &shape(BOX, "", "")));
+    let words = "word ".repeat(40);
+    let two = r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="9000" w:h="12000"/><w:pgMar w:top="1500" w:right="1500" w:bottom="1500" w:left="1500" w:header="600" w:footer="600"/><w:cols w:num="2" w:space="300"/></w:sectPr></w:pPr></w:p>"#;
+    for (kind, end, left) in [("page", "", 100.0), ("column", two, 310.0)] {
+        let br = format!(r#"<w:r><w:br w:type="{kind}"/></w:r>"#);
+        let alone = format!("<w:p>{br}</w:p>{}", para(&words));
+        let before_text = format!("<w:p>{br}<w:r><w:t>{words}</w:t></w:r></w:p>{}", para(&words));
+        for next in [alone, before_text] {
+            let page = if kind == "page" { 1 } else { 0 };
+            let mut lines = |first: &str| {
+                let mut v = WordView::open(&doc(&(first.to_string() + &next + end), "<w:p/>")).unwrap();
+                v.layout(&mut host);
+                spans(&v.paint(&mut host, page).items, "word")
+            };
+            let beside = lines(&float);
+            assert!(beside.iter().all(|l| l.1 == left), "{kind}: {beside:?}");
+            assert_eq!(beside, lines("<w:p/>"), "{kind}");
+        }
+    }
+}
