@@ -70,6 +70,12 @@ pub trait Shared {
         Value::Null
     }
     fn take_extra(&mut self, _extra: &Value) {}
+    /// Follows a change once its steps are in the document (`back`, those that bring back what an
+    /// undo took, each a change of its own to follow, then `steps`), for what a layer keeps beside it (a
+    /// Word document's comments). `extra` is as sent. `settled` is a change of the relay's, or
+    /// one that's dropped, which has no steps: it's put on what the changes before it came to,
+    /// which every copy has. This copy's pending ones then follow in turn, not settled.
+    fn follow(&mut self, _extra: &Value, _back: &[Self::Step], _steps: &[Self::Step], _settled: bool) {}
     /// Whether an undo of an agent's changes, just applied as `steps`, took away something that
     /// one of `others`, changes its copy hadn't seen, needs: notes on a slide it removes, or a
     /// formula that reads a sheet it removes. Then the undo is dropped, not their change.
@@ -760,6 +766,8 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 Some((back, steps)) => back.iter().chain(steps).cloned().collect(),
                 None => Vec::new(),
             };
+            let (brought, own) = applied.as_ref().map_or((&[][..], &[][..]), |(back, steps)| (back, steps));
+            v.follow(&op["steps"]["extra"], brought, own, true);
             if let Some((back, steps)) = applied {
                 r.others |= !mine && !steps.is_empty();
                 let steps = Arc::new(steps);
@@ -788,6 +796,8 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 // Around once: each goes back in at the end.
                 let Some(mut p) = r.pending.pop_front() else { break };
                 let mut first = None;
+                // How many of its steps, once it's out with the relay, bring back what it needs.
+                let mut brought = 0;
                 p.applied = match &p.sent {
                 // Its steps are gone (now, or when an earlier arrival undid it), but what it
                 // set (a setting turned back on) still holds here: it's still to be sent, on
@@ -803,7 +813,10 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 }
                 _ if lost => None,
                 Some(sent) => {
-                    apply_sent(v, sent, &mut r.media, &r.recent, p.base, &r.client).map(joined)
+                    apply_sent(v, sent, &mut r.media, &r.recent, p.base, &r.client).map(|(back, steps)| {
+                        brought = back.len();
+                        joined((back, steps))
+                    })
                 }
                 // Its extra too, which was undone with it (a setting turned back on, say).
                 None => old.as_ref().and_then(|steps| {
@@ -849,6 +862,9 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                         p.ahead = serials[..i].to_vec();
                     }
                 }
+                let extra = p.sent.as_ref().map_or(&p.extra, |sent| &sent["extra"]);
+                let (back, steps) = p.applied.as_deref().unwrap_or_default().split_at(brought);
+                v.follow(extra, first.as_deref().unwrap_or(back), steps, false);
                 now.extend(p.applied.iter().flatten().cloned());
                 if (p.undoes.is_none() && !p.back) || p.applied.is_some() {
                     earlier.extend(old.into_iter().flatten());

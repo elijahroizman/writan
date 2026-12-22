@@ -7,10 +7,11 @@
 //!
 //! Some changes touch the layer's own tables, outside the undo steps: a new list's numbering,
 //! a built-in style first used, a new header or footer. They're sent along with the change as
-//! what to do again (`extra`), and doing it again is a no-op where it's been done.
+//! what to do again (`extra`), and doing it again is a no-op where it's been done. Comments go
+//! that way too, and are kept beside the document (see `comments`).
 
 use office_core::model::{Block, Body, Inline, Origin, Paragraph};
-use office_core::xml::{ns, parse_element, Element};
+use office_core::xml::parse_element;
 use office_engine::collab::{self, fingerprint, send_content, take_content, Did, Lost, Replica, Shared, Told};
 use office_engine::display;
 use office_engine::edit::Splice;
@@ -92,6 +93,7 @@ impl WordView {
         self.journal = None;
         self.history = Default::default();
         self.trail = Some(Default::default());
+        self.comments_start();
     }
 
     pub fn collab_stop(&mut self) {
@@ -109,7 +111,11 @@ impl WordView {
     }
 
     pub fn collab_receive(&mut self, op: &Value) -> bool {
+        let comments = self.comments_now();
         let changed = collab::receive(self, op);
+        // Someone else's comment is a change to save, like their typing.
+        let own = self.replica.as_ref().is_some_and(|r| op["client"] == r.client());
+        self.others_changed |= self.comments_changed(comments) && !own;
         if self.replica.as_mut().is_some_and(|r| r.take_changed_by_others()) {
             self.others_changed = true;
         }
@@ -218,24 +224,11 @@ impl WordView {
     }
 
     fn changes_marked(&self, steps: &[WStep]) -> bool {
-        fn marked(b: &Block, ids: &[String]) -> bool {
-            // One can be in a link or a tracked change.
-            let comment = |x: &Element| {
-                ["commentRangeStart", "commentRangeEnd", "commentReference"]
-                    .iter()
-                    .any(|m| x.is(ns::W, m) || x.descendant(ns::W, m).is_some())
-            };
-            match b {
-                Block::Paragraph(p) => {
-                    para_id(p).is_some_and(|id| ids.iter().any(|x| x == id))
-                        || p.content.iter().any(|i| matches!(i, Inline::Raw { xml } if comment(xml)))
-                }
-                Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).flat_map(|c| &c.blocks).any(|b| marked(b, ids)),
-                Block::Raw { xml, .. } => comment(xml),
-            }
-        }
         let Some(ids) = &self.recovery_marked else { return false };
-        steps.iter().any(|s| matches!(s, WStep::Text(StoryId::Body, s) if s.removed.iter().any(|b| marked(b, ids))))
+        let known = |p: &Paragraph| para_id(p).is_some_and(|id| ids.iter().any(|x| x == id));
+        let marked = |b: &Block| super::comments::any_in(b, &known, &super::comments::has_a_marker);
+        // In a note, a header or a footer too: deleting a comment there takes its markers out.
+        steps.iter().any(|s| matches!(s, WStep::Text(_, s) if s.removed.iter().any(marked)))
     }
 
     pub fn recovery_take(&mut self) -> collab::JournalTake {
@@ -324,6 +317,7 @@ impl WordView {
         }
         collab::made_alone(self, steps);
         let marked = self.changes_marked(steps);
+        self.comments_made(steps);
         if let Some(j) = &mut self.journal {
             if marked || steps.iter().any(|s| matches!(s, WStep::External(_))) {
                 j.invalidate();
@@ -339,6 +333,7 @@ impl WordView {
         if self.changes_marked(steps) {
             self.journal_invalidate();
         }
+        self.comments_made(steps);
         if let Some(j) = &mut self.journal {
             j.made(steps.iter().cloned());
         }
@@ -609,6 +604,10 @@ impl Shared for WordView {
             self.stale = true;
         }
         s
+    }
+
+    fn follow(&mut self, extra: &Value, back: &[WStep], steps: &[WStep], settled: bool) {
+        self.comments_follow(extra, back, steps, settled);
     }
 
     fn inverse(&self, step: &WStep) -> WStep {

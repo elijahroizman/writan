@@ -187,6 +187,41 @@ async function buildLargeCommentDoc() {
   }
 }
 
+/** Parts can be anywhere: relationships say where, some with `../`. */
+const storyPath = (name) => (name === 'endnotes' || name === 'comments' ? `notes/${name}.xml` : `word/${name}.xml`)
+
+/** A comment with a reply in each of a footnote, an endnote, a header, a footer and a text box. */
+async function buildStoriesDoc() {
+  const names = ['footnote', 'endnote', 'header', 'footer', 'box']
+  const marks = (n) => {
+    const each = (m) => [n, n + 1].map((id) => `<w:${m} w:id="${id}"/>`).join('')
+    return `${each('commentRangeStart')}<w:r><w:t>text</w:t></w:r>${each('commentRangeEnd')}<w:r><w:commentReference w:id="${n}"/><w:t>kept${n}</w:t></w:r><w:r><w:commentReference w:id="${n + 1}"/></w:r>`
+  }
+  const para = (body) => `<w:p>${body}</w:p>`
+  const part = (root, body) => `${DECL}<w:${root} xmlns:w="${W}" xmlns:w14="${W14}">${body}</w:${root}>`
+  const type = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const parts = [
+    ['footnotes', 'footnotes', part('footnotes', `<w:footnote w:id="2">${para(marks(0))}</w:footnote>`)],
+    ['endnotes', 'endnotes', part('endnotes', `<w:endnote w:id="2">${para(marks(2))}</w:endnote>`)],
+    ['header1', 'header', part('hdr', para(marks(4)))],
+    ['footer1', 'footer', part('ftr', para(marks(6)))],
+    ['comments', 'comments', part('comments', names.flatMap((name, i) => [name, `re ${name}`].map((t, k) => `<w:comment w:id="${i * 2 + k}" w:author="Wes"><w:p w14:paraId="${hex8(0x50000 + i * 2 + k)}"><w:r><w:t>${t}</w:t></w:r></w:p></w:comment>`)).join(''))],
+    ['commentsExtended', null, `${DECL}<w15:commentsEx xmlns:w15="${W15}">${names.map((_, i) => `<w15:commentEx w15:paraId="${hex8(0x50000 + i * 2)}" w15:done="0"/><w15:commentEx w15:paraId="${hex8(0x50001 + i * 2)}" w15:paraIdParent="${hex8(0x50000 + i * 2)}" w15:done="0"/>`).join('')}</w15:commentsEx>`],
+  ]
+  const ct = 'application/vnd.openxmlformats-officedocument.wordprocessingml'
+  const zip = new JSZip()
+  zip.file('[Content_Types].xml', `${DECL}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="${ct}.document.main+xml"/>${parts.map(([name, kind]) => `<Override PartName="/${storyPath(name)}" ContentType="${ct}.${kind ?? name}+xml"/>`).join('')}</Types>`)
+  zip.file('_rels/.rels', `${DECL}<Relationships xmlns="${REL}"><Relationship Id="rId1" Type="${OD}" Target="word/document.xml"/></Relationships>`)
+  zip.file('word/_rels/document.xml.rels', `${DECL}<Relationships xmlns="${REL}">${parts.map(([name, kind], i) => `<Relationship Id="r${i}" Type="${kind ? `${type}/${kind}` : COMMENTS_EX_REL}" Target="${storyPath(name).startsWith('word/') ? `${name}.xml` : `../${storyPath(name)}`}"/>`).join('')}</Relationships>`)
+  for (const [name, , xml] of parts) zip.file(storyPath(name), xml)
+  const box = `<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:90pt;height:40pt"><v:textbox><w:txbxContent>${para(marks(8))}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`
+  zip.file(
+    'word/document.xml',
+    `${DECL}<w:document xmlns:w="${W}" xmlns:r="${type}"><w:body>${para(`<w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r><w:r><w:endnoteReference w:id="2"/></w:r>${box}`)}<w:sectPr><w:headerReference w:type="default" r:id="r2"/><w:footerReference w:type="default" r:id="r3"/></w:sectPr></w:body></w:document>`,
+  )
+  return { names, bytes: await zip.generateAsync({ type: 'nodebuffer' }) }
+}
+
 const source = join(TMP, 'word-comments-large.docx')
 const savedCopy = join(TMP, 'word-comments-saved.docx')
 const fixture = await buildLargeCommentDoc()
@@ -426,6 +461,32 @@ try {
   }, firstTabId)
   const remainingTabs = await page.evaluate(() => window.__workspace.useWorkspace.getState().tabs.length)
   check('tab switch and close succeeded cleanly', remainingTabs === 1, `tabs=${remainingTabs}`)
+
+  // 8. Comments in notes, headers, footers and text boxes: deleting one takes its markers out of the part it's in.
+  const stories = await buildStoriesDoc()
+  const storiesPath = join(TMP, 'word-comments-stories.docx')
+  writeFileSync(storiesPath, stories.bytes)
+  await open(page, storiesPath)
+  const view = page.locator('.view[data-active="true"]')
+  await page.waitForFunction((n) => document.querySelectorAll('.view[data-active="true"] .comment').length === n, stories.names.length)
+  const cardOf = (name) => view.locator('.comment').filter({ has: page.locator('.comment-text').getByText(name, { exact: true }) })
+  for (const name of stories.names) {
+    await cardOf(name).locator('.comment-text').first().click()
+    await cardOf(name).getByRole('button', { name: 'Delete reply' }).click()
+  }
+  const storyParts = async () => {
+    const zip = await JSZip.loadAsync(Uint8Array.from(await page.evaluate(async () => [...(await window.__workspace.getEditor(window.__workspace.useWorkspace.getState().activeId).getBytes())])))
+    return Promise.all(['footnotes', 'endnotes', 'header1', 'footer1', 'document'].map((p) => zip.file(storyPath(p)).async('string')))
+  }
+  const countOf = (xml, id) => ['commentRangeStart', 'commentRangeEnd', 'commentReference'].map((m) => xml.split(`<w:${m} w:id="${id}"`).length - 1).join()
+  const replyless = await storyParts()
+  stories.names.forEach((name, i) => {
+    const xml = replyless[i]
+    check(`a deleted reply in a ${name} leaves no marker, and its comment keeps its own`, countOf(xml, i * 2 + 1) === '0,0,0' && countOf(xml, i * 2) === '1,1,1', `${countOf(xml, i * 2 + 1)} ${countOf(xml, i * 2)}`)
+  })
+  for (const name of stories.names) await cardOf(name).getByRole('button', { name: 'Delete thread' }).click()
+  const empty = await storyParts()
+  check('nor does a deleted comment, and the text in its run stays', stories.names.every((_, i) => countOf(empty[i], i * 2) === '0,0,0' && empty[i].includes(`kept${i * 2}`)), JSON.stringify(empty.map((x, i) => countOf(x, i * 2))))
 } catch (err) {
   check('word-comments test finished without exception', false, String(err?.stack ?? err))
 } finally {
