@@ -12,6 +12,7 @@ import { schedulePrintCleanup } from '../lib/print'
 import { installSettled, pluginBaseUrl } from '../state/plugins'
 import { useSettings } from '../state/settings'
 import { forgetTexBuild, texService } from '../lib/tex'
+import { projectService } from './texProject'
 import { texTestHook } from '../state/tex'
 import { previewHooks, registerEditor, useWorkspace } from '../state/workspace'
 import { documentFailed, documentReady } from '../lib/analytics/documents'
@@ -73,7 +74,8 @@ function lazyPdfView(element: HTMLElement, onPoint?: (point: PdfPoint) => void):
  */
 function compiledPreview(tabId: string, tex: TexService) {
   /** The source each compiled PDF came from. */
-  const sources = new WeakMap<Uint8Array, { source: string; job: string; dir: string | null }>()
+  const sources = new WeakMap<Uint8Array, { source: string; job: string; dir: string | null; root?: string }>()
+  let compiledIn: string | null = null
   let view: HostPdfView | null = null
   /** The source of the PDF on show and its digest; null while one is loading, or when it isn't a compile's. */
   let shown: { source: string; key: string } | null = null
@@ -81,21 +83,22 @@ function compiledPreview(tabId: string, tex: TexService) {
   return {
     tex: {
       ...tex,
-      showInPdf: (line) => showInPdf(tabId, line),
+      showInPdf: (line, options) => showInPdf(tabId, line, options?.here),
       openInput: async (file, line) => {
-        const path = currentPath(tabId)
-        return !!path && openInput(tabId, folderOf(path), file, line)
+        return !!compiledIn && openInput(tabId, compiledIn, file, line)
       },
       readInput: async (file) => {
-        const path = currentPath(tabId)
-        return path && new TextDecoder().decode(await readFile(inputPath(folderOf(path), file)))
+        return compiledIn && new TextDecoder().decode(await readFile(inputPath(compiledIn, file)))
       },
       compile: async (source, options) => {
         setTexBuild(tabId, null)
         const path = currentPath(tabId)
-        const job = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title
+        const root = options.project?.path
+        const job = options.project?.title ?? useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title
+        const dir = root ? folderOf(root) : path && folderOf(path)
+        compiledIn = dir
         const result = await tex.compile(source, options)
-        if (result.pdf && job) sources.set(result.pdf, { source, job, dir: path && folderOf(path) })
+        if (result.pdf && job) sources.set(result.pdf, { source, job, dir, root })
         return result
       },
     } satisfies TexService,
@@ -173,7 +176,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
           () => useWorkspace.getState().tabs.find((t) => t.id === tab.id)?.title ?? tab.title,
         )
       : undefined
-    preview.current = service ? compiledPreview(tab.id, service) : null
+    preview.current = service ? compiledPreview(tab.id, { ...service, ...projectService(tab.id) }) : null
     const tex = preview.current?.tex
     void (async () => {
       let stage: 'start' | 'open' = 'start'
@@ -250,7 +253,7 @@ export default function PluginEditor({ tab, active }: EditorProps) {
   useEffect(() => {
     if (!jump || !ready || !active) return
     if ('line' in jump) {
-      if (view === 'read') return setView(jump.included ? 'write' : 'split')
+      if (view === 'read') return setView('split')
       instance.current?.goToLine?.(jump.line)
     } else {
       if (view === 'write') return setView('split')

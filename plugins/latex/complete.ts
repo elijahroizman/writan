@@ -1,5 +1,6 @@
 // Suggestions while typing LaTeX, like VS Code's: `\` lists the commands, `\begin{` and `\end{`
-// the environments, and `\ref{` (and the other reference commands) the document's labels.
+// the environments, `\ref{` (and the other reference commands) the labels in every file of the
+// document, and `\cite{` its bibliography's keys, with their titles.
 // Picking a command with arguments puts the cursor in the first; Tab moves to the next.
 
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete'
@@ -8,6 +9,7 @@ import { Prec } from '@codemirror/state'
 import type { Extension, Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import { keymap } from '@codemirror/view'
+import type { TexService } from '../../src/plugins/api'
 import type { LatexCommand, LatexEnvironment } from './commands'
 import { LATEX_COMMANDS, LATEX_ENVIRONMENTS } from './commands'
 
@@ -132,7 +134,16 @@ function citesFor(doc: Text): Completion[] {
 const LABEL_COMMANDS = /\\(?:ref|eqref|pageref|autoref|nameref|cref|Cref|vref)\{([^}\s]*)$/
 const CITE_COMMANDS = /\\(?:cite|citep|citet|parencite|textcite|autocite|nocite)(?:\[[^\]]*\])*\{(?:[^}]*,)?\s*([^,}\s]*)$/
 
-function latexCompletions(context: CompletionContext): CompletionResult | null {
+/** This file's labels or keys, and the ones the document's other files and bibliography add. */
+function withOthers(own: Completion[], others: Completion[]): Completion[] {
+  if (!others.length) return own
+  const names = new Set(others.map((o) => o.label))
+  return [...others, ...own.filter((o) => !names.has(o.label))]
+}
+
+type Symbols = TexService['symbols']
+
+function latexCompletions(context: CompletionContext, symbols?: Symbols): CompletionResult | null | Promise<CompletionResult | null> {
   const line = context.state.doc.lineAt(context.pos)
   const before = line.text.slice(0, context.pos - line.from)
   // Nothing inside a comment.
@@ -149,16 +160,18 @@ function latexCompletions(context: CompletionContext): CompletionResult | null {
   }
 
   const label = LABEL_COMMANDS.exec(before)
-  if (label) {
-    const options = labelsFor(context.state.doc)
-    if (!options.length) return null
-    return { from: context.pos - label[1].length, options, validFor: /^[^}\s]*$/ }
-  }
-  const cite = CITE_COMMANDS.exec(before)
-  if (cite) {
-    const options = citesFor(context.state.doc)
-    if (!options.length) return null
-    return { from: context.pos - cite[1].length, options, validFor: /^[^,}\s]*$/ }
+  const cite = label ? null : CITE_COMMANDS.exec(before)
+  if (label || cite) {
+    const { doc } = context.state
+    const own = label ? labelsFor(doc) : citesFor(doc)
+    const result = (options: Completion[]) =>
+      options.length ? { from: context.pos - (label ?? cite)![1].length, options, validFor: label ? /^[^}\s]*$/ : /^[^,}\s]*$/ } : null
+    if (!symbols) return result(own)
+    // Read each time a list opens, so it has what was just added to another file.
+    return symbols(doc.toString()).then(
+      (all) => result(withOthers(own, all ? (label ? all.labels.map((l) => ({ label: l })) : all.cites.map((c) => ({ label: c.key, detail: c.title || undefined }))) : [])),
+      () => result(own),
+    )
   }
 
   const word = /\\[a-zA-Z@]*\*?$/.exec(before)
@@ -171,10 +184,10 @@ function latexCompletions(context: CompletionContext): CompletionResult | null {
 }
 
 /** Suggestions as you type, Tab or Enter to pick one, styled like Writan's other lists. */
-export function latexAutocomplete(): Extension {
+export function latexAutocomplete(symbols?: Symbols): Extension {
   return [
     autocompletion({
-      override: [latexCompletions],
+      override: [(context) => latexCompletions(context, symbols)],
       icons: false,
       tooltipClass: () => 'tex-complete',
       maxRenderedOptions: 400,

@@ -88,15 +88,37 @@ export interface TexResult {
   file: string
 }
 
+export interface TexProject {
+  /** The document that's compiled: its path, its title and its text. */
+  path: string
+  title: string
+  text: string
+  /** This file as the log names it, from the document's folder. */
+  file: string
+}
+
 export interface TexService {
   status(): Promise<TexStatus>
   /**
    * Compiles `source` as the tab's document. Files it \input s or \includegraphics come from the
    * file's folder (a new document has none). A newer compile supersedes any in-flight or waiting one.
+   * With `project`, `source` is that document's, compiled from its own folder.
    */
-  compile(source: string, options: { engine: string }): Promise<TexResult>
-  /** Reveal this one-based source line in the compiled document, including an open parent document. */
-  showInPdf?(line: number): Promise<boolean>
+  compile(source: string, options: { engine: string; project?: TexProject }): Promise<TexResult>
+  /**
+   * The document this file is part of, when it's a chapter of another: the one its `% !TEX root`
+   * names, or that \input s or \include s it. Null when the file is compiled itself. Autosaved
+   * changes to the project's open files are saved first, since TeX reads the files on disk.
+   */
+  project?(text: string): Promise<TexProject | null>
+  /** The document's open files with changes that aren't saved, so the last compile didn't have them. */
+  unsaved?(): string[]
+  /** The labels and citation keys in every file of the document `text`, this file's, is part of. */
+  symbols?(text: string): Promise<{ labels: string[]; cites: { key: string; title: string }[] } | null>
+  /** Whether a file the last compile read has changed since. */
+  stale?(): Promise<boolean>
+  /** Reveal this one-based source line in the compiled document, including an open parent document unless `here`. */
+  showInPdf?(line: number, options?: { here?: boolean }): Promise<boolean>
   /**
    * Opens a file the compile read, named as the log names it, at a one-based line. Resolves false
    * for one Writan can't open, or that belongs to TeX rather than the document.

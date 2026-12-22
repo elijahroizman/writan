@@ -8,13 +8,13 @@ import { HighlightStyle, StreamLanguage } from '@codemirror/language'
 import { stex } from '@codemirror/legacy-modes/mode/stex'
 import { EditorView } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
-import type { PdfView, PluginEditor, PluginEditorContext, TexStatus } from '../../src/plugins/api'
+import type { PdfView, PluginEditor, PluginEditorContext, TexProject, TexStatus } from '../../src/plugins/api'
 import { encode, mountSourcePreview, sidebarHint, sidebarItem, sidebarSection } from '../shared/source-preview'
 import { spellcheck } from '../../src/lib/cmSpelling'
 import { latexAutocomplete } from './complete'
 import css from './latex.css?inline'
 import type { Problem } from './log'
-import { askingLine, basename, parseLog, wantedFiles } from './log'
+import { askingLine, basename, normalize, parseLog, wantedFiles } from './log'
 import { guessEngine, magicEngine, outline } from './outline'
 import { latexProse } from './prose'
 
@@ -65,7 +65,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
   let pdf: Uint8Array | null = null
   let compiling = false
   /** Text waiting to compile once the running compile finishes. */
-  let queued: { text: string; version: number } | null = null
+  let queued: { text: string; version: number; force: boolean } | null = null
   /** Typing happened in source-only view, where nothing compiles; compile when the PDF shows. */
   let stale = false
   let lastCompiled: string | null = null
@@ -74,6 +74,15 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
   /** Failures that aren't in TeX's log (no engine, no PDF made), listed with the problems. */
   let failures: Problem[] = []
   let texStatus: TexStatus | null = null
+  /** The document this file is a chapter of, which is what's compiled; null when it's its own. */
+  let project: TexProject | null = null
+  /** The chapter's place has been looked for in the PDF, once. */
+  let placed = false
+  /** The tab was shown during a compile, which may have read its files before they changed. */
+  let unchecked = false
+  let shown = false
+  /** The viewer has a PDF, so places in it can be looked up. */
+  let viewable = false
   /** Files the last compile needed that TeX doesn't have. */
   let lacking: { files: string[]; installable: boolean } | null = null
   let installing = false
@@ -88,7 +97,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     highlight,
     lineNumbers: true,
     extensions: [
-      latexAutocomplete(),
+      latexAutocomplete(tex?.symbols),
       // Prose is spell checked; commands, math and the names arguments give are left alone.
       context.spelling ? spellcheck(context.spelling, (state, from, to) => latexProse(state.doc.sliceString(0, to), from)) : [],
       EditorView.updateListener.of((update) => {
@@ -139,7 +148,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     if (destroyed) return
     if (!force && text === lastCompiled) return
     if (compiling) {
-      queued = { text, version: docVersion }
+      queued = { text, version: docVersion, force: force || !!queued?.force }
       tex?.cancel?.()
       return
     }
@@ -160,20 +169,24 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
         setEmpty(pdf ? null : 'LaTeX needs TeX to make the PDF. Install it from the sidebar.')
         return
       }
-      const engine = engineFor(text)
+      project = (await tex.project?.(text)) ?? null
+      if (destroyed || docVersion !== versionAtStart) return
+      const source = project?.text ?? text
+      refreshEngineMenu(source)
+      const engine = engineFor(source)
       if (!texStatus.engines.includes(engine)) {
         failures = [{ severity: 'error', message: `This document asks for ${engineLabel(engine)}, which your TeX doesn’t have.` }]
         return
       }
-      const result = await tex.compile(text, { engine })
+      const result = await tex.compile(source, { engine, project: project ?? undefined })
       if (destroyed || docVersion !== versionAtStart) return
       lastCompiled = text
       compiledAt = Date.now()
       problems = await Promise.all(
-        parseLog(result.log, result.file, text).map(async (p) => {
+        parseLog(result.log, result.file, source).map(async (p) => {
           // A missing file named in an included file: the line that names it is in there.
-          const source = p.file && / not found/.test(p.message) ? await tex.readInput?.(p.file).catch(() => null) : null
-          return source ? { ...p, line: askingLine(p, source) } : p
+          const text = p.file && / not found/.test(p.message) ? await tex.readInput?.(p.file).catch(() => null) : null
+          return fromHere(text ? { ...p, line: askingLine(p, text) } : p)
         }),
       )
       if (destroyed) return
@@ -188,15 +201,17 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
         pdf = result.pdf
         setEmpty(null)
         // A copy of the PDF in its own tab follows along; it stops once that tab is closed or edited.
-        if (pdfTab) pdfTab = context.updateDocument?.({ bytes: result.pdf, name: `${context.title}.pdf` }) ?? false
+        if (pdfTab) pdfTab = context.updateDocument?.({ bytes: result.pdf, name: pdfName() }) ?? false
         await pdfView
           ?.show(result.pdf)
           .then(() => (pdfHost.style.visibility = ''))
           .catch((err) => failures.push({ severity: 'error', message: `Couldn’t show the PDF: ${err instanceof Error ? err.message : String(err)}` }))
+        viewable = true
+        await placeChapter()
       } else if (!pdf) {
         setEmpty(empty ? 'The PDF shows here once there’s something in the document.' : 'No PDF yet.')
       }
-      const wanted = wantedFiles(problems, text)
+      const wanted = wantedFiles(problems, source)
       const found = wanted.length ? await tex.missingFiles?.(wanted).catch(() => null) : null
       if (destroyed) return
       lacking = found?.files.length ? found : null
@@ -212,9 +227,54 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       if (queued !== null && !destroyed) {
         const next = queued
         queued = null
-        if (next.version === docVersion) void compile(next.text)
-      }
+        if (next.version === docVersion) void compile(next.text, next.force)
+      } else if (unchecked && !destroyed) void compileIfStale()
     }
+  }
+
+  /** A chapter's problems name it, and the rest its document: turned around to say where from here. */
+  function fromHere(problem: Problem): Problem {
+    if (!project || !problem.line) return problem
+    if (!problem.file) return { ...problem, file: project.path }
+    return normalize(problem.file) === normalize(project.file) ? { ...problem, file: undefined } : problem
+  }
+
+  const pdfName = () => `${project?.title ?? context.title}.pdf`
+  const cursorLine = () => {
+    const { doc, selection } = kit.source.state
+    return doc.lineAt(selection.main.head).number
+  }
+
+  /** The first line of text from the cursor on: a \chapter matches the page TeX finishes before it. */
+  const textLine = () => {
+    const { doc } = kit.source.state
+    const from = cursorLine()
+    for (let n = from; n <= Math.min(doc.lines, from + 50); n++) if (/^\s*[^\s\\%]/.test(doc.line(n).text)) return n
+    return from
+  }
+
+  /** A chapter opens at its own pages, not at the document's first: now, or when its tab is shown. */
+  async function placeChapter() {
+    if (!project || !viewable || placed || !shown || destroyed) return
+    placed = true
+    await tex?.showInPdf?.(textLine(), { here: true })
+    // Another tab came to the front meanwhile: look again when this one does.
+    if (!shown) placed = false
+  }
+
+  /** Compiles again if another file of the document changed while this tab was in the background. */
+  async function compileIfStale() {
+    unchecked = compiling
+    if (lastCompiled === null || compiling) return
+    const changed = await tex?.stale?.()
+    if (destroyed || compiling) return
+    // Files that need saving may have changed too.
+    if (!changed) return updateStatus()
+    if (kit.view === 'write' && !pdfTab) {
+      lastCompiled = null
+      stale = true
+      updateStatus()
+    } else void compile(kit.text(), true)
   }
 
   async function installTex() {
@@ -249,6 +309,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
 
   const sidebar = context.sidebar
   const status = el('div', 'tex-status')
+  const rootNote = el('div', 'tex-root')
   const engineSelect = el('select', 'tex-engine')
   const openButton = el('button', 'btn block', 'Open PDF in a new tab')
   const saveButton = el('button', 'btn block', 'Save PDF as…')
@@ -266,7 +327,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     engineRow.append(el('span', undefined, 'Engine'), engineSelect)
     for (const button of [openButton, saveButton, showButton, compileButton, installButton]) button.type = 'button'
     installButton.hidden = true
-    actions.append(status, engineRow, installButton, showButton, openButton, saveButton, compileButton)
+    actions.append(status, rootNote, engineRow, installButton, showButton, openButton, saveButton, compileButton)
     doc.appendChild(actions)
     problemsBody = sidebarSection(sidebar, 'Problems', { list: true })
     outlineBody = sidebarSection(sidebar, 'Outline', { list: true })
@@ -274,15 +335,14 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     engineSelect.addEventListener('change', () => setEngine(engineSelect.value))
     openButton.addEventListener('click', () => {
       if (!pdf || !context.openDocument) return
-      context.openDocument({ bytes: pdf, name: `${context.title}.pdf` })
+      context.openDocument({ bytes: pdf, name: pdfName() })
       pdfTab = !!context.updateDocument
     })
     installButton.addEventListener('click', () => void installTex())
-    saveButton.addEventListener('click', () => pdf && void context.saveFile?.({ bytes: pdf, name: `${context.title}.pdf` }))
+    saveButton.addEventListener('click', () => pdf && void context.saveFile?.({ bytes: pdf, name: pdfName() }))
     showButton.hidden = !tex?.showInPdf
     showButton.addEventListener('click', async () => {
-      const { doc, selection } = kit.source.state
-      const found = await tex?.showInPdf?.(doc.lineAt(selection.main.head).number)
+      const found = await tex?.showInPdf?.(cursorLine())
       if (destroyed) return
       if (found) updateStatus()
       else status.textContent = 'No SyncTeX match. Compile the main document first.'
@@ -298,7 +358,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     const magic = magicEngine(text)
     const auto = guessEngine(text)
     const selected = magic && ENGINES.some((e) => e.id === magic) ? magic : ''
-    const sig = `${auto}:${selected}`
+    const sig = `${auto}:${selected}:${!!project}`
     if (sig === lastEngineSig) return
     lastEngineSig = sig
     const options = [{ id: '', label: `Automatic (${engineLabel(auto)})` }, ...ENGINES]
@@ -310,6 +370,8 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       }),
     )
     engineSelect.value = selected
+    // The engine is the main document's to choose.
+    engineSelect.disabled = !!project
   }
 
   function setEngine(id: string) {
@@ -331,6 +393,9 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
 
   function updateStatus() {
     if (!sidebar) return
+    const unsaved = tex?.unsaved?.() ?? []
+    rootNote.hidden = !project && !unsaved.length
+    rootNote.textContent = [project ? `Part of ${basename(project.path)}.` : '', unsaved.length ? `Save ${new Intl.ListFormat('en').format(unsaved)} to see the changes in the PDF.` : ''].join(' ').trim()
     openButton.disabled = saveButton.disabled = !pdf
     compileButton.disabled = compiling
     installButton.hidden = !tex || !texStatus || texStatus.installed
@@ -393,7 +458,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     if (text === undefined && doc === lastOutlineDoc) return
     lastOutlineDoc = doc
     const source = text ?? kit.text()
-    refreshEngineMenu(source)
+    if (!project) refreshEngineMenu(source)
     if (!outlineBody) return
     const headings = outline(source)
     const sig = headings.map((h) => `${h.level}:${h.line}:${h.title}`).join('\n')
@@ -426,6 +491,15 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       kit.setView(view)
       showButton.disabled = view === 'read'
       if (view !== 'write' && stale) void compile(kit.text())
+    },
+    setActive(active) {
+      shown = active
+      if (!active) return
+      void placeChapter()
+      void compileIfStale()
+    },
+    markSaved() {
+      if (tex?.unsaved?.().length) void compile(kit.text(), true)
     },
     goToLine: (line) => kit.goToLine(line),
     find: () => kit.find(),
