@@ -1,10 +1,9 @@
-// Fonts for text in a PDF whose own font isn't in the file, for letters PDFium's fonts don't have.
-// Loaded the first time a PDF needs them (see `getPageFonts` in worker.ts).
+// The computer's fonts for Chinese, Japanese and Korean text in a PDF whose own font isn't in the file.
+// Loaded the first time a PDF needs them (see `askForFonts` in worker.ts).
 
-import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
 import { installedFont } from '../../../lib/pdf/fonts'
 import { isTauri } from '../../../lib/platform'
-import { WESTERN, type FontWant, type PageFont } from './protocol'
+import type { PageFont } from './protocol'
 import { JAPANESE, KOREAN, SIMPLIFIED, TRADITIONAL } from './textDrawing'
 
 /** Families by PDFium's number for the script (FontCharset). Noto and Source Han are what most Linux systems have. */
@@ -16,18 +15,10 @@ const FAMILIES: Record<number, string[]> = {
 }
 
 /** A font for each script asked for. One the computer has no font for is left out. */
-export async function findPageFonts(wants: FontWant[]): Promise<PageFont[]> {
+export async function findPageFonts(charsets: number[]): Promise<PageFont[]> {
   const out: PageFont[] = []
-  for (const charset of new Set(wants.map((w) => w.charset))) {
-    if (charset === WESTERN) {
-      // Has Greek, Cyrillic, Hebrew and every Latin letter, with Arial's widths. It's bundled a second
-      // time as TrueType: unpacking the WOFF2 one would start the PDF exporter while the file opens.
-      const res = await fetch(liberationSansUrl)
-      if (!res.ok) throw new Error(`Failed to fetch a font: ${res.status}`)
-      out.push({ charset, name: 'Liberation Sans', data: new Uint8Array(await res.arrayBuffer()) })
-      continue
-    }
-    if (!isTauri) continue
+  if (!isTauri) return out
+  for (const charset of charsets) {
     for (const name of [...(FAMILIES[charset] ?? []), 'Arial Unicode MS']) {
       const data = await installedFont(name)
       if (!data) continue
