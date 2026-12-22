@@ -3,6 +3,7 @@
 // for MCP without the DOM, and draws with the fonts the page has loaded, like the editor.
 
 import { fillRect } from '../../engine/gradient'
+import { mediaOf } from '../../engine/media'
 import type { MediaCache, PaintItem, StyleSheet } from '../../engine/paint'
 
 /** A box to mark on the picture with a label, in the drawing's pixels. */
@@ -28,7 +29,8 @@ async function pictures(items: PaintItem[], media: MediaCache): Promise<Map<stri
   const ids = new Set<string>()
   const walk = (list: PaintItem[]) => {
     for (const it of list) {
-      if (it.t === 'image') ids.add(it.media)
+      const id = mediaOf(it)
+      if (id) ids.add(id)
       else if (it.t === 'group') walk(it.items)
     }
   }
@@ -220,6 +222,11 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
         ctx.restore()
         break
       }
+      case 'tile': {
+        const img = images.get(it.media)
+        if (img) tile(ctx, it, img)
+        break
+      }
       case 'path': {
         ctx.save()
         ctx.translate(it.x, it.y)
@@ -255,11 +262,9 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
           ctx.rect(0, 0, it.w, it.h)
           ctx.clip()
         }
-        if (it.path && it.sw) along(ctx, it, (on) => paint(on, it.items, styles, images))
-        else {
-          if (it.path) ctx.clip(new Path2D(it.path))
-          paint(ctx, it.items, styles, images)
-        }
+        if (it.path && !it.sw) ctx.clip(new Path2D(it.path))
+        if (it.sw || it.alpha !== undefined) apart(ctx, it, (on) => paint(on, it.items, styles, images))
+        else paint(ctx, it.items, styles, images)
         ctx.restore()
         break
       }
@@ -267,8 +272,8 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
   }
 }
 
-/** Draws what a line is filled with, then shows it only along the line. */
-function along(ctx: CanvasRenderingContext2D, it: Extract<PaintItem, { t: 'group' }>, draw: (ctx: CanvasRenderingContext2D) => void) {
+/** Draws a layer's items on a canvas of their own, then shows them as clear as it says, or only along its line. */
+function apart(ctx: CanvasRenderingContext2D, it: Extract<PaintItem, { t: 'group' }>, draw: (ctx: CanvasRenderingContext2D) => void) {
   const canvas = document.createElement('canvas')
   canvas.width = ctx.canvas.width
   canvas.height = ctx.canvas.height
@@ -276,16 +281,35 @@ function along(ctx: CanvasRenderingContext2D, it: Extract<PaintItem, { t: 'group
   const at = ctx.getTransform()
   on.setTransform(at)
   draw(on)
-  on.setTransform(at)
-  on.globalCompositeOperation = 'destination-in'
-  on.lineWidth = it.sw!
-  on.setLineDash(DASHES[it.dash ?? ''] ?? [])
-  on.stroke(new Path2D(it.path))
+  if (it.sw) {
+    on.setTransform(at)
+    on.globalCompositeOperation = 'destination-in'
+    on.lineWidth = it.sw
+    on.setLineDash(DASHES[it.dash ?? ''] ?? [])
+    on.stroke(new Path2D(it.path))
+  }
   ctx.save()
   ctx.resetTransform()
+  ctx.globalAlpha *= it.alpha ?? 1
   ctx.drawImage(canvas, 0, 0)
   ctx.restore()
   canvas.width = canvas.height = 0
+}
+
+/** Repeats a picture over a box. It's drawn once at the size it shows, so a big one scaled down stays smooth. */
+function tile(ctx: CanvasRenderingContext2D, it: Extract<PaintItem, { t: 'tile' }>, img: CanvasImageSource) {
+  const m = ctx.getTransform()
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.min(4096, Math.max(1, Math.round(it.tw * Math.hypot(m.a, m.b))))
+  canvas.height = Math.min(4096, Math.max(1, Math.round(it.th * Math.hypot(m.c, m.d))))
+  canvas.getContext('2d')!.drawImage(img, 0, 0, canvas.width, canvas.height)
+  const pattern = ctx.createPattern(canvas, 'repeat')!
+  pattern.setTransform(new DOMMatrix([it.tw / canvas.width, 0, 0, it.th / canvas.height, it.tx ?? 0, it.ty ?? 0]))
+  ctx.save()
+  ctx.translate(it.x, it.y)
+  ctx.fillStyle = pattern
+  ctx.fillRect(0, 0, it.w, it.h)
+  ctx.restore()
 }
 
 /** A box outlined, with its label in a tag at its top left. `px` is one picture pixel. */

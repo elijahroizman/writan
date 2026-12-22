@@ -14,6 +14,7 @@ use office_engine::para::{Ctx, ParaSpec};
 use office_engine::pos::Path;
 
 use super::art::{Art, ArtSet};
+use super::blip::{self, Found, Owner, Picture};
 use super::fills::{self, Area, Gradient, Outline, Rich};
 use super::heads::{self, Heads};
 use super::outline;
@@ -108,6 +109,7 @@ pub struct Drawer<'a, 'b, 'c> {
 }
 
 /// What a frame resolves to, for drawing and for the inspector.
+#[derive(Default)]
 pub struct Look {
     /// One color for the fill, and for the line with its width and dashes, whatever they're made of.
     pub fill: Option<String>,
@@ -150,17 +152,13 @@ impl Drawer<'_, '_, '_> {
         // One color first, whatever the background is: it says how light the slide is.
         let flat = match &rich {
             Some(Rich::Gradient(g)) => Some(Gradient::average(g).css()),
-            None => background(&sctx.paint, bg),
+            _ => background(&sctx.paint, bg),
         };
         out.push(Item::Rect { x: 0.0, y: 0.0, w: r(w), h: r(h), fill: Some(flat.unwrap_or_else(|| "#ffffff".into())) });
         if let Some(rich) = &rich {
-            let (items, past) = rich.items(&Area { w, h, ..Default::default() }, Outline::Rect);
+            let found = self.found(rich, bg_part, master);
+            let (items, past) = rich.items(&Area { w, h, ..Default::default() }, Outline::Rect, found.as_ref());
             out.extend(if past { vec![through(fills::boxed([0.0, 0.0, w, h]), w, h, items)] } else { items });
-        }
-        if let Some(pic) =
-            bg.and_then(|b| b.descendant(ns::A, "blip")).and_then(|b| b.attr_ns(ns::R, "embed")).and_then(|id| self.bg_media(bg_part, id))
-        {
-            out.push(Item::Image { x: 0.0, y: 0.0, w: r(w), h: r(h), media: pic, crop: None, id: None });
         }
         let show_master = slide.origin.get().and_then(|o| o.attr("showMasterSp")).and_then(office_core::units::parse_bool).unwrap_or(true)
             && layout.is_none_or(|l| l.show_master);
@@ -183,13 +181,18 @@ impl Drawer<'_, '_, '_> {
         }
     }
 
-    /// The media id of a background picture: resolved against the exact part that owns `<p:bg>`.
-    fn bg_media(&self, part: Option<&str>, rid: &str) -> Option<String> {
+    /// The picture a fill shows, resolved against the exact part that names it. `part` is the one the
+    /// fill's shape is in.
+    fn found(&mut self, rich: &Rich, part: Option<&str>, master: Option<&Art>) -> Option<Found> {
+        let Rich::Picture(p) = rich else { return None };
         let pkg = self.doc.package.as_ref()?;
-        let part = part?;
-        let rels = pkg.rels_shared(part).ok()?;
-        let rel = rels.get(rid)?;
-        pkg.target(part, rel)
+        let media = match &p.owner {
+            Owner::Shape => related(pkg, part?, &p.id),
+            Owner::Part(part) => related(pkg, part, &p.id),
+            Owner::Theme => related(pkg, &blip::theme_part(pkg, &master?.part)?, &p.id),
+        }?;
+        let size = if p.tiles() { self.graphics.picture_size(self.doc, &media) } else { None };
+        Some(Found { media, size })
     }
 
     /// A frame's resolved box.
@@ -226,9 +229,12 @@ impl Drawer<'_, '_, '_> {
             let styled = own_style.and_then(|s| s.child(ns::A, r)).filter(set).and_then(Color::in_drawingml).is_some();
             c.sp_prs.iter().rev().filter(move |_| !styled)
         };
-        let inherited_fill = || inherited("fillRef").find_map(|s| Fill::in_children(s));
-        let (fill, rich_fill) = match f.shape.fill.clone().or_else(inherited_fill) {
-            Some(fill) => (fill_css(paint, &fill), rich(paint, &fill)),
+        let inherited_fill = || {
+            let parts = c.sp_parts.iter().rev();
+            inherited("fillRef").zip(parts).find_map(|(s, part)| Some((Fill::in_children(s)?, Owner::Part(part.to_string()))))
+        };
+        let (fill, rich_fill) = match f.shape.fill.clone().map(|fill| (fill, Owner::Shape)).or_else(inherited_fill) {
+            Some((fill, owner)) => (fill_css(paint, &fill), rich(paint, &fill, owner)),
             None => match style_color("fillRef") {
                 Some(color) => theme_paint(paint, style.and_then(|s| s.child(ns::A, "fillRef")), color),
                 None => (None, None),
@@ -244,7 +250,7 @@ impl Drawer<'_, '_, '_> {
         let mut rich_line = None;
         let line = match f.shape.line.clone().or_else(inherited_line) {
             Some(l) => {
-                rich_line = l.fill.as_ref().and_then(|fill| rich(paint, fill));
+                rich_line = l.fill.as_ref().and_then(|fill| rich(paint, fill, Owner::Shape));
                 let l = Line {
                     width: l.width.or(theme_line.as_ref().and_then(|t| t.width)),
                     dash: l.dash.or(theme_line.as_ref().and_then(|t| t.dash.clone())),
@@ -255,7 +261,7 @@ impl Drawer<'_, '_, '_> {
             None => line_ref.and_then(Color::in_drawingml).map(|color| {
                 let themed = theme_line.as_ref();
                 rich_line = themed.and_then(|t| match &t.fill {
-                    Some(Fill::Other { xml }) => Rich::parse(paint, xml, Some(&color)),
+                    Some(Fill::Other { xml }) => Rich::parse(paint, xml, Some(&color), Owner::Theme),
                     _ => None,
                 });
                 let width = themed.and_then(|t| t.width).map_or(1.0, emu_px);
@@ -315,31 +321,30 @@ impl Drawer<'_, '_, '_> {
                         });
                     }
                 } else {
-                    let tr = self.outline(f, &b, &look, *connector, &mut items);
+                    let found = look.rich_fill.as_ref().and_then(|rich| self.found(rich, part, sctx.art_master));
+                    let tr = self.outline(f, &b, &look, *connector, found, &mut items);
                     if let Some(body) = text {
                         self.text_with_rect(sctx, f, body, &b, &look, &c, tr, &mut items);
                     }
                 }
             }
             FrameContent::Picture { image } => {
-                let crop = f.origin.get().and_then(office_core::formats::dml::read_src_rect);
-                items.push(Item::Image { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), media: image.media.clone(), crop, id: None });
-                if f.shape.line.is_some() {
-                    let c = text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f);
-                    let look = self.look_with(&sctx.paint, f, &c);
-                    if let Some((color, w, dash)) = look.line {
-                        items.push(Item::Path {
-                            x: 0.0,
-                            y: 0.0,
-                            d: format!("M0 0H{0}V{1}H0Z", r(b.w), r(b.h)),
-                            fill: None,
-                            stroke: Some(color),
-                            sw: r(w),
-                            dash,
-                            ink: false,
-                        });
-                    }
+                let mut look = if f.shape.line.is_some() || f.shape.fill.is_some() {
+                    self.look_with(&sctx.paint, f, &text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f))
+                } else {
+                    Look::default()
+                };
+                if f.shape.fill.is_some() {
+                    // Behind the picture, where it's clear or doesn't reach.
+                    let found = look.rich_fill.as_ref().and_then(|rich| self.found(rich, part, sctx.art_master));
+                    let behind = Look { fill: look.fill.take(), rich_fill: look.rich_fill.take(), ..Default::default() };
+                    self.outline(f, &b, &behind, false, found, &mut items);
                 }
+                let own = f.origin.get().and_then(|o| Picture::parse(o.child(ns::P, "blipFill")?, Owner::Shape));
+                let picture = own.unwrap_or_else(|| Picture::whole(f.origin.get().and_then(office_core::formats::dml::read_src_rect)));
+                let size = if picture.tiles() { self.graphics.picture_size(self.doc, &image.media) } else { None };
+                look.rich_fill = Some(Rich::Picture(picture));
+                self.outline(f, &b, &look, false, Some(Found { media: image.media.clone(), size }), &mut items);
             }
             FrameContent::Table { .. } | FrameContent::Raw { .. } if DIAGRAM => return,
             FrameContent::Table { table } => self.table(&sctx.paint, table, &b, &mut items),
@@ -374,7 +379,15 @@ impl Drawer<'_, '_, '_> {
 
     /// A shape's outline: its geometry, filled and stroked. Returns the geometry's text rectangle
     /// so drawing text in the same shape doesn't compute the geometry a second time.
-    fn outline(&self, f: &Frame, b: &Boxed, look: &Look, connector: bool, out: &mut Vec<Item>) -> Option<(f64, f64, f64, f64)> {
+    fn outline(
+        &self,
+        f: &Frame,
+        b: &Boxed,
+        look: &Look,
+        connector: bool,
+        found: Option<Found>,
+        out: &mut Vec<Item>,
+    ) -> Option<(f64, f64, f64, f64)> {
         let o = f.origin.get();
         let sp_pr = o.and_then(|o| o.child(ns::P, "spPr"));
         let geom = if let Some(cust) = sp_pr.and_then(|s| s.child(ns::A, "custGeom")) {
@@ -416,7 +429,7 @@ impl Drawer<'_, '_, '_> {
         for (i, p) in g.paths.iter().enumerate() {
             if let Some((rich, filled)) = rich.zip(filled).filter(|_| p.fill != PathFill::None) {
                 let shaded = if p.fill == PathFill::Norm { None } else { Some(rich.shaded(p.fill)) };
-                let (items, past) = shaded.as_ref().unwrap_or(rich).items(&area(filled), kind);
+                let (items, past) = shaded.as_ref().unwrap_or(rich).items(&area(filled), kind, found.as_ref());
                 if past || !is_box(&runs[i], filled) {
                     out.push(through(p.d.clone(), b.w, b.h, items));
                 } else {
@@ -453,7 +466,7 @@ impl Drawer<'_, '_, '_> {
                 (Some((_, w, dash)), Some(rich)) => {
                     path(p.d.clone(), path_fill, None, false);
                     let line = if ends.is_empty() { &runs[i] } else { &line };
-                    out.extend(rich_stroke(&runs[i], line, *w, dash, &ends, |at| rich.items(&area(at), kind).0));
+                    out.extend(rich_stroke(&runs[i], line, *w, dash, &ends, |at| rich.items(&area(at), kind, None).0));
                 }
                 (Some(l), None) if !ends.is_empty() => {
                     path(p.d.clone(), path_fill, None, false);
@@ -803,6 +816,7 @@ pub(super) fn shift(item: &mut Item, dx: f64, dy: f64) {
         | Item::Image { x, y, .. }
         | Item::Path { x, y, .. }
         | Item::Group { x, y, .. }
+        | Item::Tile { x, y, .. }
         | Item::Rect { x, y, .. } => {
             *x = r(*x + dx);
             *y = r(*y + dy);
@@ -821,9 +835,9 @@ pub(super) fn shift(item: &mut Item, dx: f64, dy: f64) {
 }
 
 /// A fill that isn't one color, if `fill` is one.
-fn rich(paint: &Paint, fill: &Fill) -> Option<Rich> {
+fn rich(paint: &Paint, fill: &Fill, owner: Owner) -> Option<Rich> {
     match fill {
-        Fill::Other { xml } => Rich::parse(paint, xml, None),
+        Fill::Other { xml } => Rich::parse(paint, xml, None, owner),
         _ => None,
     }
 }
@@ -837,7 +851,7 @@ fn theme_paint(paint: &Paint, reference: Option<&Element>, color: Color) -> (Opt
             let own = Color::in_drawingml(look).map_or(color.clone(), |c| fills::themed(c, Some(&color)));
             (Some(paint.color(&own).css()), None)
         }
-        look => (Some(paint.color(&color).css()), look.and_then(|xml| Rich::parse(paint, xml, Some(&color)))),
+        look => (Some(paint.color(&color).css()), look.and_then(|xml| Rich::parse(paint, xml, Some(&color), Owner::Theme))),
     }
 }
 
@@ -909,7 +923,7 @@ pub(super) fn background(paint: &Paint, bg: Option<&Element>) -> Option<String> 
 /// A background that isn't one color.
 fn rich_background(paint: &Paint, bg: &Element) -> Option<Rich> {
     if let Some(pr) = bg.child(ns::P, "bgPr") {
-        return rich(paint, &Fill::in_children(pr)?);
+        return rich(paint, &Fill::in_children(pr)?, Owner::Shape);
     }
     let reference = bg.child(ns::P, "bgRef")?;
     theme_paint(paint, Some(reference), Color::in_drawingml(reference)?).1

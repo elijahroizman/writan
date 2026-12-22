@@ -2,7 +2,10 @@ use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap};
 
 use pdf_writer::{
-    types::{ActionType, AnnotationType, FunctionShadingType, LineCapStyle, LineJoinStyle, MaskType, TextRenderingMode},
+    types::{
+        ActionType, AnnotationType, ColorSpaceOperand, FunctionShadingType, LineCapStyle, LineJoinStyle, MaskType, PaintType,
+        TextRenderingMode, TilingType,
+    },
     Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr,
 };
 
@@ -103,7 +106,10 @@ pub(crate) struct PageDrawing {
     xobjects: BTreeMap<Ref, String>,
     states: BTreeMap<Ref, String>,
     shadings: BTreeMap<Ref, String>,
+    patterns: BTreeMap<Ref, String>,
     annots: Vec<Ref>,
+    /// From the page to this drawing: patterns are placed in the space of what they're drawn in.
+    space: Matrix,
 }
 
 impl PageDrawing {
@@ -118,7 +124,9 @@ impl PageDrawing {
             xobjects: BTreeMap::new(),
             states: BTreeMap::new(),
             shadings: BTreeMap::new(),
+            patterns: BTreeMap::new(),
             annots: Vec::new(),
+            space: Matrix::IDENTITY,
         })
     }
 }
@@ -164,6 +172,9 @@ impl<'a> Engine<'a> {
         }
         if !drawing.shadings.is_empty() {
             resources.shadings().pairs(drawing.shadings.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        }
+        if !drawing.patterns.is_empty() {
+            resources.patterns().pairs(drawing.patterns.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
         }
         resources.finish();
         page.finish();
@@ -513,6 +524,15 @@ impl<'a> Engine<'a> {
                     }
                     self.draw_image(drawing, media, [*x, *y, *w, *h], *crop)?;
                 }
+                PaintItemInput::Tile { x, y, w, h, media, tx, ty, tw, th } => {
+                    valid_coords([*x, *y, *w, *h, *tx, *ty, *tw, *th])?;
+                    if *w > 0. && *h > 0. && *tw > 0. && *th > 0. {
+                        let mut one = PageDrawing::new(drawing.width, drawing.height)?;
+                        self.draw_image(&mut one, media, [0., 0., *tw, *th], None)?;
+                        let at = drawing.space.then_local(transform).then_local(Matrix::translate(x + tx, y + ty));
+                        self.fill_tiled(drawing, one, [*tw, *th], at, [*x, *y, *w, *h])?;
+                    }
+                }
                 PaintItemInput::Path { x, y, d, fill, stroke, sw, dash, fill_rule } => {
                     let width = sw.unwrap_or(1.);
                     valid_coords([*x, *y, width])?;
@@ -527,7 +547,7 @@ impl<'a> Engine<'a> {
                         drawing.content.restore_state();
                     }
                 }
-                PaintItemInput::Group { x, y, w, h, rot, fh, fv, clip, path, sw, dash, items, .. } => {
+                PaintItemInput::Group { x, y, w, h, rot, fh, fv, clip, path, sw, dash, alpha, items, .. } => {
                     valid_coords([*x, *y, *w, *h, rot.unwrap_or(0.)])?;
                     // The header/footer dimming group is editor chrome. Groups have no export opacity.
                     let local = Matrix::translate(x + w / 2., y + h / 2.)
@@ -550,18 +570,17 @@ impl<'a> Engine<'a> {
                             svg_path::path(&mut mask.content, d)?;
                             mask.content.stroke();
                             let mask = self.form(mask, [0., 0., *w, *h], true)?;
-                            let mut filled = PageDrawing::new(drawing.width, drawing.height)?;
-                            self.draw_items(&mut filled, items, styles, specs, inner)?;
-                            drawing.annots.append(&mut filled.annots);
-                            let filled = self.form(filled, [0., 0., *w, *h], false)?;
                             self.set_mask(drawing, mask);
-                            let name = drawing.xobjects.entry(filled).or_insert_with(|| format!("Fm{}", filled.get()));
-                            drawing.content.x_object(Name(name.as_bytes()));
+                            self.draw_together(drawing, items, styles, specs, inner, [0., 0., *w, *h])?;
                         }
                         (Some(d), None) => {
                             svg_path::path(&mut drawing.content, d)?;
                             drawing.content.clip_nonzero().end_path();
                             self.draw_items(drawing, items, styles, specs, inner)?;
+                        }
+                        (None, _) if alpha.is_some_and(|a| a < 1.) => {
+                            self.set_opacity(drawing, alpha.unwrap_or(1.) as f32, 1.);
+                            self.draw_together(drawing, items, styles, specs, inner, [0., 0., *w, *h])?;
                         }
                         (None, _) => self.draw_items(drawing, items, styles, specs, inner)?,
                     }
@@ -577,6 +596,49 @@ impl<'a> Engine<'a> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Draws items as one picture, which a mask or an opacity set before it goes for as a whole.
+    fn draw_together(
+        &mut self,
+        drawing: &mut PageDrawing,
+        items: &[PaintItemInput],
+        styles: &[PaintStyleInput],
+        specs: &[ParsedStyle],
+        transform: Matrix,
+        rect: [f64; 4],
+    ) -> Result<(), String> {
+        let mut inner = PageDrawing::new(drawing.width, drawing.height)?;
+        inner.space = transform.undone().unwrap_or(Matrix::IDENTITY);
+        self.draw_items(&mut inner, items, styles, specs, transform)?;
+        drawing.annots.append(&mut inner.annots);
+        let id = self.form(inner, rect, false)?;
+        let name = drawing.xobjects.entry(id).or_insert_with(|| format!("Fm{}", id.get()));
+        drawing.content.x_object(Name(name.as_bytes()));
+        Ok(())
+    }
+
+    /// Fills `rect` with `tile`, `size` big, repeated from where `at` puts it.
+    fn fill_tiled(&mut self, page: &mut PageDrawing, tile: PageDrawing, size: [f64; 2], at: Matrix, rect: [f64; 4]) -> Result<(), String> {
+        let id = self.next.bump();
+        let data = flate(&tile.content.finish())?;
+        let [w, h] = size.map(|v| v as f32);
+        let mut pattern = self.pdf.tiling_pattern(id, &data);
+        pattern.filter(Filter::FlateDecode);
+        pattern.tiling_type(TilingType::ConstantSpacing).paint_type(PaintType::Colored);
+        pattern.bbox(Rect::new(0., 0., w, h)).x_step(w).y_step(h).matrix(at.0.map(|v| v as f32));
+        let mut resources = pattern.resources();
+        resources.x_objects().pairs(tile.xobjects.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        resources.ext_g_states().pairs(tile.states.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        resources.finish();
+        pattern.finish();
+        let name = format!("Pa{}", id.get());
+        page.content.save_state();
+        page.content.set_fill_color_space(ColorSpaceOperand::Pattern).set_fill_pattern(None, Name(name.as_bytes()));
+        rectangle(&mut page.content, rect);
+        page.content.fill_nonzero().restore_state();
+        page.patterns.insert(id, name);
         Ok(())
     }
 
@@ -667,6 +729,7 @@ impl<'a> Engine<'a> {
         resources.x_objects().pairs(drawing.xobjects.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
         resources.ext_g_states().pairs(drawing.states.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
         resources.shadings().pairs(drawing.shadings.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
+        resources.patterns().pairs(drawing.patterns.iter().map(|(&id, name)| (Name(name.as_bytes()), id)));
         resources.finish();
         let mut group = form.group();
         group.transparency().isolated(true);

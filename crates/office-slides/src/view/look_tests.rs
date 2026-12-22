@@ -188,3 +188,88 @@ fn a_connector_takes_its_line_from_its_style() {
     assert_eq!((color.as_str(), *sw), ("#00ff00", 4.0), "the width is the theme's");
     assert!(matches!(&items[1], Item::Path { ink: true, .. }));
 }
+
+const PNG: &str = "ppt/media/tile.png";
+
+/// Puts a 40 by 20 pixel picture in the deck, and gives its id in `part`.
+fn picture(pkg: &mut Package, part: &str) -> String {
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x28\0\0\0\x14\x08\x06\0\0\0crc4".to_vec();
+    pkg.put(PNG, png, "image/png");
+    pkg.relate(part, "image", PNG).unwrap()
+}
+
+/// A deck with a picture in it, whose id takes the place of `ID` in the markup.
+fn with_picture(background: &str, shapes: &str) -> Package {
+    let mut pkg = deck(background, shapes);
+    let id = picture(&mut pkg, SLIDE);
+    let xml = String::from_utf8(pkg.part(SLIDE).unwrap().to_vec()).unwrap().replace("ID", &id);
+    pkg.replace(SLIDE, xml.into_bytes()).unwrap();
+    pkg
+}
+
+#[test]
+fn a_picture_shows_through_its_shape() {
+    let pic = |look: &str| {
+        format!(
+            r#"<p:pic><p:nvPicPr><p:cNvPr id="20" name="p"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="ID"/><a:srcRect l="10000"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></a:xfrm>{look}</p:spPr></p:pic>"#
+        )
+    };
+    let preset = |name: &str, more: &str| pic(&format!(r#"<a:prstGeom prst="{name}"><a:avLst/></a:prstGeom>{more}"#));
+    let image = Item::Image { x: 0.0, y: 0.0, w: 200.0, h: 100.0, media: PNG.into(), crop: Some([0.1, 0.0, 0.0, 0.0]), id: None };
+    assert_eq!(frame(&with_picture("", &preset("rect", ""))), vec![image.clone()]);
+    let line =
+        r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln>"#;
+    let items = frame(&with_picture("", &preset("ellipse", line)));
+    // What's behind it, the picture, and its line, all in the shape.
+    let [Item::Path { fill: Some(behind), d, .. }, Item::Layer(shown), Item::Path { stroke: Some(_), d: around, .. }] = &items[..] else {
+        panic!("{items:?}")
+    };
+    assert_eq!((behind.as_str(), shown.path.as_ref(), around), ("#00ff00", Some(d), d));
+    assert_eq!(shown.items, vec![image]);
+    let free = r#"<a:custGeom><a:pathLst><a:path w="10" h="10"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="10" y="0"/></a:lnTo><a:lnTo><a:pt x="5" y="10"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>"#;
+    assert_eq!(layer(&frame(&with_picture("", &pic(free)))[0]).path.as_deref(), Some("M0,0L200,0L100,100Z"));
+}
+
+#[test]
+fn a_picture_fills_a_shape() {
+    let fill = |how: &str| format!(r#"<a:blipFill><a:blip r:embed="ID"><a:alphaModFix amt="40000"/></a:blip>{how}</a:blipFill>"#);
+    let items = frame(&with_picture("", &shape("rect", &fill("<a:stretch/>"), "")));
+    let clear = layer(&items[0]);
+    assert_eq!((clear.alpha, clear.path.as_ref()), (Some(0.4), None));
+    assert!(matches!(&clear.items[..], [Item::Image { w: 200.0, h: 100.0, media, .. }] if media == PNG));
+    let items = frame(&with_picture("", &shape("ellipse", &fill(r#"<a:tile sx="50000" sy="50000" algn="tl"/>"#), "")));
+    let l = layer(&layer(&items[0]).items[0]);
+    assert!(matches!(&l.items[..], [Item::Tile { tw: 20.0, th: 10.0, w: 200.0, .. }]), "{items:?}");
+}
+
+#[test]
+fn a_background_picture_tiles() {
+    let items = drawn(&with_picture(
+        r#"<p:bg><p:bgPr><a:blipFill><a:blip r:embed="ID"/><a:tile sx="100000" sy="100000" algn="tl"/></a:blipFill></p:bgPr></p:bg>"#,
+        "",
+    ));
+    assert_eq!(css(&items[0]), "#ffffff");
+    assert!(
+        matches!(&items[1], Item::Tile { x: 0.0, y: 0.0, w: 1280.0, h: 720.0, tw: 40.0, th: 20.0, media, .. } if media == PNG),
+        "{items:?}"
+    );
+}
+
+#[test]
+fn a_background_can_be_the_themes_picture() {
+    let mut pkg = deck(r#"<p:bg><p:bgRef idx="1002"><a:srgbClr val="808080"/></p:bgRef></p:bg>"#, "");
+    let theme = pkg.part_names().find(|n| n.starts_with("ppt/theme/theme")).unwrap().to_string();
+    let id = picture(&mut pkg, &theme);
+    let fill = |more: &str| {
+        format!(
+            r#"<a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:blipFill xmlns:r="{}"><a:blip r:embed="{id}">{more}</a:blip><a:stretch/></a:blipFill>"#,
+            ns::R
+        )
+    };
+    set_theme(&mut pkg, "bgFillStyleLst", &fill(""));
+    assert!(matches!(&drawn(&pkg)[1], Item::Image { w: 1280.0, h: 720.0, media, .. } if media == PNG));
+    // One to color with two colors is only a texture: the color it's used with is closer.
+    set_theme(&mut pkg, "bgFillStyleLst", &fill(r#"<a:duotone><a:schemeClr val="phClr"/><a:schemeClr val="phClr"/></a:duotone>"#));
+    let items = drawn(&pkg);
+    assert_eq!((items.len(), css(&items[0])), (1, "#808080"));
+}

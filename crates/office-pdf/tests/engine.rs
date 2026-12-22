@@ -204,6 +204,31 @@ fn radial_gradients_outlines_and_gradient_lines() {
     maybe_save("gradients.pdf", &bytes);
 }
 
+#[test]
+fn tiles_and_see_through_groups() {
+    let tile = |x: i32| json!({"t":"tile","x":x,"y":10,"w":100,"h":50,"media":"m","tx":-4,"tw":20,"th":10});
+    let p = page(json!([
+        tile(0),
+        {"t":"group","x":10,"y":70,"w":120,"h":60,"alpha":0.4,"items":[tile(5), {"t":"rect","x":0,"y":0,"w":60,"h":30,"fill":"#ff0000"}]}
+    ]));
+    let media = HashMap::from([("m".to_string(), JPEG.to_vec())]);
+    let bytes = render_document_to_pdf(&doc(vec![p], json!([])), &media, &fonts()).unwrap();
+    let pdf = loaded(&bytes);
+    let patterns: Vec<_> = pdf
+        .objects
+        .values()
+        .filter_map(|o| o.as_stream().ok())
+        .filter(|s| s.dict.get(b"PatternType").is_ok())
+        .map(|s| s.dict.get(b"Matrix").unwrap().as_array().unwrap().iter().map(|v| v.as_float().unwrap()).collect::<Vec<_>>())
+        .collect();
+    assert_eq!(patterns.len(), 2);
+    // On the page it's placed on the page; in the group's own drawing, in that.
+    assert!(patterns.contains(&vec![1.25, 0., 0., -0.75, -1., 164.5]), "{patterns:?}");
+    assert!(patterns.iter().any(|m| m[0] == 1. && m[3] == 1. && (m[4] - 1.).abs() < 0.01 && (m[5] - 10.).abs() < 0.01), "{patterns:?}");
+    assert!(ops(&pdf, pdf.get_pages()[&1]).iter().any(|o| o.operator == "scn"));
+    maybe_save("tiles.pdf", &bytes);
+}
+
 fn as_hex(s: &str) -> String {
     s.encode_utf16().map(|u| format!("{u:04X}")).collect()
 }

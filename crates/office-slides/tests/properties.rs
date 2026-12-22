@@ -71,6 +71,9 @@ fn assert_item_finite(item: &office_engine::display::Item) {
                 assert_item_finite(child);
             }
         }
+        Item::Tile { x, y, w, h, tx, ty, tw, th, .. } => {
+            assert!([x, y, w, h, tx, ty].iter().all(|v| v.is_finite()) && *tw > 0.0 && *th > 0.0, "bad tile: {item:?}");
+        }
         Item::Layer(l) => {
             assert!([l.x, l.y, l.w, l.h, l.sw].iter().all(|v| v.is_finite()), "non-finite layer: {item:?}");
             assert!(l.path.as_ref().is_none_or(|d| !d.contains("NaN") && !d.contains("inf")), "non-finite path: {item:?}");

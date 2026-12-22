@@ -7,6 +7,7 @@ use office_core::xml::{ns, Element};
 use office_engine::display::{r, Item, Layer};
 use office_engine::geometry::PathFill;
 
+use super::blip::{Found, Owner, Picture};
 use super::text::Paint;
 
 /// A theme's color with the one it's used with in place of `phClr`.
@@ -67,28 +68,37 @@ pub enum Outline {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Rich {
     Gradient(Gradient),
+    Picture(Picture),
 }
 
 impl Rich {
-    /// Reads a fill element, if it's one of these. `with` is the color a theme's is used with.
-    pub fn parse(paint: &Paint, xml: &Element, with: Option<&Color>) -> Option<Rich> {
-        if xml.is(ns::A, "gradFill") {
-            return Gradient::parse(paint, xml, with).map(Rich::Gradient);
+    /// Reads a fill element, if it's one of these. `with` is the color a theme's is used with, and
+    /// `owner` says whose pictures it names.
+    pub fn parse(paint: &Paint, xml: &Element, with: Option<&Color>, owner: Owner) -> Option<Rich> {
+        if !xml.in_ns(ns::A) {
+            return None;
         }
-        None
+        match xml.local.as_str() {
+            "gradFill" => Gradient::parse(paint, xml, with).map(Rich::Gradient),
+            "blipFill" => Picture::parse(xml, owner).map(Rich::Picture),
+            _ => None,
+        }
     }
 
     /// Lighter or darker, for a part of a shape that asks for it.
     pub fn shaded(&self, mode: PathFill) -> Rich {
         match self {
             Rich::Gradient(g) => Rich::Gradient(g.shaded(mode)),
+            Rich::Picture(p) => Rich::Picture(p.clone()),
         }
     }
 
-    /// The fill over `a`, and whether it reaches past it (an outline has to cut it off).
-    pub fn items(&self, a: &Area, outline: Outline) -> (Vec<Item>, bool) {
+    /// The fill over `a`, and whether it reaches past it (an outline has to cut it off). `found` is
+    /// its picture; one that isn't there draws nothing.
+    pub fn items(&self, a: &Area, outline: Outline, found: Option<&Found>) -> (Vec<Item>, bool) {
         match self {
             Rich::Gradient(g) => g.items(a, outline),
+            Rich::Picture(p) => found.map_or((Vec::new(), false), |f| p.items(a, f)),
         }
     }
 }

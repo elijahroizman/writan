@@ -5,6 +5,7 @@
 
 mod agents;
 mod art;
+mod blip;
 mod chart;
 mod collab;
 mod commands;

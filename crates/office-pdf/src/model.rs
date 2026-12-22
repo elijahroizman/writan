@@ -80,6 +80,19 @@ pub enum PaintItemInput {
         crop: Option<[f64; 4]>,
         id: Option<String>,
     },
+    Tile {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        media: String,
+        #[serde(default)]
+        tx: f64,
+        #[serde(default)]
+        ty: f64,
+        tw: f64,
+        th: f64,
+    },
     Path {
         x: f64,
         y: f64,
@@ -107,6 +120,7 @@ pub enum PaintItemInput {
         path: Option<String>,
         sw: Option<f64>,
         dash: Option<String>,
+        alpha: Option<f64>,
         items: Vec<PaintItemInput>,
     },
 }

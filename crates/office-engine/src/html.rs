@@ -273,6 +273,32 @@ fn write_items<F>(
                 write_items(children, role, prefix, styles, measure, host, media, out);
                 out.push_str("</div>");
             }
+            Item::Tile { x, y, w, h, media: media_id, tx, ty, tw, th } => {
+                let src = media(media_id);
+                out.push_str(if src.is_some() { "<div class=\"im\" style=\"left:" } else { "<div class=\"im missing\" style=\"left:" });
+                push_num(out, *x);
+                out.push_str("px;top:");
+                push_num(out, *y);
+                out.push_str("px;width:");
+                push_num(out, *w);
+                out.push_str("px;height:");
+                push_num(out, *h);
+                out.push_str("px");
+                if let Some(src) = src {
+                    out.push_str(";background:url('");
+                    push_esc(out, &src);
+                    out.push_str("') ");
+                    push_num(out, *tx);
+                    out.push_str("px ");
+                    push_num(out, *ty);
+                    out.push_str("px/");
+                    push_num(out, *tw);
+                    out.push_str("px ");
+                    push_num(out, *th);
+                    out.push_str("px");
+                }
+                out.push_str("\"></div>");
+            }
             Item::Layer(l) => {
                 out.push_str("<div class=\"gr\" style=\"left:");
                 push_num(out, l.x);
@@ -306,6 +332,10 @@ fn dash_attr(dash: &str, q: &str) -> String {
 /// is in the page several times (the slide, its thumbnail, a hidden tab's), and a hidden copy's
 /// gradient or clip path would be the one found.
 fn push_layer(out: &mut String, l: &Layer) {
+    if let Some(alpha) = l.alpha {
+        out.push_str(";opacity:");
+        push_num(out, alpha);
+    }
     let Some(d) = l.path.as_deref() else { return };
     if l.sw > 0.0 {
         push_mask(out, l, |out| {
@@ -466,6 +496,7 @@ mod tests {
                 id: Some("hf-dim".into()),
                 items: vec![Item::Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0, fill: None }],
             },
+            Item::Tile { x: 1.0, y: 2.0, w: 30.0, h: 40.0, media: "m1".into(), tx: -5.0, ty: 0.0, tw: 10.0, th: 8.0 },
             Item::Layer(Box::new(Layer {
                 x: 1.0,
                 y: 2.0,
@@ -482,6 +513,7 @@ mod tests {
                 sw: 1.5,
                 dash: "dash",
                 line: true,
+                alpha: Some(0.5),
                 items: vec![Item::Rect { x: 0.0, y: 0.0, w: 3.0, h: 4.0, fill: Some("#123456".into()) }],
                 ..Default::default()
             })),
@@ -535,7 +567,10 @@ mod tests {
         assert!(html.contains("<div class=\"im missing\" style=\"left:5px;top:6px;width:20px;height:20px\"></div>"));
         assert!(html.contains("stroke-dasharray=\"1.5 3\""));
         assert!(html.contains("<div class=\"gr clip dim\" style=\"left:1px;top:2px;width:3px;height:4px;transform:rotate(45deg) scale(-1,1)\" data-id=\"hf-dim\"><div class=\"rc\" style=\"left:0px;top:0px;width:1px;height:1px\"></div></div>"));
+        assert!(html.contains(
+            "<div class=\"im\" style=\"left:1px;top:2px;width:30px;height:40px;background:url('blob:ok') -5px 0px/10px 8px\"></div>"
+        ));
         assert!(html.contains("<div class=\"gr\" style=\"left:1px;top:2px;width:3px;height:4px;clip-path:path('M0 0L3 4Z')\"><div class=\"rc\" style=\"left:0px;top:0px;width:3px;height:4px;background:linear-gradient(90deg,#fff,#000)\"></div></div>"));
-        assert!(html.contains("<div class=\"gr\" style=\"left:0px;top:0px;width:3px;height:4px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%223%22 height=%224%22%3E%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22 d=%22M0 0L3 4%22/%3E%3C/svg%3E') 0 0/3px 4px no-repeat\"><div class=\"rc ik\" style=\"left:0px;top:0px;width:3px;height:4px;background:#123456\"></div></div>"));
+        assert!(html.contains("<div class=\"gr\" style=\"left:0px;top:0px;width:3px;height:4px;opacity:0.5;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%223%22 height=%224%22%3E%3Cpath fill=%22none%22 stroke=%22%23fff%22 stroke-width=%221.5%22 stroke-dasharray=%226 4%22 d=%22M0 0L3 4%22/%3E%3C/svg%3E') 0 0/3px 4px no-repeat\"><div class=\"rc ik\" style=\"left:0px;top:0px;width:3px;height:4px;background:#123456\"></div></div>"));
     }
 }

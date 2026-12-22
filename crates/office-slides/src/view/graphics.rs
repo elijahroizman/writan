@@ -21,6 +21,8 @@ pub(super) struct Graphics {
     kinds: VecDeque<(u64, bool)>,
     charts: VecDeque<(u64, Item)>,
     diagrams: VecDeque<(u64, Arc<Vec<Frame>>)>,
+    /// How big pictures that tile are, by media id.
+    sizes: VecDeque<(u64, Option<(f64, f64)>)>,
     #[cfg(test)]
     pub chart_hits: usize,
     #[cfg(test)]
@@ -54,6 +56,17 @@ impl Graphics {
         let valid = pptx::chart::edited(pkg, &target, edits).is_some_and(|xml| super::chart::has_series(&xml.root));
         remember(&mut self.kinds, id, valid);
         valid
+    }
+
+    pub fn picture_size(&mut self, doc: &Document, media: &str) -> Option<(f64, f64)> {
+        let id = key(media);
+        if let Some((_, size)) = self.sizes.iter().find(|(k, _)| *k == id) {
+            return *size;
+        }
+        let bytes = doc.media_bytes(media).ok().or_else(|| doc.package.as_ref()?.part_arc(media).ok());
+        let size = bytes.and_then(|b| super::blip::size(&b));
+        remember(&mut self.sizes, id, size);
+        size
     }
 
     pub fn chart(
@@ -111,7 +124,7 @@ fn item_bytes(item: &Item) -> usize {
             Item::Path { d, fill, stroke, .. } => d.len() + fill.as_ref().map_or(0, String::len) + stroke.as_ref().map_or(0, String::len),
             Item::Rect { fill, .. } => fill.as_ref().map_or(0, String::len),
             Item::Line { color, .. } => color.len(),
-            Item::Image { media, .. } => media.len(),
+            Item::Image { media, .. } | Item::Tile { media, .. } => media.len(),
             Item::Layer(l) => {
                 std::mem::size_of_val(&**l) + l.path.as_ref().map_or(0, String::len) + l.items.iter().map(item_bytes).sum::<usize>()
             }
