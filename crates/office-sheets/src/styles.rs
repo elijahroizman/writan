@@ -421,6 +421,12 @@ impl Dxf {
     }
 }
 
+/// A `numFmt`'s code. Excel 2016 puts one older versions can't read in `formatCode16`, beside the
+/// nearest they can.
+fn format_code(el: &Element) -> Option<&str> {
+    el.attr_ns("http://schemas.microsoft.com/office/spreadsheetml/2015/02/main", "formatCode16").or_else(|| el.attr("formatCode"))
+}
+
 /// A `dxf` element, in the main namespace or (inline in an `x14:cfRule`) the 2009 one.
 pub fn read_dxf(el: &Element) -> Dxf {
     fn child<'a>(e: &'a Element, local: &str) -> Option<&'a Element> {
@@ -428,7 +434,7 @@ pub fn read_dxf(el: &Element) -> Dxf {
     }
     let mut d = Dxf::default();
     if let Some(n) = child(el, "numFmt") {
-        d.number_format = n.attr("formatCode").map(str::to_string);
+        d.number_format = format_code(n).map(str::to_string);
     }
     if let Some(font) = child(el, "font") {
         let on = |local: &str| child(font, local).map(|e| e.attr("val").and_then(parse_bool).unwrap_or(true));
@@ -669,7 +675,7 @@ impl StyleSheet {
                 .child(ns::X, "numFmts")
                 .into_iter()
                 .flat_map(|l| l.children_named(ns::X, "numFmt"))
-                .filter_map(|f| Some((f.attr("numFmtId")?.parse().ok()?, f.attr("formatCode")?.to_string())))
+                .filter_map(|f| Some((f.attr("numFmtId")?.parse().ok()?, format_code(f)?.to_string())))
                 .collect();
             let fonts = root.child(ns::X, "fonts").into_iter().flat_map(|l| l.children_named(ns::X, "font")).map(read_font).collect();
             let fills = root.child(ns::X, "fills").into_iter().flat_map(|l| l.children_named(ns::X, "fill")).map(read_fill).collect();
@@ -706,6 +712,11 @@ impl StyleSheet {
             doc,
             changed: false,
         }
+    }
+
+    /// The `styleSheet` element, for what the lists here don't hold.
+    pub(crate) fn root(&self) -> &Element {
+        &self.doc.root
     }
 
     /// The style sheet a new workbook gets: what the core writes for one, so indexes agree.
@@ -783,9 +794,25 @@ impl StyleSheet {
         )
     }
 
+    /// The font of the Normal style, which column widths are measured in. A style sheet that names
+    /// no such style has it first.
+    pub(crate) fn normal_font(&self) -> Option<&Font> {
+        let root = &self.doc.root;
+        let n = |e: &Element, name: &str| e.attr(name).and_then(|v| v.parse::<usize>().ok());
+        let named = root.child(ns::X, "cellStyles").into_iter().flat_map(|l| l.children_named(ns::X, "cellStyle"));
+        let id = named.filter(|s| n(s, "builtinId") == Some(0)).find_map(|s| n(s, "xfId")).unwrap_or(0);
+        let xf = root.child(ns::X, "cellStyleXfs").and_then(|l| l.children_named(ns::X, "xf").nth(id));
+        self.fonts.get(xf.and_then(|xf| n(xf, "fontId")).unwrap_or(0))
+    }
+
     /// How many differential formats there are.
     pub fn dxf_count(&self) -> usize {
         self.dxfs.len()
+    }
+
+    /// Whether style index `index` centers a cell's text across the empty cells after it that do too.
+    pub(crate) fn centers_across(&self, index: u32) -> bool {
+        self.xfs.get(index as usize).is_some_and(|xf| xf.alignment.horizontal.as_deref() == Some("centerContinuous"))
     }
 
     /// What style index `index` says. An index past the end (a broken file) is the default.
@@ -1010,6 +1037,24 @@ fn find_or_push<T: PartialEq + Clone>(
 mod tests {
     use super::*;
     use office_core::drawing::Rgb;
+
+    #[test]
+    fn a_newer_format_code_wins_and_both_are_saved() {
+        let pair = r#"numFmtId="164" formatCode="[$-FC19]d mmmm;@" x16r2:formatCode16="[$-ru-RU-x-genlower]d mmmm;@"/>"#;
+        let xml = format!(
+            r#"<styleSheet xmlns="{}" xmlns:x16r2="http://schemas.microsoft.com/office/spreadsheetml/2015/02/main"><numFmts count="1"><numFmt {pair}</numFmts><fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders><cellXfs count="1"><xf numFmtId="164"/></cellXfs><dxfs count="1"><dxf><numFmt {pair}</dxf></dxfs></styleSheet>"#,
+            ns::X
+        );
+        let mut s = StyleSheet::parse(office_core::xml::parse(xml.as_bytes()).unwrap());
+        let mut format = s.format(0);
+        assert_eq!(format.number_format, "[$-ru-RU-x-genlower]d mmmm;@");
+        assert_eq!(s.dxfs[0].number_format.as_deref(), Some("[$-ru-RU-x-genlower]d mmmm;@"));
+        // Another format with the same code uses the same entry.
+        format.font.bold = true;
+        s.add(&format);
+        let saved = String::from_utf8(s.doc.to_bytes()).unwrap();
+        assert_eq!((saved.matches("<numFmt ").count(), saved.matches(pair).count()), (2, 2), "{saved}");
+    }
 
     #[test]
     fn formats_round_trip_through_the_part() {

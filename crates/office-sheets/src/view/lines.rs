@@ -13,14 +13,15 @@ use serde::Serialize;
 
 use super::commands::{existing_cells, FormatPatch};
 use super::{CStep, SheetsView};
+use crate::widths::CharWidth;
 use crate::{format_of, numfmt, CellFormat};
 
-/// Excel's own column width, in characters, for a sheet that doesn't say.
-const EXCEL_WIDTH: f64 = 9.140625;
 /// The most cells made where formatted rows and formatted columns cross.
 const MAX_CROSSINGS: usize = 200_000;
 /// How many of a column's longest texts of each style are measured to fit it.
 const FIT_SAMPLE: usize = 100;
+/// How many texts with formatting inside them are remembered as measured while fitting columns.
+const MAX_SEEN: usize = 10_000;
 
 /// What the status bar says about several selected cells.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -80,14 +81,25 @@ pub(super) fn end_of_use(s: &Sheet) -> Option<CellRef> {
 }
 
 /// The width a sheet's columns have when they don't say, in characters.
-pub(super) fn default_chars(origin: Option<&Element>) -> f64 {
-    let own = origin.and_then(|o| o.child(ns::X, "sheetFormatPr")).and_then(|f| f.attr("defaultColWidth"));
-    own.and_then(|v| v.parse().ok()).unwrap_or(EXCEL_WIDTH)
+pub(super) fn default_chars(origin: Option<&Element>, unit: CharWidth) -> f64 {
+    let format = origin.and_then(|o| o.child(ns::X, "sheetFormatPr"));
+    let n = |name: &str| format?.attr(name)?.parse::<f64>().ok();
+    n("defaultColWidth").filter(|w| w.is_finite() && *w > 0.0).unwrap_or_else(|| unit.chars(unit.default_px(n("baseColWidth"))))
+}
+
+/// How much of a column's width text `w` wide takes in a cell with this format, which may turn it.
+fn turned_width(f: &CellFormat, w: f64) -> f64 {
+    let line = f.font.size.unwrap_or(super::DEFAULT_PT) * 96.0 / 72.0 * 1.25;
+    match super::turned::angle(&f.alignment) {
+        Some(angle) => super::turned::turned_size(angle, w, line).0,
+        None if f.alignment.rotation == super::turned::STACKED => line,
+        None => w,
+    }
 }
 
 /// Gives columns `c0..=c1` styles in a sheet's markup, splitting the entries that reach past them.
-fn set_column_styles(root: &mut Element, c0: u32, c1: u32, mut restyle: impl FnMut(u32) -> u32) {
-    let width = office_core::model::format_number(default_chars(Some(root)));
+fn set_column_styles(root: &mut Element, unit: CharWidth, c0: u32, c1: u32, mut restyle: impl FnMut(u32) -> u32) {
+    let width = office_core::model::format_number(default_chars(Some(root), unit));
     let old = root.child(ns::X, "cols").cloned().unwrap_or_else(|| Element::new(ns::X, "cols"));
     let n = |c: &Element, k: &str| c.attr(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
     let span = |c: &Element, a: u32, b: u32| c.clone().with_attr("", "min", a.to_string()).with_attr("", "max", b.to_string());
@@ -223,7 +235,8 @@ impl SheetsView {
             let (before_origin, size) = (self.sheets()[sheet].origin.clone(), self.sheets()[sheet].size);
             let mut root = before_origin.get().cloned().unwrap_or_else(super::rules::new_worksheet);
             let last = if every_col { crate::MAX_COLS - 1 } else { range.end.col };
-            set_column_styles(&mut root, range.start.col, last, |old| restyle(self, old));
+            let unit = CharWidth::of(&self.doc);
+            set_column_styles(&mut root, unit, range.start.col, last, |old| restyle(self, old));
             let s = &mut self.sheets_mut()[sheet];
             s.origin = Origin::new(root);
             let after_origin = s.origin.clone();
@@ -257,6 +270,7 @@ impl SheetsView {
         let mut formats: std::collections::HashMap<u32, CellFormat> = Default::default();
         // Each column's texts by style, longest first: only the longest few can be the widest.
         let mut texts: std::collections::BTreeMap<(u32, u32), Vec<String>> = Default::default();
+        let mut rich: Vec<(u32, u32, std::sync::Arc<[office_core::model::Run]>)> = Vec::new();
         let merged = |at: CellRef| s.merges.iter().any(|m| m.contains(at) && m.start.col != m.end.col);
         for row in s.rows.iter().filter(|r| grid.height(r.index) > 0.0) {
             let from = row.cells.partition_point(|c| c.col < c0);
@@ -266,6 +280,10 @@ impl SheetsView {
                 }
                 let style = c.style.unwrap_or(0);
                 let f = formats.entry(style).or_insert_with(|| crate::excel(&self.doc).map(|x| x.styles.format(style)).unwrap_or_default());
+                if let Value::Rich(runs) = &c.value {
+                    rich.push((c.col, style, runs.clone()));
+                    continue;
+                }
                 let text = numfmt::format(&c.value, &f.number_format, system).text;
                 texts.entry((c.col, style)).or_default().extend(text.split('\n').map(str::to_string));
             }
@@ -278,15 +296,37 @@ impl SheetsView {
             texts.dedup();
             for t in texts.iter().take(FIT_SAMPLE) {
                 let w = Ctx { host, measure: &mut self.measure, styles: &mut self.styles }.text_width(id, t);
+                let w = turned_width(&f, w);
                 let widest = widths.entry(col).or_insert(0.0);
                 *widest = widest.max(w + 9.0 + f64::from(f.alignment.indent) * 9.0);
             }
         }
+        // Each is measured, as a short heading can be wider than longer small text. Cells with the
+        // same shared string share it here too, so repeats are passed over.
+        let mut seen: HashSet<(u32, u32, usize)> = HashSet::new();
+        for (col, style, runs) in &rich {
+            if seen.len() >= MAX_SEEN {
+                seen.clear();
+            }
+            if !seen.insert((*col, *style, runs.as_ptr() as usize)) {
+                continue;
+            }
+            let f = formats[style].clone();
+            let cell = self.style_of(&f);
+            let shown = numfmt::format(&Value::Rich(runs.clone()), &f.number_format, system).text;
+            let of_runs = super::rich::styles(&self.doc, &mut self.styles, &mut self.measure, &f, None, runs);
+            let spec = super::rich::para(&shown, runs, &of_runs, cell);
+            let w = super::rich::width(&mut Ctx { host, measure: &mut self.measure, styles: &mut self.styles }, &spec);
+            let w = turned_width(&f, w);
+            let widest = widths.entry(*col).or_insert(0.0);
+            *widest = widest.max(w + 9.0 + f64::from(f.alignment.indent) * 9.0);
+        }
         let before = self.sel;
         let (before_origin, size) = (self.sheets()[sheet].origin.clone(), self.sheets()[sheet].size);
+        let unit = CharWidth::of(&self.doc);
         for (col, w) in widths {
             // Excel's widest column is 255 characters.
-            crate::set_column_width(&mut self.doc, sheet, col, Some(((w.ceil() - 5.0) / 7.0).clamp(1.0, 255.0)));
+            crate::set_column_width(&mut self.doc, sheet, col, Some(unit.chars(w.ceil()).clamp(1.0, 255.0)));
         }
         let after_origin = self.sheets()[sheet].origin.clone();
         if before_origin.get() != after_origin.get() {
@@ -621,7 +661,7 @@ mod tests {
     fn wide_general_numbers_go_to_an_exponent() {
         let mut v = book("-17284117\n123456789012");
         let mut host = FixedMeasurer::default();
-        v.set_column_width(0, 0, Some(70.0));
+        v.set_column_width(0, 0, Some(60.0));
         let p = v.paint(&mut host, 0, 0, 2, 0, 1);
         let texts: Vec<String> = p
             .items

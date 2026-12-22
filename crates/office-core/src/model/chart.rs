@@ -8,6 +8,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{CellRef, Range, Sheet, Value};
+use crate::drawing::Color;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -154,9 +155,164 @@ pub struct ChartSource {
     pub drawing: String,
     pub part: String,
     pub read_as: Box<Chart>,
+    /// How the file draws it, which only a chart that's as it was read keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<Box<ChartLook>>,
+    /// Every reference in the part, in its order, as read and as they are now that rows moved or a
+    /// sheet was renamed. They include ones the model doesn't hold, such as the title's cell.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<(String, String)>,
+    /// Its place in the group of shapes it's in: left, top, width and height, as fractions of the
+    /// group's box, which is what its anchor gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<[f64; 4]>,
+}
+
+/// How a chart's part says to draw it, beyond what [`Chart`] holds. It's only drawn: a chart that
+/// changes is written without it, and drawn that way too.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChartLook {
+    /// The kinds a combination chart holds, or a plain chart's one.
+    pub groups: Vec<GroupLook>,
+    /// One for each of the chart's series.
+    pub series: Vec<SeriesLook>,
+    /// What an empty cell is in a line: `gap`, `zero` or `span`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blanks: Option<String>,
+    /// The series the legend lists, in its order. A pie's legend lists its slices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legend: Option<Vec<usize>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupLook {
+    pub kind: ChartKind,
+    pub grouping: ChartGrouping,
+    /// The category axis, or a scatter chart's x axis.
+    pub x: AxisLook,
+    /// The value axis. Groups with the same one share its scale.
+    pub y: AxisLook,
+    /// The space between columns, in percent of a column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<f64>,
+    /// How far a category's columns lie over each other, in percent of a column.
+    pub overlap: f64,
+    /// Whether values sit between the category axis's ticks, not on them.
+    pub between: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AxisLook {
+    pub id: String,
+    /// It names categories or dates, not numbers.
+    pub categories: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// Between labels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<f64>,
+    /// The base of a logarithmic axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<f64>,
+    pub reversed: bool,
+    /// Its labels don't show.
+    pub hidden: bool,
+    /// On the right or at the top.
+    pub far: bool,
+    /// Its labels' number format, when that isn't General.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+}
+
+/// What a point's label says and where it sits.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LabelLook {
+    pub series: bool,
+    pub category: bool,
+    pub value: bool,
+    pub percent: bool,
+    /// The author's own words, in place of all of those.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The number format; without one, the cells'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// `ctr`, `inEnd`, `inBase`, `outEnd`, `t`, `b`, `l`, `r` or `bestFit`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+}
+
+impl LabelLook {
+    pub fn says_something(&self) -> bool {
+        self.series || self.category || self.value || self.percent || self.text.is_some()
+    }
+}
+
+/// What a series, point or line is drawn with, when the file says.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Ink {
+    None,
+    Color(Color),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesLook {
+    /// Its place in [`ChartLook::groups`].
+    pub group: usize,
+    /// Which of the theme's colors it takes when it has none of its own.
+    pub index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<Ink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<Ink>,
+    /// The line's, in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// A preset dash: `dash`, `sysDot`…
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dash: Option<String>,
+    pub marker: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marker_fill: Option<Ink>,
+    /// The points with a fill of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<(usize, Ink)>,
+    /// Every point's label, and the points with one of their own, or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<LabelLook>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own_labels: Vec<(usize, Option<LabelLook>)>,
 }
 
 impl Chart {
+    /// Whether it and `other` are in one group of shapes, so they move together.
+    pub fn grouped_with(&self, other: &Chart) -> bool {
+        match (&self.source, &other.source) {
+            (Some(a), Some(b)) => {
+                a.within.is_some() && b.within.is_some() && a.drawing == b.drawing && a.read_as.anchor == b.read_as.anchor
+            }
+            _ => false,
+        }
+    }
+
+    /// How the file it came from draws it, while it's as it was read.
+    pub fn look(&self) -> Option<&ChartLook> {
+        self.source
+            .as_ref()
+            .filter(|_| self.content_untouched() || self.only_refs_moved())?
+            .look
+            .as_deref()
+            .filter(|l| l.series.len() == self.series.len())
+    }
+
     /// Whether what it plots and how is as read (where it sits may have changed).
     pub fn content_untouched(&self) -> bool {
         self.source.as_ref().is_some_and(|s| {
@@ -169,6 +325,47 @@ impl Chart {
                 && r.legend == self.legend
                 && r.series == self.series
         })
+    }
+
+    /// Whether it's as read but for references that followed their cells, so writing them into its
+    /// part keeps everything else there.
+    pub fn only_refs_moved(&self) -> bool {
+        let Some(source) = &self.source else { return false };
+        let read = &source.read_as;
+        let followed = |was: Option<&str>, now: Option<&str>| match (was, now) {
+            (Some(was), Some(now)) => was == now || source.refs.iter().find(|(r, _)| r == was).is_some_and(|(_, n)| n == now),
+            (was, now) => was == now,
+        };
+        if self.content_untouched() || source.refs.is_empty() || read.series.len() != self.series.len() {
+            return false;
+        }
+        let mut back = Chart { series: read.series.clone(), ..self.clone() };
+        for ((b, now), was) in back.series.iter_mut().zip(&self.series).zip(&read.series) {
+            if !followed(was.name_ref.as_deref(), now.name_ref.as_deref())
+                || !followed(was.categories.as_deref(), now.categories.as_deref())
+                || !followed(Some(&was.values), Some(&now.values))
+            {
+                return false;
+            }
+            *b = ChartSeries {
+                name_ref: was.name_ref.clone(),
+                categories: was.categories.clone(),
+                values: was.values.clone(),
+                ..now.clone()
+            };
+        }
+        back.content_untouched()
+    }
+
+    /// Its series' references, and its part's.
+    pub fn refs(&self) -> impl Iterator<Item = &str> {
+        let part = self.source.iter().flat_map(|s| s.refs.iter().map(|(_, now)| now.as_str()));
+        self.series.iter().flat_map(|s| [s.name_ref.as_deref(), s.categories.as_deref(), Some(s.values.as_str())]).flatten().chain(part)
+    }
+
+    pub fn refs_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let part = self.source.iter_mut().flat_map(|s| s.refs.iter_mut().map(|(_, now)| now));
+        self.series.iter_mut().flat_map(|s| [s.name_ref.as_mut(), s.categories.as_mut(), Some(&mut s.values)]).flatten().chain(part)
     }
 
     /// Whether it's exactly as read.
