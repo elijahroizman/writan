@@ -27,8 +27,10 @@ const MOST_ROUNDS: usize = 60;
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct PageRoom {
     pub width: f64,
+    pub height: f64,
     pub left: f64,
-    /// The height of a page's text.
+    /// How far down the paper its text starts, and the height of that text.
+    pub top: f64,
     pub text_height: f64,
     /// Its text is in columns. A table keeps to the one it's in, for the text of the next.
     pub columns: bool,
@@ -40,11 +42,13 @@ impl PageRoom {
     pub(super) fn of(s: &Section, floats: bool) -> PageRoom {
         let height = emu_px(Emu(s.page_height.0 - s.margin_top.0 - s.margin_bottom.0)).max(24.0);
         let columns = s.column_boxes().len() > 1;
-        PageRoom { width: emu_px(s.page_width), left: emu_px(s.margin_left), text_height: height, columns, floats }
+        let (left, top) = (emu_px(s.margin_left), emu_px(s.margin_top));
+        let size = (emu_px(s.page_width), emu_px(s.page_height));
+        PageRoom { width: size.0, height: size.1, left, top, text_height: height, columns, floats }
     }
 
-    pub(super) fn key(&self) -> ([u64; 3], bool, bool) {
-        ([self.width, self.left, self.text_height].map(f64::to_bits), self.columns, self.floats)
+    pub(super) fn key(&self) -> ([u64; 5], bool, bool) {
+        ([self.width, self.height, self.left, self.top, self.text_height].map(f64::to_bits), self.columns, self.floats)
     }
 }
 

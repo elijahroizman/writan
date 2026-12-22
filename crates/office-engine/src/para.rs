@@ -301,6 +301,9 @@ pub struct ParaSpec {
     pub line_gap: bool,
     /// The drawings anchored here that text goes around, this paragraph's and the ones after.
     pub drawings: Vec<Float>,
+    /// More of them, placed on the page their anchor is on: measured from the paper's top left. The
+    /// layer that knows the page puts them in the way of the text there.
+    pub on_paper: Vec<Float>,
     /// Lines end only at breaks. One wider than the paragraph hangs over the side its alignment
     /// leaves free: both when centered, the left when right-aligned (PowerPoint's "wrap text" off).
     pub nowrap: bool,
@@ -358,6 +361,7 @@ impl ParaSpec {
             mark: style,
             line_gap: true,
             drawings: Vec::new(),
+            on_paper: Vec::new(),
             nowrap: false,
             frame: None,
             grid: None,
@@ -404,13 +408,13 @@ impl ParaSpec {
             (t.pos.to_bits(), t.kind as u8, t.leader).hash(&mut h);
         }
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
-        for f in &self.drawings {
+        for f in self.drawings.iter().chain(&self.on_paper) {
             (f.at, f.top.to_bits(), f.bottom.to_bits(), f.left.to_bits(), f.right.to_bits(), f.from_line).hash(&mut h);
             for b in f.outline.iter().flat_map(|o| o.iter()) {
                 [b.x.0, b.x.1, b.y.0, b.y.1].map(f64::to_bits).hash(&mut h);
             }
         }
-        (self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
+        (self.on_paper.len(), self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
         (self.beside.map(|(n, w)| (n, w.to_bits())), self.floats).hash(&mut h);
         for g in &self.around {
             ([g.x.0, g.x.1, g.y.0, g.y.1].map(f64::to_bits), g.table).hash(&mut h);

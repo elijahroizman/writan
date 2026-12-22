@@ -950,3 +950,44 @@ fn text_follows_the_outline_of_a_shape() {
         spans(&WordView::open(&doc(&tight, "<w:p/>")).unwrap().paint(&mut host, 0).items, "word")
     });
 }
+
+#[test]
+fn a_drawing_placed_on_the_page_is_known_from_the_paper() {
+    let mut host = FixedMeasurer::default();
+    let aligned = |h: (&str, &str), v: (&str, &str)| {
+        format!(
+            r#"<wp:positionH relativeFrom="{}"><wp:align>{}</wp:align></wp:positionH><wp:positionV relativeFrom="{}"><wp:align>{}</wp:align></wp:positionV>"#,
+            h.0, h.1, v.0, v.1
+        )
+    };
+    // Word 2010's share of the page, beside a place for older versions.
+    let share = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice><wp:positionH relativeFrom="page"><wp14:pctPosHOffset xmlns:wp14="urn:wp14">50000</wp14:pctPosHOffset></wp:positionH></mc:Choice><mc:Fallback><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH></mc:Fallback></mc:AlternateContent><wp:positionV relativeFrom="topMargin"><wp:posOffset>95250</wp:posOffset></wp:positionV>"#;
+    for (position, x, y, moves) in [
+        (at(("page", 30), ("page", 500)), 30.0, 500.0, 0.0),
+        (at(("column", 30), ("margin", 20)), 130.0, 120.0, 50.0),
+        (aligned(("margin", "right"), ("margin", "bottom")), 420.0, 640.0, 0.0),
+        (aligned(("page", "center"), ("bottomMargin", "top")), 260.0, 700.0, 0.0),
+        (share.to_string(), 300.0, 10.0, 0.0),
+    ] {
+        let float = square(anchored(r#"distL="95250""#, &position, (80, 60), &shape(BOX, "", "")));
+        let mut v = WordView::open(&doc(&(para("Above") + &float), "<w:p/>")).unwrap();
+        let items = v.paint(&mut host, 0).items;
+        assert!(items.iter().any(|i| matches!(i, Item::Group { x: a, y: b, .. } if (*a, *b) == (x, y))), "{position}: {items:?}");
+        let BlockBox::Para(p) = &v.sections[0].flow.blocks[1] else { panic!() };
+        let want = [(x - 10.0, x + 80.0, y, y + 60.0)];
+        let sides = |f: &[office_engine::para::Float]| f.iter().map(|f| (f.left, f.right, f.top, f.bottom)).collect::<Vec<_>>();
+        assert_eq!((sides(&p.spec.on_paper), p.spec.drawings.len()), (want.to_vec(), 0), "{position}");
+        // The same once the page is known, and there from its own margins.
+        let own = pos::para(v.blocks(StoryId::Body), &p.path).unwrap();
+        let mut paper = drawings::Paper {
+            odd: true,
+            size: (600.0, 800.0),
+            margins: (100.0, 100.0, 400.0, 600.0),
+            column: (100.0, 400.0),
+            text: (100.0, 100.0),
+        };
+        assert_eq!(sides(&drawings::on_paper(own, false, &paper)), want, "{position}");
+        (paper.margins.1, paper.margins.3) = (150.0, 550.0);
+        assert_eq!(drawings::on_paper(own, false, &paper)[0].top, y + moves, "{position}");
+    }
+}
