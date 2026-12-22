@@ -955,6 +955,7 @@ fn misplaced_boxes(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) -> Op
 #[test]
 fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() {
     use office_engine::pos::{Path, Pos};
+    let mut in_uneven = 0;
     for seed in 1..=300u64 {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut next = move |n: u32| {
@@ -965,6 +966,8 @@ fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() 
         };
         let (bytes, paras) = random_document(&mut next, true);
         let (mut v, mut host) = laid_out(&bytes);
+        let boxed = |s: &&SectionFlow| s.flow.blocks.iter().any(|b| matches!(b, BlockBox::Para(p) if !p.spec.drawings.is_empty()));
+        in_uneven += v.sections.iter().filter(|s| uneven(&s.section)).filter(boxed).count();
         assert_eq!(misplaced(&mut v, &mut host, paras), None, "seed {seed}");
         assert_eq!(misplaced_boxes(&mut v, &mut host, paras), None, "seed {seed}");
         for step in 0..4 {
@@ -987,6 +990,7 @@ fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() 
             assert!(typed == opened, "seed {seed}, step {step}: an edit lays out differently from opening");
         }
     }
+    assert!(in_uneven > 100, "only {in_uneven} sections with boxes in columns of different widths");
 }
 
 /// What's wrong with where a laid-out document's text went, if anything is.
@@ -1028,8 +1032,9 @@ fn misplaced(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) -> Option<S
 #[test]
 fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
     use office_engine::pos::{Path, Pos};
-    // (The last two are the rare ones where an edit in the next section left tables where they were.)
-    for seed in (1..=300u64).chain([1253, 11249]) {
+    // (The last ones are rare: an edit in the next section left tables where they were, and a block
+    // looked at for one column kept that column's width in the next.)
+    for seed in (1..=300u64).chain([1253, 11249, 5381, 8793]) {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut next = move |n: u32| {
             state ^= state << 13;

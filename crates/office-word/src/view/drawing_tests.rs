@@ -773,3 +773,33 @@ fn a_box_doesnt_count_as_a_line_for_widows_and_orphans() {
     }
     assert!(split.contains(&1) && split.contains(&2), "{split:?}");
 }
+
+#[test]
+fn boxes_in_columns_of_two_widths_go_where_there_is_room() {
+    let mut host = FixedMeasurer::default();
+    // Columns 240 and 140 pixels wide, the second at 360, and 600 pixels tall.
+    let sect = |cols: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:sectPr><w:pgSz w:w="9000" w:h="12000"/><w:pgMar w:top="1500" w:right="1500" w:bottom="1500" w:left="1500" w:header="600" w:footer="600"/>{cols}</w:sectPr></w:pPr></w:p>"#
+        )
+    };
+    let cols = sect(r#"<w:cols w:num="2" w:equalWidth="0"><w:col w:w="3600" w:space="300"/><w:col w:w="2100"/></w:cols>"#);
+    let float = |w: i64, h: i64| square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (w, h), &shape(BOX, "", "")));
+    let with = |float: String, text: &str| float.replacen("</w:p>", &format!("<w:r><w:t>{text}</w:t></w:r></w:p>"), 1);
+    let boxes = |items: &[Item], height: f64| -> Vec<(f64, f64)> {
+        items.iter().filter_map(|i| if let Item::Group { x, y, h, .. } = i { (*h == height).then_some((*x, *y)) } else { None }).collect()
+    };
+    // Text beside a box low in the first column goes on in the second, across all of that.
+    let body = para("above").repeat(17) + &with(float(100, 80), &"word ".repeat(60)) + &cols;
+    let items = WordView::open(&doc(&body, "<w:p/>")).unwrap().paint(&mut host, 0).items;
+    assert_eq!(boxes(&items, 80.0).len(), 1);
+    let (left, right): (Vec<_>, Vec<_>) = spans(&items, "word").into_iter().partition(|l| l.1 < 350.0);
+    assert!(!left.is_empty() && !right.is_empty(), "{left:?} {right:?}");
+    assert!(right.iter().all(|l| l.1 == 360.0), "{right:?}");
+    // One too tall for what's left of the first column goes to the second with its paragraph.
+    let body = para("above").repeat(17) + &with(float(140, 300), "word word") + &para("after") + &cols;
+    let items = WordView::open(&doc(&body, "<w:p/>")).unwrap().paint(&mut host, 0).items;
+    assert_eq!(boxes(&items, 300.0), [(360.0, 100.0)]);
+    let (word, after) = (spans(&items, "word")[0], spans(&items, "after")[0]);
+    assert!(word.1 == 360.0 && word.0 > 400.0 && after.0 > word.0, "{word:?} {after:?}");
+}

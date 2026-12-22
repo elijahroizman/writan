@@ -94,14 +94,17 @@ with open(os.path.join(out, "normal-document.docx"), "wb") as f:
     f.write(docx("".join(pages[: 6 * 8])))
 
 # Normal-sized documents of the same prose in two columns of text, as a newsletter has it: columns
-# of one width, and of two. Without page breaks, so the text goes on from column to column.
-flowing = "".join(pages[: 12 * 8]).replace('<w:r><w:br w:type="page"/></w:r>', "")
-for name, cols in [
-    ("columns-document", '<w:cols w:num="2" w:space="720"/>'),
-    ("uneven-columns-document", '<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2546"/></w:cols>'),
+# of one width, and of two. Without page breaks, so the text goes on from column to column. And a
+# long one with columns of two widths, where a key press can move the text of every page after it.
+uneven = '<w:cols w:num="2" w:equalWidth="0"><w:col w:w="5760" w:space="720"/><w:col w:w="2546"/></w:cols>'
+for name, length, cols in [
+    ("columns-document", 12 * 8, '<w:cols w:num="2" w:space="720"/>'),
+    ("uneven-columns-document", 12 * 8, uneven),
+    ("long-uneven-columns-document", len(pages), uneven),
 ]:
+    body = "".join(pages[:length]).replace('<w:r><w:br w:type="page"/></w:r>', "")
     with open(os.path.join(out, f"{name}.docx"), "wb") as f:
-        f.write(docx(flowing, f"<w:sectPr>{cols}</w:sectPr>"))
+        f.write(docx(body, f"<w:sectPr>{cols}</w:sectPr>"))
 # The same again as a designed report has it: each page starts with a drop cap and has a table with
 # text around it, every third one placed on the page, with turned text in its header cells. The
 # lines are numbered and the pages have borders.

@@ -1209,22 +1209,15 @@ impl WordView {
             && !self.pages.is_empty()
             && !self.pagination_cache.pages.is_empty()
             && body_dirty_span.is_some_and(|span| !had_note_ref(self.note_ref_blocks.as_deref(), span));
-        let starts = self.pagination_cache.joins.clone();
-        // Sections with columns of different widths to lay out whole (see `fit_columns`): those the
-        // edit reaches, or all when anything but the body changed.
-        let refit: Vec<bool> = sections
-            .iter()
-            .zip(&ranges)
-            .map(|(s, &(first, last))| {
-                let reached = first <= keep_end && last.saturating_add(1) >= keep_from && dirty != Dirty::Clean;
-                uneven(s) && (!reusable || labels_changed || self.pagination_cache.pages.is_empty() || reached)
-            })
-            .collect();
+        // (Where columns have different widths, what's edited is laid out anew for the one it's in.)
+        let reached =
+            |(s, &(first, last)): (&crate::Section, &(u32, u32))| uneven(s) && first <= keep_end && last.saturating_add(1) >= keep_from;
+        same_pagination &= !sections.iter().zip(&ranges).any(reached);
         // Progressive opening is deliberately conservative: one flowing section whose tail can
         // be appended without changes to earlier section starts. Anything more exotic lays out whole.
         let prefix = max_blocks.filter(|_| sections.len() == 1);
-        // Where columns have different widths, pages are cut to fit them (see `fit_columns`), which
-        // floating tables would keep moving: there they sit in the text.
+        // Where columns have different widths, a block's width depends on where it goes, which
+        // floating tables would keep changing: there they sit in the text.
         let floats = !sections.iter().any(uneven);
         for (i, section) in sections.into_iter().enumerate() {
             let (first, last) = ranges[i];
@@ -1247,7 +1240,7 @@ impl WordView {
                 page: Some(floats::PageRoom::of(&section, floats)),
                 specs: &mut self.specs,
             };
-            let flow = match old_flows.get_mut(i).and_then(Option::take).filter(|_| !refit[i]) {
+            let flow = match old_flows.get_mut(i).and_then(Option::take) {
                 Some(old) if !labels_changed && delta == 0 && old.first == first && old.flow.blocks.len() == slice.len() => {
                     let (f, unchanged) = relayout_in_place(
                         &mut ctx,
@@ -1337,14 +1330,7 @@ impl WordView {
                         .map(|(si, sf)| {
                             let (old_height, old_len) = old_section_meta[si];
                             let sec_delta = sf.flow.blocks.len() as isize - old_len as isize;
-                            if refit[si] {
-                                paginate::SectionDirty::Partial {
-                                    dirty_lo: 0,
-                                    dirty_hi: sf.flow.blocks.len(),
-                                    delta: sec_delta,
-                                    old_height,
-                                }
-                            } else if sec_delta == 0 && (sf.last < d_lo_body || sf.first > d_hi_body) {
+                            if sec_delta == 0 && (sf.last < d_lo_body || sf.first > d_hi_body) {
                                 paginate::SectionDirty::Clean
                             } else {
                                 let dirty_lo = d_lo_body.max(sf.first).saturating_sub(sf.first) as usize;
@@ -1365,64 +1351,12 @@ impl WordView {
             }
             self.pagination_version += 1;
         }
-        self.fit_columns(host, &refit, &starts);
         let t_pages = timing::now();
         timing::report(&[("labels", t_labels - t0), ("flow", t_flow - t_labels), ("pages", t_pages - t_flow)]);
     }
 
-    /// In sections whose columns have different widths, lays each block out across the narrowest
-    /// column it's in, and paginates again, until none is wider than its column. `refit` says which
-    /// sections were just laid out whole, across their narrowest column; another is laid out so
-    /// here when it starts elsewhere than `starts` had it. Every fit begins the same way, so a
-    /// document looks the same after an edit as when it's opened.
-    fn fit_columns(&mut self, host: &mut dyn Measurer, refit: &[bool], starts: &[Option<paginate::Join>]) {
-        for (si, &refit) in refit.iter().enumerate() {
-            if !uneven(&self.sections[si].section) {
-                continue;
-            }
-            let columns: Vec<f64> = self.sections[si].section.column_boxes().iter().map(|c| emu_px(c.1).max(24.0)).collect();
-            let narrowest = flow_width(&self.sections[si].section);
-            let count = self.sections[si].flow.blocks.len();
-            let mut widths = vec![narrowest; count];
-            if !refit {
-                if paginate::Join::same(self.pagination_cache.joins[si], starts.get(si).copied().flatten()) {
-                    continue;
-                }
-                self.lay_blocks_across(host, si, &(0..count).map(|k| (k, narrowest)).collect::<Vec<_>>());
-            }
-            for round in 0.. {
-                let mut want = vec![f64::INFINITY; count];
-                let blocks = &self.sections[si].flow.blocks;
-                let start = self.pages.partition_point(|p| p.last_part().section < si);
-                let pages = self.pages[start..].iter().take_while(|p| p.section <= si);
-                for part in pages.flat_map(Page::parts).filter(|q| q.section == si && q.bottom > q.top + 0.01) {
-                    let from = blocks.partition_point(|b| b.bottom_y() <= part.top + 0.01);
-                    let to = blocks.partition_point(|b| b.top_y() < part.bottom - 0.01).max(from);
-                    for w in &mut want[from..to] {
-                        *w = w.min(columns[part.column as usize]);
-                    }
-                }
-                // Widening one block moves the ones after it, which can go on for as long as there
-                // are pages. From here on they only get narrower, which ends.
-                let widen = round < 16;
-                let redo: Vec<(usize, f64)> = (0..count)
-                    .map(|k| (k, want[k]))
-                    .filter(|&(k, w)| w.is_finite() && (w < widths[k] - 0.01 || widen && w > widths[k] + 0.01))
-                    .collect();
-                if redo.is_empty() {
-                    break;
-                }
-                for &(k, w) in &redo {
-                    widths[k] = w;
-                }
-                self.lay_blocks_across(host, si, &redo);
-            }
-        }
-    }
-
-    /// Lays blocks of section `si` out again across other widths, and paginates.
-    fn lay_blocks_across(&mut self, host: &mut dyn Measurer, si: usize, redo: &[(usize, f64)]) {
-        let (Some(&(lo, _)), Some(&(hi, _))) = (redo.first(), redo.last()) else { return };
+    /// Lays block `k` of section `si` out across a width, and answers the box it had.
+    fn lay_across(&mut self, host: &mut dyn Measurer, si: usize, k: usize, width: f64) -> BlockBox {
         let body = match &self.doc.body {
             Body::Flow { blocks } => blocks.as_slice(),
             _ => &[],
@@ -1441,18 +1375,36 @@ impl WordView {
             page: Some(floats::PageRoom::of(section, false)),
             specs: &mut self.specs,
         };
-        for &(k, w) in redo {
-            let at = *first + k as u32;
-            flow.blocks[k] = flow::layout_block(&mut ctx, &mut self.cache, &mut r, &body[at as usize], Path::top(at), w);
+        let at = *first + k as u32;
+        let block = flow::layout_block(&mut ctx, &mut self.cache, &mut r, &body[at as usize], Path::top(at), width);
+        std::mem::replace(&mut flow.blocks[k], block)
+    }
+
+    /// Places block `k` of section `si` under the ones before it, in a column that starts in block
+    /// `from`.
+    fn stack_block(&mut self, host: &mut dyn Measurer, si: usize, from: usize, k: usize) {
+        let WordView { sections, cache, measure, styles, extras, .. } = self;
+        let (flow, larger) = (&mut sections[si].flow, !extras.adds_spacing);
+        if flow.may_float {
+            let mut ctx = Ctx { host, measure, styles };
+            text_floats::place_block(&mut ctx, cache, &mut flow.blocks, from, k, larger);
+        } else {
+            flow::stack_block(&mut flow.blocks, k, larger);
         }
-        let old_height = flow.height;
-        flow.height = flow::settle(&mut ctx, &mut self.cache, &mut flow.blocks, flow_width(section), r.larger_spacing());
-        let mut hint = vec![paginate::SectionDirty::Clean; self.sections.len()];
-        hint[si] = paginate::SectionDirty::Partial { dirty_lo: lo.saturating_sub(1), dirty_hi: hi + 1, delta: 0, old_height };
-        let (pages, cache) = paginate::paginate_incremental(self, host, Some(&hint), None);
-        self.pages = pages;
-        self.pagination_cache = cache;
-        self.pagination_version += 1;
+    }
+
+    /// Places all of section `si`'s blocks one under another, and answers the flow's height.
+    fn stack(&mut self, si: usize) -> f64 {
+        let flow = &mut self.sections[si].flow;
+        flow.height = if flow.may_float {
+            // (Each was placed around the drawings in its column, which goes for all of them: with
+            // any, the pages are cut in full.)
+            let (y, after, _) = flow::placed_above(&flow.blocks, flow.blocks.len());
+            y + after
+        } else {
+            flow::restack(&mut flow.blocks, !self.extras.adds_spacing)
+        };
+        flow.height
     }
 
     /// See [`WordView::revision`]'s field.
@@ -3046,7 +2998,7 @@ pub fn image_crop(img: &office_core::model::Image) -> Option<[f64; 4]> {
 }
 
 /// The width a section's text is laid out across: its column's. With columns of different
-/// widths, the narrowest, which [`WordView::fit_columns`] widens where a block has more room.
+/// widths, the narrowest: pagination lays each block out again for the column it goes in.
 pub(crate) fn flow_width(section: &crate::Section) -> f64 {
     section.column_boxes().iter().map(|c| emu_px(c.1)).fold(f64::INFINITY, f64::min).max(24.0)
 }
