@@ -4,6 +4,7 @@
 //
 // PROP_CASES and PROP_SEED tune the runs (see prop.mjs).
 
+import { crc32, inflateSync } from 'node:zlib'
 import './ts-loader.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -1156,6 +1157,11 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
   host.boxShadows = false
   const box = { ...at, x: 2, w: 90, h: 40.5, tint: '#abcdef', blur: 1.78, alpha: 0.4, round: [0.67, 8.67, 6.67], m: [1.02, 0, 0, 1, 3, 4], items: [] }
   assert.equal(itemsHtml([box], { prefix: 'w0_', top: () => 0 }, () => undefined), wanted('BOX_PICTURE'))
+  const made = (it) => itemsHtml([it], { prefix: 'w0_', top: () => 0 }, () => 'blob:s')
+  assert.equal(made(box), wanted('BOX_MADE'))
+  assert.equal(made({ ...box, h: 20 }), wanted('BOX_MADE_WHOLE'))
+  // A dark page has one in its own color.
+  assert.equal(darkHtml(made(box), DARK, 'ink', (id) => `blob:${id.length}`), made(box).replaceAll('abcdef', mapCss('#abcdef', 'fill', DARK).slice(1)).replace('blob:s', 'blob:43'))
   host.boxShadows = true
   // On a dark page a shadow is dark, as the text over it is light.
   assert.ok(darkHtml('<span class="w0_1" style="left:0px;top:0px;color:#dddddd;background:none">cast</span>', DARK).includes(`;color:${mapCss('#dddddd', 'fill', DARK)};background:none"`))
@@ -1170,7 +1176,7 @@ test('a gradient that fills a line is ink on a dark page, a shape’s is a fill'
 })
 
 test('a blurred edge falls off as a Gaussian does', async () => {
-  const { blurAlpha } = await load('collab/agents/picture.ts')
+  const { blurAlpha } = await load('engine/blur.ts')
   const [w, h] = [80, 30]
   for (const deviation of [1.8, 3, 5]) {
     const px = new Uint8ClampedArray(w * h * 4)
@@ -1184,6 +1190,27 @@ test('a blurred edge falls off as a Gaussian does', async () => {
       assert.ok(Math.abs(got - want) < 0.025, `${deviation}: ${got} at ${away}, not ${want}`)
     }
   }
+})
+
+test('a made shadow is a PNG of the box, blurred', async () => {
+  const { shadowPicture } = await load('engine/shadows.ts')
+  const { bytes } = shadowPicture('shadow:336699,0.5,100,60,10,0,0,2')
+  const view = new DataView(bytes.buffer)
+  const chunks = {}
+  for (let at = 8; at < bytes.length; at += view.getUint32(at) + 12) {
+    const size = view.getUint32(at)
+    chunks[String.fromCharCode(...bytes.subarray(at + 4, at + 8))] = bytes.subarray(at + 8, at + 8 + size)
+    assert.equal(view.getUint32(at + 8 + size), crc32(bytes.subarray(at + 4, at + 8 + size)))
+  }
+  const [w, h] = [new DataView(chunks.IHDR.buffer, chunks.IHDR.byteOffset).getUint32(0), new DataView(chunks.IHDR.buffer, chunks.IHDR.byteOffset).getUint32(4)]
+  // It checks the stream's sum itself.
+  const rows = inflateSync(chunks.IDAT)
+  assert.deepEqual([w, h, rows.length], [60, 36, 61 * 36])
+  assert.deepEqual([...chunks.PLTE.subarray(765)], [0x33, 0x66, 0x99])
+  const at = (x, y) => chunks.tRNS[rows[Math.floor(y * 0.6) * 61 + 1 + Math.floor(x * 0.6)]] / 255
+  assert.ok(Math.abs(at(50, 30) - 0.5) < 0.01 && at(1, 30) < 0.01 && Math.abs(at(10, 30) - 0.25) < 0.09, `${at(50, 30)} ${at(10, 30)}`)
+  assert.equal(shadowPicture('shadow:336699,0.5,4000,4000,10,0,0,2'), null)
+  assert.equal(shadowPicture('shadow:zz,0.5,40,40,10,0,0,2'), null)
 })
 
 test('gradients read back from their CSS have its colors', () => {

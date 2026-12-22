@@ -6,6 +6,7 @@
 import { host } from './host'
 import { mediaOf } from './media'
 import { darkPage, pageColor, subscribePageColors } from './pageColors'
+import { isShadow, shadowPicture } from './shadows'
 import { needsWebPicture, pictureFormat } from '../lib/images/formats'
 
 export interface PaintStyle {
@@ -240,7 +241,7 @@ const matrixCss = (it: LayerLook, past = 0) =>
  * A shadow or glow of outlines alone, which most are: its color, through a picture of them blurred.
  * WebKit without a graphics card takes many times as long to blur elements.
  */
-function castHtml(it: Extract<PaintItem, { t: 'group' }>): string {
+function castHtml(it: Extract<PaintItem, { t: 'group' }>, media: MediaUrl): string {
   const past = Math.ceil(it.blur! * 3) + 1
   const [w, h] = [n(it.w + 2 * past), n(it.h + 2 * past)]
   const round = host.boxShadows && it.round
@@ -253,6 +254,17 @@ function castHtml(it: Extract<PaintItem, { t: 'group' }>): string {
     // How solid the shadow is is in its color, as `opacity` would have it drawn apart first.
     const color = esc(it.tint!) + Math.round(alpha * 255).toString(16).padStart(2, '0')
     return `${start};overflow:hidden"><div class="rc" style="left:${n(at - it.w - 2 * past)}px;top:${n(at)}px;width:${n(it.w - 2 * inset)}px;height:${n(it.h - 2 * inset)}px;border-radius:${n(rx)}px/${n(ry)}px;box-shadow:${w}px 0 ${n(2 * it.blur!)}px;color:${color}"></div></div>`
+  }
+  if (it.round) {
+    const [inset, rx, ry] = [past + it.round[0], it.round[1], it.round[2]]
+    // How far each corner's curve and blur reach. Between them it's the same all along.
+    const [cx, cy] = [rx, ry].map((v) => Math.ceil(inset + v + 3 * it.blur!))
+    const nine = it.w + 2 * past >= 2 * cx && it.h + 2 * past >= 2 * cy
+    const [pw, ph] = nine ? [2.5 * cx, 2.5 * cy] : [it.w + 2 * past, it.h + 2 * past]
+    const id = `shadow:${it.tint!.replace('#', '')},${[alpha, pw, ph, inset, rx, ry, it.blur!].map(n).join()}`
+    const url = media(id)
+    if (url && nine) return `${start};box-sizing:border-box;border:solid transparent;border-width:${cy}px ${cx}px;border-image:url('${esc(url)}#${esc(id)}') 40% fill"></div>`
+    if (url) return `${start};background:url('${esc(url)}#${esc(id)}') 0 0/100% 100%"></div>`
   }
   const box = it.round && `%3Crect x=%22${n(it.round[0])}%22 y=%22${n(it.round[0])}%22 width=%22${n(it.w - 2 * it.round[0])}%22 height=%22${n(it.h - 2 * it.round[0])}%22 rx=%22${n(it.round[1])}%22 ry=%22${n(it.round[2])}%22/%3E`
   const paths = it.items.map((p) =>
@@ -363,7 +375,7 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
       }
       case 'group': {
         if (it.tint && it.blur && it.items.every((p) => p.t === 'path')) {
-          out += castHtml(it)
+          out += castHtml(it, media)
           break
         }
         const tf: string[] = []
@@ -469,7 +481,7 @@ export class MediaCache {
     }
     const done = this.converted.get(id)
     if (done instanceof Promise) return undefined
-    const m = done ?? this.read(id)
+    const m = done ?? (isShadow(id) ? shadowPicture(id) : this.read(id))
     if (!m) {
       if (this.pinDepth === 0) {
         this.lastActive.clear()

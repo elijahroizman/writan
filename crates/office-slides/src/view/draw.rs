@@ -318,7 +318,7 @@ impl Drawer<'_, '_, '_> {
                 }
                 let list = f.origin.get().and_then(|o| o.child(ns::P, "grpSpPr")?.child(ns::A, "effectLst"));
                 let effects = list.map(|l| Effects::parse(&sctx.paint, l, None)).unwrap_or_default();
-                items.extend(self.affected::<DIAGRAM>(&effects, Drawn { shape: kids, text: Vec::new(), filled: false, builds: false }, &b));
+                self.affected::<DIAGRAM>(&effects, Drawn { shape: kids, text: Vec::new(), filled: false, builds: false }, &b, &mut items);
             }
             FrameContent::Shape { text, connector } => {
                 let c = text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f);
@@ -346,8 +346,13 @@ impl Drawer<'_, '_, '_> {
                     }
                     let filled = !connector && (look.fill.is_some() || look.rich_fill.is_some());
                     let builds = sctx.animated_text.contains(&f.id);
-                    items.extend(self.affected::<DIAGRAM>(&look.effects, Drawn { shape, text: words, filled, builds }, &b));
+                    self.affected::<DIAGRAM>(&look.effects, Drawn { shape, text: words, filled, builds }, &b, &mut items);
                 }
+            }
+            // Most pictures, which need none of what's below.
+            FrameContent::Picture { image } if plain_picture(f) => {
+                let crop = f.origin.get().and_then(office_core::formats::dml::read_src_rect).filter(|c| *c != [0.0; 4]);
+                items.push(Item::Image { x: 0.0, y: 0.0, w: r(b.w), h: r(b.h), media: image.media.clone(), crop, id: None });
             }
             FrameContent::Picture { image } => {
                 let mut look = self.look_with(&sctx.paint, f, &text::cascade_with(self.doc, sctx.art_layout, sctx.art_master, f));
@@ -366,7 +371,7 @@ impl Drawer<'_, '_, '_> {
                 let size = if !DIAGRAM && picture.tiles() { self.graphics.picture_size(self.doc, &image.media) } else { None };
                 look.rich_fill = Some(Rich::Picture(picture));
                 self.outline(f, &b, &look, false, Some(Found { media: image.media.clone(), size }), &mut shape);
-                items.extend(self.affected::<DIAGRAM>(&look.effects, Drawn { shape, text: Vec::new(), filled: true, builds: false }, &b));
+                self.affected::<DIAGRAM>(&look.effects, Drawn { shape, text: Vec::new(), filled: true, builds: false }, &b, &mut items);
             }
             FrameContent::Table { .. } | FrameContent::Raw { .. } if DIAGRAM => return,
             FrameContent::Table { table } => self.table(&sctx.paint, table, &b, &mut items),
@@ -399,17 +404,15 @@ impl Drawer<'_, '_, '_> {
         });
     }
 
-    /// What a frame draws, with its effects.
-    fn affected<const DIAGRAM: bool>(&self, effects: &Effects, drawn: Drawn, b: &Boxed) -> Vec<Item> {
+    /// Puts what a frame draws in `out`, with its effects.
+    fn affected<const DIAGRAM: bool>(&self, effects: &Effects, drawn: Drawn, b: &Boxed, out: &mut Vec<Item>) {
         if effects.none() {
-            return drawn.shape.into_iter().chain(drawn.text).collect();
+            out.extend(drawn.shape);
+            out.extend(drawn.text);
+            return;
         }
         let size = |s| self.ctx.styles.get(StyleId(s)).font.size as f64 / 100.0;
-        if DIAGRAM {
-            effects.draw::<false>(drawn, b, &size)
-        } else {
-            effects.draw::<true>(drawn, b, &size)
-        }
+        out.extend(if DIAGRAM { effects.draw::<false>(drawn, b, &size) } else { effects.draw::<true>(drawn, b, &size) });
     }
 
     /// Text with the shadows its runs have behind it.
@@ -485,9 +488,7 @@ impl Drawer<'_, '_, '_> {
             }
             // The line, shortened to make room for its arrowheads.
             let mut line = if headed && p.stroke { runs[i].clone() } else { Vec::new() };
-            let ends: Vec<_> =
-                look.line.iter().flat_map(|l| line.iter_mut().flat_map(|run| look.heads.put(run, l.1)).collect::<Vec<_>>()).collect();
-            line.retain(heads::left);
+            let ends = look.line.as_ref().filter(|_| !line.is_empty()).map(|l| ends(&look.heads, &mut line, l.1)).unwrap_or_default();
             let path_fill = match (p.fill, &fill) {
                 _ if rich.is_some() => None,
                 (PathFill::None, _) | (_, None) => None,
@@ -1039,4 +1040,35 @@ impl Resolver for CellText<'_> {
     fn ephemeral_specs(&self) -> bool {
         true
     }
+}
+
+/// Puts a line's arrowheads on it, and takes away what's under them. Few lines have any, so this
+/// stays out of [`Drawer::outline`], which every deck runs.
+#[inline(never)]
+fn ends(heads: &heads::Heads, line: &mut Vec<outline::Run>, width: f64) -> Vec<(String, [f64; 2], f64)> {
+    let ends = line.iter_mut().flat_map(|run| heads.put(run, width)).collect();
+    line.retain(heads::left);
+    ends
+}
+
+/// Whether a picture is only that: not cropped to a shape, repeated or see-through, and with no
+/// line, fill or effects, its own or from its style or placeholder.
+fn plain_picture(f: &Frame) -> bool {
+    let own = |o: &Element| {
+        let bare = |e: Option<&Element>, names: &[&str]| e.is_none_or(|e| names.iter().all(|n| e.child(ns::A, n).is_none()));
+        let fill = o.child(ns::P, "blipFill");
+        o.child(ns::P, "style").is_none()
+            && bare(o.child(ns::P, "spPr"), &["custGeom", "effectLst", "effectDag"])
+            && bare(fill, &["tile"])
+            && bare(fill.and_then(|e| e.child(ns::A, "blip")), &["alphaModFix"])
+            && fill.is_none_or(|e| e.attr("rotWithShape").is_none())
+            && fill.and_then(|e| e.path(ns::A, &["stretch", "fillRect"])).is_none_or(|e| e.attrs.is_empty())
+            // Shares written with a percent sign, which `Picture` reads.
+            && fill.and_then(|e| e.child(ns::A, "srcRect")).is_none_or(|e| !e.attrs.iter().any(|a| a.value.contains('%')))
+    };
+    f.shape.line.is_none()
+        && f.shape.fill.is_none()
+        && f.placeholder.is_none()
+        && matches!(f.shape.preset.as_deref(), None | Some("rect"))
+        && f.origin.get().is_none_or(own)
 }

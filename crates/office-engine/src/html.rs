@@ -238,7 +238,7 @@ fn write_items<F>(
                 out.push_str("\"></div>");
             }
             Item::Layer(l) if l.tint.is_some() && l.blur > 0.0 && l.items.iter().all(|i| matches!(i, Item::Path { .. })) => {
-                cast(out, l, host.box_shadows())
+                cast(out, l, host.box_shadows(), media)
             }
             Item::Layer(l) => {
                 put(out, "<div class=\"gr\" style=\"left:~px;top:~px;width:~px;height:~px", &[l.x, l.y, l.w, l.h], &[]);
@@ -360,8 +360,8 @@ fn push_matrix(out: &mut String, l: &Layer, past: f64) {
 /// A shadow or glow of outlines alone, which most are: a box's own shadow, or a picture of the
 /// outlines blurred. Chromium draws both fast, but each picture takes it memory.
 /// WebKit without a graphics card, which is how it is on some Linux computers, draws only pictures
-/// fast.
-fn cast(out: &mut String, l: &Layer, box_shadows: bool) {
+/// fast: a box's is one `media` makes (src/engine/shadows.ts), and SVG is the next best.
+fn cast(out: &mut String, l: &Layer, box_shadows: bool, media: &mut dyn FnMut(&str) -> Option<String>) {
     let round = l.round.filter(|_| box_shadows);
     // Room for the blur on each side.
     let past = (l.blur * 3.0).ceil() + 1.0;
@@ -385,6 +385,28 @@ fn cast(out: &mut String, l: &Layer, box_shadows: bool) {
             &[tint, &clear],
         );
         return;
+    }
+    if let Some([inset, rx, ry]) = l.round {
+        let inset = past + inset;
+        // How far each corner's curve and blur reach. Between them it's the same all along.
+        let [cx, cy] = [rx, ry].map(|v| (inset + v + 3.0 * l.blur).ceil());
+        let nine = w >= 2.0 * cx && h >= 2.0 * cy;
+        let [pw, ph] = if nine { [2.5 * cx, 2.5 * cy] } else { [w, h] };
+        let mut id = String::new();
+        put(&mut id, "shadow:^,~,~,~,~,~,~,~", &[alpha, pw, ph, inset, rx, ry, l.blur], &[tint.trim_start_matches('#')]);
+        if let Some(url) = media(&id) {
+            if nine {
+                put(
+                    out,
+                    ";box-sizing:border-box;border:solid transparent;border-width:~px ~px;border-image:url('^#^') 40% fill\"></div>",
+                    &[cy, cx],
+                    &[&url, &id],
+                );
+            } else {
+                put(out, ";background:url('^#^') 0 0/100% 100%\"></div>", &[], &[&url, &id]);
+            }
+            return;
+        }
     }
     out.push_str(";background:");
     put(out, SVG, &[w, h], &[]);
@@ -703,10 +725,31 @@ mod tests {
         assert!(html.contains(EFFECTS), "{html}");
         let boxed = items.iter().find_map(|i| if let Item::Layer(l) = i { l.round.map(|_| l) } else { None }).unwrap();
         let mut picture = String::new();
-        cast(&mut picture, boxed, false);
+        cast(&mut picture, boxed, false, &mut |_| None);
         assert_eq!(picture, BOX_PICTURE);
+        // Its picture is only of the corners, unless there's nothing between them.
+        let mut asked = Vec::new();
+        let mut made = |l: &Layer| {
+            let mut out = String::new();
+            cast(&mut out, l, false, &mut |id| {
+                asked.push(id.to_string());
+                Some("blob:s".into())
+            });
+            out
+        };
+        assert_eq!(made(boxed), BOX_MADE);
+        assert_eq!(made(&Layer { h: 20.0, ..(**boxed).clone() }), BOX_MADE_WHOLE);
+        assert_eq!(asked, ["shadow:abcdef,0.4,55,50,7.67,8.67,6.67,1.78", "shadow:abcdef,0.4,104,34,7.67,8.67,6.67,1.78"]);
     }
 
+    const BOX_MADE: &str = concat!(
+        "<div class=\"rc\" style=\"left:-5px;top:-7px;width:104px;height:54.5px;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);box-sizing:border-box;border:solid transparent;border-width:20px 22px;",
+        "border-image:url('blob:s#shadow:abcdef,0.4,55,50,7.67,8.67,6.67,1.78') 40% fill\"></div>",
+    );
+    const BOX_MADE_WHOLE: &str = concat!(
+        "<div class=\"rc\" style=\"left:-5px;top:-7px;width:104px;height:34px;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);",
+        "background:url('blob:s#shadow:abcdef,0.4,104,34,7.67,8.67,6.67,1.78') 0 0/100% 100%\"></div>",
+    );
     const BOX_PICTURE: &str = concat!(
         "<div class=\"rc\" style=\"left:-5px;top:-7px;width:104px;height:54.5px;transform-origin:7px 7px;transform:matrix(1.02,0,0,1,3,4);background:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22104%22 height=%2254.5%22%3E",
         "%3Cfilter id=%22f%22 filterUnits=%22userSpaceOnUse%22 x=%22-7%22 y=%22-7%22 width=%22104%22 height=%2254.5%22%3E%3CfeGaussianBlur stdDeviation=%221.78%22/%3E%3C/filter%3E%3Cg filter=%22url(%23f)%22 transform=%22translate(7 7)%22 stroke-linejoin=%22round%22 fill-opacity=%220.4%22 fill=%22currentColor%22 color=%22%23abcdef%22%3E",
