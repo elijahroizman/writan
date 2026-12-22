@@ -55,7 +55,6 @@ pub struct Listed {
     title: String,
     kind: String,
     name: String,
-    opened: u64,
 }
 
 /// What the page dials with.
@@ -143,7 +142,6 @@ impl SharedWithMe {
                 title: d.title,
                 kind: d.kind,
                 name: d.name,
-                opened: d.opened,
             })
         };
         Ok(documents.into_iter().filter_map(listed).collect())
@@ -316,6 +314,24 @@ mod tests {
         shared.forget("nothing").unwrap();
         assert_eq!(titles(&shared), ["Plan", "Notes"]);
         assert!(shared.way_back(&budget).is_err() && shared.way_back(&other).is_ok());
+    }
+
+    /// The page works out which document an invite is for by itself (`sharedId` in
+    /// src/collab/shared.ts), from the invite's JSON.
+    #[test]
+    fn shared_documents_have_the_id_the_page_gives_them() {
+        use base64::Engine;
+        let document = document(1, "a-session", "Budget", 5);
+        let payload = document.invite.strip_prefix("writan-p2p://").unwrap();
+        let json = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload);
+        let invite: serde_json::Value = serde_json::from_slice(&json.unwrap()).unwrap();
+        let text = |v: &serde_json::Value| v.as_str().unwrap().to_owned();
+        let id = format!(
+            "{}/{}",
+            text(&invite["addr"]["id"]),
+            text(&invite["session"])
+        );
+        assert_eq!(document.id(), Some(id));
     }
 
     /// The page gets nothing that would let anyone in.

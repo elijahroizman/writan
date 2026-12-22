@@ -10,9 +10,12 @@ import { keysFor, withKeys } from '../state/shortcuts'
 import { enabledKinds, usePlugins } from '../state/plugins'
 import type { RecentFile } from '../state/workspace'
 import { useWorkspace } from '../state/workspace'
+import { loadSharedWithMe, useSharedWithMe } from '../state/sharedWithMe'
+import { preloadable } from '../lib/preloadable'
 import { cancelWarm, scheduleWarm, warmEditor } from './editorLoader'
-import { SharedWithMe } from './SharedWithMe'
 import { EmptyState, IconButton, Kbd, KindIcon, Logo, PillTabs, PopoverMenu } from './ui'
+
+const SharedWithMe = preloadable(() => import('./SharedWithMe').then((m) => ({ default: m.SharedWithMe })))
 
 /** Recent's filters: file types grouped the way people think of them. */
 const RECENT_GROUPS = [
@@ -65,6 +68,8 @@ export const Home = memo(function Home() {
   }, [recents, folders, group])
   const open = (r: Recent) => (r.kind === 'folder' ? useFolder.getState().open(r.path) : void openPaths([r.path]))
   useEffect(() => cancelWarm, [])
+  const sharedWithMe = useSharedWithMe((s) => s.documents.length > 0 || !!s.error)
+  useEffect(() => void loadSharedWithMe(), [])
   const nameOf = (r: Recent) => (r.kind === 'folder' ? folderName(r.path) : basename(r.path))
   const shots = usePreviews(shown)
 
@@ -118,7 +123,7 @@ export const Home = memo(function Home() {
             ))}
         </div>
 
-        {isTauri && <SharedWithMe />}
+        {sharedWithMe && <SharedWithMe />}
 
         <section className="home-recents" aria-labelledby="home-recent-title">
           <div className="home-recents-header" ref={recentHeader}>

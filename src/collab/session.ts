@@ -39,7 +39,8 @@ import {
 import { noteAgentEdit } from './agentEdits'
 import { BINARY_MAGIC } from './connect'
 import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type Back, type Published, type Transport, type TransportEvents } from './transport'
-import { forgetShared, keepShared, OVER, reasonFor, wayBack, type SharedDocument } from './shared'
+import { forgetShared, keepShared, OVER, reasonFor, sharedId, wayBack } from './shared'
+import type { SharedDocument } from '../state/sharedWithMe'
 import { BUILD } from './version'
 
 export {
@@ -929,6 +930,7 @@ export async function join(codeOrLink: string, name: string, cancelled: () => bo
   const invite = found.invite
   if (!invite) throw new Error('That isn’t a code or a link. A code is six digits.')
   const link = newLink(name)
+  if (invite.p2p) link.shared = sharedId(invite.url)
   const tabId = await follow(invite, link, inTab(cancelled, onOpened, (doc) => void keep(link, doc)), {}, onWords)
   update(tabId, { invite: found.link })
 }
@@ -951,13 +953,11 @@ function inTab(cancelled: () => boolean, onOpened: (() => void) | undefined, ope
 
 /** Puts a document this person is in on their list to come back to, or puts it first there. */
 async function keep(link: Link, doc: Opened) {
-  if (!link.invite?.p2p || !link.seat) return
+  if (!link.shared || !link.invite?.p2p || !link.seat) return
   const host = useCollab.getState()[link.tabId]?.peers.find((p) => p.host)?.name || 'Someone'
-  const id = await keepShared({ invite: link.invite.url, seat: link.seat, title: stripExtension(doc.name), kind: doc.kind, name: host })
-  if (!id) return
-  link.shared = id
+  const kept = await keepShared({ invite: link.invite.url, seat: link.seat, title: stripExtension(doc.name), kind: doc.kind, name: host })
   // Sharing ended while it was being kept.
-  if (link.over) void forgetShared(id)
+  if (kept && link.over) void forgetShared(link.shared)
 }
 
 /** The sharing this copy follows is over for good, so there's nothing to come back to. */
@@ -966,16 +966,36 @@ function over(link: Link) {
   if (link.shared) void forgetShared(link.shared)
 }
 
+/** Documents being opened from Shared with me, by id, until they're open or it failed. */
+const comingBack = new Map<string, { opened: Promise<void>; cancelled: () => boolean }>()
+
 /**
  * Comes back to a document from Shared with me, in a new tab or the one it's in already. Its host
- * isn't asked again. Fails with the host's reason (`reasonFor`), or without one when it can't be reached.
+ * isn't asked again. Fails with the host's reason (`reasonFor`), with an `Error` for this computer's
+ * own, or with neither when the host can't be reached.
  */
 export async function openShared(document: SharedDocument, name: string, cancelled: () => boolean): Promise<void> {
-  const here = [...links.values()].find((l) => l.shared === document.id && !l.closed)
+  const { id } = document
+  // One that was given up on may still be on its way out.
+  const earlier = comingBack.get(id)
+  if (earlier && !earlier.cancelled()) await earlier.opened
+  const here = [...links.values()].find((l) => l.shared === id && !l.closed)
   if (here) return useWorkspace.getState().activate(here.tabId)
-  const { invite, seat } = await wayBack(document.id)
+  const opening = { opened: comeBack(id, name, cancelled), cancelled }
+  comingBack.set(id, opening)
+  try {
+    await opening.opened
+  } finally {
+    if (comingBack.get(id) === opening) comingBack.delete(id)
+  }
+}
+
+async function comeBack(id: string, name: string, cancelled: () => boolean): Promise<void> {
+  const { invite, seat } = await wayBack(id)
   if (cancelled()) return
   const link = newLink(name)
+  // From the start, not once it's kept: that takes a while, and can fail.
+  link.shared = id
   await follow({ url: invite, token: '', p2p: true }, link, inTab(cancelled, undefined, (doc) => void keep(link, doc)), {}, undefined, { seat, resume: true, attended: true })
 }
 
