@@ -149,7 +149,7 @@ Writan opens files that live on your other computers as if they were on this one
 
 A paired computer can open every folder in your home folder, except hidden ones like `~/.ssh` and the folders apps keep their settings in. To share less, open **Settings › Other computers** on the computer with the files, choose **Chosen folders** next to **Share**, and click **Add folder…**. Then only the folders listed there are visible to other computers.
 
-Your paired computers then appear under **Computers** in the folder sidebar, each with the folders it shares. Click a folder to open it in the sidebar. Its files open in tabs, autosave works as usual, and the other computer saves each change to its own disk. If someone changed the file there since you opened it, Writan doesn't write over it. **Forget** in **Settings › Other computers** removes a computer, and the **×** next to a folder stops sharing it. Either takes effect at once. Version history and **Show in Finder** work only for files on this computer.
+Your paired computers then appear under **Computers** in the folder sidebar, each with the folders it shares. Click a folder to open it in the sidebar. Its files open in tabs, autosave works as usual, and the other computer saves each change to its own disk. If someone changed the file there since you opened it, Writan [asks what to keep](#when-the-file-changed-somewhere-else). **Replace** isn't available for these files yet, since their versions can't be kept. **Forget** in **Settings › Other computers** removes a computer, and the **×** next to a folder stops sharing it. Either takes effect at once. Version history and **Show in Finder** work only for files on this computer.
 
 The connection is encrypted end to end. It goes straight between the computers when it can, and otherwise through a relay that can't read it. The computer with the files keeps serving them after Writan quits and after a restart, even with background MCP turned off.
 
@@ -180,6 +180,19 @@ A file you've already saved is written back to the same place a few seconds afte
 
 In **Settings › Autosave** you can turn it off, change the delay, or leave some file types on manual save. Saving doesn't move a PDF: it stays on the page you're reading. While you're typing into a PDF form field or a text box, or drawing, autosave waits until you finish.
 
+If a save fails, because a network drive or another computer is away for example, the title bar says so and Writan tries again: after 2, 5, 15 and 30 seconds, then every minute until it works. It also tries as soon as you're back online. Click the message to see why it failed, or to try now.
+
+### When the file changed somewhere else
+
+If another app, another tab or a sync service changed the file since you opened it, autosave leaves it alone and the title bar says **Not saved. Choose a version**. Click that, or save, and pick:
+
+- **Keep both** saves your version next to the file, under a name like *Report (my version).docx*, and goes on in that new file. The original isn't touched.
+- **Compare** opens the version that's there now in a tab of its own, beside yours for Word documents and PDFs. Nothing is saved yet.
+- **Replace** saves over the file and keeps the version that was there in its version history, even with version history off. If Writan can't keep it, it doesn't replace it.
+- **Cancel** leaves both as they are.
+
+If the file was moved or deleted, Writan asks before putting it back.
+
 ## Version history
 
 Each time a file is saved, by you or by autosave, Writan keeps a copy of that version. **File › Version History…** (or right-click a tab and pick **Version history…**) shows a version as the document itself, with a timeline of every version along the bottom. Drag along the timeline, click it, or press ← and → to scrub through them. Word documents show their pages, presentations their slides, workbooks their sheets (switch sheets along the bottom; you can select and copy cells but not change them), PDFs their pages, Markdown as it reads, and text and LaTeX files as they are. Pictures show as they did, whatever their kind.
@@ -199,7 +212,7 @@ Right-click a paragraph in a Word document, a slide in the slide list, or a sele
 
 Writan follows a paragraph by its Word paragraph id, and gives every paragraph one when it saves. A slide is followed by its place in the file, which stays the same from save to save. A range is followed by its sheet's name and the cells' addresses, so a row put in above the range since moves what's compared. A part that a version hasn't got is shown as not in that version, and can't be restored from it. A paragraph or slide that's new since the last save has no history yet. A slide with a chart, diagram or video that changed since can't be restored on its own: open the whole version from **Version History** instead.
 
-Every save from the last hour is kept, then one per ten minutes for a day, one per day for a month and one per week after that. Identical versions are stored once. The copies live in Writan's own data folder on this computer, not next to your files. The first time Writan saves over a file, it also keeps the file as it was. **Settings › Version history** turns version history off, shows how much space it takes, and can delete it all. A file that's moved or renamed outside Writan starts a new history.
+Every save from the last hour is kept, then one per ten minutes for a day, one per day for a month and one per week after that. Identical versions are stored once. The copies live in Writan's own data folder on this computer, not next to your files. The first time Writan saves over a file, it also keeps the file as it was. **Settings › Version history** turns version history off (except for versions **Replace** keeps), shows how much space it takes, and can delete it all. A file that's moved or renamed outside Writan starts a new history.
 
 ## Your name
 
