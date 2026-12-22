@@ -45,7 +45,7 @@ Misspelled words get a red wavy underline wherever you type: Word documents, Pow
 
 ## PDF text without its font
 
-A PDF's text shows even when the PDF doesn't include its font: Writan uses one of its own for Cyrillic, Greek and letters such as Č, and in the app, one from your computer for Chinese, Japanese and Korean.
+A PDF's text shows even when the PDF doesn't include its font: Writan uses its own fonts for Arabic, Cyrillic, Greek, Hebrew and letters such as Č, and one from your computer for Chinese, Japanese, Korean and other scripts. If no font has the letters, Writan tells you which ones are missing, once for each PDF.
 
 ## Editing a PDF as a Word document
 

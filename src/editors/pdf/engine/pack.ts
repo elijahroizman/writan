@@ -4,10 +4,12 @@
 // pages. packObjects puts them back into object streams, in a file PDFium saved from one that
 // had them, so a save keeps it about as small as it was.
 
-import { entries, get, parse } from './relink.ts'
+import { security, type Security } from './crypt.ts'
+import { entries, get, mapStrings, parse, refOf } from './relink.ts'
 
-/** Objects per object stream: big enough to compress well, small enough to read one quickly. */
-const PER_STREAM = 200
+/** Objects per object stream, and its size: big enough to compress well and to take few streams to
+ *  write, small enough to read one quickly. */
+const PER_STREAM = 4000
 const MAX_STREAM = 512 * 1024
 
 const ascii = (s: string) => {
@@ -23,20 +25,30 @@ const isSpace = (c: number) => c === 0x20 || c === 0x0a || c === 0x0d || c === 0
 
 /**
  * Whether a file finds its objects through cross-reference streams, which come with object streams.
- * Only its end is read: where the last table is, and whether it's a classic one.
+ * Only its end is read, and what the last table is: a cross-reference stream, or a classic table
+ * that names one as well (a hybrid file). An offset that's off, as when something came before the
+ * header, is tried from the header too; a table that's found neither way counts as classic.
  */
 export function usesObjectStreams(b: Uint8Array): boolean {
   let tail = ''
   for (let i = Math.max(0, b.length - 1024); i < b.length; i++) tail += String.fromCharCode(b[i])
   const at = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(tail)?.[1] ?? /startxref\s+(\d+)/.exec(tail)?.[1])
-  if (!(at > 0 && at < b.length)) return false
-  let i = at
-  while (i < b.length && isSpace(b[i])) i++
-  if (!startsWith(b, i, 'xref')) return true
-  // A classic table can name a cross-reference stream as well (a hybrid file).
-  let trailer = ''
-  for (let k = i; k < Math.min(b.length, i + (1 << 20)); k++) trailer += String.fromCharCode(b[k])
-  return /trailer[\s\S]*\/XRefStm/.test(trailer.slice(trailer.indexOf('trailer')))
+  if (!(at >= 0)) return false
+  let head = ''
+  for (let i = 0; i < Math.min(b.length, 1024); i++) head += String.fromCharCode(b[i])
+  const shift = Math.max(0, head.indexOf('%PDF-'))
+  for (const from of new Set([at, at + shift])) {
+    if (from >= b.length) continue
+    let text = ''
+    for (let k = from; k < Math.min(b.length, from + 1024); k++) text += String.fromCharCode(b[k])
+    if (/^\s*\d+\s+\d+\s+obj\s*<<[^]*?\/Type\s*\/XRef(?![^\s/<>[\](){}%])/.test(text)) return true
+    if (!/^\s*xref/.test(text)) continue
+    let trailer = text
+    for (let k = from + 1024; k < Math.min(b.length, from + (1 << 20)); k++) trailer += String.fromCharCode(b[k])
+    const t = trailer.indexOf('trailer')
+    return t >= 0 && /\/XRefStm/.test(trailer.slice(t, t + 4096))
+  }
+  return false
 }
 
 async function deflate(data: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
@@ -56,16 +68,26 @@ const width = (n: number) => {
  * is reused. A file with a signature, an encrypted one, and one this wouldn't make smaller come
  * back as they are.
  */
-export async function packObjects(buffer: ArrayBuffer): Promise<ArrayBuffer> {
+export async function packObjects(buffer: ArrayBuffer, password = '', parsed?: ReturnType<typeof parse>): Promise<ArrayBuffer> {
   const b = new Uint8Array(buffer)
   let p: ReturnType<typeof parse>
   try {
-    p = parse(b)
+    // `parsed`: the same file, already read by the step before.
+    p = parsed ?? parse(b)
   } catch {
     return buffer
   }
-  // Strings in an object stream aren't encrypted one by one, and a signature covers bytes.
-  if (p.encrypted || signed(b)) return buffer
+  // A signature covers bytes.
+  if (signed(b)) return buffer
+  // Strings in an object stream aren't encrypted one by one: the stream is, as a whole. So in an
+  // encrypted file, each packed object's strings are decrypted, and each object stream encrypted.
+  let sec: Security | null = null
+  const encryptNum = refOf(get(p.trailer, 'Encrypt'))
+  if (p.encrypted) {
+    const dict = p.resolve(get(p.trailer, 'Encrypt'))
+    sec = dict ? await security(p.trailer, dict, password).catch(() => null) : null
+    if (!sec) return buffer
+  }
   const kept: (typeof p.objects)[number][] = []
   const packed: { num: number; body: Uint8Array }[] = []
   for (const o of p.objects) {
@@ -78,8 +100,15 @@ export async function packObjects(buffer: ArrayBuffer): Promise<ArrayBuffer> {
     let to = end - 6
     while (from < to && isSpace(b[from])) from++
     while (to > from && isSpace(b[to - 1])) to--
-    if (o.gen !== 0 || startsWith(b, to - 9, 'endstream')) kept.push(o)
-    else packed.push({ num: o.num, body: b.subarray(from, to) })
+    // The encryption dictionary and a signature's (whose /Contents isn't encrypted) stay as they are.
+    if (o.gen !== 0 || startsWith(b, to - 9, 'endstream') || (sec && (o.num === encryptNum || find(b, '/ByteRange', from, to)))) {
+      kept.push(o)
+      continue
+    }
+    let body: Uint8Array | null = b.subarray(from, to)
+    if (sec) body = mapStrings(body, (data) => sec.decryptString(o.num, o.gen, data))
+    if (!body) return buffer
+    packed.push({ num: o.num, body })
   }
   if (packed.length < 2) return buffer
 
@@ -111,7 +140,7 @@ export async function packObjects(buffer: ArrayBuffer): Promise<ArrayBuffer> {
     }
     groups.push({ nums: group.map((o) => o.num), data: deflate(data), first: head.length })
   }
-  const streams = await Promise.all(groups.map((g) => g.data))
+  const streams = (await Promise.all(groups.map((g) => g.data))).map((data, i) => (sec ? sec.encryptStream(size + i, 0, data) : data))
 
   // Where everything will be: the header, the objects that stay, then the new streams.
   const header = p.objects[0].start
@@ -168,6 +197,12 @@ export async function packObjects(buffer: ArrayBuffer): Promise<ArrayBuffer> {
   }
   const shrinkable = buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }
   return shrinkable.transfer?.(total) ?? buffer.slice(0, total)
+}
+
+/** Whether `word` is in `b` between `from` and `to`. */
+function find(b: Uint8Array, word: string, from: number, to: number): boolean {
+  for (let at = b.indexOf(word.charCodeAt(0), from); at >= 0 && at + word.length <= to; at = b.indexOf(word.charCodeAt(0), at + 1)) if (startsWith(b, at, word)) return true
+  return false
 }
 
 /**

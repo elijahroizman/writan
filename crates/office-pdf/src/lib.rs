@@ -1,11 +1,13 @@
 mod color;
 mod fonts;
+mod glyph_font;
 mod image_pdf;
 pub mod model;
 mod ocr_layer;
 mod svg_path;
 mod writer;
 
+pub use glyph_font::{glyph_font, GlyphFontInput};
 pub use image_pdf::{images_to_pdf, images_to_pdf_slices};
 pub use model::*;
 pub use ocr_layer::{inject_ocr_text_layer, inject_ocr_text_layer_slices, inspect_pdf};

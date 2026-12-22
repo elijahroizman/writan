@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// The protocol's number, in `Hello`. A paired computer from before `Open` and `Save` sends none.
-pub const PROTO: u32 = 2;
+/// The protocol's number, in `Hello`. A paired computer from before `Open` and `Save` sends none,
+/// and one before `SameFile` sends 2.
+pub const PROTO: u32 = 3;
 
 /// A request's JSON is at most this long.
 pub const MAX_REQUEST: usize = 64 << 10;
@@ -52,6 +53,12 @@ pub enum Request {
     },
     Info {
         path: String,
+    },
+    /// Whether two paths lead to one file there: through a link, a hard link, or another way of
+    /// writing the name. Since `PROTO` 3.
+    SameFile {
+        a: String,
+        b: String,
     },
     /// The whole file in one frame after the answer. Before `PROTO` 2.
     Read {

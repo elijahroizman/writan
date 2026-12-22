@@ -170,7 +170,9 @@ function splice(d: Text, start: number, end: number, v: Text) {
 /** Set `key` to `v`, in place of its value or at the end. */
 export function put(d: Text, key: string, v: Text) {
   const e = entries(d).get(key)
-  if (e) splice(d, e[1], e[2], v)
+  // "/Key/Name" needs a space once the value isn't a name.
+  const space = e && e[1] > 0 && !/\s/.test(d.mask[e[1] - 1]) && !/^[\s/<[(]/.test(v.mask) ? ' ' : ''
+  if (e) splice(d, e[1], e[2], { text: space + v.text, mask: space + v.mask })
   else splice(d, d.mask.length - 2, d.mask.length - 2, { text: `/${key} ${v.text}`, mask: `/${key} ${v.mask}` })
 }
 
@@ -237,6 +239,67 @@ export function decodeString(text: string): string | null {
   }
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder().decode(bytes.subarray(3))
   return Array.from(bytes, (b) => PDF_DOC[b] ?? String.fromCharCode(b)).join('')
+}
+
+const HEX = '0123456789ABCDEF'
+
+/**
+ * An object's value with each string in it changed by `change` (as when it's decrypted) and
+ * written in hex, or null when one can't be. Comments and names stay as they are; a string is a
+ * literal in parentheses or hex in angle brackets, not a dictionary's double ones.
+ */
+export function mapStrings(body: Uint8Array, change: (data: Uint8Array) => Uint8Array | null): Uint8Array | null {
+  const parts: Uint8Array[] = []
+  let last = 0
+  let length = 0
+  const emit = (to: number, decrypted?: Uint8Array) => {
+    parts.push(body.subarray(last, to))
+    length += to - last
+    if (decrypted) {
+      const hex = new Uint8Array(decrypted.length * 2 + 2)
+      hex[0] = 0x3c
+      decrypted.forEach((v, i) => {
+        hex[1 + 2 * i] = HEX.charCodeAt(v >> 4)
+        hex[2 + 2 * i] = HEX.charCodeAt(v & 15)
+      })
+      hex[hex.length - 1] = 0x3e
+      parts.push(hex)
+      length += hex.length
+    }
+  }
+  for (let i = 0; i < body.length; ) {
+    const c = body[i]
+    if (c === 0x25) {
+      while (i < body.length && body[i] !== 0x0a && body[i] !== 0x0d) i++
+    } else if (c === 0x28 || (c === 0x3c && body[i + 1] !== 0x3c)) {
+      const start = i
+      if (c === 0x28) {
+        for (let depth = 0; i < body.length; i++) {
+          if (body[i] === 0x5c) i++
+          else if (body[i] === 0x28) depth++
+          else if (body[i] === 0x29 && --depth === 0) break
+        }
+      } else while (i < body.length && body[i] !== 0x3e) i++
+      if (i >= body.length) return null
+      i++
+      let text = ''
+      for (let k = start; k < i; k++) text += String.fromCharCode(body[k])
+      const data = stringBytes(text)
+      const plain = data && change(data)
+      if (!plain) return null
+      emit(start, plain)
+      last = i
+    } else i += c === 0x3c ? 2 : 1
+  }
+  if (!last) return body
+  emit(body.length)
+  const out = new Uint8Array(length)
+  let at = 0
+  for (const part of parts) {
+    out.set(part, at)
+    at += part.length
+  }
+  return out
 }
 
 /** PDFDocEncoding, where it differs from Latin-1. */
