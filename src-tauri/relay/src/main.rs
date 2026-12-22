@@ -20,8 +20,8 @@
 //! `--p2p` also shares every session over the internet, as the app does: it puts each new one in
 //! the code directory (`WRITAN_JOIN_URL`, or Writan's) and prints `code <session> <code>`. Guests,
 //! such as the web build (docs/internals/web.md), join with the code and are let in after a
-//! second, without asking anyone, and it prints the two words they see. They need the engine `--engine` names, as printed by
-//! `node scripts/engine-id.mjs`; `--version` goes along for what they're told when it isn't theirs.
+//! second, without asking anyone, and it prints the two words they see. They need the engine
+//! `--engine` names, as printed by `node scripts/engine-id.mjs`; `--version` goes along for what they're told when it isn't theirs.
 
 use std::collections::HashSet;
 use std::io::Write;

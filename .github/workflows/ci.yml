@@ -135,6 +135,7 @@ jobs:
               - 'src-tauri/src/collab/**'
               - 'src-tauri/relay/**'
               - 'src-tauri/server/**'
+              - 'crates/collab-wasm/src/words.rs'
               - 'src-tauri/Cargo.toml'
               - 'src-tauri/Cargo.lock'
               - '.cargo/**'
@@ -793,7 +794,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: src-tauri/target/debug/collab-relay
-          key: collab-relay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/src/collab/**', 'src-tauri/relay/**', 'src-tauri/server/**', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.cargo/**', 'src-tauri/.cargo/**') }}
+          key: collab-relay-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src-tauri/src/collab/**', 'src-tauri/relay/**', 'src-tauri/server/**', 'crates/collab-wasm/src/words.rs', 'src-tauri/Cargo.toml', 'src-tauri/Cargo.lock', '.cargo/**', 'src-tauri/.cargo/**') }}
       - uses: swatinem/rust-cache@v2
         if: matrix.shard == 'sharing' && steps.relay.outputs.cache-hit != 'true'
         with:
