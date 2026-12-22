@@ -319,6 +319,9 @@ impl<'a> Paint<'a> {
 /// The default text size in PowerPoint when nothing sets one: 18 pt.
 const DEFAULT_PX: f64 = 18.0 * 96.0 / 72.0;
 
+/// How far apart PowerPoint sets single-spaced lines, times the text's size, whatever its font.
+const LINE_EM: f64 = 1.2;
+
 /// Text body specs, laid out down `width` pixels, ready to draw and edit. `paragraphs` and
 /// `resolved` pair up (see [`crate::resolve`]); `text_color` is the shape style's font color, the
 /// default for text that doesn't set one.
@@ -508,11 +511,10 @@ fn para_spec(
 
     let px = |e: Option<Emu>| e.map(emu_px).unwrap_or(0.0);
     let size_px = first_props.size.map(|s| s.points() * 96.0 / 72.0).unwrap_or(DEFAULT_PX) * scale;
-    // Spacing in points, or as a share of a line.
-    let line = size_px * 1.2;
-    let space_before =
-        if first { 0.0 } else { spacing_pct(levels, "spcBef").map(|f| f * line).unwrap_or_else(|| px(pp.space_before) * scale) };
-    let space_after = spacing_pct(levels, "spcAft").map(|f| f * line).unwrap_or_else(|| px(pp.space_after) * scale);
+    // Spacing in points, which shrinking the text to fit leaves alone, or as a share of a line.
+    let line = size_px * LINE_EM;
+    let space_before = if first { 0.0 } else { spacing_pct(levels, "spcBef").map(|f| f * line).unwrap_or_else(|| px(pp.space_before)) };
+    let space_after = spacing_pct(levels, "spcAft").map(|f| f * line).unwrap_or_else(|| px(pp.space_after));
     let spacing = match pp.line_spacing {
         Some(LineSpacing::Multiple(m)) => Spacing::Multiple((m.fraction() - body.spacing_cut).max(0.1)),
         Some(LineSpacing::Exactly(e)) => Spacing::Exactly(emu_px(e) * scale),
@@ -536,6 +538,7 @@ fn para_spec(
         space_before,
         space_after,
         spacing,
+        line_em: Some(LINE_EM),
         tabs: Vec::new(),
         default_tab: 96.0,
         label,
