@@ -11,8 +11,7 @@ use std::sync::Arc;
 use office_core::model::{Paragraph, Slide};
 use office_engine::collab::{self, Shared};
 use office_engine::merge::{self, same};
-use office_engine::trail::Undoes;
-use serde_json::{json, Value};
+use office_engine::trail::{Undoes, Undone};
 
 use super::collab::merge_slide;
 use super::{SStep, SlidesView};
@@ -198,9 +197,9 @@ impl SlidesView {
 
     /// Takes back the changes agents' copies `clients` made, from the relay's number `from` on,
     /// as one change of this copy's; everyone else's stay. With `dry`, only says what it would
-    /// do: `{ changed, kept }`, where `kept` counts the changes of others' that kept something of
+    /// do, where `kept` counts the changes of others' that kept something of
     /// the agent's.
-    pub fn collab_undo(&mut self, clients: &[String], from: u64, dry: bool) -> Value {
+    pub fn collab_undo(&mut self, clients: &[String], from: u64, dry: bool) -> Undone {
         let trail = collab::trail_since(self, clients, from);
         let (steps, kept) = self.without(&trail).unwrap_or_default();
         let changed = steps.len();
@@ -219,7 +218,7 @@ impl SlidesView {
             });
             self.history.mark_undoes(undoes);
         }
-        json!({ "changed": changed, "kept": kept })
+        Undone { changed, kept }
     }
 
     /// The steps from the deck as it is to what it would be without the agent's changes in

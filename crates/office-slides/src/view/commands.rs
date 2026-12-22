@@ -216,7 +216,7 @@ impl SlidesView {
             }
             self.journal_made(e.steps.iter().rev().map(SStep::inverse));
             let steps: Vec<SStep> = e.steps.iter().rev().flat_map(SStep::taken_back).collect();
-            collab::undoing(self, e.undoes, |v| collab::made_alone(v, steps));
+            collab::undoing(self, e.undoes, |v| collab::made_alone(v, &steps));
         }
         self.sel = e.before;
         self.clamp_sel();
@@ -234,7 +234,7 @@ impl SlidesView {
                 self.apply(step, false);
             }
             self.journal_made(e.steps.iter().cloned());
-            collab::undoing(self, e.undoes, |v| collab::made_alone(v, e.steps.iter().cloned()));
+            collab::undoing(self, e.undoes, |v| collab::made_alone(v, &e.steps));
         }
         self.sel = e.after;
         self.clamp_sel();

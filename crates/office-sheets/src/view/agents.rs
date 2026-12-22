@@ -14,10 +14,12 @@ use office_core::model::{CellRef, Chart, Document, Origin, Range, Sheet, SheetCe
 use office_core::xml::{Element, Node};
 use office_engine::collab;
 use office_engine::merge::same;
-use office_engine::trail::Undoes;
-use serde_json::{json, Value};
+use office_engine::trail::{Undoes, Undone};
 
-use super::commands::{adjust_formula_on, apply_row_origin, put_cell, rewrite_cell_sheet_rename, sheet_references_sheet, Axis};
+use super::commands::{
+    adjust_formula_on, apply_row_origin, formula_references_sheet, put_cell, rename_sheet_references, sheet_origin_references_sheet,
+    sheet_references_sheet, Axis, SheetRename,
+};
 use super::{CStep, SheetsView, Shift};
 
 /// A sheet, told apart from the others however it's renamed or moved.
@@ -206,6 +208,11 @@ fn merge_markup(base: &Origin, ours: &Origin, theirs: &Origin, kept: &mut usize)
     Origin::new(out)
 }
 
+/// A name no sheet has, for sheet `id` in what people wrote until it's known what it's called.
+fn token(id: Id) -> String {
+    format!("\u{2063}{id}")
+}
+
 struct Walk {
     /// The workbook without the agent's changes, and which sheet each of its sheets is.
     without: SheetsView,
@@ -213,6 +220,8 @@ struct Walk {
     /// The sheets there are now, and their names.
     now: Vec<Id>,
     names: HashMap<Id, String>,
+    /// Sheets deleted since: their names may be another sheet's now.
+    gone: BTreeSet<Id>,
     next: Id,
     /// Rows and columns the agent's changes moved, in order.
     shifts: HashMap<Id, Vec<Shift>>,
@@ -259,39 +268,59 @@ impl Walk {
         self.shifts(id).iter().rev().try_fold(at, |at, s| s.cell_before(at))
     }
 
-    /// A person's formula as it would be without the agent's shifts and sheet names. `None` when it
-    /// uses cells the agent put in, whose sheet is then adopted.
-    fn formula(&mut self, id: Id, cell: &mut SheetCell) -> Option<()> {
-        if !crate::cell_has_formula(cell) {
-            return Some(());
+    /// What a person's change calls sheet `id` while the walk goes on: its name without the
+    /// agent's changes, or [`token`] when it would have none, or keeps the one it has now.
+    fn called(&self, id: Id) -> String {
+        match self.at(id).filter(|_| !self.adopted.contains(&id)) {
+            Some(at) => self.without.sheets()[at].name.clone(),
+            None => token(id),
         }
-        let shifted: Vec<(Id, String, Vec<Shift>)> = self
-            .shifts
-            .iter()
-            .filter(|(i, s)| !s.is_empty() && !self.adopted.contains(i))
-            .filter_map(|(i, s)| Some((*i, self.names.get(i)?.clone(), s.clone())))
-            .collect();
-        for (sheet, name, shifts) in shifted {
-            let was = cell.formula.as_deref().cloned()?;
-            let mut f = was.clone();
-            for s in shifts.iter().rev() {
-                f = adjust_formula_on(&f, &name, sheet == id, s.axis(), s.at, -s.n);
+    }
+
+    /// The sheets a person's change calls something else than it would be called.
+    fn renames(&self) -> Vec<(Id, &str, String)> {
+        let there = self.names.iter().filter(|(id, _)| !self.gone.contains(id));
+        there.map(|(id, now)| (*id, now.as_str(), self.called(*id))).filter(|(_, now, to)| now != to).collect()
+    }
+
+    /// A formula or reference a person wrote on sheet `on`, as it would be without the agent's
+    /// shifts and sheet names. `None` when it uses cells the agent put in, whose sheet is then adopted.
+    fn reference(&mut self, on: Id, f: &str) -> Option<String> {
+        let mut f = f.to_string();
+        let shifted: Vec<Id> = self.shifts.iter().filter(|(i, s)| !s.is_empty() && !self.adopted.contains(i)).map(|(i, _)| *i).collect();
+        for sheet in shifted {
+            let broken = f.matches("#REF!").count();
+            for s in self.shifts(sheet).iter().rev() {
+                f = adjust_formula_on(&f, &self.names[&sheet], sheet == on, s.axis(), s.at, -s.n);
             }
-            if f.matches("#REF!").count() > was.matches("#REF!").count() {
+            if f.matches("#REF!").count() > broken {
                 self.adopt.insert(sheet);
                 return None;
             }
-            if f != was {
-                super::commands::drop_formula_markup(&mut cell.origin);
-                cell.formula = Some(Box::new(f));
-            }
         }
-        for (i, now) in &self.names {
-            let Some(at) = self.at(*i).filter(|_| !self.adopted.contains(i)) else { continue };
-            let was = &self.without.sheets()[at].name;
-            if was != now {
-                rewrite_cell_sheet_rename(cell, now, was);
-            }
+        // Through names no sheet has, so that two sheets that traded names aren't mixed up.
+        let renames = self.renames();
+        let between = |id: Id| format!("\u{2064}{id}");
+        for (id, now, _) in &renames {
+            f = SheetRename::new(now, &between(*id)).formula(&f).unwrap_or(f);
+        }
+        for (id, _, to) in &renames {
+            f = SheetRename::new(&between(*id), to).formula(&f).unwrap_or(f);
+        }
+        Some(f)
+    }
+
+    /// [`Walk::reference`] for a cell's formula.
+    fn formula(&mut self, id: Id, cell: &mut SheetCell) -> Option<()> {
+        let Some(was) = cell.formula.as_deref().cloned() else {
+            // One that shares another cell's formula stays with it.
+            return (!crate::cell_has_formula(cell) || (self.renames().is_empty() && self.shifts.values().all(Vec::is_empty)))
+                .then_some(());
+        };
+        let f = self.reference(id, &was)?;
+        if f != was {
+            super::commands::drop_formula_markup(&mut cell.origin);
+            cell.formula = Some(Box::new(f));
         }
         Some(())
     }
@@ -390,6 +419,16 @@ impl Walk {
             if old.is_some_and(|old| same(old, new)) {
                 continue;
             }
+            let mut new = new.clone();
+            for s in &mut new.series {
+                for f in [s.name_ref.as_mut(), s.categories.as_mut(), Some(&mut s.values)].into_iter().flatten() {
+                    let Some(to) = self.reference(id, f) else {
+                        self.adopt.insert(id);
+                        return None;
+                    };
+                    *f = to;
+                }
+            }
             match (ours.iter().position(|o| o == i), old) {
                 (Some(k), Some(old)) => {
                     if !same(&charts[k], old) {
@@ -473,10 +512,6 @@ impl Walk {
         Ok(())
     }
 
-    fn renamed(&self) -> bool {
-        self.ids.iter().zip(self.without.sheets()).any(|(id, s)| self.names.get(id).is_some_and(|n| *n != s.name))
-    }
-
     /// Goes through one change, the agent's or someone else's.
     fn change(&mut self, steps: &[CStep], agent: bool) -> Result<(), Stays> {
         // Which steps only move references with a shift or a sheet's new name.
@@ -536,6 +571,10 @@ impl Walk {
                     }
                     self.names.insert(new, sheet.name.clone());
                     if !agent {
+                        // One that isn't empty (a deleted sheet put back) says what it says now.
+                        if !sheet.rows.is_empty() && !self.adopted.contains(&new) {
+                            self.adopt.insert(new);
+                        }
                         if self.without.sheets().iter().any(|s| s.name.eq_ignore_ascii_case(&sheet.name)) {
                             return Err(Stays);
                         }
@@ -548,6 +587,7 @@ impl Walk {
                 CStep::RemoveSheet { index, .. } => {
                     let id = id(self, *index)?;
                     self.now.remove(*index);
+                    self.gone.insert(id);
                     if let Some(at) = self.at(id).filter(|_| !agent) {
                         self.ids.remove(at);
                         self.without.sheets_mut().remove(at);
@@ -578,8 +618,9 @@ impl Walk {
                     self.names.insert(id, after.clone());
                 }
                 CStep::Names { .. } if agent => self.names_changed = true,
-                CStep::Names { .. } => {
-                    if self.renamed() || self.shifts.values().any(|s| !s.is_empty()) {
+                CStep::Names { after, .. } => {
+                    let elsewhere = |now: &str| after.0.iter().any(|n| formula_references_sheet(&n.formula, now));
+                    if self.renames().iter().any(|(_, now, _)| elsewhere(now)) || self.shifts.values().any(|s| !s.is_empty()) {
                         return Err(Stays);
                     }
                     self.set_names(step)?;
@@ -684,7 +725,8 @@ impl Walk {
                 }
                 CStep::SheetMeta { sheet, before_origin, after_origin, before_size, after_size } => {
                     let id = id(self, *sheet)?;
-                    if !self.shifts(id).is_empty() && !self.adopted.contains(&id) {
+                    let elsewhere = self.renames().iter().any(|(_, now, _)| sheet_origin_references_sheet(after_origin, now));
+                    if (elsewhere || !self.shifts(id).is_empty()) && !self.adopted.contains(&id) {
                         self.adopt.insert(id);
                     } else if let Some(at) = self.sheet(id) {
                         let mut kept = 0;
@@ -703,51 +745,67 @@ impl Walk {
 
     /// Puts the adopted sheets in as they are now, and finds what else has to stay with them.
     fn finish(&mut self, live: &SheetsView) -> Result<(), Stays> {
+        // Their names first, which the sheets that don't stay follow, then what's in them, which
+        // already says what the names are now.
+        let mut sheets = Vec::new();
         for id in self.adopted.clone() {
             // One the agent deleted after a person changed it isn't there to adopt.
             let i = self.now.iter().position(|n| *n == id).ok_or(Stays)?;
-            let sheet = live.sheets().get(i).ok_or(Stays)?.clone();
-            match self.at(id) {
-                Some(at) => {
-                    self.without.rename_sheet(at, &sheet.name);
-                    if self.without.sheets()[at].name != sheet.name {
-                        return Err(Stays);
-                    }
-                    self.without.sheets_mut()[at] = sheet;
+            let sheet = live.sheets().get(i).ok_or(Stays)?;
+            if let Some(at) = self.at(id) {
+                self.without.rename_sheet(at, &sheet.name);
+                if self.without.sheets()[at].name != sheet.name {
+                    return Err(Stays);
                 }
+            } else if self.without.sheets().iter().any(|s| s.name.eq_ignore_ascii_case(&sheet.name)) {
+                return Err(Stays);
+            }
+            sheets.push((id, i, sheet.clone()));
+        }
+        for (id, i, sheet) in sheets {
+            match self.at(id) {
+                Some(at) => self.without.sheets_mut()[at] = sheet,
                 None => {
-                    if self.without.sheets().iter().any(|s| s.name.eq_ignore_ascii_case(&sheet.name)) {
-                        return Err(Stays);
-                    }
                     let at = self.place(i);
                     self.ids.insert(at, id);
                     self.without.sheets_mut().insert(at, sheet);
                 }
             }
         }
+        // What people wrote about a sheet that stays, or isn't there without the agent's changes.
+        let names: Vec<(Id, String)> = self.names.iter().map(|(id, name)| (*id, name.clone())).collect();
+        for (id, name) in names {
+            let token = token(id);
+            if !self.without.sheets().iter().any(|s| sheet_references_sheet(s, &token)) {
+                continue;
+            }
+            // The sheet itself, or once it's deleted, whichever has its name now.
+            let by_name = |now: &&Id| self.names[*now].eq_ignore_ascii_case(&name);
+            let read = if self.now.contains(&id) { Some(id) } else { self.now.iter().find(by_name).copied() };
+            // One the agent added that they use has to stay.
+            if let Some(read) = read.filter(|r| self.at(*r).is_none()) {
+                self.adopt.insert(read);
+                continue;
+            }
+            let name = read.and_then(|r| self.at(r)).map_or(name, |at| self.without.sheets()[at].name.clone());
+            let rename = SheetRename::new(&token, &name);
+            for (i, s) in self.without.sheets_mut().iter_mut().enumerate() {
+                rename_sheet_references(i, s, &rename);
+            }
+        }
+        // What an adopted sheet says about the others has to stay true too.
         for (i, id) in self.now.clone().into_iter().enumerate() {
             let name = live.sheets().get(i).ok_or(Stays)?.name.clone();
-            match self.at(id) {
-                // A sheet the agent added that something left still uses.
-                None => {
-                    if self.without.sheets().iter().any(|s| sheet_references_sheet(s, &name)) {
-                        self.adopt.insert(id);
-                    }
-                }
-                Some(at) => {
-                    let used =
-                        self.adopted.iter().filter_map(|a| self.at(*a)).any(|a| sheet_references_sheet(&self.without.sheets()[a], &name));
-                    if used && !self.adopted.contains(&id) {
-                        if !self.shifts(id).is_empty() || self.replaced.contains(&id) {
-                            self.adopt.insert(id);
-                        } else if self.without.sheets()[at].name != name {
-                            self.without.rename_sheet(at, &name);
-                            if self.without.sheets()[at].name != name {
-                                return Err(Stays);
-                            }
-                        }
-                    }
-                }
+            if self.adopted.contains(&id) {
+                continue;
+            }
+            let used = self.adopted.iter().filter_map(|a| self.at(*a)).any(|a| sheet_references_sheet(&self.without.sheets()[a], &name));
+            if !used {
+                continue;
+            }
+            let same = self.at(id).is_some_and(|at| self.without.sheets()[at].name == name);
+            if !same || !self.shifts(id).is_empty() || self.replaced.contains(&id) {
+                self.adopt.insert(id);
             }
         }
         if self.without.sheets().is_empty() {
@@ -950,9 +1008,9 @@ impl SheetsView {
 
     /// Takes back the changes agents' copies `clients` made, from the relay's number `from` on,
     /// as one change of this copy's; everyone else's stay. With `dry`, only says what it would
-    /// do: `{ changed, kept }`, where `kept` counts the sheets and settings that stay because
+    /// do, where `kept` counts the sheets and settings that stay because
     /// someone else changed the same thing after.
-    pub fn collab_undo(&mut self, clients: &[String], from: u64, dry: bool) -> Value {
+    pub fn collab_undo(&mut self, clients: &[String], from: u64, dry: bool) -> Undone {
         let trail = collab::trail_since(self, clients, from);
         let (steps, kept) = self.without(&trail).unwrap_or_default();
         let changed = steps.len();
@@ -972,7 +1030,7 @@ impl SheetsView {
             self.recalculate();
             self.changed(None);
         }
-        json!({ "changed": changed, "kept": kept })
+        Undone { changed, kept }
     }
 
     /// The steps from the workbook as it is to what it would be without the agent's changes in
@@ -1009,6 +1067,7 @@ impl SheetsView {
                 chart: 0,
                 adopted: std::mem::take(&mut adopted),
                 adopt: BTreeSet::new(),
+                gone: BTreeSet::new(),
                 names_changed: false,
                 parts: BTreeSet::new(),
                 kept: 0,

@@ -374,7 +374,7 @@ try {
       let undoMs = null
       if (doc.collabUndo) {
         const start = performance.now()
-        const { changed } = JSON.parse(doc.collabUndo('["agent"]', 0, false))
+        const [changed] = doc.collabUndo('agent', 0, false)
         editor.refresh()
         undoMs = performance.now() - start
         if (!changed || length() !== before) throw Error('The agent’s changes were not undone')

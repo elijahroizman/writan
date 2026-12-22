@@ -59,7 +59,10 @@ export interface Undone {
   kept: number
 }
 
-const undo = (engine: CollabEngine, a: AgentEdits, from: number, dry: boolean) => JSON.parse(engine.doc.collabUndo(JSON.stringify(a.clients), from, dry)) as Undone
+function undo(engine: CollabEngine, a: AgentEdits, from: number, dry: boolean): Undone {
+  const [changed, kept] = engine.doc.collabUndo(a.clients.join('\n'), from, dry)
+  return { changed, kept }
+}
 
 /** What undoing all of an agent's edits in a tab would do. */
 export function agentEditsLeft(tabId: string, a: AgentEdits): Undone {
@@ -74,16 +77,8 @@ export function undoAgentEdits(tabId: string, a: AgentEdits, which: 'last' | 'al
   if (!engine) return { changed: 0, kept: 0 }
   let from = 0
   if (which === 'last') {
-    // The last that's still there: those after it are undone already. Undoing from an earlier
-    // one undoes more, so half of them can be ruled out at a time.
-    let lo = 0
-    let hi = a.edits.length - 1
-    while (lo < hi) {
-      const mid = Math.ceil((lo + hi) / 2)
-      if (undo(engine, a, a.edits[mid].from, true).changed) lo = mid
-      else hi = mid - 1
-    }
-    from = lo ? a.edits[lo].from : 0
+    // The last that's still there: those after it are undone already.
+    from = a.edits.findLast((edit) => undo(engine, a, edit.from, true).changed)?.from ?? 0
   }
   const done = undo(engine, a, from, false)
   // The refresh tells the engine's listeners, which send the change.

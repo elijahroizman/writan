@@ -140,6 +140,9 @@ impl SlidesView {
     /// changed is gone. Each step's merge comes out the same as the document is now, so they
     /// are worked out against it one by one.
     fn put_back(&self, lost: &Lost<SStep>) -> Option<Vec<SStep>> {
+        if lost.undo {
+            return None;
+        }
         // Where its slides are now: slides added, removed or moved since move them.
         let since = self.replica.as_ref()?.applied_since(lost);
         let at = |index: usize| since.as_deref().and_then(|s| moved(index, s)).filter(|&i| i < self.slides().len());
@@ -219,7 +222,7 @@ impl SlidesView {
         if let Some(r) = &mut self.replica {
             r.made(steps.iter().cloned());
         }
-        collab::made_alone(self, steps.iter().cloned());
+        collab::made_alone(self, steps);
         if let Some(j) = &mut self.journal {
             j.made(steps.iter().cloned());
         }
@@ -558,6 +561,15 @@ impl Shared for SlidesView {
             "notes" => self.take_notes(step, since),
             _ => None,
         }
+    }
+
+    fn undermines(&self, steps: &[SStep], others: &[&SStep]) -> bool {
+        steps.iter().any(|s| {
+            let SStep::Deck { before, after } = s else { return false };
+            let gone =
+                |part: &Option<String>| part.is_some() && before.iter().any(|b| b.part == *part) && !after.iter().any(|a| a.part == *part);
+            others.iter().any(|o| matches!(o, SStep::Notes { part, .. } if gone(part)))
+        })
     }
 
     fn revert_step(&mut self, step: &SStep) {
@@ -1286,7 +1298,7 @@ mod tests {
         let r = room.views[0].collab_undo(&["c1".to_string()], 0, false);
         room.sync();
         room.agree();
-        (r["changed"].as_u64().unwrap(), r["kept"].as_u64().unwrap())
+        (r.changed as u64, r.kept as u64)
     }
 
     fn write(v: &mut SlidesView, slide: usize, frame: usize, text: &str) {
@@ -1369,7 +1381,7 @@ mod tests {
         assert_eq!(texts(v)[0], "Three");
         let before = texts(v);
         let agent = ["c1".to_string()];
-        assert_eq!(v.collab_undo(&agent, 0, false), json!({ "changed": 1, "kept": 0 }));
+        assert_eq!(v.collab_undo(&agent, 0, false), office_engine::trail::Undone { changed: 1, kept: 0 });
         let after: Vec<String> = before.iter().map(|t| t.replace("Agent", "Two")).collect();
         assert_ne!(before, after);
         assert_eq!(texts(v), after);
@@ -1387,6 +1399,23 @@ mod tests {
         assert_eq!(undo_agent(&mut room).0, 1);
         let notes = |i| crate::notes(&room.views[0].doc, i).iter().map(|p| p.plain_text()).collect::<String>();
         assert_eq!((notes(0), notes(1)), (String::new(), "My notes".to_string()));
+    }
+
+    #[test]
+    fn notes_on_the_way_when_an_agents_slide_is_undone_keep_it() {
+        let mut room = Room::new(&[&["One"]], 3);
+        room.views[0].collab_watch("c1");
+        room.views[1].duplicate_slides(&[0]);
+        room.sync();
+        // Someone else's notes reach the relay before the undo, which was made without them.
+        room.views[2].set_notes(1, "Not lost");
+        room.send(2);
+        assert_eq!(room.views[0].collab_undo(&["c1".to_string()], 0, false).changed, 1);
+        room.sync();
+        assert_eq!(room.agree().len(), 2);
+        assert_eq!(crate::notes(&room.views[0].doc, 1)[0].plain_text(), "Not lost");
+        let lost = room.views[0].collab_lost();
+        assert_eq!((lost[0]["what"].as_str(), lost[0]["restore"].as_bool()), (Some("slides"), Some(false)), "{lost}");
     }
 
     /// How many random rounds to go through: more with `ROUNDS`, to look for rare cases.

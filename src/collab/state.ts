@@ -24,9 +24,9 @@ export interface CollabDoc {
   collabDismiss(id: number): void
   /** Changes by copy `client`, an agent's, can be undone here from now on (agentEdits.ts). */
   collabWatch(client: string): void
-  /** Takes back what `clients` (a JSON list) changed from the relay's number `from` on, or with
-   * `dry` says what that would do, as JSON (`Undone` in agentEdits.ts). */
-  collabUndo(clients: string, from: number, dry: boolean): string
+  /** Takes back what `clients` (one a line) changed from the relay's number `from` on, or with
+   * `dry` only says what that would do: how much changes, and how much stays (agentEdits.ts). */
+  collabUndo(clients: string, from: number, dry: boolean): Uint32Array
 }
 
 /**
