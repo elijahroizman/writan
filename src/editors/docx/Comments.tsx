@@ -8,6 +8,8 @@ import { askName } from '../../state/name'
 import { withKeys } from '../../state/shortcuts'
 import type { Anchor, Note, Thread } from './commentXml'
 import { initialsOf, nearest, newParaId, readComments, writeComments } from './commentXml'
+import type { CommentOp } from './sharedComments'
+import { numbered, sharedThreads } from './sharedComments'
 
 type Paragraphs = readonly { paraId?: string; blockId?: string; text: string }[]
 
@@ -131,13 +133,18 @@ type UndoOp =
   | { kind: 'removeThread'; thread: Thread; index: number; deleted: string[] }
   | { kind: 'removeReply'; threadId: string; reply: Note; index: number; deleted: string[] }
   | { kind: 'resolve'; id: string; resolved: boolean }
+  /** Made while shared: what to have the engine do. */
+  | { kind: 'shared'; undo: CommentOp; redo: CommentOp }
+
+const now = () => new Date().toISOString().replace(/\.\d+Z$/, 'Z')
 
 const keyOf = (threads: readonly Thread[], deleted: ReadonlySet<string>) => JSON.stringify({ threads, deleted: [...deleted].sort() })
 
 /**
  * The document's comment threads, kept beside the engine (whose comment commands need its paid
  * review module). Threads follow their text as it moves, paint as highlights, and are written
- * into the file on save.
+ * into the file on save. Once the document is shared the engine keeps them instead, so that
+ * everyone has the same ones, and this shows what it says (sharedComments.ts).
  */
 export class CommentStore {
   threads: Thread[] = []
@@ -163,6 +170,10 @@ export class CommentStore {
   private lastPainted: PaintedState | null = null
   private highlightsActive = false
   private anchorsDirty = true
+  /** The file's threads as they were read, which the engine's say what changed in. */
+  private file: Thread[] = []
+  /** The engine's version of the comments that's shown, once it keeps them. */
+  private shown: { editor: Editor; said: number; moved: number } | null = null
 
   constructor(private onEdit: (dirty: boolean) => void) {}
 
@@ -219,6 +230,38 @@ export class CommentStore {
     this.saved = keyOf(this.threads, this.deleted)
   }
 
+  /** Whether the engine keeps the comments and one has changed since they were last shown. */
+  sharedChanged(editor: Editor) {
+    const version = editor.sharedVersion()
+    return !!version && (this.shown?.editor !== editor || version[0] !== this.shown.said)
+  }
+
+  /** Shows the comments as the engine has them. Answers false while this keeps them. */
+  private showShared(editor: Editor) {
+    const version = editor.sharedVersion()
+    const shared = version && (this.shown?.editor !== editor || this.shown.moved !== version[1]) ? editor.shared() : null
+    if (!version || !shared) return !!version
+    if (this.shown && this.shown.said !== version[0]) this.editVersion++
+    this.shown = { editor, said: version[0], moved: version[1] }
+    const { threads, lost, deleted } = sharedThreads(this.file, shared)
+    this.threads = threads
+    this.lost = lost
+    this.deleted = deleted
+    if (this.active && !threads.some((t) => t.id === this.active)) this.active = null
+    this.paint(editor)
+    this.emit()
+    return true
+  }
+
+  /** Does something to a comment the engine keeps, and records how to undo it. */
+  private share(editor: Editor, op: CommentOp, undo: (id: string) => CommentOp, redo: (id: string) => CommentOp) {
+    const id = editor.comment(op)
+    if (id === null) return
+    if (op.do === 'add' && 'at' in op) this.active = id
+    this.record({ kind: 'shared', undo: undo(id), redo: redo(id) })
+    this.showShared(editor)
+  }
+
   private record(op: UndoOp) {
     this.recorder?.(JSON.stringify(op))
   }
@@ -244,6 +287,8 @@ export class CommentStore {
     this.highlightsActive = false
     this.anchorsDirty = true
     this.loaded = false
+    this.file = []
+    this.shown = null
     this.loading = (async () => {
       if (!original || !editor.hasComments()) return
       // Read from original when paragraph ids already exist; fall back to the engine's save so
@@ -252,6 +297,12 @@ export class CommentStore {
       const missingIds = paragraphs.some((p) => !p.paraId || p.paraId.startsWith('#'))
       const bytes = missingIds ? new Uint8Array(await editor.save()) : original
       const loaded = await readComments(bytes)
+      this.file = structuredClone(loaded)
+      if (editor.sharedVersion()) {
+        this.shown = null
+        this.showShared(editor)
+        return
+      }
       this.saved = keyOf(loaded, new Set())
       // Keep anything posted while the file's comments were still being read.
       this.threads = [...loaded, ...this.threads].sort((a, b) => a.anchor.index - b.anchor.index || a.anchor.start - b.anchor.start)
@@ -265,6 +316,15 @@ export class CommentStore {
 
   /** Follow every thread's text after an edit, and repaint when any highlight moved. */
   relocate(editor: Editor) {
+    if (this.showShared(editor)) {
+      if (!this.draft) return
+      const paragraphs = editor.query({ type: 'paragraphs' })
+      const next = locate(this.draft, paragraphs, buildIndexOf(paragraphs).indexOf)
+      this.draft = next?.found ? { paraId: next.paraId, index: next.index, start: next.start, text: next.text } : null
+      this.paint(editor, paragraphs)
+      this.emit()
+      return
+    }
     if (!this.threads.length && !this.draft) {
       this.ids = []
       this.snapshot = null
@@ -555,7 +615,16 @@ export class CommentStore {
       ranges.push({ blockId, start: a.start, length: a.text.length, expectedText: a.text })
       nextPainted.push({ id, blockId, start: a.start, length: a.text.length })
     }
-    for (const t of this.threads) if (!t.resolved && !this.lost.has(t.id)) add(t.id, t.anchor)
+    for (const t of this.threads) {
+      if (t.resolved || this.lost.has(t.id)) continue
+      if (!t.at) add(t.id, t.anchor)
+      for (const { blockId, start, end } of t.at ?? []) {
+        if (start === end) continue
+        nextIds.push(t.id)
+        ranges.push({ blockId, start, length: end - start })
+        nextPainted.push({ id: t.id, blockId, start, length: end - start })
+      }
+    }
     if (this.draft) add('draft', this.draft)
     this.ids = nextIds
     const activeIndex = this.ids.indexOf(this.draft ? 'draft' : (this.active ?? ''))
@@ -648,11 +717,24 @@ export class CommentStore {
 
   private note(text: string, author: string): Note {
     const taken = new Set(this.threads.flatMap((t) => [t.paraId, ...t.replies.map((r) => r.paraId)]))
-    return { id: this.nextId(), author, date: new Date().toISOString().replace(/\.\d+Z$/, 'Z'), text, paraId: newParaId(taken), inFile: false }
+    return { id: this.nextId(), author, date: now(), text, paraId: newParaId(taken), inFile: false }
   }
 
   post(editor: Editor | null, text: string, author: string) {
+    if (editor?.sharedVersion()) this.relocate(editor)
     if (!this.draft || !text.trim()) return
+    if (editor?.sharedVersion()) {
+      const { index, start, text: on } = this.draft
+      const path = editor.query({ type: 'paragraphs' })[index].blockId.split('.').map(Number)
+      this.draft = null
+      this.share(
+        editor,
+        { do: 'add', at: { path, start, end: start + on.length }, author, date: now(), text: text.trim() },
+        (id) => ({ do: 'delete', id, undo: true }),
+        (id) => ({ do: 'restore', id }),
+      )
+      return
+    }
     const thread: Thread = { ...this.note(text.trim(), author), replies: [], resolved: false, anchor: this.draft }
     this.threads = [...this.threads, thread].sort((a, b) => a.anchor.index - b.anchor.index || a.anchor.start - b.anchor.start)
     const index = this.threads.indexOf(thread)
@@ -666,6 +748,15 @@ export class CommentStore {
   reply(editor: Editor | null, id: string, text: string, author: string) {
     const t = this.threads.find((x) => x.id === id)
     if (!t || !text.trim()) return
+    if (editor?.sharedVersion()) {
+      this.share(
+        editor,
+        { do: 'add', root: id, author, date: now(), text: text.trim() },
+        (id) => ({ do: 'delete', id, undo: true }),
+        (id) => ({ do: 'restore', id }),
+      )
+      return
+    }
     const reply = this.note(text.trim(), author)
     t.replies = [...t.replies, reply]
     this.threads = [...this.threads]
@@ -675,6 +766,11 @@ export class CommentStore {
 
   resolve(editor: Editor | null, id: string, resolved: boolean) {
     if (!this.threads.some((t) => t.id === id && t.resolved !== resolved)) return
+    if (editor?.sharedVersion()) {
+      const op = (on: boolean): CommentOp => ({ do: 'resolve', id, on })
+      this.share(editor, op(resolved), () => op(!resolved), () => op(resolved))
+      return
+    }
     this.threads = this.threads.map((t) => (t.id === id ? { ...t, resolved } : t))
     this.edited(editor)
     this.record({ kind: 'resolve', id, resolved })
@@ -683,6 +779,11 @@ export class CommentStore {
   remove(editor: Editor | null, id: string, replyId?: string) {
     const t = this.threads.find((x) => x.id === id)
     if (!t) return
+    if (editor?.sharedVersion()) {
+      const op: CommentOp = { do: 'delete', id: replyId ?? id }
+      this.share(editor, op, (id) => ({ do: 'restore', id }), () => op)
+      return
+    }
     if (replyId) {
       const index = t.replies.findIndex((r) => r.id === replyId)
       const reply = t.replies[index]
@@ -740,6 +841,10 @@ export class CommentStore {
       try {
         const op = JSON.parse(raw) as UndoOp
         const undoing = direction === 'undo'
+        if (op.kind === 'shared') {
+          editor?.comment(undoing ? op.undo : op.redo)
+          continue
+        }
         if (op.kind === 'post') {
           if (undoing) this.dropThread(op.thread.id)
           else this.insertThread(op.thread, op.index)
@@ -771,6 +876,7 @@ export class CommentStore {
         console.error('Could not undo a comment change', error)
       }
     }
+    if (editor && this.showShared(editor)) return
     if (!changed) return
     this.touched = true
     this.editVersion++
@@ -786,7 +892,10 @@ export class CommentStore {
     if (editor) {
       this.paint(editor)
       const t = this.threads.find((x) => x.id === id)
-      if (reveal && t) {
+      if (reveal && t?.at?.length) {
+        const { blockId, start, end } = t.at[0]
+        editor.selectMatch({ blockId, start, end: t.resolved ? start : end })
+      } else if (reveal && t) {
         const m = this.matchFor(editor, t.anchor)
         if (m && !t.resolved) editor.selectMatch(m)
         else if (t.anchor.paraId) editor.scrollToAnchor({ paraId: t.anchor.paraId })
@@ -819,6 +928,13 @@ export class CommentStore {
 
   /** The saved document with the threads written in: as they were with `bytes`, whatever is edited while it's written. */
   async write(editor: Editor, bytes: Uint8Array) {
+    const shared = editor.shared()
+    if (shared) {
+      await this.loading
+      if (!shared.notes.length && !shared.deleted.length && !Object.keys(shared.resolved).length) return bytes
+      const { threads, deleted } = sharedThreads(this.file, shared)
+      return writeComments(bytes, numbered(threads, shared), deleted)
+    }
     const now = this.capture(editor)
     if (!now) return bytes
     if (!this.loaded) {
@@ -968,7 +1084,7 @@ export function CommentPeek({ store, id, at }: { store: CommentStore; id: string
 }
 
 /** The inspector's Comments section: add one on the selected text, and every thread in the document. */
-export function CommentsSection({ store, editor, canAdd, note, children }: { store: CommentStore; editor: Editor | null; canAdd: boolean; note?: string | null; children?: ReactNode }) {
+export function CommentsSection({ store, editor, canAdd, children }: { store: CommentStore; editor: Editor | null; canAdd: boolean; children?: ReactNode }) {
   useComments(store)
   const open = store.threads.filter((t) => !t.resolved).length
   return (
@@ -989,7 +1105,6 @@ export function CommentsSection({ store, editor, canAdd, note, children }: { sto
         </span>
       }
     >
-      {note && <p className="comments-note">{note}</p>}
       {store.draft && (
         <div className="comment active">
           <div className="comment-quote">{store.draft.text}</div>

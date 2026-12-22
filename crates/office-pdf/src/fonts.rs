@@ -1386,6 +1386,43 @@ mod tests {
         }
     }
 
+    /// The page exporter draws text itself, from the system's fonts, when it has a character outside
+    /// `RASTER_TEXT_RE`'s list. One listed that no bundled font has would print as "?".
+    #[test]
+    fn the_exporter_lists_only_characters_the_bundled_fonts_have() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src");
+        let source = std::fs::read_to_string(root.join("lib/pdf/exporter.ts")).unwrap();
+        let list = source.split_once("const RASTER_TEXT_RE =").unwrap().1.split_once("[^").unwrap().1.split_once("]/u").unwrap().0;
+        let code = |s: &str| u32::from_str_radix(s.trim_matches(['{', '}']), 16).unwrap();
+        // Each range, and each lone character: \u2500, \u25A0-\u25A1, \u{1D400}-\u{1D7FF}.
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        let mut through = false;
+        for part in list.split("\\u").skip(1) {
+            let last = code(part.trim_end_matches('-'));
+            match ranges.last_mut() {
+                Some(range) if through => range.1 = last,
+                _ => ranges.push((last, last)),
+            }
+            through = part.ends_with('-');
+        }
+        assert!(ranges.len() > 20 && ranges.contains(&(0, 0x52f)), "{ranges:x?}");
+
+        let fonts = ["LiberationSans-Regular", "pdf/NotoSans-Regular", "pdf/NotoSansArabic-Regular", "pdf/NotoSansMath-Regular"]
+            .map(|name| ("test:regular".to_string(), std::fs::read(root.join(format!("engine/fonts/{name}.woff2"))).unwrap()))
+            .map(|font| HashMap::from([font]));
+        let stores = fonts.each_ref().map(FontStore::new);
+        let mut fonts = stores.each_ref().map(Fonts::new);
+        // Symbols and punctuation: the blocks with characters documents use and fonts often lack.
+        let missing: Vec<char> = ranges
+            .iter()
+            .flat_map(|&(from, to)| from.max(0x2010)..=to.min(0x2bff))
+            .filter_map(char::from_u32)
+            .filter(|ch| !is_format_only(*ch) && !matches!(ch.script(), Script::Unknown | Script::Inherited))
+            .filter(|ch| !fonts.iter_mut().any(|f| f.ensure_loaded(0).unwrap().face.glyph_index(*ch).is_some()))
+            .collect();
+        assert!(missing.is_empty(), "no bundled font has {missing:?}");
+    }
+
     #[test]
     fn arabic_fallback_skips_decoding_unrelated_liberation_sans() {
         let blobs = blobs();

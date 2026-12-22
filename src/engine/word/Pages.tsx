@@ -7,7 +7,7 @@ import type { MenuEntry } from '../../components/ui'
 import { PopoverMenu } from '../../components/ui'
 import { shrinkPicture } from '../../lib/pictures'
 import { missingPicture, pasteFailed } from '../../lib/pastePicture'
-import { isMac, openExternal } from '../../lib/platform'
+import { isMac, openExternal, showMessage } from '../../lib/platform'
 import { keyLabel } from '../../lib/keys'
 import { spellingMenu } from '../../lib/spelling'
 import { dimming, useFocus } from '../../state/focus'
@@ -354,7 +354,10 @@ export function Pages({ engine, zoom, scroller }: Props) {
     if (link && (isMac ? e.metaKey : e.ctrlKey)) {
       e.preventDefault()
       const href = link.dataset.link!
-      if (!href.startsWith('#')) void openExternal(href)
+      if (href.startsWith('#')) {
+        engine.runAndReveal({ cmd: 'goToBookmark', name: href.slice(1) }, 'top')
+        engine.focus()
+      } else void openExternal(href)
       return
     }
     e.preventDefault()
@@ -456,10 +459,11 @@ export function Pages({ engine, zoom, scroller }: Props) {
     const { clientX: x, clientY: y } = e
     const mark = spellingAt(engine, x, y)
     const history = historyItem(engine, x, y)
-    if (!mark && !history) return
+    const others = [...contentsItems(engine, pagePoint(x, y)), ...(history ? [history] : [])]
+    if (!mark && !others.length) return
     e.preventDefault()
     if (!mark) {
-      setMenu({ x, y, items: [history!] })
+      setMenu({ x, y, items: others })
       return
     }
     // The word is selected, as other apps do, so the correction replaces it.
@@ -471,7 +475,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
       run({ cmd: 'insertText', text: word })
     }).then((items) => {
       if (engine.revision !== revision || !mountRef.current) return
-      const all = history ? [...items, { ...history, separatorBefore: items.length > 0 }] : items
+      const all = [...items, ...others.map((item, i) => (i === 0 ? { ...item, separatorBefore: items.length > 0 } : item))]
       if (all.length) setMenu({ x, y, items: all })
     })
   }
@@ -482,7 +486,9 @@ export function Pages({ engine, zoom, scroller }: Props) {
   // Links show where they go, and a hand while ⌘ (Ctrl) is held.
   const onMouseOver = (e: React.MouseEvent) => {
     const link = (e.target as HTMLElement).closest<HTMLElement>('.ln[data-link]')
-    if (link && !link.title) link.title = `${link.dataset.link}\n${keyLabel({ key: 'Click', mod: true })} to open`
+    if (!link || link.title) return
+    const click = keyLabel({ key: 'Click', mod: true })
+    link.title = link.dataset.link!.startsWith('#') ? `${click} to go there` : `${link.dataset.link}\n${click} to open`
   }
 
   // ── Keyboard and text
@@ -768,6 +774,26 @@ function paragraphAtPoint(engine: WordEngine, x: number, y: number) {
 }
 
 /** "History" for the paragraph at a point, for the right-click menu. */
+/** What can be done with the table of contents under the pointer. */
+function contentsItems(engine: WordEngine, at: { page: number; y: number }): MenuEntry[] {
+  const block = !engine.state.headerFooter && engine.state.note === null ? engine.doc.contentsAt(at.page, at.y) : undefined
+  if (block === undefined) return []
+  return [
+    { label: 'Update table', onSelect: () => updateContents(engine, block, false) },
+    { label: 'Update page numbers only', onSelect: () => updateContents(engine, block, true) },
+    { label: 'Remove table', onSelect: () => removeContents(engine, block) },
+  ]
+}
+
+function removeContents(engine: WordEngine, block: number) {
+  if (!engine.runAndReveal<boolean>({ cmd: 'removeContents', block })) void showMessage('Writan can’t remove this table on its own, so it was left as it is.', 'Remove table').then(() => engine.focus())
+}
+
+function updateContents(engine: WordEngine, block: number, pagesOnly: boolean) {
+  const { tables } = engine.run<{ tables: number }>({ cmd: 'updateContents', block, pagesOnly })
+  if (!tables) void showMessage('This table uses options Writan can’t follow, so it was left as it is. Update it in Word.', 'Update table').then(() => engine.focus())
+}
+
 function historyItem(engine: WordEngine, x: number, y: number): MenuEntry | null {
   const tabId = tabOf(engine)
   const hit = tabId ? paragraphAtPoint(engine, x, y) : null
