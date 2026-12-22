@@ -342,6 +342,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         pdfRevisionRef.current++
         let openedPages = result.pages
         const pendingOps = recoveryOpsRef.current
+        let whole = true
         if (pendingOps?.length) {
           const replay = await replayPdfWal(s.engine, openedPages, pendingOps)
           if (storeRef.current !== s) return
@@ -351,6 +352,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             pdfRevisionRef.current++
           }
           if (replay.failed) {
+            whole = false
             walRef.current.invalidate()
             await platform.showError(
               replay.applied
@@ -368,7 +370,7 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         // With the store, so the form fields aren't counted once without pages and again with them.
         setPages(openedPages)
         setStore(s)
-        documentReady(tab.id)
+        documentReady(tab.id, whole)
       } catch (err) {
         if (isCancelled(err)) return
         const code = (err as { code?: number }).code

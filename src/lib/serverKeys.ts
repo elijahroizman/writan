@@ -76,13 +76,21 @@ export async function decrypt(id: string | undefined, sealed: Uint8Array): Promi
   }
 }
 
-/** Deletes a key once nothing stored needs it. One that can't be deleted now is at the next launch. */
+/** Keys to delete: a folder that can't be written now may be later. */
+const unneeded = new Set<string>()
+
+/** Deletes a key once nothing stored needs it, with any that couldn't be deleted before. The rest go at the next launch. */
 export function dropKey(id: string): Promise<void> {
   keys.delete(id)
-  return inTurn(() => deleteKey(id)).then(
-    () => void made.delete(id),
-    (err) => console.warn('Crash recovery:', err),
-  )
+  unneeded.add(id)
+  return inTurn(async () => {
+    for (const each of unneeded) {
+      await deleteKey(each).then(
+        () => (unneeded.delete(each), made.delete(each)),
+        (err) => console.warn('Crash recovery:', err),
+      )
+    }
+  })
 }
 
 /** At launch, once it's known which keys the stored rows name: deletes the others. */

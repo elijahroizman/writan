@@ -145,6 +145,8 @@ The app needs the base only to make a delta. It keeps hashes of the base's block
 - When the edits are saved or discarded, the row is deleted first, on the disk itself, then the key, then the hold is released. A row that came back after a power cut without its key would look like lost edits.
 - At launch, keys no row names are deleted, but only once the rows have been read.
 - A key that's missing or damaged shows like a version the server no longer has: the tab says that the edits couldn't be put back, and they stay until the person discards them.
+- A write waits its turn, and the tab can be saved, moved or discarded meanwhile. So right before anything is stored it's asked again whether it's still the same round of edits (`watchLetGo`), and for a file from here, whether it still is one (`mustBeHere`).
+- When the op-log can't be read at launch, the rows that need it stay as they are and aren't opened, also for files from here. The person is told, and the next launch tries again.
 - Nothing decrypts a row to store it again: `adopt` moves it to its new tab's id as it is.
 
 Two limits. A deleted key file can be recovered with forensic tools, or from a backup that has both the key and the database. And a document from this computer that Save As moves to a server was stored in the clear before that, as any file here is.
@@ -183,4 +185,4 @@ An agent on the server (Claude Code or Codex over SSH, say) works in the documen
 
 ## Testing
 
-`cargo test -p writan-server` runs the helper over a pipe, and an agent's `writan-server mcp` next to it. `cargo test --lib over_ssh -- --ignored --test-threads=1`, after `npm run helper` and `cargo build`, runs the real `ssh` against an `sshd` of the test's own with a temporary home folder: it pulls the plug during a save, damages the helper, answers a host key and a passphrase question, and passes an agent's call to the page. `tests/stress/ui/servers.mjs` covers the page. `tests/stress/ui/server-unsaved.mjs` covers unsaved edits: what's stored on this computer, crashes at each step of a save, a server that's away or no longer has the version, closing and quitting.
+`cargo test -p writan-server` runs the helper over a pipe, and an agent's `writan-server mcp` next to it. `cargo test --lib over_ssh -- --ignored --test-threads=1`, after `npm run helper` and `cargo build`, runs the real `ssh` against an `sshd` of the test's own with a temporary home folder: it pulls the plug during a save, damages the helper, answers a host key and a passphrase question, and passes an agent's call to the page. `tests/stress/ui/servers.mjs` covers the page. `tests/stress/ui/server-unsaved.mjs` and `server-unsaved-races.mjs` cover unsaved edits: what's stored on this computer, crashes at each step of a save, a server that's away or no longer has the version, closing and quitting.
