@@ -192,6 +192,18 @@ When the relay has the same change under that number, the guest gets what came a
 
 An agent's copy has no tab and doesn't reconnect: it joins again, as after any dropped connection.
 
+## Removing someone
+
+The host removes a guest from the Share panel, whether they're connected or away. What goes is their seat: the secret they got when they were let in, which their copy comes back with and their agents join with. The host keeps only its SHA-256 (`hashed` in `relay.rs`), and so does the session's file.
+
+**The relay decides, under its one lock.** It has every seat of a session, and which connection and client id came with which. `Relay::remove` marks the seat as removed, tells everyone connected with it (`{"t":"end","reason":"removed"}`), the guest's agents too, and closes them. The seat is checked again with each hello, so someone who was let through just before doesn't get in. A second removal does nothing. The host's page hears `removed` with the client ids, and takes them off its list.
+
+The app calls `collab_remove`, which also turns away the guest's agents that still wait to be let in (`end_seat` in `mod.rs`), and changes the code: they know it. Its key stops working at once. When the directory can't give a new code, the old one stays dead and the panel says so. Everyone else's seats go on working.
+
+A guest who dials with a removed seat gets the error `removed`, not `no-seat`. Their tab stays, as an unsaved copy with everything they typed, and the bar says whether some of it wasn't sent. To come back they need the new code and to be let in, which gives them another seat.
+
+A client id is the guest's own choice, and so are the name and agent it shows. So the host's list says who someone says they are, and removing goes by the seat behind it.
+
 ## When sharing stops
 
 The others' last changes are usually still on their way: a copy sends one at a time. So before the host stops sharing, closes the tab, quits or installs an update, its page gets them first (`collect` in `session.ts`):
