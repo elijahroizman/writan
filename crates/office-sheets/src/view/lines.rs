@@ -199,9 +199,14 @@ impl SheetsView {
             for &row in &own_rows {
                 (range.start.col..=range.end.col).for_each(|c| cross(row, c));
             }
-        } else if !cols {
+        }
+        // A format every column has is where the rows' own start from. For one only some have, the
+        // cells there carry it, except in a row that already hides it with a format of its own.
+        let base = column_styles(s).find(|&(a, b, _)| a == 0 && b >= range.end.col).map_or(0, |c| c.2);
+        if !cols && base == 0 {
+            let own: HashSet<u32> = own_rows.iter().copied().collect();
             for (a, b, _) in column_styles(s) {
-                for row in range.start.row..=range.end.row {
+                for row in (range.start.row..=range.end.row).filter(|r| !own.contains(r)) {
                     (a..=b.min(range.end.col)).for_each(|c| cross(row, c));
                 }
             }
@@ -229,7 +234,7 @@ impl SheetsView {
             for row in rows {
                 let s = &self.sheets()[sheet];
                 let old = s.rows.binary_search_by_key(&row, |r| r.index).ok().map(|i| s.rows[i].origin.clone());
-                let style = restyle(self, old.as_ref().and_then(row_style).unwrap_or(0));
+                let style = restyle(self, old.as_ref().and_then(row_style).unwrap_or(if cols { 0 } else { base }));
                 let mut el = old.as_ref().and_then(Origin::get).cloned().unwrap_or_else(|| Element::new(ns::X, "row"));
                 el.set_attr("", "s", style.to_string());
                 el.set_attr("", "customFormat", "1");
@@ -480,6 +485,12 @@ mod tests {
         let whole = column(&mut v, 9, 9);
         v.format(0, whole, &FormatPatch { underline: Some(true), ..Default::default() });
         assert!(v.cell_info(0, at("J2")).bold && v.cell_info(0, at("J2")).underline);
+        // On a sheet with one format throughout, the row carries it and needs no cells for it.
+        let mut plain = book("1");
+        plain.format(0, every, &FormatPatch { fill: Some("FFFF00".into()), ..Default::default() });
+        plain.format(0, far, &FormatPatch { strike: Some(true), ..Default::default() });
+        let j9 = plain.cell_info(0, at("J9"));
+        assert!(j9.strike && j9.fill.is_some() && plain.sheets()[0].cell(at("J9")).is_none());
         // Borders go cell by cell, no further than the cells in use.
         let whole = column(&mut v, 0, 0);
         v.format(0, whole, &FormatPatch { borders: Some("all".into()), ..Default::default() });
