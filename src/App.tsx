@@ -452,8 +452,8 @@ export async function runCommand(id: string) {
         await exportImageSet(group)
         break
       }
-      const { convertAndDeliver } = await import('./lib/convert')
-      await convertAndDeliver(undefined, 'pdf', 'open')
+      const { exportPdf } = await import('./lib/convert')
+      await exportPdf()
       break
     }
     case 'bundle-pdf':

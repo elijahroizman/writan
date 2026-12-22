@@ -165,16 +165,17 @@ export const DEFAULT_SETTINGS: Settings = {
   },
   previewDelay: 3,
   history: true,
-  recentDays: 3,
+  recentDays: 30,
   sidebars: defaultSidebars(),
 }
 
 const KEY = 'workspace.settings'
 /**
  * Stored with the settings. Before 2, PDFs started with autosave off, so a stored `pdf: false`
- * was almost always that default rather than a choice; version 1 settings drop it.
+ * was almost always that default rather than a choice; version 1 settings drop it. Before 3, recent
+ * files were kept for 3 days by default, so version 2 settings drop a stored 3 the same way.
  */
-const VERSION = 2
+const VERSION = 3
 
 /** The delays Settings offers. Anything else in storage is ignored. */
 const DELAYS = [1, 3, 10, 30]
@@ -192,7 +193,9 @@ function load(): Settings {
     const appIcon = parsed.appIcon === 'blue' || parsed.appIcon === 'light' ? parsed.appIcon : DEFAULT_SETTINGS.appIcon
     const previewDelay = typeof parsed.previewDelay === 'number' && PREVIEW_DELAYS.includes(parsed.previewDelay) ? parsed.previewDelay : DEFAULT_SETTINGS.previewDelay
     const history = typeof parsed.history === 'boolean' ? parsed.history : DEFAULT_SETTINGS.history
-    const recentDays = typeof parsed.recentDays === 'number' && RECENT_DAYS.includes(parsed.recentDays) ? parsed.recentDays : DEFAULT_SETTINGS.recentDays
+    const version = typeof parsed.version === 'number' ? parsed.version : 1
+    const oldDefault = version < 3 && parsed.recentDays === 3
+    const recentDays = typeof parsed.recentDays === 'number' && RECENT_DAYS.includes(parsed.recentDays) && !oldDefault ? parsed.recentDays : DEFAULT_SETTINGS.recentDays
     const sidebars = validateSidebars(parsed.sidebars)
     if (!isRecord(parsed.autosave)) return { ...DEFAULT_SETTINGS, appIcon, previewDelay, history, recentDays, sidebars }
     const old = parsed.autosave
@@ -203,7 +206,7 @@ function load(): Settings {
         if (typeof old.kinds[kind] === 'boolean') kinds[kind] = old.kinds[kind]
       }
     }
-    if (parsed.version !== VERSION && kinds.pdf === false) delete kinds.pdf
+    if (version < 2 && kinds.pdf === false) delete kinds.pdf
     const delay = typeof old.delay === 'number' && DELAYS.includes(old.delay) ? old.delay : defaults.delay
     // A build from before `enabled` stored the choice as whether a folder was picked.
     let enabled = defaults.enabled

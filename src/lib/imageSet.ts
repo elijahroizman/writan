@@ -3,22 +3,15 @@
 // the user picks and opens in a tab.
 
 import * as platform from './platform'
-import { groupMembers, useWorkspace } from '../state/workspace'
+import { pickPdfPath, writeAndOpenPdf } from './savePdf'
+import { groupMembers, saveNear, useWorkspace } from '../state/workspace'
 
 export async function exportImageSet(group: string): Promise<boolean> {
   const members = groupMembers(useWorkspace.getState().tabs, group)
   if (!members.length) return false
   try {
-    let path = await platform.pickSavePath(members[0].title, 'pdf')
+    const path = await pickPdfPath(members[0].title, saveNear(members[0]))
     if (!path) return false
-    // A name typed with another file type's extension (one of the pictures, say) mustn't be written over.
-    if (!path.toLowerCase().endsWith('.pdf')) {
-      path = `${path}.pdf`
-      if (await platform.pathExists(path)) {
-        const ok = await platform.confirmDialog(`“${platform.basename(path)}” already exists. Exporting replaces it.`, { title: 'Replace file?', okLabel: 'Replace', danger: true })
-        if (!ok) return false
-      }
-    }
     const [{ readTabBytes }, { exportImagesToPdf }] = await Promise.all([import('./convert'), import('./pdf/exporter')])
     const images = []
     for (const tab of members) {
@@ -26,13 +19,7 @@ export async function exportImageSet(group: string): Promise<boolean> {
       const name = tab.path ? platform.basename(tab.path) : tab.title
       images.push({ bytes: await readTabBytes(tab), nameOrMime: name })
     }
-    const pdf = await exportImagesToPdf(images)
-    await platform.writeFile(path, pdf)
-    const ws = useWorkspace.getState()
-    // Exported over a PDF that's open: show what was just written.
-    const open = ws.tabs.find((t) => t.path === path)
-    if (open && !open.dirty) await ws.revert(open.id)
-    await ws.openPaths([path])
+    await writeAndOpenPdf(path, await exportImagesToPdf(images))
     return true
   } catch (err) {
     await platform.showError(err instanceof Error ? err.message : String(err), 'Couldn’t export the images')

@@ -140,6 +140,8 @@ function fakeTauri() {
     writeDelay: 0,
     clock: Date.now(),
     savePath: null,
+    /** What each save dialog suggested: a name, or a path when it starts in a folder. */
+    saveDialogs: [],
     destroyed: false,
     infoOverride: new Map(),
     emit(event, payload) {
@@ -192,6 +194,7 @@ function fakeTauri() {
           if (!/^(https?:|mailto:|tel:)/i.test(args.url)) throw `Not allowed to open url ${args.url}`
           return null
         case 'plugin:dialog|save':
+          fake.saveDialogs.push(args.options?.defaultPath)
           return fake.savePath
         case 'plugin:dialog|open':
           return null

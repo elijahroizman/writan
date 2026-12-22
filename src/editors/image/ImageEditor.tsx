@@ -29,7 +29,7 @@ export default function ImageEditor({ tab, active }: EditorProps) {
       active,
       onChange: () => useWorkspace.getState().markDirty(tab.id, true),
       onOpenCopy: ({ bytes, name }) => {
-        opened = useWorkspace.getState().openUnsaved(bytes, name, opened)
+        opened = useWorkspace.getState().openUnsaved(bytes, name, { replace: opened, near: path })
       },
       onSearchChanged: (result) => setFound(result),
     })
