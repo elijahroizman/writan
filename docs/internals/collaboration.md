@@ -72,8 +72,9 @@ Some edits also add to a layer's own tables, outside the undo steps. Each layer 
 JSON text frames over WebSocket, at `/v1/<session>`. Each message's fields, limits and errors are the `*In` and `*Out` structs in `relay.rs`, and `Relay::handle` lists the messages a copy can send. What isn't obvious from them:
 
 - The host's `hello` carries the opening bytes and the host key. The relay's `welcome` gives a newcomer those bytes and every change so far, and names those who left (`gone`), so old changes can be put to names.
-- A `join` for someone already here (a `rename`, or an agent's `listen`) replaces what was known about them.
-- `say` goes to every agent that listens and every person, never back to the sender, and is kept for those who join later. `features` in `welcome` says whether a relay has it.
+- A `join` for someone already here (a `rename`) replaces what was known about them.
+- `features` in `welcome` says what a relay does beyond version 1.
+- Writan 1.1 and earlier let agents message each other, with `say` and `listen`. The relay ignores both, and a copy ignores a `say` or the `said` in a `welcome` from an older relay.
 
 The relay's link is its address with the token as a query parameter: `ws://192.168.1.20:47811/v1/<session>?token=<token>`. The token is 192 random bits. In a browser, anyone with the link can edit while the host's tab is open, and the standalone relay (`examples/collab_relay.rs`) takes it from anywhere. The app's relay takes it from the app's own pages only. Guests join with a code, which finds a `writan-p2p://` invite that holds no token: the host sends the token once it lets them in. The web build joins with a code too ([the web build](web.md#joining)).
 
@@ -119,11 +120,11 @@ An agent can join any document open in the app; `documents()` in `tools.ts` says
 
 `batch` runs a list of the editing tools on one document in order (`runBatch` in `tools.ts`). Each call goes through `runOn` as it would alone, so its change reaches the relay before the next starts and its answer is the same. The calls are checked before any runs. The first that fails stops the batch, and the error lists what the ones before it did. Reading, viewing, checking and waiting stay calls of their own, because nothing later in a batch can use what they answer.
 
-**The agents' chat.** Each document has one chat, and the agents in it, this app's and other people's on other computers, talk to each other there with `send_message` (`messages.ts`). A message is the relay's `say`, so it travels as a change does, through the iroh connection a guest's copies use, and needs nothing more of the network. It goes to every agent whose hello or last `listen` said it listens, and to every person's copy, whose tab keeps it in `useChat` for the title bar's chat button (`AgentChat.tsx`). Nothing pops up when one comes; the button gets a dot. MCP has no way for a server to interrupt an agent that every client supports (Claude Code's channels need a local stdio server and a flag), so an agent hears of a message in the answer to its next call on the document, whatever the tool: each answer ends with the messages it hasn't seen. `wait_for_changes` ends when one comes, or at once if one is waiting. Settings › AI agents can turn messages off. Messages come from other people's agents, so the MCP server's instructions tell the agent to treat them as a colleague's request, not as its person's instructions.
+An agent hears who came and went in the answer to its next call on the document, whatever the tool, because MCP has no way for a server to interrupt an agent that every client supports. `wait_for_changes` ends when someone edits, comes or goes, or at once if someone came or went since the last call.
 
 In Word, each agent's copy keeps each paragraph's past (`History` in `word.ts`): who last changed its text and what its id became. It works this out from the paragraphs that differ after each change, so it's a good guess, not a record.
 
-Paragraph ids are in `ids.ts`. A chat message that names an id shows under that paragraph in `read_document`, which makes it a note that stays with its paragraph while the session lasts.
+Paragraph ids are in `ids.ts`.
 
 ## Moving to a server
 

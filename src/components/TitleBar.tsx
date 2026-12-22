@@ -16,7 +16,6 @@ import { keeperOf, useCollab } from '../collab/state'
 import { canExportMarkdown, canIncludeInPdfBundle, targetsForKind } from '../lib/convertMeta'
 import { showSharePanel, showVersionHistory, useConvertDialog } from '../state/modals'
 import { useRenderReport } from '../state/renderReport'
-import { useAgentsView } from './AgentChat'
 import { AgentUndoButton } from './AgentUndoButton'
 import { canShare, ShareButton, ShareFaces } from './ShareButton'
 import { UpdateButton } from './UpdateButton'
@@ -539,7 +538,6 @@ function PanelToggles() {
   const activeId = useWorkspace((s) => s.activeId)
   const kind = useWorkspace((s) => s.tabs.find((t) => t.id === s.activeId)?.kind)
   const panels = usePanels((s) => s[activeId])
-  const agents = useAgentsView((s) => s.tabId === activeId)
   if (!kind || !panels || (!panels.left && !panels.right)) return null
   const ws = useWorkspace.getState()
   return (
@@ -558,7 +556,7 @@ function PanelToggles() {
         className={`tb-toggle ${panels.rightOpen ? 'on' : ''}`}
         aria-pressed={panels.rightOpen}
         disabled={!panels.right}
-        onClick={() => (agents ? useAgentsView.setState({ tabId: null }) : ws.toggleRight(kind, activeId))}
+        onClick={() => ws.toggleRight(kind, activeId)}
       >
         <PanelRight size={15} />
       </IconButton>

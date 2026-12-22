@@ -32,9 +32,8 @@ function masked(url: string) {
 
 export function AiPage() {
   const agents = useAi((s) => s.agents)
-  const messages = useAi((s) => s.messages)
   const background = useAi((s) => s.background)
-  const { setAgents, setMessages, setBackground } = useAi.getState()
+  const { setAgents, setBackground } = useAi.getState()
   const status = useAgentsStatus()
   const on = agents && status.state === 'on'
   const [tailnet, setTailnet] = useTailnet(on)
@@ -90,15 +89,6 @@ export function AiPage() {
             </span>
           </div>
         )}
-        <div className="plugin-row">
-          <span className="plugin-text">
-            <span className="settings-label">Let agents message each other</span>
-            <span className="settings-hint">They split up the work in the document’s chat, which everyone in it can read.</span>
-          </span>
-          <span className="plugin-control">
-            <Switch label="Let agents message each other" checked={messages} onChange={setMessages} />
-          </span>
-        </div>
       </SettingsSection>
       {on && status.local && (
         <SettingsSection title="MCP server" hint={reach ? `${reach} can edit the documents you have open.` : undefined}>

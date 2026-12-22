@@ -4,8 +4,7 @@
 // they are once everyone has the change.
 
 import type { WordEngine } from '../../engine/word/engine'
-import type { Said } from '../session'
-import { ID, IDS_IN, idsOf } from './ids'
+import { ID, idsOf } from './ids'
 import { type Answer, type Args, bool, canvasPicture, clip, doc, found, foundAnswer, grouped, hexColor, HIGHLIGHTS, int, need, num, paraRef, plural, str, type Tool, ToolError, whileOpen } from './common'
 import { draw } from './picture'
 import { pictureBytes, pictureType, scaledPicture } from './pictures'
@@ -182,7 +181,7 @@ const shown = (t: string) => t.replace(/￼/g, '[picture]').replace(/\f/g, '[pag
 /** `[7 #k3f9x2]`, or `[7]` for an empty paragraph. */
 const label = (n: number, id: string | null | undefined) => (id ? `[${n} ${id}]` : `[${n}]`)
 
-function lines(e: WordEngine, from: number, to: number, history?: History, notes?: Map<number, string[]>): string[] {
+function lines(e: WordEngine, from: number, to: number, history?: History): string[] {
   const paras = paragraphsOf(e)
   const ids = idsOf(paras.map((p) => p.text))
   const headings = JSON.parse(e.doc.outline()) as { text: string; depth: number; path: number[] }[]
@@ -197,7 +196,6 @@ function lines(e: WordEngine, from: number, to: number, history?: History, notes
     const where = p.path.length >= 4 ? ` (in a table, row ${p.path[p.path.length - 3] + 1}, column ${p.path[p.path.length - 2] + 1})` : p.path.length > 1 ? ' (in a table)' : ''
     const by = p.text.trim() ? history?.label(i) : null
     out.push(`${label(i, ids[i - 1])}${style ? ` (${style})` : ''}${where}${by ? ` {by ${by}}` : ''} ${p.startsPage ? '[page break]' : ''}${shown(p.text)}`)
-    for (const n of notes?.get(i) ?? []) out.push(`    ↳ ${n}`)
   }
   return out
 }
@@ -205,8 +203,6 @@ function lines(e: WordEngine, from: number, to: number, history?: History, notes
 /** What read_document's Word answer needs beside the document. */
 export interface ReadContext {
   history?: History
-  /** The chat this agent has seen and said, for the messages that name a paragraph. */
-  chat?: Said[]
   /** The relay's number of the last change this copy has. */
   version?: number
   /** Whether to explain how to read the answer: the first time only. */
@@ -251,9 +247,8 @@ export function readWord(e: WordEngine, args: Args, ctx: ReadContext = {}): stri
   const v = version !== undefined ? `, version ${version}` : ''
   const legend = ctx.legend === false
     ? ''
-    : ' Each line starts [number #id], and the tools take either. An id doesn’t change when others add or delete paragraphs, so use ids in messages too. An empty paragraph, or one whose text another paragraph also has, has no id. (Heading 1) is the paragraph’s style; none means Normal. {by …} is who last changed its text; none means it was there before anyone joined. ↳ is a chat message that names the paragraph. view_document shows a page as an image.'
+    : ' Each line starts [number #id], and the tools take either. An id doesn’t change when others add or delete paragraphs. An empty paragraph, or one whose text another paragraph also has, has no id. (Heading 1) is the paragraph’s style; none means Normal. {by …} is who last changed its text; none means it was there before anyone joined. view_document shows a page as an image.'
   const head = `${plural(paras.length, 'paragraph')} on ${plural(e.state.page.total, 'page')}${v}.${legend}`
-  const said = ctx.chat ? notesOn(paras, ctx.chat, history) : undefined
   if (since !== undefined) {
     if (!history) throw new ToolError('This document can’t say what changed since.')
     const changed = history.changedSince(since)
@@ -261,7 +256,7 @@ export function readWord(e: WordEngine, args: Args, ctx: ReadContext = {}): stri
     for (const r of history.removedSince(since)) out.push(`- ${r.by ?? 'Someone'} deleted ${plural(r.count, 'paragraph')}.`)
     if (!changed.length && out.length === 1) return `Nothing changed since version ${since}${v ? `; this is${v.slice(1)}` : ''}.`
     if (changed.length) out.push(`${changed.length === 1 ? 'This paragraph is' : 'These paragraphs are'} new or changed (the rest are as they were):`)
-    for (const n of changed) out.push(...lines(e, n, n, history, said))
+    for (const n of changed) out.push(...lines(e, n, n, history))
     return [...notes, ...out].join('\n')
   }
   const from = Math.max(1, at('from') ?? 1)
@@ -269,26 +264,7 @@ export function readWord(e: WordEngine, args: Args, ctx: ReadContext = {}): stri
   const whole = from === 1 && to === paras.length
   const who = whole && history ? history.summary() : ''
   const around = whole ? headersFooters(e) : []
-  return [...notes, head, ...around, ...(who ? [who] : []), ...lines(e, from, to, history, said)].join('\n')
-}
-
-/** For each paragraph, by number, the messages that name its id, latest last; at most three each. */
-function notesOn(paras: Para[], chat: Said[], history?: History): Map<number, string[]> {
-  const ids = idsOf(paras.map((p) => p.text))
-  const out = new Map<number, string[]>()
-  for (const m of chat) {
-    const hit = new Set<number>()
-    for (const id of m.text.match(IDS_IN) ?? []) {
-      const n = history ? history.find(ids, id)?.n : ids.indexOf(id) + 1 || undefined
-      if (n) hit.add(n)
-    }
-    for (const n of hit) {
-      const list = out.get(n) ?? []
-      list.push(`${m.mine ? 'You' : m.name}: ${clip(m.text.replace(/\s+/g, ' '), 240)}`)
-      out.set(n, list.slice(-3))
-    }
-  }
-  return out
+  return [...notes, head, ...around, ...(who ? [who] : []), ...lines(e, from, to, history)].join('\n')
 }
 
 /**
@@ -839,10 +815,10 @@ export class History {
     who.delete(this.who(UNCLEAR))
     const knownList = known.length > 6 ? `${known.slice(0, 6).join(', ')}…` : known.join(', ')
     if (unclear.length) throw new ToolError(
-      `Not ${what}: ${known.length === 1 ? `paragraph ${knownList} is` : `paragraphs ${knownList} are`} ${[...who].join(' and ')}’s.${sameText} Ask them in the chat first (send_message), or your person; once they agree, call again with confirm: true.`,
+      `Not ${what}: ${known.length === 1 ? `paragraph ${knownList} is` : `paragraphs ${knownList} are`} ${[...who].join(' and ')}’s.${sameText} Ask your person first; once they agree, call again with confirm: true.`,
     )
     throw new ToolError(
-      `Not ${what}: ${which.length === 1 ? `paragraph ${list} is` : `paragraphs ${list} are`} ${[...who].join(' and ')}’s. Ask them in the chat first (send_message), or your person; once they agree, call again with confirm: true.`,
+      `Not ${what}: ${which.length === 1 ? `paragraph ${list} is` : `paragraphs ${list} are`} ${[...who].join(' and ')}’s. Ask your person first; once they agree, call again with confirm: true.`,
     )
   }
 }

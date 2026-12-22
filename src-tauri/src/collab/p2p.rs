@@ -1530,12 +1530,12 @@ mod tests {
 
     fn agent_hello(client: &str, owner: &str) -> String {
         format!(
-            r##"{{"t":"hello","v":1,"token":"tok","client":"{client}","name":"Claude","color":"#D97757","agent":"claude","owner":"{owner}","listens":true}}"##
+            r##"{{"t":"hello","v":1,"token":"tok","client":"{client}","name":"Claude","color":"#D97757","agent":"claude","owner":"{owner}"}}"##
         )
     }
 
     #[test]
-    fn the_hosts_agent_and_a_guests_agent_message_each_other() {
+    fn the_hosts_agent_and_a_guests_agent_see_each_others_edits() {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let server = Server::start(Policy::Registered, &[0]).unwrap();
             server.register("doc", "tok", "hk");
@@ -1546,7 +1546,7 @@ mod tests {
             server.bridge().handle(a, &agent_hello("mine", "Host"));
             assert!(next_local(&mut arx)
                 .await
-                .contains(r#""features":["say","chat","binary"]"#));
+                .contains(r#""features":["binary"]"#));
 
             // Alex joins from elsewhere, and Alex's agent with Alex's seat, over iroh.
             let host = Arc::new(host(&server, Arc::default()).await);
@@ -1565,33 +1565,20 @@ mod tests {
                 join_as(invite(&host, "doc", "key"), theirs).await.unwrap();
             assert!(client.send(agent_hello("theirs", "Alex").replace("tok", &token)));
             let welcome = next(&mut grx).await;
-            assert!(
-                welcome.contains(r#""features":["say","chat","binary"]"#),
-                "{welcome}"
-            );
-            // The host's agent hears it arrive, able to get messages.
+            assert!(welcome.contains(r#""features":["binary"]"#), "{welcome}");
+            // The host's agent hears it arrive.
             let join = next_local(&mut arx).await;
-            assert!(
-                join.contains(r#""t":"join""#) && join.contains(r#""listens":true"#),
-                "{join}"
-            );
+            assert!(join.contains(r#""t":"join""#), "{join}");
 
             server
                 .bridge()
-                .handle(a, r#"{"t":"say","text":"I'll take slides 1 to 3."}"#);
-            let heard = next(&mut grx).await;
-            assert_eq!(
-                heard,
-                r#"{"t":"say","client":"mine","name":"Claude","owner":"Host","agent":"claude","text":"I'll take slides 1 to 3."}"#
-            );
-            assert!(
-                client.send(r#"{"t":"say","text":"OK, I'll do the rest."}"#.into())
-            );
-            let heard = next_local(&mut arx).await;
-            assert_eq!(
-                heard,
-                r#"{"t":"say","client":"theirs","name":"Claude","owner":"Alex","agent":"claude","text":"OK, I'll do the rest."}"#
-            );
+                .handle(a, r#"{"t":"op","id":"o1","base":0,"steps":[1]}"#);
+            let theirs = next(&mut grx).await;
+            assert!(theirs.contains(r#""client":"mine""#), "{theirs}");
+            assert_eq!(next_local(&mut arx).await, theirs);
+            assert!(client.send(r#"{"t":"op","id":"o2","base":1,"steps":[2]}"#.into()));
+            let ours = next_local(&mut arx).await;
+            assert!(ours.contains(r#""client":"theirs""#), "{ours}");
         });
     }
 
@@ -1691,21 +1678,20 @@ mod tests {
             .unwrap();
             assert_eq!(token, "tok");
             assert!(client.send(agent_hello("theirs", "Alex")));
-            assert!(next(&mut rx)
-                .await
-                .contains(r#""features":["say","chat","binary"]"#));
-            // An agent on the host's computer and one on the guest's, through n0's relay only,
-            // message each other.
+            assert!(next(&mut rx).await.contains(r#""features":["binary"]"#));
+            // An agent on the host's computer and one on the guest's, through n0's relay only, see
+            // each other's edits.
             let (a, mut arx) = server.bridge().connect_async("doc");
             server.bridge().handle(a, &agent_hello("mine", "Host"));
             next_local(&mut arx).await;
             assert!(next(&mut rx).await.contains(r#""t":"join""#));
             server
                 .bridge()
-                .handle(a, r#"{"t":"say","text":"Hello from the host's side."}"#);
-            assert!(next(&mut rx).await.contains("Hello from the host's side."));
-            assert!(client.send(r#"{"t":"say","text":"Hello back."}"#.into()));
-            assert!(next_local(&mut arx).await.contains("Hello back."));
+                .handle(a, r#"{"t":"op","id":"o1","base":0,"steps":[1]}"#);
+            assert!(next(&mut rx).await.contains(r#""client":"mine""#));
+            next_local(&mut arx).await;
+            assert!(client.send(r#"{"t":"op","id":"o2","base":1,"steps":[2]}"#.into()));
+            assert!(next_local(&mut arx).await.contains(r#""client":"theirs""#));
 
             let new = host.rotate("doc").await.unwrap();
             assert_ne!(new, code);
