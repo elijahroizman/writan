@@ -2066,7 +2066,7 @@ mod tests {
         for (i, text) in [(0usize, "first note"), (1, "second note")] {
             let v = &mut room.views[i];
             v.set_selection(Selection::caret(Pos::new(Path::top(i as u32), 3)));
-            assert!(v.insert_footnote(&mut host));
+            assert!(v.insert_note(&mut host, NoteKind::Footnote));
             v.insert_text(text);
         }
         room.sync();
@@ -2088,7 +2088,7 @@ mod tests {
         let b = bytes(&["one"]);
         let mut v = WordView::open(&b).unwrap();
         v.recovery_start();
-        assert!(v.insert_footnote(&mut host));
+        assert!(v.insert_note(&mut host, NoteKind::Footnote));
         v.insert_text("kept");
         let collab::JournalTake::Delta(delta) = v.recovery_take() else { panic!("a delta") };
         let mut back = WordView::open(&b).unwrap();
@@ -2148,7 +2148,7 @@ mod tests {
     fn recovery_starts_over_when_a_footnote_the_saved_file_lacks_comes_back() {
         let mut host = office_engine::measure::FixedMeasurer::default();
         let mut v = WordView::open(&bytes(&["one"])).unwrap();
-        assert!(v.insert_footnote(&mut host));
+        assert!(v.insert_note(&mut host, NoteKind::Footnote));
         v.insert_text("kept");
         v.exit_header_footer();
         v.backspace(false);
@@ -2166,7 +2166,7 @@ mod tests {
         let add = |v: &mut WordView, block: u32, text: &str| {
             let mut host = office_engine::measure::FixedMeasurer::default();
             caret(v, block, 3);
-            assert!(v.insert_footnote(&mut host));
+            assert!(v.insert_note(&mut host, NoteKind::Footnote));
             v.insert_text(text);
             v.exit_header_footer();
         };
