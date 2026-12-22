@@ -189,6 +189,8 @@ commands! {
         dx: f64,
         dy: f64,
     },
+    /// From the text of a box back to the box.
+    LeaveTextBox,
     PageSetup {
         width_twips: Option<i64>,
         height_twips: Option<i64>,
@@ -488,6 +490,10 @@ impl WordDoc {
             image: Option<(usize, f64, f64, f64, f64)>,
             #[serde(skip_serializing_if = "Option::is_none")]
             drawing: Option<office_word::view::DrawingBox>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            editing: Option<office_word::view::DrawingBox>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            turned: Option<(f64, f64, f64, f64, f64)>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             paragraph: &'a Vec<(usize, f64, f64, f64, f64)>,
             #[serde(rename = "marksKey", skip_serializing_if = "Option::is_none")]
@@ -502,6 +508,8 @@ impl WordDoc {
             rects: &ov.rects,
             image: ov.image,
             drawing: ov.drawing,
+            editing: ov.editing,
+            turned: ov.turned,
             paragraph: &ov.paragraph,
             marks_key,
         })
@@ -513,9 +521,9 @@ impl WordDoc {
         self.view.selected_drawing().map(|id| id.name())
     }
 
-    /// Whether a click at a point on a page selects a drawing.
+    /// Whether a click at a point on a page selects a drawing (1) or goes in a box's text (2).
     #[wasm_bindgen(js_name = overDrawing)]
-    pub fn over_drawing(&mut self, page: usize, x: f64, y: f64) -> bool {
+    pub fn over_drawing(&mut self, page: usize, x: f64, y: f64) -> u8 {
         let mut m = JsMeasurer(&self.host);
         self.view.over_drawing(&mut m, page, x, y)
     }
@@ -893,6 +901,7 @@ impl WordDoc {
             Cmd::Drag { page, x, y } => v.drag(&mut m, page, x, y),
             Cmd::PlaceDrawing { page, x, y, w, h } => v.place_drawing(&mut m, page, (x, y), (w, h)),
             Cmd::NudgeDrawing { dx, dy } => v.nudge_drawing(&mut m, dx, dy),
+            Cmd::LeaveTextBox => v.leave_box(true),
             Cmd::Move { to, extend } => v.move_caret(&mut m, to, extend),
             Cmd::SelectAll => v.select_all(),
             Cmd::InsertText { text } => v.insert_text(&text),

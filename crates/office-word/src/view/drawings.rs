@@ -24,6 +24,7 @@ use office_engine::style::TextStyle;
 use office_engine::{pos, text};
 use office_slides::view::{ShapeArt, ShapeText};
 
+use super::box_text::{TextArea, Turn};
 use super::drawing_edit::DrawingId;
 use super::extras::Extras;
 use super::floats::PageRoom;
@@ -526,6 +527,8 @@ pub(super) struct Shapes<'a> {
     pub fields: PageFields<'a>,
     /// How tall the shape drawn last is: one that fits its text can be taller than the file says.
     pub height: f64,
+    /// Where the text of the shapes drawn is, when that's asked for.
+    areas: Option<Vec<TextArea>>,
 }
 
 /// Every drawing in some blocks, at any depth.
@@ -580,7 +583,39 @@ fn placeholder(w: f64, h: f64) -> Vec<Item> {
     }]
 }
 
-impl Shapes<'_> {
+impl<'a> Shapes<'a> {
+    pub fn new(
+        doc: &'a Document,
+        extras: &'a Extras,
+        cache: &'a mut flow::Cache,
+        specs: &'a mut SpecCache,
+        boxes: &'a mut BoxCache,
+        page: usize,
+        fields: PageFields<'a>,
+    ) -> Self {
+        Shapes { doc, extras, cache, specs, boxes, page, fields, height: 0.0, areas: None }
+    }
+
+    /// Where the texts of the `nth` drawing in some markup are, with the drawing's top left at the origin.
+    pub fn areas(&mut self, ctx: &mut Ctx, part: &str, story: &[Block], xml: &Element, nth: usize) -> Vec<TextArea> {
+        self.areas = Some(Vec::new());
+        if let Some(d) = found(xml).get(nth) {
+            self.drawing(ctx, part, story, d, matches!(d, Cow::Borrowed(_)));
+        }
+        self.areas.take().unwrap_or_default()
+    }
+
+    /// Moves the texts found since there were `from` of them, along with the shapes they're in.
+    fn turn_areas(&mut self, from: usize, f: impl Fn(Turn) -> Turn) {
+        for a in self.areas.iter_mut().flat_map(|a| &mut a[from..]) {
+            a.turn = f(a.turn);
+        }
+    }
+
+    fn area_count(&self) -> usize {
+        self.areas.as_ref().map_or(0, Vec::len)
+    }
+
     /// Draws the drawing a run in `part` has in its text into `rect`. `kept` is as for `drawing`.
     pub fn inline(&mut self, ctx: &mut Ctx, part: &str, run: &Element, kept: bool, rect: display::Rect, out: &mut Vec<Item>) {
         if let Some(drawing) = inline(run) {
@@ -629,7 +664,9 @@ impl Shapes<'_> {
         let units = pair("chExt", "cx", "cy");
         let (sx, sy) = (scale(w, units.map(|u| u.0)), scale(h, units.map(|u| u.1)));
         let mut items = Vec::new();
+        let all = self.area_count();
         for child in el.elements() {
+            let from = self.area_count();
             let props = child.elements().find(|e| matches!(e.local.as_str(), "spPr" | "grpSpPr" | "xfrm"));
             let xfrm = props.and_then(|p| if p.local == "xfrm" { Some(p) } else { p.child(ns::A, "xfrm") }).map(Xfrm::parse);
             let Some(x) = xfrm else { continue };
@@ -646,10 +683,13 @@ impl Shapes<'_> {
             };
             let at = ((x.x.0 as f64 - ox) * sx, (x.y.0 as f64 - oy) * sy);
             self.height = h;
+            self.turn_areas(from, |t| t.moved(at.0, at.1));
             place(shown.unwrap_or_else(|| placeholder(cw, ch)), (display::r(at.0), display::r(at.1)), (cw, ch), &mut items);
         }
         let (rot, flips) = turned(props);
+        self.areas.iter_mut().flat_map(|a| &mut a[all..]).for_each(|a| a.over = None);
         if rot != 0.0 || flips != (false, false) {
+            self.turn_areas(all, |t| t.turned(rot, (w / 2.0, h / 2.0)));
             items = vec![group(items, w, h, rot, flips)];
         }
         items
@@ -700,6 +740,7 @@ impl Shapes<'_> {
         let props = find("bodyPr").unwrap_or(&empty);
         let settings = ShapeText::of(props);
         let vertical = settings.vertical != 0;
+        let before_text = self.area_count();
         let mut height = h;
         let mut text = Vec::new();
         let color = art.text_color;
@@ -736,19 +777,31 @@ impl Shapes<'_> {
             } else {
                 (0.0, f64::MAX)
             };
-            if props.child(ns::A, "spAutoFit").is_some() && !vertical && !linked && flow.height > inner_h + 1.0 {
+            let over = (props.child(ns::A, "spAutoFit").is_some() && !vertical && !linked).then_some(flow.height - inner_h);
+            if over.is_some_and(|o| o > 1.0) {
                 // A shape that fits its text, with fonts that aren't the ones it was fitted to.
                 height = h + flow.height - inner_h;
                 art = self.outline(ctx, part, shape, w, height)?;
                 self.height = height;
             }
-            let (_, inner_h) = room(art.text_rect);
+            let (inner_w, inner_h) = room(art.text_rect);
             let (l, t, ..) = art.text_rect;
             let spare = (inner_h - flow.height).max(0.0);
             let dy = [0.0, spare / 2.0, spare][settings.anchor as usize % 3];
             let (x, y) = (l + settings.insets[0] + edge, t + settings.insets[1] + edge + dy);
             // Lines that start below the shape don't show, as in Word.
             let bottom = rows.0 + inner_h + settings.insets[3] - dy;
+            if let Some(areas) = self.areas.as_mut().filter(|_| link.is_none()) {
+                let turn = Turn::NONE.moved(x, y - rows.0);
+                areas.push(TextArea {
+                    content: content.into_owned(),
+                    flow: flow.clone(),
+                    turn,
+                    rows: (rows.0, rows.1.min(bottom)),
+                    size: (inner_w, inner_h.max(1.0)),
+                    over,
+                });
+            }
             let mut objects = super::PageObjects { doc: self.doc, story: StoryId::Body, part: Some(part.into()), shapes: self };
             display::paint_flow(
                 ctx,
@@ -759,12 +812,13 @@ impl Shapes<'_> {
                 &mut display::Sink { objects: &mut objects, links: &|_, _| None, out: &mut text },
             );
         }
-        if vertical && !text.is_empty() {
+        if vertical && (!text.is_empty() || self.areas.is_some()) {
             let (tw, th) = (height, w);
             let Item::Group { items, w: gw, h: gh, rot, .. } = group(text, tw, th, settings.vertical as f64, (false, false)) else {
                 return None;
             };
             let (x, y) = (display::r((w - tw) / 2.0), display::r((height - th) / 2.0));
+            self.turn_areas(before_text, |t| t.turned(settings.vertical as f64, (tw / 2.0, th / 2.0)).moved(x, y));
             text = vec![Item::Group { x, y, w: gw, h: gh, rot, fh: false, fv: false, clip: false, id: None, items }];
         }
         // Flipping a shape leaves its text the right way round.
@@ -776,6 +830,7 @@ impl Shapes<'_> {
         let upright = matches!(props.attr("upright"), Some("1" | "true"));
         if !upright {
             items.append(&mut text);
+            self.turn_areas(before_text, |t| t.turned(rot, (w / 2.0, height / 2.0)));
         }
         let mut out = vec![group(items, w, height, rot, (false, false))];
         out.extend(text);
@@ -947,6 +1002,8 @@ pub(super) struct Drawn {
     pub picture: bool,
     /// Only what's drawn around its edge is there to click: a shape with no fill and no text.
     hollow: bool,
+    /// It has text, which a click goes into: the drawing itself is clicked at its edge.
+    boxed: bool,
     /// A straight line, from the top left or, if this says so, the bottom left.
     line: Option<bool>,
 }
@@ -955,12 +1012,27 @@ pub(super) struct Drawn {
 const NEAR: f64 = 5.0;
 
 impl Drawn {
+    /// Whether a point on it is near its edge.
+    pub fn at_edge(&self, x: f64, y: f64) -> bool {
+        let inner = |by: f64| (self.w - 2.0 * by, self.h - 2.0 * by);
+        // (A small box has a thinner one, so there's room for its text.)
+        let by = NEAR.min(self.w / 6.0).min(self.h / 6.0);
+        let (sin, cos) = (-self.rot).to_radians().sin_cos();
+        let (dx, dy) = (x - self.x - self.w / 2.0, y - self.y - self.h / 2.0);
+        let (x, y) = (dx * cos - dy * sin, dx * sin + dy * cos);
+        let (w, h) = inner(by);
+        x.abs() > w / 2.0 || y.abs() > h / 2.0
+    }
+
     /// Whether a point on the page is on it.
     pub fn has(&self, x: f64, y: f64) -> bool {
         let (sin, cos) = (-self.rot).to_radians().sin_cos();
         let (dx, dy) = (x - self.x - self.w / 2.0, y - self.y - self.h / 2.0);
         let (x, y) = (dx * cos - dy * sin + self.w / 2.0, dx * sin + dy * cos + self.h / 2.0);
         let within = |by: f64| (-by..=self.w + by).contains(&x) && (-by..=self.h + by).contains(&y);
+        if self.boxed {
+            return within(NEAR);
+        }
         match self.line {
             Some(up) => {
                 let y = if up { self.h - y } else { y };
@@ -982,6 +1054,12 @@ fn found(xml: &Element) -> Vec<Cow<'_, Element>> {
     let mut found = Vec::new();
     collect(xml, &mut found);
     found
+}
+
+/// The size of the `nth` drawing in some markup, in pixels.
+pub(super) fn size(xml: &Element, nth: usize) -> Option<(f64, f64)> {
+    let (w, h) = extent(found(xml).get(nth)?);
+    Some((emu_px(w), emu_px(h)))
 }
 
 pub(super) fn count(xml: &Element) -> usize {
@@ -1013,35 +1091,6 @@ pub(super) fn inline_look(run: &Element) -> (f64, bool) {
     let Some(shape) = content(&d) else { return (0.0, false) };
     let props = shape.elements().find(|e| matches!(e.local.as_str(), "spPr" | "grpSpPr"));
     (turned(props).0, shape.local == "pic")
-}
-
-/// Has a drawing whose anchor moves to another paragraph placed from the start of that, where it was
-/// placed from its own line or character.
-pub(super) fn place_from_paragraph(el: &mut Element) {
-    match el.local.as_str() {
-        "positionH" | "positionV" if el.in_ns(ns::WP) => {
-            let from = el.attr("relativeFrom").map(|f| {
-                if f == "line" {
-                    "paragraph"
-                } else if f == "character" {
-                    "column"
-                } else {
-                    f
-                }
-            });
-            if let Some(from) = from.map(str::to_string) {
-                el.set_attr("", "relativeFrom", from);
-            }
-        }
-        "txbxContent" | "graphic" => {}
-        _ => {
-            if let Some(style) = el.attr("style").filter(|s| s.contains("-relative:line") || s.contains("-relative:char")) {
-                let style = style.replace("-relative:line", "-relative:text").replace("-relative:char", "-relative:text");
-                el.set_attr("", "style", style);
-            }
-            el.elements_mut().for_each(place_from_paragraph);
-        }
-    }
 }
 
 /// Calls `f` with the raw markup in the text of some blocks, at any depth.
@@ -1111,6 +1160,17 @@ pub(super) fn story_part(doc: &Document, story: StoryId) -> Option<String> {
             };
             pkg.related(&main, kind).ok()?.into_iter().next().map(|(_, part)| part)
         }
+        StoryId::Box(_) => None,
+    }
+}
+
+/// The blocks of a story of the document's.
+pub(super) fn story_blocks(doc: &Document, story: StoryId) -> &[Block] {
+    match (story, &doc.body) {
+        (StoryId::Body, office_core::model::Body::Flow { blocks }) => blocks,
+        (StoryId::Story(i), _) => word(doc).and_then(|w| w.headers.get(i)).map_or(&[], |s| &s.blocks),
+        (StoryId::Note(i), _) => word(doc).and_then(|w| w.notes.get(i)).map_or(&[], |n| &n.blocks),
+        _ => &[],
     }
 }
 
@@ -1299,6 +1359,7 @@ impl<'a, 'b> Floating<'a, 'b> {
                 order,
                 picture: is("pic"),
                 hollow,
+                boxed: text && find("wordArt").is_none(),
                 line: straight.then_some(flips.0 != flips.1),
             });
             return;

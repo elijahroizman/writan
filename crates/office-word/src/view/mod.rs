@@ -4,6 +4,7 @@
 //! and pages, headers and footers, styles and lists, fields and page numbers.
 
 mod agents;
+mod box_text;
 mod collab;
 mod commands;
 mod comments;
@@ -60,6 +61,9 @@ pub enum StoryId {
     Story(usize),
     /// A footnote or endnote: its index in the layer's `notes`.
     Note(usize),
+    /// The text of a box: its place in the view's list of the ones opened (see [`box_text`]). A change to it
+    /// is one to the story it's in.
+    Box(u32),
 }
 
 /// One change, for undo.
@@ -319,6 +323,11 @@ pub struct WordView {
     pub(crate) style_index: style_ref::StyleRefs,
     /// The drawing selected last (see [`drawing_edit`]).
     pub(crate) picked: Option<DrawingId>,
+    /// The box whose text is being edited, and every one that was, which undo goes back to.
+    pub(crate) open: Option<box_text::OpenBox>,
+    pub(crate) box_places: Vec<box_text::BoxPlace>,
+    /// Where the open box's text was last found: its page, and where the text starts there.
+    last_area: Option<(usize, f64, f64)>,
     /// The click a drag carries on from.
     pub(crate) pressed: Option<pos::Press>,
     pub(crate) saved: u64,
@@ -818,6 +827,13 @@ pub struct Overlay {
     /// A selected drawing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drawing: Option<DrawingBox>,
+    /// The box whose text is being edited.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editing: Option<DrawingBox>,
+    /// Where that text is turned: its box if it weren't, and by how many degrees it is. The caret and the
+    /// selection are as if it weren't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turned: Option<(f64, f64, f64, f64, f64)>,
     /// Marked text: (page, x, y, width, height, set, id).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<(usize, f64, f64, f64, f64, String, String)>,
@@ -892,6 +908,9 @@ impl WordView {
             caret_near: None,
             style_index: Default::default(),
             picked: None,
+            open: None,
+            box_places: Vec::new(),
+            last_area: None,
             pressed: None,
             saved: 0,
             stale: true,
@@ -970,6 +989,7 @@ impl WordView {
             },
             StoryId::Story(i) => word(&self.doc).and_then(|w| w.headers.get(i)).map(|s| s.blocks.as_slice()).unwrap_or(&[]),
             StoryId::Note(i) => word(&self.doc).and_then(|w| w.notes.get(i)).map(|n| n.blocks.as_slice()).unwrap_or(&[]),
+            StoryId::Box(_) => self.box_blocks(),
         }
     }
 
@@ -992,6 +1012,7 @@ impl WordView {
                 self.pagination_cache.endnotes = None;
                 self.story_cache.invalidate_note(i);
             }
+            StoryId::Box(_) => {}
         }
         match story {
             StoryId::Body => match &mut self.doc.body {
@@ -1000,6 +1021,7 @@ impl WordView {
             },
             StoryId::Story(i) => &mut crate::word_mut(&mut self.doc).headers[i].blocks,
             StoryId::Note(i) => &mut crate::word_mut(&mut self.doc).notes[i].blocks,
+            StoryId::Box(_) => &mut self.open.as_mut().expect("the box being edited").blocks,
         }
     }
 
@@ -1038,6 +1060,7 @@ impl WordView {
         if !self.stale && !force {
             return;
         }
+        self.follow_box();
         self.stale = false;
         self.revision += 1;
         self.boxes.clear();
@@ -1821,7 +1844,7 @@ impl WordView {
         let WordView { doc, measure, styles, specs, extras, cache, boxes, .. } = self;
         for (slice, cached) in flows {
             let blocks = word(doc).and_then(|w| w.notes.get(slice.note)).map(|n| n.blocks.as_slice()).unwrap_or(&[]);
-            let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, page, fields, height: 0.0 };
+            let mut shapes = drawings::Shapes::new(doc, extras, cache, specs, boxes, page, fields);
             let mut objects = PageObjects { doc, story: StoryId::Note(slice.note), part: None, shapes: &mut shapes };
             let mut ctx = Ctx { host, measure, styles };
             display::paint_flow(
@@ -1871,7 +1894,7 @@ impl WordView {
             let shown = self.shown_on(page, Some(story));
             let fields = shown.fields();
             let WordView { doc, extras, cache, specs, boxes, measure, styles, .. } = &mut *self;
-            let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, page, fields, height: 0.0 };
+            let mut shapes = drawings::Shapes::new(doc, extras, cache, specs, boxes, page, fields);
             let mut ctx = Ctx { host, measure, styles };
             let blocks = word(doc).and_then(|w| w.headers.get(story)).map_or(&[][..], |s| &s.blocks);
             let mut floating = drawings::Floating::new(&mut shapes, &p, section, None, StoryId::Story(story));
@@ -1913,7 +1936,7 @@ impl WordView {
         };
         let links = |path: &Path, offset: u32| link_at(blocks, path, offset);
         let mut ctx = Ctx { host, measure, styles };
-        let mut shapes = drawings::Shapes { doc, extras, cache, specs, boxes, page, fields, height: 0.0 };
+        let mut shapes = drawings::Shapes::new(doc, extras, cache, specs, boxes, page, fields);
         let mut foreground = Vec::new();
         for part in p.parts() {
             let sf = &sections[part.section];
@@ -2188,6 +2211,9 @@ impl WordView {
     /// or the visible page window changes.
     pub fn overlay_core(&mut self, host: &mut dyn Measurer) -> Overlay {
         self.layout(host);
+        if self.editing_box() {
+            return self.box_overlay(host);
+        }
         if let Some(drawing) = self.selected_drawing_box(host) {
             return Overlay { drawing: Some(drawing), ..Overlay::default() };
         }
@@ -2472,25 +2498,7 @@ impl WordView {
         let WordView { doc, measure, styles, sel, .. } = self;
         let blocks: &[Block] = word(doc).and_then(|w| w.headers.get(story)).map(|s| s.blocks.as_slice()).unwrap_or(&[]);
         let mut ctx = Ctx { host, measure, styles };
-        let (from, to) = sel.ordered();
-        if !sel.is_collapsed() {
-            for path in pos::paras_between(blocks, &from.path, &to.path) {
-                let Some((pb, dx, dy)) = flow.find(&path) else { continue };
-                let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
-                let a = if path == from.path { from.offset } else { 0 };
-                let b = if path == to.path { to.offset } else { len };
-                for rect in display::selection_rects(&mut ctx, pb, ox + dx, oy + dy, a, b, path != to.path) {
-                    let (x, y, w, h) = flow.placed(&path, ox, oy, rect);
-                    out.rects.push((page, x, y, w, h));
-                }
-            }
-        }
-        if let Some((pb, dx, dy)) = flow.find(&sel.focus.path) {
-            let (x, y, h) = display::caret_rect(&mut ctx, pb, ox + dx, oy + dy, sel.focus.offset, false);
-            let (x, y, w, h) = flow.placed(&sel.focus.path, ox, oy, (x, y, 0.0, h));
-            out.caret_w = w;
-            out.caret = Some((page, x, y, h));
-        }
+        flow_overlay(&mut ctx, blocks, &flow, sel, page, (ox, oy), &mut out);
         out
     }
 
@@ -2572,6 +2580,7 @@ impl WordView {
                 let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
                 hit_flow(&mut ctx, &cached.flow, x - n.x, (y - n.y).clamp(n.slice.top, (n.slice.bottom - 0.01).max(n.slice.top)))
             }
+            StoryId::Box(_) => self.hit_box(host, (x, y)),
             StoryId::Story(story) => {
                 let flow = self.story_flow(host, story, page)?;
                 let (ox, oy) = self.story_origin(page, story, flow.height);
@@ -2602,6 +2611,29 @@ impl WordView {
         } else {
             None
         }
+    }
+}
+
+/// The caret and the selection in a flow drawn with its top left at (`ox`, `oy`) on a page.
+fn flow_overlay(ctx: &mut Ctx, blocks: &[Block], flow: &FlowLayout, sel: &Selection, page: usize, (ox, oy): (f64, f64), out: &mut Overlay) {
+    let (from, to) = sel.ordered();
+    if !sel.is_collapsed() {
+        for path in pos::paras_between(blocks, &from.path, &to.path) {
+            let Some((pb, dx, dy)) = flow.find(&path) else { continue };
+            let len = pos::para(blocks, &path).map(text::len).unwrap_or(0);
+            let a = if path == from.path { from.offset } else { 0 };
+            let b = if path == to.path { to.offset } else { len };
+            for rect in display::selection_rects(ctx, pb, ox + dx, oy + dy, a, b, path != to.path) {
+                let (x, y, w, h) = flow.placed(&path, ox, oy, rect);
+                out.rects.push((page, x, y, w, h));
+            }
+        }
+    }
+    if let Some((pb, dx, dy)) = flow.find(&sel.focus.path) {
+        let (x, y, h) = display::caret_rect(ctx, pb, ox + dx, oy + dy, sel.focus.offset, false);
+        let (x, y, w, h) = flow.placed(&sel.focus.path, ox, oy, (x, y, 0.0, h));
+        out.caret_w = w;
+        out.caret = Some((page, x, y, h));
     }
 }
 
@@ -2984,6 +3016,7 @@ impl Objects for PageObjects<'_, '_> {
                 Some(n) => &n.blocks,
                 None => return,
             },
+            StoryId::Box(_) => return,
         };
         let Some(p) = pos::para(blocks, para) else { return };
         if let Some(Inline::Raw { xml }) = p.content.get(inline as usize) {

@@ -4,7 +4,7 @@
 //! in the text is, with a note of it in [`WordView::picked`]. Without that note the same selection is
 //! text that happens to hold an anchor, and deleting it leaves the drawing: its anchor doesn't show.
 
-use office_core::model::{Block, Inline, Paragraph};
+use office_core::model::{Block, Inline, MediaData, Paragraph};
 use office_core::xml::{ns, Element, Node};
 use office_engine::edit::{self, Splice};
 use office_engine::flow::BlockBox;
@@ -12,6 +12,7 @@ use office_engine::measure::Measurer;
 use office_engine::pos::{self, Path, Pos, Selection};
 use office_engine::text;
 
+use super::box_text::BoxPlace;
 use super::drawings::{self, Drawn, Shapes};
 use super::{vml, StoryId, WordView};
 
@@ -44,11 +45,20 @@ pub struct DrawingKind {
     pub picture: bool,
 }
 
+/// What's under a point: see [`WordView::under`].
+enum Under {
+    Nothing,
+    Drawing(DrawingId),
+    Text(BoxPlace),
+    /// The text of the box that's being edited.
+    OpenText,
+}
+
 /// Where in some markup a drawing is: which child to take at each level. With where the version of it
 /// for older Words is, if there's one.
-struct Place {
-    at: Vec<usize>,
-    twin: Option<Vec<usize>>,
+pub(super) struct Place {
+    pub at: Vec<usize>,
+    pub twin: Option<Vec<usize>>,
 }
 
 /// Where the drawings are that [`drawings::collect`] finds, in the same order.
@@ -101,13 +111,13 @@ fn each_child(el: &Element, at: &mut Vec<usize>, out: &mut Vec<Place>) {
     }
 }
 
-fn places_in(xml: &Element) -> Vec<Place> {
+pub(super) fn places_in(xml: &Element) -> Vec<Place> {
     let mut out = Vec::new();
     places(xml, &mut Vec::new(), &mut out);
     out
 }
 
-fn at_mut<'a>(mut el: &'a mut Element, at: &[usize]) -> Option<&'a mut Element> {
+pub(super) fn at_mut<'a>(mut el: &'a mut Element, at: &[usize]) -> Option<&'a mut Element> {
     for &k in at {
         let Some(Node::Element(e)) = el.children.get_mut(k) else { return None };
         el = e;
@@ -265,7 +275,7 @@ impl WordView {
         let fields = shown.fields();
         let (which, WordView { doc, extras, cache, specs, boxes, measure, styles, sections, .. }) = (self.story, &mut *self);
         let mut ctx = office_engine::para::Ctx { host, measure, styles };
-        let mut shapes = Shapes { doc, extras, cache, specs, boxes, page, fields, height: 0.0 };
+        let mut shapes = Shapes::new(doc, extras, cache, specs, boxes, page, fields);
         let all = (f64::MIN, f64::MAX);
         let mut out = Vec::new();
         if let (Some((flow, at)), StoryId::Story(i)) = (story, which) {
@@ -307,9 +317,13 @@ impl WordView {
         (!self.on_text(host, page, x, y)).then(|| found.swap_remove(i))
     }
 
-    /// Whether a click at a point selects a drawing.
-    pub fn over_drawing(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
-        self.drawing_at(host, page, x, y).is_some()
+    /// Whether a click at a point selects a drawing (1), or is in a box's text (2).
+    pub fn over_drawing(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> u8 {
+        match self.under(host, page, x, y) {
+            Under::Nothing => 0,
+            Under::Drawing(_) => 1,
+            Under::Text(_) | Under::OpenText => 2,
+        }
     }
 
     /// Whether there's a line with text on it at a point, however far along it.
@@ -323,11 +337,47 @@ impl WordView {
         })
     }
 
-    /// Selects the drawing at a point, if a click there does.
+    /// Selects the drawing at a point, if a click there does. In a box's text it goes there instead, unless
+    /// that's where the caret is already: `false` leaves the click to the text.
     pub(super) fn click_drawing(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> bool {
-        let Some(d) = self.drawing_at(host, page, x, y) else { return false };
-        self.pick(d.id);
-        true
+        match self.under(host, page, x, y) {
+            Under::Nothing => {
+                self.leave_box(false);
+                false
+            }
+            Under::Text(place) => !self.enter_box(place),
+            Under::OpenText => false,
+            Under::Drawing(id) => {
+                self.leave_box(false);
+                self.pick(id);
+                true
+            }
+        }
+    }
+
+    /// What a click at a point is on.
+    fn under(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> Under {
+        if self.editing_box() && self.in_box(host, page, (x, y)) {
+            return Under::OpenText;
+        }
+        // (Looked for in the story the open box is in.)
+        let host_story = self.host_story();
+        let story = std::mem::replace(&mut self.story, host_story);
+        let found =
+            self.drawing_at(host, page, x, y).map(|d| (d.at_edge(x, y), d.id)).or_else(|| Some((false, self.object_at(host, page, x, y)?)));
+        self.story = story;
+        let Some((edge, id)) = found else { return Under::Nothing };
+        if let Some(place) = if edge { None } else { self.text_at(host, page, (x, y), &id) } {
+            return Under::Text(place);
+        }
+        Under::Drawing(id)
+    }
+
+    /// The drawing in the text at a point.
+    fn object_at(&mut self, host: &mut dyn Measurer, page: usize, x: f64, y: f64) -> Option<DrawingId> {
+        let at = self.image_at(host, page, x, y)?.anchor;
+        let (inline, xml) = raw_at(pos::para(self.blocks(self.story), &at.path)?, at.offset)?;
+        (drawings::count(xml) > 0).then_some(DrawingId { path: at.path.clone(), inline, nth: 0 })
     }
 
     fn drawn(&mut self, host: &mut dyn Measurer, id: &DrawingId) -> Option<(usize, Drawn)> {
@@ -372,6 +422,17 @@ impl WordView {
         }) {
             self.record(vec![s], None, kind);
         }
+    }
+
+    /// Makes a drawing taller or shorter.
+    pub(super) fn taller_drawing(&mut self, story: StoryId, id: &DrawingId, by: f64) -> Option<Splice> {
+        let root = self.blocks_mut(story);
+        edit::change_para(root, &id.path, |p| {
+            if let Some(Inline::Raw { xml }) = p.content.get_mut(id.inline) {
+                let size = drawings::size(xml, id.nth).map(|(w, h)| (w, (h + by).max(1.0)));
+                change_in(xml, id.nth, Change { size, ..Change::default() });
+            }
+        })
     }
 
     /// Moves the selected drawing to a place on a page and gives it a size, both before it's turned.
@@ -459,8 +520,7 @@ impl WordView {
             Some(Inline::Raw { xml }) => split_off(xml, id.nth),
             _ => None,
         };
-        let Some((rest, mut own)) = split else { return id };
-        drawings::place_from_paragraph(&mut own);
+        let Some((rest, own)) = split else { return id };
         let root = self.blocks_mut(self.story);
         let mut splices = Vec::new();
         splices.extend(edit::change_para(root, &id.path, |p| put_back(p, id.inline, rest)));
@@ -565,13 +625,18 @@ const PARTS: &str = "writanParts";
 /// One of them: its id, its type, what it's to (a part, or an address), and what that part had in it.
 type Related = (String, String, String, Option<u64>);
 
-fn each_relation(el: &mut Element, f: &mut dyn FnMut(&mut String)) {
+pub(super) fn each_relation(el: &mut Element, f: &mut dyn FnMut(&mut String)) {
     let of_relations = |a: &office_core::xml::Attr| a.ns.as_deref().is_some_and(|n| ns::same(n, ns::R));
     el.attrs.iter_mut().filter(|a| of_relations(a)).for_each(|a| f(&mut a.value));
     el.elements_mut().for_each(|e| each_relation(e, f));
 }
 
-fn sum(bytes: &[u8]) -> u64 {
+/// An id for a relationship that's the same in every copy of a shared document, and no other one's.
+pub(super) fn relation_id(r: &office_core::opc::rels::Relationship) -> String {
+    format!("rIdW{:x}", sum(format!("{} {}", r.rel_type, r.target).as_bytes()))
+}
+
+pub(super) fn sum(bytes: &[u8]) -> u64 {
     let mut h = office_engine::Fnv::default();
     std::hash::Hash::hash(bytes, &mut h);
     std::hash::Hasher::finish(&h)
@@ -580,7 +645,7 @@ fn sum(bytes: &[u8]) -> u64 {
 impl WordView {
     /// Notes on each copied drawing which parts it names: a header's relationships aren't the body's.
     pub(super) fn copy_parts(&self, blocks: &mut [Block]) {
-        let (Some(pkg), Some(part)) = (&self.doc.package, drawings::story_part(&self.doc, self.story)) else { return };
+        let (Some(pkg), Some(part)) = (&self.doc.package, drawings::story_part(&self.doc, self.host_story())) else { return };
         let Ok(rels) = pkg.rels_shared(&part) else { return };
         drawings::each_raw(blocks, &mut |xml| {
             let mut related: Vec<Related> = Vec::new();
@@ -599,8 +664,8 @@ impl WordView {
 
     /// Relates the story pasted into to the parts its drawings name. Markup from another document, whose
     /// parts aren't here, is left out: Word doesn't open a file that names a part it hasn't got.
-    pub(super) fn paste_parts(&mut self, blocks: &mut Vec<Block>) {
-        let Some(part) = drawings::story_part(&self.doc, self.story) else { return };
+    pub(super) fn paste_parts(&mut self, blocks: &mut [Block]) {
+        let Some(part) = drawings::story_part(&self.doc, self.host_story()) else { return };
         let mut wanted: Vec<office_core::opc::rels::Relationship> = Vec::new();
         let pkg = self.doc.package.as_ref();
         drawings::each_raw(blocks, &mut |xml| {
@@ -619,15 +684,12 @@ impl WordView {
                     o.rel_type == r.1 && to == r.2 && o.external == r.3.is_none()
                 };
                 *id = rels.iter().flat_map(|rels| rels.0.iter()).find(same).map(|o| o.id.clone()).unwrap_or_else(|| {
-                    // The same id in every copy of a shared document.
-                    let id = format!("rIdW{:x}", sum(format!("{} {}", r.1, r.2).as_bytes()));
                     let target = if r.3.is_some() { office_core::opc::names::relative(&part, &r.2) } else { r.2.clone() };
-                    wanted.push(office_core::opc::rels::Relationship {
-                        id: id.clone(),
-                        rel_type: r.1.clone(),
-                        target,
-                        external: r.3.is_none(),
-                    });
+                    let mut new =
+                        office_core::opc::rels::Relationship { id: String::new(), rel_type: r.1.clone(), target, external: r.3.is_none() };
+                    new.id = relation_id(&new);
+                    let id = new.id.clone();
+                    wanted.push(new);
                     id
                 });
             });
@@ -636,9 +698,7 @@ impl WordView {
             }
         });
         for r in wanted {
-            self.shared_extra(
-                serde_json::json!({ "relate": part, "id": r.id, "type": r.rel_type, "to": r.target, "external": r.external }),
-            );
+            self.share_relation(&part, &r);
             self.relate(&part, r);
         }
         fn emptied(blocks: &mut [Block]) {
@@ -653,6 +713,25 @@ impl WordView {
             }
         }
         emptied(blocks);
+    }
+
+    /// Tells the other copies of a shared document about a relationship made here, and which of the
+    /// pictures they're sent is the part it's to, for one put in.
+    pub(super) fn share_relation(&mut self, part: &str, r: &office_core::opc::rels::Relationship) {
+        let to = office_core::opc::names::resolve(part, &r.target);
+        let bytes = self.doc.package.as_ref().filter(|_| !r.external).and_then(|p| p.part(&to).ok());
+        let same = |m: &&office_core::model::Media| matches!((&m.data, bytes), (MediaData::Bytes(b), Some(p)) if **b == *p);
+        let media = self.doc.media.iter().find(same).map(|m| m.id.clone());
+        self.shared_extra(serde_json::json!({
+            "relate": part, "id": r.id, "type": r.rel_type, "to": r.target, "external": r.external, "media": media
+        }));
+    }
+
+    /// Adds a picture's part, unless it's there.
+    pub(super) fn put_part(&mut self, name: &str, bytes: &[u8], kind: &str) {
+        if let Some(pkg) = self.doc.package.as_mut().filter(|p| !p.has(name)) {
+            pkg.put(name, bytes.to_vec(), kind);
+        }
     }
 
     /// Adds a relationship from one of the document's parts, unless it's there.

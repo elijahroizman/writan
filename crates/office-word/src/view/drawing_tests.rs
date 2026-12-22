@@ -58,7 +58,7 @@ pub(super) fn at(h: (&str, i64), v: (&str, i64)) -> String {
 pub(super) const PICTURE: &str = r#"<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdPic"/></pic:blipFill></pic:pic></a:graphicData>"#;
 
 /// The pictures on a page, in the order they're drawn: x, y, width and height.
-fn pictures(items: &[Item]) -> Vec<(f64, f64, f64, f64)> {
+pub(super) fn pictures(items: &[Item]) -> Vec<(f64, f64, f64, f64)> {
     items
         .iter()
         .flat_map(|i| match i {

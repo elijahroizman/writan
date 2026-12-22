@@ -378,10 +378,12 @@ export function Pages({ engine, zoom, scroller }: Props) {
       return
     }
     // A drawing is clicked before the text or the header under it. Dragging moves it.
-    if (!e.shiftKey && engine.doc.overDrawing(at.page, at.x, at.y)) {
-      run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: false, count: e.detail }, false)
+    const over = engine.doc.overDrawing(at.page, at.x, at.y)
+    if (over && (!e.shiftKey || engine.state.textBox)) {
+      run({ cmd: 'click', page: at.page, x: at.x, y: at.y, extend: e.shiftKey && over === 2, count: e.detail }, false)
       const picked = engine.overlay.drawing
-      if (picked?.[6].floating) setDrawing({ grip: null, from: picked, startX: e.clientX, startY: e.clientY, page: picked[0], box: boxOf(picked), moved: false })
+      if (engine.state.textBox) drag.current = { page: at.page }
+      else if (picked?.[6].floating) setDrawing({ grip: null, from: picked, startX: e.clientX, startY: e.clientY, page: picked[0], box: boxOf(picked), moved: false })
       return
     }
     const area = engine.doc.headerFooterAt(at.page, at.y)
@@ -555,7 +557,7 @@ export function Pages({ engine, zoom, scroller }: Props) {
       const mount = mountRef.current
       if (!mount || engine.disposed) return
       const at = pagePoint(clientX, clientY)
-      mount.classList.toggle('over-drawing', engine.doc.overDrawing(at.page, at.x, at.y))
+      mount.classList.toggle('over-drawing', engine.doc.overDrawing(at.page, at.x, at.y) === 1)
     })
   }
   useEffect(() => () => cancelAnimationFrame(hover.current), [])
@@ -620,6 +622,10 @@ export function Pages({ engine, zoom, scroller }: Props) {
         run({ cmd: 'tab', shift: e.shiftKey })
         break
       case 'Escape':
+        if (engine.state.textBox) {
+          run({ cmd: 'leaveTextBox' })
+          break
+        }
         if (!engine.state.headerFooter && engine.state.note == null) return
         run({ cmd: 'exitHeaderFooter' })
         break
@@ -731,6 +737,8 @@ export function Pages({ engine, zoom, scroller }: Props) {
   const overlay = engine.overlay
   const place = (page: number, x: number, y: number, w: number, h: number) =>
     sizes[page] ? { left: pageX(page, x), top: tops[page] + y * zoom, width: w * zoom, height: h * zoom } : { display: 'none' }
+  const at4 = (b: readonly number[]) => [b[0], b[1], b[2], b[3]] as const
+  const inside = (b: readonly number[], x: number, y: number, w: number, h: number) => ({ left: (x - b[0]) * zoom, top: (y - b[1]) * zoom, width: w * zoom, height: h * zoom })
   // A caret is as wide as its CSS says; in turned text it lies across, that thick.
   const caretStyle = ([page, x, y, h]: readonly [number, number, number, number], w?: number) =>
     w ? { ...place(page, x, y, w, 0), height: 2, marginLeft: 0, marginTop: -1 } : { ...place(page, x, y, 0, h), width: undefined }
@@ -794,12 +802,22 @@ export function Pages({ engine, zoom, scroller }: Props) {
             selection band would reach above the picture by the line's spacing. */}
         {!overlay.image &&
           !overlay.drawing &&
+          !overlay.turned &&
           overlay.rects.map((r, k) => (r[0] >= winStart && r[0] <= winEnd ? <div key={k} className="wp-sel" style={place(r[0], r[1], r[2], r[3], r[4])} /> : null))}
+        {/* In a box with turned text, both are turned along with it. */}
+        {overlay.turned && overlay.caret && (
+          <div style={{ position: 'absolute', ...place(overlay.caret[0], ...at4(overlay.turned)), rotate: `${overlay.turned[4]}deg` }}>
+            {overlay.rects.map((r, k) => (
+              <div key={k} className="wp-sel" style={inside(overlay.turned!, r[1], r[2], r[3], r[4])} />
+            ))}
+            {!engine.state.hasSelection && <div ref={caretRef} className="wp-caret" style={{ ...inside(overlay.turned, overlay.caret[1], overlay.caret[2], 0, overlay.caret[3]), width: undefined }} />}
+          </div>
+        )}
         {remote.map(({ place: { peer }, o }) => o.rects.map((r, k) => <PeerSelection key={`${peer.client}:${k}`} peer={peer} style={place(r[0], r[1], r[2], r[3], r[4])} />))}
         {peerCarets.map(({ peers, moves, item: { at, w } }) => (
           <PeerCaret key={peers[0].client} peers={peers} moves={moves} style={caretStyle(at, w)} />
         ))}
-        {overlay.caret && !engine.state.hasSelection && !overlay.image && !overlay.drawing && (
+        {overlay.caret && !engine.state.hasSelection && !overlay.image && !overlay.drawing && !overlay.turned && (
           <div ref={caretRef} className="wp-caret" style={caretStyle(overlay.caret, overlay.caretW)} />
         )}
       </div>
@@ -809,6 +827,9 @@ export function Pages({ engine, zoom, scroller }: Props) {
             <div key={c} className={`wp-handle ${c}`} data-corner={c} />
           ))}
         </div>
+      )}
+      {overlay.editing && sizes[overlay.editing[0]] && (
+        <div className="wp-drawing-frame editing" style={{ ...place(overlay.editing[0], ...at4(overlay.editing.slice(1, 5) as number[])), rotate: `${overlay.editing[5]}deg` }} />
       )}
       {frame && sizes[frame.page] && (
         <div className="wp-drawing-frame" style={{ ...place(frame.page, frame.box.x, frame.box.y, frame.box.w, frame.box.h), rotate: `${frame.box.rot}deg` }}>

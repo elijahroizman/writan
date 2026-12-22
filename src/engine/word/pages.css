@@ -214,6 +214,10 @@
   z-index: 3;
 }
 
+.wp-drawing-frame.editing {
+  border-style: dashed;
+}
+
 .over-drawing {
   cursor: move;
 }

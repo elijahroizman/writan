@@ -3,7 +3,7 @@
 use office_core::xml::Element;
 use office_engine::measure::FixedMeasurer;
 
-use super::drawing_tests::{anchored, at, boxed, doc, drawn_text, para, shape, square, BOX, OVER, PICTURE};
+use super::drawing_tests::{anchored, at, boxed, doc, drawn_text, para, pictures, shape, square, BOX, OVER, PICTURE};
 use super::*;
 
 /// A document, laid out.
@@ -59,13 +59,9 @@ fn a_click_selects_a_drawing_and_delete_removes_it() {
         let (mut v, mut host) = open(&source, "<w:p/>");
         let was = body(&mut v);
         assert_eq!(click(&mut v, &mut host, 0, 300.0, 105.0), None, "text beside it");
-        let there = click(&mut v, &mut host, 0, 170.0, 225.0);
+        let there = click(&mut v, &mut host, 0, 121.0, 225.0);
         assert_eq!(there, Some((120.0, 200.0, 100.0, 50.0)));
         assert!(v.state().drawing && !v.state().has_selection);
-        // Nothing is typed over it.
-        v.insert_text("x");
-        v.enter();
-        assert_eq!(body(&mut v), was);
         for forward in [true, false] {
             if forward {
                 v.delete_forward(false);
@@ -95,7 +91,7 @@ fn deleting_a_drawing_is_tracked() {
         let was = body(&mut v);
         v.set_author("Me");
         v.set_tracking(true);
-        click(&mut v, &mut host, 0, 170.0, 225.0).unwrap();
+        click(&mut v, &mut host, 0, 121.0, 225.0).unwrap();
         v.delete_forward(false);
         let xml = body(&mut v);
         assert!(xml.contains("<w:del ") && xml.contains("<w:t>Boxed</w:t>") && !xml.contains("delText"), "{xml}");
@@ -118,7 +114,7 @@ fn deleting_a_drawing_is_tracked() {
         v.undo();
         assert_eq!(body(&mut v), was);
         // One that was put in here goes at once.
-        click(&mut v, &mut host, 0, 170.0, 225.0).unwrap();
+        click(&mut v, &mut host, 0, 121.0, 225.0).unwrap();
         let (text, json) = v.copy();
         v.paste(&text, Some(&json));
         assert_eq!((body(&mut v).matches("<wp:anchor").count(), v.revisions().len()), (2, 1));
@@ -146,7 +142,7 @@ fn a_drawing_moves_where_its_dropped() {
         let mut v = WordView::open(&doc(&(source + &lines), "<w:p/>")).unwrap();
         v.layout(&mut host);
         let was = body(&mut v);
-        let start = if what == "aligned" { (150.0, 125.0) } else { (170.0, 225.0) };
+        let start = if what == "aligned" { (101.0, 125.0) } else { (121.0, 225.0) };
         click(&mut v, &mut host, 0, start.0, start.1).unwrap_or_else(|| panic!("{what}"));
         // Down the page, up it, on the next one and back, and past the text.
         for (page, x, y) in [(0, 250.0, 420.0), (0, 130.0, 110.0), (1, 200.0, 300.0), (0, 20.0, 650.0), (0, 480.0, 20.0)] {
@@ -156,7 +152,7 @@ fn a_drawing_moves_where_its_dropped() {
             // The same when it's opened again, and Word's older markup says so too.
             let mut fresh = WordView::open(&v.save().unwrap()).unwrap();
             fresh.layout(&mut host);
-            assert_eq!(click(&mut fresh, &mut host, page, x + 50.0, y + 25.0), Some(at), "{what}, opened again");
+            assert_eq!(click(&mut fresh, &mut host, page, x + 1.0, y + 25.0), Some(at), "{what}, opened again");
             if what == "both" {
                 let xml = body(&mut v);
                 let old = &xml[xml.find("<mc:Fallback>").unwrap()..xml.find("</mc:Fallback>").unwrap()];
@@ -185,7 +181,7 @@ fn a_drawing_is_sized_in_all_its_markup() {
     let source = both(&anchored(OVER, &at(("column", 20), ("paragraph", 100)), (100, 50), &sized)) + &para("next");
     let (mut v, mut host) = open(&source, "<w:p/>");
     let was = body(&mut v);
-    click(&mut v, &mut host, 0, 170.0, 225.0).unwrap();
+    click(&mut v, &mut host, 0, 121.0, 225.0).unwrap();
     // From its top left corner: the other corner stays.
     v.place_drawing(&mut host, 0, (110.0, 190.0), (110.0, 60.0));
     assert_eq!(frame(&mut v, &mut host), Some((0, (110.0, 190.0, 110.0, 60.0))));
@@ -218,7 +214,7 @@ fn cutting_and_copying_a_drawing_takes_it_along() {
     let picture = anchored(OVER, &at(("column", 20), ("paragraph", 100)), (100, 50), PICTURE)
         .replace("<wp:wrapNone/>", r#"<wp:wrapNone/><wp:docPr id="7" name="Picture 7"/>"#);
     let (mut v, mut host) = open(&(picture + &para("next") + &para("last")), &para("Header"));
-    click(&mut v, &mut host, 0, 170.0, 225.0).unwrap();
+    click(&mut v, &mut host, 0, 121.0, 225.0).unwrap();
     let (text, json) = v.copy();
     // A copy pasted beside it is next to it, and selected.
     v.paste(&text, Some(&json));
@@ -290,6 +286,11 @@ fn a_header_drawing_is_edited_with_the_header() {
     v.place_drawing(&mut host, 0, (300.0, 20.0), (60.0, 30.0));
     let (_, now) = frame(&mut v, &mut host).unwrap();
     assert!((now.0 - 300.0).abs() < 0.6 && (now.1 - 20.0).abs() < 0.6, "{there:?} {now:?}");
+    // Nothing is typed over it.
+    let was = saved(&mut v, "word/header1.xml");
+    v.insert_text("x");
+    v.enter();
+    assert_eq!(saved(&mut v, "word/header1.xml"), was);
     v.delete_forward(false);
     assert!(!saved(&mut v, "word/header1.xml").contains("anchor"));
     v.undo();
@@ -305,11 +306,11 @@ fn one_drawing_of_several_in_a_run_goes_alone() {
         let (mut v, mut host) = open(&source, "<w:p/>");
         v.set_author("Me");
         v.set_tracking(track);
-        assert_eq!(click(&mut v, &mut host, 0, 350.0, 225.0), Some((300.0, 200.0, 100.0, 50.0)));
+        assert_eq!(click(&mut v, &mut host, 0, 301.0, 225.0), Some((300.0, 200.0, 100.0, 50.0)));
         v.place_drawing(&mut host, 0, (300.0, 260.0), (100.0, 50.0));
         assert_eq!(frame(&mut v, &mut host).unwrap().1 .1, 260.0);
         v.undo();
-        click(&mut v, &mut host, 0, 170.0, 225.0).unwrap();
+        click(&mut v, &mut host, 0, 121.0, 225.0).unwrap();
         v.delete_forward(false);
         let left: Vec<String> = drawn_text(&v.paint(&mut host, 0).items, (0.0, 0.0)).into_iter().map(|t| t.2).collect();
         assert!(left.contains(&"Other".into()) && left.contains(&"Boxed".into()) == track, "{left:?}");
@@ -337,6 +338,7 @@ fn random_documents_keep_their_drawings_as_theyre_moved_and_edited() {
         let mut v = WordView::open(&bytes).unwrap();
         v.layout(&mut host);
         let mut want = anchors(&mut v);
+        let was = body(&mut v);
         for step in 0..8 {
             let tag = format!("seed {seed}, {more}, step {step}");
             let page = next(v.page_count() as u32) as usize;
@@ -358,7 +360,31 @@ fn random_documents_keep_their_drawings_as_theyre_moved_and_edited() {
                     v.paste(&text, Some(&json));
                     v.end_group();
                 }
-                3 => v.insert_text("more words in it "),
+                // In a box, and out of it again.
+                3 => {
+                    let text: Vec<_> = drawn_text(&v.paint(&mut host, page).items, (0.0, 0.0));
+                    let boxed: Vec<_> = text.iter().filter(|t| t.2.starts_with('b') && t.2.ends_with('z')).collect();
+                    if let Some(t) = boxed.get(next(3) as usize) {
+                        click(&mut v, &mut host, page, t.0 + 4.0, t.1 - 3.0);
+                    }
+                    let inside = v.state().text_box;
+                    let was = body(&mut v);
+                    v.insert_text("more words in it ");
+                    if next(2) == 0 {
+                        v.enter();
+                        v.backspace(false);
+                    }
+                    if inside {
+                        v.set_tracking(next(2) == 0);
+                        v.insert_text("tracked");
+                        v.set_tracking(false);
+                        assert_eq!(
+                            body(&mut v).matches("more words in it ").count(),
+                            was.matches("more words in it ").count() + 1,
+                            "{tag}"
+                        );
+                    }
+                }
                 4 if picked.is_none() => v.backspace(true),
                 _ if picked.is_some() => {
                     let to = next(v.page_count() as u32) as usize;
@@ -376,5 +402,329 @@ fn random_documents_keep_their_drawings_as_theyre_moved_and_edited() {
             assert!(edited == shown(&mut v, &mut host), "{tag}: an edit lays out differently from opening");
         }
         let _ = paras;
+        while v.undo() {}
+        assert!(body(&mut v) == was, "seed {seed}, {more}: undone, it isn't as it was");
     });
+}
+
+/// Where a word is drawn on a page: its left and its baseline.
+fn at_text(v: &mut WordView, host: &mut FixedMeasurer, page: usize, word: &str) -> (f64, f64) {
+    let text = drawn_text(&v.paint(host, page).items, (0.0, 0.0));
+    text.iter().find(|t| t.2.contains(word)).map(|t| (t.0, t.1)).unwrap_or_else(|| panic!("{word}: {text:?}"))
+}
+
+/// Clicks just after the start of a word.
+fn click_text(v: &mut WordView, host: &mut FixedMeasurer, word: &str) {
+    let (x, y) = at_text(v, host, 0, word);
+    assert_eq!(click(v, host, 0, x + 1.0, y - 3.0), None);
+    assert!(v.state().text_box, "in the box");
+}
+
+#[test]
+fn the_text_in_a_box_is_edited_in_place() {
+    for source in [text_box(20, 100), both(&text_box(20, 100)), format!("<w:p><w:r>{OLD}</w:r></w:p>")] {
+        let (mut v, mut host) = open(&(source + &para("next")), "<w:p/>");
+        let was = body(&mut v);
+        let versions = was.matches("Boxed").count();
+        let (x, y) = at_text(&mut v, &mut host, 0, "Boxed");
+        assert_eq!(v.over_drawing(&mut host, 0, x + 6.0, y - 3.0), 2);
+        assert_eq!(click(&mut v, &mut host, 0, x + 6.0, y - 3.0), None);
+        assert!(v.state().text_box && !v.state().drawing);
+        assert_eq!(v.selection().focus, Pos::new(Path::top(0), 1));
+        let shown = v.overlay_core(&mut host);
+        let (page, cx, cy, h) = shown.caret.unwrap();
+        assert!(page == 0 && cx > x + 1.0 && cx < x + 12.0 && cy < y && cy + h > y, "{shown:?} {x} {y}");
+        assert_eq!(shown.editing.map(|b| (b.1, b.2, b.3, b.4)), Some((120.0, 200.0, 100.0, 50.0)));
+        for c in ["u", "n"] {
+            v.insert_text(c);
+        }
+        let now = body(&mut v);
+        assert_eq!(now.matches("Bunoxed").count(), versions, "in every version: {now}");
+        // It lays out as opening it does.
+        let typed = v.paint(&mut host, 0).items;
+        let mut fresh = WordView::open(&v.save().unwrap()).unwrap();
+        assert!(typed == fresh.paint(&mut host, 0).items);
+        // Another paragraph, bold, and one undo for each.
+        v.enter();
+        v.toggle(Toggle::Bold);
+        v.insert_text("new");
+        assert_eq!(v.current_blocks().len(), 2);
+        assert_eq!(v.selection().focus, Pos::new(Path::top(1), 3));
+        assert!(body(&mut v).contains("<w:b/>"));
+        v.undo();
+        v.undo();
+        assert_eq!((v.current_blocks().len(), v.state().text_box), (1, true));
+        v.undo();
+        assert_eq!(body(&mut v), was);
+        assert!(v.state().text_box && v.selection().focus.offset == 1, "the caret is back in it");
+        v.redo();
+        assert!(body(&mut v).contains("Bunoxed"));
+        // Deleting all of it leaves a box to type in. A click beside it goes back to the text.
+        v.select_all();
+        v.backspace(false);
+        assert!(!body(&mut v).contains("oxed"));
+        v.insert_text("again");
+        assert_eq!(body(&mut v).matches("again").count(), versions);
+        assert_eq!(click(&mut v, &mut host, 0, 105.0, 118.0), None);
+        assert!(!v.state().text_box && v.story() == StoryId::Body);
+        // Typing on a selected box goes at its end, and leaving it selects it again.
+        assert!(click(&mut v, &mut host, 0, 121.0, 225.0).is_some());
+        v.insert_text("!");
+        assert!(v.state().text_box && body(&mut v).contains("again!"));
+        v.leave_box(true);
+        assert!(frame(&mut v, &mut host).is_some());
+    }
+}
+
+#[test]
+fn text_in_a_box_keeps_its_links_pictures_and_tables() {
+    let picture = r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="190500" cy="190500"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdPic"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let table =
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="1200"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let content = format!("{}{picture}{table}{}", para("top"), para("end"));
+    let source = anchored(OVER, &at(("column", 20), ("paragraph", 100)), (200, 200), &shape(BOX, &boxed(&content), ""));
+    let (mut v, mut host) = open(&(source + &para("next")), "<w:p/>");
+    let drawn = |v: &mut WordView, host: &mut FixedMeasurer| pictures(&v.paint(host, 0).items).len();
+    assert_eq!(drawn(&mut v, &mut host), 1);
+    click_text(&mut v, &mut host, "cell");
+    assert_eq!(v.selection().focus, Pos::new(Path(vec![2, 0, 0, 0]), 0));
+    v.insert_text("my ");
+    v.table_op(TableOp::InsertRow { below: true });
+    let xml = body(&mut v);
+    assert!(xml.contains("my cell") && xml.matches("<w:tr").count() == 2 && xml.contains("r:embed"), "{xml}");
+    assert_eq!(drawn(&mut v, &mut host), 1);
+    // A picture put in is saved with the document, and goes with undo.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 3)));
+    v.insert_image(vec![5, 6, 7], "image/png", 20.0, 20.0);
+    v.insert_text("after");
+    assert_eq!(drawn(&mut v, &mut host), 2);
+    let pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let images = pkg.related("word/document.xml", office_core::opc::rels::kind::IMAGE).unwrap();
+    assert_eq!(images.iter().filter(|(_, part)| pkg.has(part)).count(), 2);
+    v.undo();
+    v.undo();
+    assert_eq!(drawn(&mut v, &mut host), 1);
+}
+
+#[test]
+fn changes_to_the_text_in_a_box_are_tracked() {
+    use crate::RevisionKind::{Deletion, Insertion};
+    for source in [text_box(20, 100), both(&text_box(20, 100))] {
+        let (mut v, mut host) = open(&(source + &para("next")), "<w:p/>");
+        let was = body(&mut v);
+        let shown = |v: &mut WordView, host: &mut FixedMeasurer| {
+            let text = drawn_text(&v.paint(host, 0).items, (0.0, 0.0));
+            text.into_iter().filter(|t| t.0 > 115.0 && t.0 < 220.0 && t.1 > 200.0).map(|t| t.2).collect::<String>()
+        };
+        v.set_author("Me");
+        v.set_tracking(true);
+        click_text(&mut v, &mut host, "Boxed");
+        v.insert_text("New ");
+        v.set_selection(Selection { anchor: Pos::new(Path::top(0), 4), focus: Pos::new(Path::top(0), 7) });
+        v.delete_forward(false);
+        let xml = body(&mut v);
+        assert!(xml.contains("<w:ins ") && xml.contains(">Box</w:delText>"), "{xml}");
+        let found: Vec<(crate::RevisionKind, String)> = v.revisions().into_iter().map(|r| (r.kind, r.text)).collect();
+        assert_eq!(found, [(Insertion, "New ".into()), (Deletion, "Box".into())]);
+        // One at a time, and all of them, either way.
+        assert_eq!(v.resolve_revision(1, true), 1);
+        let xml = body(&mut v);
+        assert!(!xml.contains("delText") && xml.contains("<w:ins ") && xml.contains("ed</w:t>"), "{xml}");
+        v.undo();
+        assert_eq!(v.resolve_revisions(false), 2);
+        let xml = body(&mut v);
+        assert_eq!(xml.matches("txbxContent").count(), was.matches("txbxContent").count(), "{xml}");
+        assert_eq!((v.revisions().len(), shown(&mut v, &mut host)), (0, "Boxed".into()));
+        v.undo();
+        assert_eq!(v.resolve_revisions(true), 2);
+        assert_eq!((v.revisions().len(), shown(&mut v, &mut host)), (0, "New ed".into()));
+    }
+}
+
+#[test]
+fn a_box_that_fits_its_text_grows_and_shrinks_with_it() {
+    let fits = shape(&format!(r#"<a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="285750"/></a:xfrm>{BOX}"#), &boxed(&para("one")), "")
+        .replace("<wps:bodyPr />", "<wps:bodyPr><a:spAutoFit/></wps:bodyPr>");
+    assert!(fits.contains("spAutoFit"));
+    let source = square(anchored(OVER, &at(("column", 0), ("paragraph", 0)), (100, 30), &fits)) + &para(&"word ".repeat(60));
+    let (mut v, mut host) = open(&source, "<w:p/>");
+    let was = body(&mut v);
+    let height = |v: &mut WordView, host: &mut FixedMeasurer| v.overlay_core(host).editing.unwrap().4;
+    click_text(&mut v, &mut host, "one");
+    let first = height(&mut v, &mut host);
+    assert_eq!(body(&mut v), was, "clicking in it changes nothing");
+    v.insert_text("a\nb\nc\nd ");
+    let grown = height(&mut v, &mut host);
+    assert!(grown > first + 30.0, "{first} {grown}");
+    // The text around it makes room, now and when it's opened.
+    let text = drawn_text(&v.paint(&mut host, 0).items, (0.0, 0.0));
+    let beside: Vec<_> = text.iter().filter(|t| t.2.contains("word") && t.1 < 100.0 + grown).collect();
+    assert!(!beside.is_empty() && beside.iter().all(|t| t.0 >= 200.0), "{beside:?}");
+    let mut fresh = WordView::open(&v.save().unwrap()).unwrap();
+    assert!(v.paint(&mut host, 0).items == fresh.paint(&mut host, 0).items);
+    v.undo();
+    assert_eq!(body(&mut v), was, "with the text, in one step");
+}
+
+#[test]
+fn a_box_in_a_header_or_a_group_is_edited_where_it_shows() {
+    // In a header, and still editing that.
+    let (mut v, mut host) = open(&para("Body"), &(text_box(200, 0) + &para("Header")));
+    v.edit_header_footer(0, StoryKind::Header);
+    click_text(&mut v, &mut host, "Boxed");
+    v.insert_text("Not ");
+    assert!(saved(&mut v, "word/header1.xml").contains("Not Boxed"));
+    assert_eq!(v.editing_header_footer(), Some(StoryKind::Header));
+    v.exit_header_footer();
+    assert_eq!(v.story(), StoryId::Body);
+
+    // The second box of a group.
+    let inner = |x: i64, text: &str| {
+        format!(
+            r#"<wps:wsp><wps:spPr><a:xfrm><a:off x="{x}" y="0"/><a:ext cx="1000" cy="1000"/></a:xfrm><a:prstGeom prst="rect"/></wps:spPr>{}<wps:bodyPr lIns="0" tIns="0"/></wps:wsp>"#,
+            boxed(&para(text))
+        )
+    };
+    let group = format!(
+        r#"<a:graphicData><wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1" cy="1"/><a:chOff x="0" y="0"/><a:chExt cx="2000" cy="1000"/></a:xfrm></wpg:grpSpPr>{}{}</wpg:wgp></a:graphicData>"#,
+        inner(0, "Left"),
+        inner(1000, "Right")
+    );
+    let (mut v, mut host) = open(&(anchored(OVER, &at(("page", 100), ("page", 300)), (200, 100), &group) + &para("Body")), "<w:p/>");
+    click_text(&mut v, &mut host, "Right");
+    v.insert_text("The ");
+    let xml = body(&mut v);
+    assert!(xml.contains("The Right") && xml.contains(">Left<"), "{xml}");
+
+    // One in the text, like a picture.
+    let inline = anchored("", "", (100, 50), &shape(BOX, &boxed(&para("Inline")), "")).replace("wp:anchor", "wp:inline");
+    let (mut v, mut host) = open(&(inline + &para("Body")), "<w:p/>");
+    click_text(&mut v, &mut host, "Inline");
+    v.insert_text("In ");
+    assert!(body(&mut v).contains("In Inline"));
+}
+
+#[test]
+fn turned_text_in_a_box_is_edited_where_it_shows() {
+    let turned = shape(&format!(r#"<a:xfrm rot="5400000"/>{BOX}"#), &boxed(&para("Turned")), "");
+    let up = shape(BOX, &boxed(&para("Turned")), r#"vert="vert270""#);
+    for (graphic, degrees) in [(turned, 90.0), (up, -90.0)] {
+        let (mut v, mut host) = open(&(anchored(OVER, &at(("page", 100), ("page", 300)), (200, 100), &graphic) + &para("Body")), "<w:p/>");
+        // The point where a click goes after the third letter.
+        let points = (100..300).step_by(3).flat_map(|x| (240..460).step_by(3).map(move |y| (f64::from(x), f64::from(y))));
+        let mut hit = None;
+        for (x, y) in points {
+            if hit.is_none() && v.over_drawing(&mut host, 0, x, y) == 2 {
+                click(&mut v, &mut host, 0, x, y);
+                hit = (v.selection().focus.offset == 3).then_some((x, y));
+                v.leave_box(false);
+            }
+        }
+        let (x, y) = hit.unwrap_or_else(|| panic!("{degrees}"));
+        click(&mut v, &mut host, 0, x, y);
+        let shown = v.overlay_core(&mut host);
+        let (_, cx, cy, h) = shown.caret.unwrap();
+        let (bx, by, bw, bh, rot) = shown.turned.unwrap();
+        assert!((rot - degrees).abs() < 0.01, "{rot}");
+        // Turned around the middle of the text, the caret is at the letter clicked, along the line.
+        let (sin, cos) = f64::to_radians(rot).sin_cos();
+        let (dx, dy) = (cx - bx - bw / 2.0, cy + h / 2.0 - by - bh / 2.0);
+        let on_page = (bx + bw / 2.0 + dx * cos - dy * sin, by + bh / 2.0 + dx * sin + dy * cos);
+        assert!((on_page.1 - y).abs() < 4.0, "{degrees}: clicked {x} {y}, the caret is at {on_page:?}");
+        v.insert_text("x");
+        assert!(body(&mut v).contains("Turxned"));
+    }
+}
+
+/// Two copies of a shared document, and the relay between them.
+fn share(body: &str, header: &str) -> office_engine::collab::TestRoom<WordView> {
+    let bytes = doc(body, header);
+    let mut views: Vec<WordView> = (0..2).map(|_| WordView::open(&bytes).unwrap()).collect();
+    views.iter_mut().for_each(|v| v.layout(&mut FixedMeasurer::default()));
+    office_engine::collab::TestRoom::from_views(views)
+}
+
+#[test]
+fn a_box_is_edited_and_moved_together() {
+    let picture = anchored(OVER, &at(("column", 250), ("paragraph", 100)), (60, 50), PICTURE);
+    let source = para("First") + &both(&text_box(20, 100)) + &picture + &para("Last");
+    let mut room = share(&source, &para("Header"));
+    let mut host = FixedMeasurer::default();
+    click_text(&mut room.views[0], &mut host, "Boxed");
+    room.views[0].insert_text("My ");
+    room.sync();
+    assert!(body(&mut room.views[1]).contains("My Boxed"));
+    // Someone adds paragraphs above it and changes its paragraph: the caret stays in the box.
+    room.views[1].set_selection(Selection::caret(Pos::new(Path::top(0), 5)));
+    room.views[1].enter();
+    room.views[1].insert_text("above");
+    room.views[1].set_selection(Selection::caret(Pos::new(Path::top(2), 0)));
+    room.views[1].insert_text("beside ");
+    room.sync();
+    assert!(room.views[0].state().text_box);
+    room.views[0].insert_text("own ");
+    room.sync();
+    let xml = body(&mut room.views[0]);
+    assert!(xml.matches("My own Boxed").count() == 2 && xml.contains("beside "), "{xml}");
+    assert_eq!(body(&mut room.views[1]), xml);
+    // Someone deletes the box: its text can't be typed in any more.
+    room.views[1].layout(&mut host);
+    let (page, x, y) = (0..1)
+        .find_map(|p| {
+            let text = drawn_text(&room.views[1].paint(&mut host, p).items, (0.0, 0.0));
+            text.iter().find(|t| t.2.contains("Boxed")).map(|t| (p, t.0 - 10.0, t.1))
+        })
+        .unwrap();
+    click(&mut room.views[1], &mut host, page, x, y).unwrap();
+    room.views[1].delete_forward(false);
+    room.sync();
+    room.views[0].layout(&mut host);
+    assert_eq!(room.views[0].story(), StoryId::Body);
+    assert!(!body(&mut room.views[0]).contains("txbxContent"));
+    room.views[1].undo();
+    room.sync();
+    assert_eq!(body(&mut room.views[0]).matches("My own Boxed").count(), 2);
+
+    // A picture pasted into the header shows in both, though only one of them pasted it.
+    let (x, y, ..) = pictures(&room.views[0].paint(&mut host, 0).items).into_iter().find(|p| p.2 == 60.0).unwrap();
+    click(&mut room.views[0], &mut host, 0, x + 5.0, y + 5.0).unwrap();
+    let (text, json) = room.views[0].copy();
+    room.views[0].edit_header_footer(0, StoryKind::Header);
+    room.views[0].paste(&text, Some(&json));
+    room.sync();
+    for v in &mut room.views {
+        assert_eq!(pictures(&v.paint(&mut host, 0).items).len(), 2);
+    }
+    assert_eq!(saved(&mut room.views[0], "word/header1.xml"), saved(&mut room.views[1], "word/header1.xml"));
+    // Two people put a picture in boxes at once: each keeps the one it is.
+    room.views[0].exit_header_footer();
+    for (i, byte) in [(0, 11), (1, 22)] {
+        click_text(&mut room.views[i], &mut host, "Boxed");
+        room.views[i].insert_image(vec![byte], "image/png", 10.0, 10.0);
+        room.sync();
+    }
+    let parts: Vec<Vec<Vec<u8>>> = (0..2)
+        .map(|i| {
+            let pkg = office_core::opc::Package::read(&room.views[i].save().unwrap()).unwrap();
+            let xml = pkg.xml("word/document.xml").unwrap();
+            let content = xml.root.descendant(ns::W, "txbxContent").unwrap().clone();
+            let mut found = Vec::new();
+            super::drawing_edit::each_relation(&mut content.clone(), &mut |id| {
+                let part = pkg.target("word/document.xml", pkg.rels("word/document.xml").unwrap().get(id).unwrap()).unwrap();
+                found.push(pkg.part(&part).unwrap().to_vec());
+            });
+            found.sort();
+            found
+        })
+        .collect();
+    assert_eq!(parts[0], [[11], [22]]);
+    assert_eq!(parts[0], parts[1]);
+    // Moved by one and typed in by the other at once: both count, or neither's is half there.
+    room.views[0].leave_box(false);
+    click_text(&mut room.views[1], &mut host, "Boxed");
+    room.views[1].insert_text("z");
+    room.views[0].set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    room.views[0].insert_text("top ");
+    room.sync();
+    assert_eq!(body(&mut room.views[0]), body(&mut room.views[1]));
 }
