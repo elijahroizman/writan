@@ -700,6 +700,7 @@ fn para_spec(
         beside: None,
         floats: false,
         around: Vec::new(),
+        rubies: Vec::new(),
     }
 }
 

@@ -657,10 +657,11 @@ impl BlockBox {
     }
 
     /// Bottom y of this block within its flow (excluding trailing spacing).
+    /// A table that floats ends just past its anchor, to be on the page that starts there.
     pub fn bottom_y(&self) -> f64 {
         match self {
             BlockBox::Para(p) => p.y + p.layout.height,
-            BlockBox::Table(t) => t.anchor.unwrap_or(t.y + t.height),
+            BlockBox::Table(t) => t.anchor.map_or(t.y + t.height, |at| at + 0.1),
             BlockBox::Preview { y, flow, .. } => *y + flow.height,
             BlockBox::Empty { y, .. } => *y,
         }
@@ -670,7 +671,7 @@ impl BlockBox {
     pub fn hit_bottom(&self) -> f64 {
         match self {
             BlockBox::Para(p) => p.y + p.layout.height + p.spec.space_after,
-            BlockBox::Table(t) => t.anchor.unwrap_or(t.y + t.height),
+            BlockBox::Table(t) => t.anchor.map_or(t.y + t.height, |at| at + 0.1),
             BlockBox::Preview { y, flow, .. } => *y + flow.height,
             BlockBox::Empty { y, .. } => *y,
         }

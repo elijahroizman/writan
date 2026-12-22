@@ -18,7 +18,11 @@ use office_engine::style::TextStyle;
 use office_engine::{text, FxHashMap};
 
 use super::extras::{Border, Borders, Extras, ParaExtras, RunExtras, TableLookStyle};
+use super::style_ref;
 use crate::{list_of, word, StyleKind};
+
+/// What [`RunExtras`] reads from a run's own `w:rPr`.
+const RUN_EXTRAS: [&str; 6] = ["shd", "bdr", "spacing", "position", "w", "outline"];
 
 pub fn emu_px(e: Emu) -> f64 {
     e.0 as f64 / 9525.0
@@ -45,11 +49,17 @@ pub fn paint_color(theme: Option<&Theme>, c: &Color) -> Rgba {
 
 /// What a field shows while the view lays out a page: its page number and the page count.
 #[derive(Copy, Clone, Debug, Default)]
-pub struct PageFields {
+pub struct PageFields<'a> {
     pub page: u32,
     pub pages: u32,
+    /// How many of them are the section's.
+    pub section_pages: u32,
     /// Word's name for how the section writes its page numbers.
     pub format: &'static str,
+    /// What goes before the page's number (see `WordView::chapter`).
+    pub chapter: &'a str,
+    /// What each `STYLEREF` comes to, by its instruction.
+    pub styles: &'a [(String, String)],
 }
 
 pub struct WordResolver<'a> {
@@ -61,7 +71,7 @@ pub struct WordResolver<'a> {
     pub labels: &'a HashMap<Path, String>,
     /// A preview's layout paths are local; its list labels are still keyed within the story.
     pub label_prefix: &'a [u32],
-    pub fields: Option<PageFields>,
+    pub fields: Option<PageFields<'a>>,
     /// The note being laid out, by id: its own reference mark (`w:footnoteRef`) shows its number.
     pub note: Option<(&'a str, crate::NoteKind)>,
     /// The section's line grid, in pixels.
@@ -168,15 +178,53 @@ impl<'a> WordResolver<'a> {
         ctx.styles.add(ctx.measure, s)
     }
 
-    /// [`Self::style`] with the shading and border the text has.
+    /// The phonetic guide over text (`w:ruby`'s `w:rt`), at its own size, as high above the text
+    /// as the file says (`w:hpsRaise`).
+    fn ruby(
+        &self,
+        ctx: &mut Ctx,
+        p: &Paragraph,
+        ruby: &Element,
+        base: &RunProps,
+        cell: Option<&(Option<bool>, Option<Color>)>,
+        inline: u32,
+    ) -> Option<para::Ruby> {
+        let rt = ruby.child(ns::W, "rt")?;
+        let mut text = String::new();
+        collect_text(rt, &mut text);
+        if text.trim().is_empty() {
+            return None;
+        }
+        let half_points =
+            |local: &str| ruby.path(ns::W, &["rubyPr", local]).and_then(|e| e.attr_ns(ns::W, "val")).and_then(|v| v.parse::<f64>().ok());
+        let rpr = rt.descendant(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
+        let mut props = self.run_props_with(p, &rpr, cell);
+        if rpr.size.is_none() {
+            props.size = half_points("hps").map(|v| office_core::units::FontSize::from_half_points(v as u32)).or(props.size);
+        }
+        props.color = props.color.or_else(|| base.color.clone());
+        let style = self.style(ctx, &props, false);
+        // Word's default puts it just over the text.
+        let base_px = base.size.map_or(14.67, |s| s.points() * 96.0 / 72.0);
+        let raise = half_points("hpsRaise").map_or(base_px, |v| v * 2.0 / 3.0);
+        Some(para::Ruby { inline, text, style, raise })
+    }
+
+    /// [`Self::style`] with the shading, border and the rest of [`RunExtras`] the text has.
     fn shaded_style(&self, ctx: &mut Ctx, props: &RunProps, link: bool, run: &RunExtras) -> StyleId {
         let id = self.style(ctx, props, link);
         let shading = run.shading.as_ref().and_then(Option::as_ref).filter(|_| props.highlight.is_none());
         let frame = run.border.as_ref().and_then(border_line);
-        if shading.is_none() && frame.is_none() {
+        let RunExtras { spacing, raise, scale, outline, .. } = *run;
+        let plain = spacing.is_none_or(|v| v == 0.0) && raise.is_none_or(|v| v == 0.0) && scale.is_none_or(|v| v == 1.0);
+        if shading.is_none() && frame.is_none() && plain && outline != Some(true) {
             return id;
         }
         let mut s = ctx.styles.get(id).clone();
+        s.letter_spacing = spacing.unwrap_or(0.0);
+        s.raise = raise.unwrap_or(0.0);
+        s.scale = scale.unwrap_or(1.0);
+        s.outline = outline == Some(true);
         if let Some(c) = shading {
             let behind = paint_color(self.theme(), c);
             s.highlight = Some(behind);
@@ -578,7 +626,7 @@ pub(super) fn raw_show(el: &Element) -> RawShow {
         let mut s = String::new();
         for c in el.elements() {
             match c.local.as_str() {
-                // Text with a phonetic guide over it. The guide isn't drawn.
+                // Text with a phonetic guide over it, which is drawn apart (`WordResolver::ruby`).
                 "ruby" => c.children_named(ns::W, "rubyBase").for_each(|base| collect_text(base, &mut s)),
                 "t" => s.push_str(&c.text()),
                 "tab" | "ptab" => s.push('\t'),
@@ -792,9 +840,24 @@ fn page_field(instr: &str, fields: Option<PageFields>) -> Option<String> {
     let f = fields?;
     let name = instr.split_whitespace().next()?.to_ascii_uppercase();
     match name.as_str() {
-        "PAGE" => Some(crate::numbering::format_number(f.page, f.format)),
-        "NUMPAGES" | "SECTIONPAGES" => Some(f.pages.to_string()),
+        "PAGE" => Some(f.chapter.to_string() + &style_ref::number(instr, f.page, f.format)),
+        "NUMPAGES" => Some(style_ref::number(instr, f.pages, "decimal")),
+        "SECTIONPAGES" => Some(style_ref::number(instr, f.section_pages, "decimal")),
+        "STYLEREF" => f.styles.iter().find(|(i, _)| i == instr).map(|(_, shown)| shown.clone()),
         _ => None,
+    }
+}
+
+/// Adds what a field shows, a piece for each word so that a long heading wraps. It's one object in
+/// the text, which only the last piece takes up.
+fn push_words(items: &mut Vec<Item>, (start, end): (u32, u32), shown: &str, style: StyleId, inline: u32) {
+    if shown.is_empty() {
+        items.push(Item { start, end, kind: ItemKind::Hidden });
+    }
+    let mut words = shown.split_inclusive(' ').peekable();
+    while let Some(word) = words.next() {
+        let end = if words.peek().is_none() { end } else { start };
+        items.push(Item { start, end, kind: ItemKind::Atomic { text: word.to_string(), style, inline } });
     }
 }
 
@@ -818,7 +881,7 @@ impl WordResolver<'_> {
         if let Some(q) = self.sibling(path, -1).filter(|q| drop_cap(q).is_some()) {
             super::fingerprint::paragraph(&mut h, q);
         }
-        self.fields.map(|f| (f.page, f.pages, f.format)).hash(&mut h);
+        self.fields.map(|f| (f.page, f.pages, f.section_pages, f.format, f.chapter, f.styles)).hash(&mut h);
         self.note.map(|(id, kind)| (id, kind, self.extras.note_label(kind, id))).hash(&mut h);
         for inline in &p.content {
             if let Inline::Raw { xml } = inline {
@@ -1035,6 +1098,7 @@ impl WordResolver<'_> {
         // Items: each inline's stretch of the flat text.
         let flat = text::flat(p);
         let mut items: Vec<Item> = Vec::with_capacity(p.content.len() + 4);
+        let mut rubies: Vec<para::Ruby> = Vec::new();
         let mut field: Option<(String, bool, bool)> = None; // (instruction, in result, result shown)
         let forms = form_fields(p);
 
@@ -1083,14 +1147,12 @@ impl WordResolver<'_> {
                     if let Some((instr, in_result, shown)) = &mut field {
                         if *in_result {
                             if let Some(v) = page_field(instr, self.fields) {
-                                let kind = if *shown {
-                                    ItemKind::Hidden
+                                if std::mem::replace(shown, true) {
+                                    items.push(Item { start, end, kind: ItemKind::Hidden });
                                 } else {
                                     let props = self.run_props_with(p, &r.props, cell_override.as_ref());
-                                    ItemKind::Atomic { text: v, style: self.style(ctx, &props, false), inline: i as u32 }
-                                };
-                                *shown = true;
-                                items.push(Item { start, end, kind });
+                                    push_words(&mut items, (start, end), &v, self.style(ctx, &props, false), i as u32);
+                                }
                                 continue;
                             }
                         } else {
@@ -1104,7 +1166,7 @@ impl WordResolver<'_> {
                         continue;
                     }
                     let rpr = r.origin.get().and_then(|o| o.child(ns::W, "rPr"));
-                    let plain = !rpr.is_some_and(|e| e.child(ns::W, "shd").is_some() || e.child(ns::W, "bdr").is_some());
+                    let plain = !rpr.is_some_and(|e| RUN_EXTRAS.iter().any(|x| e.child(ns::W, x).is_some()));
                     if let (Some((style, cs, is_rtl)), true) =
                         (base_default, plain && r.props.is_empty() && r.link.is_none() && (self.specs.hide_markup || r.tracked.is_empty()))
                     {
@@ -1210,7 +1272,8 @@ impl WordResolver<'_> {
                             } else {
                                 let rpr = xml.descendant(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
                                 let props = self.run_props_with(p, &rpr, cell_override.as_ref());
-                                ItemKind::Atomic { text, style: self.style(ctx, &props, false), inline: i as u32 }
+                                push_words(&mut items, (start, end), &text, self.style(ctx, &props, false), i as u32);
+                                continue;
                             }
                         }
                         RawShow::OwnNoteRef => ItemKind::Hidden,
@@ -1256,6 +1319,9 @@ impl WordResolver<'_> {
                                 }
                                 if (xml.is(ns::W, "ins") || xml.is(ns::W, "moveTo")) && !self.specs.hide_markup {
                                     self.mark_tracked(&mut props, &raw_change(xml, false));
+                                }
+                                if let Some(ruby) = xml.child(ns::W, "ruby") {
+                                    rubies.extend(self.ruby(ctx, p, ruby, &props, cell_override.as_ref(), i as u32));
                                 }
                                 ItemKind::Atomic { text: s, style: self.style(ctx, &props, false), inline: i as u32 }
                             }
@@ -1359,6 +1425,7 @@ impl WordResolver<'_> {
             beside: None,
             floats: false,
             around: Vec::new(),
+            rubies,
         };
         let mut keep = Keep {
             with_next: extras.keep_next.unwrap_or(false),

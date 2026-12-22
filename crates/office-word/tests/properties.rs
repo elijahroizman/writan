@@ -850,6 +850,9 @@ const FORMATS: &[&str] = &[
     "chineseCounting",
     "japaneseCounting",
     "koreanDigital",
+    "cardinalText",
+    "ordinalText",
+    "thaiCounting",
 ];
 
 proptest! {

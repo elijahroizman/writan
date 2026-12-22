@@ -11,12 +11,15 @@ export interface PaintStyle {
   font: string
   color: string
   decoration?: string
-  background?: string
   smallCaps?: boolean
   /** Baseline shift in pixels, up positive. */
   shift?: number
   /** Extra space after each character, in pixels. */
   letterSpacing?: number
+  /** How wide the letters are drawn, as a share of their own width. */
+  scale?: number
+  /** For letters drawn as outlines, the width of the line, in pixels. */
+  outline?: number
 }
 
 export type PaintItem =
@@ -75,9 +78,9 @@ export class StyleSheet {
     let css = ''
     for (; this.darkCount < this.sent.length; this.darkCount++) {
       const s = this.sent[this.darkCount]
-      let rule = `[data-page-colors] .${this.prefix}${this.darkCount}:not([data-id="chart"] *){color:${pageColor(s.color, 'ink', dark)}`
-      if (s.background) rule += `;background:${pageColor(s.background, 'fill', dark)}`
-      rule += '}'
+      const ink = pageColor(s.color, 'ink', dark)
+      const color = s.outline ? `-webkit-text-stroke-color:${ink};text-decoration-color:${ink}` : `color:${ink}`
+      const rule = `[data-page-colors] .${this.prefix}${this.darkCount}:not([data-id="chart"] *){${color}}`
       if (sheet) {
         try {
           sheet.insertRule(rule, sheet.cssRules.length)
@@ -130,9 +133,11 @@ export class StyleSheet {
     const h = height.toFixed(2)
     let rule = `.${this.prefix}${id}{font:${s.font};color:${s.color};line-height:${h}px;height:${h}px`
     if (s.decoration) rule += `;text-decoration:${s.decoration};text-decoration-skip-ink:auto`
-    if (s.background) rule += `;background:${s.background}`
     if (s.smallCaps) rule += `;font-variant:small-caps`
-    if (s.letterSpacing) rule += `;letter-spacing:${s.letterSpacing}px`
+    // The space between letters isn't stretched with them.
+    if (s.letterSpacing) rule += `;letter-spacing:${s.letterSpacing / (s.scale ?? 1)}px`
+    if (s.scale && s.scale !== 1) rule += `;transform:scaleX(${s.scale});transform-origin:0 0`
+    if (s.outline) rule += `;color:transparent;-webkit-text-stroke:${s.outline}px ${s.color};text-decoration-color:${s.color}`
     return rule + '}'
   }
 
@@ -174,6 +179,11 @@ export class StyleSheet {
     return { style: s, ascent, descent }
   }
 
+  /** How wide a style's letters are drawn, as a share of their own width. */
+  scale(style: number) {
+    return this.sent[style]?.scale ?? 1
+  }
+
   top(style: number, baseline: number) {
     return baseline - (this.ascents[style] ?? 0) - (this.shifts[style] ?? 0)
   }
@@ -200,7 +210,7 @@ export function itemsHtml(items: PaintItem[], styles: StyleSheet, media: MediaUr
       case 'text': {
         const top = styles.top(it.s, it.y)
         let style = `left:${n(it.x)}px;top:${n(top)}px`
-        if (it.ws) style += `;word-spacing:${n(it.ws)}px`
+        if (it.ws) style += `;word-spacing:${n(it.ws / styles.scale(it.s))}px`
         // The engine orders mixed-direction text into pieces that each run one way.
         if (it.rtl) style += ';direction:rtl'
         const link = it.link ? ` data-link="${esc(it.link)}"` : ''

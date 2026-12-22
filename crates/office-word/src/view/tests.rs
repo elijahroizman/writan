@@ -905,7 +905,11 @@ fn paragraph_and_text_shading_and_borders_as_word_draws_them() {
     assert!((title.0 - x - 1.92).abs() < 0.02 && *y < title.1 && y + h > title.1);
     assert!((y - across[1].1 - 10.5).abs() < 0.02, "the space after the box is outside it: {y} {}", across[1].1);
     // Text's own shading and box.
-    assert_eq!(v.new_styles()[note.3 as usize].background.as_deref(), Some("#ffe599"));
+    let shade = items.iter().find_map(|i| match i {
+        Item::Rect { x, w, fill: Some(f), .. } if f == "#ffe599" => Some((*x, *w)),
+        _ => None,
+    });
+    assert_eq!(shade, Some((note.0, note.2)));
     let red: Vec<_> = items.iter().filter(|i| matches!(i, Item::Line { color, .. } if color == "#ff0000")).collect();
     assert_eq!(red.len(), 4);
     assert_eq!(saved_body(&mut v).matches("w:pBdr>").count(), 4);
@@ -1168,10 +1172,24 @@ fn text_under_a_phonetic_guide_shows_at_its_own_size() {
     );
     for body in [plain, sized] {
         let mut v = WordView::open(&markup_bytes(&body)).unwrap();
-        let items = v.paint(&mut FixedMeasurer::default(), 0).items;
-        let shown: Vec<(&str, u32)> =
-            items.iter().filter_map(|i| if let Item::Text { text, s, .. } = i { Some((text.as_str(), *s)) } else { None }).collect();
-        assert_eq!(shown, [("駅", shown[0].1), ("東京", shown[0].1)]);
+        let mut host = FixedMeasurer::default();
+        v.layout(&mut host);
+        let height = v.sections[0].flow.height;
+        let items = v.paint(&mut host, 0).items;
+        let shown: Vec<(&str, u32, f64, f64, f64)> = items
+            .iter()
+            .filter_map(|i| if let Item::Text { text, s, x, y, w, .. } = i { Some((text.as_str(), *s, *x, *y, *w)) } else { None })
+            .collect();
+        let [(a, sa, ..), (b, sb, bx, by, bw), (drawn, sg, gx, gy, gw)] = shown[..] else { panic!("{shown:?}") };
+        assert_eq!([(a, sa), (b, sb)], [("駅", sa), ("東京", sa)]);
+        // The guide is small, centered over the text it's for, and the line makes room for it.
+        assert_eq!(drawn, "とう");
+        assert_ne!(sg, sb);
+        assert!(gw < bw && ((gx + gw / 2.0) - (bx + bw / 2.0)).abs() < 0.02, "{shown:?}");
+        assert!(gy < by - 10.0 && gy > 0.0, "{shown:?}");
+        let mut bare = WordView::open(&markup_bytes(&body.replace(&format!("<w:rt>{guide}</w:rt>"), ""))).unwrap();
+        bare.layout(&mut host);
+        assert!(height > bare.sections[0].flow.height);
     }
 }
 
@@ -3644,4 +3662,281 @@ fn lines_sit_on_the_sections_grid() {
     assert!(plain < 32.0);
     assert_eq!(heights(r#"w:type="lines""#, true), [32.0, 48.0, 20.0, plain, 32.0]);
     assert_eq!(heights(r#"w:type="lines""#, false)[4], plain);
+}
+
+#[test]
+fn a_header_names_its_pages_heading_and_counts_its_sections_pages() {
+    let run = |style: &str, t: &str| format!(r#"<w:r><w:rPr><w:rStyle w:val="{style}"/></w:rPr><w:t xml:space="preserve">{t}</w:t></w:r>"#);
+    let heading = |t: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="Head"/></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>"#);
+    let clause = |n: &str| format!("<w:p>{}{}<w:r><w:t> Clause text</w:t></w:r></w:p>", run("ClauseNo", &n[..1]), run("ClauseNo", &n[1..]));
+    let page = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
+    let field = |instr: &str| {
+        let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+        let code = format!(r#"<w:r><w:instrText xml:space="preserve"> {instr} </w:instrText></w:r>"#);
+        format!("<w:p>{}{code}{}<w:r><w:t>saved</w:t></w:r>{}</w:p>", mark("begin"), mark("separate"), mark("end"))
+    };
+    // Page 1 has two headings, page 2 none, page 3 one, in a section of its own.
+    let sect = r#"<w:sectPr><w:headerReference w:type="default" r:id="rIdHead"/></w:sectPr>"#;
+    let body = [
+        &heading("First part"),
+        &clause("10"),
+        &clause("11"),
+        &heading("Second part"),
+        page,
+        "<w:p><w:r><w:t>Goes on</w:t></w:r></w:p>",
+        &format!("<w:p><w:pPr>{sect}</w:pPr></w:p>"),
+        &heading("Third part"),
+        // A run of spaces: this part has no clauses.
+        &format!("<w:p>{}</w:p>", run("ClauseNo", " ")),
+    ];
+    let mut pkg = office_core::opc::Package::read(&markup_bytes(&body.map(String::from).concat())).unwrap();
+    let main = "word/document.xml";
+    let mut rels = pkg.rels(main).unwrap();
+    let id = rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/header", "head.xml", false);
+    pkg.put_rels(main, &rels);
+    let text = String::from_utf8(pkg.part(main).unwrap().to_vec()).unwrap().replace("rIdHead", &id);
+    let text = text.replacen("<w:document ", &format!(r#"<w:document xmlns:r="{}" "#, ns::R), usize::from(!text.contains("xmlns:r=")));
+    pkg.replace(main, text.into_bytes()).unwrap();
+    let fields =
+        [r#"STYLEREF "The Head""#, r"STYLEREF Head2 \l", "STYLEREF ClauseNo", "STYLEREF Unknown", "SECTIONPAGES", r"PAGE \* roman"];
+    let header = format!(r#"<w:hdr xmlns:w="{}">{}</w:hdr>"#, ns::W, fields.map(field).concat());
+    pkg.put("word/head.xml", header.into_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml");
+    let styles = String::from_utf8(pkg.part("word/styles.xml").unwrap().to_vec()).unwrap();
+    let own = r#"<w:style w:type="paragraph" w:styleId="Head"><w:name w:val="The Head,Head2"/></w:style>
+        <w:style w:type="character" w:styleId="ClauseNo"><w:name w:val="ClauseNo"/></w:style></w:styles>"#;
+    pkg.replace("word/styles.xml", styles.replacen("</w:styles>", own, 1).into_bytes()).unwrap();
+
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    let mut header = |v: &mut WordView, page: usize| -> Vec<String> {
+        let items = v.paint(&mut host, page).items;
+        let Item::Group { items, .. } = &items[0] else { panic!("no header") };
+        let mut lines: Vec<(f64, String)> = Vec::new();
+        for i in items {
+            let Item::Text { text, y, .. } = i else { continue };
+            match lines.last_mut().filter(|l| l.0 == *y) {
+                Some(l) => l.1.push_str(text),
+                None => lines.push((*y, text.clone())),
+            }
+        }
+        lines.into_iter().map(|l| l.1).collect()
+    };
+    assert_eq!(header(&mut v, 0), ["First part", "Second part", "10", "saved", "2", "i"]);
+    // Nothing on the page: the last before it.
+    assert_eq!(header(&mut v, 1), ["Second part", "Second part", "11", "saved", "2", "ii"]);
+    assert_eq!(header(&mut v, 2), ["Third part", "Third part", "saved", "1", "iii"]);
+    // It follows an edit.
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    v.insert_text("Very ");
+    assert_eq!(header(&mut v, 0)[0], "Very First part");
+    // Blocks added and taken away before and between headings (`index_styles` checks itself).
+    for (block, delete) in [(0, false), (3, false), (2, true), (6, false), (1, true)] {
+        v.set_selection(Selection::caret(Pos::new(Path::top(block), 0)));
+        if delete {
+            v.backspace(false);
+        } else {
+            v.enter();
+        }
+        header(&mut v, 0);
+    }
+    for _ in 0..5 {
+        assert!(v.undo());
+        header(&mut v, 0);
+    }
+    assert_eq!(header(&mut v, 0)[0], "Very First part");
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    // A heading that takes several lines gets room for them above the text.
+    v.insert_text(&"long ".repeat(200));
+    let lines = header(&mut v, 0).len();
+    let bottom = v.paint(&mut host, 0).items.iter().find_map(|i| match i {
+        Item::Group { items, .. } => {
+            Some(items.iter().filter_map(|i| if let Item::Text { y, .. } = i { Some(*y) } else { None }).fold(0.0, f64::max))
+        }
+        _ => None,
+    });
+    assert!(lines > 6 && bottom.unwrap() < v.pages[0].body_y, "{lines} lines to {bottom:?}, body at {}", v.pages[0].body_y);
+}
+
+#[test]
+fn page_numbers_can_have_the_chapters_number_in_front() {
+    let mut original = WordView::open(&doc_bytes(&["One", "Two", "Text"])).unwrap();
+    let list = crate::add_list(&mut original.doc, crate::ListKind::Numbers);
+    let mut host = FixedMeasurer::default();
+    for i in 0..2 {
+        original.set_selection(Selection::caret(Pos::new(Path::top(i), 0)));
+        original.set_style("Heading1");
+        crate::set_list(&mut original.doc, i as usize, Some((&list, 0)));
+    }
+    let mut v = WordView::open(&original.save().unwrap()).unwrap();
+    v.set_selection(Selection::caret(Pos::new(Path::top(1), 0)));
+    v.page_break();
+    v.layout(&mut host);
+    assert_eq!((v.page_count(), v.chapter(1)), (2, None));
+    v.sections[0].section.page_chapter = Some((1, '.'));
+    v.index_styles(None);
+    assert_eq!([v.chapter(0), v.chapter(1)], [Some("1.".to_string()), Some("2.".to_string())]);
+    // Only the number, whatever words the list writes around it.
+    for levels in crate::word_mut(&mut v.doc).numbering.instances.values_mut() {
+        levels[0].text = "%1 — Chapter".into();
+    }
+    v.labels_ready = false;
+    v.unrecorded = true;
+    v.stale = true;
+    v.layout(&mut host);
+    v.sections[0].section.page_chapter = Some((1, '.'));
+    v.index_styles(None);
+    assert!(v.labels.values().any(|l| l == "2 — Chapter"));
+    assert_eq!(v.chapter(1), Some("2.".to_string()));
+}
+
+#[test]
+fn raised_wide_spaced_and_outlined_text_is_drawn_so() {
+    let run = |rpr: &str, t: &str| format!(r#"<w:r><w:rPr>{rpr}</w:rPr><w:t>{t}</w:t></w:r>"#);
+    let body = format!(
+        "<w:p>{}{}{}{}{}{}</w:p>",
+        run("", "plain"),
+        run(r#"<w:position w:val="12"/>"#, "up"),
+        run(r#"<w:position w:val="-6"/>"#, "down"),
+        run(r#"<w:w w:val="150"/>"#, "plain"),
+        run(r#"<w:spacing w:val="60"/>"#, "spaced"),
+        run(r#"<w:rStyle w:val="Hollow"/>"#, "hollow"),
+    );
+    let mut pkg = office_core::opc::Package::read(&markup_bytes(&body)).unwrap();
+    let styles = String::from_utf8(pkg.part("word/styles.xml").unwrap().to_vec()).unwrap();
+    let own = r#"<w:style w:type="character" w:styleId="Hollow"><w:rPr><w:outline/></w:rPr></w:style></w:styles>"#;
+    pkg.replace("word/styles.xml", styles.replacen("</w:styles>", own, 1).into_bytes()).unwrap();
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.layout(&mut host);
+    let items = v.paint(&mut host, 0).items;
+    let styles = v.new_styles();
+    let text: Vec<(&str, f64, f64, office_engine::style::PaintStyle)> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text { text, y, w, s, .. } => Some((text.as_str(), *y, *w, styles[*s as usize].clone())),
+            _ => None,
+        })
+        .collect();
+    let [plain, up, down, wide, spaced, hollow] = &text[..] else { panic!("{text:?}") };
+    // 6 points up and 3 down: 8 and 4 pixels.
+    assert_eq!((up.3.shift, down.3.shift), (8.0, -4.0));
+    assert!(plain.1 == up.1 && plain.3.shift == 0.0);
+    assert!(wide.3.scale == 1.5 && (wide.2 - plain.2 * 1.5).abs() < 0.02, "{wide:?}");
+    // 3 points after each letter: 4 pixels.
+    assert_eq!(spaced.3.letter_spacing, 4.0);
+    assert!(hollow.3.outline > 0.0 && plain.3.outline == 0.0 && plain.3.scale == 1.0);
+    // The line makes room for raised text.
+    let mut flat = WordView::open(&markup_bytes(&format!("<w:p>{}</w:p>", run("", "plain")))).unwrap();
+    flat.layout(&mut host);
+    assert!(v.sections[0].flow.height > flat.sections[0].flow.height);
+}
+
+#[test]
+fn tracked_changes_made_before_theres_a_name_are_signed_when_it_comes() {
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&markup_bytes("<w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>-</w:t></w:r></w:p>")).unwrap();
+    v.layout(&mut host);
+    let caret = |b, at| Selection::caret(Pos::new(Path::top(b), at));
+    let made = |v: &WordView| v.revisions().into_iter().map(|r| (r.author, r.text)).collect::<Vec<_>>();
+    v.set_selection(caret(0, 3));
+    v.insert_text(" two");
+    v.set_tracking(true);
+    v.insert_image(vec![0u8; 4], "image/png", 10.0, 10.0);
+    assert!(!v.state().unsigned, "nothing tracked has been changed yet");
+    v.undo();
+
+    // Bold text keeps its look, and undo and redo keep the name.
+    v.set_selection(caret(0, 7));
+    v.toggle(Toggle::Bold);
+    v.insert_text("!");
+    assert!(v.state().unsigned);
+    v.set_author("Ada");
+    assert!(!v.state().unsigned);
+    assert_eq!(made(&v), [("Ada".to_string(), "!".to_string())]);
+    assert_eq!(text::props_at(pos::para(v.body(), &Path::top(0)).unwrap(), 8).bold, Some(true));
+    v.undo();
+    assert!(made(&v).is_empty());
+    v.redo();
+    assert_eq!(made(&v), [("Ada".to_string(), "!".to_string())]);
+    v.undo();
+
+    // A space that starts a list leaves the list there.
+    v.set_author("");
+    v.set_selection(caret(1, 1));
+    v.insert_text(" ");
+    let listed = |v: &WordView| crate::list_of(&v.doc, pos::para(v.body(), &Path::top(1)).unwrap()).is_some();
+    assert!(listed(&v) && v.state().unsigned);
+    v.set_author("Ada");
+    assert!(listed(&v));
+    assert!(!made(&v).is_empty() && made(&v).iter().all(|(a, _)| a == "Ada"), "{:?}", made(&v));
+
+    // A new paragraph's mark is signed too, though the list of changes doesn't show it.
+    v.set_author("");
+    v.set_selection(caret(0, 3));
+    v.enter();
+    v.set_author("Bea");
+    let saved = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let xml = String::from_utf8(saved.part("word/document.xml").unwrap().to_vec()).unwrap();
+    assert!(xml.contains(r#"w:author="Bea""#) && !xml.contains(r#"w:author="Author""#), "{xml}");
+}
+
+#[test]
+fn a_change_signed_author_in_the_file_isnt_yours_for_having_no_name() {
+    // Word signs changes "Author" when it leaves out who made them.
+    let body = r#"<w:p><w:ins w:id="5" w:author="Author"><w:r><w:t>draft</w:t></w:r></w:ins></w:p>"#;
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&markup_bytes(body)).unwrap();
+    v.layout(&mut host);
+    v.set_tracking(true);
+    v.set_selection(Selection::caret(Pos::new(Path::top(0), 5)));
+    v.insert_text(" te");
+    v.insert_text("xt");
+    assert!(v.state().unsigned);
+    // Deleting it marks it, and takes what was typed here right out.
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(0), 7) });
+    v.backspace(false);
+    v.set_author("Ada");
+    let mark = |c: &Option<Box<office_core::model::Change>>| c.as_ref().map(|c| c.author.clone());
+    let runs: Vec<_> = (pos::para(v.body(), &Path::top(0)).unwrap().content.iter())
+        .filter_map(|i| match i {
+            office_core::model::Inline::Text(r) => Some((r.text.clone(), mark(&r.tracked.inserted), mark(&r.tracked.deleted))),
+            _ => None,
+        })
+        .collect();
+    let (author, ada) = (Some("Author".to_string()), Some("Ada".to_string()));
+    assert_eq!(runs, [("draft".to_string(), author, ada.clone()), ("ext".to_string(), ada, None)]);
+}
+
+#[test]
+fn chapter_numbers_come_back_with_their_section() {
+    let mut original = WordView::open(&doc_bytes(&["One", "Text", "Tail"])).unwrap();
+    let list = crate::add_list(&mut original.doc, crate::ListKind::Numbers);
+    original.set_selection(Selection::caret(Pos::new(Path::top(0), 0)));
+    original.set_style("Heading1");
+    crate::set_list(&mut original.doc, 0, Some((&list, 0)));
+    let w = |name: &str| office_core::xml::Element::new(ns::W, name);
+    let numbers = w("pgNumType").with_attr(ns::W, "chapStyle", "1").with_attr(ns::W, "chapSep", "period");
+    let Body::Flow { blocks } = &mut original.doc.body else { panic!() };
+    let Block::Paragraph(p) = &mut blocks[1] else { panic!() };
+    let mut origin = p.origin.get().cloned().unwrap_or_else(|| w("p"));
+    origin.child_or_insert(ns::W, "pPr").push(w("sectPr").with_child(numbers));
+    p.origin = office_core::model::Origin::new(origin);
+
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&original.save().unwrap()).unwrap();
+    v.layout(&mut host);
+    assert_eq!((v.sections.len(), v.chapter(0)), (2, Some("1.".to_string())));
+    // The section goes, and an edit to the header forgets what its page numbers looked for.
+    v.set_selection(Selection { anchor: Pos::new(Path::top(0), 3), focus: Pos::new(Path::top(2), 0) });
+    v.backspace(false);
+    v.layout(&mut host);
+    assert_eq!((v.sections.len(), v.chapter(0)), (1, None));
+    assert!(v.edit_header_footer(0, crate::StoryKind::Header));
+    v.insert_text("Header");
+    v.exit_header_footer();
+    v.layout(&mut host);
+    while v.sections.len() == 1 && v.undo() {
+        v.layout(&mut host);
+    }
+    assert_eq!((v.sections.len(), v.chapter(0)), (2, Some("1.".to_string())));
 }

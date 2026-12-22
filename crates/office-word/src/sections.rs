@@ -57,9 +57,10 @@ pub struct Section {
     /// How its page numbers are written: Word's name for the format.
     #[serde(default)]
     pub page_format: Option<String>,
-    /// They have the chapter's number in front (`w:chapStyle`).
+    /// The heading level whose number, the chapter's, goes in front of them (`w:chapStyle`), and
+    /// what goes between the two.
     #[serde(default)]
-    pub page_chapters: bool,
+    pub page_chapter: Option<(u8, char)>,
 }
 
 impl Default for Section {
@@ -89,7 +90,7 @@ impl Default for Section {
             line_pitch: None,
             page_start: None,
             page_format: None,
-            page_chapters: false,
+            page_chapter: None,
         }
     }
 }
@@ -148,7 +149,7 @@ impl Section {
     /// Whether its page numbers are worked out here as Word has them. Ones with the chapter's
     /// number in front, or in a format not known here, aren't.
     pub fn pages_followed(&self) -> bool {
-        !self.page_chapters && self.page_format.as_deref().is_none_or(|f| crate::numbering::FORMATS.contains(&f))
+        self.page_chapter.is_none() && self.page_format.as_deref().is_none_or(|f| crate::numbering::FORMATS.contains(&f))
     }
 
     pub fn parse(sect: &Element) -> Section {
@@ -203,7 +204,16 @@ impl Section {
                 .filter(|pitch| pitch.0 > 0),
             page_start: numbers("start").and_then(|n| n.parse().ok()),
             page_format: numbers("fmt").map(str::to_string),
-            page_chapters: numbers("chapStyle").is_some(),
+            page_chapter: numbers("chapStyle").and_then(|level| level.parse().ok()).map(|level| {
+                let between = match numbers("chapSep") {
+                    Some("period") => '.',
+                    Some("colon") => ':',
+                    Some("emDash") => '—',
+                    Some("enDash") => '–',
+                    _ => '-',
+                };
+                (level, between)
+            }),
         }
     }
 
