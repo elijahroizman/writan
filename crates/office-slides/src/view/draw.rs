@@ -769,6 +769,7 @@ impl Drawer<'_, '_, '_> {
     }
 
     /// Bent letters with their fills, outlines and effects, and the paragraph each is in.
+    #[inline(never)]
     fn dressed(&mut self, bent: super::wordart::Bent, part: Option<&str>, space: &Boxed) -> Vec<(usize, Item)> {
         let mut out = Vec::new();
         for (para, item, look) in bent.items {

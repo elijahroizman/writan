@@ -75,8 +75,12 @@
   border-radius: 4px;
   overflow: hidden;
   box-shadow: 0 0 0 1px var(--line);
-  /* Kept as it's drawn while the strip scrolls or slides move. WebKit draws every thumbnail again
-     otherwise, which took most of the time a reorder does. Only those near the view are mounted. */
+}
+
+/* Kept as it's drawn while the strip scrolls or slides move. WebKit draws every thumbnail again
+   otherwise, which took most of the time a reorder does. Only those near the view are mounted.
+   Chromium doesn't, and would only take more memory. */
+.slide-thumb.kept {
   will-change: transform;
 }
 

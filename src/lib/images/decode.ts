@@ -232,7 +232,13 @@ export async function recolorPicture(bytes: Uint8Array, hint: string, how: strin
   const photo = !!format && PHOTO_FORMATS.has(format) && !how.includes('bi')
   const own = format && !isVector(format) ? rasterDimensions(bytes, format) : null
   const size = own && recoloredSize(own.width, own.height)
-  if (format && size) {
+  if (format && size && size.width * size.height <= SMALL_PIXELS && typeof OffscreenCanvas !== 'undefined') {
+    // Quicker here than a worker is to start, which also takes 10 MB while it's there. An <img> and a
+    // canvas of the page's would wait for its frames.
+    const small = await recolorSmall(new Blob([bytes as Uint8Array<ArrayBuffer>], { type: PICTURE_MIME[format] }), how, photo).catch(() => null)
+    signal?.throwIfAborted()
+    if (small) return small
+  } else if (format && size) {
     const copy = bytes.slice()
     const done = await callMediaWorker({ kind: 'recolor', bytes: copy, mime: PICTURE_MIME[format], how, photo, ...size }, [copy.buffer], signal).catch(() => null)
     signal?.throwIfAborted()
@@ -245,6 +251,25 @@ export async function recolorPicture(bytes: Uint8Array, hint: string, how: strin
     const type = photo && isOpaque(canvas) ? 'image/jpeg' : 'image/png'
     return { bytes: await encodeCanvas(canvas, type), type }
   } finally {
+    canvas.width = canvas.height = 0
+  }
+}
+
+/** A recolored picture with no more pixels than this is made on the page: a few milliseconds' work. */
+const SMALL_PIXELS = 1 << 18
+
+async function recolorSmall(blob: Blob, how: string, photo: boolean): Promise<{ bytes: Uint8Array; type: string }> {
+  const bitmap = await createImageBitmap(blob)
+  const { width, height } = bitmap
+  const canvas = new OffscreenCanvas(width, height)
+  try {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+    ctx.drawImage(bitmap, 0, 0)
+    recolorCanvas(ctx, width, height, how)
+    const type = photo && isOpaqueRgba(ctx.getImageData(0, 0, width, height).data) ? 'image/jpeg' : 'image/png'
+    return { bytes: new Uint8Array(await (await canvas.convertToBlob({ type, quality: 0.92 })).arrayBuffer()), type }
+  } finally {
+    bitmap.close()
     canvas.width = canvas.height = 0
   }
 }

@@ -433,7 +433,7 @@ fn a_pattern_is_its_dots_over_its_other_color() {
     let items = frame(&pkg);
     assert_eq!((items.len(), css(&items[0])), (2, "#ffffff"));
     let dots = layer(&items[1]);
-    assert_eq!((dots.tile, css(&dots.items[0])), (10.67, "#ff0000"));
+    assert_eq!((dots.tile, css(&dots.items[0])), (32.0, "#ff0000"));
     // A background says how light it is altogether first.
     assert_eq!(css(&drawn(&pkg)[0]), "#ff8080");
     // It stays level when its shape turns.

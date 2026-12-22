@@ -521,6 +521,22 @@ function buildStyleTable(styleSheet: PaintStyles, usedStyleIds: Set<number>): { 
   return { all, used }
 }
 
+/** Puts the recolored pictures among `keys` in `extra`. */
+async function recolorPictures(keys: Set<string>, lookup: MediaLookup, extra: Map<string, Uint8Array>, signal?: AbortSignal) {
+  const recolored = [...keys].filter((id) => pictureOf(id).recolor)
+  await mapWithConcurrency(
+    recolored,
+    MEDIA_CONCURRENCY,
+    async (id) => {
+      const { id: from, recolor } = pictureOf(id)
+      const found = lookup(from)
+      const made = found?.bytes?.length ? await recolorPicture(found.bytes, found.type, recolor!, signal).catch(() => null) : null
+      if (made) extra.set(id, made.bytes)
+    },
+    signal,
+  )
+}
+
 async function resolveMediaPack(
   keys: Set<string>,
   lookup: MediaLookup,
@@ -534,15 +550,10 @@ async function resolveMediaPack(
     async (id): Promise<{ entry: [string, Uint8Array] | null; hasSvg: boolean }> => {
       const extra = extraEntries.get(id)
       if (extra) return { entry: [id, extra], hasSvg: false }
-      const { id: from, recolor } = pictureOf(id)
-      const found = lookup(from)
+      // A recolored one that's here couldn't be, so it shows as it is, if it does at all.
+      const found = lookup(pictureOf(id).id)
       if (!found?.bytes?.length) return { entry: null, hasSvg: false }
       let raw = { bytes: found.bytes, type: found.type }
-      if (recolor) {
-        // One that can't be read shows as it is, if it does at all.
-        raw = await recolorPicture(raw.bytes, raw.type, recolor, signal).catch(() => raw)
-        signal?.throwIfAborted()
-      }
       // A Windows metafile goes in as the SVG it's drawn as.
       const format = pictureFormat(raw.bytes, raw.type)
       if (format === 'emf' || format === 'wmf') {
@@ -1130,7 +1141,7 @@ export async function exportWordToPdf(source: Uint8Array | WordPdfSnapshot, titl
     if (!pages.length) throw new Error('This document has no pages to export.')
     const { all: styles, used } = buildStyleTable(styleSheet, ctx.usedStyleIds)
     const [{ pack: mediaPack, hasSvg }, fontPack] = await Promise.all([
-      effects.draw(signal).then(() => resolveMediaPack(ctx.mediaKeys, lookup, extraMedia, signal)),
+      Promise.all([effects.draw(signal), recolorPictures(ctx.mediaKeys, lookup, extraMedia, signal)]).then(() => resolveMediaPack(ctx.mediaKeys, lookup, extraMedia, signal)),
       loadFontsForDocument(used, ctx.texts, ctx.hasSvg),
     ])
     const finalFontPack = hasSvg && !ctx.hasSvg ? await loadFontsForDocument(used, ctx.texts, true) : fontPack
@@ -1201,7 +1212,7 @@ export async function exportSlidesToPdf(source: Uint8Array | SlidesPdfSnapshot, 
     if (!pages.length) throw new Error('This presentation has no visible slides.')
     const { all: styles, used } = buildStyleTable(engine.styles, ctx.usedStyleIds)
     const [{ pack: mediaPack, hasSvg }, fontPack] = await Promise.all([
-      effects.draw(signal).then(() => resolveMediaPack(ctx.mediaKeys, lookup, extraMedia, signal)),
+      Promise.all([effects.draw(signal), recolorPictures(ctx.mediaKeys, lookup, extraMedia, signal)]).then(() => resolveMediaPack(ctx.mediaKeys, lookup, extraMedia, signal)),
       loadFontsForDocument(used, ctx.texts, ctx.hasSvg),
     ])
     const finalFontPack = hasSvg && !ctx.hasSvg ? await loadFontsForDocument(used, ctx.texts, true) : fontPack

@@ -171,11 +171,11 @@ async function bindModule(job, rawWasm, rawWasmSha256) {
   try {
     // Keep rarely run functions out of the ones every file runs, so the first open or save
     // of a plain file doesn't compile them as part of their caller: chart::save out of a
-    // deck's write_frame (it holds the embedded Excel reader and writer), and xlsx's fast_row
-    // (rows the byte scanner can't read) out of read_rows. Binaryen needs the names to match
-    // these before -O3, then strips them with --strip-debug.
+    // deck's write_frame (it holds the embedded Excel reader and writer), chart::draw out of
+    // what draws every frame, and xlsx's fast_row (rows the byte scanner can't read) out of
+    // read_rows. Binaryen needs the names to match these before -O3, then strips them with --strip-debug.
     const noInline = {
-      'office-slides-wasm': ['*::pptx::chart::save*'],
+      'office-slides-wasm': ['*::pptx::chart::save*', '*::view::chart::draw*'],
       'office-sheets-wasm': ['*::xlsx::read::fast_row*'],
       'office-convert-wasm': ['*::xlsx::read::fast_row*'],
     }[job.pkg] ?? []

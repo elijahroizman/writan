@@ -15,8 +15,6 @@ const AT_ONCE = 1 << 20
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D
 
-const light = (px: Uint8ClampedArray, i: number) => 0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]
-
 /** Recolors pixels in place, each four bytes, as `how` says. */
 export function recolorPixels(px: Uint8ClampedArray, how: string) {
   for (const step of how.split(';')) {
@@ -28,24 +26,29 @@ export function recolorPixels(px: Uint8ClampedArray, how: string) {
       for (let i = 0; i < px.length; i += 4) for (let c = i; c < i + 3; c++) px[c] = to[px[c]]
       continue
     }
-    let shade: (level: number) => [number, number, number]
-    if (kind === 'gray') shade = (v) => [Math.floor(v), Math.floor(v), Math.floor(v)]
-    else if (kind === 'bi') shade = (v) => (v >= Number(values[0]) * 2.55 ? [255, 255, 255] : [0, 0, 0])
-    else if (kind === 'duo') {
-      const [dark, bright] = values.map((v) => [0, 2, 4].map((at) => parseInt(v.slice(at, at + 2), 16)))
-      shade = (v) => [0, 1, 2].map((c) => dark[c] + ((bright[c] - dark[c]) * v) / 255) as [number, number, number]
-    } else continue
-    // Worked out for each quarter level, not for each pixel. Black and white is by the level itself.
-    const levels = kind === 'bi' ? null : Uint8ClampedArray.from({ length: 256 * 4 * 3 }, (_, i) => shade(Math.floor(i / 3) / 4)[i % 3])
+    if (kind !== 'gray' && kind !== 'bi' && kind !== 'duo') continue
+    // What each level of light becomes, in 40ths of a level: fine enough for black and white, and quicker
+    // than working it out for each pixel.
+    const levels = new Uint8ClampedArray(3 * (255 * FINE + 1))
+    const [dark, bright] = kind === 'duo' ? values.map((v) => parseInt(v, 16)) : [0, 0xffffff]
+    for (let c = 0; c < 3; c++) {
+      const [from, to] = [(dark >> (16 - 8 * c)) & 255, (bright >> (16 - 8 * c)) & 255]
+      for (let at = 0; at <= 255 * FINE; at++) {
+        const level = at / FINE
+        levels[at * 3 + c] = kind === 'gray' ? Math.floor(level) : kind === 'bi' ? (level >= Number(values[0]) * 2.55 - 1e-6 ? 255 : 0) : from + ((to - from) * level) / 255
+      }
+    }
     for (let i = 0; i < px.length; i += 4) {
-      const v = light(px, i) + 1e-6
-      const at = Math.floor(v * 4) * 3
-      px[i] = levels ? levels[at] : shade(v)[0]
-      px[i + 1] = levels ? levels[at + 1] : px[i]
-      px[i + 2] = levels ? levels[at + 2] : px[i]
+      const at = 3 * Math.floor((2126 * px[i] + 7152 * px[i + 1] + 722 * px[i + 2]) / (10000 / FINE))
+      px[i] = levels[at]
+      px[i + 1] = levels[at + 1]
+      px[i + 2] = levels[at + 2]
     }
   }
 }
+
+/** How many steps of light there are to one of a pixel's levels. */
+const FINE = 40
 
 /** How big a picture is recolored at. */
 export function recoloredSize(width: number, height: number): { width: number; height: number } {

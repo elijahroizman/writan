@@ -1,7 +1,7 @@
 // Shadows fall where the file says: on the slide, in its thumbnail, in the picture agents get and in an exported PDF. A
 // box's is drawn another way than a star's (`cast` in crates/office-engine/src/html.rs), and needs the page's styles to land.
 import { ENGINE, check, done, launch, open, start } from './harness.mjs'
-import { drawnColors } from './slides-drawn.mjs'
+import { drawnColors } from '../slides-drawn.mjs'
 
 const { browser, page, logs } = await launch({ scale: 1 })
 await start(page)
