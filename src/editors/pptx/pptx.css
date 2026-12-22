@@ -516,3 +516,20 @@
   background: none;
   cursor: pointer;
 }
+
+/* Above an old .ppt file, whose design isn't read. */
+.deck-notice {
+  display: flex;
+  flex: none;
+  gap: 10px;
+  padding: 10px 16px;
+  font-size: 13px;
+  line-height: 1.45;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--line);
+}
+
+.deck-notice > svg {
+  flex: none;
+  margin-top: 2px;
+}

@@ -51,6 +51,19 @@
   pointer-events: none;
 }
 
+/* The page is white or dark paper, whatever the app's theme: grey reads on both. */
+.page-canvas .page-failure {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 24px;
+  color: #767676;
+  font: 14px/1.4 var(--font-ui);
+  text-align: center;
+}
+
 .page-canvas canvas.page-tile {
   inset: auto;
 }

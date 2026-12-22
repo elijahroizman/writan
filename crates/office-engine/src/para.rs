@@ -186,6 +186,9 @@ pub struct ParaSpec {
     pub mark: StyleId,
     /// Single spacing includes the font's line gap (Word's does; PowerPoint's doesn't).
     pub line_gap: bool,
+    /// Lines end only at breaks. One wider than the paragraph hangs over the side its alignment
+    /// leaves free: both when centered, the left when right-aligned (PowerPoint's "wrap text" off).
+    pub nowrap: bool,
 }
 
 impl ParaSpec {
@@ -224,6 +227,7 @@ impl ParaSpec {
             label: None,
             mark: style,
             line_gap: true,
+            nowrap: false,
         }
     }
 
@@ -257,7 +261,7 @@ impl ParaSpec {
             (t.pos.to_bits(), t.kind as u8).hash(&mut h);
         }
         self.label.as_ref().map(|l| (&l.text, l.style)).hash(&mut h);
-        (self.mark, self.line_gap, self.rtl).hash(&mut h);
+        (self.mark, self.line_gap, self.rtl, self.nowrap).hash(&mut h);
         h.finish()
     }
 }
@@ -371,7 +375,7 @@ impl Ctx<'_> {
     fn width(&mut self, style: StyleId, text: &str) -> f64 {
         let s = self.styles.get(style);
         let font = self.styles.font(style);
-        if s.caps || s.small_caps {
+        if s.caps || s.small_caps || s.symbols.is_some() {
             let upper = s.transform(text).into_owned();
             self.measure.width(self.host, font, &upper)
         } else {
@@ -786,6 +790,9 @@ impl Builder<'_, '_, '_> {
     }
 
     fn right(&self) -> f64 {
+        if self.spec.nowrap {
+            return f64::INFINITY;
+        }
         (self.width - self.spec.indent_end).max(self.x.min(self.width))
     }
 
@@ -1164,7 +1171,8 @@ impl Builder<'_, '_, '_> {
             }
         }
         let left = self.left(first);
-        let free = (self.width - self.spec.indent_end - content_end).max(0.0);
+        let free = self.width - self.spec.indent_end - content_end;
+        let free = if self.spec.nowrap { free } else { free.max(0.0) };
         // Lines are laid out from the start edge; a right-to-left paragraph is mirrored after,
         // so its right alignment is no shift at all.
         let shift = match (self.spec.align, self.spec.rtl) {
@@ -1204,7 +1212,7 @@ impl Builder<'_, '_, '_> {
                     }
                 }
             }
-        } else if shift > 0.0 {
+        } else if shift != 0.0 {
             for f in &mut frags {
                 f.x += shift;
             }
@@ -1628,6 +1636,22 @@ mod tests {
         assert_eq!(f.space, 2.5);
         // The last line isn't stretched.
         assert_eq!(l.lines.last().unwrap().frags[0].space, 0.0);
+    }
+
+    #[test]
+    fn unwrapped_lines_hang_over_the_box() {
+        let (mut host, mut measure, mut styles, s) = setup();
+        let mut ctx = Ctx { host: &mut host, measure: &mut measure, styles: &mut styles };
+        // "ab cd" is 22.5 px wide, in a box of 10 and then of 100.
+        for (align, narrow, wide) in [(Align::Left, 0.0, 0.0), (Align::Center, -6.25, 38.75), (Align::Right, -12.5, 77.5)] {
+            let spec = ParaSpec { align, nowrap: true, ..ParaSpec::plain("ab cd", s) };
+            for (width, x) in [(10.0, narrow), (100.0, wide)] {
+                let l = layout(&mut ctx, &spec, width);
+                assert_eq!((l.lines.len(), l.lines[0].frags[0].x), (1, x));
+                assert_eq!(l.caret(&mut ctx, &spec, 5, false), (x + 22.5, 0));
+                assert_eq!(l.offset_at(&mut ctx, &spec, 0, x + 1.0), 0);
+            }
+        }
     }
 
     #[test]
