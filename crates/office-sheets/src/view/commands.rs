@@ -693,7 +693,9 @@ impl SheetsView {
         if rule.kind == "list" && rule.items(&self.doc, sheet, at, self.now).iter().any(|i| i.to_lowercase() == trimmed.to_lowercase()) {
             return None;
         }
-        let value = if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
+        let value = if self.edited_runs(sheet, at, input).is_some() {
+            Value::Text(input.into())
+        } else if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             Value::Bool(trimmed.eq_ignore_ascii_case("true"))
         } else if let Some((n, _)) = office_core::formats::typed::parse(trimmed, system) {
             Value::Number(n)
@@ -701,6 +703,13 @@ impl SheetsView {
             Value::Text(input.into())
         };
         crate::validation::refusal(&self.doc, sheet, at, &value, self.now)
+    }
+
+    /// A cell's text with formatting inside it, edited to `input`: what didn't change keeps its
+    /// formatting. It stays text even if it looks like a number, as a footnote's `12` does.
+    fn edited_runs(&self, sheet: usize, at: CellRef, input: &str) -> Option<std::sync::Arc<[office_core::model::Run]>> {
+        let Value::Rich(runs) = self.sheets().get(sheet)?.value(at) else { return None };
+        super::rich::with_text(runs, input)
     }
 
     fn put_input(&mut self, sheet: usize, at: CellRef, input: &str) {
@@ -713,6 +722,12 @@ impl SheetsView {
             (Value::Empty, Some(f))
         } else if trimmed.is_empty() {
             (Value::Empty, None)
+        } else if let Some(runs) = self.edited_runs(sheet, at, input) {
+            let edited = Value::Rich(runs);
+            if self.sheets()[sheet].value(at) == &edited {
+                return;
+            }
+            (edited, None)
         } else if trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("false") {
             (Value::Bool(trimmed.eq_ignore_ascii_case("true")), None)
         } else if let Some((n, fmt)) = office_core::formats::typed::parse(trimmed, system) {
@@ -730,15 +745,6 @@ impl SheetsView {
             _ => Default::default(),
         };
         let Some(s) = self.sheets_mut().get_mut(sheet) else { return };
-        // Text with formatting inside it keeps the formatting of what didn't change.
-        let value = match (value, s.value(at)) {
-            (Value::Text(text), Value::Rich(runs)) => match super::rich::with_text(runs, &text) {
-                Some(same) if same == *runs => return,
-                Some(edited) => Value::Rich(edited),
-                None => Value::Text(text),
-            },
-            (value, _) => value,
-        };
         let cell = new_cell(s, at);
         cell.value = value;
         cell.formula = formula.map(Box::new);

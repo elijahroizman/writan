@@ -2315,6 +2315,46 @@ fn formatting_inside_a_cell_shows_saves_and_follows_edits() {
 }
 
 #[test]
+fn a_number_with_a_footnote_mark_stays_text_with_its_mark() {
+    use office_core::model::{Baseline, Run, RunProps};
+    let run = |text: &str, baseline| Run { text: text.into(), props: RunProps { baseline, ..Default::default() }, ..Default::default() };
+    let mut view = SheetsView::blank(Kind::Sheets);
+    let a1 = CellRef::new(0, 0);
+    let label = |text: &str| Value::Rich(vec![run(text, None), run("4", Some(Baseline::Superscript))].into());
+    view.sheets_mut()[0].set(a1, label("123"));
+    view.set_input(0, a1, "2234");
+    assert_eq!(view.sheets()[0].value(a1), &label("223"));
+    // The same through a replacement, and in what a rule for the cell is asked.
+    view.replace(&[(0, a1)], "22", "9");
+    assert_eq!(view.sheets()[0].value(a1), &label("93"));
+    // Something else altogether is what it says.
+    view.set_input(0, a1, "57.5");
+    assert_eq!(view.sheets()[0].value(a1), &Value::Number(57.5));
+}
+
+#[test]
+fn fitting_a_column_measures_a_short_heading_in_large_type() {
+    use office_core::model::{Run, RunProps};
+    let text = |text: &str, points: f64| {
+        let props = RunProps { size: Some(FontSize::from_points(points)), ..Default::default() };
+        Value::Rich(vec![Run { text: text.into(), props, ..Default::default() }].into())
+    };
+    let mut host = FixedMeasurer::default();
+    let mut fitted = |heading: bool| {
+        let mut view = SheetsView::blank(Kind::Sheets);
+        for row in 1..=150 {
+            view.sheets_mut()[0].set(CellRef::new(row, 0), text(&format!("a label, no. {row:03}"), 8.0));
+        }
+        if heading {
+            view.sheets_mut()[0].set(CellRef::new(0, 0), text("HEADINGS", 48.0));
+        }
+        view.fit_width(&mut host, 0, 0, 0);
+        view.grid(0).width(0)
+    };
+    assert!(fitted(true) > fitted(false) * 1.5);
+}
+
+#[test]
 fn uncached_date_uses_the_locale_on_open() {
     let bytes = workbook_with(r#"<row r="1"><c r="A1"><f>"20/09/2026"+1</f></c></row>"#);
     let view = SheetsView::open_with_locale_arc(bytes.into(), "dates.xlsx", Some(46000.5), Some(crate::eval::DateOrder::Dmy)).unwrap();

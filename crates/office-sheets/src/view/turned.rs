@@ -43,7 +43,10 @@ pub(super) fn turned_size(angle: f64, w: f64, h: f64) -> (f64, f64) {
     (w * cos.abs() + h * sin.abs(), w * sin.abs() + h * cos.abs())
 }
 
-/// The cell `(x, y, w, h)` with `spec` turned in it.
+/// The cell `(x, y, w, h)` with `spec` turned in it. `reach` says how far text can run out of the
+/// cell, of the distance it asks for, to the left (`true`) or the right. Also answers whether it
+/// shows from side to side.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint(
     ctx: &mut Ctx,
     cache: &mut Cache,
@@ -52,7 +55,8 @@ pub(super) fn paint(
     alignment: &Alignment,
     align: &str,
     (x, y, w, h): (f64, f64, f64, f64),
-) -> Item {
+    reach: &dyn Fn(f64, bool) -> f64,
+) -> (Item, bool) {
     const PAD: f64 = 2.0;
     let upright = angle.abs() > 89.0;
     let vertical = alignment.vertical.as_deref();
@@ -68,7 +72,7 @@ pub(super) fn paint(
     // Only text along the height wraps here; Excel wraps text at an angle too, by its own rule.
     let along = if upright && alignment.wrap { (h - 2.0 * PAD).max(1.0) } else { rich::width(ctx, &spec) + 1.0 };
     let spec = std::sync::Arc::new(spec);
-    let layout = cache.layout(ctx, &spec, along);
+    let layout = cache.layout_by_key(ctx, &spec, along);
     let height = layout.height;
     let flow =
         FlowLayout { height, blocks: vec![BlockBox::Para(ParaBox { path: Path::top(0), spec, layout, keep: Keep::default(), y: 0.0 })] };
@@ -89,7 +93,9 @@ pub(super) fn paint(
         Some("center" | "justify" | "distributed") => (h - bh) / 2.0,
         _ => h - bh - PAD,
     };
-    let (clip_x, clip_w) = if upright { (0.0, w) } else { (left.min(0.0), (left + bw).max(w) - left.min(0.0)) };
+    let out = |need: f64, to_left: bool| if need > 0.0 && !upright { reach(need, to_left).min(need) } else { 0.0 };
+    let clip_x = -out(-left, true);
+    let clip_w = w + out(left + bw - w, false) - clip_x;
     let group = |x: f64, y: f64, w: f64, h: f64, rot: f64, clip: bool, items: Vec<Item>| Item::Group {
         x: r(x),
         y: r(y),
@@ -104,7 +110,8 @@ pub(super) fn paint(
     };
     let (mid_x, mid_y) = (left - clip_x + bw / 2.0, top + bh / 2.0);
     let turned = group(mid_x - along / 2.0, mid_y - height / 2.0, along, height, -angle, false, items);
-    group(x + clip_x, y, clip_w, h, 0.0, true, vec![turned])
+    let whole = left >= clip_x - 0.5 && left + bw <= clip_x + clip_w + 0.5;
+    (group(x + clip_x, y, clip_w, h, 0.0, true, vec![turned]), whole)
 }
 
 #[cfg(test)]
@@ -126,7 +133,7 @@ mod tests {
             set(&mut v, at, text, rotation);
         }
         v.set_row_height(0, 0, Some(120.0));
-        v.set_column_width(0, 2, Some(30.0));
+        v.set_column_width(0, 2, Some(40.0));
         let paint = v.paint(&mut FixedMeasurer::default(), 0, 0, 1, 0, 4);
         let cells: Vec<(f64, f64, &Vec<Item>)> = paint
             .items
@@ -141,8 +148,35 @@ mod tests {
             let (bw, bh) = super::turned_size(turn, *long, *tall);
             let (cx, cy) = (x + long / 2.0, y + tall / 2.0);
             assert!(cx - bw / 2.0 >= -0.1 && cx + bw / 2.0 <= w + 0.1 && cy - bh / 2.0 >= 0.0 && cy + bh / 2.0 <= h, "{cell}");
-            // A number at an angle shows whole, however narrow its column.
-            assert!(cell != 2 || matches!(items.as_slice(), [Item::Text { text, .. }] if text == "1234567"));
+            // The number would run into the next cell, so it gives way like any that doesn't fit.
+            assert!(cell != 2 || matches!(items.as_slice(), [Item::Text { text, .. }] if text == "###"));
+        }
+        // It leans out over empty cells, and stops at one with something in it or a merge.
+        let clip = |v: &mut SheetsView| {
+            let paint = v.paint(&mut FixedMeasurer::default(), 0, 1, 2, 0, 8);
+            paint.items.iter().find_map(|i| if let Item::Group { x, w, clip: true, .. } = i { Some((*x, x + w)) } else { None }).unwrap()
+        };
+        let lean = |rotation: u32| {
+            let mut v = SheetsView::blank(Kind::Sheets);
+            set(&mut v, "D2", "A long heading at a slant", rotation);
+            v.set_row_height(0, 1, Some(300.0));
+            v
+        };
+        for (rotation, beside, merge) in [(45, "E2", "E1:E3"), (135, "C2", "B1:C3")] {
+            let mut v = lean(rotation);
+            let open = clip(&mut v);
+            assert!(open.1 - open.0 > 100.0, "{open:?}");
+            v.set_input(0, CellRef::parse(beside).unwrap(), "x");
+            // The cell beside it is painted first when it's on the left.
+            let paint = v.paint(&mut FixedMeasurer::default(), 0, 1, 2, 0, 8);
+            assert!(paint.items.iter().any(|i| matches!(i, Item::Group { x: 192.0, w: 64.0, clip: true, .. })), "{rotation}");
+            // One that slants the same way isn't in the way.
+            set(&mut v, beside, "x", rotation);
+            let paint = v.paint(&mut FixedMeasurer::default(), 0, 1, 2, 0, 8);
+            assert!(paint.items.iter().any(|i| matches!(i, Item::Group { x, w, .. } if (*x, x + w) == open)), "{rotation}");
+            set(&mut v, beside, "", 0);
+            v.toggle_merge(0, Range::parse(merge).unwrap());
+            assert_eq!(clip(&mut v), (192.0, 256.0), "{rotation}");
         }
         let mut last = 0.0;
         for (item, letter) in cells[3].2.iter().zip(["A", "B", "C"]) {
