@@ -272,12 +272,12 @@ function systemFont(family: string, variant: string, cff = false): Promise<Uint8
 const SYSTEM_FONTS_PER_EXPORT = 64 * 1024 * 1024
 
 /** `system` maps each `system/<lower-case name>:<variant>` key to the family name as written. */
-export async function packFonts(keys: Iterable<string>, system: ReadonlyMap<string, string> = new Map()): Promise<Uint8Array> {
+export async function packFonts(keys: Iterable<string>, system: ReadonlyMap<string, string> = new Map(), cff = false): Promise<Uint8Array> {
   const unique = [...new Set(keys)].filter((k) => k in FONT_URLS).sort()
   const bundled = Promise.all(unique.map(async (k): Promise<[string, Uint8Array]> => [k, await fetchFont(k)]))
   const installed = Promise.all(
     [...system].sort(([a], [b]) => (a < b ? -1 : 1)).map(async ([key, family]): Promise<[string, Uint8Array] | null> => {
-      const bytes = await systemFont(family, key.slice(key.lastIndexOf(':') + 1))
+      const bytes = await systemFont(family, key.slice(key.lastIndexOf(':') + 1), cff)
       return bytes ? [key, bytes] : null
     }),
   )
@@ -344,12 +344,12 @@ export async function loadFontsForOcrLayers(layers: ReadonlyArray<{ words: Reado
 
 export type FontVariantName = 'regular' | 'bold' | 'italic' | 'bold-italic'
 
-/** The computer's regular face of `family`, or null. It can have CFF outlines, which PDFium draws but an export can't embed. */
+/** The computer's regular face of `family`, or null. As for typed text, it can have CFF outlines. */
 export const installedFont = (family: string): Promise<Uint8Array | null> => systemFont(family, 'regular', true)
 
 /** Whether the computer has `family`, in this variant or at least the regular one. */
 export async function hasInstalledFont(family: string, variant: FontVariantName): Promise<boolean> {
-  return !!((await systemFont(family, variant)) ?? (variant === 'regular' ? null : await systemFont(family, 'regular')))
+  return !!((await systemFont(family, variant, true)) ?? (variant === 'regular' ? null : await systemFont(family, 'regular', true)))
 }
 
 /**
@@ -365,5 +365,5 @@ export async function loadFontsForText(text: string, family: string, variant: Fo
   if (EXTENDED_NON_LATIN_RE.test(text)) needed.add('noto-sans:regular')
   const system = new Map<string, string>()
   for (const name of installed) for (const v of new Set([variant, 'regular'])) system.set(`${SYSTEM_PREFIX}${keyName(name)}:${v}`, name)
-  return packFonts(needed, system)
+  return packFonts(needed, system, true)
 }

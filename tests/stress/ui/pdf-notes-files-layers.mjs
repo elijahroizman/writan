@@ -9,9 +9,9 @@ const stream = (dict, data) => `<< ${dict} /Length ${data.length} >>\nstream\n${
 const note = (type, rect, body) => `<< /Type /Annot /Subtype /${type} /F 4 /Rect [${rect.join(' ')}] /P 3 0 R ${body} >>`
 const objects = [
   '<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(data) 13 0 R] >> >> /OCProperties << /OCGs [6 0 R 7 0 R] /D << /OFF [7 0 R] /Order [6 0 R 7 0 R] >> >> >>',
-  '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+  '<< /Type /Pages /Kids [3 0 R 4 0 R 18 0 R] /Count 3 >>',
   '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Annots [9 0 R 10 0 R 11 0 R 12 0 R 17 0 R] /Resources << /Properties << /A 6 0 R /B 7 0 R /M 8 0 R >> >> >>',
-  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 300] >>',
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 150] >>',
   // A square for each layer, and one for both together.
   stream('', ['A', 'B', 'M'].map((name, i) => `/OC /${name} BDC 1 0 0 rg ${100 + i * 150} 400 100 100 re f EMC`).join('\n')),
   '<< /Type /OCG /Name (Walls) >>',
@@ -27,6 +27,7 @@ const objects = [
   '<< /Type /Filespec /UF (folder/plan.xyz) /EF << /F 16 0 R >> >>',
   stream('/Type /EmbeddedFile', 'the plan'),
   note('Line', [300, 600, 400, 620], '/NM (n5) /T (Ada) /Contents (Too long) /L [300 600 400 620] /C [0 0 1]'),
+  '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>',
 ]
 let pdf = '%PDF-1.7\n'
 const at = objects.map((o, i) => {
@@ -74,6 +75,36 @@ try {
 
   const width = (await view.locator('.page[data-page-number="1"]').boundingBox()).width
   assert.ok(width > 400, `the Letter page is ${width}px wide beside a page 200 inches wide`)
+
+  // Read the wide page to its end, then go on: the next page is where it can be seen, by scrolling and by its thumbnail.
+  const scroller = view.locator('.pdf-container')
+  const inView = () =>
+    page.waitForFunction(() => {
+      const [box, window] = ['.page[data-page-number="3"]', '.pdf-container'].map((s) => document.querySelector(`.view[data-active="true"] ${s}`)?.getBoundingClientRect())
+      return box && box.left >= window.left && box.right <= window.right && box.top < window.bottom - 200
+    })
+  const readBanner = async () => {
+    await view.locator('.thumb[data-page="2"]').click()
+    await scroller.evaluate((el) => (el.scrollLeft = el.scrollWidth))
+  }
+  await readBanner()
+  await view.locator('.thumb[data-page="3"]').click()
+  await inView()
+  await readBanner()
+  const pageBox = await scroller.boundingBox()
+  await page.mouse.move(pageBox.x + 300, pageBox.y + 300)
+  // While some of the wide page shows, the view stays where it was put.
+  const across = () => scroller.evaluate((el) => [el.scrollLeft, document.querySelector('.view[data-active="true"] .page[data-page-number="2"]').getBoundingClientRect().bottom - el.getBoundingClientRect().top])
+  const [end] = await across()
+  for (let steps = 0; steps < 60; steps++) {
+    await page.mouse.wheel(0, 20)
+    await page.waitForTimeout(40)
+    const [left, below] = await across()
+    if (below > 4) assert.equal(left, end, `the view moved sideways with ${below}px of the wide page showing`)
+    else if (below < -4) break
+  }
+  await inView()
+  await view.locator('.thumb[data-page="1"]').click()
 
   await clickAt(510, 792 - 710)
   await popup.waitFor()

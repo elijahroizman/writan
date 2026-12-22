@@ -9,21 +9,23 @@ import { AppearanceMode, PDF_FORM_FIELD_FLAG, PDF_FORM_FIELD_TYPE, PdfActionType
 import { init } from '@embedpdf/pdfium'
 import { mergeBoxes, mergeFigureRows, overlaps, unionBox } from './boxes'
 import { compact } from './compact'
+import { forgetSecurity, type Security } from './crypt'
 import { canDrawPhotos, compose, drawPhoto, forgetPhotos, jpegFacts, jpegStreams, plainImageStream, type JpegStream, type Matrix, type Photo } from './photo'
 import { dropRemoved, REMOVED } from './marks'
 import { repairMetadata } from './metadata'
 import { packObjects, usesObjectStreams } from './pack'
 import { pagesRemoved } from './pages'
-import { withTrailer } from './recover'
+import { recoverFile } from './recover'
 import { Priority, WESTERN } from './protocol'
 import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
-import { find, findPacked, readLayers, switchLayers as switchLayersIn } from './layers'
-import { ALIAS, dropXfa, joinFields, markFile, prepareImport } from './relink'
+import { attachedFile, find, hasLayers, HIDDEN_KEY, hideLayers, keepLayers, LayeredFile, openReader, readLayers, States } from './layers'
+import { ALIAS, dropXfa, joinFields, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { readPdfDate } from '../notes'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
-import { scanFonts } from './fontScan'
+import { scanFonts, unreadable, type FontScan } from './fontScan'
+import { byCode, glyphFonts, joinedSides, otherFonts, withFonts, withoutFonts, type Placed, type Undo } from './otherScripts'
 import type { Annot, Api, AttachedFile, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Layer, Layers, MarkRef, Match, Method, NewReply, NoteText, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, RemovedMarks, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
@@ -163,8 +165,8 @@ const askedCharsets = new Map<number, Promise<void>>()
 const fontFaces = new Map<string, number[]>()
 const MAX_FACES = 64
 /** What `scanFonts` makes of a file, once the fonts it needs are here. Started as soon as the file arrives. */
-const fontScans = new WeakMap<ArrayBuffer, Promise<FontWant[]>>()
-const fontAnswers = new Map<number, (fonts: PageFont[]) => void>()
+const fontScans = new WeakMap<ArrayBuffer, Promise<FontScan>>()
+const fontAnswers = new Map<number, (answer: Omit<FontAnswer, 'answer'>) => void>()
 let fontAsks = 0
 /** PDFium's form code guesses a script from what's typed (Chinese for curly quotes): it gets none while filling in. */
 let fillingForm = false
@@ -213,29 +215,42 @@ async function readAll(stream: ReadableStream<Uint8Array>, limit: number): Promi
   return out
 }
 
-function scanFor(bytes: ArrayBuffer): Promise<FontWant[]> {
+function scanFor(bytes: ArrayBuffer, password: string): Promise<FontScan> {
   let scan = fontScans.get(bytes)
   if (!scan) {
-    scan = scanFonts(new Uint8Array(bytes), inflate).then(
-      async (wants) => {
-        askForFonts(wants)
-        await Promise.all(wants.map((w) => askedCharsets.get(w.charset)))
-        return wants
-      },
-      (err) => {
-        console.warn('Reading the fonts of this PDF failed', err)
-        return []
-      },
-    )
+    scan = scanFonts(new Uint8Array(bytes), inflate, password).catch((err) => {
+      console.warn('Reading the fonts of this PDF failed', err)
+      return unreadable(new Uint8Array(bytes))
+    })
+    void scan.then(({ wants }) => askForFonts(wants))
     fontScans.set(bytes, scan)
   }
   return scan
 }
 
-/** Before PDFium reads a page of `bytes`: get the fonts its text needs from outside it. */
-async function getPageFonts(bytes: ArrayBuffer) {
-  const wants = await scanFor(bytes)
+/** What a save takes out again: the fonts `getPageFonts` put in the open copy of the file. */
+let fontUndo: Undo = []
+/** Letters of the open file that no font on this computer has, though its fonts in other scripts need them. */
+let lacking = ''
+/** Whether to look for text that has no font when a page is first drawn, and the pages looked at. */
+let watchBlanks = false
+const blankChecked = new Set<number>()
+const MAX_CHECKED = 4096
+/** Letters found on a page that aren't drawn, for the response being made. */
+let blankNow = ''
+
+/** Before PDFium opens `bytes`: get the fonts its text needs from outside it. Returns what to open: the file, or a copy with a font added. */
+async function getPageFonts(bytes: ArrayBuffer, password: string): Promise<ArrayBuffer> {
+  let scan = await scanFor(bytes, password)
   fontScans.delete(bytes)
+  fontUndo = []
+  lacking = ''
+  // A damaged file is read as PDFium makes it out, and so is one whose letters have to be found on its pages.
+  const file = scan.unread || scan.others ? asPdfiumReads(bytes, password) : null
+  if (scan.unread && file) scan = { ...(await scanFonts(file, inflate).catch(() => unreadable(file))), security: scan.security }
+  const { wants } = scan
+  askForFonts(wants)
+  await Promise.all(wants.map((w) => askedCharsets.get(w.charset)))
   fontFaces.clear()
   for (const { charset, face } of wants) {
     if (!face || fontFaces.size >= MAX_FACES) continue
@@ -243,6 +258,192 @@ async function getPageFonts(bytes: ArrayBuffer) {
     const charsets = fontFaces.get(faceKey(face)) ?? []
     if (!charsets.includes(charset)) fontFaces.set(faceKey(face), isEastAsian(charset) ? [charset, ...charsets] : [...charsets, charset])
   }
+  watchBlanks = wants.length > 0 || scan.others || scan.unknown
+  blankChecked.clear()
+  if (!scan.others || !file) return bytes
+  try {
+    return await withOtherFonts(bytes, file, await scan.security())
+  } catch (err) {
+    console.warn('Making a font for this PDF failed', err)
+    return bytes
+  }
+}
+
+/** The file saved by PDFium: whole, unencrypted, and its objects numbered as before. Null when it can't open it. */
+function asPdfiumReads(bytes: ArrayBuffer, password: string): Uint8Array | null {
+  try {
+    return decrypted(new Uint8Array(bytes), password)
+  } catch {
+    return null
+  }
+}
+
+/** `bytes` with fonts for its text in Arabic and other scripts (otherScripts.ts). `file` is the same as PDFium saved it. */
+async function withOtherFonts(bytes: ArrayBuffer, file: Uint8Array, security: Security | null | undefined): Promise<ArrayBuffer> {
+  const fonts = await otherFonts(file, inflate)
+  if (!fonts.length) return bytes
+  const coded = await byCode(file, fonts, inflate)
+  const sides = coded && joinedSides(charactersOf(coded.file), fonts, coded.codes)
+  const { made } = await askMain({ charsets: [], make: glyphFonts(fonts, coded?.codes, sides ?? undefined) })
+  lacking = made.length ? made.map((m) => m.missing).join('') : fonts.flatMap((f) => [...f.codes.values()].map((c) => c.text)).join('')
+  if (made.length !== fonts.length || security === null) return bytes
+  const out = withFonts(new Uint8Array(bytes), file, fonts, made.map((m) => m.font), security)
+  fontUndo = out.undo
+  return out.file.buffer
+}
+
+/** Every page's characters and where they are, from a file only read for that. */
+function* charactersOf(file: Uint8Array): Generator<Placed[]> {
+  const source = openSource(file, '')
+  const buf = scratch(40)
+  try {
+    for (let i = 0; i < mod.FPDF_GetPageCount(source.docPtr); i++) {
+      let page = mod.FPDF_LoadPage(source.docPtr, i)
+      if (!page) continue
+      // The text of form fields and notes counts only once it's part of the page.
+      if (mod.FPDFPage_GetAnnotCount(page) > 0 && mod.FPDFPage_Flatten(page, 0) === 1) {
+        mod.FPDF_ClosePage(page)
+        page = mod.FPDF_LoadPage(source.docPtr, i)
+      }
+      const text = mod.FPDFText_LoadPage(page)
+      const out: Placed[] = []
+      for (let c = 0, n = mod.FPDFText_CountChars(text); c < n; c++) {
+        if (mod.FPDFText_IsGenerated(text, c) === 1 || !mod.FPDFText_GetCharOrigin(text, c, buf, buf + 8) || !mod.FPDFText_GetMatrix(text, c, buf + 16)) continue
+        const [a, b] = [getF(buf + 16), getF(buf + 20)]
+        const length = Math.hypot(a, b) || 1
+        out.push({ char: String.fromCodePoint(mod.FPDFText_GetUnicode(text, c) || 32), x: getD(buf), y: getD(buf + 8), dx: a / length, dy: b / length, em: mod.FPDFText_GetFontSize(text, c) * length })
+      }
+      mod.FPDFText_ClosePage(text)
+      mod.FPDF_ClosePage(page)
+      yield out
+    }
+  } finally {
+    free(buf)
+    source.close()
+  }
+}
+
+/** The characters a TrueType or OpenType font has, as pairs of where each run of them starts and ends. */
+function charactersIn(font: Uint8Array): Uint32Array {
+  const v = new DataView(font.buffer, font.byteOffset, font.byteLength)
+  const runs: number[] = []
+  try {
+    let cmap = 0
+    for (let i = 0; i < v.getUint16(4); i++) if (v.getUint32(12 + 16 * i) === 0x636d6170 /* cmap */) cmap = v.getUint32(12 + 16 * i + 8)
+    for (let i = 0; cmap && i < v.getUint16(cmap + 2); i++) {
+      const at = cmap + v.getUint32(cmap + 4 + 8 * i + 4)
+      if (v.getUint16(at) === 12) {
+        for (let g = 0; g < v.getUint32(at + 12); g++) runs.push(v.getUint32(at + 16 + 12 * g), v.getUint32(at + 20 + 12 * g))
+      } else if (v.getUint16(at) === 4) {
+        const segments = v.getUint16(at + 6)
+        for (let g = 0; g < segments; g += 2) runs.push(v.getUint16(at + 16 + segments + g), v.getUint16(at + 14 + g))
+      }
+    }
+  } catch {
+    // A table cut short: what came before.
+  }
+  return Uint32Array.from(runs)
+}
+const fontCharacters = new WeakMap<PageFont, Uint32Array>()
+
+/** Whether one of the fonts given to PDFium has a character. */
+function hasCharacter(code: number): boolean {
+  for (const font of pageFonts.values()) {
+    let runs = fontCharacters.get(font)
+    if (!runs) fontCharacters.set(font, (runs = charactersIn(font.data)))
+    for (let i = 0; i < runs.length; i += 2) if (code >= runs[i] && code <= runs[i + 1]) return true
+  }
+  return false
+}
+
+/** Notes the letters on a page that aren't drawn, since their font isn't in the file and nobody here has one with them. */
+function findBlanks(key: number, pc: PageCtx) {
+  if (!watchBlanks || blankChecked.has(key)) return
+  if (blankChecked.size >= MAX_CHECKED) blankChecked.clear()
+  blankChecked.add(key)
+  const text = pc.getTextPage()
+  /** Whether each font is one PDFium has to find a font for. */
+  const outside = new Map<number, boolean>()
+  const found = new Set<string>()
+  for (let i = 0, n = mod.FPDFText_CountChars(text); i < n && found.size < 50; i++) {
+    const code = mod.FPDFText_GetUnicode(text, i)
+    const unknown = mod.FPDFText_HasUnicodeMapError(text, i) === 1
+    const char = code ? String.fromCodePoint(code) : ''
+    if (!unknown && !(NEEDS_FONT.test(char) && /[\p{L}\p{M}\p{N}]/u.test(char))) continue
+    if (lacking.includes(char) && char) {
+      found.add(char)
+      continue
+    }
+    const object = mod.FPDFText_GetTextObject(text, i)
+    const font = object && mod.FPDFTextObj_GetFont(object)
+    if (!font) continue
+    if (!outside.has(font)) outside.set(font, mod.FPDFFont_GetIsEmbedded(font) === 0 && !/symbol|dingbats/i.test(fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len))))
+    if (outside.get(font) && (unknown || !hasCharacter(code))) found.add(unknown ? '\ufffd' : char)
+  }
+  for (const char of blankAnnotations(page(key), pc)) found.add(char)
+  blankNow += [...found].join('')
+}
+
+/** Letters no font here has, in a form field's answer or a text box whose drawing shows nothing. */
+function blankAnnotations(p: PdfPageObject, pc: PageCtx): string[] {
+  const form = hasForms ? openForm(pc.pagePtr) : null
+  const out: string[] = []
+  try {
+    for (let i = mod.FPDFPage_GetAnnotCount(pc.pagePtr) - 1; i >= 0; i--) {
+      const annot = mod.FPDFPage_GetAnnot(pc.pagePtr, i)
+      if (!annot) continue
+      const type = mod.FPDFAnnot_GetSubtype(annot)
+      let text = ''
+      if (type === PdfAnnotationSubtype.FREETEXT) text = annotString(annot, 'Contents')
+      else if (type === PdfAnnotationSubtype.WIDGET && form) text = wide((buf, len) => mod.EPDFAnnot_GetFormFieldRawValue(form.handle, annot, buf, len))
+      const letters = [...text].filter((c) => NEEDS_FONT.test(c) && /[\p{L}\p{N}]/u.test(c) && !hasCharacter(c.codePointAt(0)!))
+      if (letters.length && drawsNothing(p, pc.pagePtr, annot)) out.push(...letters)
+      mod.FPDFPage_CloseAnnot(annot)
+    }
+  } finally {
+    form?.close()
+  }
+  return out
+}
+
+/** Whether an annotation's drawing is all one color inside its border. */
+function drawsNothing(p: PdfPageObject, pagePtr: number, annot: number): boolean {
+  const rect = scratch(16)
+  let buffer = 0
+  let matrix = 0
+  try {
+    if (!mod.EPDFAnnot_GetRect(annot, rect)) return false
+    const [l, b, r, t] = [0, 4, 8, 12].map((o) => getF(rect + o))
+    // Its box as the page is shown, from the top left.
+    const [one, two] = [{ x: l, y: b }, { x: r, y: t }].map((point) => internals.convertPagePointToDevicePoint(doc!, p, point))
+    const [left, top] = [Math.min(one.x, two.x), Math.min(one.y, two.y)]
+    const [width, height] = [Math.abs(two.x - one.x), Math.abs(two.y - one.y)].map((n) => Math.min(1000, Math.ceil(n)))
+    const edge = 3
+    if (width <= 2 * edge || height <= 2 * edge) return false
+    buffer = scratch(4 * width * height)
+    matrix = scratch(24)
+    heap().HEAPU8.fill(255, buffer, buffer + 4 * width * height)
+    new Float32Array(heap().HEAPF32.buffer, matrix, 6).set([1, 0, 0, 1, -left, -top])
+    const bitmap = mod.FPDFBitmap_CreateEx(width, height, 4, buffer, 4 * width)
+    const drawn = mod.EPDF_RenderAnnotBitmap(bitmap, pagePtr, annot, AppearanceMode.Normal, matrix, 0x10)
+    mod.FPDFBitmap_Destroy(bitmap)
+    if (!drawn) return false
+    const pixels = new Uint32Array(heap().HEAPU8.buffer, buffer, width * height)
+    const first = pixels[edge * width + edge]
+    for (let y = edge; y < height - edge; y++) for (let x = edge; x < width - edge; x++) if (pixels[y * width + x] !== first) return false
+    return true
+  } finally {
+    free(rect)
+    if (buffer) free(buffer)
+    if (matrix) free(matrix)
+  }
+}
+
+function askMain(ask: Omit<FontAsk, 'ask'>): Promise<Omit<FontAnswer, 'answer'>> {
+  const id = ++fontAsks
+  const answered = new Promise<Omit<FontAnswer, 'answer'>>((resolve) => fontAnswers.set(id, resolve))
+  self.postMessage({ ask: id, ...ask } satisfies FontAsk)
+  return answered
 }
 
 /** Starts getting the fonts that weren't asked for yet: the bundled one from here, and the computer's from the main thread. */
@@ -251,12 +452,10 @@ function askForFonts(wants: FontWant[]) {
   if (charsets.includes(WESTERN)) askedCharsets.set(WESTERN, getWesternFont())
   const asking = charsets.filter((c) => c !== WESTERN)
   if (!asking.length) return
-  const ask = ++fontAsks
-  const answered = new Promise<PageFont[]>((resolve) => fontAnswers.set(ask, resolve)).then((found) => {
-    for (const font of found) if (asking.includes(font.charset)) pageFonts.set(font.charset, font)
+  const answered = askMain({ charsets: asking, make: [] }).then(({ fonts }) => {
+    for (const font of fonts) if (asking.includes(font.charset)) pageFonts.set(font.charset, font)
   })
   for (const charset of asking) askedCharsets.set(charset, answered)
-  self.postMessage({ ask, charsets: asking } satisfies FontAsk)
 }
 
 /**
@@ -382,7 +581,9 @@ function watchPages() {
       undrawn.set(key, plain)
       if (bare.size) noOverlay.set(key, bare)
     }
-    return acquire(index)
+    const pc = acquire(index)
+    if (onlyShown) takeOutHidden(pc.pagePtr)
+    return pc
   }
 }
 
@@ -792,14 +993,13 @@ function eachPicture(pagePtr: number, fn: (obj: number, toPage: Matrix) => void)
   }
 }
 
-/** An encrypted file up to this size is looked at in a copy PDFium saves, which leaves names readable. */
-const ENCRYPTED_LAYERS_BYTES = 32 * 1024 * 1024
-
-async function packedLayers(from: number): Promise<boolean | number> {
+/** The open file's bytes, which PDFium keeps in its memory. Good until PDFium runs again: the memory can move. */
+function fileBytesNow(): Uint8Array | null {
   const { filePtr } = ctx() as DocCtx & { filePtr?: number }
-  if (doc?.isEncrypted) return fileLength <= ENCRYPTED_LAYERS_BYTES && find(saveDocument(ctx().docPtr), '/OCProperties') !== -1
-  return !!filePtr && findPacked(heap().HEAPU8.subarray(filePtr, filePtr + fileLength), from, BATCH_BUDGET_MS)
+  return filePtr ? heap().HEAPU8.subarray(filePtr, filePtr + fileLength) : null
 }
+
+const reader = (bytes: Uint8Array, password: string) => openReader(bytes, inflate, password)
 
 /** The open document as PDFium saves it, without encryption, for reading and changing its objects. */
 function savedCopy(): Uint8Array {
@@ -807,14 +1007,32 @@ function savedCopy(): Uint8Array {
   return doc?.isEncrypted ? decrypted(saved) : saved
 }
 
-const layers = (): Layer[] => readLayers(savedCopy())
+/** Whether the open file has layers. `maybe`: it has packed objects, and nobody has looked in them yet (isLayered). */
+let layered: OpenResult['layered'] = 'no'
+
+async function isLayered(): Promise<boolean> {
+  if (layered === 'maybe') {
+    const file = fileBytesNow()
+    const pdf = file && (await reader(file, openPassword).catch(() => null))
+    layered = pdf && (await hasLayers(pdf)) ? 'yes' : 'no'
+  }
+  return layered === 'yes'
+}
+
+async function layers(): Promise<Layer[]> {
+  const file = fileBytesNow()
+  const pdf = file && (await reader(file, openPassword))
+  if (!pdf) throw new Error('Couldn’t read the layers of this PDF.')
+  return readLayers(pdf)
+}
 
 /**
- * A copy of the open document with layers switched, which pages are drawn from while any are:
- * `changes` as text, and how often the document had changed when it was made. Pages used last
- * stay open, at most VIEW_PAGES.
+ * The document pages are drawn from while layers are switched: the open one's bytes, read where
+ * they are, with what changed since and the layers' states (LayeredFile). `changes` is what's
+ * switched, as text, and `edits` how often the open document had changed. Pages used last stay
+ * open, at most VIEW_PAGES.
  */
-let view: { changes: string; edits: number; docPtr: number; pages: Map<number, number>; close(): void } | null = null
+let view: { changes: string; edits: number; docPtr: number; states: States | null; pages: Map<number, number>; close(): void } | null = null
 const VIEW_PAGES = 4
 /** How often the open document has changed. */
 let edits = 0
@@ -827,23 +1045,105 @@ function closeView() {
   old.close()
 }
 
-/** The copy to draw from with `changes`, made when there's none or it's out of date. */
-function switchedView(changes: Layers) {
+/** What PDFium writes after the open file's own bytes, `length` of them, to save the changes since it was opened. */
+function changesSaved(length: number): Uint8Array {
+  const parts: Uint8Array[] = []
+  let at = 0
+  const { addFunction, removeFunction, setValue } = mod.pdfium
+  const write = addFunction((_: number, data: number, size: number) => {
+    const from = Math.max(0, length - at)
+    if (from < size) parts.push(heap().HEAPU8.slice(data + from, data + size))
+    at += size
+    return 1
+  }, 'iiii')
+  // FPDF_FILEWRITE: a version and the function.
+  const writer = scratch(8)
+  setValue(writer, 1, 'i32')
+  setValue(writer + 4, write, 'i32')
+  try {
+    if (!mod.FPDF_SaveAsCopy(ctx().docPtr, writer, 1 /* FPDF_INCREMENTAL */)) throw new Error('Couldn’t copy the changes')
+  } finally {
+    removeFunction(write)
+    free(writer)
+  }
+  const out = new Uint8Array(Math.max(0, at - length))
+  let to = 0
+  for (const part of parts) {
+    out.set(part, to)
+    to += part.length
+  }
+  return out
+}
+
+/** Opens a document PDFium reads through `file`, from the open one's bytes. */
+function openLayered(file: LayeredFile): { docPtr: number; close(): void } | null {
+  const { filePtr } = ctx() as DocCtx & { filePtr?: number }
+  if (!filePtr) return null
+  const { addFunction, removeFunction, setValue } = mod.pdfium
+  const read = addFunction((_: number, at: number, to: number, size: number) => (file.read(heap().HEAPU8, filePtr, at >>> 0, to, size) ? 1 : 0), 'iiiii')
+  // FPDF_FILEACCESS: the length, the function and what it's given.
+  const access = scratch(12)
+  setValue(access, file.length, 'i32')
+  setValue(access + 4, read, 'i32')
+  setValue(access + 8, 0, 'i32')
+  const docPtr = mod.FPDF_LoadCustomDocument(access, openPassword)
+  const release = () => {
+    removeFunction(read)
+    free(access)
+  }
+  if (!docPtr || mod.FPDF_GetPageCount(docPtr) !== doc?.pageCount) {
+    if (docPtr) mod.FPDF_CloseDocument(docPtr)
+    release()
+    return null
+  }
+  return {
+    docPtr,
+    close() {
+      mod.FPDF_CloseDocument(docPtr)
+      release()
+    },
+  }
+}
+
+/** The document to draw from with `changes`, made when there's none or it's out of date. */
+async function switchedView(changes: Layers) {
   const key = JSON.stringify(changes)
   if (view?.changes === key && view.edits === edits) return view
   closeView()
-  const copy = openSource(switchLayersIn(savedCopy(), changes), '')
-  view = { changes: key, edits, docPtr: copy.docPtr, pages: new Map(), close: copy.close }
+  const bytes = fileBytesNow()
+  const pdf = bytes && (await reader(bytes, openPassword).catch(() => null))
+  // The open document's pages, with their pictures, aren't drawn from meanwhile: their memory is for the other's.
+  ctx().pageCache.forceReleaseAll()
+  // PDFium leaves out what's before the header.
+  const make = (added: Uint8Array) => {
+    pdf!.use(fileBytesNow()!)
+    return LayeredFile.make(pdf!, added, changes)
+  }
+  // A file whose table is broken gets a whole one from PDFium, so that's asked for without edits too.
+  const file = pdf && ((edits ? null : await make(new Uint8Array())) ?? (await make(changesSaved(pdf.b.length))))
+  const states = pdf && (await States.read(pdf, changes))
+  const opened = (file && openLayered(file)) ?? (await openStates(changes))
+  view = { changes: key, edits, docPtr: opened.docPtr, states, pages: new Map(), close: opened.close }
   return view
 }
 
-/** A page of that copy, like acquirePage's. */
-function viewPage(changes: Layers, index: number) {
-  const v = switchedView(changes)
+/** For a file that can't be read here though PDFium opens it: a whole copy with the states in it. */
+async function openStates(changes: Layers) {
+  const copy = savedCopy()
+  const pdf = await reader(copy, '')
+  return openSource(pdf ? await keepLayers(copy, pdf, changes) : copy, '')
+}
+
+/** A page of that document, like acquirePage's. */
+async function viewPage(changes: Layers, index: number) {
+  const v = await switchedView(changes)
   let pagePtr = v.pages.get(index)
   if (pagePtr) v.pages.delete(index)
-  else pagePtr = mod.FPDF_LoadPage(v.docPtr, index)
-  if (!pagePtr) throw new Error('Couldn’t show the page with those layers.')
+  else {
+    pagePtr = mod.FPDF_LoadPage(v.docPtr, index)
+    if (!pagePtr) throw new Error('Couldn’t show the page with those layers.')
+    await hideMarks(pagePtr, v.states)
+  }
   v.pages.set(index, pagePtr)
   for (const [oldest, ptr] of v.pages) {
     if (v.pages.size <= VIEW_PAGES) break
@@ -853,13 +1153,70 @@ function viewPage(changes: Layers, index: number) {
   return { docPtr: v.docPtr, pagePtr, release() {} }
 }
 
-/** Every layer was switched back: a drawing asked for before then must not keep a copy it had to make. */
+/** Hides the marks on a page of that document that a hidden layer has. */
+async function hideMarks(pagePtr: number, states: States | null) {
+  for (let i = mod.FPDFPage_GetAnnotCount(pagePtr) - 1; i >= 0; i--) {
+    const annot = mod.FPDFPage_GetAnnot(pagePtr, i)
+    if (!annot) continue
+    const bytes = mod.FPDFAnnot_HasKey(annot, 'OC') ? fileBytesNow() : null
+    if (bytes && (await states?.hides(mod.EPDFAnnot_GetObjectNumber(annot), bytes))) mod.FPDFAnnot_SetFlags(annot, mod.FPDFAnnot_GetFlags(annot) | PdfAnnotationFlags.HIDDEN)
+    mod.FPDFPage_CloseAnnot(annot)
+  }
+}
+
+/** Whether each page has marks with a layer of their own, by key, until the pages change. */
+const layeredMarks = new Map<number, boolean>()
+
+/** Such a page is drawn from that document also when no layer is switched, since PDFium shows the marks in the open one whatever their layer. */
+function hasLayeredMarks(key: number, index: number): boolean {
+  let known = layeredMarks.get(key)
+  if (known === undefined) {
+    known = false
+    eachAnnot(index, (annot) => {
+      if (mod.FPDFAnnot_HasKey(annot, 'OC')) known = true
+    })
+    layeredMarks.set(key, known)
+  }
+  return known
+}
+
+/** Every layer was switched back: a drawing asked for before then must not keep a document it had to make. */
 let switchedBack = false
 
-function switchLayers(changes: Layers) {
+async function switchLayers(changes: Layers) {
   switchedBack = !Object.keys(changes).length
   if (switchedBack) closeView()
-  else switchedView(changes)
+  else await switchedView(changes)
+}
+
+/** The document is open to be read as it looks (open's `shown`): what hidden layers hold is taken out of each page. */
+let onlyShown = false
+
+/** Takes the content of hidden layers out of a page, and out of the drawings on it (see hideLayers). */
+function takeOutHidden(pagePtr: number) {
+  const buf = scratch(72)
+  const hidden = (obj: number) => {
+    for (let i = mod.FPDFPageObj_CountMarks(obj) - 1; i >= 0; i--) {
+      const mark = mod.FPDFPageObj_GetMark(obj, i)
+      if (mark && mod.FPDFPageObjMark_GetName(mark, buf + 8, 64, buf) && mod.pdfium.UTF16ToString(buf + 8) === 'OC' && mod.FPDFPageObjMark_GetParamIntValue(mark, HIDDEN_KEY, buf + 4)) return true
+    }
+    return false
+  }
+  const visit = (count: number, at: (i: number) => number, remove: (obj: number) => boolean, depth: number) => {
+    for (let i = count - 1; i >= 0; i--) {
+      const obj = at(i)
+      if (hidden(obj)) {
+        if (remove(obj)) mod.FPDFPageObj_Destroy(obj)
+      } else if (mod.FPDFPageObj_GetType(obj) === 5 /* FPDF_PAGEOBJ_FORM */ && depth < MAX_NESTING) {
+        visit(mod.FPDFFormObj_CountObjects(obj), (k) => mod.FPDFFormObj_GetObject(obj, k), (o) => mod.FPDFFormObj_RemoveObject(obj, o), depth + 1)
+      }
+    }
+  }
+  try {
+    visit(mod.FPDFPage_CountObjects(pagePtr), (i) => mod.FPDFPage_GetObject(pagePtr, i), (o) => mod.FPDFPage_RemoveObject(pagePtr, o), 0)
+  } finally {
+    free(buf)
+  }
 }
 
 // ── Pictures too big to decode
@@ -990,10 +1347,11 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
   let sx = width / r.w
   let sy = height / r.h
   // A page that's one photo (a scan) is a picture: a dark page leaves it as it is.
-  const switched = layerChanges && Object.keys(layerChanges).length ? layerChanges : null
+  const changed = !!layerChanges && Object.keys(layerChanges).length > 0
+  const switched = changed ? layerChanges : layered === 'yes' && hasLayeredMarks(key, p.index) ? {} : null
   const photo = switched ? null : await drawnPhoto(key, p, width, height, [sx, 0, 0, sy, -sx * r.x, -sy * r.y])
   if (photo) return { width, height, photo: true, bands: [{ y: 0, height, image: photo.transferToImageBitmap() }] }
-  const pc = switched ? viewPage(switched, p.index) : ownPage(p.index)
+  const pc = switched ? await viewPage(switched, p.index) : ownPage(p.index)
   // A picture too big to decode at this size: the page is drawn smaller, and its bands share one
   // decoding of it (PDFium's limited image cache would decode it again for each). For part of a
   // page (a tile), PDFium decodes only that part.
@@ -1046,6 +1404,15 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
       if (canMakeBitmaps) image = await createImageBitmap(new ImageData(view, width, rows)).catch(() => undefined)
       bands.push(image ? { y, height: rows, image } : { y, height: rows, data: view.slice().buffer })
     }
+    if (watchBlanks && !blankChecked.has(key)) {
+      // Of the open document, whichever this was drawn from.
+      const own = ctx().acquirePage(p.index)
+      try {
+        findBlanks(key, own)
+      } finally {
+        own.release()
+      }
+    }
     return { width, height, bands }
   } finally {
     form?.close()
@@ -1053,7 +1420,7 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
     free(matrix)
     free(clip)
     pc.release()
-    if (switched && switchedBack) closeView()
+    if (changed && switchedBack) closeView()
   }
 }
 
@@ -2285,7 +2652,7 @@ async function annotations(key: number): Promise<Annot[]> {
     try {
       eachFileMark(pc.pagePtr, (annot, att, nth) => {
         const a = byId.get(annotString(annot, 'NM'))
-        if (a) a.file = { key, nth, num: mod.EPDFAnnot_GetObjectNumber(annot), ...fileFacts(att) }
+        if (a) a.file = { key, nth, ...fileFacts(att) }
       })
     } finally {
       pc.release()
@@ -3394,6 +3761,7 @@ function forgetPage(key: number) {
 /** Forget what's remembered about every page: the pages changed, or another document opened. */
 function forgetPages() {
   decodable.clear()
+  layeredMarks.clear()
   searchTexts.clear()
   modelPages.clear()
   searchTextBytes = 0
@@ -3437,7 +3805,7 @@ function markedFiles(key: number, pagePtr: number): AttachedFile[] {
   const out: AttachedFile[] = []
   eachFileMark(pagePtr, (annot, att, nth) => {
     const facts = fileFacts(att)
-    out.push({ key, nth, num: mod.EPDFAnnot_GetObjectNumber(annot), ...facts, description: annotString(annot, 'Contents').trim() || facts.description })
+    out.push({ key, nth, ...facts, description: annotString(annot, 'Contents').trim() || facts.description })
   })
   return out
 }
@@ -3456,11 +3824,11 @@ function attachments(): AttachedFile[] {
 function fileBytes(att: number): ArrayBuffer {
   const len = scratch(4)
   try {
-    if (!att || !mod.FPDFAttachment_GetFile(att, 0, 0, len)) throw new Error('The PDF doesn’t hold this file’s contents.')
+    if (!att || !mod.FPDFAttachment_GetFile(att, 0, 0, len)) throw new Error('Writan couldn’t read this file from the PDF.')
     const size = mod.pdfium.getValue(len, 'i32') >>> 0
     const buf = scratch(Math.max(1, size))
     try {
-      if (!mod.FPDFAttachment_GetFile(att, buf, size, len)) throw new Error('The PDF doesn’t hold this file’s contents.')
+      if (!mod.FPDFAttachment_GetFile(att, buf, size, len)) throw new Error('Writan couldn’t read this file from the PDF.')
       return heap().HEAPU8.slice(buf, buf + size).buffer
     } finally {
       free(buf)
@@ -3490,25 +3858,16 @@ function attachment(file: AttachedFile): ArrayBuffer {
   return bytes
 }
 
-/**
- * A file mark's file, read from a copy of the document PDFium saves, when it's stored plain or
- * with Flate. PDFium looks for a file only under the key its specification names it with (/UF,
- * then /F…), and some PDFs name it in /UF but keep it under /F, as pj-fileattach does.
- */
-async function markFileFromCopy(num: number): Promise<ArrayBuffer | null> {
-  const file = markFile(savedCopy(), num)
-  if (!file || file.filters.some((f) => f !== 'FlateDecode') || file.filters.length > 1) return null
-  if (!file.filters.length) return file.data.slice().buffer
-  const stream = new Blob([file.data as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate'))
-  return await new Response(stream).arrayBuffer()
-}
+/** An attached file that decompresses to more than this isn't read, so a hostile one can't take the memory. */
+const MAX_ATTACHED = 512 * 1024 * 1024
 
 async function readAttachment(file: AttachedFile): Promise<ArrayBuffer> {
   try {
     return attachment(file)
   } catch (err) {
-    const copy = file.num ? await markFileFromCopy(file.num).catch(() => null) : null
-    if (copy) return copy
+    const pdf = await reader(savedCopy(), '')
+    const data = pdf && (await attachedFile(pdf, file, MAX_ATTACHED))
+    if (data) return data.slice().buffer
     throw err
   }
 }
@@ -3657,8 +4016,8 @@ function plainCopy(docPtr: number): Uint8Array {
 }
 
 /** A saved copy of the open document without its encryption. Its objects keep their numbers. */
-function decrypted(bytes: Uint8Array): Uint8Array {
-  const copy = openSource(bytes, openPassword)
+function decrypted(bytes: Uint8Array, password = openPassword): Uint8Array {
+  const copy = openSource(bytes, password)
   try {
     mod.EPDF_RemoveEncryption(copy.docPtr)
     return saveDocument(copy.docPtr)
@@ -3805,13 +4164,16 @@ async function extract(keys: number[]) {
 
 // ── Open and save
 
-/** PDFium's error for a file it can't read as a PDF (FPDF_ERR_FORMAT). */
-const FORMAT_ERROR = 3
+/** PDFium's error for a wrong password (FPDF_ERR_PASSWORD). */
+const PASSWORD_ERROR = 4
+/** A damaged file with nothing in it that can be shown. */
+const INCOMPLETE = 1001
 /** The permission to add and change annotations (ISO 32000-2, table 22, bit 6). Whoever has the owner password has them all. */
 const MAY_COMMENT = 1 << 5
 
-async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
+async function open(bytes: ArrayBuffer, password: string, shown?: Layers): Promise<OpenResult> {
   // A preview opens each new version in the same worker; the old one goes first.
+  closeView()
   if (doc) {
     const old = doc
     doc = null
@@ -3819,33 +4181,57 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   }
   forgetPhotos()
   forgetPages()
+  forgetSecurity()
   seeThroughs.clear()
-  closeView()
   switchedBack = false
+  onlyShown = false
+  edits = 0
   awaitingText.clear()
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
-  await getPageFonts(bytes)
-  fileLength = bytes.byteLength
-  const file = new Uint8Array(bytes)
-  const layered = find(file, '/OCProperties') !== -1 ? 'yes' : find(file, '/ObjStm') !== -1 ? 'maybe' : 'no'
   packOnSave = usesObjectStreams(new Uint8Array(bytes))
+  let recovered: OpenResult['recovered']
+  let content = await getPageFonts(bytes, password)
+  fileLength = content.byteLength
   let opened: PdfDocumentObject
   try {
-    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: bytes }, { password }))
+    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content }, { password }))
   } catch (err) {
-    // A file cut off before its end may only lack its trailer (recover.ts).
-    const fixed = (err as { code?: number }).code === FORMAT_ERROR ? withTrailer(new Uint8Array(bytes)) : null
+    // A file cut off before its end, or that lost its table: open what's whole in it (recover.ts).
+    // PDFium can also "repair" a damaged file itself and then fail on a page, so any error but a
+    // wrong password is worth a try; if nothing comes of it, the error stays the first one.
+    if ((err as { code?: number }).code === PASSWORD_ERROR) throw err
+    const fixed = await recoverFile(new Uint8Array(bytes), password).catch(() => null)
+    if (fixed === 'password') throw Object.assign(new Error('This PDF is password protected.'), { code: PASSWORD_ERROR })
+    if (fixed === 'no-pages') throw Object.assign(new Error('This PDF is cut off before its first whole page, so there’s nothing in it to show.'), { code: INCOMPLETE })
+    if (fixed === 'locked') throw Object.assign(new Error('This PDF is password protected and cut off before its end, without the part that unlocks it.'), { code: INCOMPLETE })
     if (!fixed) throw err
-    fileLength = fixed.byteLength
-    await getPageFonts(fixed.buffer as ArrayBuffer)
-    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: fixed.buffer }, { password })).catch(() => {
+    content = await getPageFonts(fixed.bytes.buffer, password)
+    fileLength = content.byteLength
+    recovered = { pages: fixed.pages, lost: fixed.lost }
+    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content }, { password })).catch(() => {
       throw err
     })
   }
   doc = opened
   openPassword = password
+  const file = fileBytesNow()
+  layered = file && find(file, '/OCProperties') !== -1 ? 'yes' : file && find(file, '/ObjStm') !== -1 ? 'maybe' : 'no'
+  if (shown && (await isLayered())) {
+    // What's hidden is marked in a copy, which is opened instead.
+    const copy = savedCopy()
+    const pdf = await reader(copy, '')
+    const marked = pdf && (await hideLayers(copy, pdf, shown))
+    if (marked) {
+      doc = null
+      await task(engine.closeDocument(opened))
+      fileLength = marked.byteLength
+      doc = opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content: marked.slice().buffer }, { password: '' }))
+      openPassword = ''
+      onlyShown = true
+    }
+  }
   setPages(opened.pages)
   watchPages()
   hasForms = mod.FPDF_GetFormType(ctx().docPtr) !== 0
@@ -3874,7 +4260,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
     meta.version = `${Math.floor(v / 10)}.${v % 10}`
   }
   free(version)
-  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned(), attachments: Math.max(0, mod.FPDFDoc_GetAttachmentCount(ctx().docPtr)), comments: !!(mod.FPDF_GetDocPermissions(ctx().docPtr) & MAY_COMMENT), layered }
+  return { pages, meta, encrypted: opened.isEncrypted, hasForm: hasForms, signed: isSigned(), attachments: Math.max(0, mod.FPDFDoc_GetAttachmentCount(ctx().docPtr)), comments: !!(mod.FPDF_GetDocPermissions(ctx().docPtr) & MAY_COMMENT), layered, recovered }
 }
 
 /**
@@ -3898,13 +4284,14 @@ function isSigned(): boolean {
   }
 }
 
-function save(): Promise<ArrayBuffer> {
+async function save(): Promise<ArrayBuffer> {
   settleDrawings()
   let bytes = writtenDocument()
+  if (fontUndo.length) bytes = withoutFonts(bytes, fontUndo)
   if (xfaStale) dropXfa(bytes)
   if (joinOnSave) bytes = joinFields(bytes)
   const pages = doc!.pages
-  if (removedPages.size || pages.length !== openedPages.length || pages.some((p, i) => p.objectNumber !== openedPages[i])) bytes = pagesRemoved(bytes, { removed: removedPages, restored: restoredPages, opened: openedPages, current: pages.map((p) => p.objectNumber) })
+  if (removedPages.size || pages.length !== openedPages.length || pages.some((p, i) => p.objectNumber !== openedPages[i])) bytes = await pagesRemoved(bytes, { removed: removedPages, restored: restoredPages, opened: openedPages, current: pages.map((p) => p.objectNumber) }, openPassword)
   return trimmed(bytes)
 }
 
@@ -3914,8 +4301,9 @@ async function trimmed(bytes: Uint8Array): Promise<ArrayBuffer> {
   const length = compact(bytes, picturesAdded ? decrypted : undefined)
   const buffer = bytes.buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }
   // Shrinks the buffer without a second copy, where the browser can.
-  const repaired = await repairMetadata(length === buffer.byteLength ? buffer : (buffer.transfer?.(length) ?? buffer.slice(0, length)), openPassword)
-  return packOnSave ? packObjects(repaired) : repaired
+  const read: { parsed?: Parameters<typeof packObjects>[2] } = {}
+  const repaired = await repairMetadata(length === buffer.byteLength ? buffer : (buffer.transfer?.(length) ?? buffer.slice(0, length)), openPassword, read)
+  return packOnSave ? packObjects(repaired, openPassword, read.parsed) : repaired
 }
 
 /** Whether a field's widget has a value, its own or one of the fields above it. */
@@ -3967,9 +4355,17 @@ function printShownMarks(pagePtr: number) {
  * into its content (what prints, plus marks shown on screen; hidden ones go), and save that.
  * The open document is untouched.
  */
-async function flatten(saved?: ArrayBuffer): Promise<ArrayBuffer> {
+async function flatten(saved?: ArrayBuffer, shown: Layers = {}): Promise<ArrayBuffer> {
   const bytes = saved ?? (await save())
-  const copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
+  let copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: bytes }, { password: openPassword }))
+  if (await isLayered()) {
+    // The copy keeps the layers as they are on screen, and marks in hidden ones aren't made part of the page.
+    const raw = saveDocument(internals.cache.getContext(FLAT_ID)!.docPtr)
+    await task(engine.closeDocument(copy))
+    const pdf = await reader(raw, openPassword)
+    const kept = pdf ? await keepLayers(raw, pdf, shown) : raw
+    copy = await task(engine.openDocumentBuffer({ id: FLAT_ID, content: kept.slice().buffer }, { password: openPassword }))
+  }
   try {
     const c = internals.cache.getContext(FLAT_ID)
     if (!c) throw new Error('Couldn’t make the copy')
@@ -4030,7 +4426,7 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
   extract,
   attachments,
   attachment: readAttachment,
-  packedLayers,
+  hasLayers: isLayered,
   layers,
   switchLayers,
   save,
@@ -4115,6 +4511,10 @@ async function runNext() {
     const message = err instanceof WebAssembly.RuntimeError ? 'Writan’s PDF engine failed on this document.' : e.message || String(err)
     response.error = { message, code: e.code }
   }
+  if (blankNow) {
+    response.blank = blankNow
+    blankNow = ''
+  }
   if (undrawnNow.length) {
     response.undrawn = undrawnNow
     undrawnNow = []
@@ -4131,7 +4531,7 @@ self.onmessage = (e: MessageEvent<Request | Boot | FontAnswer>) => {
     return
   }
   if ('answer' in msg) {
-    fontAnswers.get(msg.answer)?.(msg.fonts)
+    fontAnswers.get(msg.answer)?.(msg)
     fontAnswers.delete(msg.answer)
     return
   }
@@ -4145,7 +4545,7 @@ self.onmessage = (e: MessageEvent<Request | Boot | FontAnswer>) => {
   }
   queue.push(msg)
   // Reading and finding its fonts can go on while PDFium starts and other requests run.
-  if (msg.method === 'open' && msg.args[0] instanceof ArrayBuffer) void scanFor(msg.args[0])
+  if (msg.method === 'open' && msg.args[0] instanceof ArrayBuffer) void scanFor(msg.args[0], String(msg.args[1] ?? ''))
   if (msg.method === 'render' && msg.priority < Priority.thumbnails) lastDrawing = performance.now()
   tick.port2.postMessage(0)
 }

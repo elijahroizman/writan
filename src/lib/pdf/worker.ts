@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 
 import initWasm, {
+  glyphFont,
   imagesToPdf,
   injectOcrTextLayer,
   inspectPdf,
@@ -14,6 +15,7 @@ export type PdfWorkerRequest =
   | { id: number; kind: 'renderSheetPages'; docJson: string; pages: Uint8Array[]; fontPack: Uint8Array }
   | { id: number; kind: 'imagesToPdf'; pagesJson: string; mediaPack: Uint8Array; fontPack: Uint8Array }
   | { id: number; kind: 'textBox'; boxJson: string; fontPack: Uint8Array }
+  | { id: number; kind: 'glyphFont'; inputJson: string; fontPack: Uint8Array }
   | { id: number; kind: 'inspectPdf'; pdfBytes: Uint8Array }
   | { id: number; kind: 'injectOcrTextLayer'; pdfBytes: Uint8Array; layersJson: string; fontPack: Uint8Array; allowSigned?: boolean }
 
@@ -21,6 +23,7 @@ export type PdfWorkerResponse =
   | { id: number; kind: 'bytes'; bytes: Uint8Array }
   | { id: number; kind: 'json'; json: string }
   | { id: number; kind: 'textBox'; pdf: Uint8Array; missing: string }
+  | { id: number; kind: 'glyphFont'; font: Uint8Array; missing: string }
   | { id: number; kind: 'error'; message: string }
 
 let ready: Promise<unknown> | null = null
@@ -57,6 +60,12 @@ self.onmessage = async (event: MessageEvent<PdfWorkerRequest>) => {
         const [pdf, missing] = textBoxToPdf(msg.boxJson, msg.fontPack) as [Uint8Array, string]
         const reply: PdfWorkerResponse = { id: msg.id, kind: 'textBox', pdf, missing }
         self.postMessage(reply, [pdf.buffer])
+        return
+      }
+      case 'glyphFont': {
+        const [font, missing] = glyphFont(msg.inputJson, msg.fontPack) as [Uint8Array, string]
+        const reply: PdfWorkerResponse = { id: msg.id, kind: 'glyphFont', font, missing }
+        self.postMessage(reply, [font.buffer])
         return
       }
       case 'inspectPdf': {
