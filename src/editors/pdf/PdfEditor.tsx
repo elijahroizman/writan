@@ -386,6 +386,13 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
     let cancelled = false
     void PdfEngine.create().then((engine) => {
       if (cancelled) return engine.destroy()
+      engine.onMissingLetters = (letters) => {
+        const some = [...letters]
+        void platform.showMessage(
+          `What you typed is saved, but ${some.length > 1 ? 'these letters don’t' : 'this letter doesn’t'} show in the PDF. ${platform.isTauri ? 'Install a font that has them, then type the text again.' : 'The Writan app can use the fonts on your computer.'}`,
+          `Writan has no font for “${some.slice(0, 12).join('')}${some.length > 12 ? '…' : ''}”`,
+        )
+      }
       s = new DocStore(engine)
       storeRef.current = s
       void openWith('')

@@ -17,6 +17,7 @@ use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::flate;
+use crate::writer::is_drawn;
 
 #[derive(Clone)]
 pub(crate) struct FontSpec {
@@ -861,6 +862,17 @@ impl<'a> Fonts<'a> {
         }
     }
 
+    /// The letters of `text` that no font here has a glyph for, once each.
+    pub fn uncovered(&mut self, text: &str) -> Vec<char> {
+        let mut out = Vec::new();
+        for ch in text.chars().filter(|&ch| is_drawn(ch)) {
+            if !out.contains(&ch) && !(0..self.slots.len()).any(|idx| self.ensure_loaded(idx).is_some_and(|f| f.face.glyph_index(ch).is_some())) {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
     pub fn used(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.slots.iter().enumerate().filter_map(|(id, slot)| match slot {
             FontSlot::Loaded(font) if !font.unicode[0].is_empty() => Some((id, font.unicode.len())),
@@ -978,7 +990,7 @@ impl Font<'_> {
 }
 
 // Default-ignorable controls affect shaping or bidi, but do not need a cmap entry.
-fn is_format_only(ch: char) -> bool {
+pub(crate) fn is_format_only(ch: char) -> bool {
     matches!(ch, '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
 }
 
