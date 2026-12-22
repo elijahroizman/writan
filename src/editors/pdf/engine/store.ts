@@ -62,6 +62,8 @@ class Lru<V> {
 
 /** A form field's new answer: the field's name, and whether it's filled in now. */
 type Answer = { group: string; filled: boolean }
+/** The new answers on a page, by the field's name: whether it's filled in now. */
+type Answers = Map<string, boolean>
 
 /** Between the drawings of pages in view that changed together (touchAll). */
 const REDRAW_GAP_MS = 50
@@ -116,6 +118,8 @@ export class DocStore {
   pages: PageInfo[] = []
   /** Bumped when a page's content changes (annotations), so its renders are redone. */
   private revs = new Map<number, number>()
+  /** Bumped as well when only a page's annotations changed, and their drawing comes later (reread). */
+  private rereads = new Map<number, number>()
   private lastHighlight?: { key: number; rev: number; box: Box }
   /** Bumped when OCR text for a page is added or cleared. */
   private ocrRevs = new Map<number, number>()
@@ -124,8 +128,8 @@ export class DocStore {
   private revListeners = new Set<() => void>()
   private keyListeners = new Map<number, Set<() => void>>()
   private thumbListeners = new Map<number, Set<() => void>>()
-  /** Pages in view waiting to draw again (touchAll), by key, and the answer that changed on them. */
-  private toRedraw = new Map<number, Answer | undefined>()
+  /** Pages in view waiting to draw again (touchAll), by key, and the answers that changed on them, or null when more did. */
+  private toRedraw = new Map<number, Answers | null>()
   private redrawTimer: ReturnType<typeof setTimeout> | undefined
   private thumbSubCount = 0
   /** Each page's text in reading order (text/model.ts), by `key:rotation`; `textNow` has the ones that came. */
@@ -241,6 +245,7 @@ export class DocStore {
       this.clearForms()
       this.thumbs.clear()
       this.revs.clear()
+      this.rereads.clear()
       this.ocrRevs.clear()
     }
     this.setPages(pages)
@@ -268,6 +273,10 @@ export class DocStore {
   rev(key: number) {
     return this.revs.get(key) ?? 0
   }
+  /** Changes when a page's annotations have to be read again: with each drawing, and in between (reread). */
+  annotRev(key: number) {
+    return this.rev(key) + (this.rereads.get(key) ?? 0)
+  }
   ocrRev(key: number) {
     return this.ocrRevs.get(key) ?? 0
   }
@@ -289,6 +298,15 @@ export class DocStore {
     this.emitRev()
   }
 
+  /** The annotations on these pages changed, but their drawing isn't ready: read them again, and leave the pages as they look. */
+  reread(keys: number[]) {
+    for (const key of keys) {
+      this.rereads.set(key, (this.rereads.get(key) ?? 0) + 1)
+      this.emitKey(key)
+    }
+    this.emitRev()
+  }
+
   /**
    * The drawings of several pages changed at once, by key: a form can have a field on every page.
    * With `answer`, that's all that changed on them, so their fields needn't be read again to count them.
@@ -297,19 +315,22 @@ export class DocStore {
     for (const { key } of this.pages.filter((p) => keys.includes(p.key))) {
       // Those in view change one at a time, the pages before their thumbnails: all at once, they'd
       // hold up what the person does next.
-      if (this.keyListeners.has(key) || this.thumbListeners.has(key)) this.toRedraw.set(key, answer)
-      else this.answered(key, answer)
+      if (this.keyListeners.has(key) || this.thumbListeners.has(key)) {
+        // One still waiting there counts too.
+        const waiting = this.toRedraw.get(key)
+        this.toRedraw.set(key, !answer || waiting === null ? null : new Map(waiting).set(answer.group, answer.filled))
+      } else this.answered(key, answer ? new Map([[answer.group, answer.filled]]) : null)
     }
     clearTimeout(this.redrawTimer)
     this.redrawTimer = setTimeout(() => this.redrawNext(), REDRAW_GAP_MS)
   }
 
-  private answered(key: number, answer?: Answer) {
-    const rev = this.rev(key)
-    this.revs.set(key, rev + 1)
-    const kept = answer && this.forms.get(String(key))
+  private answered(key: number, answers: Answers | null) {
+    const rev = this.annotRev(key)
+    this.revs.set(key, this.rev(key) + 1)
+    const kept = answers && this.forms.get(String(key))
     if (!kept || kept.rev !== rev) return
-    const fields = kept.fields.map((f) => (f.group === answer.group ? { ...f, filled: answer.filled } : f))
+    const fields = kept.fields.map((f) => (answers.has(f.group) ? { ...f, filled: answers.get(f.group)! } : f))
     this.forms.set(String(key), { rev: rev + 1, fields }, estimateFormBytes(fields))
   }
 
@@ -317,14 +338,13 @@ export class DocStore {
     if (this.destroyed) return
     const key = [...this.toRedraw.keys()].find((k) => this.keyListeners.has(k)) ?? [...this.toRedraw.keys()][0]
     if (key === undefined) return this.emitRev()
-    const answer = this.toRedraw.get(key)
+    const answers = this.toRedraw.get(key) ?? null
     this.toRedraw.delete(key)
-    this.answered(key, answer)
+    this.answered(key, answers)
     this.emitKey(key)
     this.emitThumb(key)
     this.redrawTimer = setTimeout(() => this.redrawNext(), REDRAW_GAP_MS)
   }
-
 
   /** Text recognized on a scanned page, as it's now turned. */
   ocrText(page: PageInfo): PageOcrText | undefined {
@@ -442,7 +462,7 @@ export class DocStore {
   /** The page's annotations, asked for at `priority` unless another caller already asked. */
   getAnnotations(index: number, signal?: AbortSignal, priority: number = Priority.text): Promise<Annot[]> {
     const page = this.pages[index]
-    const id = `${page.key}:${page.rotation}:${this.rev(page.key)}`
+    const id = `${page.key}:${page.rotation}:${this.annotRev(page.key)}`
     return this.shared(this.annots, id, signal, (cancel) => this.engine.call('annotations', [page.key], { priority, signal: cancel }))
   }
 
@@ -465,7 +485,7 @@ export class DocStore {
     const reading: Promise<void>[] = []
     pages.forEach((page, i) => {
       if (!page) return
-      const rev = this.rev(page.key)
+      const rev = this.annotRev(page.key)
       const kept = this.forms.get(String(page.key))
       if (kept && kept.rev === rev) {
         out[i] = kept.fields
@@ -480,7 +500,7 @@ export class DocStore {
     todo.sort((a, b) => a - b)
     while (todo.length) {
       const batch = todo.slice(0, FORM_BATCH)
-      const revs = batch.map((i) => this.rev(pages[i].key))
+      const revs = batch.map((i) => this.annotRev(pages[i].key))
       const got = await this.engine.call('formFields', [batch.map((i) => pages[i].key)], { priority: Priority.text, signal })
       if (!got.length) throw new Error('No form fields came back')
       got.forEach((fields, j) => keep(batch[j], revs[j], fields))

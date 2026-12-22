@@ -219,6 +219,20 @@ try {
   await page.waitForTimeout(300)
   assert.equal(await count(), '7 of 11 filled', 'after moving page 1 down')
   console.log('PASS: page deletion, undo and moves')
+
+  // A copy of the tab has these edits too, in no file: picking a button that's already picked, which
+  // changes nothing, doesn't make it look saved.
+  await page.evaluate(() => window.__workspace.useWorkspace.getState().duplicateTab())
+  await page.waitForFunction(() => window.__pdfEngines.size === 2)
+  const dirty = () => page.evaluate(() => {
+    const { tabs, activeId } = window.__workspace.useWorkspace.getState()
+    return tabs.find((t) => t.id === activeId).dirty
+  })
+  assert.equal(await dirty(), true, 'the copy has unsaved changes')
+  await page.locator('.view[data-active="true"] .form-field.toggle[aria-pressed="true"]').and(page.getByLabel('Color', { exact: true })).first().click()
+  await page.waitForTimeout(500)
+  assert.equal(await dirty(), true, 'and still has them after a click that changes nothing')
+  console.log('PASS: a copy of the tab')
 } finally {
   await done(browser, logs)
 }

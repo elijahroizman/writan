@@ -121,7 +121,7 @@ export const AnnotationLayer = memo(function AnnotationLayer({
   indexRef.current = index
   const liveRev = useSyncExternalStore(
     (cb) => store.subscribeKey(page.key, cb),
-    () => store.rev(page.key),
+    () => store.annotRev(page.key),
   )
 
   useEffect(() => {

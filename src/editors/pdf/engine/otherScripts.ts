@@ -9,7 +9,7 @@
 
 import type { Security } from './crypt'
 import { OTHER_SCRIPTS } from './fontScan'
-import { letterOf } from './glyphNames'
+import { encodedLetters, letterOf } from './glyphNames'
 import type { GlyphsWanted } from './protocol'
 import { drop, entries, get, parse, put, readDict, refOf, rewrite, scanDict, mapStrings, type Text } from './relink'
 
@@ -18,6 +18,8 @@ type Parsed = ReturnType<typeof parse>
 
 const MAX_CMAP = 4 << 20
 const MAX_FONTS = 200
+/** Codes read from one CMap or list of widths. A font has at most 65,536, but a file can list them over and over. */
+const MAX_CODES = 1 << 18
 /** Private characters, each standing for one code while the pages are read. */
 const PRIVATE = [0xe000, 0xf8ff] as const
 
@@ -96,16 +98,18 @@ export function toUnicode(cmap: string): Map<number, string> {
   const out = new Map<number, string>()
   const text = (h: string) => (h.match(/.{4}/g) ?? []).map((u) => String.fromCharCode(parseInt(u, 16))).join('')
   const clean = (h: string) => h.replace(/\s/g, '')
+  let left = MAX_CODES
   for (const block of cmap.matchAll(/beginbf(char|range)([^]*?)endbf\1/g)) {
     if (block[1] === 'char') {
-      for (const m of block[2].matchAll(/<([0-9a-f\s]*)>\s*<([0-9a-f\s]*)>/gi)) out.set(parseInt(clean(m[1]), 16), text(clean(m[2])))
+      for (const m of block[2].matchAll(/<([0-9a-f\s]*)>\s*<([0-9a-f\s]*)>/gi)) if (left-- > 0) out.set(parseInt(clean(m[1]), 16), text(clean(m[2])))
       continue
     }
     for (const m of block[2].matchAll(/<([0-9a-f\s]*)>\s*<([0-9a-f\s]*)>\s*(?:<([0-9a-f\s]*)>|\[([^\]]*)\])/gi)) {
       const [from, to] = [parseInt(clean(m[1]), 16), parseInt(clean(m[2]), 16)]
+      if (left <= 0) return out
       const list = m[4] === undefined ? null : [...m[4].matchAll(/<([0-9a-f\s]*)>/gi)].map((x) => text(clean(x[1])))
       const first = text(clean(m[3] ?? ''))
-      for (let code = from; code <= to && code - from < 0x10000; code++) {
+      for (let code = from; code <= to && left-- > 0; code++) {
         const s = list ? list[code - from] : first && first.slice(0, -1) + String.fromCharCode(first.charCodeAt(first.length - 1) + code - from)
         if (s) out.set(code, s)
       }
@@ -119,6 +123,7 @@ function cidWidths(p: Parsed, cid: Text): (code: number) => number {
   const list = get(cid, 'W')
   const w = (refOf(list) ? objectText(p, refOf(list)) : (list?.mask ?? '')).match(/[[\]]|-?\d*\.?\d+/g) ?? []
   const widths = new Map<number, number>()
+  let left = MAX_CODES
   for (let i = 1; i < w.length && w[i] !== ']'; ) {
     const from = Number(w[i])
     if (w[i + 1] === '[') {
@@ -126,7 +131,7 @@ function cidWidths(p: Parsed, cid: Text): (code: number) => number {
       for (let code = from; i < w.length && w[i] !== ']'; code++) widths.set(code, Number(w[i++]))
       i++
     } else {
-      for (let code = from; code <= Number(w[i + 1]) && code - from < 0x10000; code++) widths.set(code, Number(w[i + 2]))
+      for (let code = from; code <= Number(w[i + 1]) && left-- > 0; code++) widths.set(code, Number(w[i + 2]))
       i += 3
     }
   }
@@ -160,23 +165,28 @@ export async function otherFonts(file: Uint8Array, inflate: Inflate): Promise<Ot
     if (out.length >= MAX_FONTS) break
     const subtype = nameOf(get(d, 'Subtype'))
     const name = nameOf(get(d, 'BaseFont')).replace(/^[A-Z]{6}\+/, '')
-    const map = refOf(get(d, 'ToUnicode')) ? toUnicode(await unpacked(p, refOf(get(d, 'ToUnicode')), inflate)) : new Map<number, string>()
+    const cmap = refOf(get(d, 'ToUnicode'))
+    let map: Map<number, string>
     let width: (code: number) => number
     if (subtype === 'Type0') {
       const cid = descendant(p, d)
       if (!cid || isEmbedded(p, cid) || !/^Identity/.test(nameOf(get(d, 'Encoding')))) continue
+      map = cmap ? toUnicode(await unpacked(p, cmap, inflate)) : new Map()
       width = cidWidths(p, cid)
     } else if (['Type1', 'TrueType', 'MMType1'].includes(subtype)) {
       if (isEmbedded(p, d)) continue
-      const encoding = p.resolve(get(d, 'Encoding'))
+      map = cmap ? toUnicode(await unpacked(p, cmap, inflate)) : new Map()
+      const said = get(d, 'Encoding')
+      const encoding = p.resolve(said)
       const list = encoding && get(encoding, 'Differences')
       let code = 0
       for (const m of (refOf(list) ? objectText(p, refOf(list)) : (list?.mask ?? '')).matchAll(/\/([^\s/<>[\](){}%]+)|\d+/g)) {
         if (m[1] === undefined) code = Number(m[0])
         else if (!map.has(code++)) map.set(code - 1, letterOf(m[1]))
       }
-      // What /Differences leaves out is the plain encoding's, whose first half is ASCII in all of them.
-      for (let c = 32; c < 127; c++) if (!map.has(c)) map.set(c, String.fromCharCode(c))
+      // This font stands in for all of PDFium's, so it needs what the encoding has where /Differences says nothing.
+      const base = encoding ? nameOf(get(encoding, 'BaseEncoding')) : nameOf(refOf(said) ? plain(objectText(p, refOf(said)).split(/\s/)[0]) : said)
+      for (const [c, letter] of encodedLetters(base)) if (!map.has(c)) map.set(c, letter)
       const widths = get(d, 'Widths')
       const w = (refOf(widths) ? objectText(p, refOf(widths)) : (widths?.mask ?? '')).match(/-?\d*\.?\d+/g) ?? []
       const first = Number(get(d, 'FirstChar')?.mask.trim() ?? 0)
@@ -214,7 +224,7 @@ export interface Placed {
 export async function byCode(file: Uint8Array, fonts: OtherFont[], inflate: Inflate): Promise<{ file: Uint8Array; codes: Map<string, { font: number; code: number }> } | null> {
   const codes = new Map<string, { font: number; code: number }>()
   const p = parse(file)
-  const changed = new Changes(Math.max(...p.objects.map((o) => o.num)) + 1)
+  const changed = new Changes(p.objects.reduce((n, o) => Math.max(n, o.num + 1), 1))
   let next: number = PRIVATE[0]
   fonts.forEach((f, font) => {
     const pairs: string[] = []
@@ -401,7 +411,8 @@ class Changes {
 
 /** The newest cross-reference section of a file: where it is, its trailer, and whether it's a stream. Null when it can't be read. */
 export function lastSection(file: Uint8Array): { at: number; trailer: Text; stream: boolean } | null {
-  const at = Number(/startxref\s+(\d+)\s+%%EOF\s*$/.exec(latin1(file.subarray(Math.max(0, file.length - 2048))).trimEnd())?.[1])
+  // The last one near the end: some files have more after it.
+  const at = Number([...latin1(file.subarray(Math.max(0, file.length - 4096))).matchAll(/startxref\s+(\d+)\s/g)].at(-1)?.[1])
   if (!(at > 0 && at < file.length)) return null
   if (latin1(file.subarray(at, at + 4)) === 'xref') {
     for (let i = at; (i = file.indexOf(0x74 /* t */, i)) >= 0; i++) {
@@ -427,28 +438,30 @@ export function withFonts(original: Uint8Array, file: Uint8Array, fonts: OtherFo
   const p = parse(file)
   const last = lastSection(original)
   const size = Number(last && get(last.trailer, 'Size')?.mask.trim()) || 0
-  const changes = new Changes(Math.max(size, ...p.objects.map((o) => o.num + 1)))
+  const changes = new Changes(p.objects.reduce((n, o) => Math.max(n, o.num + 1), size))
   const undo: Undo = []
   const set = (num: number, path: string[], d: Text, key: string, v: string | null) => {
     undo.push({ num, path, key, was: get(d, key)?.text ?? null })
     if (v === null) drop(d, key)
     else put(d, key, plain(v))
   }
-  /** A copy of the font's /FontDescriptor with `font` in it. */
-  const describe = (d: Text, font: number, flags?: string) => {
+  /** Gives the font `d`, at `num` and `path`, a copy of its /FontDescriptor with `font` in it. */
+  const describe = (at: number, path: string[], d: Text, font: number, flags?: string) => {
     const own = p.resolve(get(d, 'FontDescriptor'))
     const copy = own ? { text: own.text, mask: own.mask } : plain('<</Type/FontDescriptor/Flags 4/FontBBox[-500 -300 1500 1100]/ItalicAngle 0/Ascent 1000/Descent -300/CapHeight 700/StemV 80>>')
     const num = changes.dict(copy)
     set(num, [], copy, 'FontFile2', `${font} 0 R`)
     if (flags) set(num, [], copy, 'Flags', flags)
-    return `${num} 0 R`
+    // One without any goes back to that. Otherwise the copy stays, as it was.
+    if (own) put(d, 'FontDescriptor', plain(`${num} 0 R`))
+    else set(at, path, d, 'FontDescriptor', `${num} 0 R`)
   }
   fonts.forEach((f, i) => {
     const font = changes.stream(`<</Length1 ${made[i].length}>>`, made[i])
     changes.edit(p, f, (d) => {
       if (!f.wide) {
         // As a symbol font, its codes lead to its glyphs, whatever the encoding calls them.
-        put(d, 'FontDescriptor', plain(describe(d, font, '4')))
+        describe(f.num, f.path, d, font, '4')
         if (nameOf(get(d, 'Subtype')) !== 'TrueType') set(f.num, f.path, d, 'Subtype', '/TrueType')
         return
       }
@@ -457,7 +470,7 @@ export function withFonts(original: Uint8Array, file: Uint8Array, fonts: OtherFo
       const num = changes.dict(copy)
       const glyphs = new Uint8Array(2 * (Math.max(...f.codes.keys()) + 1))
       ;[...f.codes.keys()].forEach((code, k) => new DataView(glyphs.buffer).setUint16(2 * code, k + 1))
-      put(copy, 'FontDescriptor', plain(describe(copy, font)))
+      describe(num, [], copy, font)
       set(num, [], copy, 'CIDToGIDMap', `${changes.stream('<<>>', glyphs)} 0 R`)
       put(d, 'DescendantFonts', plain(`[${num} 0 R]`))
     })

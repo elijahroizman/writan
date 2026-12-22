@@ -340,7 +340,8 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
         setPassword(null)
         history.current = new History()
         fieldsDirty.current = false
-        recoveredDirtyRef.current = false
+        // A copy of a tab with changes has them in its bytes, but not in a file.
+        recoveredDirtyRef.current = !!tab.startsDirty && !!tab.dirty
         signedRef.current = result.signed
         cleanBytes.current = null
         lastWritten.current = null
@@ -477,14 +478,18 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
 
   const call = useCallback(<T,>(fn: (s: DocStore) => Promise<T>) => fn(storeRef.current!), [])
   const indexOfKey = (key: number) => storeRef.current?.pages.findIndex((p) => p.key === key) ?? -1
-  /** Call `fn` once the text of the edits so far is drawn. */
-  const onceDrawn = (fn: () => void) => {
-    const drawing = storeRef.current?.engine.drawing
-    if (drawing) void drawing.then(fn)
-    else fn()
+  /**
+   * Call `fn`, which draws these pages again, once their text is ready to be. That can take a font
+   * from the computer, and the edit is in by then, so what's on the pages is read again at once.
+   */
+  const onceDrawn = (keys: number[], fn: () => void) => {
+    const drawing = storeRef.current?.engine.drawingOn(keys)
+    if (!drawing) return fn()
+    storeRef.current?.reread(keys)
+    void drawing.then(fn)
   }
   /** Draw a page again, once its text is ready to be. */
-  const touch = (key: number, highlight?: Box) => onceDrawn(() => storeRef.current?.touch(indexOfKey(key), highlight))
+  const touch = (key: number, highlight?: Box) => onceDrawn([key], () => storeRef.current?.touch(indexOfKey(key), highlight))
   const setDocPages = (p: PageInfo[]) => storeRef.current!.setPages(p)
 
   const undo = useCallback(
@@ -659,14 +664,20 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
   /** Resolves once a page has been redrawn, so a preview can stay up until the real thing shows. */
   const afterRender = (key: number) =>
     new Promise<void>((resolve) => {
-      const timer = window.setTimeout(done, 1500)
+      let timer = window.setTimeout(late, 1500)
+      function late() {
+        // Its text can still be waiting for a font.
+        const drawing = storeRef.current?.engine.drawingOn([key])
+        if (drawing) void drawing.then(() => (timer = window.setTimeout(late, 1500)))
+        else done()
+      }
       function done() {
         window.clearTimeout(timer)
         document.removeEventListener('pagerendered', onRendered)
         resolve()
       }
       function onRendered(e: Event) {
-        if ((e as CustomEvent<{ key: number }>).detail.key === key) done()
+        if ((e as CustomEvent<{ key: number }>).detail.key === key && !storeRef.current?.engine.drawingOn([key])) done()
       }
       document.addEventListener('pagerendered', onRendered)
     })
@@ -813,9 +824,10 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
             return []
           })
           // This page has its answer already, unless its letters needed a font.
-          const { drawing } = storeRef.current!.engine
+          const undrawn = !!storeRef.current?.engine.drawingOn([key])
           const answer = 'text' in value && annot.field ? { group: annot.field.name, filled: !!value.text.trim() } : undefined
-          onceDrawn(() => storeRef.current?.touchAll(drawing ? shown : shown.filter((k) => k !== key), answer))
+          const again = undrawn ? shown : shown.filter((k) => k !== key)
+          onceDrawn(again, () => storeRef.current?.touchAll(again, answer))
         })
       },
       signField: (index, annot) => {

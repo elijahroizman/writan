@@ -22,7 +22,7 @@ import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
 import liberationSansUrl from '../../../engine/fonts/pdf/LiberationSans-Regular.ttf?url'
 import { scanFonts, unreadable, type FontScan } from './fontScan'
-import { byCode, glyphFonts, joinedSides, otherFonts, withFonts, withoutFonts, type Placed, type Undo } from './otherScripts'
+import { byCode, glyphFonts, joinedSides, lastSection, otherFonts, withFonts, withoutFonts, type Placed, type Undo } from './otherScripts'
 import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FontAnswer, FontAsk, FontWant, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageFont, PageTextStats, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
@@ -232,6 +232,8 @@ let lacking = ''
 /** Whether to look for text that has no font when a page is first drawn, and the pages looked at. */
 let watchBlanks = false
 const blankChecked = new Set<number>()
+/** Names of the open file's fonts that aren't in it and don't say what their codes stand for. */
+let unknownFonts = new Set<string>()
 const MAX_CHECKED = 4096
 /** Letters found on a page that aren't drawn, for the response being made. */
 let blankNow = ''
@@ -255,7 +257,8 @@ async function getPageFonts(bytes: ArrayBuffer, password: string): Promise<Array
     const charsets = fontFaces.get(faceKey(face)) ?? []
     if (!charsets.includes(charset)) fontFaces.set(faceKey(face), isEastAsian(charset) ? [charset, ...charsets] : [...charsets, charset])
   }
-  watchBlanks = wants.length > 0 || scan.others || scan.unknown
+  watchBlanks = wants.length > 0 || scan.others || scan.unknown.size > 0
+  unknownFonts = scan.unknown
   blankChecked.clear()
   if (!scan.others || !file) return bytes
   try {
@@ -353,29 +356,38 @@ function hasCharacter(code: number): boolean {
   return false
 }
 
+/** Text rendering modes that draw nothing: invisible, and only a clipping path. */
+const INVISIBLE = new Set([3, 7])
+
 /** Notes the letters on a page that aren't drawn, since their font isn't in the file and nobody here has one with them. */
 function findBlanks(key: number, pc: PageCtx) {
   if (!watchBlanks || blankChecked.has(key)) return
   if (blankChecked.size >= MAX_CHECKED) blankChecked.clear()
   blankChecked.add(key)
   const text = pc.getTextPage()
-  /** Whether each font is one PDFium has to find a font for. */
-  const outside = new Map<number, boolean>()
+  /** Whether each font is one PDFium has to find a font for, and one that doesn't say what its codes are. */
+  const outside = new Map<number, { outside: boolean; unknown: boolean }>()
   const found = new Set<string>()
   for (let i = 0, n = mod.FPDFText_CountChars(text); i < n && found.size < 50; i++) {
     const code = mod.FPDFText_GetUnicode(text, i)
-    const unknown = mod.FPDFText_HasUnicodeMapError(text, i) === 1
+    const unmapped = unknownFonts.size > 0 && mod.FPDFText_HasUnicodeMapError(text, i) === 1
     const char = code ? String.fromCodePoint(code) : ''
-    if (!unknown && !(NEEDS_FONT.test(char) && /[\p{L}\p{M}\p{N}]/u.test(char))) continue
-    if (lacking.includes(char) && char) {
+    if (!unmapped && !(NEEDS_FONT.test(char) && /[\p{L}\p{M}\p{N}]/u.test(char))) continue
+    const object = mod.FPDFText_GetTextObject(text, i)
+    // Invisible text, as a scanned page has over its picture, isn't meant to show.
+    if (!object || INVISIBLE.has(mod.FPDFTextObj_GetTextRenderMode(object))) continue
+    if (lacking.includes(char) && !unmapped) {
       found.add(char)
       continue
     }
-    const object = mod.FPDFText_GetTextObject(text, i)
-    const font = object && mod.FPDFTextObj_GetFont(object)
+    const font = mod.FPDFTextObj_GetFont(object)
     if (!font) continue
-    if (!outside.has(font)) outside.set(font, mod.FPDFFont_GetIsEmbedded(font) === 0 && !/symbol|dingbats/i.test(fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len))))
-    if (outside.get(font) && (unknown || !hasCharacter(code))) found.add(unknown ? '\ufffd' : char)
+    let about = outside.get(font)
+    if (!about) {
+      const name = fontName((buf, len) => mod.FPDFFont_GetBaseFontName(font, buf, len)).replace(/^[A-Z]{6}\+/, '')
+      outside.set(font, (about = { outside: mod.FPDFFont_GetIsEmbedded(font) === 0 && !/symbol|dingbats/i.test(name), unknown: unknownFonts.has(name) }))
+    }
+    if (about.outside && (unmapped ? about.unknown : !hasCharacter(code))) found.add(unmapped ? '\ufffd' : char)
   }
   for (const char of blankAnnotations(page(key), pc)) found.add(char)
   blankNow += [...found].join('')
@@ -2386,8 +2398,8 @@ async function createAnnotation(key: number, annot: PdfAnnotationObject, image: 
 /** Letters outside Windows-1252, which PDFium's own fonts and the standard ones in other readers don't have. */
 const NEEDS_FONT = /[^\t\n\r\x20-\x7e\xa0-\xff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]/u
 
-/** Annotations waiting for `drawText`, by id: their last edit, how the drawing is turned, and the form field's object number (an inserted form can have fields of the same names). */
-const awaitingText = new Map<string, { token: number; matrix: number[] | null; field?: number }>()
+/** Annotations waiting for `drawText`, by page and id (a page's copy has the same ids): their last edit, how the drawing is turned, and the form field's object number (an inserted form can have fields of the same names). */
+const awaitingText = new Map<`${number} ${string}`, { token: number; matrix: number[] | null; field?: number }>()
 /** What the request being answered left undrawn; goes out with its response. */
 let undrawnNow: UndrawnText[] = []
 
@@ -2402,13 +2414,13 @@ function fontOf(font: number | undefined): Pick<TextBox, 'family' | 'bold' | 'it
 
 function leaveUndrawn(key: number, id: string, box: TextBox, matrix: number[] | null, field?: number) {
   const token = nextToken++
-  awaitingText.set(id, { token, matrix, field })
+  awaitingText.set(`${key} ${id}`, { token, matrix, field })
   undrawnNow.push({ key, id, token, box })
 }
 
 function noteFreeText(key: number, annot: PdfAnnotationObject, id: string) {
   if (annot.type !== PdfAnnotationSubtype.FREETEXT) return
-  awaitingText.delete(id)
+  awaitingText.delete(`${key} ${id}`)
   if (!NEEDS_FONT.test(annot.contents)) return
   const opacity = Math.round(255 * Math.min(1, Math.max(0, annot.opacity ?? 1)))
   const { strokeColor, strokeWidth } = annot as { strokeColor?: string; strokeWidth?: number }
@@ -2529,7 +2541,7 @@ async function drawField(key: number, annot: PdfAnnotationObject): Promise<numbe
     const f = widget.field
     const options = f.type === PDF_FORM_FIELD_TYPE.COMBOBOX || f.type === PDF_FORM_FIELD_TYPE.LISTBOX ? f.options : []
     const text = list ? options.map((o) => o.label).join('\n') : typed ? f.value : (options.find((o) => o.isSelected)?.label ?? '')
-    awaitingText.delete(widget.id)
+    awaitingText.delete(`${at} ${widget.id}`)
     if (!NEEDS_FONT.test(text)) continue
     const pc = ctx().acquirePage(page(at).index)
     const a = internals.getAnnotationByName(pc.pagePtr, widget.id)
@@ -2571,9 +2583,9 @@ async function drawField(key: number, annot: PdfAnnotationObject): Promise<numbe
 
 function drawText(drawings: TextDrawing[]) {
   for (const { key, id, token, pdf } of drawings) {
-    const waiting = awaitingText.get(id)
+    const waiting = awaitingText.get(`${key} ${id}`)
     if (waiting?.token !== token || !byKey.has(key)) continue
-    awaitingText.delete(id)
+    awaitingText.delete(`${key} ${id}`)
     const pc = ctx().acquirePage(indexOf(key))
     const annot = internals.getAnnotationByName(pc.pagePtr, id)
     try {
@@ -2787,6 +2799,8 @@ async function setField(key: number, annot: PdfAnnotationObject, value: { text: 
   const before = fieldState(key, annot.id)
   // PDFium draws the button again even when it's already so, over the form's own drawing.
   if ('checked' in value && before.state.startsWith(value.checked ? '1' : '0')) return false
+  // Nor is an answer it already has put in again: that would clear the drawing Writan made of it.
+  if ('text' in value && value.text === fieldValue(key, annot.id)) return false
   const others = insertedPagesOf(key, annot.id)
   fillingForm = true
   try {
@@ -2798,18 +2812,20 @@ async function setField(key: number, annot: PdfAnnotationObject, value: { text: 
     fillingForm = false
   }
   // Its old answer's drawings are for nothing now, wherever the field shows.
-  for (const [id, waiting] of awaitingText) if (id === annot.id || (before.field && waiting.field === before.field)) awaitingText.delete(id)
+  for (const [at, waiting] of awaitingText) if (at === `${key} ${annot.id}` || (before.field && waiting.field === before.field)) awaitingText.delete(at)
   if ('text' in value && /[\u{10000}-\u{10ffff}]/u.test(value.text)) {
     const { field } = annot as PdfWidgetAnnoObject
     const most = field.type === PDF_FORM_FIELD_TYPE.TEXTFIELD ? field.maxLen : 0
     setFieldValue(key, annot.id, most ? [...value.text].slice(0, most).join('') : value.text)
   }
   const { state, places } = fieldState(key, annot.id)
-  if (state === before.state) return false
-  xfaStale = true
-  keepDrawing(key, annot.id)
   const { field } = annot as PdfWidgetAnnoObject
   const text = 'text' in value ? value.text : 'options' in field ? field.options.map((o) => o.label).join('') : ''
+  // The same answer after all, as a choice picked again or text cut to what fits: PDFium has drawn it
+  // over, so it still needs its drawing when that's Writan's.
+  if (state === before.state && !NEEDS_FONT.test(text)) return false
+  xfaStale = true
+  keepDrawing(key, annot.id)
   return places > 1 || others.length || NEEDS_FONT.test(text) ? 'undrawn' : 'drawn'
 }
 
@@ -3325,6 +3341,24 @@ const SECURITY_ERROR = 5
 /** A damaged file with nothing in it that can be shown. */
 const INCOMPLETE = 1001
 
+function openIn(content: ArrayBuffer, password: string): Promise<PdfDocumentObject> {
+  fileLength = content.byteLength
+  return task(engine.openDocumentBuffer({ id: DOC_ID, content }, { password }))
+}
+
+/** Opens a file in PDFium with the fonts its text needs, or as it is when it's whole but PDFium can't read it with a font added. */
+async function openWithFonts(bytes: ArrayBuffer, password: string): Promise<PdfDocumentObject> {
+  const content = await getPageFonts(bytes, password)
+  try {
+    return await openIn(content, password)
+  } catch (err) {
+    if (content === bytes || !lastSection(new Uint8Array(bytes))) throw err
+    console.warn('Opening this PDF with a font added failed', err)
+    fontUndo = []
+    return openIn(bytes, password)
+  }
+}
+
 async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   // A preview opens each new version in the same worker; the old one goes first.
   if (doc) {
@@ -3342,26 +3376,25 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   fileJpegs = null
   packOnSave = usesObjectStreams(new Uint8Array(bytes))
   let recovered: OpenResult['recovered']
-  let content = await getPageFonts(bytes, password)
-  fileLength = content.byteLength
   let opened: PdfDocumentObject
   try {
-    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content }, { password }))
+    opened = await openWithFonts(bytes, password)
   } catch (err) {
     // A file cut off before its end, or that lost its table: open what's whole in it (recover.ts).
     // PDFium can also "repair" a damaged file itself and then fail on a page, so any error but a
     // wrong password is worth a try; if nothing comes of it, the error stays the first one.
     if ((err as { code?: number }).code === PASSWORD_ERROR || (err as { code?: number }).code === SECURITY_ERROR) throw err
     const fixed = await recoverFile(new Uint8Array(bytes), password).catch(() => null)
+    const withFont = fontUndo.length > 0
+    fontUndo = []
     if (fixed === 'not-mine') throw err
     if (fixed === 'password') throw Object.assign(new Error('This PDF is password protected.'), { code: PASSWORD_ERROR })
     if (fixed === 'no-pages') throw Object.assign(new Error('This PDF is cut off before its first whole page, so there’s nothing in it to show.'), { code: INCOMPLETE })
     if (fixed === 'locked') throw Object.assign(new Error('This PDF is password protected and cut off before its end, without the part that unlocks it.'), { code: INCOMPLETE })
-    if (!fixed) throw err
-    content = await getPageFonts(fixed.bytes.buffer, password)
-    fileLength = content.byteLength
-    recovered = { pages: fixed.pages, lost: fixed.lost, cut: fixed.cut }
-    opened = await task(engine.openDocumentBuffer({ id: DOC_ID, content }, { password })).catch(() => {
+    if (fixed) recovered = { pages: fixed.pages, lost: fixed.lost, cut: fixed.cut }
+    // Without anything to repair, what PDFium couldn't read may be the font added to it.
+    else if (!withFont) throw err
+    opened = await (fixed ? openWithFonts(fixed.bytes.buffer, password) : openIn(bytes, password)).catch(() => {
       throw err
     })
   }
