@@ -224,6 +224,16 @@
   font-size: 12px;
 }
 
+/* At the end, also without a role before it. */
+.share-people span:not(.share-role) + .icon-btn {
+  margin-left: auto;
+}
+
+.share-away .share-avatar,
+.share-away > span:not(.share-role) {
+  opacity: 0.6;
+}
+
 .share-empty {
   color: var(--fg-faint);
 }

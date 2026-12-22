@@ -454,6 +454,7 @@ pub fn run() {
             collab::collab_cancel_joins,
             collab::collab_publish,
             collab::collab_rotate_code,
+            collab::collab_remove,
             collab::collab_approve_join,
             collab::shared::shared_with_me,
             collab::shared::shared_with_me_keep,
