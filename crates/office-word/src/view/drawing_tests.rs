@@ -959,3 +959,111 @@ fn replacing_an_equation_does_not_wait_for_its_code() {
     };
     assert_eq!(replaced(false), replaced(true));
 }
+
+#[test]
+fn text_goes_on_the_sides_the_file_says() {
+    let mut host = FixedMeasurer::default();
+    // In the middle of the text, which goes from 100 to 500, a little to the left.
+    let float = |side: &str| {
+        let float = anchored(OVER, &at(("column", 130), ("paragraph", 0)), (100, 60), &shape(BOX, "", ""));
+        let float = square(float).replace("bothSides", side);
+        float.replacen("</w:p>", &format!("<w:r><w:t>{}</w:t></w:r></w:p>", "word ".repeat(60)), 1)
+    };
+    for (side, left, right) in [("bothSides", true, true), ("left", true, false), ("right", false, true), ("largest", false, true)] {
+        let items = WordView::open(&doc(&float(side), "<w:p/>")).unwrap().paint(&mut host, 0).items;
+        let (beside, under): (Vec<_>, Vec<_>) = spans(&items, "word").into_iter().partition(|l| l.0 < 160.0);
+        assert!(beside.iter().all(|l| l.2 <= 233.0 || l.1 >= 330.0), "{side}: {beside:?}");
+        let (at_left, at_right) = (beside.iter().filter(|l| l.1 == 100.0).count(), beside.iter().filter(|l| l.1 == 330.0).count());
+        assert_eq!((at_left > 2, at_right > 2), (left, right), "{side}: {beside:?}");
+        assert!(under.iter().any(|l| l.1 == 100.0 && l.2 > 480.0), "{side}");
+        if side == "bothSides" {
+            assert_eq!((at_left, beside[0].0), (at_right, beside[1].0), "a line goes on past the box: {beside:?}");
+        }
+    }
+}
+
+#[test]
+fn text_follows_the_outline_of_a_shape() {
+    let mut host = FixedMeasurer::default();
+    // A diamond 200 wide and 200 tall at the left of the text, with 10 to spare beside it.
+    let wrapped = |wrap: &str| {
+        let float = anchored(
+            r#"distL="95250" distR="95250" distT="952500""#,
+            &at(("column", 0), ("paragraph", 0)),
+            (200, 200),
+            &shape(BOX, "", ""),
+        );
+        let float = float.replace("<wp:wrapNone/>", wrap);
+        float.replacen("</w:p>", &format!("<w:r><w:t>{}</w:t></w:r></w:p>", "word ".repeat(120)), 1)
+    };
+    let polygon = |points: &[(i32, i32)]| {
+        let points: String = points.iter().map(|(x, y)| format!(r#"<wp:lineTo x="{x}" y="{y}"/>"#)).collect();
+        format!("<wp:wrapPolygon>{points}</wp:wrapPolygon>")
+    };
+    let diamond = polygon(&[(10800, 0), (21600, 10800), (10800, 21600), (0, 10800)]);
+    let tight = wrapped(&format!(r#"<wp:wrapTight wrapText="bothSides">{diamond}</wp:wrapTight>"#));
+    let lines = spans(&WordView::open(&doc(&tight, "<w:p/>")).unwrap().paint(&mut host, 0).items, "word");
+    let from: Vec<f64> = lines.iter().take_while(|l| l.0 < 300.0).map(|l| l.1).collect();
+    let widest = from.iter().copied().fold(0.0, f64::max);
+    assert!((from[0] - 210.0).abs() < 25.0 && (widest - 310.0).abs() < 1.0, "{from:?}");
+    let turn = from.iter().position(|x| *x == widest).unwrap();
+    assert!(from[..turn].is_sorted() && from[turn..].is_sorted_by(|a, b| a >= b), "out to the corner and back: {from:?}");
+
+    // An arch 400 wide: text goes under it only for a wrap that goes through.
+    let arch = polygon(&[(0, 0), (21600, 0), (21600, 21600), (16200, 21600), (16200, 5400), (5400, 5400), (5400, 21600), (0, 21600)]);
+    for (wrap, inside) in [("wrapTight", false), ("wrapThrough", true)] {
+        let body = wrapped(&format!("<wp:{wrap}>{arch}</wp:{wrap}>")).replace(r#"cx="1905000""#, r#"cx="3810000""#);
+        let lines = spans(&WordView::open(&doc(&body, "<w:p/>")).unwrap().paint(&mut host, 0).items, "word");
+        assert_eq!(lines[0].0 < 300.0, inside, "{wrap}: {lines:?}");
+        let under: Vec<_> = lines.iter().take_while(|l| l.0 < 300.0).collect();
+        assert!(under.iter().all(|l| l.0 > 150.0 && l.1 >= 210.0 && l.2 <= 393.0), "{under:?}");
+    }
+
+    // The same in older markup.
+    let old = r##"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w10="urn:schemas-microsoft-com:office:word"><v:rect style="position:absolute;margin-left:0;margin-top:0;width:150pt;height:150pt;mso-wrap-distance-right:7.5pt" wrapcoords="10800 0 21600 10800 10800 21600 0 10800"><w10:wrap type="tight"/></v:rect></w:pict></w:r></w:p>"##;
+    let old = old.replacen("</w:p>", &format!("<w:r><w:t>{}</w:t></w:r></w:p>", "word ".repeat(120)), 1);
+    assert_eq!(spans(&WordView::open(&doc(&old, "<w:p/>")).unwrap().paint(&mut host, 0).items, "word"), {
+        spans(&WordView::open(&doc(&tight, "<w:p/>")).unwrap().paint(&mut host, 0).items, "word")
+    });
+}
+
+#[test]
+fn a_drawing_placed_on_the_page_is_known_from_the_paper() {
+    let mut host = FixedMeasurer::default();
+    let aligned = |h: (&str, &str), v: (&str, &str)| {
+        format!(
+            r#"<wp:positionH relativeFrom="{}"><wp:align>{}</wp:align></wp:positionH><wp:positionV relativeFrom="{}"><wp:align>{}</wp:align></wp:positionV>"#,
+            h.0, h.1, v.0, v.1
+        )
+    };
+    // Word 2010's share of the page, beside a place for older versions.
+    let share = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice><wp:positionH relativeFrom="page"><wp14:pctPosHOffset xmlns:wp14="urn:wp14">50000</wp14:pctPosHOffset></wp:positionH></mc:Choice><mc:Fallback><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH></mc:Fallback></mc:AlternateContent><wp:positionV relativeFrom="topMargin"><wp:posOffset>95250</wp:posOffset></wp:positionV>"#;
+    for (position, x, y, moves) in [
+        (at(("page", 30), ("page", 500)), 30.0, 500.0, 0.0),
+        (at(("column", 30), ("margin", 20)), 130.0, 120.0, 50.0),
+        (aligned(("margin", "right"), ("margin", "bottom")), 420.0, 640.0, 0.0),
+        (aligned(("page", "center"), ("bottomMargin", "top")), 260.0, 700.0, 0.0),
+        (share.to_string(), 300.0, 10.0, 0.0),
+    ] {
+        let float = square(anchored(r#"distL="95250""#, &position, (80, 60), &shape(BOX, "", "")));
+        let mut v = WordView::open(&doc(&(para("Above") + &float), "<w:p/>")).unwrap();
+        let items = v.paint(&mut host, 0).items;
+        assert!(items.iter().any(|i| matches!(i, Item::Group { x: a, y: b, .. } if (*a, *b) == (x, y))), "{position}: {items:?}");
+        let BlockBox::Para(p) = &v.sections[0].flow.blocks[1] else { panic!() };
+        let want = [(x - 10.0, x + 80.0, y, y + 60.0)];
+        let sides = |f: &[office_engine::para::Float]| f.iter().map(|f| (f.left, f.right, f.top, f.bottom)).collect::<Vec<_>>();
+        assert_eq!((sides(&p.spec.on_paper), p.spec.drawings.len()), (want.to_vec(), 0), "{position}");
+        // The same once the page is known, and there from its own margins.
+        let own = pos::para(v.blocks(StoryId::Body), &p.path).unwrap();
+        let mut paper = drawings::Paper {
+            odd: true,
+            size: (600.0, 800.0),
+            margins: (100.0, 100.0, 400.0, 600.0),
+            column: (100.0, 400.0),
+            text: (100.0, 100.0),
+        };
+        assert_eq!(sides(&drawings::on_paper(own, false, &paper)), want, "{position}");
+        (paper.margins.1, paper.margins.3) = (150.0, 550.0);
+        assert_eq!(drawings::on_paper(own, false, &paper)[0].top, y + moves, "{position}");
+    }
+}

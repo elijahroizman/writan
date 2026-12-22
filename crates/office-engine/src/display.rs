@@ -594,7 +594,7 @@ pub fn selection_rects(ctx: &mut Ctx, p: &ParaBox, x: f64, y: f64, from: u32, to
         }
         let a = from.max(line.start);
         let b = to.min(line.end);
-        if line.bidi {
+        if line.bidi || !line.splits.is_empty() {
             out.extend(bidi_line_rects(ctx, p, line, (x, y), (a, b), (from, to, to_end)));
             continue;
         }
@@ -613,8 +613,8 @@ pub fn selection_rects(ctx: &mut Ctx, p: &ParaBox, x: f64, y: f64, from: u32, to
     out
 }
 
-/// [`selection_rects`] for a line with right-to-left text: a selection in text order covers
-/// pieces scattered across the line, so each frag gets its own rectangle (merged where they
+/// [`selection_rects`] for a line with right-to-left text, or one that goes on past something in its
+/// way: a selection in text order covers pieces scattered across the line, so each frag gets its own rectangle (merged where they
 /// touch).
 fn bidi_line_rects(
     ctx: &mut Ctx,

@@ -1098,7 +1098,18 @@ fn random_document(next: &mut dyn FnMut(u32) -> u32, more: bool, boxes: bool) ->
 fn random_box(next: &mut dyn FnMut(u32) -> u32, id: u32) -> String {
     let br = ["", "", "", r#"<w:r><w:br w:type="page"/></w:r>"#, r#"<w:r><w:br w:type="column"/></w:r>"#][next(5) as usize];
     let from = ["paragraph", "paragraph", "line"][next(3) as usize];
-    let wrap = [r#"<wp:wrapSquare wrapText="bothSides"/>"#, "<wp:wrapTopAndBottom/>"][next(2) as usize];
+    let side = ["bothSides", "bothSides", "left", "right", "largest"][next(5) as usize];
+    let points =
+        ["", "10800 0 21600 10800 10800 21600 0 10800", "0 0 21600 0 21600 21600 14400 21600 14400 7200 7200 7200 7200 21600 0 21600"];
+    let points = points[next(3) as usize].split(' ').collect::<Vec<_>>();
+    let points: String = points.as_chunks::<2>().0.iter().map(|p| format!(r#"<wp:lineTo x="{}" y="{}"/>"#, p[0], p[1])).collect();
+    let polygon = format!("<wp:wrapPolygon>{points}</wp:wrapPolygon>");
+    let wrap = match next(5) {
+        0 | 1 => format!(r#"<wp:wrapSquare wrapText="{side}"/>"#),
+        2 => format!(r#"<wp:wrapTight wrapText="{side}">{polygon}</wp:wrapTight>"#),
+        3 => format!(r#"<wp:wrapThrough wrapText="{side}">{polygon}</wp:wrapThrough>"#),
+        _ => "<wp:wrapTopAndBottom/>".to_string(),
+    };
     let (x, y) = (i64::from(next(400)) - 20, i64::from(next(160)) - 20);
     let (w, h) = ([40, 120, 250][next(3) as usize], 20 + next(200));
     let gap = next(12) * 9525;
@@ -1112,6 +1123,44 @@ fn random_box(next: &mut dyn FnMut(u32) -> u32, id: u32) -> String {
         w * 9525,
         h * 9525
     )
+}
+
+/// Where a line has text, from and to: more than one place where it goes on past something.
+fn stretches(l: &office_engine::para::Line) -> Vec<(f64, f64)> {
+    let ends = l.splits.iter().copied().chain([l.frags.len()]);
+    let starts = [0].into_iter().chain(l.splits.iter().copied());
+    // (A space at the end hangs past it.)
+    let across =
+        |frags: &[office_engine::para::Frag]| frags.iter().fold((f64::MAX, f64::MIN), |x, f| (x.0.min(f.x), x.1.max(f.x + f.width - 8.0)));
+    starts.zip(ends).map(|(a, b)| across(&l.frags[a..b])).filter(|x| x.0 < x.1).collect()
+}
+
+/// Runs a check on many seeds, a few at a time. `SEEDS=20000 cargo test random_documents` does more.
+fn on_seeds(mut seeds: Vec<(u64, bool)>, check: impl Fn(u64, bool) + Sync) {
+    if let Some(n) = std::env::var("SEEDS").ok().and_then(|n| n.parse::<u64>().ok()) {
+        seeds.extend((301..=n).flat_map(|s| [(s, false), (s, true)]));
+    }
+    let (next, check) = (std::sync::atomic::AtomicUsize::new(0), &check);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while let Some(&(seed, more)) = seeds.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    check(seed, more);
+                }
+            });
+        }
+    });
+}
+
+/// Random numbers below the one asked for, the same ones for a seed each time.
+fn random(seed: u64) -> impl FnMut(u32) -> u32 {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    move |n: u32| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        ((state >> 11) % u64::from(n)) as u32
+    }
 }
 
 /// What's wrong with where the boxes of a [`random_document`] went, if anything is.
@@ -1128,15 +1177,16 @@ fn misplaced_boxes(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) -> Op
             let (spec, layout) = (&own.spec, &own.layout);
             for ((n, f), placed) in spec.drawings.iter().enumerate().zip(spec.placed_floats(&layout.anchor_lines)) {
                 let part = v.part_at(si, own.y + layout.anchor_top(spec, layout.float_line(n, f)));
-                let (top, bottom) = (own.y + placed.top, own.y + placed.bottom);
+                let gaps: Vec<_> = placed.down(own.y).gaps().collect();
                 // (Text before the paragraph a box is anchored in doesn't go around it.)
                 for p in s.flow.blocks[k..].iter().filter_map(|b| if let BlockBox::Para(p) = b { Some(p) } else { None }) {
                     for (i, l) in p.layout.lines.iter().enumerate() {
                         let y = p.y + l.top;
-                        let x = l.frags.iter().fold((f64::MAX, f64::MIN), |x, f| (x.0.min(f.x), x.1.max(f.x + f.width - 8.0)));
-                        let beside = x.1 <= placed.left + 0.5 || x.0 >= placed.right - 0.5;
-                        let meets = y + l.height > top + 1.0 && y < bottom - 1.0;
-                        if x.0 < x.1 && !beside && meets && v.part_at(si, p.y + p.layout.anchor_top(&p.spec, i)) == part {
+                        let covers = |g: &office_engine::para::Gap| {
+                            let beside = stretches(l).iter().all(|x| x.1 <= g.x.0 + 0.5 || x.0 >= g.x.1 - 0.5);
+                            !beside && y + l.height > g.y.0 + 1.0 && y < g.y.1 - 1.0
+                        };
+                        if gaps.iter().any(covers) && v.part_at(si, p.y + p.layout.anchor_top(&p.spec, i)) == part {
                             return Some(format!("the box in {:?} of section {si} covers {:?}, line {i}", own.path, p.path));
                         }
                     }
@@ -1150,22 +1200,17 @@ fn misplaced_boxes(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) -> Op
 #[test]
 fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() {
     use office_engine::pos::{Path, Pos};
-    let mut in_uneven = 0;
+    let in_uneven = std::sync::atomic::AtomicUsize::new(0);
     // (The last ones are rare: boxes that push the line before theirs, or a line placed from below an
     // earlier box, and a table with no room to float after one that does.)
     let seeds = (1..=300u64).chain([385, 393, 856, 1781, 2643, 6391]).map(|s| (s, false));
-    for (seed, more) in seeds.chain((1..=300).chain([436, 1408, 4907, 6187]).map(|s| (s, true))) {
-        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let mut next = move |n: u32| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            ((state >> 11) % u64::from(n)) as u32
-        };
+    on_seeds(seeds.chain((1..=300).chain([436, 1408, 4907, 6187]).map(|s| (s, true))).collect(), |seed, more| {
+        let mut next = random(seed);
         let (bytes, paras) = random_document(&mut next, more, true);
         let (mut v, mut host) = laid_out(&bytes);
         let boxed = |s: &&SectionFlow| s.flow.blocks.iter().any(|b| matches!(b, BlockBox::Para(p) if !p.spec.drawings.is_empty()));
-        in_uneven += v.sections.iter().filter(|s| uneven(&s.section)).filter(boxed).count();
+        let boxed = v.sections.iter().filter(|s| uneven(&s.section)).filter(boxed).count();
+        in_uneven.fetch_add(boxed, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(misplaced(&mut v, &mut host, paras), None, "seed {seed}, {more}");
         assert_eq!(misplaced_boxes(&mut v, &mut host, paras), None, "seed {seed}, {more}");
         for step in 0..4 {
@@ -1187,7 +1232,8 @@ fn random_documents_with_boxes_lay_out_the_same_after_edits_and_cover_nothing() 
             let opened: Vec<_> = (0..v.page_count()).map(|p| v.paint(&mut host, p).items).collect();
             assert!(typed == opened, "seed {seed}, {more}, step {step}: an edit lays out differently from opening");
         }
-    }
+    });
+    let in_uneven = in_uneven.into_inner();
     assert!(in_uneven > 100, "only {in_uneven} sections with boxes in columns of different widths");
 }
 
@@ -1216,10 +1262,9 @@ fn misplaced(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) -> Option<S
                 let BlockBox::Para(p) = b else { continue };
                 for l in &p.layout.lines {
                     let y = p.y + l.top;
-                    let x = l.frags.iter().fold((f64::MAX, f64::MIN), |x, f| (x.0.min(f.x), x.1.max(f.x + f.width - 8.0)));
-                    let beside = x.1 <= t.x + 0.5 || x.0 >= t.x + t.width - 0.5;
+                    let beside = stretches(l).iter().all(|x| x.1 <= t.x + 0.5 || x.0 >= t.x + t.width - 0.5);
                     let on_page = y >= part.top - 0.1 && y < part.bottom;
-                    if on_page && x.0 < x.1 && !beside && y + l.height > t.y + 1.0 && y < t.y + t.height - 1.0 {
+                    if on_page && !beside && y + l.height > t.y + 1.0 && y < t.y + t.height - 1.0 {
                         return Some(format!("table {i} of section {si} covers {:?}", p.path));
                     }
                 }
@@ -1244,14 +1289,8 @@ fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
     // looked at for one column kept that column's width in the next. In 956, a continuous section with
     // columns of two widths starts with a page break.)
     let seeds = (1..=300u64).chain([1253, 11249, 5381, 8793, 956]).map(|s| (s, false));
-    for (seed, more) in seeds.chain((1..=300).map(|s| (s, true))) {
-        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let mut next = move |n: u32| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            ((state >> 11) % u64::from(n)) as u32
-        };
+    on_seeds(seeds.chain((1..=300).map(|s| (s, true))).collect(), |seed, more| {
+        let mut next = random(seed);
         let (bytes, paras) = random_document(&mut next, more, false);
         let (mut v, mut host) = laid_out(&bytes);
         assert_eq!(misplaced(&mut v, &mut host, paras), None, "seed {seed}, {more}");
@@ -1276,5 +1315,5 @@ fn random_documents_lay_out_the_same_after_edits_and_cover_nothing() {
             assert!(typed == items(&mut v, &mut host), "seed {seed}, {more}, step {step}: an edit lays out differently from opening");
             assert_eq!(misplaced(&mut v, &mut host, 0), None, "seed {seed}, {more}, step {step}");
         }
-    }
+    });
 }
