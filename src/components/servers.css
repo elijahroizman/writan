@@ -70,3 +70,16 @@
   height: 4px;
   accent-color: var(--accent);
 }
+
+.waiting-detail {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.waiting-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}

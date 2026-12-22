@@ -1,11 +1,12 @@
 // What a tab shows while its file can't be opened from its server: the server is away, or edits
 // kept from the last run can't be put back.
 
+import './servers.css'
 import { useState } from 'react'
 import { parseRemotePath, useRemote } from '../lib/remote'
 import { retryServer } from '../lib/servers'
 import type { DocTab } from '../state/workspace'
-import { leaveKeptEdits, retryWaiting } from '../state/workspace'
+import { leaveKeptEdits, retryWaiting } from '../state/serverTabs'
 import { Button, CenterState } from './ui'
 
 export function WaitingTab({ tab }: { tab: DocTab }) {
