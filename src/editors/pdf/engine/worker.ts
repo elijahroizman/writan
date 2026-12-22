@@ -1682,6 +1682,8 @@ async function annotations(key: number): Promise<Annot[]> {
         readOnly: !!(f.flag & PDF_FORM_FIELD_FLAG.READONLY) || !!w.flags?.includes('readOnly'),
         multiline: !!(f.flag & PDF_FORM_FIELD_FLAG.TEXT_MULTIPLINE),
         password: !!(f.flag & PDF_FORM_FIELD_FLAG.TEXT_PASSWORD),
+        maxLength: 'maxLen' in f && f.maxLen ? f.maxLen : undefined,
+        multiple: f.type === PDF_FORM_FIELD_TYPE.LISTBOX && !!(f.flag & PDF_FORM_FIELD_FLAG.CHOICE_MULTL_SELECT),
         fontSize: w.fontSize,
         options: options.map((o) => ({ label: o.label, selected: o.isSelected })),
       }
@@ -1955,9 +1957,9 @@ async function restoreAnnotation(token: number) {
   return task(engine.createPageAnnotation(doc!, p, printable(clean(saved.annot, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
 }
 
-async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number }) {
+async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number; selected?: boolean }) {
   forgetPage(key)
-  const v = 'text' in value ? { kind: 'text' as const, text: value.text } : 'checked' in value ? { kind: 'checked' as const, checked: value.checked } : { kind: 'selection' as const, index: value.option, isSelected: true }
+  const v = 'text' in value ? { kind: 'text' as const, text: value.text } : 'checked' in value ? { kind: 'checked' as const, checked: value.checked } : { kind: 'selection' as const, index: value.option, isSelected: value.selected ?? true }
   await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v))
 }
 
