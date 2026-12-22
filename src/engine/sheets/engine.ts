@@ -5,6 +5,7 @@ import { host, preloadFonts } from '../host'
 import { OfficeEngineBase, openHeldEngine } from '../base'
 import { expectKind, loadEngine, timer } from '../load'
 import { BASE_FONTS } from '../preload'
+import type { SheetClipboard } from './clipboard'
 import type { SheetsDoc } from '../wasm/office_sheets_wasm'
 
 /** A clipped, single-span cell, or one escaped decoration or rich group. */
@@ -57,6 +58,14 @@ export interface FilterColumn {
   other: boolean
   active: boolean
   numeric: boolean
+}
+
+/** What the status bar says about the selected cells (`lines::Stats` in Rust). */
+export interface SelectionStats {
+  count: number
+  numbers: number
+  sum: string | null
+  average: string | null
 }
 
 /** What sorting a selection would sort (`sort::SortPlan` in Rust). */
@@ -420,7 +429,8 @@ function serialNow() {
 }
 
 export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
-  sheets: { name: string; hidden: boolean }[] = []
+  /** `veryHidden` ones are hidden so that Excel doesn't offer to show them. */
+  sheets: { name: string; hidden: boolean; veryHidden?: boolean }[] = []
   state: SheetState = { sheet: 0, anchor: [0, 0], focus: [0, 0], canUndo: false, canRedo: false, dirty: false, csv: false, circular: [] }
   cell: CellInfo | null = null
   /** Only selecting cells and sheets works: every command that would change the workbook is ignored. */
@@ -526,6 +536,31 @@ export class SheetsEngine extends OfficeEngineBase<SheetsDoc> {
   /** Why typing `text` into a cell would be refused by its data validation, or null. */
   validate(sheet: number, row: number, col: number, text: string): Refusal | null {
     return JSON.parse(this.doc.validate(sheet, row, col, text)) as Refusal | null
+  }
+
+  /** A range as clipboard data. `moveId` marks a cut, which one paste moves. */
+  copy(sheet: number, r: { r0: number; c0: number; r1: number; c1: number }, moveId?: string): SheetClipboard {
+    const [text, spreadsheet] = this.doc.copyCells(sheet, r.r0, r.c0, r.r1, r.c1, moveId) as [string, string | null]
+    return { text, spreadsheet }
+  }
+
+  /** Pastes over a range, the selected cells unless it says. `values` leaves formulas and formats behind. */
+  paste(data: SheetClipboard, values = false, { r0, c0, r1, c1 } = this.range, sheet = this.state.sheet) {
+    if (this.readOnly) return
+    this.doc.pasteCells(sheet, r0, c0, r1, c1, data.text, data.spreadsheet ?? undefined, values)
+    this.refresh()
+  }
+
+  /** The count, sum and average of the selected cells. */
+  selectionStats(): SelectionStats {
+    const { r0, c0, r1, c1 } = this.range
+    return JSON.parse(this.doc.stats(this.state.sheet, r0, c0, r1, c1)) as SelectionStats
+  }
+
+  /** Where Ctrl (⌘ on a Mac) and an arrow key go from a cell: the edge of the data that way. */
+  edge(sheet: number, row: number, col: number, down: number, right: number): [number, number] {
+    const [r, c] = this.doc.edge(sheet, row, col, down, right)
+    return [r, c]
   }
 
   /** What the filter menu shows for a header cell. */

@@ -10,6 +10,7 @@ mod commands;
 pub(crate) mod filter;
 mod freeze;
 pub mod history;
+pub(crate) mod lines;
 mod print;
 mod rules;
 mod sort;
@@ -34,8 +35,9 @@ pub use crate::check::CheckedCells;
 use crate::{format_of, CellFormat, Sheets};
 pub use charts::{ChartPatch, ChartView, PictureView, SeriesView};
 pub(crate) use commands::parse_typed_date;
-pub use commands::{ClipboardRange, FormatPatch};
+pub use commands::{ClipboardRange, FormatPatch, PasteKind};
 pub use filter::{Condition, FilterColumn, FilterItem, FilterView};
+pub use lines::Stats;
 pub use rules::{valid_table_name, TableView};
 pub use sort::{SortKey, SortPlan};
 
@@ -78,6 +80,8 @@ pub enum CStep {
     RemoveSheet { index: usize, sheet: std::sync::Arc<Sheet> },
     /// A sheet moved from tab `from` to tab `to`.
     MoveSheet { from: usize, to: usize },
+    /// A sheet hidden or shown.
+    HideSheet { sheet: usize, before: bool, after: bool },
     /// A sheet renamed in place (rewritten references go in companion steps).
     RenameSheet { sheet: usize, before: String, after: String },
     /// A whole sheet (rows or columns added or removed, tables created).
@@ -163,7 +167,7 @@ impl Step for CStep {
                 }
                 CStep::Merges { before, after, .. } => std::mem::size_of_val(before.as_slice()) + std::mem::size_of_val(after.as_slice()),
                 CStep::InsertSheet { sheet, .. } | CStep::RemoveSheet { sheet, .. } => approx_sheet_bytes(sheet),
-                CStep::MoveSheet { .. } => 0,
+                CStep::MoveSheet { .. } | CStep::HideSheet { .. } => 0,
                 CStep::RenameSheet { before, after, .. } => before.capacity() + after.capacity(),
                 CStep::Sheet { before, after, .. } => approx_sheet_bytes(before) + approx_sheet_bytes(after),
                 CStep::Book { before, after } => {
@@ -872,6 +876,7 @@ impl SheetsView {
             | CStep::RowOrigin { .. }
             | CStep::Merges { .. }
             | CStep::MoveSheet { .. }
+            | CStep::HideSheet { .. }
             | CStep::RenameSheet { .. }
             | CStep::Charts { .. } => {}
         }
@@ -951,6 +956,16 @@ impl SheetsView {
             Body::Workbook { sheets } => sheets,
             _ => panic!("a sheets view holds a workbook"),
         }
+    }
+
+    /// The names of sheets hidden so that Excel's own Unhide doesn't list them.
+    pub fn very_hidden(&self) -> Vec<&str> {
+        let list = self.doc.origin.get().and_then(|w| w.child(ns::X, "sheets"));
+        list.into_iter()
+            .flat_map(|l| l.elements())
+            .filter(|s| s.attr("state") == Some("veryHidden"))
+            .filter_map(|s| s.attr("name"))
+            .collect()
     }
 
     pub fn selection(&self) -> SheetSel {
@@ -1071,7 +1086,7 @@ impl SheetsView {
 
     fn make_grid(&self, sheet: usize) -> Grid {
         let Some(s) = self.sheets().get(sheet) else { return Grid::default() };
-        let used = s.used_range();
+        let used = lines::end_of_use(s);
         let merges_end = s.merges.iter().map(|m| (m.end.row, m.end.col)).fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
         // Room for the charts and pictures too.
         let charts_end = s
@@ -1082,8 +1097,8 @@ impl SheetsView {
             .map(|a| a.to.unwrap_or(a.from))
             .fold((0, 0), |a, p| (a.0.max(p.row), a.1.max(p.col)));
         let content = (
-            used.map(|u| u.end.row.saturating_add(1)).unwrap_or(0).max(merges_end.0.saturating_add(1)).max(charts_end.0.saturating_add(1)),
-            used.map(|u| u.end.col.saturating_add(1)).unwrap_or(0).max(merges_end.1.saturating_add(1)).max(charts_end.1.saturating_add(1)),
+            used.map(|u| u.row.saturating_add(1)).unwrap_or(0).max(merges_end.0.saturating_add(1)).max(charts_end.0.saturating_add(1)),
+            used.map(|u| u.col.saturating_add(1)).unwrap_or(0).max(merges_end.1.saturating_add(1)).max(charts_end.1.saturating_add(1)),
         );
         // A size someone set, but never cutting off what's there; otherwise room to carry on.
         let (rows, cols) = match s.size {
@@ -1110,6 +1125,7 @@ impl SheetsView {
             .map(|pt| (pt * 96.0 / 72.0).round().max(1.0))
             .unwrap_or(20.0);
         let mut widths = Vec::new();
+        let plain_width = lines::default_chars(origin);
         if let Some(cols_el) = origin.and_then(|o| o.child(ns::X, "cols")) {
             for c in cols_el.children_named(ns::X, "col") {
                 let n = |k: &str| c.attr(k).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
@@ -1117,7 +1133,9 @@ impl SheetsView {
                 let w = if hidden {
                     Some(0.0)
                 } else {
-                    c.attr("width").and_then(|v| v.parse::<f64>().ok()).filter(|w| w.is_finite() && *w >= 0.0).map(chars)
+                    // A column with a format of its own has to say a width, which can be the usual one.
+                    let own = |w: &f64| c.attr("customWidth").is_some() || (w - plain_width).abs() > 1e-6;
+                    c.attr("width").and_then(|v| v.parse::<f64>().ok()).filter(|w| w.is_finite() && *w >= 0.0 && own(w)).map(chars)
                 };
                 if let Some(w) = w {
                     if hidden || (w - default_width).abs() > 0.01 {
@@ -1279,13 +1297,49 @@ impl SheetsView {
             blank.dedup();
             cells.extend(blank.into_iter().map(|at| (at, None, None)));
         }
+        // So do columns and rows with a format of their own, whose empty cells aren't listed
+        // either. Only a fill or a border shows in one.
+        let columns = lines::column_styles(s);
+        let excel_opt = crate::excel(doc);
+        let shows = |style: u32| {
+            excel_opt.map(|x| x.styles.format(style)).is_some_and(|f| {
+                let b = &f.border;
+                fill_css(doc, &f).is_some() || [&b.top, &b.bottom, &b.left, &b.right].iter().any(|side| side.style.is_some())
+            })
+        };
+        let columns: Vec<(u32, u32, u32, bool)> =
+            columns.filter(|&(a, b, _)| a < c1 && b >= c0).map(|(a, b, style)| (a, b, style, shows(style))).collect();
+        let mut line_styles: HashMap<CellRef, u32> = HashMap::new();
+        let styled_rows: HashMap<u32, u32> = s.rows[start..]
+            .iter()
+            .take_while(|row| row.index < r1)
+            .filter_map(|row| Some((row.index, lines::row_style(&row.origin)?)))
+            .collect();
+        if columns.iter().any(|c| c.3) || styled_rows.values().any(|&style| shows(style)) {
+            let have: std::collections::HashSet<CellRef> = cells.iter().map(|(at, _, _)| *at).collect();
+            for row in (r0..r1).filter(|&row| grid.height(row) > 0.0) {
+                let own = styled_rows.get(&row).copied();
+                if own.is_some_and(|style| !shows(style)) {
+                    continue;
+                }
+                for col in c0..c1 {
+                    let at = CellRef::new(row, col);
+                    let style = own.or_else(|| columns.iter().find(|c| c.3 && (c.0..=c.1).contains(&col)).map(|c| c.2));
+                    if let Some(style) = style {
+                        line_styles.insert(at, style);
+                        if !have.contains(&at) {
+                            cells.push((at, None, None));
+                        }
+                    }
+                }
+            }
+        }
         struct CachedStyle {
             fmt: CellFormat,
             fill: Option<String>,
             style_id: para::StyleId,
         }
         let mut style_cache: HashMap<u32, CachedStyle> = HashMap::new();
-        let excel_opt = crate::excel(doc);
         let date_system = excel_opt.map(|x| x.date_system).unwrap_or_default();
         // Reuse a single Stored evaluation context across all visible cells so conditional
         // formatting expression rules (COUNTIF/SUMIF/VLOOKUP) share their range indexes.
@@ -1318,7 +1372,10 @@ impl SheetsView {
             if cw <= 0.0 || ch <= 0.0 {
                 continue;
             }
-            let raw_style_idx = cell_ref.and_then(|c| c.style).unwrap_or(0);
+            let raw_style_idx = match cell_ref {
+                Some(c) => c.style.unwrap_or(0),
+                None => line_styles.get(&at).copied().unwrap_or(0),
+            };
             let cached = style_cache.entry(raw_style_idx).or_insert_with(|| {
                 let fmt = excel_opt.map(|x| x.styles.format(raw_style_idx)).unwrap_or_default();
                 let fill = fill_css(doc, &fmt);
@@ -1441,6 +1498,17 @@ impl SheetsView {
                         w = ctx.text_width(style, &s);
                         shown = s;
                         if w <= cw - 4.0 {
+                            break;
+                        }
+                    }
+                }
+                // Then it goes to an exponent, with as many digits as fit.
+                if let (Value::Number(n), true) = (value, w > cw - 4.0 && f.number_format.eq_ignore_ascii_case("General")) {
+                    for d in (0..=5).rev() {
+                        let s = crate::numfmt::exponent(*n, d);
+                        let short = ctx.text_width(style, &s);
+                        if short <= cw - 4.0 {
+                            (shown, w) = (s, short);
                             break;
                         }
                     }

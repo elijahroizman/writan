@@ -270,3 +270,10 @@
   align-items: center;
   gap: 8px;
 }
+
+/* The selection's average, count and sum. */
+.readout[data-stats] {
+  display: flex;
+  gap: 12px;
+  white-space: nowrap;
+}

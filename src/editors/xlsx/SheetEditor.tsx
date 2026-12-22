@@ -9,6 +9,11 @@ import {
   Grid2x2,
   PaintBucket,
   Snowflake,
+  ClipboardPaste,
+  Copy,
+  Eye,
+  EyeOff,
+  Scissors,
   ArrowDownToLine,
   ArrowLeftToLine,
   ArrowRightToLine,
@@ -39,7 +44,8 @@ import { CheckSection } from '../../check/CheckSection'
 import type { MenuEntry } from '../../components/ui'
 import { Button, CenterState, ColorField, IconButton, NumberField, PopoverMenu, Section, Segmented, SelectField, TextField } from '../../components/ui'
 import { useEngineSelector } from '../../engine/selector'
-import type { ChartKind, ChartView, SortPlan } from '../../engine/sheets/engine'
+import type { ChartKind, ChartView, SelectionStats, SortPlan } from '../../engine/sheets/engine'
+import { forgetCopy, readClipboard } from '../../engine/sheets/clipboard'
 import { columnName, SheetsEngine } from '../../engine/sheets/engine'
 import { a1, callAt, canPointAt, nameAt, quoteSheet, REF_COLORS, refsIn } from '../../engine/sheets/formula'
 import type { SheetFunction } from '../../engine/sheets/functions'
@@ -132,6 +138,7 @@ export default function SheetEditor({ tab, active }: EditorProps) {
       if (opened) {
         const w = window as unknown as Record<string, unknown>
         if (w.__sheets === opened) delete w.__sheets
+        forgetCopy(opened)
         opened.dispose()
       }
     }
@@ -553,6 +560,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     }
   }
 
+  /** An item to show each hidden sheet, but not those Excel doesn't offer to show either. */
+  const hiddenSheets = (): MenuEntry[] =>
+    engine.sheets.flatMap((s, i) => (s.hidden && !s.veryHidden ? [{ label: `Show “${s.name}”`, icon: <Eye size={14} />, onSelect: () => run({ cmd: 'hideSheet', sheet: i, hide: false }) }] : []))
+  const hiddenMenu = (x: number, y: number) => setMenu({ x, y, items: hiddenSheets() })
+
   const sheetMenu = (index: number, x: number, y: number) =>
     setMenu({
       x,
@@ -561,7 +573,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
         { label: 'Rename…', onSelect: () => setRenamingSheet(index) },
         ...(index > 0 ? [{ label: 'Move up', onSelect: () => run({ cmd: 'moveSheet', from: index, to: index - 1 }) }] : []),
         ...(index < engine.sheets.length - 1 ? [{ label: 'Move down', onSelect: () => run({ cmd: 'moveSheet', from: index, to: index + 1 }) }] : []),
-        { label: 'Delete sheet', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, disabled: engine.sheets.length <= 1, onSelect: () => run({ cmd: 'deleteSheet', sheet: index }) },
+        { label: 'Hide sheet', icon: <EyeOff size={14} />, separatorBefore: true, disabled: engine.sheets.filter((s) => !s.hidden).length <= 1, onSelect: () => run({ cmd: 'hideSheet', sheet: index, hide: true }) },
+        ...hiddenSheets(),
+        { label: 'Delete sheet', icon: <Trash2 size={14} />, danger: true, separatorBefore: true, disabled: engine.sheets.filter((s) => !s.hidden).length <= 1, onSelect: () => run({ cmd: 'deleteSheet', sheet: index }) },
       ],
     })
 
@@ -628,6 +642,33 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       ],
     })
 
+  /** Copies or cuts the selection from a menu, through the grid's own handler. */
+  const copyCells = (how: 'copy' | 'cut') => {
+    flushDraft()
+    const input = gridRef.current?.querySelector<HTMLTextAreaElement>('.sg-input')
+    if (!input) return
+    input.focus({ preventScroll: true })
+    // The browser copies only with something selected in the field.
+    input.value = ' '
+    input.select()
+    document.execCommand(how)
+    input.value = ''
+  }
+  const pasteCells = async (values: boolean) => {
+    flushDraft()
+    // Reading can wait on the person's permission, and they can move on meanwhile.
+    const { range, state: { sheet }, revision } = engine
+    const data = await readClipboard()
+    if (engine.disposed) return
+    if (data === 'unreadable') {
+      void showDialog({ kind: 'info', title: 'Can’t read the clipboard', message: `Paste with ${keyLabel(values ? 'Mod+Shift+V' : 'Mod+V')} instead.`, buttons: [{ label: 'OK', value: 'ok', primary: true }], cancelValue: 'ok' })
+      return
+    }
+    // An edit since may have moved those cells, or their sheet.
+    if (data && engine.revision === revision) engine.paste(data, values, range, sheet)
+    focusCells()
+  }
+
   const cellMenu = (x: number, y: number) => {
     const range = engine.range
     const sheet = engine.state.sheet
@@ -636,7 +677,11 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       x,
       y,
       items: [
-        { label: 'Insert row above', icon: <ArrowUpToLine size={14} />, onSelect: () => run({ cmd: 'shiftRows', sheet, at: range.r0, n: 1 }) },
+        { label: 'Cut', icon: <Scissors size={14} />, shortcut: keyLabel('Mod+X'), onSelect: () => copyCells('cut') },
+        { label: 'Copy', icon: <Copy size={14} />, shortcut: keyLabel('Mod+C'), onSelect: () => copyCells('copy') },
+        { label: 'Paste', icon: <ClipboardPaste size={14} />, shortcut: keyLabel('Mod+V'), onSelect: () => void pasteCells(false) },
+        { label: 'Paste values', icon: <ClipboardPaste size={14} />, shortcut: keyLabel('Mod+Shift+V'), onSelect: () => void pasteCells(true) },
+        { label: 'Insert row above', icon: <ArrowUpToLine size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'shiftRows', sheet, at: range.r0, n: 1 }) },
         { label: 'Insert column left', icon: <ArrowLeftToLine size={14} />, onSelect: () => run({ cmd: 'shiftCols', sheet, at: range.c0, n: 1 }) },
         { label: 'Delete rows', icon: <Minus size={14} />, separatorBefore: true, onSelect: () => run({ cmd: 'deleteVisibleRows', sheet, from: range.r0, to: range.r1 }) },
         { label: 'Delete columns', icon: <Minus size={14} />, onSelect: () => run({ cmd: 'shiftCols', sheet, at: range.c0, n: -(range.c1 - range.c0 + 1) }) },
@@ -672,6 +717,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     openFilter,
     openSheet,
     sheetMenu,
+    hiddenMenu,
     finishSheetRename,
     assistKey,
     zoomStep,
@@ -691,6 +737,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     openFilter,
     openSheet,
     sheetMenu,
+    hiddenMenu,
     finishSheetRename,
     assistKey,
     zoomStep,
@@ -717,6 +764,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     () => ({
       onOpenSheet: (i: number) => actionsRef.current.openSheet(i),
       onSheetMenu: (i: number, x: number, y: number) => actionsRef.current.sheetMenu(i, x, y),
+      onHiddenMenu: (x: number, y: number) => actionsRef.current.hiddenMenu(x, y),
       onFinishRename: (i: number, name?: string) => actionsRef.current.finishSheetRename(i, name),
       onStartRename: (i: number) => setRenamingSheet(i),
       onAddSheet: () => run({ cmd: 'addSheet' }),
@@ -772,6 +820,7 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
       restoreSheetFocus={restoreSheetFocus}
       onOpenSheet={stableSidebar.onOpenSheet}
       onSheetMenu={stableSidebar.onSheetMenu}
+      onHiddenMenu={stableSidebar.onHiddenMenu}
       onFinishRename={stableSidebar.onFinishRename}
       onStartRename={stableSidebar.onStartRename}
       onAddSheet={stableSidebar.onAddSheet}
@@ -913,6 +962,7 @@ const SheetSidebar = memo(function SheetSidebar({
   restoreSheetFocus,
   onOpenSheet,
   onSheetMenu,
+  onHiddenMenu,
   onFinishRename,
   onStartRename,
   onAddSheet,
@@ -922,6 +972,7 @@ const SheetSidebar = memo(function SheetSidebar({
   restoreSheetFocus: React.MutableRefObject<number | null>
   onOpenSheet: (i: number) => void
   onSheetMenu: (i: number, x: number, y: number) => void
+  onHiddenMenu: (x: number, y: number) => void
   onFinishRename: (i: number, name?: string) => void
   onStartRename: (i: number) => void
   onAddSheet: () => void
@@ -938,9 +989,23 @@ const SheetSidebar = memo(function SheetSidebar({
         title="Sheets"
         actions={
           !csv && (
-            <IconButton label="Add sheet" size="sm" onClick={onAddSheet}>
-              <Plus size={14} />
-            </IconButton>
+            <>
+              {sheets.some((s) => s.hidden && !s.veryHidden) && (
+                <IconButton
+                  label="Show a hidden sheet"
+                  size="sm"
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect()
+                    onHiddenMenu(r.left, r.bottom + 4)
+                  }}
+                >
+                  <Eye size={14} />
+                </IconButton>
+              )}
+              <IconButton label="Add sheet" size="sm" onClick={onAddSheet}>
+                <Plus size={14} />
+              </IconButton>
+            </>
           )
         }
       >
@@ -1054,6 +1119,36 @@ const SheetFormulaBar = memo(function SheetFormulaBar({
   )
 })
 
+/** The average, count and sum of several selected cells, once the selection has settled: adding up
+ * a long column on every step of a drag would hold the drag up. */
+function SelectionStatsReadout({ engine }: { engine: SheetsEngine }) {
+  const key = useEngineSelector(
+    engine,
+    (e) => {
+      const { r0, c0, r1, c1 } = e.range
+      return r1 > r0 || c1 > c0 ? [e.revision, e.state.sheet, r0, c0, r1, c1].join() : ''
+    },
+    '',
+  )
+  const [stats, setStats] = useState<SelectionStats | null>(null)
+  useEffect(() => {
+    if (!key) return setStats(null)
+    const timer = setTimeout(() => !engine.disposed && setStats(engine.selectionStats()), 80)
+    return () => clearTimeout(timer)
+  }, [engine, key])
+  if (!key || !stats?.count) return null
+  return (
+    <>
+      <span className="readout" data-stats="" role="status">
+        {stats.average !== null && <span>Average {stats.average}</span>}
+        <span>Count {stats.count.toLocaleString()}</span>
+        {stats.sum !== null && <span>Sum {stats.sum}</span>}
+      </span>
+      <span className="sep" />
+    </>
+  )
+}
+
 const SheetCanvasBar = memo(function SheetCanvasBar({
   engine,
   zoom,
@@ -1103,6 +1198,7 @@ const SheetCanvasBar = memo(function SheetCanvasBar({
           <span className="sep" />
         </>
       )}
+      <SelectionStatsReadout engine={engine} />
       <PageColorsButton />
       <ZoomControls
         zoom={zoom}
@@ -1409,7 +1505,7 @@ const SheetMetaSection = memo(function SheetMetaSection({
 }) {
   const { sheet, name, count } = useEngineSelector(
     engine,
-    (e) => ({ sheet: e.state.sheet, name: e.sheets[e.state.sheet]?.name ?? '', count: e.sheets.length }),
+    (e) => ({ sheet: e.state.sheet, name: e.sheets[e.state.sheet]?.name ?? '', count: e.sheets.filter((s) => !s.hidden).length }),
     { sheet: 0, name: '', count: 1 },
   )
   return (

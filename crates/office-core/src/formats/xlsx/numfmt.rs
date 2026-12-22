@@ -180,6 +180,16 @@ fn number_section(parsed: &[Vec<Token>], n: f64) -> (&[Token], f64) {
     (&parsed[index.min(parsed.len() - 1)], if abs { -n } else { n })
 }
 
+/// A number with an exponent and at most `decimals` decimals, as General shows one that's too
+/// wide for its cell: `-1.7E+07`.
+pub fn exponent(n: f64, decimals: usize) -> String {
+    let s = format!("{n:.decimals$e}");
+    let (digits, power) = s.split_once('e').unwrap_or((&s, "0"));
+    let digits = if digits.contains('.') { digits.trim_end_matches('0').trim_end_matches('.') } else { digits };
+    let (sign, power) = power.strip_prefix('-').map_or(('+', power), |p| ('-', p));
+    format!("{digits}E{sign}{power:0>2}")
+}
+
 /// General: whole numbers as they are, others to ten significant digits, and an exponent
 /// when the number won't fit in eleven characters, as Excel's General does.
 pub fn general(n: f64) -> String {
