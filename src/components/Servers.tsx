@@ -4,25 +4,27 @@ import './share.css'
 import './servers.css'
 import { CircleAlert, Monitor } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { create } from 'zustand'
 import { basename } from '../lib/platform'
 import { machineFolders, useRemote } from '../lib/remote'
-import { addServer, answerQuestion, knownHosts, type Question, useServers } from '../lib/servers'
+import { addServer, answerQuestion, knownHosts, type Question, startServers, useServers } from '../lib/servers'
 import { useFolder } from '../state/folder'
+import { useServersOn } from '../state/servers'
+import { startServerTabs } from '../state/serverTabs'
 import { Button, Modal, Spinner, TextField } from './ui'
 
 const message = (err: unknown) => String((err as Error)?.message ?? err)
 
-export const useAddServer = create<{ open: boolean }>(() => ({ open: false }))
-export const showAddServer = () => useAddServer.setState({ open: true })
-
-/** Everything here that shows over the window. */
-export function ServerDialogs() {
-  const adding = useAddServer((s) => s.open)
+/** Follows the servers for as long as it's there, and has everything of theirs that shows over the window. */
+export function Servers() {
+  const adding = useServersOn((s) => s.adding)
   const question = useServers((s) => s.questions[0])
+  useEffect(() => {
+    const stops = [startServerTabs(), startServers()]
+    return () => stops.forEach((stop) => stop())
+  }, [])
   return (
     <>
-      {adding && <AddServer onClose={() => useAddServer.setState({ open: false })} />}
+      {adding && <AddServer onClose={() => useServersOn.setState({ adding: false })} />}
       {question && <Ask key={question.question} ask={question} />}
       <Transfers />
     </>

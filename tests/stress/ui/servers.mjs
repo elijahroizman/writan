@@ -70,11 +70,12 @@ const text = (selector) => page.locator(selector).first().textContent()
 
 try {
   await start(page)
-  await page.waitForFunction(() => window.__ssh.events)
+  check('without a server, none of its code is loaded', !(await page.evaluate(() => window.__ssh.events)))
   await page.keyboard.press('Control+Comma')
   await page.getByRole('button', { name: /Other computers/ }).first().click()
   await page.getByRole('button', { name: 'Add a server' }).first().click()
   const dialog = page.locator('.server-dialog')
+  await page.waitForFunction(() => window.__ssh.events)
   await dialog.getByRole('button', { name: 'nas' }).waitFor()
   check('it offers the hosts in the ssh settings', (await dialog.locator('.server-hosts button').count()) === 2)
   await picture('server-add', '.server-dialog')

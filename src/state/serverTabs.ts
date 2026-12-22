@@ -11,7 +11,7 @@ const tabOf = (id: string) => useWorkspace.getState().tabs.find((t) => t.id === 
 const stateOf = (path: string | null) => (isServerPath(path) ? useServers.getState().states[parseRemotePath(path)!.id]?.state : undefined)
 
 /** Whether the server a file is on is known to be out of reach. */
-export function serverAway(path: string | null): boolean {
+function serverAway(path: string | null): boolean {
   const state = stateOf(path)
   return !!state && state !== 'online'
 }
@@ -66,6 +66,13 @@ function closeSaved() {
   }
 }
 
+/** Closes a tab once its server has its edits. */
+export function closeOnceSaved(id: string) {
+  closing.add(id)
+  // It may have come back while the person was asked.
+  if (!serverAway(tabOf(id)?.path ?? null)) void saveAndClose(id)
+}
+
 function online(server: string) {
   for (const tab of useWorkspace.getState().tabs) {
     if (!onMachine(tab.path, server)) continue
@@ -84,11 +91,6 @@ export function startServerTabs(): () => void {
     const { id } = parseRemotePath(path)!
     useServers.setState((s) => ({ states: { ...s.states, [id]: { state: 'offline', error: saveError(err) } } }))
   }
-  serverHooks.closeOnceSaved = (id) => {
-    closing.add(id)
-    // It may have come back while the person was asked.
-    if (!serverAway(tabOf(id)?.path ?? null)) void saveAndClose(id)
-  }
   const stops = [
     useServers.subscribe((now, before) => {
       for (const [id, { state }] of Object.entries(now.states)) if (state === 'online' && before.states[id]?.state !== 'online') online(id)
@@ -104,6 +106,5 @@ export function startServerTabs(): () => void {
     closing.clear()
     serverHooks.away = () => false
     serverHooks.failed = () => {}
-    serverHooks.closeOnceSaved = () => {}
   }
 }
