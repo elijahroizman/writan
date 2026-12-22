@@ -554,6 +554,27 @@ export function joinFields(bytes: Uint8Array): Uint8Array {
   }
 }
 
+/**
+ * In a file PDFium saved, take the /XFA out of the form, in place: spaces where it was, so nothing
+ * moves. It holds the form a second time, with its own copy of the answers, which PDFium doesn't
+ * update, and a reader that uses it would show the old ones. A file that can't be read stays as it is.
+ */
+export function dropXfa(bytes: Uint8Array): void {
+  try {
+    const p = parse(bytes)
+    if (!p.catalog) return
+    const value = entries(p.catalog).get('AcroForm')
+    const form = value && get(p.catalog, 'AcroForm')
+    if (!form) return
+    const own = refOf(form) ? p.dictOf(refOf(form)) : null
+    const start = own ? own.start : p.dictOf(refOf(get(p.trailer, 'Root')))!.start + value[1]
+    const xfa = entries(own ?? form).get('XFA')
+    if (xfa) bytes.fill(0x20, start + xfa[0], start + xfa[2])
+  } catch {
+    // Left as PDFium wrote it.
+  }
+}
+
 function joinParsed(bytes: Uint8Array, p: ReturnType<typeof parse>): Uint8Array {
   const { dictOf, resolve, listOf, catalog } = p
   if (!catalog) return bytes
