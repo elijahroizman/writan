@@ -54,6 +54,8 @@ import { encodeLatexTag, parseLatexTag } from '../../math/latexTag'
 import type { Restack } from './arrange'
 import { Inspector } from './Inspector'
 import { NotesPane } from './Notes'
+import type { Audience } from './audience'
+import { openAudience } from './audience'
 import { PresentMode } from './PresentMode'
 import type { PickMode } from './SlideStrip'
 import { SlideStrip } from './SlideStrip'
@@ -131,7 +133,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const markDirty = useWorkspace((s) => s.markDirty)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null)
   const [mathModal, setMathModal] = useState<{ mode: 'insert' | 'edit'; frameId?: number; initialSpec: LatexMathSpec } | null>(null)
-  const [presenting, setPresenting] = useState<number | null>(null)
+  const [presenting, setPresenting] = useState<{ from: number; presenter: boolean; audience: Audience | null } | null>(null)
   const [findOpen, setFindOpen] = useState<false | 'find' | 'replace'>(false)
   const [matches, setMatches] = useState<{ slide: number; id: string }[]>([])
   const [matchIndex, setMatchIndex] = useState(0)
@@ -161,6 +163,11 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     })
   }, [engine, markDirty, tab.id])
 
+  // Another tab in front ends the show: its keys are for that tab now.
+  useEffect(() => {
+    if (!active) setPresenting(null)
+  }, [active])
+
   // ── Slides picked in the sidebar, by id so they survive moves. The active slide is always picked.
   const [picked, setPicked] = useState<string[]>([])
   const pickedRef = useRef(picked)
@@ -174,9 +181,11 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   const go = (index: number) => engine.run({ cmd: 'setActive', index })
   const presentingRef = useRef(false)
   presentingRef.current = presenting !== null
-  const present = (index: number) => {
+  const present = (from: number, presenter = false) => {
+    if (presentingRef.current) return
     endTextEditing(engine)
-    setPresenting(index)
+    // Here, in the click or key press that asked: web views refuse a window opened later.
+    setPresenting({ from, presenter, audience: presenter ? openAudience(engine) : null })
   }
   const pickSlide = (index: number, mode: PickMode) => {
     const slides = engine.slides
@@ -371,7 +380,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
   useEffect(() => {
     if (!active) return
     const onPaste = (e: ClipboardEvent) => {
-      if (isTextTarget(e.target) || document.querySelector('.present')) return
+      if (isTextTarget(e.target) || document.querySelector('.present, .presenter')) return
       const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'))
       const missing = missingPicture(e.clipboardData, SLIDES_CLIPBOARD)
       if (!files.length && !missing) return
@@ -661,6 +670,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
           'pptx.notes': () => toggleNotesRef.current(),
           'pptx.present': () => present(engine.state.active),
           'pptx.present-start': () => present(0),
+          'pptx.presenter': () => present(engine.state.active, true),
           'pptx.math': () => openMathModalRef.current(),
         },
         print: () => printSlides(engine),
@@ -701,7 +711,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     onInsertTable: insertTable,
     onInsertVideo: insertVideo,
     onNewSlide: newSlideMenu,
-    onPresent: (fromStart: boolean) => present(fromStart ? 0 : engine.state.active),
+    onPresent: (from: 'start' | 'slide' | 'presenter') => present(from === 'start' ? 0 : engine.state.active, from === 'presenter'),
     onDeleteSlides: deleteSlides,
     onArrange: arrange,
     onCrop: startCrop,
@@ -717,7 +727,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
     onInsertTable: insertTable,
     onInsertVideo: insertVideo,
     onNewSlide: newSlideMenu,
-    onPresent: (fromStart: boolean) => present(fromStart ? 0 : engine.state.active),
+    onPresent: (from: 'start' | 'slide' | 'presenter') => present(from === 'start' ? 0 : engine.state.active, from === 'presenter'),
     onDeleteSlides: deleteSlides,
     onArrange: arrange,
     onCrop: startCrop,
@@ -734,7 +744,7 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       onInsertTable: (r, c) => inspectorCbRef.current.onInsertTable(r, c),
       onInsertVideo: (url) => inspectorCbRef.current.onInsertVideo(url),
       onNewSlide: (anchor) => inspectorCbRef.current.onNewSlide(anchor),
-      onPresent: (fromStart) => inspectorCbRef.current.onPresent(fromStart),
+      onPresent: (from) => inspectorCbRef.current.onPresent(from),
       onDeleteSlides: (indexes) => inspectorCbRef.current.onDeleteSlides(indexes),
       onArrange: (how) => inspectorCbRef.current.onArrange(how),
       onCrop: () => inspectorCbRef.current.onCrop(),
@@ -851,7 +861,9 @@ function DeckEditor({ tab, active, engine }: EditorProps & { engine: SlidesEngin
       {presenting !== null && (
         <PresentMode
           engine={engine}
-          startIndex={presenting}
+          startIndex={presenting.from}
+          presenter={presenting.presenter}
+          audience={presenting.audience}
           onExit={(last) => {
             setPresenting(null)
             go(last)
@@ -968,7 +980,7 @@ interface DeckInspectorCallbacks {
   onInsertTable: (rows: number, cols: number) => void
   onInsertVideo: (url: string) => Promise<boolean>
   onNewSlide: (anchor: { x: number; y: number }) => void
-  onPresent: (fromStart: boolean) => void
+  onPresent: (from: 'start' | 'slide' | 'presenter') => void
   onDeleteSlides: (indexes: readonly number[]) => void
   onArrange: (how: Restack) => void
   onCrop: () => void

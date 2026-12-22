@@ -162,6 +162,7 @@ const ALL_SCENARIOS = [
   { name: 'large deck', type: 'pptx', weight: 3, metrics: [ms('firstPaintMs', 20), ms('switchMedianMs', 1), ms('switchP90Ms', 2, 1.35), ms('editMedianMs', 1), ms('reorderMedianMs', 2), ms('filmstripScrollMs', 20, 1.35), ms('saveMs', 8), ...mt, ...mem] },
   { name: 'edit text beside charts and SmartArt', type: 'pptx-charts', weight: 2, metrics: [ms('editMedianMs', 0.5, 1.25), ms('editP90Ms', 1, 1.35), ...mt, ...mem] },
   { name: 'jump to first and last slides', type: 'pptx-navigation', weight: 2, metrics: [ms('jumpMedianMs', 6), ...mem] },
+  { name: 'play the slideshow', type: 'pptx-present', file: 'normal-deck.pptx', weight: 2, metrics: [ms('presentMs', 6), ms('turnMedianMs', 4), ...mem] },
   { name: 'slide history', type: 'pptx-history', weight: 2, metrics: [ms('slideStateMs', 1), ms('restoreSlideMs', 1), ...mem] },
 
   // PDF viewer: open, search, scroll, copy, select, zoom, highlight/save/flatten, photo cache

@@ -31,6 +31,7 @@ import {
   Pencil,
   ListOrdered,
   Minus,
+  MonitorPlay,
   MoveDown,
   MoveRight,
   MoveUp,
@@ -119,7 +120,7 @@ export function Inspector({
   onInsertTable: (rows: number, cols: number) => void
   onInsertVideo: (url: string) => Promise<boolean>
   onNewSlide: (anchor: { x: number; y: number }) => void
-  onPresent: (fromStart: boolean) => void
+  onPresent: (from: 'start' | 'slide' | 'presenter') => void
   onDeleteSlides: (indexes: readonly number[]) => void
   onArrange: (how: Restack) => void
   canArrange: (how: Restack) => boolean
@@ -414,12 +415,13 @@ const LinkedExcelInspectorSection = memo(function LinkedExcelInspectorSection({
   )
 })
 
-const PresentSection = memo(function PresentSection({ hasSlides, onPresent }: { hasSlides: boolean; onPresent: (fromStart: boolean) => void }) {
+const PresentSection = memo(function PresentSection({ hasSlides, onPresent }: { hasSlides: boolean; onPresent: (from: 'start' | 'slide' | 'presenter') => void }) {
   return (
     <Section title="Present">
       <ActGrid columns={1}>
-        <Act icon={<Play size={15} />} label="Play from this slide" title={withKeys('Play from this slide', 'pptx.present')} disabled={!hasSlides} onClick={() => onPresent(false)} />
-        <Act icon={<Play size={15} />} label="Play from start" title={withKeys('Play from start', 'pptx.present-start')} disabled={!hasSlides} onClick={() => onPresent(true)} />
+        <Act icon={<Play size={15} />} label="Play from this slide" title={withKeys('Play from this slide', 'pptx.present')} disabled={!hasSlides} onClick={() => onPresent('slide')} />
+        <Act icon={<Play size={15} />} label="Play from start" title={withKeys('Play from start', 'pptx.present-start')} disabled={!hasSlides} onClick={() => onPresent('start')} />
+        <Act icon={<MonitorPlay size={15} />} label="Presenter view" title={withKeys('Presenter view', 'pptx.presenter')} disabled={!hasSlides} onClick={() => onPresent('presenter')} />
       </ActGrid>
     </Section>
   )
