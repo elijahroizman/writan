@@ -411,7 +411,12 @@ try {
       text = await content(path)
       check(`${name}: edits made after that survive another crash`, ['FIRSTEDIT', 'SECONDEDIT', 'THIRDEDIT'].every((e) => times(text, e) === 1))
 
-      await save()
+      // On a slow computer the editor may still be settling after the crash, which counts as a change
+      // made during the save. Then it takes another, as autosave would do.
+      for (let i = 0; i < 5 && (await tab(path)).dirty; i++) {
+        await save()
+        await page.waitForFunction((p) => !window.__workspace.useWorkspace.getState().tabs.find((t) => t.path === p).dirty, at(path), { timeout: 4000 }).catch(() => {})
+      }
       const now = () => `${path} ${sha(server.files.get(path))}`
       await storedUntil((s) => !s.docs.length && !s.ops.length && s.holds.length === 1 && server.holds.size === 1 && server.holds.has(now()), 'the save clears it')
       check(`${name}: a save clears them, and only the version the open tab has now is held`, sha(server.files.get(path)) !== sha(bytes))

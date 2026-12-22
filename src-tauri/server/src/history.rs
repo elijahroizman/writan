@@ -752,11 +752,9 @@ pub fn hold(root: &Path, who: &str, file: &Path, hash: &str) -> std::io::Result<
     }
     // The app counts on it from here, after a power cut too.
     let object = object_path(root, hash).ok_or(std::io::ErrorKind::InvalidInput)?;
-    if !marker.exists() {
-        sync(&object)?;
-        fs::write(&marker, b"")?;
-        sync(&marker)?;
-    }
+    sync(&object)?;
+    fs::write(&marker, b"")?;
+    sync(&marker)?;
     Ok(true)
 }
 
