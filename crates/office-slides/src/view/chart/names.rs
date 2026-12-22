@@ -6,8 +6,8 @@ use text::{block, Block};
 
 /// Names are measured one by one, so a long axis is judged by this many of them.
 const SAMPLE: usize = 64;
-/// How much of the chart the names may take.
-const SHARE: f64 = 0.4;
+/// How much of the chart the names may take, when the plot has no place of its own.
+pub(super) const SHARE: f64 = 0.4;
 
 pub(super) struct Names {
     /// Each name drawn: its category and its text, laid out.
@@ -56,17 +56,16 @@ fn fit(ctx: &mut Ctx, style: StyleId, text: &str, width: f64, height: f64) -> Op
 }
 
 impl Names {
-    /// Names beside horizontal bars, `row` pixels apart, in at most a share of `width`.
-    pub fn beside(ctx: &mut Ctx, style: StyleId, n: usize, name: impl Fn(usize) -> String, skip: usize, row: f64, width: f64) -> Names {
+    /// Names beside horizontal bars, `row` pixels apart, in at most `most` pixels.
+    pub fn beside(ctx: &mut Ctx, style: StyleId, n: usize, name: impl Fn(usize) -> String, skip: usize, row: f64, most: f64) -> Names {
         let px = ctx.styles.get(style).full_px;
         let step = skip.max((px * 1.15 / row).ceil() as usize).max(1);
-        let blocks: Vec<_> =
-            (0..n).step_by(step).filter_map(|j| Some((j, fit(ctx, style, &name(j), width * SHARE, row * step as f64)?))).collect();
+        let blocks: Vec<_> = (0..n).step_by(step).filter_map(|j| Some((j, fit(ctx, style, &name(j), most, row * step as f64)?))).collect();
         let room = blocks.iter().map(|(_, b)| b.w).fold(0., f64::max) + px * 0.5;
         Names { blocks, turn: 0., room }
     }
 
-    /// Names under (or over) a plot, `slot` pixels apart, in at most a share of `height`.
+    /// Names under (or over) a plot, `slot` pixels apart, in at most `most` pixels.
     pub fn along(
         ctx: &mut Ctx,
         style: StyleId,
@@ -74,11 +73,10 @@ impl Names {
         n: usize,
         name: impl Fn(usize) -> String,
         slot: f64,
-        height: f64,
+        most: f64,
     ) -> Names {
         let px = ctx.styles.get(style).full_px;
         let gap = px * 0.35;
-        let most = height * SHARE;
         let skip = axis.and_then(|a| number(a, "tickLblSkip")).filter(|v| *v >= 1.).map(|v| v as usize);
         let sample: Vec<String> = (0..n).step_by((n / SAMPLE).max(1) * skip.unwrap_or(1)).map(&name).collect();
         let own = turn_of(axis);
@@ -124,10 +122,8 @@ impl Names {
             return Names { blocks, turn, room };
         }
         step = step.max((px * 1.15 / sin.max(0.2) / slot).ceil() as usize);
-        let blocks: Vec<_> = (0..n)
-            .step_by(step)
-            .filter_map(|j| Some((j, fit(ctx, style, &name(j), (most / sin.max(0.05)).min(height * 2.), 0.)?)))
-            .collect();
+        let blocks: Vec<_> =
+            (0..n).step_by(step).filter_map(|j| Some((j, fit(ctx, style, &name(j), (most / sin.max(0.05)).min(most * 5.), 0.)?))).collect();
         let room = blocks.iter().map(|(_, b)| b.w * sin + b.h * cos).fold(px, f64::max) + gap;
         Names { blocks, turn, room }
     }

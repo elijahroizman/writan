@@ -147,7 +147,7 @@ pub(super) fn draw(
         Boxed { x, y, w, h, ..Default::default() }
     });
     let mut items = Vec::new();
-    texts.frame(xml, at.w, at.h, &mut items);
+    texts.frame(xml, Boxed { x: 0., y: 0., ..at }, &mut items);
     let inset = match place {
         Some(_) if one_row => ((at.w - total) / 2.).max(0.),
         Some(_) => px * 0.3,

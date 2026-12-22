@@ -17,11 +17,12 @@ pub(super) fn radar(ctx: &mut Ctx, texts: &Texts, l: &Layer, plot: &Element, b: 
     if n == 0 {
         return;
     }
-    let scale = scaling(axis(plot, l.group, false));
-    let Some((lo, hi)) = scale.range(l.chart.series.iter().flat_map(|s| s.cache.values.iter().flatten().copied()), true) else { return };
     let style = texts.style(ctx, axis(plot, l.group, true));
     let px = ctx.styles.get(style).full_px;
     let radius = (b.w * 0.39).min(b.h * 0.5 - px * 1.6).max(1.);
+    let mut scale = scaling(axis(plot, l.group, false));
+    scale.most = Some(radius / px / 1.6);
+    let Some((lo, hi)) = scale.range(l.chart.series.iter().flat_map(|s| s.cache.values.iter().flatten().copied()), true) else { return };
     let xy = |i: usize, t: f64| {
         let a = TAU * i as f64 / n as f64;
         (b.x + b.w / 2. + radius * t * a.sin(), b.y + b.h / 2. - radius * t * a.cos())
@@ -83,14 +84,14 @@ pub(super) fn split_pie(l: &Layer, b: Boxed, out: &mut Vec<Item>) {
     let cache = &mut chart.series[0].cache;
     let n = cache.values.len();
     if n < 2 {
-        rings(&chart, l.group, &l.colors, b, out, None);
+        rings(&chart, l.group, &l.colors, b, out, None, false);
         return;
     }
     let k = number(l.group, "splitPos").unwrap_or((n as f64 / 3.).ceil()).clamp(1., (n - 1) as f64) as usize;
     let small = cache.values.split_off(n - k);
     let sum = small.iter().flatten().map(|v| v.abs()).sum::<f64>();
     cache.values.push(Some(sum));
-    rings(&chart, l.group, &l.colors, Boxed { w: b.w * 0.6, ..b }, out, None);
+    rings(&chart, l.group, &l.colors, Boxed { w: b.w * 0.6, ..b }, out, None, false);
     if sum == 0. {
         return;
     }
@@ -105,6 +106,6 @@ pub(super) fn split_pie(l: &Layer, b: Boxed, out: &mut Vec<Item>) {
     } else {
         chart.series[0].cache.values = vec![None; n - k];
         chart.series[0].cache.values.extend(small);
-        rings(&chart, l.group, &l.colors, right, out, None);
+        rings(&chart, l.group, &l.colors, right, out, None, false);
     }
 }
