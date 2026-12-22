@@ -199,6 +199,7 @@ fn qualified(prefix: Option<&str>, local: &str) -> String {
     }
 }
 
+#[inline(never)]
 fn ns_matches(have: Option<&Arc<str>>, want: &str) -> bool {
     match have {
         Some(uri) => ns::same(uri, want),
@@ -366,6 +367,7 @@ impl Element {
     }
 
     /// The child named `local` in `ns`, made (and appended) if there isn't one.
+    #[inline(never)]
     pub fn child_or_insert(&mut self, ns: &str, local: &str) -> &mut Element {
         match self.children.iter().position(|n| matches!(n, Node::Element(e) if e.is(ns, local))) {
             Some(i) => match &mut self.children[i] {
