@@ -24,6 +24,7 @@ use office_engine::display::{self, Item};
 use office_engine::flow;
 use office_engine::history::{History, Step};
 use office_engine::measure::{Measure, Measurer};
+use office_engine::merge;
 use office_engine::para::{Ctx, Styles};
 use office_engine::pos::Selection;
 use serde::Serialize;
@@ -140,11 +141,77 @@ pub(super) fn approx_slide_bytes(slide: &Slide) -> usize {
         + slide.layout.as_ref().map_or(0, String::capacity)
 }
 
+/// The one frame that differs between two slides, when nothing else does.
+fn changed_frame(was: &Slide, now: &Slide) -> Option<usize> {
+    if was.frames.len() != now.frames.len() {
+        return None;
+    }
+    let i = was.frames.iter().zip(&now.frames).position(|(a, b)| a != b)?;
+    let mut rest = now.clone();
+    rest.frames[i] = was.frames[i].clone();
+    (was.frames[i].id == now.frames[i].id && rest.fingerprint() == was.fingerprint()).then_some(i)
+}
+
+/// Whether the change from `mid` to `after` is more typing in the one frame that the change from
+/// `base` to `mid` was typing in ([`merge::carries_on`]).
+fn carries_on(base: &Slide, mid: &Slide, after: &Slide) -> bool {
+    // A frame without its text, wherever that is in it.
+    fn bare(f: &Frame) -> Frame {
+        let mut f = f.clone();
+        match &mut f.content {
+            FrameContent::Shape { text: Some(t), .. } => t.paragraphs.clear(),
+            FrameContent::Table { table } => {
+                table.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| c.blocks.retain(|b| !matches!(b, Block::Paragraph(_))));
+            }
+            FrameContent::Group { frames } => frames.iter_mut().for_each(|f| *f = bare(f)),
+            _ => {}
+        }
+        f
+    }
+    let Some(i) = changed_frame(base, mid).filter(|i| changed_frame(mid, after) == Some(*i)) else { return false };
+    let (b, m, a) = (&base.frames[i], &mid.frames[i], &after.frames[i]);
+    let shell = bare(m);
+    merge::carries_on(&b.paragraphs(), &m.paragraphs(), &a.paragraphs()) && merge::same(&bare(b), &shell) && merge::same(&shell, &bare(a))
+}
+
+/// [`carries_on`] for notes, where none at all are an empty paragraph, as they're typed.
+fn notes_carry_on(base: &[Paragraph], mid: &[Paragraph], after: &[Paragraph]) -> bool {
+    let empty = Paragraph::default();
+    let list = |p: &'_ [Paragraph]| -> Vec<Paragraph> {
+        if p.is_empty() {
+            vec![empty.clone()]
+        } else {
+            p.to_vec()
+        }
+    };
+    let (b, m, a) = (list(base), list(mid), list(after));
+    merge::carries_on(&b.iter().collect::<Vec<_>>(), &m.iter().collect::<Vec<_>>(), &a.iter().collect::<Vec<_>>())
+}
+
 impl Step for SStep {
     fn absorb(&mut self, next: &Self) -> bool {
         match (self, next) {
             (SStep::Slide { index, after, .. }, SStep::Slide { index: i2, before: b2, after: a2 }) if index == i2 && **after == **b2 => {
                 *after = a2.clone();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn follow(&mut self, next: &Self) -> bool {
+        match (self, next) {
+            (SStep::Slide { index, before, after }, SStep::Slide { index: i2, before: b2, after: a2 })
+                if index == i2 && **after == **b2 && carries_on(before, after, a2) =>
+            {
+                *after = a2.clone();
+                true
+            }
+            (
+                SStep::Notes { index, before, after, part, .. },
+                SStep::Notes { index: i2, before: b2, after: a2, part: p2, named: false },
+            ) if index == i2 && part == p2 && after == b2 && notes_carry_on(before, after, a2) => {
+                after.clone_from(a2);
                 true
             }
             _ => false,
