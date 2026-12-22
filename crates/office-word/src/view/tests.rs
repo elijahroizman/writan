@@ -1,4 +1,5 @@
 use office_core::model::{Block, Body, Document, Paragraph, Run, RunProps};
+use office_core::units::Emu;
 use office_core::{Compiler, Kind};
 use office_engine::measure::FixedMeasurer;
 use office_engine::pos::{Path, Pos, Selection};
@@ -2634,4 +2635,86 @@ fn a_page_break_that_ends_a_document_still_makes_a_page() {
     assert_eq!(body_texts(&v), ["one", "two\u{c}"]);
     v.layout(&mut host);
     assert_eq!(v.page_count(), 2);
+}
+
+#[test]
+fn indents_and_spacing_are_set_as_words_dialog_shows_them() {
+    let at = |v: &WordView| v.state_now().indents;
+    let set = |left, first_line, before, after| ParaIndents { left, first_line, before, after, right: None };
+    let mut host = FixedMeasurer::default();
+    let mut v = WordView::open(&doc_bytes(&["Works cited entry", "Body", "Item"])).unwrap();
+    v.layout(&mut host);
+    v.sel = Selection::caret(Pos::new(Path::top(0), 0));
+    // A hanging indent moves the other lines in and leaves the first where it was.
+    v.set_indents(set(None, Some(-720), Some(0), Some(0)));
+    let p = para_at(&v, 0);
+    assert_eq!((p.props.indent_start, p.props.indent_first_line), (Some(Emu::from_twips(720)), Some(Emu::from_twips(-720))));
+    assert_eq!(at(&v), ParaIndents { left: Some(0), right: Some(0), first_line: Some(-720), before: Some(0), after: Some(0) });
+    v.layout(&mut host);
+    // Moving it keeps the hang; taking the hang away leaves the edge.
+    v.set_indents(set(Some(360), None, None, None));
+    assert_eq!(para_at(&v, 0).props.indent_start, Some(Emu::from_twips(1080)));
+    v.set_indents(set(None, Some(0), None, None));
+    assert_eq!(para_at(&v, 0).props.indent_start, Some(Emu::from_twips(360)));
+    v.undo();
+    assert_eq!((at(&v).left, at(&v).first_line), (Some(360), Some(-720)));
+
+    // Over several paragraphs, only what they share shows.
+    v.sel = Selection { anchor: Pos::new(Path::top(0), 0), focus: Pos::new(Path::top(1), 1) };
+    assert_eq!((at(&v).left, at(&v).first_line, at(&v).right), (None, None, Some(0)));
+    v.set_indents(set(None, None, None, Some(240)));
+    assert_eq!((at(&v).after, at(&v).left), (Some(240), None));
+
+    // A list item's own indents are its list's until they're set.
+    v.sel = Selection::caret(Pos::new(Path::top(2), 0));
+    v.list(Some(crate::ListKind::Numbers));
+    assert_eq!((at(&v).left, at(&v).first_line), (Some(360), Some(-360)));
+    v.set_indents(set(Some(0), None, None, None));
+    v.indent(1);
+    assert_eq!(at(&v).left, Some(720), "a level deeper moves an item with an indent of its own too");
+    v.indent(-1);
+    let mut again = WordView::open(&v.save().unwrap()).unwrap();
+    again.sel = v.sel.clone();
+    assert_eq!((at(&again).left, at(&again).first_line), (Some(0), Some(-360)));
+    again.sel = Selection::caret(Pos::new(Path::top(0), 0));
+    assert_eq!(at(&again), ParaIndents { left: Some(360), right: Some(0), first_line: Some(-720), before: Some(0), after: Some(240) });
+
+    // The indent buttons go on from where the paragraph's edge is.
+    again.indent(-1);
+    assert_eq!((at(&again).left, at(&again).first_line), (Some(0), Some(-720)));
+
+    // Left is the left of the page in a right-to-left paragraph too.
+    again.set_direction(true);
+    again.set_indents(set(Some(360), None, None, None));
+    let p = para_at(&again, 0);
+    assert_eq!((p.props.indent_start, p.props.indent_end), (Some(Emu::from_twips(720)), Some(Emu::from_twips(360))));
+    assert_eq!((at(&again).left, at(&again).right), (Some(360), Some(0)));
+}
+
+#[test]
+fn increasing_the_indent_goes_on_from_the_level_a_style_gives() {
+    let mut v = WordView::open(&doc_bytes(&["Item"])).unwrap();
+    v.list(Some(crate::ListKind::Numbers));
+    let (num, _) = crate::list_of(&v.doc, para_at(&v, 0)).unwrap();
+    let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    let mut edit = |part: &str, from: &str, to: &str| {
+        let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+        assert!(xml.contains(from), "{xml}");
+        pkg.replace(part, xml.replacen(from, to, 1).into_bytes()).unwrap();
+    };
+    // As a numbered heading is: the style names the list, and the list's level names the style.
+    let style = format!(
+        r#"<w:style w:type="paragraph" w:styleId="Clause"><w:name w:val="Clause"/><w:pPr><w:numPr><w:numId w:val="{num}"/></w:numPr></w:pPr></w:style></w:styles>"#
+    );
+    edit("word/styles.xml", "</w:styles>", &style);
+    edit("word/numbering.xml", r#"<w:lvl w:ilvl="1">"#, r#"<w:lvl w:ilvl="1"><w:pStyle w:val="Clause"/>"#);
+    let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let (a, b) = (xml.find("<w:pPr>").unwrap(), xml.find("</w:pPr>").unwrap());
+    let own = r#"<w:pPr><w:pStyle w:val="Clause"/><w:ind w:left="1000" w:hanging="360"/>"#;
+    pkg.replace("word/document.xml", format!("{}{own}{}", &xml[..a], &xml[b..]).into_bytes()).unwrap();
+
+    let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+    v.indent(1);
+    assert_eq!(crate::list_of(&v.doc, para_at(&v, 0)), Some((num, 2)));
+    assert_eq!(para_at(&v, 0).props.indent_start, Some(Emu::from_twips(1720)));
 }

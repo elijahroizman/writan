@@ -296,6 +296,41 @@ try {
       return { tabMs, enterMs }
     })
     console.log(JSON.stringify({ type, file, appMs, ...stats, errors: logs, failures }))
+  } else if (type === 'docx-paragraphs') {
+    // Paragraph formatting with the inspector showing it: caret moves across paragraphs, then
+    // indents and line spacing over the whole document, each drawn and undone.
+    const file = target ?? `${root}generated/normal-document.docx`
+    await open(page, file)
+    await page.waitForFunction(() => window.__docxEditor && !window.__docxEditor.progressive, null, { timeout: 30000 })
+    await page.waitForSelector('.docx-page-content span', { timeout: 30000 })
+    await resetProbe(page)
+    const stats = await page.evaluate(async () => {
+      const editor = window.__docxEditor
+      const frame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r)))
+      const timed = async (cmds) => {
+        const start = performance.now()
+        for (const cmd of cmds) editor.run(cmd)
+        const ms = performance.now() - start
+        await frame()
+        return ms
+      }
+      const median = (a) => a.sort((x, y) => x - y)[a.length >> 1]
+      editor.run({ cmd: 'move', to: 'docStart', extend: false })
+      const moves = []
+      for (let i = 0; i < 30; i++) moves.push(await timed(Array(10).fill({ cmd: 'move', to: 'down', extend: false })))
+      editor.run({ cmd: 'selectAll' })
+      const revision = editor.revision
+      const formats = []
+      const undos = []
+      for (let i = 0; i < 8; i++) {
+        formats.push(await timed([{ cmd: 'indent', delta: 1 }, { cmd: 'lineSpacing', value: 1.5 }]))
+        undos.push(await timed([{ cmd: 'undo' }, { cmd: 'undo' }]))
+      }
+      if (editor.revision === revision) throw Error('Paragraph formatting changed nothing')
+      return { tenMovesMs: median(moves), formatAllMs: median(formats), undoAllMs: median(undos) }
+    })
+    const mainThread = summarizeMainThread({ total: await finishProbe(page) })
+    console.log(JSON.stringify({ type, file, appMs, ...stats, mainThread, errors: logs, failures }, null, 2))
   } else if (type === 'docx-typing') {
     await open(page, target ?? `${root}generated/table-document.docx`)
     const content = page.locator('.docx-page-content').first()

@@ -4,10 +4,11 @@
 use office_core::drawing::ColorBase;
 use office_core::formats::docx::val;
 use office_core::model::{Baseline, Inline, LineSpacing, RunProps, Strike};
+use office_core::units::Emu;
 use office_core::xml::ns;
 use office_engine::pos;
 use office_engine::text;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use super::{image_crop, StoryId, WordView};
@@ -38,6 +39,9 @@ pub struct WordState {
     pub list: Option<String>,
     /// Set on the paragraph itself (not from its style).
     pub line_spacing: Option<f64>,
+    /// The selected paragraphs' indents and spacing, their style and list included; `None` for
+    /// each that isn't the same in all of them.
+    pub indents: ParaIndents<Option<i64>>,
     pub can_undo: bool,
     pub can_redo: bool,
     pub dirty: bool,
@@ -60,6 +64,20 @@ pub struct WordState {
     pub tracking: bool,
     /// Tracked changes show with their marks (not as the text would be with them accepted).
     pub markup: bool,
+}
+
+/// A paragraph's indents and spacing in twentieths of a point, as Word's Paragraph dialog has them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ParaIndents<T> {
+    /// From the page's margins to the edges of the text. On the side the text starts at (the
+    /// right in a right-to-left paragraph), that's the first line's edge with a hanging indent.
+    pub left: T,
+    pub right: T,
+    /// The first line's extra indent; negative for a hanging indent.
+    pub first_line: T,
+    pub before: T,
+    pub after: T,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -214,6 +232,7 @@ impl WordView {
             Some(LineSpacing::Multiple(m)) => Some((m.fraction() * 100.0).round() / 100.0),
             _ => None,
         };
+        st.indents = self.indents_between(&from.path, &to.path);
         if self.story == StoryId::Body {
             if let Some((num, _)) = crate::list_of(&self.doc, p).filter(|(n, _)| n != "0") {
                 let bullet =
@@ -256,6 +275,45 @@ impl WordView {
             });
         }
         st
+    }
+
+    /// A paragraph's indents and spacing, from itself, its list and its style.
+    pub(crate) fn indents_of(&self, p: &office_core::model::Paragraph) -> ParaIndents<i64> {
+        let r = word(&self.doc).map(|w| w.styles.resolve_para(&p.props)).unwrap_or_else(|| p.props.clone());
+        let list = crate::list_of(&self.doc, p).filter(|(n, _)| n != "0");
+        let level = list.and_then(|(n, l)| self.extras.levels.get(&n)?.get(l as usize));
+        // The same order as laying it out (resolve.rs): its own, its list level's, its style's.
+        let start = p.props.indent_start.or(level.and_then(|l| l.indent_start)).or(r.indent_start);
+        let first_line = p.props.indent_first_line.or(level.and_then(|l| l.first_line)).or(r.indent_first_line);
+        let tw = |e: Option<Emu>| e.map_or(0, |e| e.twips());
+        let (start, end) = (tw(start) + tw(first_line).min(0), tw(r.indent_end));
+        let (left, right) = if r.rtl == Some(true) { (end, start) } else { (start, end) };
+        ParaIndents { left, right, first_line: tw(first_line), before: tw(r.space_before), after: tw(r.space_after) }
+    }
+
+    fn indents_between(&self, from: &pos::Path, to: &pos::Path) -> ParaIndents<Option<i64>> {
+        let blocks = self.blocks(self.story);
+        let mut paths = pos::paras_between(blocks, from, to).into_iter().filter_map(|path| pos::para(blocks, &path));
+        let Some(first) = paths.next() else { return Default::default() };
+        let one = self.indents_of(first);
+        let mut all = ParaIndents {
+            left: Some(one.left),
+            right: Some(one.right),
+            first_line: Some(one.first_line),
+            before: Some(one.before),
+            after: Some(one.after),
+        };
+        // Enough of a long selection to tell, as for its text's formatting.
+        for p in paths.take(2000) {
+            let q = self.indents_of(p);
+            let keep = |a: &mut Option<i64>, b: i64| *a = a.filter(|a| *a == b);
+            keep(&mut all.left, q.left);
+            keep(&mut all.right, q.right);
+            keep(&mut all.first_line, q.first_line);
+            keep(&mut all.before, q.before);
+            keep(&mut all.after, q.after);
+        }
+        all
     }
 
     /// A paragraph's style for AI agents: its name as Word's menus show it, `None` for the

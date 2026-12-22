@@ -28,6 +28,8 @@ export interface WordState {
   rtl: boolean
   list: 'bullet' | 'numbered' | null
   lineSpacing: number | null
+  /** The selected paragraphs' indents and spacing in twentieths of a point; null where they differ. */
+  indents: ParaIndents
   canUndo: boolean
   canRedo: boolean
   dirty: boolean
@@ -53,6 +55,16 @@ export interface WordState {
   /** Tracked changes show with their marks, not as the text would be with them accepted. */
   markup: boolean
   page: { current: number; total: number }
+}
+
+export interface ParaIndents {
+  /** From the page's margins to the edges of the text (the first line's, with a hanging indent). */
+  left: number | null
+  right: number | null
+  /** Negative for a hanging indent. */
+  firstLine: number | null
+  before: number | null
+  after: number | null
 }
 
 /** A tracked change in the document. */
@@ -118,6 +130,7 @@ const EMPTY_STATE: WordState = {
   rtl: false,
   list: null,
   lineSpacing: null,
+  indents: { left: null, right: null, firstLine: null, before: null, after: null },
   canUndo: false,
   canRedo: false,
   dirty: false,

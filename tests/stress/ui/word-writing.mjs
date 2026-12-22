@@ -1,6 +1,6 @@
 // Everyday writing in Word documents, driven through the real controls: typing after choosing a
-// style, page breaks, going to a heading from the Outline, printed headers, and the font that new
-// tables and headers start in.
+// style, page breaks, going to a heading from the Outline, printed headers, the font that new
+// tables and headers start in, and indents and spacing.
 import JSZip from 'jszip'
 import { BASE, check as report, done, launch } from './harness.mjs'
 
@@ -95,6 +95,35 @@ try {
   await act('Header').click()
   s = await state()
   check('a new header starts in the document’s font', s.font === 'Times New Roman' && s.size === 24, JSON.stringify([s.font, s.size]))
+
+  // Indents and spacing, as an MLA paper wants them.
+  await newDocument()
+  const paragraph = section('Paragraph')
+  const field = (name) => paragraph.getByRole('textbox', { name, exact: true })
+  await page.keyboard.type('A works cited entry long enough to run on to a second line of the page, so that its hanging indent shows there and nowhere else.')
+  await paragraph.locator('select').nth(1).selectOption({ label: 'Hanging' })
+  await field('After').fill('0')
+  await field('After').press('Enter')
+  await page.keyboard.type(' End.')
+  const lines = await page.evaluate(() => {
+    const r = (n) => n.getBoundingClientRect()
+    const all = [...document.querySelectorAll('.docx-page-content span')].filter((n) => n.textContent.trim()).map(r)
+    const top = Math.min(...all.map((b) => b.top))
+    const left = (first) => Math.min(...all.filter((b) => b.top < top + 5 === first).map((b) => b.left))
+    return left(false) - left(true)
+  })
+  check('a hanging indent moves the second line in', Number.isFinite(lines) && lines > 20, String(lines))
+  check('Left still reads 0 and the special indent half an inch', (await field('Left').inputValue()) === '0' && (await field('Special indent by').inputValue()) === '0.5')
+  xml = await savedXml()
+  check('the file has the hanging indent and no space after', /<w:ind w:left="720" w:hanging="720"\/>/.test(xml) && /w:after="0"/.test(xml), xml.slice(-900))
+  check('Enter in a field puts the keyboard back in the document', xml.includes('nowhere else. End.'), xml.slice(-900))
+  await page.keyboard.press('Enter')
+  await paragraph.locator('select').nth(1).selectOption({ label: 'First line' })
+  await page.keyboard.type('Body')
+  s = await state()
+  check('First line indents the first line instead', s.indents.firstLine === 720 && s.indents.left === 0, JSON.stringify(s.indents))
+  await run({ cmd: 'selectAll' })
+  check('fields are empty where the paragraphs differ', (await field('Special indent by').inputValue()) === '' && (await field('After').inputValue()) === '0')
 } finally {
   await done(browser, logs)
 }
