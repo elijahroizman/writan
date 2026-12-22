@@ -1089,6 +1089,42 @@ with open(os.path.join(out, "model-workbook.xlsx"), "wb") as f:
 
 
 # ---------------------------------------------------------------------------
+# 3c. 120,000 formulas with the markup real files have: LibreOffice's `aca="false"` on every
+#     formula, and Excel's `ca="1"` on shared formulas that depend on a volatile one
+# ---------------------------------------------------------------------------
+def build_formula_markup_workbook(num_rows=12000, cols=5):
+    main_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+    sheet_ct = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
+    ws_rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+    letters = "BCDEFGH"[:cols]
+    ledger, model = [], []
+    for r in range(1, num_rows + 1):
+        cells = "".join(f'<c r="{c}{r}"><f aca="false">A{r}*{i + 2}</f><v>{r * (i + 2)}</v></c>' for i, c in enumerate(letters))
+        ledger.append(f'<row r="{r}"><c r="A{r}"><v>{r}</v></c>{cells}</row>')
+        cells = "".join(
+            f'<c r="{c}{r}"><f t="shared" ref="{c}1:{c}{num_rows}" ca="1" si="{i}">Ledger!{c}1+$A$1</f><v>{r * (i + 2) + 1}</v></c>'
+            if r == 1 else
+            f'<c r="{c}{r}"><f t="shared" ca="1" si="{i}"/><v>{r * (i + 2) + 1}</v></c>'
+            for i, c in enumerate(letters)
+        )
+        first = '<c r="A1"><v>1</v></c>' if r == 1 else ""
+        model.append(f'<row r="{r}">{first}{cells}</row>')
+    sheet = lambda rows: f'{DECL}<worksheet xmlns="{X}"><sheetData>{"".join(rows)}</sheetData></worksheet>'
+    return zipped([
+        ("[Content_Types].xml", types([("/xl/workbook.xml", main_ct), ("/xl/worksheets/sheet1.xml", sheet_ct), ("/xl/worksheets/sheet2.xml", sheet_ct)])),
+        ("_rels/.rels", rels([("rId1", OD, "xl/workbook.xml")])),
+        ("xl/workbook.xml", f'{DECL}<workbook xmlns="{X}" xmlns:r="{R}"><sheets><sheet name="Ledger" sheetId="1" r:id="rId1"/><sheet name="Model" sheetId="2" r:id="rId2"/></sheets></workbook>'),
+        ("xl/_rels/workbook.xml.rels", rels([("rId1", ws_rel, "worksheets/sheet1.xml"), ("rId2", ws_rel, "worksheets/sheet2.xml")])),
+        ("xl/worksheets/sheet1.xml", sheet(ledger)),
+        ("xl/worksheets/sheet2.xml", sheet(model)),
+    ])
+
+
+with open(os.path.join(out, "formula-markup.xlsx"), "wb") as f:
+    f.write(build_formula_markup_workbook())
+
+
+# ---------------------------------------------------------------------------
 # 4. Heavy PowerPoint deck (120 slides, theme/master/layout, shapes, styled
 #    text, tables, embedded PNG images, speaker notes)
 # ---------------------------------------------------------------------------
