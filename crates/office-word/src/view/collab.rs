@@ -2164,6 +2164,24 @@ mod tests {
     }
 
     #[test]
+    fn an_agents_changes_can_be_undone_after_a_late_name() {
+        let mut room = with_agent(&["One", "Two"]);
+        room.views[1].set_author("Agent");
+        caret(&mut room.views[1], 1, 3);
+        room.views[1].insert_text(" by the agent");
+        room.sync();
+        room.views[0].set_tracking(true);
+        caret(&mut room.views[0], 0, 3);
+        room.views[0].insert_text(" mine");
+        room.sync();
+        room.views[0].set_author("Ann");
+        room.sync();
+        assert_eq!(undo_agent(&mut room), (1, 0));
+        assert_eq!(room.agree(), ["One mine", "Two"]);
+        assert_eq!(changes(&room.views[1]), [(crate::RevisionKind::Insertion, "Ann".to_string(), " mine".to_string())]);
+    }
+
+    #[test]
     fn only_the_agents_later_changes_go() {
         let mut room = with_agent(&["One", "Two"]);
         caret(&mut room.views[1], 0, 3);
