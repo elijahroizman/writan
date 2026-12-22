@@ -3159,9 +3159,9 @@ fn cross_references_that_cant_be_worked_out_are_left_and_counted() {
     for (part, from, to) in [
         // Locked against updating, by whoever wrote it.
         ("word/document.xml", begin, r#"<w:fldChar w:fldCharType="begin" w:fldLock="1"/>"#),
-        // Page numbers that start again, and clause numbers all in decimals, aren't drawn yet.
+        // Page numbers that start again, and clause numbers in Thai letters, aren't drawn yet.
         ("word/document.xml", "<w:pgSz ", r#"<w:pgNumType w:start="7"/><w:pgSz "#),
-        ("word/numbering.xml", r#"<w:lvlText w:val="%1.%2"/>"#, r#"<w:isLgl/><w:lvlText w:val="%1.%2"/>"#),
+        ("word/numbering.xml", r#"<w:numFmt w:val="decimal"/>"#, r#"<w:numFmt w:val="thaiLetters"/>"#),
         // A comment on the number would go with it.
         ("word/document.xml", "<w:t>9</w:t></w:r>", r#"<w:t>9</w:t></w:r><w:commentRangeEnd w:id="1"/>"#),
     ] {
