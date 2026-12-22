@@ -125,6 +125,8 @@ pub struct Page {
     /// Where the body's text starts on the page.
     pub body_x: f64,
     pub body_y: f64,
+    /// The table header rows shown again above the body's text, as (flow y, height).
+    pub repeat: Option<(f64, f64)>,
     pub header: Option<usize>,
     pub footer: Option<usize>,
     /// The footnotes on this page, in order: those continuing from the page before, then those
@@ -1591,6 +1593,16 @@ impl WordView {
         let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
         let mut foreground = Vec::new();
         paint_floating(&mut ctx, &self.doc, &p, blocks, &sf.flow, &mut items, &mut foreground);
+        if let Some((y, height)) = p.repeat {
+            display::paint_flow(
+                &mut ctx,
+                &sf.flow,
+                p.body_x,
+                p.body_y - height - y,
+                (y, y + height),
+                &mut display::Sink { objects: &mut objects, links: &links, out: &mut items },
+            );
+        }
         display::paint_flow(
             &mut ctx,
             &sf.flow,
@@ -2014,7 +2026,7 @@ impl WordView {
     /// Whether a point on a page is in its header or footer area (above the body or below it).
     pub fn in_header_footer(&self, page: usize, y: f64) -> Option<StoryKind> {
         let p = self.pages.get(page)?;
-        if y < p.body_y {
+        if y < p.body_y - p.repeat.map_or(0.0, |(_, height)| height) {
             Some(StoryKind::Header)
         } else if y > p.body_y + (p.bottom - p.top).max(0.0) && y > p.height - emu_px(self.sections[p.section].section.margin_bottom) {
             Some(StoryKind::Footer)

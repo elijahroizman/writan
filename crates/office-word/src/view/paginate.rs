@@ -353,6 +353,18 @@ fn adjust(units: &[Unit], i: usize, first: usize) -> usize {
     }
 }
 
+/// The rows a page starting with `first` repeats above it, as (flow y, height): the header rows of
+/// the table it's in, when the page starts below them and has room for them and the row.
+fn repeated_rows(flow: &FlowLayout, first: &Unit, avail: f64) -> Option<(f64, f64)> {
+    let BlockBox::Table(t) = flow.blocks.get(first.block)? else { return None };
+    let headers = t.rows.iter().take_while(|r| r.header).count();
+    if headers == 0 || first.sub < headers {
+        return None;
+    }
+    let height: f64 = t.rows[..headers].iter().map(|r| r.height).sum();
+    (height > 0.0 && height + first.bottom - first.top <= avail).then_some((t.y, height))
+}
+
 /// Header and footer story indexes for each kind a section has: (`default`, `first`, `even`).
 fn section_stories(doc: &Document, section: &Section, kind: StoryKind) -> Vec<(String, usize)> {
     let Some(w) = word(doc) else { return Vec::new() };
@@ -678,7 +690,9 @@ pub(super) fn paginate_incremental(
             let header = pick(&stories[0], n == 0, number.is_multiple_of(2));
             let footer = pick(&stories[1], n == 0, number.is_multiple_of(2));
             let hh = view.story_height_cached(host, header, text_w);
-            let body_y = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 });
+            let repeat = on_page.first().and_then(|first| repeated_rows(&view.sections[si].flow, first, avail));
+            let body_y = emu_px(section.margin_top).max(if hh > 0.0 { emu_px(section.header) + hh } else { 0.0 })
+                + repeat.map_or(0.0, |(_, height)| height);
             pages.push(Page {
                 section: si,
                 number,
@@ -688,6 +702,7 @@ pub(super) fn paginate_incremental(
                 bottom,
                 body_x: emu_px(section.margin_left),
                 body_y,
+                repeat,
                 header,
                 footer,
                 footnotes: footnotes_out,
@@ -786,6 +801,8 @@ pub(super) fn paginate_incremental(
         let mut page_notes: Vec<usize> = Vec::new();
         let mut page_carry_in: Vec<(usize, f64)> = Vec::new();
         let mut fresh = true;
+        // The body's height below the header rows the page repeats.
+        let mut below = avail;
 
         // Pre-compute the slice of body-page checkpoints in `old_sec_cps` for O(log P) convergence lookup.
         let old_body_len = old_sec_cps.iter().take_while(|cp| cp.is_body_page).count();
@@ -822,6 +839,9 @@ pub(super) fn paginate_incremental(
                                             p.top += dy;
                                             p.bottom += dy;
                                             p.content_bottom += dy;
+                                            if let Some((y, _)) = &mut p.repeat {
+                                                *y += dy;
+                                            }
                                             if !endnotes_same_as_old {
                                                 p.endnotes.clear();
                                                 p.endnotes_y = 0.0;
@@ -864,7 +884,8 @@ pub(super) fn paginate_incremental(
                 fresh = false;
                 page_carry_in = carry.clone();
                 let u_h = stream.units[i].bottom - stream.units[i].top;
-                let room = avail - u_h - NOTE_SEPARATOR;
+                below = avail - repeated_rows(&view.sections[si].flow, &stream.units[i], avail).map_or(0.0, |(_, height)| height);
+                let room = below - u_h - NOTE_SEPARATOR;
                 slices.extend(place_notes(view, host, text_w, &mut carry, room, false));
                 carried = slices.len();
                 if carried > 0 {
@@ -932,10 +953,10 @@ pub(super) fn paginate_incremental(
             for &n in new_notes.iter().filter(|_| !defer) {
                 add += view.note_cached(host, n, text_w).map_or(0.0, |c| c.flow.height);
             }
-            if u_bottom - page_top + notes_h + add > avail + 0.01 {
+            if u_bottom - page_top + notes_h + add > below + 0.01 {
                 // Word keeps a reference on the page with at least its note's first line, and
                 // continues the rest of the note on the next page.
-                let room = avail - (u_bottom - page_top) - notes_h - sep;
+                let room = below - (u_bottom - page_top) - notes_h - sep;
                 let first_fits = new_notes
                     .first()
                     .is_some_and(|&n| view.note_cached(host, n, text_w).and_then(|c| c.cut(0.0, room)).is_some_and(|c| c > 0.0));
@@ -1230,6 +1251,7 @@ pub(super) fn paginate_incremental(
             bottom: 0.0,
             body_x: emu_px(s.margin_left),
             body_y: emu_px(s.margin_top),
+            repeat: None,
             header: None,
             footer: None,
             footnotes: Vec::new(),
@@ -1302,6 +1324,10 @@ mod tests {
             assert!((a.bottom - b.bottom).abs() < 1e-4, "{ctx}: page {idx} bottom {} vs {}", a.bottom, b.bottom);
             assert!((a.body_x - b.body_x).abs() < 1e-4, "{ctx}: page {idx} body_x");
             assert!((a.body_y - b.body_y).abs() < 1e-4, "{ctx}: page {idx} body_y");
+            assert_eq!(a.repeat.is_some(), b.repeat.is_some(), "{ctx}: page {idx} repeated rows");
+            if let (Some(a), Some(b)) = (a.repeat, b.repeat) {
+                assert!((a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4, "{ctx}: page {idx} repeated rows {a:?} vs {b:?}");
+            }
             assert_eq!(a.header, b.header, "{ctx}: page {idx} header");
             assert_eq!(a.footer, b.footer, "{ctx}: page {idx} footer");
             assert_eq!(a.footnotes.len(), b.footnotes.len(), "{ctx}: page {idx} footnotes len");
@@ -2166,5 +2192,62 @@ mod tests {
         assert!(view.undo());
         verify_incremental_matches_full(&mut view, &mut host, "footnote-in-place-restored");
         assert_eq!(page_notes(&view, false), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_tables_header_rows_repeat_on_each_page_it_goes_on() {
+        use super::super::StoryId;
+        use office_core::model::{Cell, Kind, Paragraph, Row, Table};
+        use office_engine::display::Item;
+        use office_engine::measure::FixedMeasurer;
+        use office_engine::pos::{Path, Pos, Selection};
+
+        let row = |text: String, header| Row { cells: vec![Cell::text(text)], header, ..Default::default() };
+        let mut rows = vec![row("Name".into(), true), row("Unit".into(), true)];
+        rows.extend((0..150).map(|i| row(format!("Row {i}"), false)));
+        let mut doc = Document::new(Kind::Word);
+        doc.body = Body::Flow {
+            blocks: vec![
+                Block::Paragraph(Paragraph::text("Before")),
+                Block::Table(Table { rows, columns: vec![Default::default()], ..Default::default() }),
+                Block::Paragraph(Paragraph::text("After")),
+            ],
+        };
+        let mut v = WordView::from_document(doc);
+        let mut host = FixedMeasurer::default();
+        verify_incremental_matches_full(&mut v, &mut host, "initial");
+        assert!(v.page_count() > 2);
+
+        let mut drawn = Vec::new();
+        for page in 0..v.page_count() {
+            let texts: Vec<(String, f64)> = v
+                .paint(&mut host, page)
+                .items
+                .into_iter()
+                .filter_map(|i| if let Item::Text { text, y, .. } = i { Some((text, y)) } else { None })
+                .collect();
+            let names: Vec<&str> = texts.iter().map(|t| t.0.as_str()).filter(|t| *t != "Before").collect();
+            assert_eq!(names[..2], ["Name", "Unit"], "page {page}");
+            assert!(texts.windows(2).all(|w| w[1].1 > w[0].1), "page {page} draws its rows one under another");
+            assert!(texts.iter().all(|t| t.1 < v.pages[page].notes_bottom), "page {page} stays above its margin");
+            drawn.extend(names[2..].iter().map(|t| t.to_string()));
+        }
+        let mut all: Vec<String> = (0..150).map(|i| format!("Row {i}")).collect();
+        all.push("After".into());
+        assert_eq!(drawn, all, "every row once");
+
+        // A click on a repeated row isn't a click on the page's header, and lands on the first row there.
+        let y = v.pages[1].body_y - 3.0;
+        assert_eq!(v.in_header_footer(1, y), None);
+        let at = v.hit(&mut host, 1, v.pages[1].body_x + 10.0, y).unwrap();
+        assert!(at.path.0[1] > 2);
+
+        // Typing above the table and in a header row keeps the pages as a full layout has them.
+        for path in [Path::top(0), Path(vec![1, 0, 0, 0]), Path(vec![1, 80, 0, 0]), Path::top(2)] {
+            v.set_selection(Selection::caret(Pos::new(path.clone(), 0)));
+            v.insert_text(&"longer text that wraps in the cell ".repeat(6));
+            verify_incremental_matches_full(&mut v, &mut host, &format!("typed at {path:?}"));
+        }
+        assert_eq!(v.story, StoryId::Body);
     }
 }
