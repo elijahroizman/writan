@@ -341,7 +341,8 @@ impl SheetsView {
         let mut mine: Vec<(usize, CellValues)> = Vec::new();
         for step in &lost.steps {
             let CStep::Cells { sheet, cells } = step else { return None };
-            let sheet = &self.map_sheet(*sheet, &since)?;
+            let written = *sheet;
+            let sheet = &self.map_sheet(written, &since)?;
             let at = match mine.iter().position(|(s, _)| s == sheet) {
                 Some(at) => at,
                 None => {
@@ -349,10 +350,8 @@ impl SheetsView {
                     mine.len() - 1
                 }
             };
-            for (cell, old, value) in cells {
-                // Typed over an undo that was dropped, which had moved the rows or columns: it goes
-                // where what it replaced is, if that's still the only one.
-                let cell = if lost.under.is_empty() { *cell } else { self.only_match(*sheet, *cell, old.as_ref())? };
+            for (cell, _, value) in cells {
+                let cell = if lost.under.is_empty() { *cell } else { self.moved_cell(written, *cell, &since, lost.under.len())? };
                 let list = &mut mine[at].1;
                 list.retain(|(c, _)| *c != cell);
                 list.push((cell, value.clone()));
@@ -381,15 +380,30 @@ impl SheetsView {
         (!out.is_empty()).then_some(out)
     }
 
-    /// The one cell in `at`'s row or column that holds what `old` does. Nothing is only itself.
-    fn only_match(&self, sheet: usize, at: CellRef, old: Option<&SheetCell>) -> Option<CellRef> {
-        let s = self.sheets().get(sheet)?;
-        let same = |c: CellRef| super::agents::same_content(s.cell(c), old);
-        if super::agents::same_content(None, old) {
-            return same(at).then_some(at);
+    /// Where a cell written on an undo that was dropped is now: past taking the undo back, the
+    /// first `under` of `since`, and what was applied after. `None` when it's gone, or what moved
+    /// it isn't known.
+    fn moved_cell(&self, mut sheet: usize, mut at: CellRef, since: &[&CStep], under: usize) -> Option<CellRef> {
+        for (k, step) in since.iter().enumerate() {
+            let shifts = match step {
+                CStep::Sheet { sheet: i, before, after, .. } if k < under && *i == sheet => {
+                    let key = self.undone_key(before, after);
+                    self.undone.iter().find(|(k, _)| *k == key)?.1.clone()
+                }
+                CStep::Sheet { sheet: i, shift, .. } if *i == sheet => vec![(*shift)?],
+                CStep::Book { shift: Some(s), .. } if k >= under => Vec::from_iter((s.sheet == sheet).then_some(*s)),
+                CStep::Book { .. } => return None,
+                _ => Vec::new(),
+            };
+            at = shifts.iter().try_fold(at, |at, s| s.cell_after(at))?;
+            sheet = self.map_sheet(sheet, &[step])?;
         }
-        let mut found = super::agents::every_cell(s).into_iter().filter(|c| (c.row == at.row || c.col == at.col) && same(*c));
-        found.next().filter(|_| found.next().is_none())
+        Some(at)
+    }
+
+    /// Names an undo's change to a sheet, by what the sheet is with it and without.
+    pub(super) fn undone_key(&self, with: &Sheet, without: &Sheet) -> String {
+        fingerprint(&[with, without].map(|s| self.checked_sheet(s)))
     }
 
     pub fn recovery_start(&mut self) {
@@ -2077,15 +2091,19 @@ mod tests {
         assert_eq!(inputs(&room.views[0], 0), "A1=First A2=Second");
         room.send(0);
         room.views[0].set_input(0, at("A2"), "my second row");
+        room.views[0].set_input(0, at("C2"), "blank before");
         room.sync();
         room.agree();
         assert_eq!(inputs(&room.views[0], 0), "B1==Sheet2!A1 A2=First A3=Second");
+        // Rows someone else puts in since move it too.
+        room.views[2].shift_rows(0, 1, 1);
+        room.sync();
         let lost = room.views[0].collab_lost();
         let entry = lost.as_array().unwrap().iter().find(|l| l["restore"] == true).unwrap();
         assert!(room.views[0].collab_restore(entry["id"].as_u64().unwrap()));
         room.sync();
         room.agree();
-        assert_eq!(inputs(&room.views[0], 0), "B1==Sheet2!A1 A2=First A3=my second row");
+        assert_eq!(inputs(&room.views[0], 0), "B1==Sheet2!A1 A3=First A4=my second row C4=blank before");
     }
 
     #[test]
