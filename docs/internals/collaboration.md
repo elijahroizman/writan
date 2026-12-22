@@ -160,6 +160,22 @@ It all rests on the people comparing. A host who clicks **Let in** without askin
 
 The words are everyday nouns of 4 to 8 letters. Any two differ by at least three letters, and no two start with the same three or end with the same four. A test checks that. Changing the list, or anything the words are made from, needs a new number in the label.
 
+## Shared with me
+
+Home lists the documents others let this person into, so they can come back without a code (`src-tauri/src/collab/shared.rs`, `src/collab/shared.ts`, `src/components/SharedWithMe.tsx`). Only reading the list is part of what loads at launch (`src/state/sharedWithMe.ts`), and the rest comes once there's something in it. Only in the app: a browser has the link. The host does nothing for it.
+
+Once a document joined with a code opens, the app puts it in `<app data>/collab/shared-with-me.json`: the invite it dialed, without the code's key, the seat the host gave, and the title, kind and host's name for showing. The file is only its owner's to read, and written so that a power cut leaves the old one or the new one. One that can't be read is left as it is. At most 200 documents are kept, and the one opened longest ago goes first. Home shows five, and **Show all** the rest. A document is known by its host's endpoint and its session, so one host can't take the place of another's document. The page gets the list without the seats, and one seat when its document is opened.
+
+Opening one dials the invite with the seat and `resume`, as a copy that lost its connection does ([below](#when-the-connection-drops)), but as a new copy: it gets the whole document, in a new tab. One that's open here already, or on its way, is gone to instead. A copy knows which document it is from its invite (`sharedId`), not from its having been kept, which can take a while or fail. iroh checks the endpoint's id, so there are no words to compare. Nobody is asked anything before someone opens an entry, so the list doesn't say who's online.
+
+When it doesn't open, the page says why in a sentence of its own for each `error` the host can answer (`JoinFailed.code`): `paused`, `no-session`, `removed`, `no-seat`, `version` or `busy`. No answer at all means the host is offline, closed, or shares nothing now, since the endpoint closes with the last shared document. A list that can't be read is said as that, before anyone is dialed. The entry stays until the person removes it. When that can't be written, the page says so, since what lets them back in is still in the file. It goes by itself when the host's `end` arrives while the document is open, or a copy that's reconnecting hears `no-session` or `removed`, because that sharing doesn't come back.
+
+A session ends with the host's app today, so an entry is good for as long as that runs. `paused` is for when sessions outlast it ([what's left](collaboration-todo.md)). Then the list works across restarts without a change.
+
+Whoever copies the file can open those documents as this person, while they're shared, without the host being asked. The host sees the name join.
+
+Nothing of a document's text goes in the list. A guest's tab is an unsaved document to the rest of the app, though, so once the guest edits, crash recovery (`src/lib/recovery.ts`) keeps a copy of it until the tab closes. Pieces of that can stay in the web view's storage file until Writan quits.
+
 ## When the connection drops
 
 A guest's copy comes back by itself, in the app and in a browser. The page shows that it's reconnecting, keeps the engine sharing, and stages what's typed one edit at a time. It dials the same invite with its seat and `resume`, so the host isn't asked again, first after 0.75 s and then less and less often, up to every 15 s (`lostTransport` and `reconnect` in `session.ts`). Its hello has the same client id, whose old connection the relay closes, and `since`, the last change it has. The relay answers with the changes after that. The copy applies them, sends the change that was out again if they don't include it, and then what was typed meanwhile.

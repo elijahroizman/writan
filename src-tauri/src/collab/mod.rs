@@ -28,6 +28,7 @@ pub mod p2p;
 mod random;
 pub mod relay;
 pub mod server;
+pub mod shared;
 pub(crate) mod socket;
 pub mod store;
 pub mod tailnet;
@@ -167,6 +168,23 @@ pub struct P2pConnInfo {
     pub token: String,
     /// For a person: what their agents join the same session with. Empty for an agent.
     pub seat: String,
+}
+
+/// Why joining failed. The page shows `message`, or its own words for `code`, which is the host's
+/// `error` (`Answer` in p2p.rs) when it gave one.
+#[derive(Serialize, Clone, Debug)]
+pub struct JoinFailed {
+    code: Option<&'static str>,
+    message: String,
+}
+
+impl From<String> for JoinFailed {
+    fn from(message: String) -> Self {
+        Self {
+            code: p2p::words::error_of(&message),
+            message,
+        }
+    }
 }
 
 /// Where a connection's messages go in the page, in order, and then its end.
@@ -717,7 +735,7 @@ pub async fn collab_connect_p2p(
     resume: Option<bool>,
     engine: String,
     events: Channel<InvokeResponseBody>,
-) -> Result<P2pConnInfo, String> {
+) -> Result<P2pConnInfo, JoinFailed> {
     let invite = p2p::parse_invite(&url)?;
     let conn = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let cancelled = match attempt {
