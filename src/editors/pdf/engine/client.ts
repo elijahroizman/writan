@@ -190,7 +190,13 @@ export class PdfEngine {
         },
       })
       const transfer = args.filter((a): a is ArrayBuffer => a instanceof ArrayBuffer)
-      worker.postMessage({ id, method, args, priority } satisfies Request, transfer)
+      try {
+        worker.postMessage({ id, method, args, priority } satisfies Request, transfer)
+      } catch (err) {
+        this.pending.get(id)?.done?.()
+        this.pending.delete(id)
+        reject(err)
+      }
     })
   }
 

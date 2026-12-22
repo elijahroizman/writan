@@ -212,10 +212,14 @@ async function readAll(stream: ReadableStream<Uint8Array>, limit: number): Promi
   return out
 }
 
+/** The files that was started for, also once `open` has used it. */
+const scanned = new WeakSet<ArrayBuffer>()
 function scanFor(bytes: ArrayBuffer, password: string): Promise<FontScan> {
+  scanned.add(bytes)
   let scan = fontScans.get(bytes)
   if (!scan) {
-    scan = scanFonts(new Uint8Array(bytes), inflate, password).catch((err) => {
+    // The bundled font is sent for as soon as a page is found to need it.
+    scan = scanFonts(new Uint8Array(bytes), inflate, password, (want) => want.charset === WESTERN && askForFonts([want])).catch((err) => {
       console.warn('Reading the fonts of this PDF failed', err)
       return unreadable(new Uint8Array(bytes))
     })
@@ -3620,8 +3624,14 @@ const api: { [M in Method]: (...args: never[]) => unknown } = {
 
 /** Requests can arrive before the boot message (the module compiles meanwhile); they wait for it. */
 let startBoot!: (msg: Boot) => void
+/** Once PDFium's start is under way, which leaves the worker time for other things. */
+let underWay!: () => void
+const starting = new Promise<void>((resolve) => (underWay = resolve))
 const ready = new Promise<void>((resolve, reject) => {
-  startBoot = (msg) => void boot(msg).then(resolve, reject)
+  startBoot = (msg) => {
+    void boot(msg).then(resolve, reject)
+    underWay()
+  }
 })
 ready.catch((err) => console.error('PDFium failed to start', err))
 const queue: { id: number; method: Method; args: unknown[]; priority: number }[] = []
@@ -3654,26 +3664,22 @@ async function runNext() {
   }
   let best = 0
   for (let i = 1; i < queue.length; i++) if (queue[i].priority < queue[best].priority) best = i
-  if (blankTodo.size && !(queue[best]?.priority < Priority.ocr)) {
-    // Not while pages are still being shown, which it would slow down.
-    const wait = lastDrawing + QUIET_MS - performance.now()
-    if (wait <= 0) lookForBlanks()
-    running = false
-    if (wait <= 0) tick.port2.postMessage(0)
-    else {
-      clearTimeout(quietTimer)
-      quietTimer = setTimeout(() => tick.port2.postMessage(0), wait)
-    }
-    return
-  }
-  if (queue[best].priority >= Priority.ocr) {
+  if (!(queue[best]?.priority < Priority.ocr)) {
+    // Text to recognize, or pages to look at for text without a font: not while others are being shown.
     const now = performance.now()
-    ocrWaitingSince ??= now
-    const wait = Math.min(lastDrawing + QUIET_MS, ocrWaitingSince + OCR_WAITS_AT_MOST_MS) - now
+    if (queue.length) ocrWaitingSince ??= now
+    const latest = queue.length ? ocrWaitingSince! + OCR_WAITS_AT_MOST_MS : Infinity
+    const wait = Math.min(lastDrawing + QUIET_MS, latest) - now
     if (wait > 0) {
       running = false
       clearTimeout(quietTimer)
       quietTimer = setTimeout(() => tick.port2.postMessage(0), wait)
+      return
+    }
+    if (blankTodo.size && now < latest) {
+      lookForBlanks()
+      running = false
+      tick.port2.postMessage(0)
       return
     }
     ocrWaitingSince = null
@@ -3737,10 +3743,12 @@ self.onmessage = (e: MessageEvent<Request | Boot | FontAnswer>) => {
     return
   }
   queue.push(msg)
-  // Reading and finding its fonts goes on while PDFium starts, which goes first if it can start now.
+  // Reading and finding its fonts goes on while PDFium starts.
   if (msg.method === 'open' && msg.args[0] instanceof ArrayBuffer) {
     const [bytes, password] = msg.args
-    setTimeout(() => void scanFor(bytes, String(password ?? '')))
+    void starting.then(() => {
+      if (!scanned.has(bytes)) void scanFor(bytes, String(password ?? ''))
+    })
   }
   if (msg.method === 'render' && msg.priority < Priority.thumbnails) lastDrawing = performance.now()
   tick.port2.postMessage(0)

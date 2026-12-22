@@ -147,7 +147,7 @@ export class DocStore {
   private text = new Lru<Promise<PageText>>(48, Infinity, (_, id) => this.textNow.delete(id))
   private textNow = new Map<string, PageText>()
   private annots = new Lru<Promise<Annot[]>>(48)
-  /** Where each field shows on the pages whose annotations were read last, read-only ones too. */
+  /** Where each field shows on the pages whose annotations were read last, read-only ones too, by `key:rotation`. */
   private fieldBoxes = new Lru<{ name: string; box: Box }[]>(48)
   /** Each page's fillable form fields by key, with the page's rev they were read at. */
   private forms = new Lru<{ rev: number; fields: FormFieldState[] }>(FORM_MAX_PAGES, FORM_MAX_BYTES)
@@ -317,7 +317,7 @@ export class DocStore {
   private noteChange(page: PageInfo, group?: string) {
     this.changedIn.delete(page.key)
     // On a turned page, PDFium's box for a field isn't turned.
-    const fields = group && !page.rotation ? this.fieldBoxes.get(String(page.key)) : undefined
+    const fields = group && !page.rotation ? this.fieldBoxes.get(`${page.key}:${page.rotation}`) : undefined
     const boxes = fields?.flatMap((f) => (f.name === group ? [f.box] : [])) ?? []
     if (boxes.length && boxes.length <= MAX_CHANGED_BOXES) this.changedIn.set(page.key, { rev: this.rev(page.key) + 1, boxes })
   }
@@ -531,7 +531,7 @@ export class DocStore {
     const id = `${page.key}:${page.rotation}:${this.annotRev(page.key)}`
     return this.shared(this.annots, id, signal, async (cancel) => {
       const list = await this.engine.call('annotations', [page.key], { priority, signal: cancel })
-      this.fieldBoxes.set(String(page.key), list.flatMap((a) => (a.field?.name ? [{ name: a.field.name, box: a.box }] : [])))
+      this.fieldBoxes.set(`${page.key}:${page.rotation}`, list.flatMap((a) => (a.field?.name ? [{ name: a.field.name, box: a.box }] : [])))
       return list
     })
   }
