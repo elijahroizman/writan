@@ -4,7 +4,7 @@ Writan opens the files on a computer you reach with `ssh` as if they were on thi
 
 ## Rules
 
-- **The server has the only copy.** The app holds a file in memory while its tab is open. It never writes the file, a preview or a thumbnail of it to this computer. Only unsaved edits are written here, until the server has them. The one exception is a new document made from a template there: it's this person's own and has no file yet, so crash recovery keeps all of it, the template's content included, until it's saved or discarded.
+- **The server has the only copy.** The app holds a file in memory while its tab is open. It never writes the file, a preview or a thumbnail of it to this computer. Only unsaved edits are written here, until the server has them.
 - **SSH means "my account".** `serve::Account` reaches whatever the account that signed in can, and only the helper's `main` makes one. A paired computer gets `Folders` (`remote/host.rs`), the folders someone chose. A person a document is shared with never speaks this protocol; that's `collab/`.
 - **No secrets.** Passwords and keys belong to `ssh` and its agent. The app passes an answer to `ssh`'s question on, and neither stores nor logs it.
 - **At every moment a file is either its old version or the whole new one**, and a save sent twice is one save.

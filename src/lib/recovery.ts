@@ -424,9 +424,8 @@ async function storeLocked(tabId: string, asRecovered: boolean) {
   const onAServer: boolean = isServerPath(tab.path)
   if (onAServer) return (await forServers()).storeServerEdits(tab as DocTab & { path: string }, editor)
   // A picture out of a server's document, or a copy made from its file that isn't a file yet: all
-  // of it would be that file's, so it isn't kept. A new document made from a template there is
-  // this person's own, and has no other copy.
-  if (!tab.path && !tab.fromTemplate && isServerPath(saveNear(tab))) return
+  // of it would be that file's, so it isn't kept.
+  if (!tab.path && isServerPath(saveNear(tab))) return
   // Save As moved it from a server to here.
   if (onServer.has(tabId)) {
     walState.delete(tabId)
