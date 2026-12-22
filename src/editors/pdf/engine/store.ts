@@ -9,6 +9,7 @@ import { fold } from '../ocr'
 import { formFieldsOf, type Annot, type Bitmap, type Box, type FormFieldState, type PageInfo } from './protocol'
 import { buildPageText, type PageText } from '../text/model'
 import { pdfDarkPage } from '../../../engine/pageColors'
+import { yieldToMain } from '../../../lib/images/mediaClient'
 
 export const THUMB_WIDTH = 150
 
@@ -498,7 +499,7 @@ export class DocStore {
   }
 
   /** Reuse a full-size page render for the thumbnail, so scanned pages aren't decoded twice. */
-  offerThumb(index: number, source: HTMLCanvasElement, colors: string) {
+  async offerThumb(index: number, source: HTMLCanvasElement, colors: string) {
     if (!this.hasThumbSubscribers()) return
     const page = this.pages[index]
     // Drawn in colors that have changed since.
@@ -516,7 +517,10 @@ export class DocStore {
     const ctx = canvas.getContext('2d')!
     ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(source, 0, 0, w, h)
-    void this.encode(canvas).then((blob) => blob && this.putThumb(page.key, page.rotation, rev, colors, blob))
+    // Shrinking a page and encoding it each take a while, so breathe in between.
+    await yieldToMain()
+    const blob = await this.encode(canvas)
+    if (blob) this.putThumb(page.key, page.rotation, rev, colors, blob)
   }
 
   private async storeThumb(key: number, rotation: number, rev: number, colors: string, bitmap: Bitmap, real: boolean): Promise<Thumb | null> {
