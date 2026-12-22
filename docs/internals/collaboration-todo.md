@@ -14,6 +14,7 @@ Everything sharing doesn't do yet, in one list: what people notice, the gaps in 
 - **Cursors only where they're cheap to place.** Word draws others' carets in the body only, not in headers, footers or notes. PowerPoint draws them on the slide shown, and only marks the others' slides in the list. A caret is placed from what the sender last said, so for a moment after someone else's change above it, it can sit a line off until the sender's next presence arrives.
 - **Word comments don't travel.** Comments are kept by the page (`src/editors/docx/commentXml.ts`), outside the engine's undo steps. Ones added, answered or resolved while sharing stay on the copy they were made on. The host's file only gets the host's.
 - **Conflicts that can't merge lose the second change.** Two changes to the same words in a paragraph, the same shape, or the same cell at the same moment can't both count. The second is undone on the copy that made it, and that copy shows a note with **Put back** ([merging](collaboration.md#when-two-changes-meet)). Anything that copy did after it, before hearing back, goes too, and shows as lost with it.
+- **Deleting on a slow connection goes a key at a time.** What's typed while a change is on its way goes together, but Backspace into text that was there before is one change a key, each waiting for the last to come back. Joined, they'd collide with more of what others do, and lose more.
 - **Putting back a paragraph needs its Word id.** A lost paragraph edit whose paragraph someone joined to another, or split, can only have its text copied. Putting back a change to sheets, names or charts in Excel isn't offered.
 - **A waiting change to the list of slides after this copy's own slide edit** is lost, not merged, when someone else's change to the slides arrives first: its base can't be rebuilt from a slide edit that merged on the way. It shows as lost and can be put back.
 - **Putting back needs recent history.** A copy keeps the last 512 changes; once the changes since a lost one are past that, **Put back** isn't offered for cells, slides moved since, or notes.
@@ -141,13 +142,12 @@ If Writan was updated in between, the log's engine isn't this one. The host appl
 
 ### In what order
 
-1. Collect guests' changes before stopping, closing or quitting, then save.
-2. The session file on its own, with tests that cut it at every byte (`store.rs`).
-3. Write it while sharing. Measure the sync on a Mac first: past 50 ms at the 95th percentile, use plain `fsync` there.
-4. `epoch`, `h` and `reset`.
-5. Resume on the host. Check first that a restarted host can be dialed by its endpoint's id alone. Fix the two gaps where copies with one engine can disagree (new lists, new headers) before this, since longer sessions give them more time to happen.
-6. The guest's file.
-7. Removing a guest.
+1. The session file on its own, with tests that cut it at every byte (`store.rs`).
+2. Write it while sharing. Measure the sync on a Mac first: past 50 ms at the 95th percentile, use plain `fsync` there.
+3. `epoch`, `h` and `reset`.
+4. Resume on the host. Check first that a restarted host can be dialed by its endpoint's id alone. Fix the two gaps where copies with one engine can disagree (new lists, new headers) before this, since longer sessions give them more time to happen.
+5. The guest's file.
+6. Removing a guest.
 
 ## Shared with me, and inviting by name
 
@@ -271,5 +271,5 @@ The relay core (`src-tauri/src/collab/relay.rs`) runs as it is; `Policy::Open` a
 
 ## Tests and tooling
 
-- The PowerPoint and Excel layers have no randomized convergence test like Word's `random_edits_converge` and `random_typing_in_one_paragraph_converges`.
+- The Excel layer has no randomized convergence test like Word's and PowerPoint's `random_edits_on_slow_connections_converge`.
 - The last two review fixes (dropping changes made after a lost one, and still sending what a dropped change added to the layer's tables) have tests but no second review.

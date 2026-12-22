@@ -408,6 +408,8 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
             }
             continue;
         }
+        join_waiting(&mut r.pending);
+        let Some(p) = r.pending.front_mut() else { break };
         let steps = p.applied.as_deref().unwrap_or_default();
         let steps: Vec<Value> = steps.iter().map(|s| v.send_step(s)).collect();
         let media = send_media(v.doc(), &mut r.media);
@@ -424,6 +426,34 @@ pub fn take<V: Shared>(v: &mut V) -> Option<Value> {
     }
     *v.replica() = Some(r);
     out
+}
+
+/// The most changes that go out as one, and the most to look through for that, by
+/// [`Step::approx_bytes`], before the rest wait for the next: after a long time offline there can be
+/// thousands, and joining them all would hold the page up.
+const JOIN_STEPS: usize = 256;
+const JOIN_BYTES: usize = 1024 * 1024;
+
+/// Joins what waits right behind the first change into it while it only carries on in the same
+/// place ([`Step::follow`]): typing on a slow connection goes as what was typed since the last
+/// change came back, not a key per round trip. They're joined only when their turn comes, so
+/// until then someone else's change costs only the keys it collides with.
+fn join_waiting<S: Step>(pending: &mut VecDeque<Pending<S>>) {
+    let mut looked = 0;
+    for _ in 1..JOIN_STEPS {
+        let mut both = pending.iter_mut().take(2);
+        let (Some(first), Some(next)) = (both.next(), both.next()) else { break };
+        let apart = |p: &Pending<S>| p.undoes.is_some() || p.back || !p.under.is_empty();
+        if apart(first) || apart(next) || !next.extra.is_null() {
+            break;
+        }
+        let (Some([into]), Some([step])) = (first.applied.as_deref_mut(), next.applied.as_deref()) else { break };
+        looked += into.approx_bytes() + step.approx_bytes();
+        if looked > JOIN_BYTES || !into.follow(step) {
+            break;
+        }
+        pending.remove(1);
+    }
 }
 
 /// Moves the changes made here into the pending queue without sending one yet. A copy whose
@@ -937,6 +967,83 @@ impl<V: TestPeer> TestRoom<V> {
     }
 }
 
+/// A relay with a clock of its own and a connection to each copy that takes time, for tests of
+/// what a slow connection does. Milliseconds. Copy 0 is the host's.
+pub struct TestNet {
+    pub now: f64,
+    /// How long a message takes between each copy and the relay, one way.
+    one_way: Vec<f64>,
+    /// On the way to the relay: when it gets there, whose it is, and the change.
+    up: VecDeque<(f64, usize, Value)>,
+    /// On the way to a copy.
+    down: Vec<VecDeque<(f64, Value)>>,
+    /// How many changes each copy sent.
+    pub sent: Vec<usize>,
+}
+
+impl TestNet {
+    pub fn new(one_way: &[f64]) -> TestNet {
+        let n = one_way.len();
+        TestNet { now: 0.0, one_way: one_way.to_vec(), up: VecDeque::new(), down: vec![VecDeque::new(); n], sent: vec![0; n] }
+    }
+
+    /// The random rounds a test goes through: `usual` of them, or `ROUNDS` from `FIRST` on, to look
+    /// for rare cases in parts that run at once.
+    pub fn rounds(usual: u32) -> std::ops::Range<u32> {
+        let set = |name| std::env::var(name).ok().and_then(|n| n.parse::<u32>().ok());
+        let first = set("FIRST").unwrap_or(0);
+        first..first + set("ROUNDS").unwrap_or(usual)
+    }
+
+    /// Sends what copy `i` has to send, as the page does after each edit and each arrival.
+    pub fn flush<V: TestPeer>(&mut self, room: &mut TestRoom<V>, i: usize) {
+        while let Some(op) = room.views[i].collab_take() {
+            self.sent[i] += 1;
+            let at = self.now + self.one_way[i];
+            let place = self.up.iter().take_while(|u| u.0 <= at).count();
+            self.up.insert(place, (at, i, op));
+        }
+    }
+
+    /// Runs until `t`.
+    pub fn until<V: TestPeer>(&mut self, room: &mut TestRoom<V>, t: f64) {
+        loop {
+            let up = self.up.front().map(|u| u.0);
+            let down = self.down.iter().enumerate().filter_map(|(i, q)| Some((q.front()?.0, i))).min_by(|a, b| a.0.total_cmp(&b.0));
+            match (up, down) {
+                (Some(at), d) if at <= t && d.is_none_or(|d| at <= d.0) => {
+                    self.now = at;
+                    let Some((_, from, op)) = self.up.pop_front() else { break };
+                    room.seq += 1;
+                    let op =
+                        json!({ "seq": room.seq, "client": format!("c{from}"), "id": op["id"], "base": op["base"], "steps": op["steps"] });
+                    for (i, q) in self.down.iter_mut().enumerate() {
+                        q.push_back((at + self.one_way[i], op.clone()));
+                    }
+                }
+                (_, Some((at, i))) if at <= t => {
+                    self.now = at;
+                    let Some((_, op)) = self.down[i].pop_front() else { break };
+                    room.views[i].collab_receive(&op);
+                    self.flush(room, i);
+                }
+                _ => break,
+            }
+        }
+        self.now = self.now.max(t);
+    }
+
+    /// Runs until nothing is on its way, and returns how long that took.
+    pub fn settle<V: TestPeer>(&mut self, room: &mut TestRoom<V>) -> f64 {
+        let start = self.now;
+        (0..room.views.len()).for_each(|i| self.flush(room, i));
+        while !self.up.is_empty() || self.down.iter().any(|q| !q.is_empty()) {
+            self.until(room, self.now + 1.0);
+        }
+        self.now - start
+    }
+}
+
 fn send_media(doc: &Document, known: &mut HashSet<String>) -> Value {
     let mut out = Vec::new();
     for m in &doc.media {
@@ -1026,5 +1133,35 @@ mod tests {
     fn fingerprints_follow_content() {
         assert_eq!(fingerprint(&vec![1, 2]), fingerprint(&vec![1, 2]));
         assert_ne!(fingerprint(&vec![1, 2]), fingerprint(&vec![2, 1]));
+    }
+
+    /// A step of a given size that counts how often it's been looked at.
+    #[derive(Clone)]
+    struct Sized(usize, std::rc::Rc<std::cell::Cell<usize>>);
+    impl Step for Sized {
+        fn follow(&mut self, _next: &Self) -> bool {
+            self.1.set(self.1.get() + 1);
+            true
+        }
+        fn approx_bytes(&self) -> usize {
+            self.0
+        }
+    }
+
+    #[test]
+    fn joining_stops_before_looking_through_too_much() {
+        let join = |sizes: &[usize]| {
+            let looks = std::rc::Rc::default();
+            let of = |&n: &usize| Pending::new(vec![Sized(n, std::rc::Rc::clone(&looks))], Value::Null, 0, None);
+            let mut pending: VecDeque<Pending<Sized>> = sizes.iter().map(of).collect();
+            join_waiting(&mut pending);
+            (looks.get(), pending.len())
+        };
+        assert_eq!(join(&[1, 1, 1]), (2, 1));
+        // The one going out counts, and one too big isn't looked at.
+        assert_eq!(join(&[1; JOIN_STEPS + 2]), (JOIN_STEPS - 1, 3));
+        assert_eq!(join(&[1, JOIN_BYTES, 1]), (0, 3));
+        assert_eq!(join(&[JOIN_BYTES, 1]), (0, 2));
+        assert_eq!(join(&[1, 1, JOIN_BYTES - 2]), (1, 2));
     }
 }

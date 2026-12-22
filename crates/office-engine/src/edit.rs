@@ -5,6 +5,7 @@
 
 use office_core::model::{Block, Inline, ParaProps, Paragraph, RunProps};
 
+use crate::merge;
 use crate::pos::{self, blocks_at, blocks_at_mut, para, Path, Pos, Selection};
 use crate::text;
 
@@ -40,6 +41,31 @@ impl Splice {
             return true;
         }
         false
+    }
+
+    /// Takes in a later splice that's more typing in the paragraph this one changed, or in the new
+    /// one it split off ([`merge::carries_on`]). Someone else's change then collides with the two as
+    /// it would with this one alone.
+    pub fn follow(&mut self, next: &Splice) -> bool {
+        fn paras(blocks: &[Block]) -> Option<Vec<&Paragraph>> {
+            blocks.iter().map(|b| if let Block::Paragraph(p) = b { Some(p) } else { None }).collect()
+        }
+        let ([_], [_, ..], [was], [now]) = (&self.removed[..], &self.inserted[..], &next.removed[..], &next.inserted[..]) else {
+            return false;
+        };
+        let Some(at) = next.index.checked_sub(self.index).map(|at| at as usize) else { return false };
+        // A paragraph pasted into many isn't typing, and there'd be all of them to look through.
+        if next.container != self.container || self.inserted.len() > 2 || self.inserted.get(at) != Some(was) {
+            return false;
+        }
+        let (Some(base), Some(mid), Block::Paragraph(typed)) = (paras(&self.removed), paras(&self.inserted), now) else { return false };
+        let mut after = mid.clone();
+        after[at] = typed;
+        if !merge::carries_on(&base, &mid, &after) {
+            return false;
+        }
+        self.inserted[at] = now.clone();
+        true
     }
 }
 
