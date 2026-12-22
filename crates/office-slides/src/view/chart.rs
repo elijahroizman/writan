@@ -477,6 +477,10 @@ fn rings(
     text: Option<(&mut Ctx, &Texts, DateSystem, Boxed)>,
     placed: bool,
 ) {
+    // A legend or title can leave a small chart no room.
+    if b.w <= 0. || b.h <= 0. {
+        return;
+    }
     let hole = if chart.kind == ChartKind::Doughnut {
         f64::from(val(group, "holeSize").and_then(|v| v.parse::<u32>().ok()).unwrap_or(50).clamp(10, 90)) / 100.0
     } else {
@@ -835,11 +839,13 @@ impl ValueAxis {
         let px = ctx.styles.get(style).full_px;
         let mut scale = scaling(axis);
         scale.most = Some(room / px / if flat { 3.5 } else { 1.6 });
+        let values: Vec<f64> = values.collect();
         if percent {
-            // Parts of a whole end at the whole.
+            // Parts of a whole end at the whole, below zero too.
             scale.max = scale.max.or(Some(1.));
+            scale.min = scale.min.or(values.iter().any(|v| *v < 0.).then_some(-1.));
         }
-        let (lo, hi) = scale.range(values, true)?;
+        let (lo, hi) = scale.range(values.into_iter(), true)?;
         let shown = !axis.is_some_and(|a| yes(a, "delete")) && val_of(axis, "tickLblPos") != Some("none");
         let code = axis.and_then(|a| a.child(ns::C, "numFmt")?.attr("formatCode"));
         let ticks = scale.ticks((lo, hi)).into_iter();

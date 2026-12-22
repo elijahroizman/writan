@@ -1825,6 +1825,37 @@ fn slide_with(bytes: &[u8], swaps: &[(&str, &str)]) -> Vec<u8> {
 }
 
 #[test]
+fn charts_of_any_size_draw() {
+    let labels = r#"<c:dLbls><c:dLblPos val="outEnd"/><c:showVal val="1"/><c:showCatName val="1"/></c:dLbls>"#;
+    let series = CHART_SERIES.replace("<c:cat>", &format!("{labels}<c:cat>"));
+    for kind in
+        ["pieChart", "pie3DChart", "doughnutChart", "ofPieChart", "barChart", "lineChart", "areaChart", "scatterChart", "radarChart"]
+    {
+        for side in ["r", "b"] {
+            let legend = format!(r#"<c:legend><c:legendPos val="{side}"/></c:legend>"#);
+            let bytes = chart_deck_with_properties(&format!("<c:{kind}>{series}</c:{kind}>"), false, &legend);
+            for (w, h) in [(17, 17), (17, 300), (40, 25), (60, 60), (300, 17)] {
+                let size = format!(r#"cx="{}" cy="{}""#, w * 9525, h * 9525);
+                let bytes = slide_with(&bytes, &[(r#"cx="3810000" cy="2857500""#, &size)]);
+                SlidesView::open(&bytes).unwrap().paint(&mut FixedMeasurer::default(), 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_percent_axis_ends_at_the_whole_below_zero_too() {
+    let up = CHART_SERIES.replace(r#"idx="2"><c:v>5<"#, r#"idx="2"><c:v>-5<"#);
+    let down = up.replace(r#"<c:order val="0"/>"#, r#"<c:order val="1"/>"#).replace(">95<", ">-95<");
+    let axes = r#"<c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/></c:catAx><c:valAx><c:axId val="2"/></c:valAx>"#;
+    let groups = format!(r#"<c:barChart><c:barDir val="col"/><c:grouping val="percentStacked"/>{up}{down}{axes}"#);
+    let mut v = SlidesView::open(&chart_deck(&groups, false)).unwrap();
+    let texts = texts(&chart_items(&v.paint(&mut FixedMeasurer::default(), 0)));
+    assert!(texts.contains(&"-100%".to_string()) && texts.contains(&"100%".to_string()), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.starts_with("-1") && t != "-100%"), "{texts:?}");
+}
+
+#[test]
 fn an_animated_paragraphs_group_holds_its_lines_in_a_later_column() {
     let bytes = deck(&[&["one\ntwo\nthree\nfour\nfive"]]);
     let timing = r#"</p:cSld><p:timing><p:tnLst><p:spTgt spid="2"><p:txEl/></p:spTgt></p:tnLst></p:timing>"#;
