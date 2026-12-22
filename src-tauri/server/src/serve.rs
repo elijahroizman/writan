@@ -33,6 +33,10 @@ pub trait Access: Send + Sync + 'static {
     /// Why `open` said no.
     fn refusal(&self, path: &str) -> String;
     fn state(&self) -> &State;
+    /// Whether `path` may still be opened, for a request that stays open while settings change.
+    fn still(&self, path: &str) -> bool {
+        self.open(path).is_some()
+    }
 }
 
 /// Everything the account this process runs as can open: "my account over SSH". Only the helper's
@@ -257,26 +261,26 @@ fn small(access: &impl Access, req: Request) -> Answer {
         }
         Request::HistoryLabel { path, id, label } => {
             let full = reach(access, &path)?;
-            let _one = access.state().lock();
+            let _one = access.state().lock()?;
             history::label(&root, &full.to_string_lossy(), &id, label)?;
             Ok(Value::Null)
         }
         Request::HistoryDelete { path, id } => {
             let full = reach(access, &path)?;
-            let _one = access.state().lock();
+            let _one = access.state().lock()?;
             history::delete(&root, &full.to_string_lossy(), &id)?;
             Ok(Value::Null)
         }
         Request::Hold { path, sha256, who } => {
             let full = reach(access, &path)?;
-            let _one = access.state().lock();
+            let _one = access.state().lock()?;
             history::hold(&root, &who, &full, &sha256)
                 .map(|held| json!(held))
                 .map_err(|e| open_error(&path, &e).into())
         }
         Request::Release { path, sha256, who } => {
             let full = reach(access, &path)?;
-            let _one = access.state().lock();
+            let _one = access.state().lock()?;
             history::release(&root, &who, &full, &sha256);
             Ok(Value::Null)
         }
@@ -428,13 +432,15 @@ async fn watch<A: Access>(
         .take(MAX_WATCHED)
         .filter_map(|p| access.open(&p).map(|full| (p, full, None)))
         .collect();
-    // Looks at every file, and answers with the ones that changed since the last look.
-    let look = |mut seen: Seen, first: bool| {
+    let paths: Vec<String> = start.iter().map(|(path, ..)| path.clone()).collect();
+    // Looks at every file, and answers with the ones that changed since the last look. The first
+    // time that's all of them: they may have changed while nobody watched.
+    let look = |mut seen: Seen| {
         blocking(move || {
             let mut changed = Vec::new();
             for (path, full, stamp) in &mut seen {
                 let now = files::stamp_text(full);
-                if now != *stamp && !first {
+                if now != *stamp {
                     changed.push(Changed {
                         path: path.clone(),
                         sha256: history::sha256_file(full).ok(),
@@ -446,21 +452,25 @@ async fn watch<A: Access>(
         })
     };
     let failed = |f: Failed| f.error;
-    let (mut seen, _) = look(start, true).await.map_err(failed)?;
     answer(send, Ok(Value::Null)).await?;
+    let mut seen = start;
     let mut end = [0u8; 1];
     loop {
+        // No longer shared, or no longer with this computer.
+        if !paths.iter().all(|p| access.still(p)) {
+            return Ok(());
+        }
+        let changed;
+        (seen, changed) = look(seen).await.map_err(failed)?;
+        for c in &changed {
+            proto::write_json(send, c).await?;
+        }
+        send.flush().await.map_err(|e| e.to_string())?;
         tokio::select! {
             // The app sends nothing more: this is it closing the stream, or the connection ending.
             _ = recv.read(&mut end) => return Ok(()),
             () = tokio::time::sleep(LOOK) => {}
         }
-        let changed;
-        (seen, changed) = look(seen, false).await.map_err(failed)?;
-        for c in &changed {
-            proto::write_json(send, c).await?;
-        }
-        send.flush().await.map_err(|e| e.to_string())?;
     }
 }
 
@@ -571,6 +581,13 @@ async fn write<A: Access>(
     let access = access.clone();
     let result = blocking(move || {
         let full = reach(&*access, &path)?;
+        // Those apps mean it: not even a file with the same bytes counts as theirs.
+        if create && full.exists() {
+            return Err(Failed::from(format!(
+                "“{}” already exists.",
+                display_name(&path)
+            )));
+        }
         let save = Save {
             sha256: history::sha256_hex(&bytes),
             size: bytes.len() as u64,

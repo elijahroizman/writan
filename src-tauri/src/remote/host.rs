@@ -44,14 +44,16 @@ static STATE: LazyLock<Result<State, String>> = LazyLock::new(|| {
 /// What a paired computer may reach: the folders this one shares, as `remote.json` had them when
 /// the request came.
 struct Folders {
+    who: iroh::EndpointId,
     config: Config,
     private: Option<Private>,
     state: State,
 }
 
 impl Folders {
-    fn now(config: Config) -> Result<Folders, String> {
+    fn now(config: Config, who: iroh::EndpointId) -> Result<Folders, String> {
         Ok(Folders {
+            who,
             private: config.private(),
             state: STATE.clone()?,
             config,
@@ -92,6 +94,11 @@ impl Access for Folders {
 
     fn state(&self) -> &State {
         &self.state
+    }
+
+    fn still(&self, path: &str) -> bool {
+        let now = Config::load();
+        now.allows(&self.who) && now.serves(path).is_some()
     }
 }
 
@@ -190,7 +197,7 @@ async fn request(
     if let Request::Bridge = req {
         return bridge(send, recv, mcp, who).await;
     }
-    match Folders::now(config) {
+    match Folders::now(config, who) {
         Ok(access) => serve::request(req, &mut recv, &mut send, &Arc::new(access)).await,
         Err(e) => {
             let _ = answer(&mut send, Err(e)).await;
