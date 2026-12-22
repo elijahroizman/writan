@@ -16,6 +16,12 @@ Typing `\` lists LaTeX's commands, as VS Code's LaTeX extension does: `\frac{}{}
 
 LaTeX compiles with the TeX installed on your computer a few seconds after you stop typing (set how long in **Settings › Plugins**). The PDF shows in Writan's own viewer, and errors and the outline are in the sidebar. Click an error or warning to go to its line; if it's in an included file, that file opens. When an error cuts the PDF short, the preview goes back to your place once it's whole again. A document compiles from the folder it's saved in, so `\input` and pictures beside it work.
 
+### Bibliographies and packages
+
+Writan runs BibTeX or Biber when your citations or a `.bib` file change. `.bib`, `.sty` and `.cls` files open as plain text, and an error in a `.bib` file opens it at the line. After editing one, choose **Compile now** in the document.
+
+If the document needs a package your TeX doesn't have, an **Install** button appears under **Problems**. It asks first, then gets the package from CTAN with `tlmgr` (and updates `tlmgr` itself if it has to). If `biber` is missing, the same button offers it. MiKTeX installs packages by itself. On Linux, if TeX came from your system's package manager, add the package with that.
+
 ### Moving between source and PDF
 
 Click in the PDF preview to move the cursor to the matching source line. To go back, place the cursor on a line and choose **Show in PDF** in the sidebar. A circle marks the match for two seconds. Both directions use the `synctex` command that comes with TeX.

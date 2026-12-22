@@ -47,6 +47,16 @@
   }
 }
 
+.tex-missing {
+  height: auto;
+  min-height: 28px;
+  flex-shrink: 0;
+  padding-block: 5px;
+  margin-bottom: 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .tex-engine-row {
   display: flex;
   align-items: center;

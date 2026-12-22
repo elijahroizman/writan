@@ -7,7 +7,7 @@
 import type { TexResult, TexService, TexStatus } from '../plugins/api'
 import { track } from '../state/analytics'
 import { texTestHook, useTex, type InstallProgress, type InstallVariant } from '../state/tex'
-import { isLinux, isMac, isTauri, isWindows, listen } from './platform'
+import { confirmDialog, isLinux, isMac, isTauri, isWindows, listen } from './platform'
 
 const invoke = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
 
@@ -193,6 +193,18 @@ export function texService(tabId: string, folder: () => string | null, job: () =
     install: async () => {
       const status = await refreshTex()
       return status.installed ? status : offerTexInstall()
+    },
+    missingFiles: (files) => invoke('tex_missing_files', { files, dir: folder() }),
+    installFiles: async (files) => {
+      const names = new Intl.ListFormat('en').format(files.map((f) => f.replace(/\.sty$/, '')))
+      const ok = await confirmDialog(`Writan gets ${files.length > 1 ? 'them' : 'it'} from CTAN with tlmgr, the package manager that came with your TeX. This may ask for your password.`, {
+        title: `Install ${names}?`,
+        okLabel: 'Install',
+        kind: 'info',
+      })
+      if (!ok) return false
+      await invoke('tex_install_files', { files })
+      return true
     },
     cancel: () => {
       if (pending) {

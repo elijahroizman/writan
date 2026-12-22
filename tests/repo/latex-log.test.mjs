@@ -3,7 +3,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseLog } from '../../plugins/latex/log.ts'
+import { parseLog, wantedFiles } from '../../plugins/latex/log.ts'
 
 const FILE = '/cache/tex/tab/main.tex'
 
@@ -62,4 +62,16 @@ test('a missing package points at the line that asks for it', () => {
   const source = '\\documentclass{article}\n% siunitx\n\\usepackage{amsmath,\n  siunitx}\n\\siunitx{a}\n\\usepackage{siunitx-extra}\n\\begin{document}\n'
   const log = `(${FILE}\n! LaTeX Error: File \`siunitx.sty' not found.\n\nType X to quit or <RETURN> to proceed,\n\nEnter file name: \n${FILE}:6: Emergency stop.\n<read *> \n         \nl.6 \\usepackage\n               {siunitx-extra}^^M\n`
   assert.deepEqual(parseLog(log, FILE, source), [{ severity: 'error', message: "LaTeX Error: File `siunitx.sty' not found.", line: 4 }])
+})
+
+test('a missing package asks for every package the document uses, since TeX stops at the first', () => {
+  const source = '\\documentclass{article}\n\\usepackage[a,\n b]{siunitx} % \\usepackage{gone}\n\\usepackage{amsmath, cleveref}\n'
+  assert.deepEqual(wantedFiles([{ severity: 'error', message: "LaTeX Error: File `siunitx.sty' not found." }], source), ['siunitx.sty', 'amsmath.sty', 'cleveref.sty'])
+  assert.deepEqual(wantedFiles([{ severity: 'error', message: "Your TeX doesn't have biber, which makes this document's bibliography." }], source), ['biber'])
+  assert.deepEqual(wantedFiles([{ severity: 'error', message: "Package pdftex.def Error: File `plot.png' not found" }], source), [])
+})
+
+test('an error in the bibliography is in the .bib file', () => {
+  const log = `(${FILE})\nPackage biblatex Warning: Please (re)run Biber on the file:\n(biblatex)                main\n\nrefs.bib:5: syntax error: found "x"\n`
+  assert.deepEqual(parseLog(log, FILE), [{ severity: 'error', message: 'syntax error: found "x"', line: 5, file: 'refs.bib' }])
 })

@@ -14,7 +14,7 @@ import { spellcheck } from '../../src/lib/cmSpelling'
 import { latexAutocomplete } from './complete'
 import css from './latex.css?inline'
 import type { Problem } from './log'
-import { askingLine, basename, parseLog } from './log'
+import { askingLine, basename, parseLog, wantedFiles } from './log'
 import { guessEngine, magicEngine, outline } from './outline'
 import { latexProse } from './prose'
 
@@ -74,6 +74,9 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
   /** Failures that aren't in TeX's log (no engine, no PDF made), listed with the problems. */
   let failures: Problem[] = []
   let texStatus: TexStatus | null = null
+  /** Files the last compile needed that TeX doesn't have. */
+  let lacking: { files: string[]; installable: boolean } | null = null
+  let installing = false
   /** The PDF has been opened in a tab of its own, which each compile then updates. */
   let pdfTab = false
 
@@ -193,6 +196,10 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       } else if (!pdf) {
         setEmpty(empty ? 'The PDF shows here once there’s something in the document.' : 'No PDF yet.')
       }
+      const wanted = wantedFiles(problems, text)
+      const found = wanted.length ? await tex.missingFiles?.(wanted).catch(() => null) : null
+      if (destroyed) return
+      lacking = found?.files.length ? found : null
       if (!result.pdf && !empty && !problems.some((p) => p.severity === 'error')) failures.push({ severity: 'error', message: 'TeX didn’t make a PDF, and its log doesn’t say why.' })
     } catch (err) {
       if (!isCancelledCompile(err)) {
@@ -215,6 +222,25 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     texStatus = await tex.install()
     updateStatus()
     if (texStatus.installed) void compile(kit.text(), true)
+  }
+
+  async function installMissing() {
+    if (!lacking || !tex?.installFiles || installing) return
+    installing = true
+    failures = []
+    updateStatus()
+    renderProblems()
+    let installed = false
+    try {
+      installed = await tex.installFiles(lacking.files)
+    } catch (err) {
+      failures = [{ severity: 'error', message: err instanceof Error ? err.message : String(err) }]
+    }
+    installing = false
+    if (destroyed) return
+    updateStatus()
+    renderProblems()
+    if (installed) void compile(kit.text(), true)
   }
 
   const engineLabel = (id: string) => ENGINES.find((e) => e.id === id)?.label ?? id
@@ -309,7 +335,9 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
     compileButton.disabled = compiling
     installButton.hidden = !tex || !texStatus || texStatus.installed
     const errors = [...failures, ...problems].filter((p) => p.severity === 'error').length
-    status.textContent = compiling
+    status.textContent = installing
+      ? 'Installing…'
+      : compiling
       ? 'Compiling…'
       : !tex
         ? 'Can’t compile in the browser.'
@@ -318,7 +346,19 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
           : compiledAt
             ? `Compiled at ${new Date(compiledAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${errors ? ` · ${errors === 1 ? '1 error' : `${errors} errors`}` : ''}`
             : 'Not compiled yet.'
-    status.classList.toggle('busy', compiling)
+    status.classList.toggle('busy', compiling || installing)
+  }
+
+  /** Offers the packages TeX doesn't have, or says how to get them where Writan can't. */
+  function missingRow(): HTMLElement[] {
+    if (!lacking) return []
+    const names = new Intl.ListFormat('en').format(lacking.files.map((f) => f.replace(/\.sty$/, '')))
+    if (!lacking.installable) return [sidebarHint(`Your TeX doesn’t have ${names}. Install ${lacking.files.length > 1 ? 'them' : 'it'} with the package manager your TeX came from, then choose Compile now.`)]
+    const button = el('button', 'btn block primary tex-missing', installing ? `Installing ${names}…` : `Install ${names}…`)
+    button.type = 'button'
+    button.disabled = installing
+    button.addEventListener('click', () => void installMissing())
+    return [button]
   }
 
   function renderProblems() {
@@ -329,6 +369,7 @@ export function mountEditor(element: HTMLElement, context: PluginEditorContext):
       return
     }
     problemsBody.replaceChildren(
+      ...missingRow(),
       ...all.slice(0, 200).map((p) =>
         sidebarItem(p.message, {
           tone: p.severity,

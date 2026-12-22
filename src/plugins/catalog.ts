@@ -169,7 +169,8 @@ export const PLUGINS: PluginInfo[] = [
         prose: 'text',
         label: 'Plain Text',
         short: 'Text',
-        extensions: ['txt'],
+        // A LaTeX document's bibliography, packages and classes are text to edit too.
+        extensions: ['txt', 'bib', 'sty', 'cls'],
         color: 'var(--kind-txt)',
         icon: NotepadText,
         untitled: 'Untitled Text',
