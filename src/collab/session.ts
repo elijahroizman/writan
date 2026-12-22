@@ -38,7 +38,7 @@ import {
 } from './state'
 import { noteAgentEdit } from './agentEdits'
 import { BINARY_MAGIC } from './connect'
-import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, rotateCode, unhost, type Invite, type Published, type Transport, type TransportEvents } from './transport'
+import { approveJoin, connect, connectP2p, findInvite, host, onHostEvents, parseCode, parseInvite, publish, removeClient, rotateCode, unhost, type Invite, type Published, type Transport, type TransportEvents } from './transport'
 import { BUILD } from './version'
 
 export {
@@ -156,6 +156,7 @@ function newLink(name: string): Link {
     epoch: '',
     h: '',
     next: null,
+    stopped: false,
     path: null,
     saves: 0,
     noting: new Map(),
@@ -211,6 +212,8 @@ interface Link {
    * it, from the relay (`History` in store.rs). Empty with one from before there were names. */
   epoch: string
   h: string
+  /** The sharer stopped, rather than this copy leaving or being removed. */
+  stopped: boolean
   /** The copy in a tab beside this one that will go on instead of it (`startOver`). */
   next: Link | null
   /** For an agent's copy: who came or went since it last heard. */
@@ -433,8 +436,7 @@ function start(link: Link) {
 /** The sharer stopped. The tab stays, with a bar that says so and offers to save it (App.tsx,
  * web/WebApp.tsx). */
 function ended(link: Link) {
-  // An agent's copy that just left can still hear it, and its document is freed by then.
-  if (link.closed) return
+  link.stopped = true
   const keep = isWeb ? 'download' : 'save'
   finishTyping(link.tabId)
   link.engine?.doc.collabStage()
@@ -478,11 +480,11 @@ async function startOver(link: Link) {
     }
     if (link.closed) throw new Error('Cancelled.')
   } catch {
-    const over = next.closed && useCollab.getState()[next.tabId]?.status === 'ended'
     if (next.tabId) dropTab(next)
     else finish(next, 'ended', null)
     link.next = null
-    if (over) ended(link)
+    if (link.closed) return
+    if (next.stopped) ended(link)
     else scheduleReconnect(link)
     return
   }
@@ -560,6 +562,16 @@ function closeIfNoAgents(tabId: string) {
   if (!useCollab.getState()[tabId]?.private || links.get(tabId)?.publishing) return
   if ([...agentLinks].some((l) => l.follows === tabId && !l.closed)) return
   stop(tabId)
+}
+
+/** The host removed this copy. The tab stays, with everything that's in it, sent or not. */
+function removed(link: Link) {
+  if (link.closed) return
+  finishTyping(link.tabId)
+  link.engine?.doc.collabStage()
+  const pending = link.engine?.doc.collabPending()
+  const refused = getEditor(link.tabId)?.refuses?.() ? ' What you’re typing in a cell didn’t reach the others, because the cell doesn’t allow it.' : ''
+  finish(link, 'ended', `${keeperOf(link.tabId) ?? 'The person sharing'} removed you from this document${pending ? ', and your last changes didn’t reach the others' : ''}.${refused} This copy is yours now; ${isWeb ? 'download' : 'save'} a copy to keep it.`)
 }
 
 const ERRORS: Record<string, string> = {
@@ -661,6 +673,7 @@ function handleMessage(
       else {
         arrive(link.tabId, peer, true)
         link.gone.delete(peer.client)
+        setAway(link, (away) => away.filter((p) => p.client !== peer.client))
         came(link, peer, true)
       }
       // Someone new hasn't seen where this copy is.
@@ -675,6 +688,8 @@ function handleMessage(
       if (gone) {
         arrive(link.tabId, gone, false)
         link.gone.set(gone.client, gone)
+        // An agent joins again with its person's seat, so they're who to remove.
+        if (!gone.agent) setAway(link, (away) => [...away, gone].slice(-MAX_AWAY))
         came(link, gone, false)
       }
       setPlaces(link.tabId, (now) => {
@@ -700,6 +715,11 @@ function handleMessage(
       else c.left.delete(msg.client as string)
       return
     }
+    case 'removed': {
+      const clients = new Set(msg.clients as string[])
+      setAway(link, (away) => away.filter((p) => !clients.has(p.client)))
+      return
+    }
     case 'noted':
       link.noting.get(msg.id as number)?.()
       return
@@ -707,10 +727,13 @@ function handleMessage(
       update(link.tabId, { unkept: msg.why as Share['unkept'] })
       return
     case 'end':
-      return ended(link)
+      // An agent's copy that just left can still hear it, and its document is freed by then.
+      if (link.closed) return
+      return msg.reason === 'removed' ? removed(link) : ended(link)
     case 'error': {
       const code = msg.code as string
       if (code === 'bad-message' && link.welcomed) return
+      if (code === 'removed' && link.recovering) return removed(link)
       if (code === 'resync-required' && link.recovering && canReconnect(link)) return void startOver(link)
       return finish(link, 'disconnected', ERRORS[code] ?? (msg.message as string) ?? 'Something went wrong with sharing.')
     }
@@ -819,6 +842,30 @@ export async function newCode(tabId: string): Promise<void> {
   if (!link || link.role !== 'host' || !link.session) return
   const { code } = await rotateCode(link.session)
   update(tabId, { code, message: null })
+}
+
+/** How many people who aren't here the host's panel lists. */
+const MAX_AWAY = 100
+
+function setAway(link: Link, f: (away: Peer[]) => Peer[]) {
+  if (link.role === 'host') update(link.tabId, { away: f(useCollab.getState()[link.tabId]?.away ?? []) })
+}
+
+/** Whether the host can remove a peer: anyone but the agents on this computer. */
+export const canRemove = (peer: Peer) => !ownAgents.has(peer.client)
+
+/**
+ * The host removes someone, here or not, and their agents with them. An agent's place goes with its
+ * person's. They're told, and keep their copy. To come back they need the new code this gets, and
+ * to be let in.
+ */
+export async function removeGuest(tabId: string, peer: Peer): Promise<void> {
+  const link = links.get(tabId)
+  if (!link || link.role !== 'host' || !link.session) return
+  if (!isTauri) return void link.transport?.send(JSON.stringify({ t: 'remove', client: peer.client }))
+  const { code, codeError } = await removeClient(link.session, peer.client)
+  if (code) update(tabId, { code })
+  if (codeError) throw new Error(`They were removed, and the old code doesn’t work any more. Writan couldn’t get a new one (${codeError}).`)
 }
 
 /** Lets someone waiting into a shared tab, or doesn't. */
@@ -1097,6 +1144,7 @@ async function reconnect(link: Link) {
   } catch (err) {
     if (!current()) return
     const message = String((err as Error)?.message ?? err)
+    if (/removed you/.test(message)) return removed(link)
     if (reconnectFatal(message)) {
       finish(link, 'disconnected', 'Couldn’t reconnect to the person sharing. Your copy is still here; save a copy to keep your changes.')
       return
