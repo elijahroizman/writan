@@ -119,6 +119,17 @@ impl ItemKind {
     }
 }
 
+/// Small text over other text (Word's phonetic guides, `w:ruby`), centered over it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ruby {
+    /// The [`ItemKind::Atomic`] it's over, by its `inline`.
+    pub inline: u32,
+    pub text: String,
+    pub style: StyleId,
+    /// From the baseline of the text under it up to its own.
+    pub raise: f64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub start: u32,
@@ -232,6 +243,8 @@ pub struct ParaSpec {
     /// The page's line grid: each line takes a whole number of these heights, with its text in
     /// the middle, unless its height is set exactly.
     pub grid: Option<f64>,
+    /// Small text over some of the [`ItemKind::Atomic`] items.
+    pub rubies: Vec<Ruby>,
 }
 
 impl ParaSpec {
@@ -274,6 +287,7 @@ impl ParaSpec {
             nowrap: false,
             frame: None,
             grid: None,
+            rubies: Vec::new(),
         }
     }
 
@@ -316,6 +330,9 @@ impl ParaSpec {
         (self.mark, self.line_gap, self.rtl, self.nowrap, self.grid.map(f64::to_bits)).hash(&mut h);
         let (above, below) = self.frame_room();
         (above.to_bits(), below.to_bits()).hash(&mut h);
+        for r in &self.rubies {
+            (r.inline, &r.text, r.style, r.raise.to_bits()).hash(&mut h);
+        }
         h.finish()
     }
 }
@@ -1404,6 +1421,13 @@ impl Builder<'_, '_, '_> {
                     descent = descent.max(m.descent);
                     gap = gap.max(m.gap);
                     any = true;
+                    // A phonetic guide makes room for itself above the line.
+                    if let FragKind::Atomic { inline, .. } = &f.kind {
+                        if let Some(r) = self.spec.rubies.iter().find(|r| r.inline == *inline) {
+                            let (m, _) = self.ctx.metrics(r.style);
+                            ascent = ascent.max(r.raise + m.ascent);
+                        }
+                    }
                 }
                 FragKind::Object { height, depth, .. } => {
                     object = object.max(*height);

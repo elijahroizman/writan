@@ -173,6 +173,38 @@ impl<'a> WordResolver<'a> {
         ctx.styles.add(ctx.measure, s)
     }
 
+    /// The phonetic guide over text (`w:ruby`'s `w:rt`), at its own size, as high above the text
+    /// as the file says (`w:hpsRaise`).
+    fn ruby(
+        &self,
+        ctx: &mut Ctx,
+        p: &Paragraph,
+        ruby: &Element,
+        base: &RunProps,
+        cell: Option<&(Option<bool>, Option<Color>)>,
+        inline: u32,
+    ) -> Option<para::Ruby> {
+        let rt = ruby.child(ns::W, "rt")?;
+        let mut text = String::new();
+        collect_text(rt, &mut text);
+        if text.trim().is_empty() {
+            return None;
+        }
+        let half_points =
+            |local: &str| ruby.path(ns::W, &["rubyPr", local]).and_then(|e| e.attr_ns(ns::W, "val")).and_then(|v| v.parse::<f64>().ok());
+        let rpr = rt.descendant(ns::W, "rPr").map(office_core::formats::docx::read_run_props).unwrap_or_default();
+        let mut props = self.run_props_with(p, &rpr, cell);
+        if rpr.size.is_none() {
+            props.size = half_points("hps").map(|v| office_core::units::FontSize::from_half_points(v as u32)).or(props.size);
+        }
+        props.color = props.color.or_else(|| base.color.clone());
+        let style = self.style(ctx, &props, false);
+        // Word's default puts it just over the text.
+        let base_px = base.size.map_or(14.67, |s| s.points() * 96.0 / 72.0);
+        let raise = half_points("hpsRaise").map_or(base_px, |v| v * 2.0 / 3.0);
+        Some(para::Ruby { inline, text, style, raise })
+    }
+
     /// [`Self::style`] with the shading and border the text has.
     fn shaded_style(&self, ctx: &mut Ctx, props: &RunProps, link: bool, run: &RunExtras) -> StyleId {
         let id = self.style(ctx, props, link);
@@ -536,7 +568,7 @@ pub(super) fn raw_show(el: &Element) -> RawShow {
         let mut s = String::new();
         for c in el.elements() {
             match c.local.as_str() {
-                // Text with a phonetic guide over it. The guide isn't drawn.
+                // Text with a phonetic guide over it, which is drawn apart (`WordResolver::ruby`).
                 "ruby" => c.children_named(ns::W, "rubyBase").for_each(|base| collect_text(base, &mut s)),
                 "t" => s.push_str(&c.text()),
                 "tab" | "ptab" => s.push('\t'),
@@ -999,6 +1031,7 @@ impl WordResolver<'_> {
         // Items: each inline's stretch of the flat text.
         let flat = text::flat(p);
         let mut items: Vec<Item> = Vec::with_capacity(p.content.len() + 4);
+        let mut rubies: Vec<para::Ruby> = Vec::new();
         let mut field: Option<(String, bool, bool)> = None; // (instruction, in result, result shown)
         let forms = form_fields(p);
 
@@ -1220,6 +1253,9 @@ impl WordResolver<'_> {
                                 if (xml.is(ns::W, "ins") || xml.is(ns::W, "moveTo")) && !self.specs.hide_markup {
                                     self.mark_tracked(&mut props, &raw_change(xml, false));
                                 }
+                                if let Some(ruby) = xml.child(ns::W, "ruby") {
+                                    rubies.extend(self.ruby(ctx, p, ruby, &props, cell_override.as_ref(), i as u32));
+                                }
                                 ItemKind::Atomic { text: s, style: self.style(ctx, &props, false), inline: i as u32 }
                             }
                         }
@@ -1319,6 +1355,7 @@ impl WordResolver<'_> {
             nowrap: false,
             frame: self.para_frame(path, p, &extras),
             grid: self.grid.filter(|_| extras.snap_to_grid != Some(false) && (self.extras.grid_in_tables || path.cell().is_none())),
+            rubies,
         };
         let keep = Keep {
             with_next: extras.keep_next.unwrap_or(false),
