@@ -1772,12 +1772,10 @@ impl SheetsView {
                 let at = CellRef::new(row.index, c.col);
                 let f = format_of(&self.doc, sheet, at);
                 let mut text = crate::numfmt::format(&c.value, &f.number_format, system).text;
-                // General numbers give up decimals to fit, so a long one needn't widen the column.
-                // Cut on a character: `123.45 €` is only eight characters, but byte 9 is inside `€`.
-                if matches!(c.value, Value::Number(_)) {
-                    if let Some((i, _)) = text.char_indices().nth(9) {
-                        text.truncate(i);
-                    }
+                // General numbers give up decimals to fit, so a long one needn't widen the column. A
+                // date or an amount can't: it would show as `####`.
+                if matches!(c.value, Value::Number(_)) && f.number_format.eq_ignore_ascii_case("General") {
+                    text.truncate(9);
                 }
                 cells.push((c.col, f, text));
             }

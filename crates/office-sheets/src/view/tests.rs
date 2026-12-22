@@ -628,24 +628,21 @@ fn typed_currency_uses_that_symbol_and_impossible_dates_stay_text() {
 }
 
 #[test]
-fn fit_columns_truncates_on_character_boundaries() {
-    let sample = crate::numfmt::format(&Value::Number(123.45), "0.00 \"€\"", crate::DateSystem::default()).text;
-    assert_eq!(sample, "123.45 €");
-    assert!(sample.len() > 9 && !sample.is_char_boundary(9), "byte 9 sits inside the euro sign");
-
-    let mut v = SheetsView::blank(Kind::Sheets);
-    let wide = CellRef::new(0, 0);
-    let euro = CellRef::new(0, 1);
-    v.sheets_mut()[0].set(wide, Value::Number(1_234_567.89));
-    v.sheets_mut()[0].set(euro, Value::Number(123.45));
-    for at in [wide, euro] {
-        let mut f = crate::format_of(&v.doc, 0, at);
-        f.number_format = "0.00 \"€\"".into();
-        crate::set_format(&mut v.doc, 0, at, &f);
-    }
+fn csv_columns_fit_whole_dates_and_amounts() {
+    let csv = "2026-12-22,\"1,234,567.89 €\",0.12345678901\n";
+    let mut v = SheetsView::open(csv.as_bytes(), "a.csv").unwrap();
     let mut host = FixedMeasurer::default();
     v.fit_columns(&mut host, 0);
-    assert!(v.grid(0).width(0) > v.grid(0).default_width);
+    let texts: Vec<String> = v
+        .paint(&mut host, 0, 0, 1, 0, 3)
+        .items
+        .iter()
+        .filter_map(|i| if let Item::Group { items, .. } = i { items.first() } else { None })
+        .filter_map(|i| if let Item::Text { text, .. } = i { Some(text.clone()) } else { None })
+        .collect();
+    assert_eq!(texts[..2], ["2026-12-22", "1,234,567.89 €"]);
+    // A long number gives up decimals before it takes more room.
+    assert!(texts[2].starts_with("0.123") && texts[2].len() < 12, "{texts:?}");
 }
 
 fn put_shared(v: &mut SheetsView, at: CellRef, value: Value, formula: Option<&str>, si: &str, range: Option<&str>) {
