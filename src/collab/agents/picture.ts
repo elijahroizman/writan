@@ -71,8 +71,78 @@ export async function draw(d: Drawing, scale: number, marks: Mark[] = [], view?:
   ctx.textBaseline = 'alphabetic'
   ctx.textAlign = 'left'
   paint(ctx, d.items, d.styles, images)
-  for (const m of marks) mark(ctx, m, 1 / scale)
+  markAll(ctx, marks, textBoxes(ctx, d.items, d.styles), 1 / scale, area)
   return canvas
+}
+
+/** A box in the drawing's pixels. */
+export interface Box {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/** Where the items' text is, one box per run, level even when what holds it is turned. */
+export function textBoxes(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleSheet): Box[] {
+  const out: Box[] = []
+  const walk = (list: PaintItem[], at: DOMMatrix) => {
+    for (const it of list) {
+      if (it.t === 'group') {
+        const inner = at.translate(it.x + it.w / 2, it.y + it.h / 2).rotate(it.rot ?? 0).scale(it.fh ? -1 : 1, it.fv ? -1 : 1).translate(-it.w / 2, -it.h / 2)
+        walk(it.items, inner)
+        continue
+      }
+      const s = it.t === 'text' && it.text.trim() ? styles.style(it.s) : null
+      if (it.t !== 'text' || !s) continue
+      ctx.font = s.style.font
+      const w = ctx.measureText(it.text).width
+      const y = it.y - (s.style.shift ?? 0)
+      const corners = [[it.x, y - s.ascent], [it.x + w, y - s.ascent], [it.x, y + s.descent], [it.x + w, y + s.descent]].map(([x, y]) => at.transformPoint({ x, y }))
+      const [xs, ys] = [corners.map((p) => p.x), corners.map((p) => p.y)]
+      const [x0, y0] = [Math.min(...xs), Math.min(...ys)]
+      out.push({ x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 })
+    }
+  }
+  ctx.save()
+  walk(items, new DOMMatrix())
+  ctx.restore()
+  return out
+}
+
+const overlap = (a: Box, b: Box) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y))
+
+/**
+ * Where each label's tag goes: at a corner of its box, just outside when there's room, and not
+ * over text or another tag when any place is free. `sizes` are the tags', `view` what's drawn.
+ */
+export function placeTags(marks: Mark[], sizes: { w: number; h: number }[], text: Box[], view: Box): Box[] {
+  const placed: Box[] = []
+  marks.forEach((m, i) => {
+    const { w, h } = sizes[i]
+    const [right, bottom] = [m.x + m.w, m.y + m.h]
+    const places = [
+      [m.x, m.y - h], [right - w, m.y - h], [m.x, bottom], [right - w, bottom], // above and below
+      [m.x - w, m.y], [right, m.y], [m.x - w, bottom - h], [right, bottom - h], // beside
+      [right - w, m.y], [m.x, bottom - h], [right - w, bottom - h], [m.x, m.y], // inside
+    ].map(([x, y]) => ({ x, y, w, h }))
+    let best = places[0]
+    let least = Infinity
+    for (const p of places) {
+      const out = w * h - overlap(p, view)
+      const cost = out * 4 + text.reduce((n, t) => n + overlap(p, t), 0) + placed.reduce((n, t) => n + overlap(p, t) * 2, 0)
+      if (cost < least - 0.01) [best, least] = [p, cost]
+    }
+    placed.push(best)
+  })
+  return placed
+}
+
+/** Outlines each mark's box and labels it, keeping the labels off `text`. `px` is one picture pixel. */
+export function markAll(ctx: CanvasRenderingContext2D, marks: Mark[], text: Box[], px: number, view: Box) {
+  const tags = placeTags(marks, marks.map((m) => tagSize(ctx, m.label, px)), text, view)
+  marks.forEach((m) => outline(ctx, m, px))
+  marks.forEach((m, i) => tag(ctx, m.label, tags[i], px))
 }
 
 function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleSheet, images: Map<string, HTMLImageElement>) {
@@ -191,6 +261,21 @@ function paint(ctx: CanvasRenderingContext2D, items: PaintItem[], styles: StyleS
 
 /** A box outlined, with its label in a tag at its top left. `px` is one picture pixel. */
 export function mark(ctx: CanvasRenderingContext2D, m: Mark, px: number) {
+  outline(ctx, m, px)
+  tag(ctx, m.label, { x: m.x, y: m.y, ...tagSize(ctx, m.label, px) }, px)
+}
+
+const tagFont = (px: number) => `bold ${13 * px}px sans-serif`
+
+function tagSize(ctx: CanvasRenderingContext2D, label: string, px: number) {
+  ctx.save()
+  ctx.font = tagFont(px)
+  const w = ctx.measureText(label).width + 8 * px
+  ctx.restore()
+  return { w, h: 19 * px }
+}
+
+function outline(ctx: CanvasRenderingContext2D, m: Mark, px: number) {
   ctx.save()
   ctx.translate(m.x + m.w / 2, m.y + m.h / 2)
   if (m.rot) ctx.rotate((m.rot * Math.PI) / 180)
@@ -200,17 +285,17 @@ export function mark(ctx: CanvasRenderingContext2D, m: Mark, px: number) {
   ctx.setLineDash([6 * px, 4 * px])
   ctx.strokeRect(0, 0, m.w, m.h)
   ctx.restore()
+}
+
+function tag(ctx: CanvasRenderingContext2D, label: string, at: Box, px: number) {
   ctx.save()
-  const size = 13 * px
-  ctx.font = `bold ${size}px sans-serif`
-  const w = ctx.measureText(m.label).width + 8 * px
-  const h = size + 6 * px
+  ctx.font = tagFont(px)
   ctx.fillStyle = '#E5007E'
-  ctx.fillRect(m.x, m.y, w, h)
+  ctx.fillRect(at.x, at.y, at.w, at.h)
   ctx.fillStyle = '#ffffff'
   ctx.textBaseline = 'middle'
   ctx.textAlign = 'left'
-  ctx.fillText(m.label, m.x + 4 * px, m.y + h / 2)
+  ctx.fillText(label, at.x + 4 * px, at.y + at.h / 2)
   ctx.restore()
 }
 
