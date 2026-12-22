@@ -50,6 +50,7 @@ export class PageRenderer {
   private destroyed = false
   /** The thumbnail shown until the first drawing arrives. */
   private placeholder: HTMLImageElement | null = null
+  private failure: HTMLElement | null = null
   private stopWatchingThumb: (() => void) | null = null
 
   constructor(
@@ -95,7 +96,9 @@ export class PageRenderer {
           if (this.store.hasThumbSubscribers()) void this.offerThumb(page, dark?.key ?? '')
         })
         .catch((err) => {
-          if (!isCancelled(err)) console.warn(err)
+          if (isCancelled(err)) return
+          console.warn(err)
+          if (!job.signal.aborted && !this.destroyed && !this.base) this.showFailure()
         })
     }
     this.scheduleTiles(zoomed)
@@ -104,6 +107,7 @@ export class PageRenderer {
   /** Where the window is, relative to this page (CSS pixels). */
   setVisibleRect(rect: Box | null) {
     this.visibleRect = rect
+    this.placeFailure()
     this.scheduleTiles()
   }
 
@@ -118,7 +122,37 @@ export class PageRenderer {
     if (index !== -1 && this.store.pages[index].rotation === page.rotation) await this.store.offerThumb(index, base, colors)
   }
 
+  /** Say so on a page that couldn't be drawn (one picture can need more memory than PDFium has), so it doesn't pass for an empty one. */
+  private showFailure() {
+    if (this.failure) return
+    this.failure = document.createElement('p')
+    this.failure.className = 'page-failure'
+    this.failure.setAttribute('role', 'status')
+    this.failure.textContent = 'Writan couldn’t draw this page. It’s still in the file.'
+    this.host.prepend(this.failure)
+    this.placeFailure()
+  }
+
+  /** In the middle of what's on screen: a page this hard to draw is often wider than the window. */
+  private placeFailure() {
+    const rect = this.visibleRect
+    if (!this.failure || !rect) return
+    const { clientWidth, clientHeight } = this.host
+    const left = Math.max(0, rect.x)
+    const top = Math.max(0, rect.y)
+    const right = Math.min(clientWidth, rect.x + rect.w)
+    const bottom = Math.min(clientHeight, rect.y + rect.h)
+    if (right <= left || bottom <= top) return
+    this.failure.style.inset = `${top}px ${clientWidth - right}px ${clientHeight - bottom}px ${left}px`
+  }
+
+  private dropFailure() {
+    this.failure?.remove()
+    this.failure = null
+  }
+
   private showBase(bitmap: Bitmap, rotation: number) {
+    this.dropFailure()
     const canvas = document.createElement('canvas')
     canvas.className = 'page-base'
     canvas.width = bitmap.width
@@ -298,6 +332,7 @@ export class PageRenderer {
     this.tileJobs.clear()
     this.dropTiles(() => true)
     this.dropStandIn()
+    this.dropFailure()
     if (this.base) release(this.base)
     this.base = null
   }
