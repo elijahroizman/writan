@@ -1358,6 +1358,8 @@ impl WordView {
             if floating {
                 self.settle_floats(host);
             }
+            // (On opening, columns of different widths learn of their drawings as the pages are cut.)
+            self.floating = self.sections.iter().any(|s| s.flow.may_float);
             self.pagination_version += 1;
         }
         let t_pages = timing::now();
