@@ -333,6 +333,9 @@ const ownDrawings = new Map<number, number>()
 /** The bit for a normal drawing in EPDFAnnot_GetAvailableAppearanceModes. It counts a check box whose state has none too. */
 const HAS_NORMAL = 1
 const MADE_KEY = 'PDFIUM_HasGeneratedAP'
+/** Marks to redact that had no overlay, by object number: PDFium makes one of those too when it draws them. */
+const noOverlay = new Set<number>()
+const OVERLAY = 'RO'
 
 /** Calls `fn` with each annotation on a page, its object number and its place in the page's list, without loading the page. */
 function eachAnnot(index: number, fn: (annot: number, num: number, place: number) => void) {
@@ -359,6 +362,7 @@ function makeObjects(pagePtr: number) {
 /** Have every page looked at for annotations without a drawing before PDFium first uses it. */
 function watchPages() {
   undrawn.clear()
+  noOverlay.clear()
   insertedParents.clear()
   insertedFieldPages.clear()
   filledFields.clear()
@@ -374,6 +378,7 @@ function watchPages() {
       /** The places in the page's list of annotations kept there, not as objects of their own, and whether they're drawn. */
       const inList = new Map<number, boolean>()
       eachAnnot(index, (annot, num, place) => {
+        if (num && mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.REDACT && !mod.FPDFAnnot_HasKey(annot, OVERLAY)) noOverlay.add(num)
         const drawn = !!mod.EPDFAnnot_GetAvailableAppearanceModes(annot)
         if (!num) inList.set(place, drawn)
         else if (!drawn) nums.add(num)
@@ -432,8 +437,9 @@ function settleDrawings() {
     if (toRedraw.size) redrawFilled(form)
     for (const [key, nums] of undrawn) {
       const index = byKey.get(key)
-      if (index === undefined || !nums.size) continue
+      if (index === undefined || (!nums.size && !noOverlay.size)) continue
       eachAnnot(index, (annot, num) => {
+        if (noOverlay.has(num) && mod.FPDFAnnot_HasKey(annot, OVERLAY)) mod.EPDFAnnot_SetLinkedAnnot(annot, OVERLAY, 0)
         if (!nums.has(num)) return
         if (mod.EPDFAnnot_GetAvailableAppearanceModes(annot)) {
           if (form && mod.FPDFAnnot_GetSubtype(annot) === PdfAnnotationSubtype.WIDGET && filledFields.has(mod.EPDFAnnot_GetFormFieldObjectNumber(form, annot) || insertedField(annot))) return
