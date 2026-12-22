@@ -945,6 +945,34 @@ fn any_selected_equation_opens_in_the_latex_editor() {
 }
 
 #[test]
+fn old_form_fields_show_their_value() {
+    let field = |data: &str, result: &str| {
+        let mark = |kind: &str, data: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}">{data}</w:fldChar></w:r>"#);
+        format!(
+            "{}<w:r><w:instrText>FORM</w:instrText></w:r>{}{result}{}",
+            mark("begin", &format!("<w:ffData>{data}</w:ffData>")),
+            mark("separate", ""),
+            mark("end", "")
+        )
+    };
+    let list = r#"<w:ddList><w:result w:val="1"/><w:listEntry w:val="Alpha"/><w:listEntry w:val="Beta"/></w:ddList>"#;
+    let body = format!(
+        "<w:p>{}{}{}{}{}</w:p>",
+        field(r#"<w:checkBox><w:default w:val="1"/><w:checked w:val="0"/></w:checkBox>"#, ""),
+        field(r#"<w:checkBox><w:default w:val="1"/></w:checkBox>"#, ""),
+        field(r#"<w:checkBox><w:default w:val="0"/><w:checked/></w:checkBox>"#, ""),
+        field(list, ""),
+        field(list, "<w:r><w:t>Gamma</w:t></w:r>")
+    );
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    let mut host = FixedMeasurer::default();
+    v.layout(&mut host);
+    assert_eq!(painted_text(&mut v, &mut host).into_iter().map(|t| t.0).collect::<String>(), "☐☒☒BetaGamma");
+    let before = saved_body(&mut WordView::open(&markup_bytes(&body)).unwrap());
+    assert_eq!(before.matches("ffData").count(), 10);
+}
+
+#[test]
 fn external_steps_undo_redo_and_follow_dirty_state() {
     let mut v = WordView::open(&markup_bytes("<w:p><w:r><w:t>Text</w:t></w:r></w:p>")).unwrap();
     assert!(!v.is_dirty());
