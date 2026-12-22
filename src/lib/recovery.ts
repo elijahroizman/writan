@@ -224,6 +224,22 @@ function cancel(tabId: string) {
   timers.delete(tabId)
 }
 
+/** Who needs the version an open file was read at. */
+const opener = (tabId: string) => `open ${tabId}`
+
+/**
+ * An open file's version is held from when it's read or saved, not only from the first edit: that
+ * edit may be made with the server away, and the file may change there before it's back.
+ */
+function holdOpened(tab: DocTab) {
+  const { id, path } = tab
+  void diskDigest(id).then((sha256) => {
+    if (!sha256 || !useWorkspace.getState().tabs.some((t) => t.id === id && t.path === path)) return
+    void wantHold(opener(id), path!, sha256)
+    dropHolds(opener(id), { path: path!, sha256 })
+  })
+}
+
 /** The document changed. */
 function edited(tabId: string) {
   if (!opLogStart.has(tabId)) {
@@ -861,6 +877,9 @@ export function startRecovery(): () => void {
   const stopTabs = useWorkspace.subscribe((now, before) => {
     if (now.tabs === before.tabs) return
     const byId = new Map(now.tabs.map((t) => [t.id, t]))
+    const was = new Map(before.tabs.map((t) => [t.id, t]))
+    for (const tab of now.tabs) if (tab !== was.get(tab.id) && isServerPath(tab.path) && !tab.deferred) holdOpened(tab)
+    for (const tab of before.tabs) if (isServerPath(tab.path) && !isServerPath(byId.get(tab.id)?.path)) dropHolds(opener(tab.id))
     for (const id of new Set([...stored, ...timers.keys(), ...walState.keys(), ...unadoptedOldIds.keys(), ...opLogStart.keys()])) {
       const tab = byId.get(id)
       if (!tab?.dirty) forget(id)
