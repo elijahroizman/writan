@@ -3060,3 +3060,39 @@ fn a_simple_field_updates_too() {
     let v = WordView::open(&v.save().unwrap()).unwrap();
     assert_eq!(last_text(&v), "Clause 2!");
 }
+
+#[test]
+fn cross_references_that_cant_be_worked_out_are_left_and_counted() {
+    let mut host = FixedMeasurer::default();
+    let begin = r#"<w:fldChar w:fldCharType="begin"/>"#;
+    for (part, from, to) in [
+        // Locked against updating, by whoever wrote it.
+        ("word/document.xml", begin, r#"<w:fldChar w:fldCharType="begin" w:fldLock="1"/>"#),
+        // Page numbers that start again, and clause numbers all in decimals, aren't drawn yet.
+        ("word/document.xml", "<w:pgSz ", r#"<w:pgNumType w:start="7"/><w:pgSz "#),
+        ("word/numbering.xml", r#"<w:lvlText w:val="%1.%2"/>"#, r#"<w:isLgl/><w:lvlText w:val="%1.%2"/>"#),
+        // A comment on the number would go with it.
+        ("word/document.xml", "<w:t>9</w:t></w:r>", r#"<w:t>9</w:t></w:r><w:commentRangeEnd w:id="1"/>"#),
+    ] {
+        let instr = if from == "<w:pgSz " { "PAGEREF Term" } else { r"REF Renewal \r" };
+        let mut v = contract(&CLAUSES, &[&format!("See {{{instr}|9}}.")]);
+        let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+        let xml = String::from_utf8(pkg.part(part).unwrap().to_vec()).unwrap();
+        assert!(xml.contains(from), "{xml}");
+        pkg.replace(part, xml.replacen(from, to, 1).into_bytes()).unwrap();
+        let mut v = WordView::open(&pkg.to_bytes().unwrap()).unwrap();
+        assert_eq!(v.update_fields(&mut host), FieldsUpdated { found: 1, skipped: 1, ..Default::default() }, "{to}");
+        assert_eq!(last_text(&v), "See 9.");
+    }
+}
+
+#[test]
+fn the_first_missing_cross_reference_is_selected() {
+    let mut host = FixedMeasurer::default();
+    let mut v = contract(&CLAUSES, &[r"{REF Renewal \r|a long number}, {PAGEREF Gone|one}, {REF Lost \r|two}."]);
+    let done = v.update_fields(&mut host);
+    assert_eq!((done.updated, done.missing), (1, 2));
+    let (from, to) = v.sel.ordered();
+    let Some(Block::Paragraph(p)) = v.body().last() else { panic!() };
+    assert_eq!(&office_engine::text::flat(p).text[from.offset as usize..to.offset as usize], "one");
+}
