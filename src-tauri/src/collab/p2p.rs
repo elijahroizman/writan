@@ -42,7 +42,6 @@ use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 
 use super::client::MAX_INCOMING;
 use super::directory;
-use super::people::{meet, Met, People, Side};
 use super::relay::{Bytes, BINARY_MAGIC, MAX_FRAME};
 use super::server::RelayBridge;
 use super::socket::{Cmd, WRITE_TIMEOUT};
@@ -326,12 +325,32 @@ pub trait HostEvents: Send + Sync + 'static {
         waiting: bool,
     );
 
-    /// Who the host knows, for guests who are let in to be added to. None in tests and the
-    /// standalone relay.
-    fn people(&self) -> Option<Arc<People>> {
-        None
-    }
+    /// A person, not an agent, was let in or came back, and `conn` carries their document.
+    fn met(&self, _conn: &Connection, _met: Met) {}
 }
+
+/// Which side of a connection someone is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Side {
+    Host,
+    Guest,
+}
+
+/// A connection a person was let in on: both endpoints it's between, and the session. What isn't
+/// about the document can use it on streams of its own (`people.rs`).
+#[derive(Clone, Debug)]
+pub struct Met {
+    pub guest: EndpointId,
+    pub host: EndpointId,
+    pub session: String,
+    /// This app's side.
+    pub side: Side,
+    /// Who the host let in. A guest isn't told the host's name here.
+    pub name: Option<String>,
+}
+
+/// What a guest does with a connection they were let in on, as `HostEvents::met`.
+pub type OnMet = Box<dyn FnOnce(Connection, Met) + Send>;
 
 /// The directory's room for a session, which only its secret changes.
 struct Room {
@@ -796,7 +815,7 @@ async fn peer(
     };
     match admit(&conn, me, &mut send, &mut recv, &text, &inner, &*events).await {
         Some((session, person)) => {
-            if let (Some(name), Some(people)) = (person, events.people()) {
+            if let Some(name) = person {
                 let met = Met {
                     guest: conn.remote_id(),
                     host: me,
@@ -804,7 +823,7 @@ async fn peer(
                     side: Side::Host,
                     name: Some(name),
                 };
-                tokio::spawn(meet(people, conn.clone(), met));
+                events.met(&conn, met);
             }
             relay(&conn, send, recv, &session, &bridge, permit).await;
         }
@@ -1105,8 +1124,8 @@ pub struct Guest {
     pub resume: bool,
     /// This copy's engine (`Build`).
     pub engine: String,
-    /// Who this person knows, for the host to be added to. None for an agent.
-    pub people: Option<Arc<People>>,
+    /// Not for an agent.
+    pub on_met: Option<OnMet>,
 }
 
 /// What joining gives: the connection, the session's token for the hello, and for a person the
@@ -1145,13 +1164,13 @@ pub async fn connect(
 async fn connect_with(
     endpoint: Endpoint,
     invite: DirectoryEntry,
-    guest: Guest,
+    mut guest: Guest,
     on_words: impl FnOnce(String) + Send,
     mut on_frame: impl FnMut(Frame<'_>) + Send + 'static,
     on_closed: impl FnOnce(String) + Send + 'static,
     cancel: impl Future<Output = ()>,
 ) -> Result<Joined, String> {
-    let (session, people) = (invite.session.clone(), guest.people.clone());
+    let (session, on_met) = (invite.session.clone(), guest.on_met.take());
     let joined = tokio::select! {
         r = join(&endpoint, invite, guest, on_words) => r,
         () = cancel => Err("Cancelled.".to_owned()),
@@ -1163,7 +1182,7 @@ async fn connect_with(
             return Err(e);
         }
     };
-    if let Some(people) = people {
+    if let Some(on_met) = on_met {
         let met = Met {
             guest: endpoint.id(),
             host: conn.remote_id(),
@@ -1171,7 +1190,7 @@ async fn connect_with(
             side: Side::Guest,
             name: None,
         };
-        tokio::spawn(meet(people, conn.clone(), met));
+        on_met(conn.clone(), met);
     }
     let (tx, mut rx) = mpsc::unbounded_channel::<Cmd>();
     tokio::spawn(async move {
@@ -1308,6 +1327,7 @@ async fn join(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collab::people::{meet, People};
     use crate::collab::relay::Policy;
     use crate::collab::server::Server;
 
@@ -1337,8 +1357,10 @@ mod tests {
             self.words.lock().unwrap().push(words.map(str::to_owned));
         }
 
-        fn people(&self) -> Option<Arc<People>> {
-            self.people.clone()
+        fn met(&self, conn: &Connection, met: Met) {
+            if let Some(people) = self.people.clone() {
+                tokio::spawn(meet(people, conn.clone(), met));
+            }
         }
     }
 
@@ -1403,7 +1425,7 @@ mod tests {
             agent: None,
             resume: false,
             engine: String::new(),
-            people: None,
+            on_met: None,
         }
     }
 
@@ -1742,7 +1764,7 @@ mod tests {
                 agent: Some("claude".into()),
                 resume: false,
                 engine: String::new(),
-                people: None,
+                on_met: None,
             };
             let host2 = host.clone();
             let events2 = events.clone();
@@ -1860,7 +1882,7 @@ mod tests {
                 agent: Some("claude".into()),
                 resume: false,
                 engine: String::new(),
-                people: None,
+                on_met: None,
             };
             let (client, token, _, mut grx) =
                 join_as(invite(&host, "doc", "key"), theirs).await.unwrap();
@@ -2648,7 +2670,11 @@ mod tests {
                     seat: seat.into(),
                     resume: agent.is_none() && !seat.is_empty(),
                     agent: agent.map(str::to_owned),
-                    people: Some(lee.clone()),
+                    on_met: agent.is_none().then(|| {
+                        let lee = lee.clone();
+                        let on_met = |conn, met| drop(tokio::spawn(meet(lee, conn, met)));
+                        Box::new(on_met) as OnMet
+                    }),
                     ..person("Lee")
                 };
                 let to = invite(&host, "doc", "key");
