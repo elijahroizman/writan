@@ -61,7 +61,9 @@ type Create = dyn Fn(&Head, &[u8]) -> Result<Store, OpenError> + Send + Sync;
 /// The sessions' files (`keep.rs`), while there are any.
 struct Keep {
     create: Arc<Create>,
+    /// The longest anything waits for the disk, and how many bytes may.
     limit: Duration,
+    most: usize,
     sessions: HashMap<String, Keeper>,
     state: Weak<Mutex<State>>,
     runtime: tokio::runtime::Handle,
@@ -120,6 +122,15 @@ impl State {
         }
     }
 
+    /// A connection ended.
+    fn gone(&mut self, conn: ConnId) {
+        self.queues.remove(&conn);
+        for keeper in self.keep.iter_mut().flat_map(|k| k.sessions.values_mut()) {
+            keeper.forget(conn);
+        }
+        self.run(conn, |relay| relay.disconnect(conn));
+    }
+
     fn pass(&mut self, session: &str, out: Vec<Outgoing>) {
         let Some(keep) = &mut self.keep else {
             return self.dispatch(out);
@@ -152,6 +163,9 @@ impl State {
             }
         }
         let ready = keeper.pass(rest);
+        if keeper.bytes() > keep.most {
+            added = added.and(Err(StoreError::Slow));
+        }
         let watch = keeper.waited().is_some() && !std::mem::replace(&mut keeper.watched, true);
         if watch {
             let watching = watch_disk(keep.state.clone(), session.to_owned(), keep.limit);
@@ -302,8 +316,7 @@ impl RelayBridge {
 
     pub fn disconnect(&self, conn: ConnId) {
         let mut s = self.state.lock().unwrap();
-        s.queues.remove(&conn);
-        s.run(conn, |relay| relay.disconnect(conn));
+        s.gone(conn);
     }
 }
 
@@ -401,7 +414,7 @@ impl Server {
 
     /// Keeps every session shared from now on in a file in `root` (`keep.rs`).
     pub fn keep_files(&self, root: PathBuf) {
-        self.keep_with(keep::LIMIT, move |head, opening| {
+        self.keep_with(keep::LIMIT, keep::MOST, move |head, opening| {
             Store::create(&root, head, opening)
         });
     }
@@ -409,11 +422,13 @@ impl Server {
     fn keep_with(
         &self,
         limit: Duration,
+        most: usize,
         create: impl Fn(&Head, &[u8]) -> Result<Store, OpenError> + Send + Sync + 'static,
     ) {
         self.state.lock().unwrap().keep = Some(Keep {
             create: Arc::new(create),
             limit,
+            most,
             sessions: HashMap::new(),
             state: Arc::downgrade(&self.state),
             runtime: runtime(),
@@ -700,8 +715,7 @@ async fn serve(
     })
     .await;
     let mut s = state.lock().unwrap();
-    s.queues.remove(&conn);
-    s.run(conn, |relay| relay.disconnect(conn));
+    s.gone(conn);
 }
 
 #[cfg(test)]
@@ -1320,7 +1334,7 @@ mod file_tests {
         let server = Server::start(Policy::Registered, &[0]).unwrap();
         let disk = Fake(Arc::new(Mutex::new(plan)));
         let (root, on) = (tmp.path().join("collab"), disk.clone());
-        server.keep_with(limit, move |head, opening| {
+        server.keep_with(limit, keep::MOST, move |head, opening| {
             create_on(&on, &root, head, opening)
         });
         Room { server, disk, tmp }
@@ -1507,7 +1521,7 @@ mod file_tests {
                 "failed",
                 SOON * 4,
                 Plan {
-                    bad_sync: Some(3),
+                    bad_sync: Some(1),
                     ..Plan::default()
                 },
             ),
@@ -1575,10 +1589,11 @@ mod file_tests {
             } else {
                 Duration::from_millis(100)
             };
-            room.server.keep_with(limit, move |head, opening| {
-                drop(theirs.lock().unwrap());
-                Store::create(&root, head, opening)
-            });
+            room.server
+                .keep_with(limit, keep::MOST, move |head, opening| {
+                    drop(theirs.lock().unwrap());
+                    Store::create(&root, head, opening)
+                });
             room.server.register("doc", "t", "h");
             let mut host = room.hello("doc", "host");
             if ended {
@@ -1650,12 +1665,69 @@ mod file_tests {
         room.plan(|p| p.stuck = true);
         guest.change();
         host.send(json!({ "t": "presence", "data": 1 }));
+        let mut late = room.hello("doc", "late");
         host.send(json!({ "t": "end" }));
+        // Nor someone who came meanwhile, whose welcome has it.
+        let heard = late.until("end");
+        assert_eq!(kinds(&heard)[0], "end");
+        assert!(!heard.iter().any(|m| m.to_string().contains("steps")));
         let heard = guest.until("end");
-        assert_eq!(kinds(&heard)[..2], ["presence", "end"]);
+        assert_eq!(kinds(&heard)[0], "end");
         host.until("end");
         room.plan(|p| p.stuck = false);
         wait_for("the file to go", || !room.folder("doc").exists());
+    }
+
+    #[test]
+    fn what_waits_has_a_limit() {
+        let room = room(SOON * 4, Plan::default());
+        let (on, root) = (room.disk.clone(), room.root());
+        room.server
+            .keep_with(SOON * 4, 10_000, move |head, opening| {
+                create_on(&on, &root, head, opening)
+            });
+        let (mut host, mut guest) = room.share("doc");
+        room.plan(|p| p.stuck = true);
+        guest.change();
+        for i in 0..9 {
+            let text = "x".repeat(1000);
+            guest.send(json!({ "t": "presence", "data": [i, text] }));
+        }
+        assert_eq!(host.heard(), Vec::<Value>::new());
+        host.send(json!({ "t": "presence", "data": "y".repeat(1000) }));
+        // Nothing is lost by it, or comes out of order.
+        let told = host.until("unkept");
+        assert_eq!(told.last().unwrap()["why"], "slow");
+        assert_eq!(kinds(&told)[..2], ["op", "presence"]);
+        assert_eq!(told.len(), 11);
+        assert_eq!(kinds(&guest.until("presence")), ["op", "presence"]);
+        room.plan(|p| p.stuck = false);
+    }
+
+    #[test]
+    fn nothing_waits_for_a_connection_thats_gone() {
+        let room = room(SOON * 4, Plan::default());
+        let (mut host, mut guest) = room.share("doc");
+        room.plan(|p| p.stuck = true);
+        guest.change();
+        let waits = || {
+            let s = room.server.state.lock().unwrap();
+            s.keep.as_ref().unwrap().sessions["doc"].waits_for()
+        };
+        let here = [host.conn, guest.conn];
+        // It drops, and the relay hears of that.
+        let gone = room.hello("doc", "late");
+        assert_eq!(waits(), [host.conn, guest.conn, gone.conn].into());
+        gone.bridge.disconnect(gone.conn);
+        assert_eq!(waits(), here.into());
+        // Or the relay finds out when it comes back.
+        room.hello("doc", "late");
+        let mut again = room.hello("doc", "late");
+        assert_eq!(waits(), [host.conn, guest.conn, again.conn].into());
+        room.plan(|p| p.stuck = false);
+        assert_eq!(kinds(&again.until("welcome")), ["welcome"]);
+        host.until("op");
+        guest.until("op");
     }
 
     #[test]

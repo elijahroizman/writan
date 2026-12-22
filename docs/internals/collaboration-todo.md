@@ -143,9 +143,9 @@ If Writan was updated in between, the log's engine isn't this one. The host appl
 ### In what order
 
 1. The session file on its own, with tests that cut it at every byte (`store.rs`). Done.
-2. Write it while sharing (`keep.rs`). Done, but not measured on a Mac: past 50 ms at the 95th percentile, use plain `fsync` there. It has the changes and saves so far. `guest`, `claim`, `code` and `local` come with what reads them. A disk that failed isn't tried again, and the file goes.
+2. Write it while sharing (`keep.rs`). Done. In a macOS virtual machine a sync took 5 to 8 ms (median) and 9 to 13 ms (95th percentile). It still has to be measured on a real Mac's drive: past 50 ms at the 95th percentile, use plain `fsync` there. It has the changes and saves so far. `guest`, `claim`, `code` and `local` come with what reads them. A disk that failed isn't tried again, and the file goes.
 3. `epoch`, `h` and `reset`.
-4. Resume on the host. Raise `VERSION` in `store.rs` with it: a Writan from before deletes every session of its own version at launch, and leaves a later one's alone. Save As while sharing gives the document another file, which `save` has to name. Check first that a restarted host can be dialed by its endpoint's id alone. Fix the two gaps where copies with one engine can disagree (new lists, new headers) before this, since longer sessions give them more time to happen.
+4. Resume on the host. Raise `VERSION` in `store.rs` with it: a Writan from before deletes every session of its own version at launch, and leaves a later one's alone. From then on no launch deletes a log with edits that aren't known to be in the document or in crash recovery, whose last second can be missing (`DELAY` in `src/lib/recovery.ts`). Save As while sharing gives the document another file, which the session has to name; until then such saves aren't noted. Check first that a restarted host can be dialed by its endpoint's id alone. Fix the two gaps where copies with one engine can disagree (new lists, new headers) before this, since longer sessions give them more time to happen.
 5. The guest's file.
 6. Removing a guest.
 

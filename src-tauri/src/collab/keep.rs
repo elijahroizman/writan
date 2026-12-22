@@ -7,8 +7,8 @@
 //! changes before it. The store's thread says when a record is on disk, and `server.rs` then
 //! sends what waited for it. Nothing here waits, so nothing does with the relay's lock held.
 //!
-//! **Sharing never depends on the disk.** When it's full, fails, or takes longer than [`LIMIT`],
-//! everything waiting goes out, the file goes away, and sharing goes on without one, as it did
+//! **Sharing never depends on the disk.** When it's full, fails, takes longer than [`LIMIT`], or
+//! more than [`MOST`] waits for it, everything waiting goes out, the file goes away, and sharing goes on without one, as it did
 //! before there were any. The host's page hears `unkept`, with why. It shows nothing yet, since no
 //! session can be resumed yet either.
 
@@ -19,12 +19,15 @@ use std::time::{Duration, Instant};
 
 use serde_json::value::RawValue;
 
-use super::relay::Outgoing;
+use super::relay::{ConnId, Outgoing, MAX_FRAME};
 use super::store::{Op, Record, Store, StoreError};
 
 /// The longest anything waits for the disk. The slowest sync measured on a busy one took 0.6 s,
 /// and a host that stops waits 3 s for the relay (`QUIET` in `session.ts`).
 pub const LIMIT: Duration = Duration::from_secs(2);
+
+/// The most that waits, for all of a session's connections together. More counts as too slow.
+pub const MOST: usize = 2 * MAX_FRAME;
 
 /// Who hears that a record is on disk, or isn't: see [`Store::append`].
 pub type Done = Box<dyn FnOnce(Result<(), StoreError>) + Send>;
@@ -54,6 +57,8 @@ pub struct Keeper {
     last: u64,
     kept: u64,
     waiting: VecDeque<Waiting>,
+    /// How many bytes wait.
+    bytes: usize,
     /// Someone looks now and then whether what's waiting has waited too long.
     pub watched: bool,
 }
@@ -68,6 +73,7 @@ impl Keeper {
             last: 1,
             kept: 0,
             waiting: VecDeque::new(),
+            bytes: 0,
             watched: false,
         }
     }
@@ -128,6 +134,14 @@ impl Keeper {
         if out.is_empty() || self.is_off() || (self.kept == self.last && self.waiting.is_empty()) {
             return out;
         }
+        // What waited for a connection that's closing now, as for one that came back on another,
+        // isn't any use to it. A hello after it has all of that.
+        for o in &out {
+            if let Outgoing::Close(conn) = o {
+                self.forget(*conn);
+            }
+        }
+        self.bytes += out.iter().map(size).sum::<usize>();
         self.waiting.push_back(Waiting {
             record: self.last,
             since: Instant::now(),
@@ -136,12 +150,44 @@ impl Keeper {
         Vec::new()
     }
 
+    /// Drops what waits for a connection that's gone.
+    pub fn forget(&mut self, conn: ConnId) {
+        for w in &mut self.waiting {
+            w.out.retain(|o| match o {
+                Outgoing::Send(c, _) | Outgoing::SendBinary(c, _) => *c != conn,
+                Outgoing::Close(_) | Outgoing::Note(_) => true,
+            });
+        }
+        self.count();
+    }
+
+    fn count(&mut self) {
+        self.bytes = self.waiting.iter().flat_map(|w| &w.out).map(size).sum();
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// The connections something waits for.
+    #[cfg(test)]
+    pub fn waits_for(&self) -> std::collections::BTreeSet<ConnId> {
+        let all = self.waiting.iter().flat_map(|w| &w.out);
+        all.filter_map(|o| match o {
+            Outgoing::Send(c, _) | Outgoing::SendBinary(c, _) => Some(*c),
+            Outgoing::Close(_) | Outgoing::Note(_) => None,
+        })
+        .collect()
+    }
+
     /// Record `n` is on disk, and so are those before it. Returns what waited for them.
     pub fn kept(&mut self, n: u64) -> Vec<Outgoing> {
         self.kept = self.kept.max(n);
         let ready = self.waiting.iter().take_while(|w| w.record <= self.kept);
         let ready = ready.count();
-        self.waiting.drain(..ready).flat_map(|w| w.out).collect()
+        let ready: Vec<_> = self.waiting.drain(..ready).flat_map(|w| w.out).collect();
+        self.bytes -= ready.iter().map(size).sum::<usize>();
+        ready
     }
 
     /// How long the first has waited, if anything waits.
@@ -155,17 +201,27 @@ impl Keeper {
             Phase::Keeping(store) => Some(store),
             Phase::Opening(_) | Phase::Off => None,
         };
+        self.bytes = 0;
         (store, self.waiting.drain(..).flat_map(|w| w.out).collect())
     }
 }
 
-/// What still goes out of what waited when the session ends. Not the changes: neither the host nor
-/// the one who made them has heard they were taken, so that copy is told they didn't arrive,
-/// which is right, since they aren't in the host's file.
+fn size(o: &Outgoing) -> usize {
+    match o {
+        Outgoing::Send(_, text) => text.len(),
+        Outgoing::SendBinary(_, data) => data.len(),
+        Outgoing::Close(_) | Outgoing::Note(_) => 0,
+    }
+}
+
+/// What still goes out of what waited when the session ends: only the goodbyes. A change that
+/// waited is in no copy but its maker's, who is told it didn't arrive, which is right, since it
+/// isn't in the host's file. A welcome could have one in it too, and so could anything else rest
+/// on one.
 pub fn after_the_end(waited: Vec<Outgoing>) -> Vec<Outgoing> {
-    let is_change =
-        |o: &Outgoing| matches!(o, Outgoing::Send(_, text) if text.starts_with(r#"{"t":"op","#));
-    waited.into_iter().filter(|o| !is_change(o)).collect()
+    let mut waited = waited;
+    waited.retain(|o| matches!(o, Outgoing::Close(_)));
+    waited
 }
 
 /// Why there's no file any more, for the host's page.

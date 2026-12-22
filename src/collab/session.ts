@@ -153,6 +153,8 @@ function newLink(name: string): Link {
     gone: new Map(),
     seq: 0,
     queuedSeq: 0,
+    path: null,
+    saves: 0,
     noting: new Map(),
   }
 }
@@ -208,9 +210,11 @@ interface Link {
   gone: Map<string, Peer>
   /** For a host sharing what only its agents were in: getting its code, once. */
   publishing?: Promise<void>
-  /** For a host: what waits for the relay to note a save, by the digest of what's saved. `null`
-   * once it took too long to, and then saves don't wait any more. */
-  noting: Map<string, () => void> | null
+  /** For a host: the document's file when sharing started, which is the one the session's file is
+   * about; how many saves it noted; and what waits for the relay to note one, by its number. */
+  path: string | null
+  saves: number
+  noting: Map<number, () => void>
   /** Until the welcome: gives up joining, for `finish`. */
   abort?: (reason: string) => void
 }
@@ -603,7 +607,7 @@ function handleMessage(
       return
     }
     case 'noted':
-      link.noting?.get(msg.sha as string)?.()
+      link.noting.get(msg.id as number)?.()
       return
     case 'unkept':
       update(link.tabId, { unkept: msg.why as Share['unkept'] })
@@ -855,6 +859,7 @@ async function startHosting(tabId: string, name: string, isPrivate: boolean): Pr
       // For the session's file (src-tauri/src/collab/store.rs): where the document is saved, and
       // what's there, unless this copy has more than that.
       const path = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.path
+      link.path = path ?? null
       if (path) file = { path, sha: unsaved ? null : await diskDigest(tabId) }
       editor.prepareSave?.()
       const revision = editor.getRevision?.()
@@ -1050,7 +1055,9 @@ async function follow(invite: Invite, link: Link, open: (doc: Opened) => string,
         if (first) {
           // Until the welcome, an error means the link didn't work.
           const msg = JSON.parse(data) as { t: string; code?: string }
-          if (msg.t === 'error') {
+          // It can end before the document has come.
+          if (msg.t === 'end') msg.code = 'no-session'
+          if (msg.t === 'error' || msg.t === 'end') {
             link.closed = true
             link.transport?.close()
             reject(new Error(ERRORS[msg.code ?? ''] ?? 'Couldn’t join.'))
@@ -1353,40 +1360,46 @@ const leaving = new Set<string>()
 /** Saving waits for the relay at most this long, for each of the two things it waits for. */
 const NOTE_WITHIN = 1000
 
-/**
- * A tab that shares its document is about to be saved. The session's file on this computer
- * (src-tauri/src/collab/store.rs) notes it before the document's own is replaced, and once it has
- * been, so that it can tell after a crash how far that got.
- *
- * Resolves once every change made here is in that file, so that what's saved next has none that
- * isn't. Call the result with what will be saved, before writing it, and what that gives once
- * it's written.
- */
-async function saving(tabId: string): Promise<((bytes: Uint8Array) => Promise<() => void>) | null> {
+/** A tab that shares its document is about to be saved: waits a moment for what was done here to
+ * be in the session's file (below), so that what's saved has nothing that isn't. */
+async function beforeSaving(tabId: string): Promise<void> {
   const link = links.get(tabId)
-  if (link?.role !== 'host' || !link.live || !link.noting) return null
+  if (link?.role !== 'host' || !link.live) return
   flush(link)
   for (const until = Date.now() + NOTE_WITHIN; link.live && link.engine?.doc.collabPending() && Date.now() < until; ) await new Promise((r) => setTimeout(r, 5))
+}
+collabHooks.beforeSaving = beforeSaving
+
+/**
+ * A shared document's own file at `path` is about to be replaced. The session's file on this
+ * computer (src-tauri/src/collab/store.rs) notes it before, and once it has been, so that it can
+ * tell after a crash how far that got.
+ *
+ * Call this at the moment the bytes are taken, since it says how many changes they have. Null when
+ * there's nothing to note: another file is written, or the bytes have a change the relay hasn't
+ * taken, which the session's file couldn't name. Otherwise call the result with the bytes before
+ * writing them, and what that gives once they're written.
+ */
+function saving(tabId: string, path: string): ((bytes: Uint8Array) => Promise<() => void>) | null {
+  const link = links.get(tabId)
+  if (link?.role !== 'host' || !link.live || link.path !== path) return null
+  if (!link.engine || link.engine.doc.collabPending()) return null
   const seq = link.seq
-  const old = await diskDigest(tabId)
   return async (bytes) => {
-    const sha = await digest(bytes)
-    const send = (t: 'save' | 'saved') => link.transport?.send(JSON.stringify({ t, seq, sha, ...(t === 'save' ? { old } : {}) }))
+    const [sha, old] = [await digest(bytes), await diskDigest(tabId)]
+    const id = ++link.saves
+    const send = (msg: Record<string, unknown>) => link.transport?.send(JSON.stringify({ ...msg, seq, sha }))
     await new Promise<void>((resolve) => {
-      if (!link.live || !link.noting) return resolve()
-      const timer = window.setTimeout(() => {
-        // A disk this slow, or a relay that doesn't know this, holds up no other save.
-        link.noting = null
-        resolve()
-      }, NOTE_WITHIN)
-      link.noting.set(sha, () => {
+      // A slow disk holds up only this save, and only this long.
+      const timer = window.setTimeout(() => link.noting.get(id)?.(), NOTE_WITHIN)
+      link.noting.set(id, () => {
         window.clearTimeout(timer)
-        link.noting?.delete(sha)
+        link.noting.delete(id)
         resolve()
       })
-      send('save')
+      send({ t: 'save', id, old })
     })
-    return () => send('saved')
+    return () => send({ t: 'saved' })
   }
 }
 collabHooks.saving = saving

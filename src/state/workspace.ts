@@ -525,9 +525,11 @@ export const collabHooks = {
    * at most, and takes no more of their changes, so that what's saved next has all that count.
    * Returns how to call it off: the tab goes on sharing, and their changes count again. */
   collect: async (_tabId: string): Promise<() => void> => () => {},
-  /** Such a tab is about to be saved: resolves to what to call with the bytes before they're
-   * written, which gives what to call once they are. Null for any other tab. */
-  saving: async (_tabId: string): Promise<((bytes: Uint8Array) => Promise<() => void>) | null> => null,
+  /** Such a tab is about to be saved: waits a moment for what was done here to be shared. */
+  beforeSaving: async (_tabId: string): Promise<void> => {},
+  /** The bytes to save over such a tab's file were taken just now: what to call with them before
+   * they're written, which gives what to call once they are. Null when there's nothing to note. */
+  saving: (_tabId: string, _path: string): ((bytes: Uint8Array) => Promise<() => void>) | null => null,
   /** Whether this tab shares its document with others, who'd lose it if the tab loaded other bytes. */
   hosting: (_tabId: string): boolean => false,
 }
@@ -1229,10 +1231,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
           const savePath = path
           return await withSaveLock(savePath, async () => {
             editor.prepareSave?.()
-            const note = await collabHooks.saving(tab.id)
+            await collabHooks.beforeSaving(tab.id)
             const editsBefore = edits.get(tab.id) ?? 0
             const revisionBefore = editor.getRevision?.()
-            const bytes = await editor.getBytes()
+            // An editor takes the bytes before its first await, so nothing comes between.
+            const taking = editor.getBytes()
+            const note = collabHooks.saving(tab.id, savePath)
+            const bytes = await taking
             const written = await note?.(bytes)
             const how: SaveOptions = { history: useSettings.getState().history, label: opts?.label, quiet: opts?.quiet }
             let saved: Saved | null
@@ -1246,8 +1251,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
               }
               saved = { path: savePath, digest: await platform.writeFile(savePath, bytes, { hold: true, history: how.history, label: how.label }) }
             }
-            written?.()
             const { path: savedPath, digest: writtenDigest } = saved
+            // Keep Both wrote another file.
+            if (savedPath === savePath) written?.()
             unconfirmed.delete(tab.id)
             if (typeof writtenDigest === 'string' && writtenDigest.length === 64) rememberDigest(tab.id, writtenDigest)
             else await remember(tab.id, bytes, true)
