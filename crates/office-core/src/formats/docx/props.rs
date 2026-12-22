@@ -54,19 +54,30 @@ pub const THEME_COLORS: &[(&str, &str)] = &[
 /// `w:color`: a theme color with Word's tint or shade (bytes, 255 is none) becomes the
 /// DrawingML transforms Word itself uses for them; `auto` is no color.
 pub fn read_color(el: &Element) -> Option<Color> {
-    if let Some(slot) = el.attr_ns(ns::W, "themeColor").and_then(|t| THEME_COLORS.iter().find(|(w, _)| *w == t)).map(|(_, s)| *s) {
-        let byte = |k: &str| {
-            el.attr_ns(ns::W, k).and_then(|v| u8::from_str_radix(v, 16).ok()).map(|b| (b as i64 * Percent::WHOLE as i64 + 127) / 255)
-        };
-        let mut c = Color::scheme(slot);
-        if let Some(t) = byte("themeTint") {
-            c = c.with("lumMod", t as i32).with("lumOff", (Percent::WHOLE as i64 - t) as i32);
-        } else if let Some(s) = byte("themeShade") {
-            c = c.with("lumMod", s as i32);
-        }
-        return Some(c);
-    }
-    val(el).and_then(Rgb::parse).map(Color::rgb)
+    theme_color(el, ["themeColor", "themeTint", "themeShade"]).or_else(|| val(el).and_then(Rgb::parse).map(Color::rgb))
+}
+
+/// The theme color an element names, by its attributes for the color, its tint and its shade.
+fn theme_color(el: &Element, [color, tint, shade]: [&str; 3]) -> Option<Color> {
+    let name = el.attr_ns(ns::W, color)?;
+    let slot = THEME_COLORS.iter().find(|(w, _)| *w == name).map(|(_, s)| *s)?;
+    let byte =
+        |k: &str| el.attr_ns(ns::W, k).and_then(|v| u8::from_str_radix(v, 16).ok()).map(|b| (b as i64 * Percent::WHOLE as i64 + 127) / 255);
+    let c = Color::scheme(slot);
+    Some(if let Some(t) = byte(tint) {
+        c.with("lumMod", t as i32).with("lumOff", (Percent::WHOLE as i64 - t) as i32)
+    } else if let Some(s) = byte(shade) {
+        c.with("lumMod", s as i32)
+    } else {
+        c
+    })
+}
+
+/// The color behind a paragraph or run (`w:shd`), or `None` for no color.
+pub fn read_shading(shd: &Element) -> Option<Color> {
+    // Word writes the color a theme color came to beside its name.
+    let fill = shd.attr_ns(ns::W, "fill").and_then(Rgb::parse).map(Color::rgb);
+    fill.or_else(|| theme_color(shd, ["themeFill", "themeFillTint", "themeFillShade"]))
 }
 
 /// Word's highlight colors, which are names, not values.

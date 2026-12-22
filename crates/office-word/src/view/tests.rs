@@ -756,6 +756,82 @@ fn right_to_left_documents_from_word() {
 }
 
 #[test]
+fn paragraph_and_text_shading_and_borders_as_word_draws_them() {
+    let mut host = FixedMeasurer::default();
+    let sides =
+        ["top", "left", "bottom", "right"].map(|s| format!(r#"<w:{s} w:val="single" w:sz="6" w:space="5" w:color="auto"/>"#)).concat();
+    let boxed = format!(r#"<w:pBdr>{sides}</w:pBdr><w:spacing w:after="150"/><w:ind w:left="300"/>"#);
+    let p =
+        |ppr: &str, rpr: &str, text: &str| format!(r#"<w:p><w:pPr>{ppr}</w:pPr><w:r><w:rPr>{rpr}</w:rPr><w:t>{text}</w:t></w:r></w:p>"#);
+    let navy = r#"<w:shd w:val="clear" w:color="auto" w:fill="002060"/>"#;
+    let body = [
+        p(&boxed, "", "one"),
+        p(&boxed, "", "two"),
+        p(navy, r#"<w:color w:val="FFFFFF"/>"#, "title"),
+        p(
+            "",
+            r#"<w:bdr w:val="single" w:sz="4" w:space="0" w:color="FF0000"/><w:shd w:val="clear" w:color="auto" w:fill="FFE599"/>"#,
+            "note",
+        ),
+    ]
+    .concat();
+    let mut v = WordView::open(&markup_bytes(&body)).unwrap();
+    let items = v.paint(&mut host, 0).items;
+    let text = |t: &str| {
+        items.iter().find_map(|i| match i {
+            Item::Text { x, y, w, s, text, .. } if text == t => Some((*x, *y, *w, *s)),
+            _ => None,
+        })
+    };
+    let lines: Vec<(f64, f64, f64, f64)> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Line { x1, y1, x2, y2, color, .. } if color == "#000000" => Some((*x1, *y1, *x2, *y2)),
+            _ => None,
+        })
+        .collect();
+    let (one, two, title, note) = (text("one").unwrap(), text("two").unwrap(), text("title").unwrap(), text("note").unwrap());
+    // The two paragraphs share a box: one line above, one below, and sides that meet in between.
+    let across: Vec<_> = lines.iter().filter(|l| l.1 == l.3).collect();
+    let down: Vec<_> = lines.iter().filter(|l| l.0 == l.2).collect();
+    assert_eq!((across.len(), down.len()), (2, 4), "{lines:?}");
+    assert!(across[0].1 < one.1 && across[1].1 > two.1);
+    assert!((down[0].3 - down[2].1).abs() < 0.02, "{down:?}");
+    // Word's distance from the text to the middle of the line: 1.44 pt, the space, half the line.
+    let gap = (1.44 + 5.0 + 0.375) * 96.0 / 72.0;
+    assert!((one.0 - down[0].0 - gap).abs() < 0.02, "{} {}", one.0, down[0].0);
+    let Some(Item::Rect { x, y, h, .. }) = items.iter().find(|i| matches!(i, Item::Rect { fill: Some(f), .. } if f == "#002060")) else {
+        panic!("no shading: {items:?}")
+    };
+    assert!((title.0 - x - 1.92).abs() < 0.02 && *y < title.1 && y + h > title.1);
+    assert!((y - across[1].1 - 10.5).abs() < 0.02, "the space after the box is outside it: {y} {}", across[1].1);
+    // Text's own shading and box.
+    assert_eq!(v.new_styles()[note.3 as usize].background.as_deref(), Some("#ffe599"));
+    let red: Vec<_> = items.iter().filter(|i| matches!(i, Item::Line { color, .. } if color == "#ff0000")).collect();
+    assert_eq!(red.len(), 4);
+    assert_eq!(saved_body(&mut v).matches("w:pBdr>").count(), 4);
+
+    // Rules only between paragraphs, and a box a page cuts, which is closed on both.
+    let between = r#"<w:pBdr><w:between w:val="single" w:sz="4" w:space="1" w:color="auto"/></w:pBdr>"#;
+    let long = "word ".repeat(9000);
+    let mut v = WordView::open(&markup_bytes(&[p(between, "", "a"), p(between, "", "b"), p("", "", "c")].concat())).unwrap();
+    let mut across = |v: &mut WordView, page: usize| {
+        let mut ys: Vec<f64> = Vec::new();
+        for i in v.paint(&mut host, page).items {
+            if let Item::Line { y1, y2, .. } = i {
+                if y1 == y2 {
+                    ys.push(y1);
+                }
+            }
+        }
+        ys
+    };
+    assert_eq!(across(&mut v, 0).len(), 1);
+    let mut v = WordView::open(&markup_bytes(&p(&boxed, "", &long))).unwrap();
+    assert_eq!((across(&mut v, 0).len(), across(&mut v, 1).len()), (2, 2));
+}
+
+#[test]
 fn a_runs_own_complex_script_size_beats_its_styles() {
     let mut host = FixedMeasurer::default();
     // A character style with a big complex-script size; one run sets its own, equal to its

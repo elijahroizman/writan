@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 
-use office_core::formats::docx::val;
+use office_core::drawing::Color;
+use office_core::formats::docx::{read_shading, val};
 use office_core::units::{parse_bool, Emu};
 use office_core::xml::{ns, Element, XmlDoc};
 use office_engine::para::{Tab, TabKind};
@@ -19,6 +20,39 @@ pub struct ParaExtras {
     pub contextual_spacing: Option<bool>,
     /// Tab stops set (positive) and cleared (`clear`).
     pub tabs: Vec<(f64, TabKind, bool)>,
+    /// The color behind the paragraph; `Some(None)` takes a style's away.
+    pub shading: Option<Option<Color>>,
+    /// Top, right, bottom, left, and between paragraphs in the same box (`w:pBdr`).
+    pub borders: [Option<ParaBorder>; 5],
+}
+
+/// One of a paragraph's borders, and its distance from the text in pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParaBorder {
+    pub line: Border,
+    pub space: f64,
+}
+
+/// Shading (`w:shd`) and a border (`w:bdr`) on text, as a style or a run sets them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunExtras {
+    pub shading: Option<Option<Color>>,
+    pub border: Option<Border>,
+}
+
+impl RunExtras {
+    pub fn read(rpr: &Element) -> RunExtras {
+        RunExtras { shading: rpr.child(ns::W, "shd").map(read_shading), border: rpr.child(ns::W, "bdr").map(Border::read) }
+    }
+
+    pub fn overlay(&mut self, over: &RunExtras) {
+        if over.shading.is_some() {
+            self.shading = over.shading.clone();
+        }
+        if over.border.is_some() {
+            self.border = over.border.clone();
+        }
+    }
 }
 
 impl ParaExtras {
@@ -42,7 +76,15 @@ impl ParaExtras {
                     .collect()
             })
             .unwrap_or_default();
+        let borders = ppr.child(ns::W, "pBdr");
+        let border = |local: &str| {
+            let el = borders?.child(ns::W, local)?;
+            let space = el.attr_ns(ns::W, "space").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0).clamp(0.0, 31.0);
+            Some(ParaBorder { line: Border::read(el), space: space * 96.0 / 72.0 })
+        };
         ParaExtras {
+            shading: ppr.child(ns::W, "shd").map(read_shading),
+            borders: ["top", "right", "bottom", "left", "between"].map(border),
             keep_next: flag("keepNext"),
             keep_lines: flag("keepLines"),
             page_break_before: flag("pageBreakBefore"),
@@ -58,6 +100,14 @@ impl ParaExtras {
             ($($f:ident),*) => { $( if over.$f.is_some() { self.$f = over.$f; } )* };
         }
         take!(keep_next, keep_lines, page_break_before, widow_control, contextual_spacing);
+        if over.shading.is_some() {
+            self.shading = over.shading.clone();
+        }
+        for (side, over) in self.borders.iter_mut().zip(&over.borders) {
+            if over.is_some() {
+                *side = over.clone();
+            }
+        }
         for (pos, kind, clear) in &over.tabs {
             self.tabs.retain(|(p, _, _)| (p - pos).abs() > 0.5);
             if !clear {
@@ -259,6 +309,10 @@ pub struct Extras {
     /// By paragraph style id, with the style's chain already applied.
     pub para_styles: HashMap<String, ParaExtras>,
     pub default_para: ParaExtras,
+    /// By paragraph and character style id, with the style's chain already applied: only the
+    /// styles that shade or box text.
+    pub run_styles: HashMap<String, RunExtras>,
+    pub default_run: RunExtras,
     /// By table style id, chain applied.
     pub table_styles: HashMap<String, TableLookStyle>,
     pub default_table: Option<String>,
@@ -306,6 +360,9 @@ impl Extras {
             if let Some(ppr) = root.path(ns::W, &["docDefaults", "pPrDefault", "pPr"]) {
                 out.default_para = ParaExtras::read(ppr);
             }
+            if let Some(rpr) = root.path(ns::W, &["docDefaults", "rPrDefault", "rPr"]) {
+                out.default_run = RunExtras::read(rpr);
+            }
             let by_id: HashMap<&str, &Element> =
                 root.children_named(ns::W, "style").filter_map(|s| Some((s.attr_ns(ns::W, "styleId")?, s))).collect();
             let chain = |id: &str| {
@@ -322,7 +379,17 @@ impl Extras {
                 out
             };
             for (id, s) in &by_id {
-                match s.attr_ns(ns::W, "type").unwrap_or("paragraph") {
+                let kind = s.attr_ns(ns::W, "type").unwrap_or("paragraph");
+                if matches!(kind, "paragraph" | "character") {
+                    let mut e = RunExtras::default();
+                    for rpr in chain(id).iter().filter_map(|st| st.child(ns::W, "rPr")) {
+                        e.overlay(&RunExtras::read(rpr));
+                    }
+                    if e != RunExtras::default() {
+                        out.run_styles.insert(id.to_string(), e);
+                    }
+                }
+                match kind {
                     "paragraph" => {
                         let mut e = ParaExtras::default();
                         for st in chain(id) {
@@ -387,6 +454,19 @@ impl Extras {
             }
         }
         out
+    }
+
+    /// The shading and border on text in a paragraph of style `para`: the document's defaults, the
+    /// paragraph's style's, the text's own style's, then the ones in its `w:rPr`.
+    pub fn run(&self, para: Option<&str>, style: Option<&str>, own: Option<&Element>) -> RunExtras {
+        let mut e = self.default_run.clone();
+        for s in [para, style].into_iter().flatten().filter_map(|s| self.run_styles.get(s)) {
+            e.overlay(s);
+        }
+        if let Some(rpr) = own {
+            e.overlay(&RunExtras::read(rpr));
+        }
+        e
     }
 
     /// A paragraph's extras: the document's defaults, its style's, then its own.

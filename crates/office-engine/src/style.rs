@@ -6,6 +6,7 @@ use office_core::drawing::{Rgb, Rgba};
 use office_core::model::{Baseline, RunProps, Strike};
 use serde::Serialize;
 
+use crate::flow::BorderLine;
 use crate::measure::Font;
 
 /// Resolved text formatting.
@@ -15,6 +16,8 @@ pub struct TextStyle {
     pub font: Font,
     pub color: Rgba,
     pub highlight: Option<Rgba>,
+    /// A box drawn around the text (Word's `w:bdr`).
+    pub frame: Option<Box<BorderLine>>,
     /// Word's underline name (`single`, `double`, `wave`…), if underlined.
     pub underline: Option<String>,
     pub strike: Option<Strike>,
@@ -47,6 +50,7 @@ impl TextStyle {
             },
             color: props.color.as_ref().map(color).unwrap_or(Rgba { rgb: Rgb::BLACK, alpha: 1.0 }),
             highlight: props.highlight.as_ref().map(color),
+            frame: None,
             underline: props.underline.clone().filter(|u| u != "none"),
             strike: props.strike.filter(|s| *s != Strike::None),
             baseline: props.baseline,
