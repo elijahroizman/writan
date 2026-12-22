@@ -331,7 +331,7 @@ impl SheetsView {
             }
         }
         let after = self.sheets()[sheet].clone();
-        steps.push(CStep::Sheet { sheet, before: Box::new(before), after: Box::new(after), shift: None });
+        steps.push(CStep::Sheet { sheet, before: Box::new(before), after: Box::new(after), shift: None, moved: Some(Vec::new()) });
         self.changed(Some(sheet));
         self.record(steps, sel);
         Ok(name)
@@ -360,7 +360,7 @@ impl SheetsView {
             return Err("That table is gone".into());
         }
         let (old, new) = (old.to_string(), new.to_string());
-        self.change_book_with_steps(|v| {
+        self.change_book_with_steps(Vec::new(), |v| {
             let rewrite = |f: &str| crate::formula::rename_table(f, &old, &new);
             for s in v.sheets_mut() {
                 for row in &mut s.rows {

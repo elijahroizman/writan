@@ -25,9 +25,6 @@ use super::{CStep, SheetsView, Shift};
 /// A sheet, told apart from the others however it's renamed or moved.
 type Id = usize;
 
-/// The rows and columns an agent put in or took out, by sheet.
-type Shifts = HashMap<usize, Vec<Shift>>;
-
 /// The whole workbook has to stay as it is.
 struct Stays;
 
@@ -114,7 +111,7 @@ impl Shift {
     }
 }
 
-fn same_origin(a: &Origin, b: &Origin) -> bool {
+pub(super) fn same_origin(a: &Origin, b: &Origin) -> bool {
     a.id() == b.id() || a.get().map(Element::to_xml_string) == b.get().map(Element::to_xml_string)
 }
 
@@ -231,7 +228,7 @@ fn different_rows(a: &Sheet, b: &Sheet) -> Vec<(u32, Option<Origin>, Option<Orig
         .collect()
 }
 
-fn same_charts(a: &[Chart], b: &[Chart]) -> bool {
+pub(super) fn same_charts(a: &[Chart], b: &[Chart]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
 }
 
@@ -314,6 +311,8 @@ struct Walk {
     shifts: HashMap<Id, Vec<Shift>>,
     /// Sheets the agent's changes replaced whole, in a way that can't be told.
     replaced: BTreeSet<Id>,
+    /// The agent's changes moved rows or columns in a way that isn't in `shifts`.
+    unclear: bool,
     /// Which chart is which, now and without the agent's changes.
     charts: HashMap<Id, (Vec<usize>, Vec<usize>)>,
     chart: usize,
@@ -716,7 +715,7 @@ impl Walk {
                     self.parts.insert(name.clone());
                 }
                 CStep::Part { name, before, after } => self.part(name, before, after)?,
-                CStep::Book { before, after, shift } => match shift {
+                CStep::Book { before, after, shift, moved } => match shift {
                     Some(s) => {
                         let id = id(self, s.sheet)?;
                         if self.adopted.contains(&id) {
@@ -730,6 +729,7 @@ impl Walk {
                         }
                     }
                     None if agent => {
+                        self.unclear |= moved.as_ref().is_none_or(|lines| !lines.is_empty());
                         let was = std::mem::take(&mut self.now);
                         for s in after {
                             let old = before.iter().position(|b| if b.part.is_some() { b.part == s.part } else { b.name == s.name });
@@ -756,7 +756,7 @@ impl Walk {
                         }
                     }
                 },
-                CStep::Sheet { sheet, before, after, shift } => {
+                CStep::Sheet { sheet, before, after, shift, moved } => {
                     let id = id(self, *sheet)?;
                     match shift {
                         _ if self.adopted.contains(&id) => {}
@@ -765,6 +765,7 @@ impl Walk {
                             self.shift(id, *s);
                         }
                         None if agent => {
+                            self.unclear |= moved.as_ref().is_none_or(|lines| !lines.is_empty());
                             self.replaced.insert(id);
                         }
                         None => {
@@ -1016,7 +1017,9 @@ impl Walk {
     fn back_sheet(&self, id: Id, sheet: usize, a: &Sheet, b: &Sheet, out: &mut Vec<CStep>) {
         if !self.shifts(id).is_empty() || self.replaced.contains(&id) {
             if !same_sheet(a, b) {
-                out.push(CStep::Sheet { sheet, before: Box::new(a.clone()), after: Box::new(b.clone()), shift: None });
+                let shifts: Vec<Shift> = self.shifts(id).iter().map(|s| Shift { sheet, ..*s }).collect();
+                let moved = (!self.unclear).then(|| super::collab::lines_back(&shifts));
+                out.push(CStep::Sheet { sheet, before: Box::new(a.clone()), after: Box::new(b.clone()), shift: None, moved });
             }
             return;
         }
@@ -1053,7 +1056,7 @@ impl Walk {
         let without = self.without.sheets();
         match self.back_list(live) {
             // Names that would clash on the way: the whole list at once.
-            None => out.push(CStep::Book { before: live.sheets().to_vec(), after: without.to_vec(), shift: None }),
+            None => out.push(CStep::Book { before: live.sheets().to_vec(), after: without.to_vec(), shift: None, moved: None }),
             Some(steps) => {
                 // Shown first, and hidden once the rest is back, so there's always one showing.
                 let without_of = |id: &Id| self.at(*id).map(|at| &without[at]);
@@ -1115,18 +1118,9 @@ impl SheetsView {
     /// someone else changed the same thing after.
     pub fn collab_undo(&mut self, clients: &str, from: u64, dry: bool) -> Undone {
         let trail = collab::trail_since(self, clients, from);
-        let (steps, kept, shifts) = self.without(&trail).unwrap_or_default();
+        let (steps, kept) = self.without(&trail).unwrap_or_default();
         let changed = steps.len();
         if changed > 0 && !dry {
-            // For where what's typed next goes, if this undo is dropped.
-            for step in &steps {
-                if let CStep::Sheet { sheet, before, after, .. } = step {
-                    if let Some(shifts) = shifts.get(sheet) {
-                        self.undone.truncate(7);
-                        self.undone.insert(0, (self.undone_key(after, before), shifts.clone()));
-                    }
-                }
-            }
             let undoes = Undoes { clients: clients.to_string(), from };
             self.pending_cut = None;
             collab::undoing(self, Some(undoes.clone()), |v| {
@@ -1146,9 +1140,8 @@ impl SheetsView {
     }
 
     /// The steps from the workbook as it is to what it would be without the agent's changes in
-    /// `trail`, how much stays, and the agent's shifts it takes back, by sheet. `None` if the
-    /// workbook isn't where the changes left it.
-    fn without(&self, trail: &[(bool, Arc<Vec<CStep>>)]) -> Option<(Vec<CStep>, usize, Shifts)> {
+    /// `trail`, and how much stays. `None` if the workbook isn't where the changes left it.
+    fn without(&self, trail: &[(bool, Arc<Vec<CStep>>)]) -> Option<(Vec<CStep>, usize)> {
         if trail.is_empty() {
             return None;
         }
@@ -1176,6 +1169,7 @@ impl SheetsView {
                 without,
                 shifts: HashMap::new(),
                 replaced: BTreeSet::new(),
+                unclear: false,
                 charts: HashMap::new(),
                 chart: 0,
                 adopted: std::mem::take(&mut adopted),
@@ -1193,18 +1187,16 @@ impl SheetsView {
                 }
             });
             if done.is_err() {
-                return Some((Vec::new(), 1, HashMap::new()));
+                return Some((Vec::new(), 1));
             }
             if walk.adopt.is_subset(&walk.adopted) {
                 match walk.losing(self, trail) {
                     Ok(sheets) => walk.adopt.extend(sheets),
-                    Err(Stays) => return Some((Vec::new(), 1, HashMap::new())),
+                    Err(Stays) => return Some((Vec::new(), 1)),
                 }
             }
             if walk.adopt.is_subset(&walk.adopted) {
-                let moved = walk.ids.iter().enumerate().filter(|(_, id)| !walk.replaced.contains(id));
-                let shifts = moved.filter_map(|(i, id)| Some((i, walk.shifts.get(id)?.clone()))).collect();
-                return Some((walk.back(self), walk.kept + walk.adopted.len(), shifts));
+                return Some((walk.back(self), walk.kept + walk.adopted.len()));
             }
             adopted = std::mem::take(&mut walk.adopted);
             adopted.append(&mut walk.adopt);

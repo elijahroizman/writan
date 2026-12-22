@@ -8,9 +8,9 @@ import { Button } from '../components/ui'
 import { stripExtension } from '../lib/kinds'
 import { useWorkspace } from '../state/workspace'
 import { dismissLost, restoreLost, useLost } from './session'
-import { lostDetail, useUndoLeft } from './state'
+import { forgetKept, lostDetail, short, useKept, useUndoLeft } from './state'
 
-/** The notes for every shared tab's lost changes, or one tab's. */
+/** The notes for every shared tab's lost changes and what was typed in deleted cells, or one tab's. */
 export function LostNotes({ tabId }: { tabId?: string }) {
   const all = useLost()
   const tabs = useWorkspace((s) => s.tabs)
@@ -21,6 +21,7 @@ export function LostNotes({ tabId }: { tabId?: string }) {
   }
   return (
     <>
+      <KeptNotes tabId={tabId} />
       {entries.flatMap(([id, list]) =>
         list.map((l) => {
           const title = tabId ? null : titleOf(id)
@@ -60,6 +61,42 @@ export function LostNotes({ tabId }: { tabId?: string }) {
   )
 }
 
+/** What was typed in cells someone deleted before it went in, to copy. */
+function KeptNotes({ tabId }: { tabId?: string }) {
+  const all = useKept()
+  return (
+    <>
+      {Object.entries(all)
+        .filter(([id]) => !tabId || id === tabId)
+        .flatMap(([id, list]) =>
+          list.map((k) => (
+            <div key={k.id} className="arrival lost-change" role="alert">
+              <span className="arrival-text">
+                <span className="arrival-who">
+                  <strong>Your cell was deleted</strong>
+                </span>
+                <span className="lost-detail">{`Someone deleted the cell you were typing in. You typed “${short(k.text)}”.`}</span>
+              </span>
+              <span className="join-request-actions">
+                <Button onClick={() => forgetKept(id, k.id)}>Dismiss</Button>
+                <Button
+                  variant="primary"
+                  title="Copy the text you typed"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(k.text).catch(() => {})
+                    forgetKept(id, k.id)
+                  }}
+                >
+                  Copy text
+                </Button>
+              </span>
+            </div>
+          )),
+        )}
+    </>
+  )
+}
+
 /** Says so when undo or redo leaves a change as it is, since someone else changed the same thing
  * after, in every tab or one. */
 export function UndoNotes({ tabId }: { tabId?: string }) {
@@ -86,7 +123,8 @@ export function UndoNotes({ tabId }: { tabId?: string }) {
 export function LostChanges({ tabId }: { tabId: string }) {
   const has = useLost((s) => (s[tabId]?.length ?? 0) > 0)
   const undoLeft = useUndoLeft((s) => !!s[tabId])
-  if (!has && !undoLeft) return null
+  const kept = useKept((s) => !!s[tabId])
+  if (!has && !undoLeft && !kept) return null
   return (
     <div className="arrivals">
       <LostNotes tabId={tabId} />
