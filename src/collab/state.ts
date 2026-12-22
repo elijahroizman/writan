@@ -120,6 +120,9 @@ export interface Share {
   internetError?: string | null
   /** For the host: shared with this computer's AI agents only, with no code yet (`openToAgents`). */
   private?: boolean
+  /** For the host: why the session isn't kept in a file any more, so that it can't go on after
+   * Writan quits. Nothing shows it yet, since none can (docs/internals/collaboration-todo.md). */
+  unkept?: 'full' | 'slow' | 'big' | 'failed'
 }
 
 /** Shared tabs, by tab id. */
@@ -214,8 +217,14 @@ collabHooks.hosting = (tabId) => {
   return share?.role === 'host' && !share.private && (share.status === 'live' || share.status === 'connecting')
 }
 
+/** For tabs that are about to stop sharing: whose last changes each waits for, once that has taken
+ * long enough to show (Collecting.tsx). Nobody's: its own are on their way to the others. */
+export const useCollecting = create<Record<string, { title: string; names: string[] }>>(() => ({}))
+
 /** Runtime hooks wired by session.ts once sharing is actually loaded. */
 export const collabRuntime = {
+  /** Stops waiting for them, in every tab. */
+  skipCollecting: () => {},
   attach: (_tabId: string, _engine: CollabEngine): (() => void) => () => {},
 }
 
