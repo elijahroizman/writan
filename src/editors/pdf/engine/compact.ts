@@ -37,28 +37,28 @@ const startsWith = (b: Uint8Array, at: number, s: string) => {
 /**
  * Read an object's value from `i` up to its stream's data or `to`, calling `onRef` with each
  * reference's number and where it's written, and `onName` with where each name is and how many
- * dictionaries it's in. Returns where the word "stream" is, or 0.
+ * dictionaries and arrays it's in. Returns where the word "stream" is, or 0.
  */
 function scan(b: Uint8Array, i: number, to: number, onRef: (num: number, at: number, end: number) => void, onName?: (at: number, end: number, depth: number) => void): number {
   // The last two numbers read, and where they start.
   let n1 = -1, at1 = 0, n2 = -1, at2 = 0
-  let dicts = 0
+  let depth = 0
   while (i < to) {
     const c = b[i]
     if (c === 0x28) {
-      for (let depth = 0; i < to; i++) {
+      for (let nest = 0; i < to; i++) {
         if (b[i] === 0x5c) i++
-        else if (b[i] === 0x28) depth++
-        else if (b[i] === 0x29 && --depth === 0) break
+        else if (b[i] === 0x28) nest++
+        else if (b[i] === 0x29 && --nest === 0) break
       }
       i++
       n2 = -1
     } else if (c === 0x3c && b[i + 1] === 0x3c) {
-      dicts++
+      depth++
       i += 2
       n2 = -1
     } else if (c === 0x3e && b[i + 1] === 0x3e) {
-      dicts--
+      depth--
       i += 2
       n2 = -1
     } else if (c === 0x3c) {
@@ -79,10 +79,12 @@ function scan(b: Uint8Array, i: number, to: number, onRef: (num: number, at: num
         continue
       }
       if (c === 0x52 && i === at + 1 && n1 >= 0 && n2 >= 0) onRef(n1, at1, at)
-      else if (c === 0x2f) onName?.(at, i, dicts)
+      else if (c === 0x2f) onName?.(at, i, depth)
       else if (c === 0x73 && startsWith(b, at, 'stream')) return at
       n1 = n2 = -1
     } else {
+      if (c === 0x5b) depth++
+      else if (c === 0x5d) depth--
       if (c > 0x20) n2 = -1
       i++
     }
@@ -273,12 +275,14 @@ export function compact(b: Uint8Array, plain?: (bytes: Uint8Array) => Uint8Array
   const endOf = (k: number) => (k + 1 < order.length ? starts[order[k + 1]] : f.xrefAt)
   // Point references at the copy that stays. Its number is never longer, so it fits.
   if (to.size) {
-    for (let k = 0; k < order.length; k++) {
-      if (!live[order[k]]) continue
-      scan(b, starts[order[k]] + `${order[k]} 0 obj`.length, endOf(k), (num, at, end) => {
+    const point = (bytes: Uint8Array, from: number, end: number) =>
+      scan(bytes, from, end, (num, at, end) => {
         const kept = to.get(num)
-        if (kept !== undefined) b.set(ascii(`${kept} 0`.padEnd(end - at)), at)
+        if (kept !== undefined) bytes.set(ascii(`${kept} 0`.padEnd(end - at)), at)
       })
+    point(f.trailer, 'trailer'.length, f.trailer.length)
+    for (let k = 0; k < order.length; k++) {
+      if (live[order[k]]) point(b, starts[order[k]] + `${order[k]} 0 obj`.length, endOf(k))
     }
   }
   let length = starts[order[0]]

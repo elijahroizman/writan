@@ -18,7 +18,7 @@ The Form section counts fillable fields: text, check box, radio button, combo an
 
 ## What a saved PDF leaves out
 
-PDFium writes a picture again for each stamp that shows it, and keeps objects nothing uses any more, such as drawings an edit replaced and what a deleted page drew. `compact` (`src/editors/pdf/engine/compact.ts`) takes both out of each saved, extracted and flattened file, in the same buffer. Pictures count as the same only when their bytes, settings and masks all match. In an encrypted file they're compared in a decrypted copy, made only when two pictures have the same size and settings. A file PDFium didn't lay out as expected is saved as PDFium wrote it, and so is one with a certificate signature whose byte range still fits. An unchanged document never gets this far: the editor saves its original bytes. `tests/properties/pdf-compact.test.mjs` checks this.
+PDFium writes a picture again for each stamp that shows it, and keeps objects nothing uses any more, such as drawings an edit replaced and what a deleted page drew. `compact` (`src/editors/pdf/engine/compact.ts`) takes both out of each saved, extracted and flattened file, in the same buffer. Pictures count as the same only when their bytes, settings and masks all match. In an encrypted file they're compared in a decrypted copy, made only when pictures or pages were added since it was opened and two pictures have the same size and settings. A file PDFium didn't lay out as expected is saved as PDFium wrote it, and so is one with a certificate signature whose byte range still fits. An unchanged document never gets this far: the editor saves its original bytes. `tests/properties/pdf-compact.test.mjs` checks this.
 
 ## PDF crash recovery
 

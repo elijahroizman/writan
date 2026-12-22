@@ -122,9 +122,17 @@ test('pictures that share a mask with one copy and not another all lead to the c
   assert.deepEqual(pageImages(after), pageImages(before))
 })
 
+test('the trailer leads to the copy that stays', () => {
+  const file = Buffer.from(pictures()).toString('latin1').replace('/Root 1 0 R', '/Root 1 0 R /Own 7 0 R')
+  const before = save(load(Uint8Array.from(file, (c) => c.charCodeAt(0))))
+  const own = (bytes) => /trailer[^]*\/Own (\d+) +0 R/.exec(latin1(bytes))?.[1]
+  assert.equal(own(before), '7')
+  assert.equal(own(trim(before)), '6')
+})
+
 test('drawings that aren’t pictures are left alone', () => {
-  // Each names a resource /Image.
-  const form = stream('/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /XObject << /Image 9 0 R >> >>', '/Image Do')
+  // Each names a resource /Image, and has the words /Subtype /Image in an array.
+  const form = stream('/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /XObject << /Image 9 0 R >> >> /Custom [/Subtype /Image]', '/Image Do')
   const before = save(load(pictures('/Forms [15 0 R 16 0 R]', [form, form])))
   assert.equal(count(trim(before), /\/Subtype\/Form/g), 2)
 })

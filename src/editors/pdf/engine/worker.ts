@@ -1850,6 +1850,7 @@ function printable(annot: PdfAnnotationObject): PdfAnnotationObject {
 async function createAnnotation(key: number, annot: PdfAnnotationObject, image: ArrayBuffer | null) {
   const p = page(key)
   forgetPage(key)
+  if (image) picturesAdded = true
   const id = await task(engine.createPageAnnotation(doc!, p, printable(clean(annot, p.index)), (image ? { data: image } : undefined) as never))
   if (annot.type === PdfAnnotationSubtype.FREETEXT && ((p.rotation % 4) + 4) % 4 !== 0) {
     rotateFreeTextAppearance(p, annot, id as string)
@@ -1950,6 +1951,7 @@ async function restoreAnnotation(token: number) {
   removedAnnots.delete(token)
   forgetPage(saved.page)
   const p = page(saved.page)
+  if (saved.appearance) picturesAdded = true
   return task(engine.createPageAnnotation(doc!, p, printable(clean(saved.annot, p.index)), (saved.appearance ? { appearance: saved.appearance } : undefined) as never))
 }
 
@@ -2215,6 +2217,7 @@ function move(key: number, to: number) {
 function duplicate(key: number) {
   const index = indexOf(key)
   const docPtr = ctx().docPtr
+  picturesAdded = true
   if (!withIndices([index], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, docPtr, ptr, 1, index + 1))) throw new Error('Couldn’t duplicate the page')
   return readPages()
 }
@@ -2320,6 +2323,8 @@ function decrypted(bytes: Uint8Array): Uint8Array {
 
 /** Whether pages inserted into the open document brought form fields: each save adds the ones still on its pages to its form (joinFields). */
 let joinOnSave = false
+/** Whether pictures or pages were added to the open document, so a picture may be in it twice. */
+let picturesAdded = false
 
 /**
  * Copy pages (all, or `indices`) of the PDF in `bytes` into `destPtr` at `at`; returns how many.
@@ -2327,6 +2332,7 @@ let joinOnSave = false
  * `destPtr`, which is the open document, under names it doesn't use yet.
  */
 function importPages(destPtr: number, bytes: Uint8Array, password: string, at: number, { indices, saved = false, join = false }: { indices?: number[]; saved?: boolean; join?: boolean } = {}) {
+  if (join) picturesAdded = true
   let src = openSource(bytes, password)
   try {
     const all = mod.FPDF_GetPageCount(src.docPtr)
@@ -2407,6 +2413,7 @@ function restorePages(token: number) {
   if (!saved) throw new Error('Nothing to restore')
   deletedPages.delete(token)
   const docPtr = ctx().docPtr
+  picturesAdded = true
   // Ascending order, so each page lands where it was.
   saved.at.forEach((at, i) => withIndices([saved.trashIndices[i]], (ptr) => mod.FPDF_ImportPagesByIndex(docPtr, trashDoc, ptr, 1, at)))
   return readPages()
@@ -2448,6 +2455,7 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   setPages(opened.pages)
   hasForms = mod.FPDF_GetFormType(ctx().docPtr) !== 0
   joinOnSave = false
+  picturesAdded = false
   const pages = opened.pages.map(info)
   const meta: DocMeta = {}
   try {
@@ -2474,7 +2482,8 @@ function save(): ArrayBuffer {
 
 /** The bytes of a file PDFium saved, without what nothing in it uses. They're changed in place. */
 function trimmed(bytes: Uint8Array): ArrayBuffer {
-  const length = compact(bytes, decrypted)
+  // Comparing an encrypted file's pictures takes a decrypted copy, so only when there may be repeats.
+  const length = compact(bytes, picturesAdded ? decrypted : undefined)
   const buffer = bytes.buffer as ArrayBuffer & { transfer?: (length: number) => ArrayBuffer }
   if (length === buffer.byteLength) return buffer
   // Shrinks the buffer without a second copy, where the browser can.
