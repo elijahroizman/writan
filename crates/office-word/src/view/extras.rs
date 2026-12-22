@@ -18,6 +18,8 @@ pub struct ParaExtras {
     pub page_break_before: Option<bool>,
     pub widow_control: Option<bool>,
     pub contextual_spacing: Option<bool>,
+    /// Lines sit on the section's line grid, if it has one.
+    pub snap_to_grid: Option<bool>,
     /// Tab stops set (positive) and cleared (`clear`).
     pub tabs: Vec<(f64, TabKind, bool)>,
 }
@@ -49,6 +51,7 @@ impl ParaExtras {
             page_break_before: flag("pageBreakBefore"),
             widow_control: flag("widowControl"),
             contextual_spacing: flag("contextualSpacing"),
+            snap_to_grid: flag("snapToGrid"),
             tabs,
         }
     }
@@ -58,7 +61,7 @@ impl ParaExtras {
         macro_rules! take {
             ($($f:ident),*) => { $( if over.$f.is_some() { self.$f = over.$f; } )* };
         }
-        take!(keep_next, keep_lines, page_break_before, widow_control, contextual_spacing);
+        take!(keep_next, keep_lines, page_break_before, widow_control, contextual_spacing, snap_to_grid);
         for (pos, kind, clear) in &over.tabs {
             self.tabs.retain(|(p, _, _)| (p - pos).abs() > 0.5);
             if !clear {
@@ -278,6 +281,8 @@ pub struct Extras {
     pub adds_spacing: bool,
     /// Even pages have headers and footers of their own (`w:evenAndOddHeaders`).
     pub even_headers: bool,
+    /// Lines in tables sit on the line grid too (`w:adjustLineHeightInTable`).
+    pub grid_in_tables: bool,
     /// The notes' numbers, in the order the text references them (notes.rs).
     pub note_numbers: super::notes::NoteNumbers,
     /// The document's number formats for footnote and endnote marks (`w:numFmt`), when set.
@@ -311,6 +316,7 @@ impl Extras {
             }
             out.adds_spacing = s.root.child(ns::W, "compat").and_then(|c| toggle(c, "doNotUseHTMLParagraphAutoSpacing")).unwrap_or(false);
             out.even_headers = toggle(&s.root, "evenAndOddHeaders").unwrap_or(false);
+            out.grid_in_tables = s.root.child(ns::W, "compat").and_then(|c| toggle(c, "adjustLineHeightInTable")).unwrap_or(false);
             let format = |pr: &str| s.root.path(ns::W, &[pr, "numFmt"]).and_then(val).map(str::to_string);
             out.footnote_format = format("footnotePr");
             out.endnote_format = format("endnotePr");

@@ -1057,6 +1057,7 @@ impl WordView {
                 label_prefix: &[],
                 fields: None,
                 note: None,
+                grid: section.line_pitch.map(emu_px),
                 specs: &mut self.specs,
             };
             let flow = match old_flows.get_mut(i).and_then(Option::take) {
@@ -1406,6 +1407,7 @@ impl WordView {
             label_prefix: &[],
             fields: Some(PageFields { page: 1, pages: 1 }),
             note: None,
+            grid: None,
             specs,
         };
         let flow = flow::layout(&mut ctx, cache, &mut r, blocks, &[], width);
@@ -1434,8 +1436,17 @@ impl WordView {
         let dynamic = blocks_have_page_fields(blocks);
         let labels = HashMap::new();
         let mut ctx = Ctx { host, measure, styles };
-        let mut r =
-            WordResolver { doc, extras, story: blocks, labels: &labels, label_prefix: &[], fields: Some(fields), note: None, specs };
+        let mut r = WordResolver {
+            doc,
+            extras,
+            story: blocks,
+            labels: &labels,
+            label_prefix: &[],
+            fields: Some(fields),
+            note: None,
+            grid: None,
+            specs,
+        };
         let flow = std::sync::Arc::new(flow::layout(&mut ctx, cache, &mut r, blocks, &[], width));
         if !dynamic {
             self.story_cache.insert_header(key, flow.height, Some(flow.clone()));
@@ -1468,6 +1479,7 @@ impl WordView {
             label_prefix: &[],
             fields: None,
             note: Some((&n.id, n.kind)),
+            grid: None,
             specs,
         };
         let flow = flow::layout(&mut ctx, cache, &mut r, blocks, &[], width);
