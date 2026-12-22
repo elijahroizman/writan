@@ -242,7 +242,7 @@ test('a list option that was unpicked is replayed as unpicked', async () => {
   const engine = {
     call: async (method, args) => {
       if (method === 'annotations') return [{ id: 'list', type: 20, box: rect, field: { name: 'Topics' }, raw: { id: 'list', type: 20 } }]
-      calls.push([method, args[2]])
+      if (method === 'setField') calls.push([method, args[2]])
     },
   }
   const op = (value) => JSON.stringify({ v: PDF_WAL_VERSION, ops: [{ t: 'setField', page: 0, target: { id: 'list', type: 20, rect, fieldName: 'Topics' }, value }] })
