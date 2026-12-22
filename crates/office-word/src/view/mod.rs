@@ -1462,7 +1462,7 @@ impl WordView {
             story: blocks,
             labels: &labels,
             label_prefix: &[],
-            fields: Some(PageFields { page: 1, pages: 1, section_pages: 1, format: "decimal", styles: &[] }),
+            fields: Some(PageFields { page: 1, pages: 1, section_pages: 1, format: "decimal", chapter: "", styles: &[] }),
             note: None,
             grid: None,
             specs,
@@ -1503,11 +1503,13 @@ impl WordView {
             }
         }
         let style_refs = self.style_refs(story, page);
+        let chapter = self.chapter(page).unwrap_or_default();
         let fields = PageFields {
             page: number,
             pages: self.pages.len() as u32,
             section_pages: self.pages.iter().filter(|p| p.section == section).count() as u32,
             format,
+            chapter: &chapter,
             styles: &style_refs,
         };
         let WordView { doc, extras, measure, styles, cache, specs, .. } = self;
