@@ -1,7 +1,7 @@
 // Everyday writing in Word documents, driven through the real controls: typing after choosing a
 // style, page breaks, going to a heading from the Outline, printed headers, the font that new
-// tables and headers start in, indents and spacing, footnotes, and updating
-// cross-references.
+// tables and headers start in, indents and spacing, footnotes, updating
+// cross-references, and tables of contents.
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
@@ -196,6 +196,38 @@ try {
   await run({ cmd: 'deleteBlocks', container: [], from: 1, to: 1 })
   said = await updateFields()
   check('a reference to a clause that’s gone is pointed out and keeps its text', /See clause\s*2/.test(await pageText()) && said.includes('1 cross-reference points to something that isn’t in the document any more') && (await state()).hasSelection, `${said} | ${await pageText()}`)
+
+  // A table of contents: put in from the inspector, followed to a heading, updated by
+  // right-clicking and with the rest of the fields, and taken out.
+  await newDocument()
+  for (const [i, title] of ['Scope', 'Prices'].entries()) {
+    if (i) await act('Page break').click()
+    await run({ cmd: 'style', id: 'Heading1' })
+    await page.keyboard.type(title)
+  }
+  await run({ cmd: 'select', anchor: [[0], 0], focus: [[0], 0] })
+  await act('Contents').click()
+  check('the table lists the headings with their pages', /Contents\s*Scope[\s.]*1\s*Prices[\s.]*2/.test(await pageText()), await pageText())
+  const entry = page.locator('.view[data-active="true"] .ln[data-link^="#_Toc"]').filter({ hasText: 'Prices' })
+  await entry.click({ modifiers: ['ControlOrMeta'] })
+  check('⌘-click on an entry goes to its heading', (await state()).page.current === 2 && (await state()).style === 'Heading1', JSON.stringify((await state()).page))
+  await page.keyboard.type('New ')
+  await run({ cmd: 'move', to: 'docStart', extend: false })
+  check('the table waits to be updated', !/New Prices/.test(await pageText()), await pageText())
+  const choose = async (item) => {
+    await entry.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: item, exact: true }).click()
+  }
+  await choose('Update page numbers only')
+  check('updating only page numbers leaves the entries', !/New Prices/.test(await pageText()), await pageText())
+  await choose('Update table')
+  check('updating the table lists the heading as it is now', /New Prices[\s.]*2/.test(await pageText()), await pageText())
+  said = await updateFields()
+  check('Update fields says it updated the table', said.includes('Updated 1 table of contents or figures.'), said)
+  xml = await savedXml()
+  check('it’s saved as Word’s own table of contents', xml.includes('<w:docPartGallery w:val="Table of Contents"/>') && xml.includes(' TOC \\o "1-3" \\h \\z \\u ') && /w:anchor="_Toc\d+"/.test(xml), xml.slice(0, 3000))
+  await choose('Remove table')
+  check('removing it leaves the document’s text', !/Contents/.test(await pageText()) && /Scope/.test(await pageText()), await pageText())
 } finally {
   await done(browser, logs)
 }
