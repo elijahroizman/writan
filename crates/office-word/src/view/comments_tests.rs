@@ -578,7 +578,9 @@ fn a_comment_in_a_text_box_or_a_content_control_keeps_its_markers_there() {
         room.agree();
         let xml = part(&room.v(0).save().unwrap(), "word/document.xml");
         assert_eq!((count(&xml, "0"), count(&xml, "1")), ([1, 1, 1], [1, 1, 1]), "{xml}");
-        assert!(xml.contains(RANGE), "{xml}");
+        // The answer's are beside them.
+        assert!(xml.contains(&answered(RANGE)), "{xml}");
+        assert!(!part(&room.v(0).save().unwrap(), "word/document.xml").contains("\"+"));
     }
 }
 
@@ -710,6 +712,119 @@ fn a_new_comment_never_has_an_old_ones_id() {
     let new = post(&mut again, 0, "fox", "Ada", "New");
     assert_eq!((old.as_str(), new.as_str()), ("c0-1", "c0-3"));
     assert_eq!(said(&again.comments().unwrap()), ["Hm", "Hm?", "New"]);
+}
+
+/// `RANGE` with an answer to it, comment 1.
+fn answered(range: &str) -> String {
+    ["Start", "End"].iter().fold(range.to_string(), |s, end| {
+        s.replace(
+            &format!(r#"<w:commentRange{end} w:id="0"/>"#),
+            &format!(r#"<w:commentRange{end} w:id="0"/><w:commentRange{end} w:id="1"/>"#),
+        )
+    })
+}
+
+#[test]
+fn an_answer_to_a_comment_in_a_footnote_goes_there() {
+    let mut host = office_engine::measure::FixedMeasurer::default();
+    let mut v = WordView::open(&commented()).unwrap();
+    caret(&mut v, 0, 0);
+    assert!(v.insert_note(&mut host, crate::NoteKind::Footnote));
+    v.insert_text("noted");
+    let mut pkg = office_core::opc::Package::read(&v.save().unwrap()).unwrap();
+    // The comment is on the note's text instead.
+    let body = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
+    let mut body = office_core::xml::parse_element(&body).unwrap();
+    unmark(&mut body, &|id| id == "0");
+    pkg.replace("word/document.xml", body.to_xml_string().into_bytes()).unwrap();
+    let notes = String::from_utf8(pkg.part("word/footnotes.xml").unwrap().to_vec()).unwrap();
+    let end = notes.rfind("</w:p>").unwrap();
+    let marks = format!(r#"{RANGE}<w:r><w:commentReference w:id="0"/></w:r>"#);
+    pkg.replace("word/footnotes.xml", format!("{}{marks}{}", &notes[..end], &notes[end..]).into_bytes()).unwrap();
+
+    let mut room = Room::open(pkg.to_bytes().unwrap(), 2);
+    reply(room.v(1), "0", "Bo", "Yes");
+    room.sync();
+    room.agree();
+    for _ in 0..2 {
+        let saved = room.v(0).save().unwrap();
+        let (body, notes) = (part(&saved, "word/document.xml"), part(&saved, "word/footnotes.xml"));
+        assert_eq!((count(&body, "0"), count(&body, "1")), ([0; 3], [0; 3]), "{body}");
+        assert_eq!((count(&notes, "0"), count(&notes, "1")), ([1; 3], [1; 3]), "{notes}");
+        assert!(notes.contains(&answered(RANGE)), "{notes}");
+    }
+}
+
+#[test]
+fn markers_between_paragraphs_arent_left_behind() {
+    let (start, end) = (r#"<w:commentRangeStart w:id="0"/>"#, r#"<w:commentRangeEnd w:id="0"/>"#);
+    let body = format!(
+        r#"<w:p><w:r><w:t>Before</w:t></w:r></w:p>{start}<w:p><w:r><w:t>The commented one</w:t></w:r></w:p>{end}<w:p><w:r><w:commentReference w:id="0"/></w:r><w:r><w:t>After</w:t></w:r></w:p>"#
+    );
+    let mut room = Room::open(with_body(&body), 2);
+    assert_eq!(on(&room.agree(), "0").0, "The commented one");
+    let blocks = room.v(0).blocks(StoryId::Body).to_vec();
+    // An answer, then its text goes elsewhere.
+    reply(room.v(1), "0", "Bo", "Yes");
+    room.sync();
+    let xml = part(&room.v(0).save().unwrap(), "word/document.xml");
+    assert_eq!((count(&xml, "0"), count(&xml, "1")), ([1; 3], [1; 3]), "{xml}");
+    assert_eq!(room.v(0).blocks(StoryId::Body), blocks, "saving leaves the document as it was");
+    select(room.v(1), (2, 0), (2, 17));
+    let (text, rich) = room.v(1).cut();
+    caret(room.v(1), 0, 0);
+    room.v(1).paste(&text, Some(&rich));
+    room.sync();
+    assert_eq!(on(&room.agree(), "0").0, "The commented one");
+    let xml = part(&room.v(0).save().unwrap(), "word/document.xml");
+    assert_eq!((count(&xml, "0"), count(&xml, "1")), ([1; 3], [1; 3]), "{xml}");
+}
+
+#[test]
+fn a_comment_stays_out_of_a_new_paragraph_that_repeats_its_text() {
+    for first in [0, 1] {
+        for old_split in [false, true] {
+            // One it was split off long ago counts for no more than any other.
+            let mut room = Room::new(&["Budget: 10 Reference: 10", "End"], 2);
+            caret(room.v(0), 0, 11);
+            if old_split {
+                room.v(0).enter();
+            } else {
+                select(room.v(0), (0, 10), (0, 24));
+                room.v(0).backspace(false);
+            }
+            room.sync();
+            let id = post(room.v(0), 0, "10", "Ada", "Hm");
+            let v = room.v(1);
+            if !old_split {
+                v.insert_paragraphs(&[], 1, &[0], &[("Reference: 10".to_string(), None)]).unwrap();
+            }
+            select(v, (0, 8), (0, 10));
+            v.insert_text("20");
+            room.send(first);
+            room.send(1 - first);
+            room.sync();
+            let all = room.agree();
+            assert!(on(&all, &id).2.starts_with("[[[0],"), "relay order {first}, split {old_split}: {all}");
+        }
+    }
+}
+
+#[test]
+fn a_comment_on_a_deleted_paragraph_doesnt_go_to_one_split_off_it_before() {
+    for first in [0, 1] {
+        let mut room = Room::new(&["Intro", "One plan and another", "End"], 2);
+        caret(room.v(0), 1, 9);
+        room.v(0).enter();
+        room.sync();
+        let id = post(room.v(0), 1, "One plan", "Ada", "Hm");
+        room.v(1).delete_blocks(&[], 1, 1).unwrap();
+        room.send(first);
+        room.send(1 - first);
+        room.sync();
+        let all = room.agree();
+        assert_eq!((on(&all, &id).0, on(&all, &id).1), ("One plan", true), "relay order {first}");
+    }
 }
 
 /// Three copies typing, splitting, joining, deleting, pasting, undoing and commenting at random,
