@@ -121,6 +121,8 @@ pub enum PaintItemInput {
         sw: Option<f64>,
         dash: Option<String>,
         alpha: Option<f64>,
+        /// Show what's inside `path` over and over instead, in squares this big.
+        tile: Option<f64>,
         items: Vec<PaintItemInput>,
     },
 }

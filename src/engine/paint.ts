@@ -36,6 +36,8 @@ export interface LayerLook {
   /** They show only on a line this wide along `path` instead. */
   sw?: number
   dash?: string
+  /** They show inside `path` over and over instead, in squares this big. */
+  tile?: number
   /** It's (part of) a line, not a shape's fill. */
   line?: boolean
   /** How solid they are together. */
@@ -237,6 +239,10 @@ function layerCss(it: Extract<PaintItem, { t: 'group' }>): string {
   }
   if (!it.path) return css
   const d = esc(it.path)
+  if (it.tile) {
+    const size = n(it.tile)
+    return `${css};-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22${size}%22 height=%22${size}%22%3E%3Cpath d=%22${d}%22/%3E%3C/svg%3E') 0 0/${size}px ${size}px`
+  }
   if (it.soft) {
     // The outline drawn in by half of that far, then blurred out to it.
     return css + mask(it, `%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%22${n(it.soft / 4)}%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%22${n(it.soft)}%22 d=%22${d}%22/%3E%3C/mask%3E%3Cg filter=%22url(%23f)%22%3E%3Cpath mask=%22url(%23m)%22 fill=%22%23fff%22 d=%22${d}%22/%3E%3C/g%3E`)

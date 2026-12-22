@@ -366,3 +366,20 @@ fn smartart_text_leaves_the_shadow_to_its_shape() {
     assert!(matches!(&shape[..], [Item::Layer(_), Item::Path { .. }]), "{shape:?}");
     assert!(text.iter().all(|i| matches!(i, Item::Text { .. })) && !text.is_empty(), "{text:?}");
 }
+
+#[test]
+fn a_pattern_is_its_dots_over_its_other_color() {
+    let pattern =
+        r#"<a:pattFill prst="pct50"><a:fgClr><a:srgbClr val="FF0000"/></a:fgClr><a:bgClr><a:srgbClr val="FFFFFF"/></a:bgClr></a:pattFill>"#;
+    let bg = format!("<p:bg><p:bgPr>{pattern}</p:bgPr></p:bg>");
+    let pkg = deck(&bg, &shape("rect", pattern, ""));
+    let items = frame(&pkg);
+    assert_eq!((items.len(), css(&items[0])), (2, "#ffffff"));
+    let dots = layer(&items[1]);
+    assert_eq!((dots.tile, css(&dots.items[0])), (8.0, "#ff0000"));
+    // A background says how light it is altogether first.
+    assert_eq!(css(&drawn(&pkg)[0]), "#ff8080");
+    // One this doesn't know is still its color.
+    let items = frame(&deck("", &shape("rect", &pattern.replace("pct50", "newer"), "")));
+    assert!(matches!(&items[..], [Item::Path { fill: Some(f), .. }] if f == "#ff0000"), "{items:?}");
+}

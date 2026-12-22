@@ -323,7 +323,7 @@ fn extent(items: &[Item], size: &dyn Fn(u32) -> f64) -> Option<[f64; 4]> {
             }
             Item::Layer(l) => {
                 let past = l.blur * DEVIATIONS;
-                let clip = l.path.as_deref().filter(|_| l.sw == 0.0).and_then(|d| outline::bounds(&outline::parse(d)));
+                let clip = l.path.as_deref().filter(|_| l.sw == 0.0 && l.tile == 0.0).and_then(|d| outline::bounds(&outline::parse(d)));
                 let [a, b, c, d] = clip.unwrap_or([0.0, 0.0, l.w, l.h]);
                 let corners = [[a - past, b - past], [c + past, b - past], [a - past, d + past], [c + past, d + past]];
                 for [px, py] in corners {
@@ -363,6 +363,8 @@ fn silhouette(items: &[Item], grow: f64) -> Vec<Item> {
             Item::Rect { x, y, w, h, .. } | Item::Tile { x, y, w, h, .. } => {
                 out.push(path(0.0, 0.0, boxed([*x, *y, x + w, y + h]), true, 0.0, "solid"));
             }
+            // A pattern's dots, over its other color.
+            Item::Layer(l) if l.tile > 0.0 => {}
             Item::Layer(l) if l.tint.is_none() && l.fade.is_none() => match &l.path {
                 Some(d) if l.sw > 0.0 => out.push(path(l.x, l.y, d.clone(), false, l.sw, l.dash)),
                 Some(d) if grow > 0.0 || l.line || !l.items.iter().any(|i| matches!(i, Item::Image { media, .. } if !is_photo(media))) => {
@@ -434,7 +436,7 @@ fn covering(items: &[Item]) -> String {
             Item::Rect { x, y, w, h, .. } | Item::Image { x, y, w, h, .. } | Item::Tile { x, y, w, h, .. } => {
                 Some(boxed([*x, *y, x + w, y + h]))
             }
-            Item::Layer(l) if !l.line => match &l.path {
+            Item::Layer(l) if !l.line && l.tile == 0.0 => match &l.path {
                 Some(d) => Some(outline::write(&outline::parse(d), l.x, l.y)),
                 None => Some(boxed([l.x, l.y, l.x + l.w, l.y + l.h])),
             },

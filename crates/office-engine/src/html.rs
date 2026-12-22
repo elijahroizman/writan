@@ -422,6 +422,20 @@ fn push_layer(out: &mut String, l: &Layer) {
         return;
     }
     let Some(d) = l.path.as_deref() else { return };
+    if l.tile > 0.0 {
+        out.push_str(";-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22");
+        push_num(out, l.tile);
+        out.push_str("%22 height=%22");
+        push_num(out, l.tile);
+        out.push_str("%22%3E%3Cpath d=%22");
+        push_esc(out, d);
+        out.push_str("%22/%3E%3C/svg%3E') 0 0/");
+        push_num(out, l.tile);
+        out.push_str("px ");
+        push_num(out, l.tile);
+        out.push_str("px");
+        return;
+    }
     if l.soft > 0.0 {
         // The outline drawn in by half of that far, then blurred out to it.
         push_mask(out, l, |out| {
@@ -616,6 +630,7 @@ mod tests {
                 ],
                 ..Default::default()
             })),
+            Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, path: Some("M0 0H1V1H0Z".into()), tile: 8.0, ..Default::default() })),
             Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, fade: Some([0.0, 0.0, 0.5, 0.35, 0.0]), ..Default::default() })),
             Item::Layer(Box::new(Layer { w: 9.0, h: 9.0, path: Some("M0 0L9 9Z".into()), soft: 8.0, ..Default::default() })),
             Item::Tile { x: 1.0, y: 2.0, w: 30.0, h: 40.0, media: "m1".into(), tx: -5.0, ty: 0.0, tw: 10.0, th: 8.0 },
@@ -704,6 +719,7 @@ mod tests {
         "<svg class=\"pa\" style=\"left:0px;top:0px\"><path class=\"sh\" fill=\"#abcdef\" d=\"M0 0L9 9\" stroke=\"none\"/></svg>",
         "<span class=\"w0_1\" style=\"left:0px;top:229.86px;color:#abcdef;background:none\">cast</span>",
         "<div class=\"rc\" style=\"left:1px;top:2px;width:80px;height:50px;-webkit-mask:url('blob:ok') -20px 0px/100px 50px no-repeat;background:#abcdef\"></div></div>",
+        "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%228%22 height=%228%22%3E%3Cpath d=%22M0 0H1V1H0Z%22/%3E%3C/svg%3E') 0 0/8px 8px\"></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:linear-gradient(0deg,rgba(0,0,0,0.5) 0%,rgba(0,0,0,0) 35%)\"></div>",
         "<div class=\"gr\" style=\"left:0px;top:0px;width:9px;height:9px;-webkit-mask:url('data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%229%22 height=%229%22%3E",
         "%3Cfilter id=%22f%22%3E%3CfeGaussianBlur stdDeviation=%222%22/%3E%3C/filter%3E%3Cmask id=%22m%22%3E%3Cpath fill=%22%23fff%22 stroke=%22%23000%22 stroke-width=%228%22 d=%22M0 0L9 9Z%22/%3E%3C/mask%3E",

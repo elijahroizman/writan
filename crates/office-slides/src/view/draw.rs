@@ -16,7 +16,7 @@ use office_engine::pos::Path;
 use super::art::{Art, ArtSet};
 use super::blip::{self, Found, Owner, Picture};
 use super::effects::{self, Drawn, Effects};
-use super::fills::{self, Area, Gradient, Outline, Rich};
+use super::fills::{self, Area, Outline, Rich};
 use super::heads::{self, Heads};
 use super::outline;
 use super::table_style::{self, TableStyles};
@@ -152,10 +152,7 @@ impl Drawer<'_, '_, '_> {
         let (bg, bg_part) = background_of(slide, layout, master);
         let rich = bg.and_then(|b| rich_background(&sctx.paint, b));
         // One color first, whatever the background is: it says how light the slide is.
-        let flat = match &rich {
-            Some(Rich::Gradient(g)) => Some(Gradient::average(g).css()),
-            _ => background(&sctx.paint, bg),
-        };
+        let flat = rich.as_ref().and_then(Rich::average).map(|c| c.css()).or_else(|| background(&sctx.paint, bg));
         out.push(Item::Rect { x: 0.0, y: 0.0, w: r(w), h: r(h), fill: Some(flat.unwrap_or_else(|| "#ffffff".into())) });
         if let Some(rich) = &rich {
             let found = self.found(rich, bg_part, master);
