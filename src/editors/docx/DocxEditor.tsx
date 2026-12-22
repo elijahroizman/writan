@@ -1,3 +1,4 @@
+import { replayLog } from '../../lib/replay'
 import {
   AlignCenter,
   AlignJustify,
@@ -139,12 +140,7 @@ export default function DocxTab({ tab, active }: EditorProps) {
         docChanged.current = false
         comments.load(hostFor(editor), tab.bytes)
         editor.doc.recoveryStart()
-        if (tab.recoveryOps?.length) {
-          for (const op of tab.recoveryOps) {
-            if (!editor.doc.recoveryApply(op)) break
-          }
-          editor.refresh()
-        }
+        replayLog(editor, tab)
         useWorkspace.getState().releaseTabBytes(tab.id, tab.loadId)
         if (personName()) editor.setAuthor(personName())
         documentReady(tab.id)

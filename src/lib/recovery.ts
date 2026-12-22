@@ -50,9 +50,9 @@ const WAL_KINDS = new Set<RecoveredDoc['kind']>(['docx', 'pptx', 'xlsx', 'pdf'])
 let serverCode: Promise<typeof import('./serverEdits')> | null = null
 const forServers = () => (serverCode ??= import('./serverEdits'))
 /** Until it's loaded, nothing is held for anyone. */
-const dropHolds = (owner: string) => void serverCode?.then((m) => m.dropHolds(owner))
+export const dropHolds = (owner: string) => void serverCode?.then((m) => m.dropHolds(owner))
 
-const dropKeys = async (...rows: { key: string }[]) => (await forServers()).dropKeys(rows)
+export const dropKeys = async (...rows: { key: string }[]) => (await forServers()).dropKeys(rows)
 
 /** Tells it what the last run left behind: now if some of that is on a server, or else once there's a server. */
 function startHolds(edits: RecoveredDoc[]) {
@@ -159,8 +159,11 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 /** Store operations run one at a time, in the order they were asked for. */
 let queue: Promise<unknown> = Promise.resolve()
 
+/** Resolves once every write and deletion asked for so far is through. */
+export const settled = () => queue
+
 /** Fire-and-forget enqueue (logs and absorbs errors). */
-function enqueue(op: () => Promise<unknown>): Promise<void> {
+export function enqueue(op: () => Promise<unknown>): Promise<void> {
   const next = queue.then(op).catch((err) => console.warn('Crash recovery:', err))
   queue = next
   return next.then(() => {})
@@ -184,10 +187,10 @@ export const revisions = new Map<string, string>()
 /** `asRecovered`: copy the tab's recovered bytes instead of asking its editor (when still intact). */
 export const timers = new Map<string, { timer: number; since: number; asRecovered: boolean }>()
 /** Idle compaction handles per tab. */
-const compactTimers = new Map<string, number>()
+export const compactTimers = new Map<string, number>()
 /** Per-tab checkpoint lock so overlapping disk reads or compactions never race on the same tab. */
-const inFlightTabs = new Set<string>()
-const rescheduleAfterFlight = new Map<string, boolean>()
+export const inFlightTabs = new Set<string>()
+export const rescheduleAfterFlight = new Map<string, boolean>()
 /** Tabs whose WAL stream failed or aborted and must recover via a full snapshot (never disk-base). */
 export const forceFullSnapshot = new Set<string>()
 /** Maps a newly adopted tabId back to its oldId if adoption failed mid-way, so oldId stays authoritative until replaced or forgotten. */
@@ -200,9 +203,9 @@ export const onServer = new Map<string, { path: string; base: string; key: strin
  */
 export const opLogStart = new Map<string, Promise<string | null>>()
 let started = false
-/** Set while quitting: the user already chose what happens to every unsaved tab. */
-let paused = false
-export const stopped = () => !started || paused
+/** `paused` while quitting: the user already chose what happens to every unsaved tab (lib/recoveryQuit.ts). */
+export const quitting = { paused: false }
+export const stopped = () => !started || quitting.paused
 
 export function cancelCompact(tabId: string) {
   const handle = compactTimers.get(tabId)
@@ -240,7 +243,7 @@ export function schedule(tabId: string, wait = DELAY, asRecovered = false) {
   timers.set(tabId, { since, timer, asRecovered })
 }
 
-function cancel(tabId: string) {
+export function cancel(tabId: string) {
   const pending = timers.get(tabId)
   if (pending) window.clearTimeout(pending.timer)
   timers.delete(tabId)
@@ -308,9 +311,9 @@ export async function updateDocMetadata(tabId: string, meta: StoredMeta) {
 /** Whether a tab's file is on a server now. Asked right before a document from here is stored: Save As can have moved it there while the write waited, and then nothing of it may be stored like this. */
 const movedToServer = (tabId: string) => isServerPath(useWorkspace.getState().tabs.find((t) => t.id === tabId)?.path)
 
-/** Stops the write it's called in. `retryWhole` then stores the edits the way its file needs. */
+/** Stops the write it's called in: `retryWhole` then stores the edits the way its file needs, unless Writan is quitting without them. */
 function mustBeHere(tabId: string) {
-  if (movedToServer(tabId)) throw Error('Moved to a server.')
+  if (stopped() || movedToServer(tabId)) throw Error('Moved to a server.')
 }
 
 /** What was to be stored of a tab wasn't, and its journal was already drained: only the whole document will do. */
@@ -418,7 +421,7 @@ async function compact(tabId: string) {
   }
 }
 
-async function store(tabId: string, asRecovered = false) {
+export async function store(tabId: string, asRecovered = false) {
   timers.delete(tabId)
   if (stopped()) return
   if (inFlightTabs.has(tabId)) {
@@ -440,7 +443,8 @@ async function store(tabId: string, asRecovered = false) {
 
 async function storeLocked(tabId: string, asRecovered: boolean) {
   const tab = useWorkspace.getState().tabs.find((t) => t.id === tabId)
-  if (!tab?.dirty) return
+  // Of one whose log couldn't all be put back, that log is what stays.
+  if (!tab?.dirty || tab.recovered === 'part') return
   // Only bypass the editor when raw recovered bytes are still intact (not released and no WAL ops on top of them).
   const useRawRecovered = asRecovered && tab.recovered && tab.bytes !== null && !tab.recoveryOps?.length && !(walState.get(tabId)?.count)
   const editor = useRawRecovered ? undefined : getEditor(tabId)
@@ -731,7 +735,7 @@ function adopt(pairs: [string, string][]) {
 }
 
 /** Leaves a tab's stored edits where they are, for the next launch, whatever becomes of the tab. */
-function keep(tabId: string) {
+export function keep(tabId: string) {
   cancel(tabId)
   cancelCompact(tabId)
   for (const map of [walState, storedMeta, revisions, onServer, opLogStart]) map.delete(tabId)
@@ -781,80 +785,4 @@ export function startRecovery(): () => void {
     recoveryHooks.keep = () => {}
     recoveryHooks.online = () => {}
   }
-}
-
-/** Copies the changes still waiting for their timer now, before the window reloads. */
-export async function flushRecovery(): Promise<void> {
-  // A copy already under way schedules another when it ends, so go round until nothing waits, for
-  // a few seconds at most: the app reloads a page that takes longer.
-  const by = Date.now() + 4000
-  while ((timers.size || inFlightTabs.size) && Date.now() < by) {
-    const pending = [...timers.entries()]
-    for (const [, { timer }] of pending) window.clearTimeout(timer)
-    await Promise.all(pending.map(([id, { asRecovered }]) => store(id, asRecovered)))
-    // A busy editor puts its copy off: give it a moment, and the page its input, before trying again.
-    if (timers.size || inFlightTabs.size) await new Promise((resolve) => setTimeout(resolve, 50))
-  }
-  // Writes and deletions already queued.
-  await queue
-}
-
-/**
- * Before a restart that should come back where it was (installing an update): copy every unsaved
- * tab now, also one no edit has scheduled yet. Resolves to the tabs the store still lacks.
- */
-export async function keepUnsaved(): Promise<string[]> {
-  if (stopped()) return useWorkspace.getState().tabs.filter((t) => t.dirty).map((t) => t.id)
-  for (const tab of useWorkspace.getState().tabs) {
-    // A tab recovery reopened and is still moving to its new id: the store has it once that's done.
-    if (!tab.dirty || stored.has(tab.id) || timers.has(tab.id) || inFlightTabs.has(tab.id)) continue
-    schedule(tab.id, 0, tab.recovered && !getEditor(tab.id))
-  }
-  await flushRecovery()
-  return useWorkspace
-    .getState()
-    .tabs.filter((t) => t.dirty && !(stored.has(t.id) && !timers.has(t.id) && !inFlightTabs.has(t.id) && !forceFullSnapshot.has(t.id)))
-    .map((t) => t.id)
-}
-
-/**
- * The user saved or discarded every unsaved tab but `kept`, and the app is about to quit: drop the
- * other copies, and take no more until resumeRecovery() (the quit didn't happen after all). What's
- * stored of `kept` comes back at the next launch.
- */
-export async function discardRecovery(kept: string[] = []): Promise<void> {
-  paused = true
-  for (const id of [...timers.keys()]) cancel(id)
-  for (const id of [...compactTimers.keys()]) cancelCompact(id)
-  rescheduleAfterFlight.clear()
-  // One under way has to be among what's deleted.
-  for (const by = Date.now() + 4000; inFlightTabs.size && Date.now() < by; ) await new Promise((resolve) => setTimeout(resolve, 20))
-  forceFullSnapshot.clear()
-  for (const id of kept) keep(id)
-  const gone = new Set([...onServer.keys(), ...opLogStart.keys()])
-  const ids = [...new Set([...stored, ...walState.keys(), ...unadoptedOldIds.keys(), ...unadoptedOldIds.values()])]
-  const rows = [...onServer.values()]
-  onServer.clear()
-  opLogStart.clear()
-  stored.clear()
-  walState.clear()
-  revisions.clear()
-  storedMeta.clear()
-  unadoptedOldIds.clear()
-  await enqueue(async () => {
-    const durability = rows[0] && 'strict'
-    await withStore('readwrite', (s) => ids.forEach((id) => s.delete(id)), durability)
-    await withWal('readwrite', (s) => ids.forEach((id) => s.delete(walRangeFor(id))), durability)
-    if (rows.length) await dropKeys(...rows)
-    // One the app quits in the middle of is released at the next launch.
-    for (const id of gone) dropHolds(id)
-  })
-}
-
-/** Quitting was cancelled or failed: copy the tabs that are still unsaved again. */
-export function resumeRecovery() {
-  if (!paused) return
-  paused = false
-  if (!started) return
-  for (const tab of useWorkspace.getState().tabs) if (tab.dirty) schedule(tab.id, 0)
 }

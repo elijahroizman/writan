@@ -3,7 +3,7 @@
 // server can be reached, can't be, or no longer has the version they were made on. The server is
 // faked here, outside the page, so it outlasts a reload. Its deltas are simpler than the app's,
 // which src-tauri/src/remote/delta.rs tests.
-import { createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
@@ -202,7 +202,7 @@ const { browser, context, page, logs } = await launch({
         const tab = window.__workspace?.useWorkspace.getState().tabs.find((t) => t.id === (row.docId ?? row.id))
         if (find.test(text) && (!tab || tab.path?.startsWith('remote:'))) void window.__server('written', { store: this.name, field: k, text: text.match(find)[0] })
       }
-      if (this.name === 'docs') (window.__rows ??= []).push(row.base)
+      if (this.name === 'docs') (window.__rows ??= []).push({ base: row.base, path: row.path })
       return put.call(this, row, ...rest)
     }
     if (sessionStorage.getItem('noOps')) {
@@ -473,7 +473,7 @@ const kinds = [
   { name: 'Word', path: DOCX, bytes: docx, type: typeDocx },
 ]
 /** About keys, and edits that are saved, moved or discarded while they're being stored. server-unsaved-races.mjs runs these, since all together would take longer than a browser test may in CI. */
-const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'pdf']
+const RACES = ['keys', 'stale', 'moved', 'unread', 'rounds', 'discard', 'stuck', 'pdf', 'part', 'elsewhere']
 /** Runs the parts named on the command line, or all but those. */
 const wanted = process.argv.includes('--races') ? RACES : process.argv.slice(2)
 async function part(name, run) {
@@ -746,6 +746,84 @@ try {
     }
   })
 
+  await part('elsewhere', async () => {
+    // Save As from one file on the server to another while the first edit's key is being made.
+    const to = '/home/eli/elsewhere.md'
+    await openFile(MD)
+    const stop = gate('unsaved_key_new')
+    await typeMd('KEYEDIT ')
+    await stop.reached
+    const landed = gate('write_file')
+    await page.evaluate((to) => {
+      window.__fake.savePath = to
+      void window.__workspace.useWorkspace.getState().save(undefined, { saveAs: true })
+    }, at(to))
+    await landed.reached
+    await typeMd('NEWEREDIT ')
+    landed.open()
+    await page.waitForFunction((p) => window.__workspace.useWorkspace.getState().tabs.some((t) => t.path === p && t.dirty), at(to))
+    await page.evaluate(() => (window.__rows = []))
+    stop.open()
+    await storedUntil((s) => s.docs.length === 1 && s.docs[0].path === at(to) && s.edits.includes('NEWERED') && s.keys === 1, 'the edit is stored for the new file')
+    const rows = await page.evaluate(() => window.__rows)
+    check('edits of a file that Save As moved meanwhile are stored for where it is now', rows.every((r) => r.path === at(to)), JSON.stringify(rows))
+    await crash(to)
+    await ready(to)
+    check('and come back there, once', times(await content(to), 'KEYEDIT') === 1 && times(await content(to), 'NEWEREDIT') === 1)
+  })
+
+  await part('part', async () => {
+    // The op-log has an entry this engine can't apply, from a newer Writan say.
+    const XLSX = '/home/eli/budget.xlsx'
+    const PPTX = '/home/eli/deck.pptx'
+    server.files.set(XLSX, readFileSync(new URL('../samples/L1-layout-check.xlsx', import.meta.url)))
+    server.files.set(PPTX, readFileSync(new URL('../samples/L1-layout-check.pptx', import.meta.url)))
+    const typeSheet = (text) => page.evaluate((text) => window.__sheets.run({ cmd: 'input', sheet: 0, row: 30, col: 1, text }), text)
+    const typeSlide = (text) => page.evaluate((text) => window.__slides.run({ cmd: 'notes', index: 0, text }), text)
+    for (const [name, path, type, engine] of [['Word', DOCX, typeDocx, '__docxEditor'], ['Excel', XLSX, typeSheet, '__sheets'], ['PowerPoint', PPTX, typeSlide, '__slides']]) {
+      const original = server.files.get(path)
+      await openFile(path)
+      await page.waitForFunction((e) => window[e], engine)
+      await type('KEYEDIT ')
+      let s = await storedUntil((s) => s.docs.length === 1 && s.ops.length === 1 && s.holds.some((h) => h.placed), 'the edit is stored')
+      const iv = randomBytes(12)
+      const seal = createCipheriv('aes-256-gcm', laptop.keys.get(s.docs[0].key), iv)
+      const op = Buffer.concat([iv, seal.update('{"steps":[{"a newer Writan":1}],"media":null,"extra":null}'), seal.final(), seal.getAuthTag()]).toString('base64')
+      await page.evaluate(async (op) => {
+        const db = await new Promise((ok) => (indexedDB.open('writan-recovery-wal').onsuccess = (e) => ok(e.target.result)))
+        const store = db.transaction('ops', 'readwrite').objectStore('ops')
+        const [first] = await new Promise((ok) => (store.getAll().onsuccess = (e) => ok(e.target.result)))
+        await new Promise((ok) => (store.put({ ...first, seq: first.seq + 1, op: Uint8Array.from(atob(op), (c) => c.charCodeAt(0)) }).onsuccess = ok))
+        db.close()
+      }, op)
+      await page.evaluate(() => sessionStorage.setItem('autosave', '1'))
+      await crash(path)
+      const said = await dialog().waitFor({ timeout: 8000 }).then(() => dialog().textContent(), () => 'nothing')
+      check(`${name}, part of the edits: it says that some are missing`, /not all of them/.test(said), said)
+      if (said !== 'nothing') {
+        await picture(`part-${name}`, '.dialog')
+        await click('OK')
+      }
+      await page.waitForTimeout(2500)
+      check(`${name}, part of the edits: the server’s file isn’t touched`, server.files.get(path) === original)
+      s = await stored()
+      check(`${name}, part of the edits: the whole log stays, with its key`, s.docs.length === 1 && s.ops.length === 2 && s.keys === 1 && s.edits.includes('a newer Writan'), JSON.stringify([s.docs, s.ops, s.keys]))
+      await page.waitForFunction((e) => window[e], engine)
+      await type('SECONDEDIT ')
+      await page.waitForTimeout(2500)
+      s = await stored()
+      check(`${name}, part of the edits: nor does typing change that`, server.files.get(path) === original && s.ops.length === 2)
+      await save()
+      await storedUntil((s) => !s.docs.length && !s.ops.length && !s.keys, 'saving it clears the log')
+      check(`${name}, part of the edits: until the person saves it`, server.files.get(path) !== original)
+      await page.evaluate(() => sessionStorage.removeItem('autosave'))
+      await crash()
+      await clean()
+      server.files.set(XLSX, readFileSync(new URL('../samples/L1-layout-check.xlsx', import.meta.url)))
+      server.files.set(PPTX, readFileSync(new URL('../samples/L1-layout-check.pptx', import.meta.url)))
+    }
+  })
+
   await part('unread', async () => {
     // The rows can be read at launch, and their op-log can't.
     await openFile(DOCX)
@@ -787,11 +865,13 @@ try {
     stop.open()
     await storedUntil((s) => s.docs.length === 1 && s.edits.includes('SECONDEDIT'), 'the second round is stored')
     const bases = await page.evaluate(() => window.__rows)
-    check('a delta of edits that were saved meanwhile isn’t stored', bases.every((b) => b === sha(server.files.get(MD))), JSON.stringify(bases))
+    check('a delta of edits that were saved meanwhile isn’t stored', bases.every(({ base }) => base === sha(server.files.get(MD))), JSON.stringify(bases))
   })
 
   await part('discard', async () => {
-    // Quitting without them while they're being stored for the first time.
+    // Quitting without them while they're being stored for the first time, for a moment or for longer than Writan waits.
+    for (const [how, held] of [['', 300], [', slowly,', 5500]]) {
+    await clean()
     await openFile(MD)
     const lock = await lockRows()
     await typeMd('LOSTEDIT ')
@@ -800,15 +880,16 @@ try {
     await page.evaluate(() => window.__fake.emit('menu', 'quit'))
     await dialog().waitFor()
     await dialog().getByRole('button', { name: /Don.t Save/ }).click()
-    await page.waitForTimeout(300)
+    await page.waitForTimeout(held)
     await lock.open()
     await page.waitForFunction(() => window.__remote.quit === 1)
     await page.waitForTimeout(500)
     const s = await stored()
-    check('edits discarded while they were being stored are gone', !s.docs.length && !s.ops.length && !s.keys, JSON.stringify([s.docs, s.ops, s.keys]))
+    check(`edits discarded while they were${how} being stored are gone`, !s.docs.length && !s.ops.length && !s.keys, JSON.stringify([s.docs, s.ops, s.keys]))
     await crash(MD)
     await ready(MD)
     check('and don’t come back', !(await tab(MD)).dirty && !(await content(MD)).includes('LOSTEDIT'))
+    }
   })
 
   await part('stuck', async () => {
@@ -821,6 +902,15 @@ try {
       await storedUntil((s) => !s.docs.length && s.keys === (last ? 0 : 1), 'the keys are as they should be')
     }
     check('a key that couldn’t be deleted goes with the next one', !laptop.keys.size)
+    laptop.stuck = 1
+    await typeMd('KEYEDIT ')
+    await storedUntil((s) => s.docs.length === 1, 'the edit is stored')
+    await save()
+    await storedUntil((s) => !s.docs.length && s.keys === 1, 'its key is still there')
+    await crash(MD)
+    await ready(MD)
+    await storedUntil((s) => !s.keys, 'the launch deletes it')
+    check('or at the next launch', !(await tab(MD)).dirty)
   })
 
   await part('pdf', async () => {

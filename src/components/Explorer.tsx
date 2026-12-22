@@ -37,10 +37,10 @@ function entriesOf(path: string, rev: number) {
 /** What was there before the server went away stays. Once it's back, lib/servers.ts has the tree read again. */
 function useEntries(path: string) {
   const rev = useFolder((s) => s.rev)
-  const [read, setRead] = useState<{ path: string; entries: DirEntry[] | null } | null>(null)
+  const [read, setRead] = useState<{ path: string; entries: DirEntry[] | null; away: boolean } | null>(null)
   useEffect(() => {
     let live = true
-    void entriesOf(path, rev).then((entries) => live && setRead((was) => (!entries && was?.path === path && was.entries?.length ? was : { path, entries })))
+    void entriesOf(path, rev).then((entries) => live && setRead((was) => ({ path, entries: entries ?? (was?.path === path ? was.entries : null), away: !entries })))
     return () => {
       live = false
     }
@@ -175,10 +175,10 @@ const DirChildren = memo(function DirChildren({
   const read = useEntries(path)
   if (!read) return null
   const machine = parseRemotePath(path)?.id
-  if (!read.entries) return machine && depth === 0 ? <p className="explorer-empty faint">Can’t reach {machineName(machine)}.</p> : null
-  const { entries } = read
-  const shown = entries.filter((e) => e.isDir || showAll || kindFromPath(e.name))
-  if (!shown.length && depth === 0) return <p className="explorer-empty faint">{showAll ? 'This folder is empty.' : 'No documents in this folder.'}</p>
+  const shown = read.entries?.filter((e) => e.isDir || showAll || kindFromPath(e.name)) ?? []
+  if (!shown.length && depth === 0 && (read.entries || machine)) {
+    return <p className="explorer-empty faint">{read.away && machine ? `Can’t reach ${machineName(machine)}.` : showAll ? 'This folder is empty.' : 'No documents in this folder.'}</p>
+  }
   return (
     <>
       {shown.map((e) =>

@@ -39,6 +39,12 @@ function watchLetGo(tabId: string): () => boolean {
   }
 }
 
+/** Stops the write it's called in when Save As moved the tab's file while its edits were being encrypted, or Writan is quitting without them. */
+function mustBeAt(tabId: string, path: string) {
+  if (stopped() || pathOf(tabId) !== path) throw new Error('Its file moved.')
+}
+const pathOf = (tabId: string) => useWorkspace.getState().tabs.find((t) => t.id === tabId)?.path
+
 /** Appends a drained op-log delta to a server file's row, which stays on the version it's on. */
 async function appendServerOps(tabId: string, op: string) {
   const st = walState.get(tabId)
@@ -49,7 +55,13 @@ async function appendServerOps(tabId: string, op: string) {
   const entry: WalEntry = { docId: tabId, seq: st.seq + 1, gen: st.gen, op: await encrypt(row.key, op) }
   // Saved meanwhile, and the row with it.
   if (letGo()) return
-  await enqueueStrict(() => withWal('readwrite', (s) => void (letGo() || s.put(entry)), 'strict'))
+  await enqueueStrict(() =>
+    withWal('readwrite', (s) => {
+      if (letGo()) return
+      mustBeAt(tabId, row.path)
+      s.put(entry)
+    }, 'strict'),
+  )
   st.seq++
   st.count++
   st.bytes += op.length
@@ -106,6 +118,7 @@ async function storeServerRow(tabId: string, path: string, base: string, content
       if (sealedOp) await withWal('readwrite', (s) => s.put({ docId: tabId, seq: 1, gen, op: sealedOp } satisfies WalEntry), 'strict')
       await withStore('readwrite', (s) => {
         if (letGo()) throw new Error('Saved while its edits were being stored.')
+        mustBeAt(tabId, path)
         s.put(doc)
         if (oldId && oldId !== tabId) s.delete(oldId)
       }, 'strict')
@@ -174,7 +187,8 @@ export async function storeServerDelta(tabId: string, path: string, base: string
       // The op-log has a gap now, so only a delta of the whole document will do.
       forceFullSnapshot.add(tabId)
     }
-    if (useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty) schedule(tabId, RETRY_DIFF)
+    // For where the file is now, if it moved.
+    if (useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty) schedule(tabId, pathOf(tabId) === path ? RETRY_DIFF : 0)
   }
 }
 
@@ -222,7 +236,7 @@ export async function storeServerEdits(tab: DocTab & { path: string }, editor: R
         } catch {
           revisions.delete(tabId)
           forceFullSnapshot.add(tabId)
-          schedule(tabId, MAX_WAIT)
+          schedule(tabId, pathOf(tabId) === path ? MAX_WAIT : 0)
         }
         return
       }

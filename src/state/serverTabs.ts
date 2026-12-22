@@ -107,7 +107,7 @@ async function saveAndClose(id: string) {
     if (tabOf(id)?.dirty && !tabOf(id)?.waiting) {
       wakeTab(id)
       const tab = tabOf(id)
-      if (tab?.path && (await editorReady(id))) await useWorkspace.getState().save(id, { quiet: true, onlyIf: (t) => t.dirty })
+      if (tab?.path && (await editorReady(id))) await useWorkspace.getState().save(id, { quiet: true, onlyIf: (t) => t.dirty && t.recovered !== 'part' })
     }
   } catch (err) {
     if (!(err instanceof platform.SaveConflict)) return
@@ -246,7 +246,7 @@ export async function closeWithoutServer(tabId: string): Promise<boolean> {
 export async function keepForServers(): Promise<string[]> {
   const tabs = useWorkspace.getState().tabs.filter((t) => !t.embeddedIn && t.dirty && isServerPath(t.path) && (t.waiting || serverAway(t.path)))
   if (!tabs.length) return []
-  const missing = new Set(await (await import('../lib/recovery')).keepUnsaved())
+  const missing = new Set(await (await import('../lib/recoveryQuit')).keepUnsaved())
   return tabs.map((t) => t.id).filter((id) => !missing.has(id))
 }
 
