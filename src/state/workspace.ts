@@ -45,7 +45,7 @@ export interface DocTab {
    * `bytes` came from crash recovery, not from disk: it stays unsaved until it's saved, even when
    * the editor is back to what it loaded (undo).
    */
-  recovered?: boolean
+  recovered?: boolean | 'part'
   /** Sequential crash-recovery op-log deltas to replay on top of `bytes` when the editor opens. */
   recoveryOps?: string[]
   /** True when the tab opened from unsaved in-memory bytes (e.g. duplicating a dirty tab) rather than disk. */

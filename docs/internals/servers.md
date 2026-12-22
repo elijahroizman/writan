@@ -22,7 +22,7 @@ Writan opens the files on a computer you reach with `ssh` as if they were on thi
 | `remote/askpass.rs` | Shows `ssh`'s questions in the app |
 | `remote/servers.rs` | The servers someone added (`servers.json`), and the hosts in `~/.ssh/config` |
 | `remote/client.rs` | Requests, over SSH or iroh, and each connection's state |
-| `remote/delta.rs`, `src/lib/recovery.ts`, `src/lib/serverEdits.ts` | Unsaved edits |
+| `remote/delta.rs`, `src/lib/recovery.ts`, `src/lib/serverEdits.ts`, `src/lib/recoveryQuit.ts` | Unsaved edits |
 | `remote/keys.rs`, `src/lib/serverKeys.ts` | The keys they're encrypted with |
 
 ## The helper
@@ -147,6 +147,8 @@ The app needs the base only to make a delta. It keeps hashes of the base's block
 - A key that's missing or damaged shows like a version the server no longer has: the tab says that the edits couldn't be put back, and they stay until the person discards them.
 - A write waits its turn, and the tab can be saved, moved or discarded meanwhile. So right before anything is stored it's asked again whether it's still the same round of edits (`watchLetGo`), and for a file from here, whether it still is one (`mustBeHere`).
 - When the op-log can't be read at launch, the rows that need it stay as they are and aren't opened, also for files from here. The person is told, and the next launch tries again.
+- When only part of the op-log can be put back, an entry a newer Writan wrote say, the person is told. The tab isn't autosaved and its log and key stay until they've looked and saved it themselves (`replay.ts`), also for files from here. What they type until then isn't kept.
+- A key that can't be deleted is tried again with the next one, and at the next launch.
 - Nothing decrypts a row to store it again: `adopt` moves it to its new tab's id as it is.
 
 Two limits. A deleted key file can be recovered with forensic tools, or from a backup that has both the key and the database. And a document from this computer that Save As moves to a server was stored in the clear before that, as any file here is.

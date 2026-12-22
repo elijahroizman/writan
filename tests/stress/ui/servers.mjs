@@ -203,10 +203,19 @@ try {
     await page.getByRole('menuitem', { name: 'Refresh' }).click()
   }
   await refresh()
-  await listing.getByText('No documents in this folder.').waitFor()
-  await page.evaluate(() => (window.__ssh.offline = true))
-  await refresh()
-  check('an empty folder isn’t called empty when it can’t be read again', await listing.getByText('Can’t reach bbb').waitFor({ timeout: 3000 }).then(() => true, () => false), await listing.textContent())
+  // Nor one with only files that Writan doesn't list.
+  for (const [what, files] of [['an empty folder', []], ['a folder without documents', [`${HOME}/data.bin`]]]) {
+    await page.evaluate((files) => {
+      window.__ssh.offline = false
+      window.__ssh.files.clear()
+      for (const f of files) window.__ssh.files.set(f, new Uint8Array(1))
+    }, files)
+    await refresh()
+    await listing.getByText('No documents in this folder.').waitFor()
+    await page.evaluate(() => (window.__ssh.offline = true))
+    await refresh()
+    check(`${what} isn’t called empty when it can’t be read again`, await listing.getByText('Can’t reach bbb').waitFor({ timeout: 3000 }).then(() => true, () => false), await listing.textContent())
+  }
 
   // Started while the server is away, the sidebar doesn't call its folder empty, and fills once it's back.
   await page.evaluate(() => localStorage.setItem('test.away', '1'))

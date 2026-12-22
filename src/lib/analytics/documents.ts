@@ -81,12 +81,12 @@ export function documentWaiting(tabId: string) {
 }
 
 let ready = (_tabId: string) => {}
-/** Hears when a tab's editor has its whole document, with what a crash left unsaved. */
+/** Hears when a tab's editor has its whole document, with what could be put back of what a crash left unsaved. */
 export const whenReady = (f: typeof ready) => void (ready = f)
 
-/** The editor has drawn the document. Only the first time after it was opened counts. `whole`: nothing that was recovered is missing. */
-export function documentReady(tabId: string, whole = true) {
-  if (whole) ready(tabId)
+/** The editor has drawn the document. Only the first time after it was opened counts. */
+export function documentReady(tabId: string) {
+  ready(tabId)
   const p = pending.get(tabId)
   if (!p || p.background) return
   pending.delete(tabId)

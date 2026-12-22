@@ -1,3 +1,4 @@
+import { replayLog } from '../../lib/replay'
 import {
   ArrowDown,
   ArrowUp,
@@ -80,12 +81,7 @@ export default function PptxEditor({ tab, active }: EditorProps) {
         if (!live) return e.dispose()
         opened = e
         e.doc.recoveryStart()
-        if (tab.recoveryOps?.length) {
-          for (const op of tab.recoveryOps) {
-            if (!e.doc.recoveryApply(op)) break
-          }
-          e.refresh()
-        }
+        replayLog(e, tab)
         if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) Object.assign(window, { __slides: e })
         setEngine(e)
         documentReady(tab.id)
