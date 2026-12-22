@@ -76,6 +76,27 @@
   opacity: 1;
 }
 
+/* The rest of the list, in place. */
+.shared-all {
+  padding: 2px 6px;
+  margin-right: -6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg-faint);
+  font: inherit;
+  font-size: 12px;
+}
+
+.shared-all:hover,
+.shared-all:focus-visible {
+  color: var(--fg);
+}
+
+.dialog .shared-stuck {
+  color: var(--danger);
+}
+
 .shared-error {
   margin: 0 2px 8px;
   color: var(--fg-muted);

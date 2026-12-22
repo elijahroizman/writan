@@ -1,72 +1,62 @@
-// Shared with me: the documents others let this person into, which Home lists so they can come back
-// without a code (src-tauri/src/collab/shared.rs keeps them). Only in the app: a browser has the link.
+// Shared with me: keeping, taking off and coming back to the documents others let this person into
+// (state/sharedWithMe.ts has the list).
 
-import { create } from 'zustand'
 import { isTauri } from '../lib/platform'
-
-export interface SharedDocument {
-  /** Which document it is, whatever it's called now. */
-  id: string
-  title: string
-  kind: string
-  /** The person sharing it. */
-  name: string
-  /** When it was last opened, in seconds since 1970. */
-  opened: number
-}
-
-interface SharedState {
-  documents: SharedDocument[]
-  /** Why the list can't be read. */
-  error: string | null
-  /** The one being opened, whose dialog shows how that goes (components/SharedWithMe.tsx). */
-  opening: SharedDocument | null
-}
-
-export const useSharedWithMe = create<SharedState>(() => ({ documents: [], error: null, opening: null }))
+import { loadSharedWithMe } from '../state/sharedWithMe'
 
 const call = async <T>(cmd: string, args?: Record<string, unknown>) => (await import('@tauri-apps/api/core')).invoke<T>(cmd, args)
 
 const said = (err: unknown) => String((err as Error)?.message ?? err)
 
-/** Reads the list again. */
-export async function loadSharedWithMe(): Promise<void> {
-  if (!isTauri) return
+/**
+ * Which document a `writan-p2p://` invite is for, as the list names it (`Document::id` in
+ * src-tauri/src/collab/shared.rs): its host's endpoint and its session.
+ */
+export function sharedId(url: string): string | undefined {
   try {
-    const documents = await call<SharedDocument[] | null>('shared_with_me')
-    // Home shows without the list whatever the answer.
-    useSharedWithMe.setState({ documents: Array.isArray(documents) ? documents : [], error: null })
-  } catch (err) {
-    useSharedWithMe.setState({ documents: [], error: said(err) })
+    const { addr, session } = JSON.parse(atob(url.slice('writan-p2p://'.length).replace(/-/g, '+').replace(/_/g, '/'))) as { addr: { id: string }; session: string }
+    return addr.id && session ? `${addr.id}/${session}` : undefined
+  } catch {
+    return undefined
   }
 }
 
-/** Keeps a document this person is in now. Its id in the list, or null when it can't be kept, which doesn't stop the document. */
-export async function keepShared(document: { invite: string; seat: string; title: string; kind: string; name: string }): Promise<string | null> {
-  if (!isTauri) return null
+/** Keeps a document this person is in now. False when it can't be kept, which doesn't stop the document. */
+export async function keepShared(document: { invite: string; seat: string; title: string; kind: string; name: string }): Promise<boolean> {
+  if (!isTauri) return false
   try {
-    const id = await call<string>('shared_with_me_keep', document)
+    await call('shared_with_me_keep', document)
     void loadSharedWithMe()
-    return id
+    return true
   } catch (err) {
     console.warn(said(err))
-    return null
+    return false
   }
 }
 
-/** Takes a document off the list: the person asked, or its sharing is over. */
-export async function forgetShared(id: string): Promise<void> {
-  if (!isTauri) return
+/** Takes a document off the list for the person. Fails when that can't be written: what lets them back in is still there then. */
+export async function removeShared(id: string): Promise<void> {
   try {
     await call('shared_with_me_forget', { id })
   } catch (err) {
-    console.warn(said(err))
+    throw new Error(said(err))
   }
   await loadSharedWithMe()
 }
 
-/** What to come back to a document with. */
-export const wayBack = (id: string) => call<{ invite: string; seat: string }>('shared_with_me_open', { id })
+/** Takes a document off the list because its sharing is over. */
+export async function forgetShared(id: string): Promise<void> {
+  if (isTauri) await removeShared(id).catch((err) => console.warn(said(err)))
+}
+
+/** What to come back to a document with. Fails with this computer's own reason, as an `Error`, before anyone is dialed. */
+export async function wayBack(id: string): Promise<{ invite: string; seat: string }> {
+  try {
+    return await call('shared_with_me_open', { id })
+  } catch (err) {
+    throw new Error(said(err))
+  }
+}
 
 /** The host's answers after which no try can work again: it stopped sharing, or removed this person. */
 export const OVER = ['no-session', 'removed']
