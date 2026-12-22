@@ -6,7 +6,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { launch, start, open, check, done, shot, TMP } from './harness.mjs'
+import { launch, start, open, check, done, shot, lowContrast, TMP } from './harness.mjs'
 
 const ROOT = resolve(import.meta.dirname, '../../..')
 const SAMPLES = resolve(import.meta.dirname, '../samples')
@@ -109,22 +109,7 @@ try {
   // The source's colors read on the page in light and dark: 4.5:1, WCAG's ratio for text.
   for (const mode of ['light', 'dark']) {
     await page.evaluate((mode) => window.__workspace.useWorkspace.getState().setThemeMode(mode), mode)
-    const low = await page.evaluate(() => {
-      const probe = document.body.appendChild(document.createElement('i'))
-      const luminance = (color) => {
-        probe.style.color = color
-        const [r, g, b] = getComputedStyle(probe).color.match(/[\d.]+/g).slice(0, 3).map((v) => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4))
-        return 0.2126 * r + 0.7152 * g + 0.0722 * b
-      }
-      const page = luminance('var(--panel)')
-      const names = ['command', 'keyword', 'string', 'number', 'variable', 'invalid']
-      const ratios = names.map((name) => {
-        const text = luminance(`var(--tex-${name})`)
-        return [name, (Math.max(text, page) + 0.05) / (Math.min(text, page) + 0.05)]
-      })
-      probe.remove()
-      return ratios.filter(([, ratio]) => !(ratio >= 4.5)).map(([name, ratio]) => `${name} ${ratio.toFixed(2)}`)
-    })
+    const low = await lowContrast(page, ['command', 'keyword', 'string', 'number', 'variable', 'invalid'].map((name) => `--tex-${name}`), '--panel')
     check(`the LaTeX source's colors read on a ${mode} page`, low.length === 0, low.join())
   }
   await page.locator('.view[data-active=true] .cm-content').click()

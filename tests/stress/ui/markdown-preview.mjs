@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { BASE, launch, open } from './harness.mjs'
+import { BASE, launch, lowContrast, open } from './harness.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'writan-md-preview-'))
 const BASE_PNG = Buffer.from(
@@ -93,6 +93,13 @@ try {
   // Switch to split view so source + preview + outline are exercised together.
   await page.locator('.view[data-active="true"] .canvas-bar button[title^="Edit with preview"]').click()
   await page.waitForSelector('.view[data-active="true"] .md-split.mode-split .cm-content', { timeout: 10000 })
+
+  // Code in the source reads on the page in light and dark.
+  for (const mode of ['light', 'dark']) {
+    await page.evaluate((mode) => window.__workspace.useWorkspace.getState().setThemeMode(mode), mode)
+    const low = await lowContrast(page, ['keyword', 'string', 'number', 'name'].map((name) => `--md-code-${name}`), '--md-paper')
+    assert.deepEqual(low, [], `code colors too faint on a ${mode} page`)
+  }
 
   // Wait for both local PNG images to resolve to blob: URLs.
   await page.waitForFunction(
