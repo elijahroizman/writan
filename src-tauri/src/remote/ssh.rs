@@ -179,6 +179,16 @@ fn command(host: &str, asking: Option<&Asking>, own_timeout: bool) -> Command {
     c
 }
 
+/// Ends once `alone` has said `limit` or more: how long `ssh` has waited for nobody but the server.
+async fn stalled(limit: Duration, alone: impl Fn() -> Option<Duration>) {
+    while let Some(left) = limit.checked_sub(alone().unwrap_or_default()) {
+        if left.is_zero() {
+            break;
+        }
+        tokio::time::sleep(left.min(limit / 60)).await;
+    }
+}
+
 /// Connects to `host`. With `ask`, `ssh` may ask the person questions.
 pub async fn connect(host: &str, ask: bool) -> Result<Link, Failed> {
     if built::HELPERS.is_empty() {
@@ -211,11 +221,11 @@ pub async fn connect(host: &str, ask: bool) -> Result<Link, Failed> {
     });
     let limit = if ask { ASKING_LIMIT } else { QUIET_LIMIT };
     // Without `ConnectTimeout`, a server that takes the connection and then says nothing would keep
-    // someone waiting for all of `ASKING_LIMIT`. Once `ssh` has asked something, it's their time.
+    // someone waiting for all of `ASKING_LIMIT`. While `ssh` waits for an answer, it's their time.
     let silent = async {
-        tokio::time::sleep(QUIET_LIMIT).await;
-        if !own_timeout || asking.as_ref().is_some_and(Asking::asked) {
-            std::future::pending::<()>().await;
+        match asking.as_ref().filter(|_| own_timeout) {
+            Some(asking) => stalled(QUIET_LIMIT, || asking.alone()).await,
+            None => std::future::pending().await,
         }
     };
     let started = tokio::select! {
@@ -381,6 +391,24 @@ mod tests {
         ] {
             assert!(!waits_out_timeout(new), "{new}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_stall_after_an_answer_ends_as_soon_as_one_before_it() {
+        let limit = Duration::from_millis(300);
+        let began = std::time::Instant::now();
+        // Alone for a while, then a question for twice the limit, then alone again.
+        let alone = || match began.elapsed().as_millis() as u64 {
+            t @ 0..200 => Some(Duration::from_millis(t)),
+            200..800 => None,
+            t => Some(Duration::from_millis(t - 800)),
+        };
+        stalled(limit, alone).await;
+        let took = began.elapsed();
+        assert!(
+            took >= Duration::from_millis(1100) && took < Duration::from_millis(2000),
+            "{took:?}"
+        );
     }
 
     #[test]
