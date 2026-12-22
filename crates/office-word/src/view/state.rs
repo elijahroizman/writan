@@ -277,9 +277,11 @@ impl WordView {
         st
     }
 
-    /// A paragraph's indents and spacing, from itself, its list and its style.
-    pub(crate) fn indents_of(&self, p: &office_core::model::Paragraph) -> ParaIndents<i64> {
-        let r = word(&self.doc).map(|w| w.styles.resolve_para(&p.props)).unwrap_or_else(|| p.props.clone());
+    /// A paragraph's indents and spacing, from itself, its list and its style. The spacing takes in
+    /// a table style's when `path` says where the paragraph is.
+    pub(crate) fn indents_of(&self, path: Option<&pos::Path>, p: &office_core::model::Paragraph) -> ParaIndents<i64> {
+        let outside = pos::Path(Vec::new());
+        let r = super::resolve::resolve_para(&self.doc, &self.extras, self.blocks(self.story), path.unwrap_or(&outside), &p.props);
         let list = crate::list_of(&self.doc, p).filter(|(n, _)| n != "0");
         let level = list.and_then(|(n, l)| self.extras.levels.get(&n)?.get(l as usize));
         // The same order as laying it out (resolve.rs): its own, its list level's, its style's.
@@ -293,9 +295,9 @@ impl WordView {
 
     fn indents_between(&self, from: &pos::Path, to: &pos::Path) -> ParaIndents<Option<i64>> {
         let blocks = self.blocks(self.story);
-        let mut paths = pos::paras_between(blocks, from, to).into_iter().filter_map(|path| pos::para(blocks, &path));
-        let Some(first) = paths.next() else { return Default::default() };
-        let one = self.indents_of(first);
+        let mut paths = pos::paras_between(blocks, from, to).into_iter().filter_map(|path| Some((pos::para(blocks, &path)?, path)));
+        let Some((first, path)) = paths.next() else { return Default::default() };
+        let one = self.indents_of(Some(&path), first);
         let mut all = ParaIndents {
             left: Some(one.left),
             right: Some(one.right),
@@ -304,8 +306,8 @@ impl WordView {
             after: Some(one.after),
         };
         // Enough of a long selection to tell, as for its text's formatting.
-        for p in paths.take(2000) {
-            let q = self.indents_of(p);
+        for (p, path) in paths.take(2000) {
+            let q = self.indents_of(Some(&path), p);
             let keep = |a: &mut Option<i64>, b: i64| *a = a.filter(|a| *a == b);
             keep(&mut all.left, q.left);
             keep(&mut all.right, q.right);
