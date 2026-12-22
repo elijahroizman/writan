@@ -173,6 +173,8 @@ export interface EditorHandle {
    * PDF form field or text box). Autosave waits for it; the Save command doesn't.
    */
   busy?(): boolean
+  /** Whether what's being typed can't go in the document: a cell's data validation stops it. It stays in the cell, and what's saved doesn't have it. */
+  refuses?(): boolean
   /** Home's preview of the document, drawn from what the editor already has (see lib/previews). */
   preview?(): Promise<HTMLCanvasElement | null>
   /**
@@ -515,8 +517,14 @@ export const collabHooks = {
   /** Who keeps the file, for a tab that follows a document someone else is sharing; null
    * otherwise. Such a tab isn't a file here: its changes go to them, and they save. */
   keeper: (_tabId: string): string | null => null,
+  /** Whether such a tab has lost its connection to them, so its changes wait here. */
+  offline: (_tabId: string): boolean => false,
   /** For such a tab, waits a moment for what was done here to reach them; true once it has. */
   settled: async (_tabId: string): Promise<boolean> => false,
+  /** For a tab that shares its document: gets what the others haven't sent yet, for a few seconds
+   * at most, and takes no more of their changes, so that what's saved next has all that count.
+   * Returns how to call it off: the tab goes on sharing, and their changes count again. */
+  collect: async (_tabId: string): Promise<() => void> => () => {},
   /** Whether this tab shares its document with others, who'd lose it if the tab loaded other bytes. */
   hosting: (_tabId: string): boolean => false,
 }
@@ -728,6 +736,26 @@ function loadThemeMode(): ThemeMode {
 const initialThemeMode = loadThemeMode()
 
 export const newId = () => Math.random().toString(36).slice(2, 10)
+
+/**
+ * Asks about a tab's unsaved changes, before it closes or Writan quits, and saves them if that's
+ * the answer. False when the tab has to stay. Someone else's shared document can only be saved as a
+ * copy, which leaves the tab as it was.
+ */
+export async function savedOrDiscarded(tabId: string): Promise<boolean> {
+  const { tabs, save } = useWorkspace.getState()
+  const title = tabs.find((t) => t.id === tabId)?.title ?? ''
+  const host = collabHooks.keeper(tabId)
+  const choice = await (host === null ? platform.askSaveChanges(title) : platform.askSaveCopy(title, host, !!getEditor(tabId)?.refuses?.()))
+  if (choice !== 'save') return choice === 'discard'
+  if (host !== null) return save(tabId, { saveAs: true })
+  return (await save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty
+}
+
+/** After a file was written: says so when it doesn't have what's being typed (`refuses`). */
+export async function sayLeftOut(tabId: string): Promise<void> {
+  if (getEditor(tabId)?.refuses?.()) await platform.showMessage('The cell you’re typing in doesn’t allow that value, so the file doesn’t have it. It’s still in the cell: change it, then save again.', 'One value wasn’t saved')
+}
 
 export const useWorkspace = create<WorkspaceState>((set, get) => {
   const activeDoc = (id?: string) => {
@@ -1156,10 +1184,11 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       const keeper = collabHooks.keeper(first.id)
       if (keeper !== null && !opts?.to && !opts?.onlyIf) {
         if (!opts?.saveAs) {
+          const changes = collabHooks.offline(first.id) ? 'Your changes go to them once the connection is back' : 'Your changes are already with them'
           await platform.showMessage(
             getEditor(first.id)?.hasOwnComments?.()
               ? `${keeper} has the file and saves it. Your changes go to them, but your comments don’t: comments aren’t shared yet. To keep them, use Save As for a copy of your own.`
-              : `${keeper} has the file and saves it. Your changes are already with them. To keep a copy of your own, use Save As.`,
+              : `${keeper} has the file and saves it. ${changes}. To keep a copy of your own, use Save As.`,
             'Nothing to save here',
           )
           return false
@@ -1168,7 +1197,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const editor = getEditor(first.id)!
         editor.prepareSave?.()
         try {
-          return await platform.saveBytesAs(`${first.title}.${KINDS[first.kind].extensions[0]}`, await editor.getBytes(), saveNear(first))
+          const saved = await platform.saveBytesAs(`${first.title}.${KINDS[first.kind].extensions[0]}`, await editor.getBytes(), saveNear(first))
+          if (saved) await sayLeftOut(first.id)
+          return saved
         } catch (err) {
           await platform.showError(String(err))
           return false
@@ -1232,11 +1263,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         }
       })()
       saving.set(first.id, job.catch(() => {}))
+      let saved: boolean
       try {
-        return await job
+        saved = await job
       } finally {
         saving.delete(first.id)
       }
+      if (saved && !opts?.quiet) await sayLeftOut(first.id)
+      return saved
     },
 
     restoreVersion: async (id, bytes, label) => {
@@ -1309,6 +1343,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       // Autosaved tabs close without asking once their last changes are written. A tab following
       // someone else's shared document has nothing of its own to save once they have its changes.
       // (It waits even when nothing looks unsaved: an undo back to the start can still be on its way.)
+      const goOnSharing = await collabHooks.collect(tab.id)
       const guest = collabHooks.keeper(tab.id) !== null
       const guestDone = guest && (await collabHooks.settled(tab.id))
       // A guest whose changes haven't gone is asked, whatever autosave would say.
@@ -1318,9 +1353,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
       } else if (ask) {
         get().activate(tab.id)
         const resume = autosaveHooks.hold(tab.id)
-        const choice = await platform.askSaveChanges(tab.title)
-        if (choice === 'cancel' || (choice === 'save' && (!(await get().save(tab.id)) || get().tabs.find((t) => t.id === tab.id)?.dirty))) {
+        if (!(await savedOrDiscarded(tab.id))) {
           resume()
+          goOnSharing()
           return false
         }
       }

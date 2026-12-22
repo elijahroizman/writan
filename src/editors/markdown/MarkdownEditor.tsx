@@ -61,7 +61,7 @@ const highlight = HighlightStyle.define([
   { tag: [tags.keyword, tags.operator], color: 'var(--md-code-keyword)' },
   { tag: [tags.string, tags.special(tags.string)], color: 'var(--md-code-string)' },
   { tag: [tags.number, tags.bool, tags.atom], color: 'var(--md-code-number)' },
-  { tag: tags.comment, color: 'var(--fg-faint)', fontStyle: 'italic' },
+  { tag: tags.comment, color: 'var(--fg-muted)', fontStyle: 'italic' },
   { tag: [tags.function(tags.variableName), tags.propertyName], color: 'var(--md-code-name)' },
 ])
 

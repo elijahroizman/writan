@@ -2,6 +2,9 @@
 //! they aren't let in. The app's half of a join, host and guest, is `src-tauri/src/collab/p2p.rs`,
 //! which compiles this same file; a browser's is `lib.rs`. So the two can't disagree.
 //!
+//! Pairing computers uses the words too (`src-tauri/src/remote/pair.rs`), with the computer that
+//! shows the code as the host.
+//!
 //! **The words.** A guest finds the host through a code directory or whoever answers first on the
 //! network, and either could name an endpoint of its own, then dial the real host as that guest and
 //! pass everything on. iroh proves that each side talks to the endpoint it thinks it does, not that

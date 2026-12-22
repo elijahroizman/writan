@@ -378,7 +378,8 @@ mod relay_props {
     enum Action {
         Connect,
         Hello(usize, HelloSpec),
-        Op(usize),
+        /// The change's number, so that some are sent again.
+        Op(usize, u8),
         Presence(usize, usize),
         Rename(usize, u8),
         Bye(usize),
@@ -392,7 +393,7 @@ mod relay_props {
         prop_oneof![
             4 => Just(Action::Connect),
             8 => (pick, hello_spec()).prop_map(|(c, h)| Action::Hello(c, h)),
-            5 => pick.prop_map(Action::Op),
+            5 => (pick, 0u8..4).prop_map(|(i, n)| Action::Op(i, n)),
             2 => (
                 pick,
                 prop_oneof![Just(1usize), Just(100), Just(MAX_PRESENCE - 2), Just(MAX_PRESENCE - 1), Just(MAX_PRESENCE + 5)],
@@ -412,6 +413,8 @@ mod relay_props {
         snapshot: bool,
         host_client: Option<String>,
         claimed: BTreeMap<String, (bool, Option<String>)>,
+        /// Each client's last change and its seq.
+        last: BTreeMap<String, (u8, u64)>,
         seq: u64,
     }
 
@@ -436,6 +439,7 @@ mod relay_props {
                 snapshot: false,
                 host_client: None,
                 claimed: BTreeMap::new(),
+                last: BTreeMap::new(),
                 seq: 0,
             });
             Self {
@@ -489,6 +493,7 @@ mod relay_props {
                             snapshot: false,
                             host_client: None,
                             claimed: BTreeMap::new(),
+                            last: BTreeMap::new(),
                             seq: 0,
                         })
                     }
@@ -601,11 +606,22 @@ mod relay_props {
                     };
                     (out, expected)
                 }
-                Action::Op(i) => {
+                Action::Op(i, n) => {
                     let Some(c) = pick(i) else { continue };
-                    let out = relay.handle(c, r#"{"t":"op","id":"x","base":0,"steps":[1]}"#);
-                    let expected = if model.live.contains_key(&c) {
+                    let op = json!({ "t": "op", "id": format!("x{n}"), "base": 0, "steps": [1] });
+                    let out = relay.handle(c, &op.to_string());
+                    let sent_again = model.live.get(&c).and_then(|m| {
+                        let (id, seq) = model.sess.as_ref()?.last.get(&m.client)?;
+                        (*id == n).then_some(*seq)
+                    });
+                    let expected = if let Some(seq) = sent_again {
+                        // Only its sender hears it, where it went the first time.
+                        prop_assert_eq!(out.len(), 1);
+                        prop_assert_eq!(&sent_to(&out, c)[0]["seq"], &json!(seq));
+                        BTreeSet::new()
+                    } else if let Some(m) = model.live.get(&c) {
                         let sess = model.sess.as_mut().unwrap();
+                        sess.last.insert(m.client.clone(), (n, sess.seq + 1));
                         sess.seq += 1;
                         prop_assert_eq!(sess.seq, last_seq + 1, "seq skipped");
                         last_seq = sess.seq;
