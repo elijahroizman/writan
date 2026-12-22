@@ -114,6 +114,43 @@ impl Selection {
     }
 }
 
+/// A press of the pointer on text that a drag carries on from: what it selected, and by what.
+/// After a double click a drag adds whole words, after a triple click whole paragraphs, so a
+/// hand that moves a pixel before letting go keeps the word it picked.
+#[derive(Clone, Debug)]
+pub struct Press {
+    from: Selection,
+    /// How many clicks: 2 for words, 3 or more for paragraphs.
+    count: u32,
+    /// The selection as the press or its last drag left it. Once anything else has changed it,
+    /// the press is over.
+    now: Selection,
+}
+
+impl Press {
+    pub fn new(from: Selection, count: u32) -> Press {
+        Press { now: from.clone(), from, count }
+    }
+
+    /// The selection with the pointer dragged to `at`, in a paragraph reading `text`, when it was
+    /// `sel`.
+    pub fn drag(press: &mut Option<Press>, sel: &Selection, at: Pos, text: &str) -> Selection {
+        let press = match press {
+            Some(p) if p.now == *sel => p,
+            _ => press.insert(Press::new(Selection::caret(sel.anchor.clone()), 1)),
+        };
+        let (a, b) = match press.count {
+            0 | 1 => (at.offset, at.offset),
+            2 => crate::para::word_at(text, at.offset),
+            _ => (0, text.len() as u32),
+        };
+        let (start, end) = (Pos::new(at.path.clone(), a), Pos::new(at.path, b));
+        let (from, to) = press.from.ordered();
+        press.now = if start < from { Selection { anchor: to, focus: start } } else { Selection { anchor: from, focus: end.max(to) } };
+        press.now.clone()
+    }
+}
+
 // ---- finding blocks ----
 
 /// The block list at `container` (a path's [`Path::container`]).
@@ -314,6 +351,31 @@ mod tests {
 
     fn p(t: &str) -> Block {
         Block::Paragraph(Paragraph::text(t))
+    }
+
+    #[test]
+    fn a_drag_keeps_to_what_its_press_selected() {
+        let text = "one two three";
+        let at = |offset| Pos::new(Path::top(0), offset);
+        let sel = |a, b| Selection { anchor: at(a), focus: at(b) };
+        // "two", double-clicked.
+        let mut press = Some(Press::new(sel(4, 7), 2));
+        let mut now = sel(4, 7);
+        for (to, want) in [(6, sel(4, 7)), (4, sel(4, 7)), (9, sel(4, 13)), (1, sel(7, 0)), (5, sel(4, 7))] {
+            now = Press::drag(&mut press, &now, at(to), text);
+            assert_eq!(now, want, "dragged to {to}");
+        }
+        // Into the next paragraph, whole paragraphs after a triple click.
+        let mut press = Some(Press::new(sel(0, 13), 3));
+        let next = Press::drag(&mut press, &sel(0, 13), Pos::new(Path::top(1), 2), "next one");
+        assert_eq!(next, Selection { anchor: at(0), focus: Pos::new(Path::top(1), 8) });
+        // By letters from a single click, either way.
+        let mut press = Some(Press::new(sel(5, 5), 1));
+        let back = Press::drag(&mut press, &sel(5, 5), at(2), text);
+        assert_eq!(back, sel(5, 2));
+        // The selection changed since: the drag goes on from where it is.
+        let mut press = Some(Press::new(sel(4, 7), 2));
+        assert_eq!(Press::drag(&mut press, &sel(1, 1), at(5), text), sel(1, 5));
     }
 
     fn table() -> Block {

@@ -435,6 +435,74 @@ with open(os.path.join(out, "contents-document.docx"), "wb") as f:
     f.write(build_contents_document())
 
 
+def build_running_heads_document():
+    """A 40-page manual whose headers name each page's chapter and section (STYLEREF), with page
+    numbers led by the chapter's ("2-7") and counted in each section (SECTIONPAGES); its front
+    matter is numbered in Roman numerals. Some text is highlighted, raised, spaced or widened."""
+    HDR_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"
+    HDR_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"
+    char = lambda kind: f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>'
+    field = lambda code, shown: (
+        f'{char("begin")}<w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>{char("separate")}'
+        f'<w:r><w:t>{shown}</w:t></w:r>{char("end")}'
+    )
+    header = (
+        f'{DECL}<w:hdr xmlns:w="{W}"><w:p><w:pPr><w:tabs><w:tab w:val="center" w:pos="4513"/><w:tab w:val="right" w:pos="9026"/></w:tabs></w:pPr>'
+        f'{field("STYLEREF 1 \\n", "1")}<w:r><w:t xml:space="preserve"> </w:t></w:r>{field("STYLEREF \"heading 1\"", "Chapter")}'
+        f'<w:r><w:tab/></w:r>{field("STYLEREF \"heading 2\" \\l", "Section")}'
+        f'<w:r><w:tab/><w:t xml:space="preserve">Page </w:t></w:r>{field("PAGE", "1")}<w:r><w:t xml:space="preserve"> of </w:t></w:r>{field("SECTIONPAGES", "1")}</w:p></w:hdr>'
+    )
+    looks = ['<w:highlight w:val="yellow"/>', '<w:position w:val="6"/>', '<w:spacing w:val="20"/>', '<w:w w:val="90"/>']
+    words = "Each step of the procedure is checked against the manual before the next one starts, and any change is recorded. "
+    body = []
+    for chapter in range(1, 6):
+        body.append(f'<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:pageBreakBefore/></w:pPr><w:r><w:t>Chapter {chapter} of the manual</w:t></w:r></w:p>')
+        for section in range(1, 7):
+            body.append(f'<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Procedure {chapter}.{section}</w:t></w:r></w:p>')
+            for k in range(5):
+                look = looks[(chapter + section + k) % len(looks)]
+                body.append(
+                    f'<w:p><w:r><w:t xml:space="preserve">{words * 2}</w:t></w:r><w:r><w:rPr>{look}</w:rPr><w:t xml:space="preserve">Step {chapter}.{section}.{k + 1} </w:t></w:r>'
+                    f'<w:r><w:t xml:space="preserve">{words * 2}</w:t></w:r></w:p>'
+                )
+    head = '<w:headerReference w:type="default" r:id="rId2"/>'
+    page = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708"/>'
+    front = (
+        '<w:p><w:r><w:t>Operations manual</w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">' + words * 30 + '</w:t></w:r></w:p>'
+        f'<w:p><w:pPr><w:sectPr>{head}{page}<w:pgNumType w:fmt="lowerRoman" w:start="1"/></w:sectPr></w:pPr></w:p>'
+    )
+    styles = '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="160"/></w:pPr><w:rPr><w:sz w:val="22"/></w:rPr></w:style>'
+    for n in (1, 2):
+        numbering = f'<w:numPr><w:ilvl w:val="{n - 1}"/><w:numId w:val="1"/></w:numPr>'
+        styles += f'<w:style w:type="paragraph" w:styleId="Heading{n}"><w:name w:val="heading {n}"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/>{numbering}<w:outlineLvl w:val="{n - 1}"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>'
+    numbering = (
+        f'{DECL}<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="0">'
+        '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Heading1"/><w:lvlText w:val="%1"/></w:lvl>'
+        '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Heading2"/><w:lvlText w:val="%1.%2"/></w:lvl>'
+        '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>'
+    )
+    part = "application/vnd.openxmlformats-officedocument.wordprocessingml"
+    sect = f'<w:sectPr>{head}{page}<w:pgNumType w:start="1" w:chapStyle="1" w:chapSep="hyphen"/></w:sectPr>'
+    return zipped([
+        ("[Content_Types].xml", types([
+            ("/word/document.xml", f"{part}.document.main+xml"),
+            ("/word/styles.xml", f"{part}.styles+xml"),
+            ("/word/numbering.xml", f"{part}.numbering+xml"),
+            ("/word/header1.xml", HDR_CT),
+        ])),
+        ("_rels/.rels", rels([("rId1", OD, "word/document.xml")])),
+        ("word/_rels/document.xml.rels", rels([("rId1", f"{R}/styles", "styles.xml"), ("rId2", HDR_REL, "header1.xml"), ("rId3", f"{R}/numbering", "numbering.xml")])),
+        ("word/styles.xml", f'{DECL}<w:styles xmlns:w="{W}">{styles}</w:styles>'),
+        ("word/numbering.xml", numbering),
+        ("word/header1.xml", header),
+        ("word/document.xml", f'{DECL}<w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{front}{"".join(body)}{sect}</w:body></w:document>'),
+    ])
+
+
+with open(os.path.join(out, "running-heads.docx"), "wb") as f:
+    f.write(build_running_heads_document())
+
+
 def build_annotated_report():
     """A ~60-page Word report with headers (PAGE/NUMPAGES), footers, 25 footnotes, 25 endnotes,
     80 comment threads, and repeated searchable terms for exercising windowed marks, cached

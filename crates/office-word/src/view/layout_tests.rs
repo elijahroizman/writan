@@ -542,6 +542,66 @@ fn drop_caps_tables_and_line_numbers_keep_to_their_columns() {
     assert!(numbers[..second].iter().all(|n| (n.1 - 83.52).abs() < 0.1) && numbers[second..].iter().all(|n| (n.1 - 419.52).abs() < 0.1));
 }
 
+/// `bytes` with a header on its last section's pages (`rIdHead` in the markup), showing these fields.
+fn with_header(bytes: &[u8], fields: &[&str]) -> Vec<u8> {
+    let mut pkg = office_core::opc::Package::read(bytes).unwrap();
+    let main = "word/document.xml";
+    let mut rels = pkg.rels(main).unwrap();
+    let id = rels.add("http://schemas.openxmlformats.org/officeDocument/2006/relationships/header", "head.xml", false);
+    pkg.put_rels(main, &rels);
+    let text = String::from_utf8(pkg.part(main).unwrap().to_vec()).unwrap().replace("rIdHead", &id);
+    let text = text.replacen("<w:document ", &format!(r#"<w:document xmlns:r="{}" "#, ns::R), usize::from(!text.contains("xmlns:r=")));
+    pkg.replace(main, text.into_bytes()).unwrap();
+    let field = |f: &&str| format!(r#"<w:p><w:fldSimple w:instr="{f}"><w:r><w:t>saved</w:t></w:r></w:fldSimple></w:p>"#);
+    let header = format!(r#"<w:hdr xmlns:w="{}">{}</w:hdr>"#, ns::W, fields.iter().map(field).collect::<String>());
+    pkg.put("word/head.xml", header.into_bytes(), "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml");
+    let styles = String::from_utf8(pkg.part("word/styles.xml").unwrap().to_vec()).unwrap();
+    let own = r#"<w:style w:type="paragraph" w:styleId="Head"><w:name w:val="Head"/></w:style></w:styles>"#;
+    pkg.replace("word/styles.xml", styles.replacen("</w:styles>", own, 1).into_bytes()).unwrap();
+    pkg.to_bytes().unwrap()
+}
+
+#[test]
+fn headers_find_headings_and_count_pages_in_columns() {
+    let head = |t: &str| format!(r#"<w:p><w:pPr><w:pStyle w:val="Head"/></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>"#);
+    let lines = |n: usize| -> String { (0..n).map(|i| para(&format!("Line {i}"))).collect() };
+    let page = r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#;
+    let column = r#"<w:p><w:r><w:br w:type="column"/></w:r></w:p>"#;
+    let tblp = r#"w:vertAnchor="page" w:horzAnchor="margin" w:tblpY="9000""#;
+    let table = floating(tblp, 2000, 1, "x").replace(&para("x"), &head("Tabled"));
+    let turned = turned_table("btLr", 1500, "", "x", &para("Beside")).replace(&para("x"), &head("Turned"));
+    let more = r#"<w:headerReference w:type="default" r:id="rIdHead"/>"#;
+    let sect = two_columns(r#"<w:pgNumType w:start="5"/>"#).replace("<w:sectPr>", &format!("<w:sectPr>{more}"));
+    // Its columns share the page with a section that goes on under them.
+    let under = LETTER.replace("<w:sectPr>", r#"<w:sectPr><w:type w:val="continuous"/>"#);
+    let body = [
+        lines(3) + column + &head("Second column") + page,
+        lines(3) + page,
+        table + &lines(2) + column + &turned + &lines(1) + page,
+        head("Above") + &format!(r#"<w:p><w:pPr>{sect}</w:pPr></w:p>"#) + &head("Under"),
+    ]
+    .concat();
+    let fields = ["STYLEREF Head", r"STYLEREF Head \l", "PAGE", "SECTIONPAGES"];
+    let (mut v, mut host) = laid_out(&with_header(&markup(&body, Some(&under)), &fields));
+    let mut header = |page: usize| -> Vec<String> {
+        let items = v.paint(&mut host, page).items;
+        let group = items.into_iter().find_map(|i| if let Item::Group { items, id: Some(_), .. } = i { Some(items) } else { None });
+        let mut lines: Vec<(f64, String)> = Vec::new();
+        for i in group.unwrap() {
+            let Item::Text { text, y, .. } = i else { continue };
+            match lines.last_mut().filter(|l| l.0 == y) {
+                Some(l) => l.1.push_str(&text),
+                None => lines.push((y, text)),
+            }
+        }
+        lines.into_iter().map(|l| l.1).collect()
+    };
+    assert_eq!(header(0), ["Second column", "Second column", "5", "4"]);
+    assert_eq!(header(1), ["Second column", "Second column", "6", "4"], "none on the page: the last before it");
+    assert_eq!(header(2), ["Tabled", "Turned", "7", "4"]);
+    assert_eq!(header(3), ["Above", "Under", "8", "4"]);
+}
+
 #[test]
 fn a_repeated_header_leaves_room_for_the_footnote_in_a_column() {
     let rows = [row(6000, true, &para("Header")), row(750, false, &para("Short")), row(6600, false, &noted_para("Noted", "1"))].concat();

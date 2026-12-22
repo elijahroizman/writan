@@ -53,6 +53,8 @@ export interface WordState {
   mathTag?: string
   /** Edits are recorded as tracked changes (the document's setting). */
   tracking: boolean
+  /** Tracked changes have been made here with no name to sign them. */
+  unsigned: boolean
   /** Tracked changes show with their marks, not as the text would be with them accepted. */
   markup: boolean
   page: { current: number; total: number }
@@ -146,6 +148,7 @@ const EMPTY_STATE: WordState = {
   note: null,
   link: null,
   tracking: false,
+  unsigned: false,
   markup: true,
   page: { current: 1, total: 1 },
 }
@@ -374,7 +377,7 @@ export class WordEngine extends OfficeEngineBase<WordDoc> {
     this.run({ cmd: 'setTracking', on })
   }
 
-  /** Says whose edits these are, for the tracked changes they make. */
+  /** Says whose edits these are, for the tracked changes they make and any made before there was a name. */
   setAuthor(name: string) {
     this.run({ cmd: 'setAuthor', name })
   }
