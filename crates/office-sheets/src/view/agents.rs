@@ -108,11 +108,19 @@ fn same_cell(a: Option<&SheetCell>, b: Option<&SheetCell>) -> bool {
     same_content(a, b) && a.and_then(|c| c.style) == b.and_then(|c| c.style)
 }
 
+fn every_cell(s: &Sheet) -> Vec<CellRef> {
+    s.rows.iter().flat_map(|r| r.cells.iter().map(|c| CellRef::new(r.index, c.col))).collect()
+}
+
+/// What's typed in a cell, when it's not a formula, to compare.
+fn typed(c: &SheetCell) -> Option<String> {
+    (!crate::cell_has_formula(c) && !c.value.is_empty()).then(|| format!("{:?}", c.value))
+}
+
 /// Every cell in either of two sheets that's not the same in both.
 fn different_cells(a: &Sheet, b: &Sheet) -> Vec<CellRef> {
-    let cells = |s: &Sheet| -> Vec<CellRef> { s.rows.iter().flat_map(|r| r.cells.iter().map(|c| CellRef::new(r.index, c.col))).collect() };
-    let mut all = cells(a);
-    all.extend(cells(b));
+    let mut all = every_cell(a);
+    all.extend(every_cell(b));
     all.sort_unstable();
     all.dedup();
     all.retain(|&at| !same_cell(a.cell(at), b.cell(at)));
@@ -748,6 +756,65 @@ impl Walk {
         Ok(())
     }
 
+    /// The sheets holding something that would be gone though the agent didn't write it, as when it
+    /// sorted rows and a person then typed over one of them: those stay as they are.
+    fn losing(&self, live: &SheetsView, trail: &[(bool, Arc<Vec<CStep>>)]) -> Result<Vec<Id>, Stays> {
+        let mut left: HashMap<String, i64> = HashMap::new();
+        let mut held: Vec<(Id, String)> = Vec::new();
+        for (id, a) in self.now.iter().zip(live.sheets()).filter(|(id, _)| !self.adopted.contains(id)) {
+            let b = self.at(*id).map(|at| &self.without.sheets()[at]);
+            // Only cells that differ can lose anything, unless they all moved.
+            let cells = match b {
+                Some(b) if self.shifts(*id).is_empty() => different_cells(a, b),
+                _ => every_cell(a),
+            };
+            for at in cells {
+                if let Some(text) = a.cell(at).and_then(typed) {
+                    *left.entry(text.clone()).or_default() += 1;
+                    held.push((*id, text));
+                }
+            }
+            let Some(b) = b else { continue };
+            let cells = if self.shifts(*id).is_empty() { different_cells(a, b) } else { every_cell(b) };
+            for text in cells.into_iter().filter_map(|at| b.cell(at).and_then(typed)) {
+                *left.entry(text).or_default() -= 1;
+            }
+        }
+        if !left.values().any(|n| *n > 0) {
+            return Ok(Vec::new());
+        }
+        for id in self.ids.iter().filter(|id| !self.now.contains(id)) {
+            let s = &self.without.sheets()[self.at(*id).ok_or(Stays)?];
+            for text in s.rows.iter().flat_map(|r| &r.cells).filter_map(typed) {
+                *left.entry(text).or_default() -= 1;
+            }
+        }
+        // What each of the agent's changes wrote that wasn't there before it.
+        for (_, steps) in trail.iter().filter(|(agent, _)| *agent) {
+            let mut new: HashMap<String, i64> = HashMap::new();
+            for (_, before, after) in steps.iter().flat_map(|s| match s {
+                CStep::Cells { cells, .. } => cells.as_slice(),
+                _ => &[],
+            }) {
+                if let Some(text) = after.as_ref().and_then(typed) {
+                    *new.entry(text).or_default() += 1;
+                }
+                if let Some(text) = before.as_ref().and_then(typed) {
+                    *new.entry(text).or_default() -= 1;
+                }
+            }
+            for (text, n) in new.into_iter().filter(|(_, n)| *n > 0) {
+                if let Some(left) = left.get_mut(&text) {
+                    *left -= n;
+                }
+            }
+        }
+        let mut out: Vec<Id> = held.into_iter().filter(|(_, text)| left[text] > 0).map(|(id, _)| id).collect();
+        out.sort_unstable();
+        out.dedup();
+        Ok(out)
+    }
+
     /// The steps that put the list of sheets back: which there are, their order and names.
     fn back_list(&self, live: &SheetsView) -> Option<Vec<CStep>> {
         let mut out = Vec::new();
@@ -956,8 +1023,13 @@ impl SheetsView {
             if done.is_err() {
                 return Some((Vec::new(), 1));
             }
-            let more = walk.adopt.difference(&walk.adopted).count();
-            if more == 0 {
+            if walk.adopt.is_subset(&walk.adopted) {
+                match walk.losing(self, trail) {
+                    Ok(sheets) => walk.adopt.extend(sheets),
+                    Err(Stays) => return Some((Vec::new(), 1)),
+                }
+            }
+            if walk.adopt.is_subset(&walk.adopted) {
                 return Some((walk.back(self), walk.kept + walk.adopted.len()));
             }
             adopted = std::mem::take(&mut walk.adopted);

@@ -1906,6 +1906,24 @@ mod tests {
         assert_eq!(inputs(v, 0), "B1=mine A2=1 A3=agent");
     }
 
+    #[test]
+    fn undoing_a_sort_loses_nothing_a_person_typed_over() {
+        let mut room = with_agent(&[&["3"], &["1"], &["2"]]);
+        let keys = [crate::view::SortKey { col: 0, desc: false }];
+        room.views[1].sort(0, Range::parse("A1:A3").unwrap(), &keys, Some(false)).unwrap();
+        room.sync();
+        assert_eq!(inputs(&room.views[0], 0), "A1=1 A2=2 A3=3");
+        set(&mut room, 0, "B1", "mine");
+        assert_eq!(undo_agent(&mut room), (true, 0));
+        assert_eq!(inputs(&room.views[0], 0), "A1=3 B1=mine A2=1 A3=2");
+        room.views[1].sort(0, Range::parse("A1:A3").unwrap(), &keys, Some(false)).unwrap();
+        room.sync();
+        // Over the cell the 2 would go back to.
+        set(&mut room, 0, "A3", "typed");
+        assert_eq!(undo_agent(&mut room), (false, 1));
+        assert_eq!(inputs(&room.views[0], 0), "A1=1 A2=2 A3=typed B3=mine");
+    }
+
     /// How many random rounds to go through: more with `ROUNDS`, to look for rare cases.
     fn rounds() -> u32 {
         std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok()).unwrap_or(400)
@@ -1926,7 +1944,11 @@ mod tests {
             for step in 0..12 {
                 let who = random(2) as usize;
                 let (r, c) = (random(5), random(4));
-                match random(6) {
+                match random(7) {
+                    6 => {
+                        let keys = [crate::view::SortKey { col: c, desc: random(2) == 0 }];
+                        let _ = room.views[1].sort(0, Range::parse("A1:D5").unwrap(), &keys, Some(false));
+                    }
                     0 => room.views[who].shift_rows(0, r, if random(3) == 0 { -1 } else { 1 }),
                     1 => room.views[who].shift_cols(0, c, 1),
                     2 => room.views[who].format(
