@@ -1342,6 +1342,7 @@ async function readyToStop(tabId: string): Promise<boolean> {
 if (import.meta.env.DEV || import.meta.env.VITE_TEST_HOOKS) {
   Object.assign(window, {
     __collabTest: {
+      collect,
       drop(tabId: string, hold = false): boolean {
         const link = links.get(tabId)
         if (!link || !link.live || link.closed) return false
