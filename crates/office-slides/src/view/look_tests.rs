@@ -286,7 +286,7 @@ fn a_shape_casts_its_shadow_behind_it() {
     assert!(matches!(&shadow.items[..], [Item::Path { d: cast, .. }] if cast == d));
     // An empty list takes the theme's away; without one, the style names it.
     let style = r#"<p:style><a:lnRef idx="0"/><a:fillRef idx="0"/><a:effectRef idx="2"><a:srgbClr val="0000FF"/></a:effectRef></p:style>"#;
-    for (own, tint) in [("", Some("#0000ff")), ("<a:effectLst/>", None)] {
+    for (own, tint) in [("", Some("#0000ff")), ("<a:effectLst/>", None), ("<a:effectDag/>", None)] {
         let mut pkg = deck("", &shape("rect", &format!("{GREEN}{own}"), style));
         let glow = r#"<a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst><a:glow rad="95250"><a:schemeClr val="phClr"/></a:glow></a:effectLst></a:effectStyle>"#;
         set_theme(&mut pkg, "effectStyleLst", glow);
@@ -382,4 +382,33 @@ fn a_pattern_is_its_dots_over_its_other_color() {
     // One this doesn't know is still its color.
     let items = frame(&deck("", &shape("rect", &pattern.replace("pct50", "newer"), "")));
     assert!(matches!(&items[..], [Item::Path { fill: Some(f), .. }] if f == "#ff0000"), "{items:?}");
+}
+
+#[test]
+fn sizes_no_slide_has_stay_drawable() {
+    // PDFs refuse coordinates past 1e12, which would fail the whole export.
+    fn check(items: &[Item]) {
+        let json = serde_json::to_string(items).unwrap();
+        assert!(!json.contains("null"), "{json}");
+        for number in json.split(|c: char| !(c.is_ascii_digit() || matches!(c, '#' | '.' | '-' | 'e' | '+'))) {
+            if let Ok(n) = number.parse::<f64>() {
+                assert!(n.abs() < 1e10, "{number} in {json}");
+            }
+        }
+    }
+    const HUGE: &str = "99999999999999999999999999";
+    let effects = format!(
+        r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:effectLst><a:glow rad="{HUGE}"><a:srgbClr val="FF0000"/></a:glow><a:outerShdw blurRad="{HUGE}" dist="{HUGE}" sx="{HUGE}" sy="-{HUGE}"><a:srgbClr val="000000"/></a:outerShdw><a:reflection dist="{HUGE}" sy="{HUGE}"/><a:softEdge rad="{HUGE}"/></a:effectLst>"#
+    );
+    check(&frame(&deck("", &shape("rect", &effects, ""))));
+    for how in [
+        format!(r#"<a:stretch><a:fillRect l="-{HUGE}" b="-{HUGE}"/></a:stretch>"#),
+        format!(r#"<a:srcRect l="-{HUGE}"/><a:tile tx="{HUGE}" sx="{HUGE}" sy="1" algn="ctr"/>"#),
+    ] {
+        check(&frame(&with_picture("", &shape("ellipse", &format!(r#"<a:blipFill><a:blip r:embed="ID"/>{how}</a:blipFill>"#), ""))));
+    }
+    let path = format!(
+        r#"<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:path path="circle"><a:fillToRect l="{HUGE}" r="1"/></a:path><a:tileRect l="-{HUGE}"/></a:gradFill>"#
+    );
+    check(&frame(&deck("", &shape("ellipse", &path, ""))));
 }

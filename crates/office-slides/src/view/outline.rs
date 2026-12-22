@@ -206,27 +206,24 @@ impl Run {
     /// itself when the run is shorter than that, which leaves nothing of it.
     pub fn trim_start(&mut self, by: f64) {
         let tip = self.start;
-        while let Some(seg) = self.segs.first().copied() {
-            if dist(tip, seg.end()) <= by {
-                self.start = seg.end();
-                self.segs.remove(0);
-                continue;
-            }
-            // The first place along it that far away.
-            let (mut lo, mut hi) = (0.0, 1.0);
-            for _ in 0..30 {
-                let mid = (lo + hi) / 2.0;
-                if dist(tip, seg.at(self.start, mid)) < by {
-                    lo = mid
-                } else {
-                    hi = mid
-                }
-            }
-            let (_, at, after) = seg.split(self.start, hi);
-            self.start = at;
-            self.segs[0] = after;
-            return;
+        let whole = self.segs.iter().take_while(|s| dist(tip, s.end()) <= by).count();
+        if let Some(last) = self.segs.drain(..whole).next_back() {
+            self.start = last.end();
         }
+        let Some(seg) = self.segs.first().copied() else { return };
+        // The first place along it that far away.
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..30 {
+            let mid = (lo + hi) / 2.0;
+            if dist(tip, seg.at(self.start, mid)) < by {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        let (_, at, after) = seg.split(self.start, hi);
+        self.start = at;
+        self.segs[0] = after;
     }
 
     /// The same run from its other end.

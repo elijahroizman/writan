@@ -65,7 +65,9 @@ impl Picture {
         let sides = |e: &Element| ["l", "t", "r", "b"].map(|k| e.attr(k).and_then(percent).unwrap_or(0.0));
         let place = match xml.child(ns::A, "tile") {
             Some(t) => {
-                let px = |k: &str| t.attr(k).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) / 9525.0;
+                let px = |k: &str| {
+                    (t.attr(k).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0) / 9525.0).clamp(-1e5, 1e5)
+                };
                 let scale = |k: &str| t.attr(k).and_then(percent).unwrap_or(1.0).abs().max(0.001);
                 let flip = t.attr("flip").unwrap_or("none");
                 let align = t.attr("algn").unwrap_or("tl");
