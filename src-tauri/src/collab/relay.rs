@@ -174,6 +174,8 @@ struct ClaimedOwner {
     key: Option<String>,
     /// The hash of the seat it joined with. `None` for a copy on the host's computer.
     seat: Option<String>,
+    /// For a person: the color they had last, which stays theirs while they're away.
+    color: Option<String>,
     /// The id of the last change it made, and that change's `seq`. A copy has one change out at a
     /// time, so this is the only one it can send again.
     last: Option<(String, u64)>,
@@ -503,18 +505,19 @@ fn is_color(c: &str) -> bool {
         .is_some_and(|h| (h.len() == 3 || h.len() == 6) && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// A color nobody in `members` has: `wanted` if it's free, else the first free one in
-/// `COLORS`. With every color taken, they repeat in order.
-fn pick_color(members: &[Member], wanted: &str) -> String {
-    let used = |c: &str| members.iter().any(|m| m.color.eq_ignore_ascii_case(c));
-    if is_color(wanted) && !used(wanted) {
-        return wanted.to_owned();
+/// `wanted` if nobody in `all` has it, else the first color in `COLORS` nobody has. When everyone
+/// together has them all, the same among those who are `here`, and then they repeat in order.
+fn pick_color(all: &[&str], here: &[&str], wanted: &str) -> String {
+    let free = |c: &str, used: &[&str]| !used.iter().any(|u| u.eq_ignore_ascii_case(c));
+    for used in [all, here] {
+        if is_color(wanted) && free(wanted, used) {
+            return wanted.to_owned();
+        }
+        if let Some(c) = COLORS.iter().find(|c| free(c, used)) {
+            return (*c).to_owned();
+        }
     }
-    COLORS
-        .iter()
-        .find(|c| !used(c))
-        .unwrap_or(&COLORS[members.len() % COLORS.len()])
-        .to_string()
+    COLORS[here.len() % COLORS.len()].to_owned()
 }
 
 fn json_string(value: &impl Serialize) -> String {
@@ -1186,6 +1189,7 @@ impl Relay {
                 host,
                 key,
                 seat,
+                color: None,
                 last: None,
             });
 
@@ -1203,8 +1207,22 @@ impl Relay {
         let color = if hello.agent.is_some() && is_color(&hello.color) {
             hello.color.clone()
         } else {
-            pick_color(&session.members, &hello.color)
+            let claims = &session.claimed_clients;
+            let theirs = claims.get(&hello.client).and_then(|c| c.color.as_deref());
+            let here: Vec<&str> = session.members.iter().map(|m| m.color.as_str()).collect();
+            // Whoever could come back keeps theirs, so the host's list can tell people apart.
+            let away = claims.iter().filter(|(client, c)| {
+                let seat = c.seat.as_ref().and_then(|s| session.seats.get(s));
+                **client != hello.client && seat.is_some_and(|s| !s.removed)
+            });
+            let mut all = here.clone();
+            all.extend(away.filter_map(|(_, c)| c.color.as_deref()));
+            pick_color(&all, &here, theirs.unwrap_or(&hello.color))
         };
+        if hello.agent.is_none() {
+            let claim = session.claimed_clients.get_mut(&hello.client);
+            claim.expect("claimed above").color = Some(color.clone());
+        }
         let snapshot = session.snapshot.as_ref().expect("set above");
         // `since` is at most `session.seq`, the log's length (checked above).
         let (welcome_snapshot_raw, welcome_snapshot_text, welcome_ops) = match since {
@@ -2369,5 +2387,40 @@ mod tests {
         assert_eq!(to(&out, 2)[0]["reason"], "removed");
         let out = join(&mut r, 3, &hello_as("lee", "Lee", None));
         assert_eq!(to(&out, 3)[0]["code"], "removed");
+    }
+
+    /// The host's list has people who aren't here too, and tells them apart by their color.
+    #[test]
+    fn someone_away_keeps_their_color_until_theyre_removed() {
+        let mut r = registered();
+        join(&mut r, 1, &host_hello("h").replace("#f00", COLORS[0]));
+        let color = |r: &mut Relay, conn: ConnId, seat: &str| {
+            r.connect_guest(conn, S, Some(seat.into()));
+            let hello = hello_as(seat, "Lee", None).replace("#0f0", COLORS[1]);
+            let out = r.handle(conn, &hello);
+            to(&out, conn)[0]["color"].as_str().unwrap().to_owned()
+        };
+        // One Lee comes and goes before the next, who asks for the same color.
+        for (n, seat) in ["a", "b", "c"].into_iter().enumerate() {
+            r.let_in(S, seat, "Lee");
+            assert_eq!(color(&mut r, 10, seat), COLORS[n + 1]);
+            r.disconnect(10);
+        }
+        // They come back as they were.
+        assert_eq!(color(&mut r, 11, "b"), COLORS[2]);
+        // Someone who's removed frees theirs.
+        r.remove(S, "a");
+        r.let_in(S, "d", "Lee");
+        assert_eq!(color(&mut r, 12, "d"), COLORS[1]);
+        // With more people than colors, those who are here still differ.
+        for seat in ["e", "f", "g", "i", "j", "k"] {
+            r.let_in(S, seat, "Lee");
+            color(&mut r, 13, seat);
+            r.disconnect(13);
+        }
+        r.let_in(S, "l", "Lee");
+        let last = color(&mut r, 14, "l");
+        let here = [COLORS[0], COLORS[1], COLORS[2]];
+        assert!(COLORS.contains(&&*last) && !here.contains(&&*last));
     }
 }

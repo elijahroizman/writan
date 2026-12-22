@@ -57,7 +57,7 @@ async function join(page, invite) {
 const people = a.page.getByRole('list', { name: 'People in this document' })
 async function remove(row) {
   await row.getByRole('button', { name: /^Remove / }).click()
-  const ask = a.page.locator('.dialog').filter({ hasText: 'Remove Lee from this document?' })
+  const ask = a.page.locator('.dialog').filter({ hasText: 'from this document?' })
   await ask.waitFor()
   return ask
 }
@@ -79,12 +79,14 @@ try {
   await tool('read_document', { document: doc })
   await people.getByText('Lee’s Codex').waitFor()
   check('everyone who joined can be removed', (await people.getByRole('button', { name: /^Remove Lee/ }).count()) === 3)
+  const row = (name) => people.getByRole('listitem').filter({ has: a.page.getByRole('button', { name: `Remove ${name}`, exact: true }) })
+  check('two people with one name are numbered', (await row('Lee').count()) === 1 && (await row('Lee (2)').getByText('Lee (2)', { exact: true }).count()) === 1)
   // Once the notes about who joined are gone.
   if (shots) await a.page.waitForTimeout(8000)
   if (shots) await a.page.screenshot({ path: `${shots}/people.png` })
 
   // ── Someone typing, with an agent.
-  const lee = people.getByRole('listitem').filter({ hasText: /Lee$/ }).first()
+  const lee = row('Lee')
   let ask = await remove(lee)
   if (shots) await a.page.screenshot({ path: `${shots}/question.png` })
   await ask.getByRole('button', { name: 'Cancel' }).click()
@@ -114,10 +116,27 @@ try {
   const now = await settled(() => text(a.page), (t) => t.includes('other '))
   check('the other goes on, and nothing more comes from who was removed', now.includes('other ') && now.split('y').length === before.split('y').length && !now.includes('after'), now.slice(0, 80))
 
-  // ── They come back, and are removed again.
+  check('who stays keeps their number', (await row('Lee (2)').count()) === 1 && (await row('Lee').count()) === 0)
+
+  // ── They come back. Then both are away, and still told apart.
   await join(b.page, invite)
   await settled(() => share(a.page), (s) => s.peers.length === 2)
-  await (await remove(people.getByRole('listitem').filter({ hasText: /Lee$/ }).last())).getByRole('button', { name: 'Remove' }).click()
+  const drop = (page) => page.evaluate(() => window.__collabTest.drop(window.__workspace.useWorkspace.getState().activeId, true))
+  await drop(c.page)
+  await drop(b.page)
+  const both = (await settled(() => share(a.page), (s) => s.away?.length === 2)).away
+  check('two away with one name differ by color', both.length === 2 && both[0].color !== both[1].color, JSON.stringify(both))
+  check('and by number', (await row('Lee').getByText('Not here now').count()) === 1 && (await row('Lee (2)').getByText('Not here now').count()) === 1)
+  if (shots) await a.page.waitForTimeout(8000)
+  if (shots) await a.page.screenshot({ path: `${shots}/both-away.png` })
+  ask = await remove(row('Lee (2)'))
+  check('the question says which', /Remove Lee \(2\) from this document\?/.test(await ask.innerText()), await ask.innerText())
+  await ask.getByRole('button', { name: 'Cancel' }).click()
+  for (const { page } of [b, c]) await page.evaluate(() => window.__collabTest.reconnect(window.__workspace.useWorkspace.getState().activeId))
+  await settled(() => share(a.page), (s) => s.peers.length === 2)
+
+  // ── Removed again.
+  await (await remove(row('Lee'))).getByRole('button', { name: 'Remove' }).click()
   await b.page.waitForFunction(() => window.__collab.useCollab.getState()[window.__workspace.useWorkspace.getState().activeId]?.status === 'ended')
   check('someone can be removed twice', /^Ada removed you/.test(await banner(b.page)), await banner(b.page))
 
