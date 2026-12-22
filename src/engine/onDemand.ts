@@ -1,6 +1,7 @@
 // The second file of Word's WebAssembly module: drawing that only some documents need, such as
-// charts, shapes and equations (crates/office-word/src/view/on_demand.rs says what). scripts/engine.mjs takes it out
-// of the module, so starting Writan doesn't download it. It runs in the module's own memory.
+// charts, shapes and equations (crates/office-word/src/view/on_demand.rs says what).
+// scripts/engine.mjs takes it out of the module, so starting Writan doesn't download it. It runs in
+// the module's own memory.
 //
 // Opening a document that needs it waits for it. When something that needs it comes in later (a
 // paste, someone else's edit), a quiet box holds its place until it's here. The module checks

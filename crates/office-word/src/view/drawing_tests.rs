@@ -933,7 +933,29 @@ fn what_loads_on_demand_is_known_of_on_opening_and_moves_no_text() {
         let saved = v.save().unwrap();
         on_demand::arrived();
         v.fonts_changed();
-        assert_eq!(text(&mut v, &mut host), early, "{name}");
+        // An equation shows as text meanwhile, so its line can grow.
+        if !name.starts_with("an equation") {
+            assert_eq!(text(&mut v, &mut host), early, "{name}");
+        }
         assert_eq!(v.save().unwrap(), saved, "{name}");
     }
+}
+
+/// Someone sharing the document may not have the code for equations yet: replacing one has to do
+/// the same for them.
+#[test]
+fn replacing_an_equation_does_not_wait_for_its_code() {
+    const M: &str = r#"xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math""#;
+    let bytes = doc(&format!("<w:p><m:oMath {M}><m:r><m:t>x</m:t></m:r></m:oMath></w:p>"), "<w:p/>");
+    let replaced = |here: bool| {
+        let mut v = WordView::open(&bytes).unwrap();
+        on_demand::set_here(here);
+        let end = office_engine::text::len(pos::para(v.blocks(StoryId::Body), &Path::top(0)).unwrap());
+        v.sel = Selection { anchor: Pos { path: Path::top(0), offset: 0 }, focus: Pos { path: Path::top(0), offset: end } };
+        assert_eq!(v.selected_math(), Some((Path::top(0), 0)));
+        assert_eq!(v.selected_math_raw().is_some(), here);
+        assert!(v.update_selected_math("writan:latex:{}", &format!("<m:oMath {M}><m:r><m:t>y</m:t></m:r></m:oMath>")));
+        v.save().unwrap()
+    };
+    assert_eq!(replaced(false), replaced(true));
 }
