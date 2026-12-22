@@ -74,7 +74,8 @@ try {
   await b.page.getByRole('heading', { name: 'Waiting to be let in…' }).waitFor({ timeout: 30_000 })
   check('the web page reaches the host over iroh and waits to be let in', true)
   // The page's come from the exchange compiled to WebAssembly, the relay's from the app's own build.
-  const words = await b.page.locator('.join-words strong').innerText()
+  // Said by a screen reader, since they come into a status that was there before them.
+  const words = await b.page.getByRole('status').locator('.join-words strong').innerText()
   const hosts = /^letting in Bo: ([a-z]+ [a-z]+)$/m.exec(out)?.[1]
   check('both people see the same two words', !!hosts && words === hosts, `${words} / ${hosts}`)
   if (shots) await b.page.locator('.web-card').screenshot({ path: `${shots}/p2p-waiting.png` })

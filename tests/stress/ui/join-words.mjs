@@ -71,9 +71,12 @@ try {
   await waiting.waitFor()
   const text = await waiting.innerText()
   check('the guest sees the two words while they wait, and what to do with them', /lemon tornado\s+Check that the person sharing sees the same words\./.test(text), text)
+  const heard = await waiting.evaluate((d) => ({ focus: document.activeElement?.textContent, inside: d.contains(document.activeElement), said: document.getElementById(d.getAttribute('aria-describedby'))?.innerText }))
+  check('the focus moves to Cancel, and the words are the dialog’s description', heard.inside && heard.focus.trim() === 'Cancel' && /lemon tornado/.test(heard.said), JSON.stringify(heard))
   await shoot(waiting, 'words-guest')
   await page.evaluate(() => window.__host.refuse())
   await entry.locator('.share-error').waitFor()
+  check('the focus goes back to the code', await entry.getByLabel('Code').evaluate((e) => e === document.activeElement))
   check('the words go when the wait is over', (await page.locator('.join-words').count()) === 0 && /didn’t let you in/.test(await entry.innerText()))
 
   await ask()
