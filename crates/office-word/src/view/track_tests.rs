@@ -6,7 +6,7 @@ use office_engine::measure::FixedMeasurer;
 use office_engine::pos::{Path, Pos, Selection};
 
 use super::*;
-use crate::{RevisionKind, Words};
+use crate::{NoteKind, RevisionKind, Words};
 
 fn doc_bytes(paras: &[&str]) -> Vec<u8> {
     let mut doc = Document::new(Kind::Word);
@@ -1079,7 +1079,7 @@ fn a_footnote_put_in_with_tracking_on_can_be_rejected() {
     v.set_tracking(true);
     v.layout(&mut host);
     caret(&mut v, 0, 4);
-    assert!(v.insert_footnote(&mut host));
+    assert!(v.insert_note(&mut host, NoteKind::Footnote));
     v.insert_text("Source");
     let xml = part(&v.save().unwrap(), "word/document.xml");
     assert!(xml.contains("<w:ins ") && xml.contains("w:footnoteReference"), "{xml}");
