@@ -25,7 +25,8 @@ const JOINED: usize = 64;
 /// Agents' changes that one change took back: every one by `clients` numbered `from` or later.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Undoes {
-    pub clients: Vec<String>,
+    /// Their ids, one a line, oldest first: a list later on has the ones before it at its start.
+    pub clients: String,
     pub from: u64,
 }
 
@@ -41,8 +42,8 @@ pub struct Undone {
 impl Undoes {
     /// Whether everything it took back is among the changes by `clients` from `from` on, so that
     /// undoing those is undoing this too.
-    pub(crate) fn within(&self, clients: &[String], from: u64) -> bool {
-        self.from >= from && self.clients.iter().all(|c| clients.contains(c))
+    pub(crate) fn within(&self, clients: &str, from: u64) -> bool {
+        self.from >= from && clients.contains(&self.clients)
     }
 }
 
@@ -126,8 +127,8 @@ impl<S: Step> Trail<S> {
     }
 
     /// See [`crate::collab::trail_since`].
-    pub(crate) fn since(&self, clients: &[String], from: u64) -> Vec<(bool, Arc<Vec<S>>)> {
-        let theirs = |m: &Made<S>| m.seq >= from && m.client.as_ref().is_some_and(|c| clients.contains(c));
+    pub(crate) fn since(&self, clients: &str, from: u64) -> Vec<(bool, Arc<Vec<S>>)> {
+        let theirs = |m: &Made<S>| m.seq >= from && m.client.as_ref().is_some_and(|c| clients.contains(c.as_str()));
         self.entries
             .iter()
             .skip_while(|m| !theirs(m))
@@ -161,9 +162,9 @@ mod tests {
         assert!(t.is_empty());
         push(&mut t, Some("agent"), 3, 10);
         push(&mut t, Some("person"), 4, 10);
-        let kept: Vec<bool> = t.since(&["agent".into()], 0).iter().map(|(theirs, _)| *theirs).collect();
+        let kept: Vec<bool> = t.since("agent", 0).iter().map(|(theirs, _)| *theirs).collect();
         assert_eq!(kept, [true, false]);
-        assert!(t.since(&["agent".into()], 4).is_empty());
+        assert!(t.since("agent", 4).is_empty());
     }
 
     #[test]

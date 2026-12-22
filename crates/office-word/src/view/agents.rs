@@ -8,7 +8,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use office_core::model::{Block, Cell, Origin, Paragraph, Row, Table};
+use office_core::model::{Block, Origin, Paragraph, Table};
 use office_core::xml::{ns, Element};
 use office_engine::collab;
 use office_engine::edit::Splice;
@@ -126,7 +126,7 @@ fn merge_block(base: &Block, ours: &Block, theirs: &Block, kept: &mut usize) -> 
     }
     let merged = match (base, ours, theirs) {
         (Block::Paragraph(b), Block::Paragraph(o), Block::Paragraph(t)) => merge::paragraph(b, o, t).map(Block::Paragraph),
-        (Block::Table(b), Block::Table(o), Block::Table(t)) => merge_table(b, o, t, kept).map(Block::Table),
+        (Block::Table(b), Block::Table(o), Block::Table(t)) => merge_table(b, o, t).map(Block::Table),
         _ => None,
     };
     merged.unwrap_or_else(|| {
@@ -135,73 +135,24 @@ fn merge_block(base: &Block, ours: &Block, theirs: &Block, kept: &mut usize) -> 
     })
 }
 
-/// [`merge::pick`] for a table, or a row or cell put in one by itself.
-fn pick(base: Table, ours: Table, theirs: Table, prefer: bool) -> Option<Table> {
-    match merge::pick(&Block::Table(base), &Block::Table(ours), &Block::Table(theirs), prefer)? {
-        Block::Table(t) => Some(t),
-        _ => None,
-    }
-}
-
-fn of_row(row: Row) -> Table {
-    Table { rows: vec![row], ..Default::default() }
-}
-
-fn of_cell(cell: &Cell) -> Table {
-    of_row(Row { cells: vec![Cell { blocks: Vec::new(), ..cell.clone() }], ..Default::default() })
-}
-
-fn merge_blocks(base: &[Block], ours: &[Block], theirs: &[Block], kept: &mut usize) -> Vec<Block> {
-    if base.len() == ours.len() && base.len() == theirs.len() {
-        return base.iter().zip(ours).zip(theirs).map(|((b, o), t)| merge_block(b, o, t, kept)).collect();
-    }
-    *kept += 1;
-    theirs.to_vec()
-}
-
-/// A table merges cell by cell when the person's change left its rows and columns alone; rows the
-/// agent added or deleted are matched by what's in them.
-fn merge_table(base: &Table, ours: &Table, theirs: &Table, kept: &mut usize) -> Option<Table> {
-    let shell = |t: &Table| Table { rows: Vec::new(), ..t.clone() };
-    let bare = pick(shell(base), shell(ours), shell(theirs), false)?;
-    let cells = |a: &[Cell], b: &[Cell]| a.len() == b.len();
-    if base.rows.len() != theirs.rows.len() || base.rows.iter().zip(&theirs.rows).any(|(a, b)| !cells(&a.cells, &b.cells)) {
+/// A table merges cell by cell when it has the same rows and columns all along: a cell the person
+/// left alone is as it'd be without the agent's changes.
+fn merge_table(base: &Table, ours: &Table, theirs: &Table) -> Option<Table> {
+    let mut out = theirs.clone();
+    if base.rows.len() != ours.rows.len() || base.rows.len() != theirs.rows.len() {
         return None;
     }
-    let at = align(ours.rows.len(), base.rows.len(), &|i, j| ours.rows[i] == base.rows[j]);
-    if at.iter().enumerate().any(|(i, j)| j.is_some_and(|j| !cells(&ours.rows[i].cells, &base.rows[j].cells))) {
-        return None;
-    }
-    let mut rows = Vec::new();
-    // Rows only the agent's changes put in go, unless the person changed something in them.
-    let agents = |from: usize, to: usize, rows: &mut Vec<_>, kept: &mut usize| {
-        for k in from..to {
-            if !same(&Block::Table(of_row(base.rows[k].clone())), &Block::Table(of_row(theirs.rows[k].clone()))) {
-                *kept += 1;
-                rows.push(theirs.rows[k].clone());
+    for ((b, o), t) in base.rows.iter().zip(&ours.rows).zip(&mut out.rows) {
+        if b.cells.len() != o.cells.len() || b.cells.len() != t.cells.len() {
+            return None;
+        }
+        for ((b, o), t) in b.cells.iter().zip(&o.cells).zip(&mut t.cells) {
+            if b.blocks.len() == t.blocks.len() && b.blocks.iter().zip(&t.blocks).all(|(b, t)| same(b, t)) {
+                t.blocks.clone_from(&o.blocks);
             }
         }
-    };
-    let mut next = 0;
-    for (o, j) in ours.rows.iter().zip(&at) {
-        let Some(j) = *j else {
-            rows.push(o.clone());
-            continue;
-        };
-        agents(next, j, &mut rows, kept);
-        next = j + 1;
-        let (b, t) = (&base.rows[j], &theirs.rows[j]);
-        let empty = |r: &Row| of_row(Row { cells: Vec::new(), ..r.clone() });
-        let mut row = pick(empty(b), empty(o), empty(t), true)?.rows.pop()?;
-        for ((b, o), t) in b.cells.iter().zip(&o.cells).zip(&t.cells) {
-            let mut cell = pick(of_cell(b), of_cell(o), of_cell(t), true)?.rows.pop()?.cells.pop()?;
-            cell.blocks = merge_blocks(&b.blocks, &o.blocks, &t.blocks, kept);
-            row.cells.push(cell);
-        }
-        rows.push(row);
     }
-    agents(next, base.rows.len(), &mut rows, kept);
-    (!rows.is_empty()).then_some(Table { rows, ..bare })
+    Some(out)
 }
 
 impl Story {
@@ -369,16 +320,16 @@ impl WordView {
         self.trail.get_or_insert_default().watch(client);
     }
 
-    /// Takes back the changes agents' copies `clients` made, from the relay's number `from` on,
+    /// Takes back the changes agents' copies `clients` (one a line) made, from the relay's number `from` on,
     /// as one change of this copy's; everyone else's stay. With `dry`, only says what it would
     /// do, where `kept` counts the places that stay because someone else
     /// changed the same thing after.
-    pub fn collab_undo(&mut self, clients: &[String], from: u64, dry: bool) -> Undone {
+    pub fn collab_undo(&mut self, clients: &str, from: u64, dry: bool) -> Undone {
         let trail = collab::trail_since(self, clients, from);
         let (steps, kept) = self.without(&trail).unwrap_or_default();
         let changed = steps.len();
         if changed > 0 && !dry {
-            let undoes = Undoes { clients: clients.to_vec(), from };
+            let undoes = Undoes { clients: clients.to_string(), from };
             collab::undoing(self, Some(undoes.clone()), |v| v.take_back(steps));
             self.history.mark_undoes(undoes);
         }

@@ -96,8 +96,7 @@ macro_rules! impl_wasm_doc_common {
             /// `[changed, kept]` (see `office_engine::trail::Undone`).
             #[wasm_bindgen(js_name = collabUndo)]
             pub fn collab_undo(&mut self, clients: &str, from: f64, dry: bool) -> ::std::vec::Vec<u32> {
-                let clients: ::std::vec::Vec<::std::string::String> = clients.lines().map(::std::string::String::from).collect();
-                let done = self.view.collab_undo(&clients, from as u64, dry);
+                let done = self.view.collab_undo(clients, from as u64, dry);
                 ::std::vec![done.changed as u32, done.kept as u32]
             }
 

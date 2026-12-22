@@ -208,9 +208,10 @@ fn merge_markup(base: &Origin, ours: &Origin, theirs: &Origin, kept: &mut usize)
     Origin::new(out)
 }
 
-/// A name no sheet has, for sheet `id` in what people wrote until it's known what it's called.
+/// A name for sheet `id` in what people wrote until it's known what it's called. No sheet can have
+/// it: names don't take question marks.
 fn token(id: Id) -> String {
-    format!("\u{2063}{id}")
+    format!("?{id}")
 }
 
 struct Walk {
@@ -300,7 +301,7 @@ impl Walk {
         }
         // Through names no sheet has, so that two sheets that traded names aren't mixed up.
         let renames = self.renames();
-        let between = |id: Id| format!("\u{2064}{id}");
+        let between = |id: Id| format!("??{id}");
         for (id, now, _) in &renames {
             f = SheetRename::new(now, &between(*id)).formula(&f).unwrap_or(f);
         }
@@ -1006,16 +1007,16 @@ impl SheetsView {
         self.trail.get_or_insert_default().watch(client);
     }
 
-    /// Takes back the changes agents' copies `clients` made, from the relay's number `from` on,
+    /// Takes back the changes agents' copies `clients` (one a line) made, from the relay's number `from` on,
     /// as one change of this copy's; everyone else's stay. With `dry`, only says what it would
     /// do, where `kept` counts the sheets and settings that stay because
     /// someone else changed the same thing after.
-    pub fn collab_undo(&mut self, clients: &[String], from: u64, dry: bool) -> Undone {
+    pub fn collab_undo(&mut self, clients: &str, from: u64, dry: bool) -> Undone {
         let trail = collab::trail_since(self, clients, from);
         let (steps, kept) = self.without(&trail).unwrap_or_default();
         let changed = steps.len();
         if changed > 0 && !dry {
-            let undoes = Undoes { clients: clients.to_vec(), from };
+            let undoes = Undoes { clients: clients.to_string(), from };
             self.pending_cut = None;
             collab::undoing(self, Some(undoes.clone()), |v| {
                 let sel = v.sel;
