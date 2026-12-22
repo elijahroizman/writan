@@ -792,8 +792,9 @@ try {
       check({ content }) {
         assert.match(content, /0 0\.8 0 rg\s+[\d.\s]+ re\s+f\b/, 'Missing cell fill')
         assert.match(content, /0\.8 0 0 (?:rg|RG)\b/, 'Missing colored cell border')
-        const bars = content.match(/0 0 0\.8 rg\s+[\s\S]*?\bc\s[\s\S]*?\bf\b/g) ?? []
-        assert.equal(bars.length, 2, 'Expected two rounded vector chart bars')
+        // Square, as Excel draws them: a color, then a shape and its fill.
+        const bars = content.match(/0 0 0\.8 rg\s+(?:(?!\brg\b)[\s\S])*?\b(?:re|l|c)\s(?:(?!\brg\b)[\s\S])*?\bf\b/g) ?? []
+        assert.equal(bars.length, 2, 'Expected two vector chart bars')
       },
     },
     {

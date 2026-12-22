@@ -1,6 +1,7 @@
 //! Number formats: how Excel shows a cell's value, from format codes like `#,##0.00`,
 //! `0%`, `d-mmm-yy` and `[Red](#,##0);0`. Formatting follows Excel's US English rules: a dot
-//! for decimals and a comma between thousands.
+//! for decimals and a comma between thousands. Month and day names are in the language the format
+//! names (`[$-407]`), else English.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -9,6 +10,7 @@ use std::rc::Rc;
 use crate::model::Value;
 
 use super::dates::{from_serial, DateSystem};
+use super::names::{self, Names};
 
 /// The format codes behind Excel's built-in format numbers (US English). Numbers not listed
 /// are East Asian formats, shown as General here.
@@ -124,7 +126,9 @@ pub fn has_calendar_date(code: &str, n: f64) -> bool {
     let (tokens, _) = number_section(&cached.sections, n);
     !tokens.iter().any(|t| matches!(t, Token::General))
         && tokens.iter().enumerate().any(|(i, t)| match date_field(t) {
-            Some('d' | 'y') => true,
+            Some('d' | 'y' | 'g' | 'e') => true,
+            // `aaa`, a weekday, and not the start of `am/pm`.
+            Some('a') => matches!(t, Token::Date(d) if d.starts_with("aaa")),
             Some('m') => !is_minute(tokens, i),
             _ => false,
         })
@@ -163,11 +167,21 @@ fn number_section(parsed: &[Vec<Token>], n: f64) -> (&[Token], f64) {
         parsed.iter().map(|t| t.iter().find_map(|t| if let Token::Condition(c) = t { Some(*c) } else { None })).collect();
     // Which section, and whether it shows the sign itself.
     let (index, abs) = if conditions.iter().any(Option::is_some) {
-        let i = conditions.iter().take(parsed.len().min(3)).position(|c| c.is_some_and(|c| c.holds(n))).unwrap_or_else(|| {
-            // Without a match, the first section without a condition, else the last one.
-            conditions.iter().position(Option::is_none).unwrap_or(parsed.len() - 1)
-        });
-        (i, i > 0 && n < 0.0)
+        let section = |n: f64| {
+            conditions.iter().take(parsed.len().min(3)).position(|c| c.is_some_and(|c| c.holds(n))).unwrap_or_else(|| {
+                // Without a match, the first section without a condition, else the last one.
+                conditions.iter().position(Option::is_none).unwrap_or(parsed.len() - 1)
+            })
+        };
+        let i = section(n);
+        // A section shows the minus of its number unless it has one of its own, or parentheses, and
+        // no positive number gets it, as in `[<0]\-0.00;[>0]\+0.00`. Sections only change at a
+        // condition's number, so trying the numbers around each one tries them all.
+        let positive = || {
+            let edges = conditions.iter().flatten().flat_map(|c| [c.value.next_down(), c.value, c.value.next_up()]);
+            edges.chain([f64::MIN_POSITIVE, f64::MAX]).any(|p| p > 0.0 && section(p) == i)
+        };
+        (i, n < 0.0 && writes_minus(&parsed[i.min(parsed.len() - 1)]) && !positive())
     } else {
         match (parsed.len(), n) {
             (1, _) => (0, false),
@@ -178,6 +192,20 @@ fn number_section(parsed: &[Vec<Token>], n: f64) -> (&[Token], f64) {
         }
     };
     (&parsed[index.min(parsed.len() - 1)], if abs { -n } else { n })
+}
+
+/// Whether a section marks its number as negative itself: a minus or an opening parenthesis before
+/// its digits. A hyphen in a word isn't one, a date has no sign to replace, and a fraction shows its
+/// own sign but not what's written before it.
+fn writes_minus(section: &[Token]) -> bool {
+    if section.iter().any(|t| matches!(t, Token::Date(_) | Token::Elapsed(..) | Token::Slash)) {
+        return false;
+    }
+    let before = section.iter().take_while(|t| !matches!(t, Token::Digit(_) | Token::Point | Token::General | Token::Text));
+    before.filter_map(|t| if let Token::Literal(l) = t { Some(l) } else { None }).any(|l| {
+        let mut previous = ' ';
+        l.chars().any(|c| !std::mem::replace(&mut previous, c).is_alphanumeric() && matches!(c, '-' | '\u{2212}' | '('))
+    })
 }
 
 /// A number with an exponent and at most `decimals` decimals, as General shows one that's too
@@ -242,7 +270,7 @@ impl Condition {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 enum Token {
     General,
     Literal(String),
@@ -263,6 +291,8 @@ enum Token {
     Elapsed(char, usize),
     /// `.0`, `.00` after seconds.
     SubSecond(usize),
+    /// `[$-419]`: the language of month and day names, and whether a month is said as with a day.
+    Language(&'static Names, bool),
 }
 
 /// Splits a code into its sections at `;`, outside quotes, brackets and escapes.
@@ -306,6 +336,7 @@ fn tokenize(section: &str) -> Vec<Token> {
         _ => out.push(Token::Literal(s.to_string())),
     };
     let mut seen_exponent = false;
+    let mut language: Option<&'static Names> = None;
     while i < section.len() {
         let rest = &section[i..];
         let b = bytes[i];
@@ -364,7 +395,12 @@ fn tokenize(section: &str) -> Vec<Token> {
                     out.push(Token::Elapsed('s', low.len()));
                 } else if let Some(currency) = inside.strip_prefix('$') {
                     // [$€-407]: a currency symbol and a locale; the symbol shows.
-                    lit(&mut out, currency.split('-').next().unwrap_or(""));
+                    let (symbol, locale) = currency.split_once('-').unwrap_or((currency, ""));
+                    lit(&mut out, symbol);
+                    if let Some((names, with_day)) = names::find(locale) {
+                        language = Some(names);
+                        out.push(Token::Language(names, with_day));
+                    }
                 }
                 i = (end + 1).min(section.len());
                 continue;
@@ -437,6 +473,18 @@ fn tokenize(section: &str) -> Vec<Token> {
             }
             out.push(Token::Date(s));
             i += n;
+            continue;
+        }
+        // `aaaa` is a day's name in East Asian formats, and `ggge` the era and its year in Japanese.
+        let run = section[i..].bytes().take_while(|x| x.eq_ignore_ascii_case(&b)).count();
+        let own = |n: &&Names| match b.to_ascii_lowercase() {
+            b'a' => n.has_a_days() && run >= 3,
+            b'g' | b'e' => n.has_eras(),
+            _ => false,
+        };
+        if language.as_ref().is_some_and(own) {
+            out.push(Token::Date(section[i..i + run].to_ascii_lowercase()));
+            i += run;
             continue;
         }
         // Characters Excel shows as they are without quotes.
@@ -801,6 +849,17 @@ fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
     dt.minute = (day_secs / 60) % 60;
     dt.second = day_secs % 60;
     dt.milli = (sub_ticks * (1000 / ticks_per_sec)) as u32;
+    let language = tokens.iter().find_map(|t| if let Token::Language(n, with_day) = t { Some((*n, *with_day)) } else { None });
+    let has_day = tokens.iter().any(|t| matches!(t, Token::Date(d) if matches!(d.as_str(), "d" | "dd")));
+    let month = |short: bool| match language {
+        Some((names, with_day)) => names.month(dt.month, short, with_day || has_day),
+        None => &MONTHS[dt.month as usize - 1][..if short { 3 } else { MONTHS[dt.month as usize - 1].len() }],
+    };
+    let day = |short: bool| match language {
+        Some((names, _)) => names.day(dt.weekday(), short),
+        None => &DAYS[dt.weekday() as usize - 1][..if short { 3 } else { DAYS[dt.weekday() as usize - 1].len() }],
+    };
+    let era = names::era(dt.year, dt.month, dt.day);
     let mut out = String::new();
     for (i, t) in tokens.iter().enumerate() {
         match t {
@@ -819,15 +878,22 @@ fn render_date(tokens: &[Token], n: f64, system: DateSystem) -> Formatted {
                 d if d.starts_with('m') && is_minute(tokens, i) => out.push_str(&pad(dt.minute, d.len())),
                 d if d.starts_with('m') => match d.len() {
                     1 | 2 => out.push_str(&pad(dt.month, d.len())),
-                    3 => out.push_str(&MONTHS[dt.month as usize - 1][..3]),
-                    5 => out.push_str(&MONTHS[dt.month as usize - 1][..1]),
-                    _ => out.push_str(MONTHS[dt.month as usize - 1]),
+                    3 => out.push_str(month(true)),
+                    5 => out.extend(month(false).chars().next()),
+                    _ => out.push_str(month(false)),
                 },
                 d if d.starts_with('d') => match d.len() {
                     1 | 2 => out.push_str(&pad(dt.day, d.len())),
-                    3 => out.push_str(&DAYS[dt.weekday() as usize - 1][..3]),
-                    _ => out.push_str(DAYS[dt.weekday() as usize - 1]),
+                    3 => out.push_str(day(true)),
+                    _ => out.push_str(day(false)),
                 },
+                d if d.starts_with("aaa") => out.push_str(day(d.len() == 3)),
+                d if d.starts_with('g') => match d.len() {
+                    1 => out.push_str(era.0),
+                    2 => out.extend(era.1.chars().next()),
+                    _ => out.push_str(era.1),
+                },
+                d if d.starts_with('e') => out.push_str(&pad(era.2 as u32, d.len())),
                 d if d.starts_with('h') => {
                     let h = if twelve { (dt.hour + 11) % 12 + 1 } else { dt.hour };
                     out.push_str(&pad(h, d.len()));
@@ -934,6 +1000,31 @@ mod tests {
     }
 
     #[test]
+    fn one_minus_sign_in_sections_with_conditions() {
+        // A central bank's rate changes: the section for cuts has a minus of its own.
+        let rate = r"[<0]\-0.00;[>0]\+0.00;General";
+        assert_eq!((f(-0.5, rate), f(0.25, rate), f(0.0, rate)), ("-0.50".into(), "+0.25".into(), "0".into()));
+        let both = r#"[<=-1000]\-0.0,"K";[>=1000]0.0,"K";0"#;
+        assert_eq!((f(-1500.0, both), f(1500.0, both), f(-3.0, both)), ("-1.5K".into(), "1.5K".into(), "-3".into()));
+        // The last section takes small numbers of either sign, so it can't leave the minus out.
+        assert_eq!(f(-3.0, r#"[>=1000000]0.0,,"M";[>=1000]0.0,"K";0"#), "-3");
+        assert_eq!(f(-3.0, r#"[=1]0" day";0" days""#), "-3 days");
+        assert_eq!(f(-3.0, "[<1000]0;0.0,"), "-3");
+        // Parentheses are a sign too, where only negative numbers get them.
+        assert_eq!(f(-3.0, "[>=0]0;(0)"), "(3)");
+        // A section that says nothing of the sign keeps it, so -3 never reads as 3.
+        for code in ["[Red][<0]0.00;0.00", "[>=0]0.00;[Red]0.00", "[>5]0.0;0.00;0.000", "[<0]0.00;[>0]0.00;0"] {
+            assert_eq!(f(-3.0, code), "-3.00", "{code}");
+        }
+        assert_eq!(f(-3.0, r#"[<0]"below-par "0;0"#), "-below-par 3");
+        // A fraction leaves out what the section writes before it, its minus too.
+        assert_eq!(f(-1.5, r"[<0]\-# ?/?;# ?/?"), "-1 1/2");
+        // Nor is a day before 1900 one after it.
+        assert_eq!(f(-3.0, "[<0]yyyy-mm-dd;yyyy-mm-dd"), "########");
+        assert_eq!(f(-3.0, r"[>=0]yyyy-mm-dd;\-yyyy-mm-dd"), "########");
+    }
+
+    #[test]
     fn scientific_and_fractions() {
         assert_eq!(f(12345.0, "0.00E+00"), "1.23E+04");
         assert_eq!(f(0.000123, "0.00E+00"), "1.23E-04");
@@ -971,6 +1062,39 @@ mod tests {
         assert!(is_date_format("[h]:mm"));
         assert!(!is_date_format("0.00"));
         assert!(!is_date_format("\"day\" 0"));
+    }
+
+    #[test]
+    fn month_and_day_names_are_in_the_formats_language() {
+        // Wednesday, 31 December 2025.
+        for (code, shown) in [
+            ("[$-407]d. mmmm yyyy", "31. Dezember 2025"),
+            ("[$-de-DE]ddd, d. mmm", "Mi, 31. Dez"),
+            ("[$-40C]dddd d mmmm yyyy", "mercredi 31 décembre 2025"),
+            ("[$-40C]mmmmm", "d"),
+            ("[$-419]mmmm yyyy;@", "Декабрь 2025"),
+            ("[$-419]d mmmm yyyy;@", "31 декабря 2025"),
+            ("[$-FC19]mmmm yyyy;@", "декабря 2025"),
+            ("[$-804]yyyy\"年\"m\"月\"d\"日\" dddd", "2025年12月31日 星期三"),
+            ("[$-411]ggge\"年\"m\"月\"d\"日\"(aaa)", "令和7年12月31日(水)"),
+            ("[$-1010411]ge.mm.dd", "R7.12.31"),
+            // English, the computer's own, and languages not listed.
+            ("[$-409]mmm\\-yy", "Dec-25"),
+            ("[$-F800]dddd, mmmm dd, yyyy", "Wednesday, December 31, 2025"),
+            ("[$-44F]mmmm", "December"),
+            // Letters that are names only in those languages, and no dates in an amount.
+            ("[$-407]d/m \"age\"", "31/12 age"),
+            ("#,##0 [$€-407]", "46,022 €"),
+        ] {
+            assert_eq!(f(46022.0, code), shown, "{code}");
+        }
+        for code in ["[$-411]gge", "[$-411]e", "[$-411]aaaa"] {
+            assert!(has_calendar_date(code, 46022.0), "{code}");
+        }
+        assert!(!has_calendar_date("h:mm a/p", 46022.0) && !has_calendar_date("[$-411]h:mm AM/PM", 46022.0));
+        assert_eq!(f(46022.0, "[$-ru-RU-x-genlower]mmmm"), "декабря");
+        assert_eq!(f(43585.0, "[$-411]ggge"), "平成31", "the day before the era changed");
+        assert_eq!(f(43586.0, "[$-411]gge"), "令1");
     }
 
     #[test]
