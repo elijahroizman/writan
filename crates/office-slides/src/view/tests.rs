@@ -1,6 +1,7 @@
 use office_core::drawing::Xfrm;
 use office_core::model::{Body, Document, Frame, Paragraph, Slide};
 use office_core::units::Emu;
+use office_core::xml::ns;
 use office_core::{Compiler, Kind};
 use office_engine::display::Item;
 use office_engine::measure::FixedMeasurer;
@@ -2368,4 +2369,136 @@ fn replace_counts_matches_even_when_text_stays_the_same() {
     assert_eq!(v.find("coffee"), [(0, 2)]);
     assert!(v.undo());
     assert_eq!(v.find("tea"), [(0, 2)]);
+}
+
+#[test]
+fn text_past_its_box_can_be_clicked() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&["Under"]])).unwrap();
+    let under = v.slides()[0].frames[0].id;
+    v.set_box(&mut host, under, Boxed { x: 100.0, y: 100.0, w: 800.0, h: 500.0, ..Default::default() });
+    let over = v.insert_text_box();
+    v.insert_text("one\ntwo\nthree\nfour\nfive\nsix\nseven\neight");
+    v.set_box(&mut host, over, Boxed { x: 200.0, y: 200.0, w: 400.0, h: 40.0, ..Default::default() });
+    v.select_frames(vec![]);
+    assert!(v.begin_edit(&mut host, over, None));
+    v.move_caret(&mut host, "end", false);
+    let t = v.text_overlay(&mut host).unwrap();
+    let caret = t.caret.unwrap();
+    let bottom = t.y + caret.1 + caret.2;
+    v.select_frames(vec![]);
+    assert!(bottom > 300.0, "the text runs past its box: {bottom}");
+
+    // On the last line, far below the box and over the other one.
+    assert_eq!(v.press(&mut host, 215.0, bottom - 5.0, false), Some(over));
+    // Beside a short line, the box underneath takes the click.
+    v.select_frames(vec![]);
+    assert_eq!(v.press(&mut host, 550.0, bottom - 5.0, false), Some(under));
+    // While its text is being edited, that spot moves the caret instead of picking what's under it.
+    assert!(v.begin_edit(&mut host, over, Some((215.0, 210.0))));
+    assert_eq!(v.press(&mut host, 550.0, bottom - 5.0, false), Some(over));
+    assert!(v.selection().editing.is_some());
+    v.text_click(&mut host, 550.0, bottom - 5.0, false, 1);
+    v.insert_text("!");
+    assert!(v.slide_text().iter().any(|(id, _, text)| *id == over && text == "eight!"));
+}
+
+#[test]
+fn new_shapes_have_readable_centered_text() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&[]])).unwrap();
+    let id = v.insert_shape("roundRect");
+    assert!(v.begin_edit(&mut host, id, None));
+    v.insert_text("Label");
+    v.end_edit();
+    let look = |v: &mut SlidesView| v.elements(&mut FixedMeasurer::default(), 0)[0].text_style.clone().unwrap();
+    assert_eq!((look(&mut v).color.as_deref(), look(&mut v).align), (Some("#ffffff"), "center"));
+
+    // The text follows the fill: dark on a pale one, the slide's own color without one.
+    v.set_fill(Some("fff2cc"));
+    assert_eq!(look(&mut v).color.as_deref(), Some("#000000"));
+    v.set_fill(Some("1f3864"));
+    assert_eq!(look(&mut v).color.as_deref(), Some("#ffffff"));
+    v.set_fill(None);
+    assert_eq!(look(&mut v).color.as_deref(), Some("#000000"));
+    // A color picked for the text stays.
+    v.text_style(&serde_json::from_str(r##"{"color":"#ff0000"}"##).unwrap());
+    v.set_fill(Some("1f3864"));
+    assert_eq!(look(&mut v).color.as_deref(), Some("#ff0000"));
+
+    let saved = v.save().unwrap();
+    let xml = slide_xml(&saved, 0);
+    let order = [
+        "<p:nvSpPr>",
+        "<p:cNvPr ",
+        "<p:cNvSpPr",
+        "<p:nvPr",
+        "<p:spPr>",
+        "<p:style>",
+        "<a:fontRef ",
+        "<p:txBody>",
+        "anchor=\"ctr\"",
+        "algn=\"ctr\"",
+    ];
+    let at: Vec<usize> = order
+        .iter()
+        .map(|t| xml.find(&format!("name=\"Shape {id}\"")).and_then(|_| xml.rfind(t)).unwrap_or_else(|| panic!("no {t} in {xml}")))
+        .collect();
+    assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?} in {xml}");
+    let mut back = SlidesView::open(&saved).unwrap();
+    assert_eq!(look(&mut back).align, "center");
+}
+
+#[test]
+fn objects_line_up_with_the_slide() {
+    let mut host = FixedMeasurer::default();
+    let mut v = SlidesView::open(&deck(&[&[]])).unwrap();
+    let (w, h) = v.size();
+    let id = v.insert_shape("rect");
+    v.set_box(&mut host, id, Boxed { x: 10.0, y: 20.0, w: 200.0, h: 100.0, ..Default::default() });
+    let at = |v: &mut SlidesView| {
+        let e = &v.elements(&mut FixedMeasurer::default(), 0)[0];
+        (e.x.round(), e.y.round())
+    };
+    // One object has nothing to line up with but the slide.
+    v.align_frames(&mut host, "center", false);
+    assert_eq!(at(&mut v), (10.0, 20.0));
+    v.align_frames(&mut host, "center", true);
+    v.align_frames(&mut host, "middle", true);
+    assert_eq!(at(&mut v), (((w - 200.0) / 2.0).round(), ((h - 100.0) / 2.0).round()));
+    v.align_frames(&mut host, "right", true);
+    v.align_frames(&mut host, "bottom", true);
+    assert_eq!(at(&mut v), ((w - 200.0).round(), (h - 100.0).round()));
+}
+
+#[test]
+fn a_shapes_style_colors_its_text() {
+    // PowerPoint's own shape: white by its style, in a presentation whose default text is dark.
+    let bytes = imported_deck();
+    let pkg = office_core::opc::Package::read(&bytes).unwrap();
+    let presentation = String::from_utf8(pkg.part("ppt/presentation.xml").unwrap().to_vec()).unwrap();
+    assert!(presentation.contains("<p:defaultTextStyle>") && presentation.contains("tx1"));
+    let mut v = SlidesView::open(&bytes).unwrap();
+    let mut host = FixedMeasurer::default();
+    let shape = v.elements(&mut host, 0).into_iter().find(|e| e.name == "Rounded Rectangle 8").unwrap();
+    assert_eq!(shape.text_style.unwrap().color.as_deref(), Some("#ffffff"));
+}
+
+#[test]
+fn a_new_decks_shapes_are_written_in_schema_order() {
+    let mut v = SlidesView::blank();
+    v.insert_text_box();
+    v.insert_shape("rect");
+    let bytes = v.save().unwrap();
+    let pkg = office_core::opc::Package::read(&bytes).unwrap();
+    for slide in SlidesView::open(&bytes).unwrap().slides() {
+        let xml = pkg.xml(slide.part.as_deref().unwrap()).unwrap();
+        let tree = xml.root.path(ns::P, &["cSld", "spTree"]).unwrap();
+        let shapes: Vec<_> = tree.children_named(ns::P, "sp").collect();
+        assert!(!shapes.is_empty());
+        for sp in shapes {
+            let nv: Vec<_> = sp.child(ns::P, "nvSpPr").unwrap().elements().map(|e| e.local.to_string()).collect();
+            assert_eq!(nv, ["cNvPr", "cNvSpPr", "nvPr"]);
+        }
+    }
 }

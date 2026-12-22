@@ -607,10 +607,42 @@ impl SlidesView {
             .collect()
     }
 
-    /// The topmost frame at a point on the active slide.
+    /// The topmost frame at a point on the active slide: in its box, or on text that runs past it.
     pub fn frame_at(&mut self, host: &mut dyn Measurer, x: f64, y: f64) -> Option<u32> {
         let active = self.sel.active;
-        self.drawer_boxes(host, active).into_iter().rev().find(|(_, b)| b.contains(x, y, 3.0)).map(|(id, _)| id)
+        let boxes = self.drawer_boxes(host, active);
+        boxes.into_iter().rev().find(|(id, b)| b.contains(x, y, 3.0) || self.text_at(host, *id, x, y)).map(|(id, _)| id)
+    }
+
+    /// Whether a frame's text is drawn at a slide point, in its box or past it. While the text is
+    /// being edited, the ends of its short lines count too, so a click there moves the caret.
+    fn text_at(&mut self, host: &mut dyn Measurer, id: u32, x: f64, y: f64) -> bool {
+        const SLACK: f64 = 3.0;
+        {
+            let Some(slide) = self.slides().get(self.sel.active) else { return false };
+            let Some(f) = slide.frames.iter().find(|f| f.id == id) else { return false };
+            // Text that runs down the page is turned after it's laid out, and an equation is a drawing.
+            if !has_text(f) || frame_math_tag(f).is_some() || super::text::cascade(&self.doc, &self.art, slide, f).body().vertical != 0 {
+                return false;
+            }
+        }
+        let editing = self.sel.editing.as_ref().is_some_and(|e| e.frame == id);
+        let Some((flow, ox, oy, b)) = self.edit_flow(host, id) else { return false };
+        let (lx, ly) = b.to_local(x, y);
+        let (tx, ty) = (lx - ox, ly - oy);
+        let within = |v: f64, from: f64, to: f64| v >= from - SLACK && v <= to + SLACK;
+        if editing && within(lx, 0.0, b.w) && within(ty, 0.0, flow.height) {
+            return true;
+        }
+        flow.blocks.iter().any(|block| match block {
+            flow::BlockBox::Para(p) => p
+                .layout
+                .lines
+                .iter()
+                .any(|l| within(ty, p.y + l.top, p.y + l.top + l.height) && l.frags.iter().any(|g| within(tx, g.x, g.x + g.width))),
+            flow::BlockBox::Table(t) => within(tx, t.x, t.x + t.cols.last().copied().unwrap_or(0.0)) && within(ty, t.y, t.y + t.height),
+            _ => false,
+        })
     }
 
     /// A press on the slide: picks the frame under it (adding to or taking from the selection
@@ -1017,16 +1049,24 @@ impl SlidesView {
         }
     }
 
-    /// Lines up the selected frames: `left`, `center`, `right`, `top`, `middle` or `bottom`.
-    pub fn align_frames(&mut self, host: &mut dyn Measurer, how: &str) {
+    /// Lines up the selected frames (`left`, `center`, `right`, `top`, `middle` or `bottom`), with
+    /// each other or with the slide.
+    pub fn align_frames(&mut self, host: &mut dyn Measurer, how: &str, to_slide: bool) {
         let boxes = self.selected_boxes(host);
-        if boxes.len() < 2 {
+        if boxes.len() < 2 && !to_slide {
             return;
         }
-        let l = boxes.iter().map(|(_, b)| b.x).fold(f64::MAX, f64::min);
-        let t = boxes.iter().map(|(_, b)| b.y).fold(f64::MAX, f64::min);
-        let r = boxes.iter().map(|(_, b)| b.x + b.w).fold(f64::MIN, f64::max);
-        let bt = boxes.iter().map(|(_, b)| b.y + b.h).fold(f64::MIN, f64::max);
+        let (l, t, r, bt) = if to_slide {
+            let (w, h) = self.size();
+            (0.0, 0.0, w, h)
+        } else {
+            (
+                boxes.iter().map(|(_, b)| b.x).fold(f64::MAX, f64::min),
+                boxes.iter().map(|(_, b)| b.y).fold(f64::MAX, f64::min),
+                boxes.iter().map(|(_, b)| b.x + b.w).fold(f64::MIN, f64::max),
+                boxes.iter().map(|(_, b)| b.y + b.h).fold(f64::MIN, f64::max),
+            )
+        };
         let how = how.to_string();
         let ids: Vec<u32> = boxes.iter().map(|(id, _)| *id).collect();
         self.with_frames(host, &ids, None, |fr, b| {
@@ -1275,7 +1315,8 @@ impl SlidesView {
         });
     }
 
-    /// The selected shapes' fill: a color (`rrggbb`), or none.
+    /// The selected shapes' fill: a color (`rrggbb`), or none. Text in the shape style's own light
+    /// or dark color follows, so it stays readable on the new fill.
     pub fn set_fill(&mut self, hex: Option<&str>) {
         let ids = self.sel.frames.clone();
         let active = self.sel.active;
@@ -1283,9 +1324,17 @@ impl SlidesView {
             Some(h) => Rgb::parse(h).map(|c| Fill::Solid { color: Color::rgb(c) }),
             None => Some(Fill::None),
         };
+        // Without a fill the text is on the slide, whose own text color reads there.
+        let ink = match &fill {
+            Some(Fill::Solid { color }) => self.ink_on(active, color),
+            _ => "tx1",
+        };
         self.change_slide(active, None, |s| {
             for f in s.frames.iter_mut().filter(|f| ids.contains(&f.id)) {
-                for_each_shape(f, &mut |f| f.shape.fill = fill.clone());
+                for_each_shape(f, &mut |f| {
+                    f.shape.fill = fill.clone();
+                    set_style_ink(f, ink);
+                });
             }
         });
     }
@@ -1381,6 +1430,7 @@ impl SlidesView {
         let line = preset == "line";
         let (bw, bh) = if line { (w * 0.25, 0.0) } else { (w * 0.2, h * 0.2) };
         let accent = Color::scheme("accent1");
+        let ink = self.ink_on(self.sel.active, &accent);
         let f = Frame {
             id: 0,
             name: String::new(),
@@ -1404,11 +1454,8 @@ impl SlidesView {
             },
             placeholder: None,
             link: None,
-            content: FrameContent::Shape {
-                text: (!line).then(|| TextBody { paragraphs: vec![Paragraph::default()], origin: Origin::default() }),
-                connector: line,
-            },
-            origin: Origin::default(),
+            content: FrameContent::Shape { text: (!line).then(centered_text), connector: line },
+            origin: if line { Origin::default() } else { shape_style(ink) },
         };
         self.insert_frame(f)
     }
@@ -2911,6 +2958,46 @@ fn in_groups(mut b: Boxed, groups: &[Boxed]) -> Boxed {
 /// A frame's text as engine blocks: a shape's paragraphs (paths `[i]`), or the table itself
 /// (cells' paragraphs at `[0, row, col, i]`).
 /// A frame whose text can be edited: a shape with text, or a table.
+/// An empty text body in the middle of its shape, as PowerPoint starts a shape's.
+fn centered_text() -> TextBody {
+    let mut p = Paragraph::default();
+    p.props.align = Some(office_core::model::Align::Center);
+    let pr = Element::new(ns::A, "bodyPr").with_attr("", "rtlCol", "0").with_attr("", "anchor", "ctr");
+    TextBody { paragraphs: vec![p], origin: Origin::new(Element::new(ns::P, "txBody").with_child(pr)) }
+}
+
+/// The markup of a new shape: PowerPoint's own style for one, with its text in the theme color `ink`.
+fn shape_style(ink: &str) -> Origin {
+    let scheme = |name: &str| Element::new(ns::A, "schemeClr").with_attr("", "val", name);
+    let reference = |local: &str, idx: &str, color: &str| Element::new(ns::A, local).with_attr("", "idx", idx).with_child(scheme(color));
+    let nv = Element::new(ns::P, "nvSpPr")
+        .with_child(Element::new(ns::P, "cNvPr"))
+        .with_child(Element::new(ns::P, "cNvSpPr"))
+        .with_child(Element::new(ns::P, "nvPr"));
+    let style = Element::new(ns::P, "style")
+        .with_child(reference("lnRef", "2", "accent1"))
+        .with_child(reference("fillRef", "1", "accent1"))
+        .with_child(reference("effectRef", "0", "accent1"))
+        .with_child(reference("fontRef", "minor", ink));
+    Origin::new(Element::new(ns::P, "sp").with_child(nv).with_child(Element::new(ns::P, "spPr")).with_child(style))
+}
+
+/// Gives a shape's text the theme color `ink`, when its style has it in the theme's plain light or
+/// dark one. A color picked for the text itself isn't in the style, and stays.
+fn set_style_ink(f: &mut Frame, ink: &str) {
+    const PLAIN: [&str; 4] = ["lt1", "dk1", "bg1", "tx1"];
+    let plain = |o: &Element| {
+        let c = o.path(ns::P, &["style"]).and_then(|s| s.child(ns::A, "fontRef")).and_then(|r| r.child(ns::A, "schemeClr"));
+        c.is_some_and(|c| c.elements().next().is_none() && c.attr("val").is_some_and(|v| v != ink && PLAIN.contains(&v)))
+    };
+    let Some(mut origin) = f.origin.get().filter(|o| plain(o)).cloned() else { return };
+    let color = origin.child_mut(ns::P, "style").and_then(|s| s.child_mut(ns::A, "fontRef")).and_then(|r| r.child_mut(ns::A, "schemeClr"));
+    if let Some(c) = color {
+        c.set_attr("", "val", ink);
+    }
+    f.origin = Origin::new(origin);
+}
+
 fn has_text(f: &Frame) -> bool {
     matches!(&f.content, FrameContent::Shape { text: Some(_), .. } | FrameContent::Table { .. })
 }
