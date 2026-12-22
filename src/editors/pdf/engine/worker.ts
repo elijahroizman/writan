@@ -15,7 +15,8 @@ import { PixelMap, type DarkPage } from '../../../engine/pageColorMap'
 import { ALIAS, joinFields, prepareImport } from './relink'
 import { searchFold } from './searchText'
 import { buildPageText, GLYPH_ADDED, GLYPH_HYPHEN, idBoxes, textOf, type PageGlyphs } from '../text/model'
-import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
+import { WESTERN } from './protocol'
+import type { Annot, Api, Band, Bitmap, Boot, Box, DocMeta, Field, FormFieldState, GrayBitmap, LayoutBox, LayoutFragment, LayoutPicture, LayoutRule, LayoutSpan, Match, Method, OpenResult, OutlineItem, PageInfo, PageLayout, PageTextStats, PageFont, Request, Response, TextBox, TextDrawing, UndrawnText } from './protocol'
 
 type Module = Awaited<ReturnType<typeof init>>
 
@@ -128,7 +129,9 @@ let hasForms = false
 function openForm(pagePtr: number) {
   const info = mod.PDFiumExt_OpenFormFillInfo()
   const handle = mod.PDFiumExt_InitFormFillEnvironment(ctx().docPtr, info)
+  fillingForm = true
   mod.FORM_OnAfterLoadPage(pagePtr, handle)
+  fillingForm = false
   return {
     handle,
     close() {
@@ -136,6 +139,87 @@ function openForm(pagePtr: number) {
       mod.PDFiumExt_ExitFormFillEnvironment(handle)
       mod.PDFiumExt_CloseFormFillInfo(info)
     },
+  }
+}
+
+// ── Text whose font isn't in the file
+
+const fonts = new Map<number, PageFont>()
+/** Scripts the open file has needed a font for, and the ones not reported yet. */
+const missedFonts = new Set<number>()
+let wantsFonts: number[] = []
+/** While a page is drawn, PDFium asks for a font again for each letter's font that lacks the letter. */
+let drawingPage = false
+let askedWhileDrawing = false
+/** PDFium's form code guesses a script from what a field holds (Chinese for curly quotes), so it isn't listened to. */
+let fillingForm = false
+/** Pages looked through by `checkLetters`. */
+const checkedPages = new Set<number>()
+
+function missFont(charset: number) {
+  if (missedFonts.has(charset)) return
+  missedFonts.add(charset)
+  wantsFonts.push(charset)
+}
+
+/**
+ * PDFium keeps the first font it's given for a document, and a worker can't wait for one here. So
+ * a font it lacks is only noted, the main thread finds one, and the file is opened again with it.
+ */
+function watchFonts() {
+  const { addFunction, setValue, stringToUTF8 } = mod.pdfium
+  const map = (_: number, _weight: number, _italic: number, charset: number, _pitch: number, _face: number, exact: number) => {
+    if (exact) setValue(exact, 0, 'i32')
+    const eastAsian = charset === 128 || charset === 129 || charset === 134 || charset === 136
+    if (!eastAsian && !drawingPage) return 0
+    const wanted = eastAsian ? charset : WESTERN
+    if (fonts.has(wanted)) return wanted + 1
+    if (fillingForm) return 0
+    if (eastAsian) missFont(wanted)
+    else askedWhileDrawing = true
+    return 0
+  }
+  const data = (_: number, handle: number, table: number, buffer: number, size: number) => {
+    const font = fonts.get(handle - 1)?.data
+    if (!font || table) return 0
+    if (buffer && size >= font.length) heap().HEAPU8.set(font, buffer)
+    return font.length
+  }
+  const name = (_: number, handle: number, buffer: number, size: number) => {
+    const text = fonts.get(handle - 1)?.name ?? ''
+    if (buffer && size > text.length) stringToUTF8(text, buffer, size)
+    return text.length + 1
+  }
+  // FPDF_SYSFONTINFO: a version, then Release, EnumFonts, MapFont, GetFont, GetFontData, GetFaceName, GetFontCharset, DeleteFont.
+  const info = scratch(36)
+  const calls = [
+    addFunction(() => {}, 'vi'),
+    addFunction(() => {}, 'vii'),
+    addFunction(map, 'iiiiiiii'),
+    addFunction(() => 0, 'iii'),
+    addFunction(data, 'iiiiii'),
+    addFunction(name, 'iiiii'),
+    addFunction((_: number, handle: number) => handle - 1, 'iii'),
+    addFunction(() => {}, 'vii'),
+  ]
+  ;[1, ...calls].forEach((value, i) => setValue(info + 4 * i, value, 'i32'))
+  mod.FPDF_SetSystemFontInfo(info)
+}
+
+/** Whether the page has letters outside Western European ones in a font that isn't in the file. */
+function checkLetters(key: number, pc: PageCtx) {
+  askedWhileDrawing = false
+  if (missedFonts.has(WESTERN) || checkedPages.has(key)) return
+  checkedPages.add(key)
+  const text = pc.getTextPage()
+  const count = mod.FPDFText_CountChars(text)
+  for (let i = 0; i < count; i++) {
+    const code = mod.FPDFText_GetUnicode(text, i)
+    // Latin Extended, Greek, Cyrillic, Armenian and Hebrew: what the font has.
+    if (code < 0x100 || code > 0x5ff || !NEEDS_FONT.test(String.fromCharCode(code))) continue
+    const obj = mod.FPDFText_GetTextObject(text, i)
+    const font = obj && mod.FPDFTextObj_GetFont(obj)
+    if (font && mod.FPDFFont_GetIsEmbedded(font) === 0) return missFont(WESTERN)
   }
 }
 
@@ -464,6 +548,7 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
   // Filled-in form values are drawn by the form layer, not the page's annotations.
   const form = hasForms ? openForm(pc.pagePtr) : null
   const map = dark ? pixelMap(dark) : null
+  drawingPage = true
   // The pictures, in device pixels of the whole rendering.
   const pictures = map ? pictureBoxes(pc.pagePtr, p, key).map(([l, t, rt, b]) => [sx * (l - r.x), sy * (t - r.y), sx * (rt - r.x), sy * (b - r.y)] as [number, number, number, number]) : []
   try {
@@ -496,6 +581,8 @@ async function render(key: number, scale: number, rect: Box | null, dark?: DarkP
     }
     return { width, height, bands }
   } finally {
+    drawingPage = false
+    if (askedWhileDrawing) checkLetters(key, pc)
     form?.close()
     free(buffer)
     free(matrix)
@@ -2136,7 +2223,8 @@ async function restoreAnnotation(token: number) {
 async function setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number }) {
   forgetPage(key)
   const v = 'text' in value ? { kind: 'text' as const, text: value.text } : 'checked' in value ? { kind: 'checked' as const, checked: value.checked } : { kind: 'selection' as const, index: value.option, isSelected: true }
-  await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v))
+  fillingForm = true
+  await task(engine.setFormFieldValue(doc!, page(key), annot as PdfWidgetAnnoObject, v)).finally(() => (fillingForm = false))
   if (!('checked' in value)) await noteField(key, annot as PdfWidgetAnnoObject, 'text' in value ? value.text : null)
 }
 
@@ -2625,6 +2713,8 @@ async function open(bytes: ArrayBuffer, password: string): Promise<OpenResult> {
   forgetPages()
   seeThroughs.clear()
   undrawn.clear()
+  missedFonts.clear()
+  checkedPages.clear()
   notPhotos.clear()
   plainStreams.clear()
   fileJpegs = null
@@ -2840,6 +2930,10 @@ async function runNext() {
     response.undrawn = undrawnNow
     undrawnNow = []
   }
+  if (wantsFonts.length) {
+    response.wantsFonts = wantsFonts
+    wantsFonts = []
+  }
   self.postMessage(response, transfer)
   running = false
   if (queue.length) tick.port2.postMessage(0)
@@ -2864,7 +2958,7 @@ self.onmessage = (e: MessageEvent<Request | Boot>) => {
   tick.port2.postMessage(0)
 }
 
-async function boot({ module, wasmUrl }: Boot) {
+async function boot({ module, wasmUrl, fonts: found }: Boot) {
   const overrides: Record<string, unknown> = {}
   if (module) {
     overrides.instantiateWasm = (imports: WebAssembly.Imports, done: (instance: WebAssembly.Instance, module: WebAssembly.Module) => void) => {
@@ -2876,6 +2970,8 @@ async function boot({ module, wasmUrl }: Boot) {
   }
   mod = await init(overrides)
   engine = new PdfiumNative(mod, { fontFallback: null })
+  for (const font of found) fonts.set(font.charset, font)
+  watchFonts()
   internals = engine as unknown as NativeInternals
   // Open pages keep their decoded images; let them go soon after use. Six cover the pages on screen
   // and one either side at the usual zooms.

@@ -20,6 +20,10 @@ The Form section counts fillable fields: text, check box, radio button, combo an
 
 `EPDFAnnot_SetAppearanceFromPage` keeps the page's content but moves its resources into a form named `EPDFWRAP`, so fonts the content names directly aren't found. The page `text_box_to_pdf` makes only draws a form of that name. PDFium's fields also cut a character beyond U+FFFF to 16 bits: `setFieldValue` writes the value again.
 
+## Text whose font isn't in the file
+
+PDFium draws such text in its own 14 fonts, which have only Western European letters, and keeps the first font it picks for as long as the document is open. `watchFonts` in `worker.ts` answers its requests for a system font. A request for a Chinese, Japanese or Korean font, or a page with other letters in a font that isn't embedded (`checkLetters`, run only when PDFium asks for a font while drawing), goes back with the response as `wantsFonts`. `missingFonts.ts` then finds a font: the bundled Liberation Sans for Latin, Greek, Cyrillic and Hebrew, and one from the computer for the rest. The editor restarts the engine with it and reopens the file, but only while nothing in it has been edited. Other PDFs load nothing.
+
 ## What a saved PDF leaves out
 
 PDFium writes a picture again for each stamp that shows it, and keeps objects nothing uses any more, such as drawings an edit replaced and what a deleted page drew. `compact` (`src/editors/pdf/engine/compact.ts`) takes both out of each saved, extracted and flattened file, in the same buffer. Pictures count as the same only when their bytes, settings and masks all match. In an encrypted file they're compared in a decrypted copy, made only when pictures or pages were added since it was opened and two pictures have the same size and settings. A file PDFium didn't lay out as expected is saved as PDFium wrote it, and so is one with a certificate signature whose byte range still fits. An unchanged document never gets this far: the editor saves its original bytes. `tests/properties/pdf-compact.test.mjs` checks this.

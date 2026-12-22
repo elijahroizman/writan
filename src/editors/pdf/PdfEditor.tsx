@@ -393,6 +393,16 @@ export default function PdfEditor({ tab, active, visible = false }: EditorProps)
           `Writan has no font for “${some.slice(0, 12).join('')}${some.length > 12 ? '…' : ''}”`,
         )
       }
+      // Text whose font isn't in the file shows once the file is reopened with one. After an edit it
+      // stays as it is, since reopening would lose the edit and its undo.
+      engine.onFonts = () =>
+        void run(async () => {
+          const bytes = cleanBytes.current ?? tab.bytes
+          const drawing = !!inkRef.current || !!draftRef.current || !!stageRef.current?.querySelector('.form-field:focus')
+          if (storeRef.current?.engine !== engine || !bytes?.length || isDocDirty() || history.current.canUndo || history.current.canRedo || drawing) return
+          engine.suspend(bytes, passwordRef.current, (r) => storeRef.current?.replaced(r.pages))
+          await engine.call('memory', [])
+        })
       s = new DocStore(engine)
       storeRef.current = s
       void openWith('')
