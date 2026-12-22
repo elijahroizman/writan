@@ -93,7 +93,7 @@ try {
   await host.evaluate(() => {
     for (let i = 0; i < 26; i++) {
       window.__docxEditor.run({ cmd: 'insertText', text: 'x' })
-      window.__docxEditor.run({ cmd: 'splitParagraph' })
+      window.__docxEditor.run({ cmd: 'enter' })
     }
     window.__docxEditor.run({ cmd: 'insertText', text: 'END' })
   })
