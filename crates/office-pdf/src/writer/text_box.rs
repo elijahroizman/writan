@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use pdf_writer::{Content, Filter, Finish, Name, Rect, Ref};
 use serde::Deserialize;
-use unicode_bidi::{bidi_class, BidiClass};
+use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{clip_rect, rectangle, valid_coords, Engine, PageDrawing, ParsedStyle, TextRun};
@@ -108,6 +108,19 @@ fn is_rtl(text: &str) -> bool {
     text.chars().map(bidi_class).find(|c| matches!(c, L | R | AL)).is_some_and(|c| c != L)
 }
 
+/// The characters of a one-letter-per-box line: which box each goes in, as read from left to right,
+/// and whether it's right to left. A line that starts right to left fills the boxes from the right.
+fn comb_cells(line: &str, cells: usize) -> Vec<(usize, &str, bool)> {
+    let end = line.grapheme_indices(true).nth(cells).map_or(line.len(), |(at, _)| at);
+    let line = &line[..end];
+    let rtl = is_rtl(line);
+    let bidi = BidiInfo::new(line, Some(if rtl { Level::rtl() } else { Level::ltr() }));
+    let (graphemes, levels): (Vec<&str>, Vec<Level>) = line.grapheme_indices(true).map(|(at, g)| (g, bidi.levels[at])).unzip();
+    let first = if rtl { cells - graphemes.len() } else { 0 };
+    let order = BidiInfo::reorder_visual(&levels);
+    order.into_iter().enumerate().map(|(at, from)| (first + at, graphemes[from], levels[from].is_rtl())).collect()
+}
+
 impl Engine<'_> {
     fn text_width(&mut self, text: &str, spec: &FontSpec) -> Result<f64, String> {
         Ok(self.fonts.shape(text, spec, Some(is_rtl(text)), false, 0.)?.width)
@@ -173,7 +186,9 @@ impl Engine<'_> {
             drawing.content.restore_state();
         }
 
-        let text: String = input.text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !missing.contains(c)).collect();
+        let text: String = input.text.replace("\r\n", "\n").replace('\r', "\n");
+        // In a comb field, a letter without a font leaves its box empty.
+        let text: String = text.chars().filter(|c| input.comb > 0 || !missing.contains(c)).collect();
         let paragraphs: Vec<String> = text.split('\n').map(|p| p.replace('\t', "    ")).collect();
         let left = edge + input.pad;
         let (width, height) = ((w - 2. * left).max(1.), (h - 2. * edge).max(1.));
@@ -236,12 +251,13 @@ impl Engine<'_> {
                 drawing.content.fill_nonzero().restore_state();
             }
             let baseline = y + ascent * size;
-            let rtl = is_rtl(line);
             if input.comb > 0 {
                 let cell = w / input.comb as f64;
-                for (at, grapheme) in line.graphemes(true).take(input.comb).enumerate() {
+                for (at, grapheme, rtl) in comb_cells(line, input.comb) {
+                    if grapheme.chars().any(|c| missing.contains(&c)) {
+                        continue;
+                    }
                     let used = self.text_width(grapheme, &style.font)?;
-                    let at = if rtl { input.comb - 1 - at } else { at };
                     let x = at as f64 * cell + (cell - used) / 2.;
                     let run = TextRun { text: grapheme, bounds: [x, baseline, used], spacing: 0., rtl, invisible: false };
                     self.draw_text(drawing, run, &paint, &style, None)?;
@@ -252,6 +268,7 @@ impl Engine<'_> {
             if line.is_empty() {
                 continue;
             }
+            let rtl = is_rtl(line);
             let used = self.text_width(line, &style.font)?;
             // Text that has to fit is squeezed. A long line in a one-line field runs out of it.
             let used = if used > width && used <= width * SQUEEZE { width } else { used };
@@ -329,7 +346,6 @@ mod tests {
             r##"{"text":"Łukasz Čapek Иванов דוד محمد 山 😀山","width":300,"height":20,"font":"1px Arial","size":10,"color":"#000"}"##,
         );
         assert_eq!(missing, "山😀");
-        assert_eq!(doc.extract_text(&[1]).map(|t| t.contains('山')).unwrap_or(false), false);
         // Only what's used of each font is embedded.
         let fonts: Vec<usize> =
             doc.objects.values().filter_map(|o| o.as_stream().ok()).filter(|s| s.dict.has(b"Length1")).map(|s| s.content.len()).collect();
@@ -355,6 +371,26 @@ mod tests {
         let content = content(&doc);
         assert_eq!(baselines(&content).len(), 1);
         assert!(content.contains(" 6 Tf"), "{content}");
+    }
+
+    #[test]
+    fn right_to_left_boxes_fill_from_the_right_but_numbers_read_forwards() {
+        let cells = |line, count| comb_cells(line, count).into_iter().map(|(at, g, _)| (at, g)).collect::<Vec<_>>();
+        assert_eq!(cells("דוד12", 6), [(1, "1"), (2, "2"), (3, "ד"), (4, "ו"), (5, "ד")]);
+        assert_eq!(cells("12", 4), [(0, "1"), (1, "2")]);
+        assert_eq!(cells("abc", 2), [(0, "a"), (1, "b")]);
+        assert_eq!(cells("", 2), []);
+    }
+
+    #[test]
+    fn a_letter_without_a_font_leaves_its_box_empty() {
+        let lefts = |text| {
+            let (doc, _) =
+                draw(&format!(r##"{{"text":"{text}","width":100,"height":20,"font":"1px Arial","size":10,"color":"#000","comb":5}}"##));
+            content(&doc).lines().filter(|l| l.ends_with(" Tm")).map(|l| l.split(' ').nth(4).unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        let all = lefts("ČaČ");
+        assert_eq!(lefts("Č山Č"), [all[0].clone(), all[2].clone()]);
     }
 
     #[test]

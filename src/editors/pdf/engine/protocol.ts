@@ -302,6 +302,13 @@ export interface Api {
   removeAnnotation(key: number, annot: PdfAnnotationObject): number
   restoreAnnotation(token: number): string
   setField(key: number, annot: PdfAnnotationObject, value: { text: string } | { checked: boolean } | { option: number }): void
+  /** Draw a filled-in field everywhere it shows, and get the keys of those pages. Goes after setField. */
+  drawField(key: number, annot: PdfAnnotationObject): number[]
+  /**
+   * Fonts for text whose own isn't in the file, and what they were wanted for. Opens the file again
+   * with them, unless something in it was edited. Returns whether it did: pages need drawing again.
+   */
+  useFonts(found: PageFont[], wants: FontWant[]): boolean
   /** Put drawings on the annotations whose text PDFium couldn't draw. */
   drawText(drawings: TextDrawing[]): void
   search(key: number, query: string, matchCase: boolean): Match[]
@@ -333,7 +340,7 @@ export type Method = keyof Api
 
 export type Request = { id: number; method: Method; args: unknown[]; priority: number } | { cancel: number }
 
-export type Response = { id: number; result?: unknown; error?: { message: string; code?: number }; undrawn?: UndrawnText[]; wantsFonts?: number[] }
+export type Response = { id: number; result?: unknown; error?: { message: string; code?: number }; undrawn?: UndrawnText[]; wantsFonts?: FontWant[] }
 
 /** A `PageFont` charset: Latin beyond Western Europe, Greek, Cyrillic and Hebrew, all in one font. */
 export const WESTERN = 0
@@ -347,9 +354,16 @@ export interface PageFont {
   data: Uint8Array
 }
 
+/** A font the worker needs for a script. */
+export interface FontWant {
+  /** As in `PageFont`. */
+  charset: number
+  /** The PDF font whose text is in that script, when the file doesn't say so itself. */
+  face?: string
+}
+
 export interface Boot {
   boot: true
-  fonts: PageFont[]
   module?: WebAssembly.Module
   wasmUrl: string
 }
