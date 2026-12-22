@@ -71,7 +71,7 @@ pub trait Shared {
     }
     fn take_extra(&mut self, _extra: &Value) {}
     /// Follows a change once its steps are in the document (`back`, those that bring back what an
-    /// undo took, then `steps`), for what a layer keeps beside it (a
+    /// undo took, each a change of its own to follow, then `steps`), for what a layer keeps beside it (a
     /// Word document's comments). `extra` is as sent. `settled` is a change of the relay's, or
     /// one that's dropped, which has no steps: it's put on what the changes before it came to,
     /// which every copy has. This copy's pending ones then follow in turn, not settled.
@@ -796,6 +796,8 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 // Around once: each goes back in at the end.
                 let Some(mut p) = r.pending.pop_front() else { break };
                 let mut first = None;
+                // How many of its steps, once it's out with the relay, bring back what it needs.
+                let mut brought = 0;
                 p.applied = match &p.sent {
                 // Its steps are gone (now, or when an earlier arrival undid it), but what it
                 // set (a setting turned back on) still holds here: it's still to be sent, on
@@ -811,7 +813,10 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                 }
                 _ if lost => None,
                 Some(sent) => {
-                    apply_sent(v, sent, &mut r.media, &r.recent, p.base, &r.client).map(joined)
+                    apply_sent(v, sent, &mut r.media, &r.recent, p.base, &r.client).map(|(back, steps)| {
+                        brought = back.len();
+                        joined((back, steps))
+                    })
                 }
                 // Its extra too, which was undone with it (a setting turned back on, say).
                 None => old.as_ref().and_then(|steps| {
@@ -858,7 +863,8 @@ pub fn receive<V: Shared>(v: &mut V, op: &Value) -> bool {
                     }
                 }
                 let extra = p.sent.as_ref().map_or(&p.extra, |sent| &sent["extra"]);
-                v.follow(extra, first.as_deref().unwrap_or_default(), p.applied.as_deref().unwrap_or_default(), false);
+                let (back, steps) = p.applied.as_deref().unwrap_or_default().split_at(brought);
+                v.follow(extra, first.as_deref().unwrap_or(back), steps, false);
                 now.extend(p.applied.iter().flatten().cloned());
                 if (p.undoes.is_none() && !p.back) || p.applied.is_some() {
                     earlier.extend(old.into_iter().flatten());

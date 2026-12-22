@@ -921,6 +921,37 @@ fn a_comment_on_a_deleted_paragraph_doesnt_go_to_one_split_off_it_before() {
     }
 }
 
+#[test]
+fn an_undo_a_change_brings_back_moves_a_comment_as_changes_of_their_own_do() {
+    // Copy 1 is an agent. Copy 2 deletes what a comment is on, with the agent's letter in it, before
+    // it hears that copy 0 undid that letter: its deletion brings the letter back first.
+    for sent in [false, true] {
+        let mut room = Room::new(&["abTAIL"], 3);
+        room.v(0).collab_watch("c1");
+        let id = post(room.v(0), 0, "ab", "Ada", "Hm");
+        room.sync();
+        caret(room.v(1), 0, 1);
+        room.v(1).insert_text("X");
+        room.sync();
+        assert_eq!(on(&room.agree(), &id).0, "aXb");
+        assert!(room.v(0).collab_undo("c1", 0, false).changed > 0);
+        room.send(0);
+        select(room.v(2), (0, 0), (0, 3));
+        room.v(2).backspace(false);
+        if sent {
+            room.send(2);
+        }
+        room.deliver_one();
+        assert_eq!(texts(room.v(2)), ["TAIL"]);
+        // What it shows until the relay has all of it is what everyone ends up with.
+        let shown = room.v(2).all_comments().unwrap();
+        room.sync();
+        let all = room.agree();
+        assert_eq!(on(&all, &id), ("aXb", true, "[[[0],0,0]]".into()), "already sent: {sent}");
+        assert_eq!(shown, all, "already sent: {sent}");
+    }
+}
+
 /// Three copies typing, splitting, joining, deleting, pasting, undoing and commenting at random,
 /// sending and receiving in a random order: they always end up the same, and so does someone who
 /// joins late. No comment goes unless someone deletes it, and none is in a place that isn't there.
@@ -936,6 +967,11 @@ fn random_edits_and_comments_converge() {
     };
     for round in 0..rounds {
         let mut room = Room::open(commented(), 3);
+        // Every other round, copy 1 is an agent, whose changes copy 0 undoes now and then.
+        let agent = round % 2 == 1;
+        if agent {
+            room.v(0).collab_watch("c1");
+        }
         // Every comment made, and those anyone ever deleted.
         let (mut made, mut deleted) = (vec!["0".to_string()], Vec::new());
         // What each copy can undo that isn't the document's: as the page does.
@@ -1014,6 +1050,7 @@ fn random_edits_and_comments_converge() {
                     }
                 }
                 11 | 12 => room.send(i),
+                13 if agent && i == 0 => drop(v.collab_undo("c1", 0, false)),
                 _ => room.deliver_one(),
             }
         }

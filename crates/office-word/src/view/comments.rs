@@ -118,13 +118,6 @@ fn without_objects(s: &str) -> String {
     out
 }
 
-/// Where `what` is next in `text`, from `from` on.
-#[inline(never)]
-fn find_text(text: &str, what: &str, from: usize) -> Option<usize> {
-    let (text, what) = (text.as_bytes(), what.as_bytes());
-    (from..(text.len() + 1).saturating_sub(what.len())).find(|&i| text[i..i + what.len()] == *what)
-}
-
 /// Some neighboring blocks' text, a line feed between paragraphs, and where each paragraph is.
 struct Stream {
     /// Path from the block list, start, length.
@@ -301,7 +294,8 @@ impl<'a> Cut<'a> {
         let mut best: Option<(usize, usize)> = None;
         let mut least = usize::MAX;
         let mut i = 0;
-        while let Some(found) = find_text(&plain, quote, i) {
+        while let Some(found) = plain[i..].find(quote) {
+            let found = i + found;
             i = found + quote.len();
             let mut to = at[i - 1] + 1;
             while !self.now.text.is_char_boundary(to) {
@@ -493,8 +487,8 @@ fn same_text(blocks: &[Block], a: &Place, b: &Place) -> bool {
 
 /// Moves every comment past a change's steps, which are in `blocks` already. Returns whether they
 /// changed a paragraph with a comment's marker, or that saving would put one in.
-fn follow_steps(table: &mut Arc<Table>, parts: &[&[WStep]], blocks: &[Block]) -> bool {
-    for s in parts.iter().copied().flatten() {
+fn follow_steps(table: &mut Arc<Table>, steps: &[WStep], blocks: &[Block]) -> bool {
+    for s in steps {
         let WStep::Text(StoryId::Body, s) = s else { continue };
         let splits = if !s.removed.is_empty() && s.inserted.len() > s.removed.len() { Cut::new(s).splits() } else { Vec::new() };
         if !splits.is_empty() {
@@ -510,7 +504,7 @@ fn follow_steps(table: &mut Arc<Table>, parts: &[&[WStep]], blocks: &[Block]) ->
     }
     let mut any = false;
     let mut cuts = Vec::new();
-    for s in parts.iter().copied().flatten() {
+    for s in steps {
         let WStep::Text(story, s) = s else { continue };
         // In any story: a note's or a header's comments have their markers there.
         any |= s.removed.iter().chain(&s.inserted).any(|b| any_in(b, &|_| false, &has_a_marker));
@@ -1017,7 +1011,24 @@ impl WordView {
             // Let go of the other, so it's changed where it is.
             c.settled = Default::default();
         }
-        let touched = follow_steps(&mut c.now, &[back, steps], blocks);
+        let mut touched = false;
+        if !back.is_empty() {
+            // Each is a change of its own, so the comments follow each in the document as it was
+            // then: what they say is taken from it.
+            let mut then = blocks.to_vec();
+            for s in back.iter().chain(steps).rev() {
+                if let WStep::Text(StoryId::Body, s) = s {
+                    s.undo(&mut then);
+                }
+            }
+            for s in back {
+                if let WStep::Text(StoryId::Body, s) = s {
+                    s.apply(&mut then);
+                }
+                touched |= follow_steps(&mut c.now, std::slice::from_ref(s), &then);
+            }
+        }
+        touched |= follow_steps(&mut c.now, steps, blocks);
         for op in extra.as_array().into_iter().flatten().map(|e| &e["comment"]).filter(|op| op.is_object()) {
             Arc::make_mut(&mut c.now).apply(op, blocks);
             c.counted(op["id"].as_str().unwrap_or(""));
