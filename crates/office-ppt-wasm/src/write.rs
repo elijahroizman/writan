@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 
 use super::color::Scheme;
-use super::deck::{place, Comment, Deck, Page};
+use super::deck::{place, Comment, Deck, Page, MOST_MASTERS};
 use super::package::{Package, Relations, NAMESPACES};
 use super::paint;
 use super::part::{Holder, Part};
@@ -20,8 +20,8 @@ use super::style::{write_levels, Levels};
 use super::text::{role, Footers, Now};
 use super::xml::{emu, escape};
 
-/// Masters in a file: more than any deck has, and an end to one made to grow.
-const MOST_MASTERS: usize = 200;
+/// Placeholders with a place of their own on one slide. PowerPoint's layouts have eight.
+const MOST_SLOTS: usize = 64;
 
 /// A place on a layout for a slide to fill: its index, and what it's for ([`place`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -86,7 +86,7 @@ pub fn write(deck: &mut Deck, pictures: &[u8], now: Now) -> Result<Vec<u8>> {
         layouts += look.layouts.len();
     }
 
-    let mut authors: Vec<(String, String, usize)> = Vec::new();
+    let mut authors = Authors::default();
     let mut notes = 0;
     // Each page of notes is one slide's.
     let mut notes_left = std::mem::take(&mut deck.notes);
@@ -160,7 +160,7 @@ pub fn write(deck: &mut Deck, pictures: &[u8], now: Now) -> Result<Vec<u8>> {
         }
         package.part(&format!("ppt/slides/slide{}.xml", i + 1), "officedocument.presentationml.slide", &xml, &relations)?;
     }
-    write_presentation(deck, &mut package, &looks, layouts, notes > 0, &authors)?;
+    write_presentation(deck, &mut package, &looks, layouts, notes > 0, &authors.list)?;
     package.finish()
 }
 
@@ -194,6 +194,9 @@ fn place_slide(deck: &Deck, looks: &mut Vec<Look>, i: usize) -> Placing {
                 listed.insert(0, id);
                 Slot { index: 0, id }
             });
+        }
+        if listed.len() == MOST_SLOTS {
+            return None;
         }
         let free = |n: &u32| !(10..13).contains(n) && !listed.contains_key(n);
         let index = Some(position).filter(|n| (1..9).contains(n) && free(n)).or_else(|| (13..).find(|n| free(n)))?;
@@ -323,7 +326,9 @@ const FOOTERS: [(u8, &str, u32); 3] = [
 /// The shape on a slide's master that says where a footer goes: the title master's, or the main one's.
 fn footer_shape<'d, 'a>(deck: &'d Deck<'a>, master: Option<usize>, id: u8) -> Option<&'d Shape<'a>> {
     let master = &deck.masters[master?];
-    master.page.placeholder(id).or_else(|| deck.masters[master.main?].page.placeholder(id))
+    // Every slide gets a copy of it, so not one with pages of text.
+    let small = |s: &&Shape| s.text_box.is_none_or(|t| t.len() < 0x4000);
+    master.page.placeholder(id).or_else(|| deck.masters[master.main?].page.placeholder(id)).filter(small)
 }
 
 /// How a footer's text looks: its master's shape holds that in its own run of text.
@@ -702,14 +707,21 @@ fn notes_master(deck: &Deck) -> Option<usize> {
     deck.masters.iter().position(|m| m.main.is_none())
 }
 
-fn comments_xml(comments: &[Comment], authors: &mut Vec<(String, String, usize)>) -> String {
+/// Everyone with a comment in the deck: their name, their initials and how many they have.
+#[derive(Default)]
+struct Authors {
+    list: Vec<(String, String, usize)>,
+    places: HashMap<String, usize>,
+}
+
+fn comments_xml(comments: &[Comment], authors: &mut Authors) -> String {
     let mut xml = format!("<p:cmLst {NAMESPACES}>");
     for c in comments {
-        let author = authors.iter().position(|a| a.0 == c.author).unwrap_or_else(|| {
-            authors.push((c.author.clone(), c.initials.clone(), 0));
-            authors.len() - 1
+        let author = *authors.places.entry(c.author.clone()).or_insert_with(|| {
+            authors.list.push((c.author.clone(), c.initials.clone(), 0));
+            authors.list.len() - 1
         });
-        authors[author].2 += 1;
+        authors.list[author].2 += 1;
         let [year, month, _, day, hour, minute, second] = c.time;
         // Places are in the old units, eight to a point.
         let _ = write!(
@@ -720,7 +732,7 @@ fn comments_xml(comments: &[Comment], authors: &mut Vec<(String, String, usize)>
             hour.min(23),
             minute.min(59),
             second.min(59),
-            authors[author].2,
+            authors.list[author].2,
             c.at.0.min(1 << 20),
             c.at.1.min(1 << 20),
             escape(&c.text)

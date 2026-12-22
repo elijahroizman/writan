@@ -10,6 +10,9 @@ use super::shape::{Drawing, Shape};
 use super::style::{self, Chars, Fonts, Levels, Para};
 use super::text::{self, role, Footers, Text};
 
+/// Masters in a file: more than any deck has, and an end to one made to grow.
+pub const MOST_MASTERS: usize = 200;
+
 /// Placeholders by number ([MS-PPT] 2.13.21).
 pub mod place {
     pub const MASTER_TITLE: u8 = 1;
@@ -224,6 +227,9 @@ impl<'a> Deck<'a> {
         // Each record counts once, however often a damaged list names it.
         let mut seen = HashSet::new();
         for (id, object, _) in listed(&document, 1) {
+            if deck.masters.len() == MOST_MASTERS {
+                break;
+            }
             let Some((at, record)) = file.object(object).filter(|(_, r)| matches!(r.kind, kind::MAIN_MASTER | kind::SLIDE)) else {
                 continue;
             };
@@ -412,7 +418,12 @@ fn targets(document: &Record) -> HashMap<u32, Target> {
 
 /// Each picture bullet's number, and its picture's record.
 fn bullet_pictures<'a>(collection: Record<'a>) -> Vec<(u16, &'a [u8])> {
-    collection.children().filter(|r| r.kind == kind::BULLET_PICTURE).filter_map(|r| Some((r.instance, r.data.get(2..)?))).collect()
+    collection
+        .children()
+        .filter(|r| r.kind == kind::BULLET_PICTURE)
+        .take(256)
+        .filter_map(|r| Some((r.instance, r.data.get(2..)?)))
+        .collect()
 }
 
 fn comment(record: &Record) -> Option<Comment> {
