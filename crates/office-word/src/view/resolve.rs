@@ -1631,6 +1631,10 @@ impl WordResolver<'_> {
                 Some((h, exact))
             })
             .collect();
+        let cant_split = |row: &office_core::model::Row| {
+            row.origin.get().and_then(|o| o.child(ns::W, "trPr")).and_then(|p| office_core::formats::docx::toggle(p, "cantSplit"))
+        };
+        let whole = t.rows.iter().map(|row| cant_split(row) == Some(true)).collect();
         // A right-to-left table starts at the right, its indent from the right edge.
         let rtl = tbl_pr.and_then(|p| office_core::formats::docx::toggle(p, "bidiVisual")).unwrap_or(false);
         let indent = if rtl {
@@ -1645,7 +1649,7 @@ impl WordResolver<'_> {
         };
         let placed = self.page.filter(|_| !in_cell).and_then(|p| super::floats::of_table(t, columns.iter().sum(), width, p));
         let (indent, float) = placed.unwrap_or((indent, None));
-        TableLook { columns, indent, cells, heights, rtl, float }
+        TableLook { columns, indent, cells, heights, whole, rtl, float }
     }
 }
 

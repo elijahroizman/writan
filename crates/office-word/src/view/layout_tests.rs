@@ -12,7 +12,7 @@ use crate::Words;
 
 /// A Word file whose body is `body` (Word markup), ending with `sect` as its last section's
 /// properties when given.
-fn markup(body: &str, sect: Option<&str>) -> Vec<u8> {
+pub(super) fn markup(body: &str, sect: Option<&str>) -> Vec<u8> {
     let mut doc = Document::new(Kind::Word);
     doc.body = Body::Flow { blocks: vec![Block::Paragraph(Paragraph::text(""))] };
     let bytes = Compiler::new().with_layer(Words).write(&doc, Kind::Word).unwrap();
@@ -30,7 +30,7 @@ fn saved_document(v: &mut WordView) -> String {
     String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap()
 }
 
-fn para(text: &str) -> String {
+pub(super) fn para(text: &str) -> String {
     format!(r#"<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#)
 }
 
@@ -42,9 +42,9 @@ fn table(tbl_pr: &str, widths: &[u32], cell: &str) -> String {
 }
 
 /// Letter paper with one-inch margins: 624 px of text across.
-const LETTER: &str = r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
+pub(super) const LETTER: &str = r#"<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#;
 
-fn laid_out(bytes: &[u8]) -> (WordView, FixedMeasurer) {
+pub(super) fn laid_out(bytes: &[u8]) -> (WordView, FixedMeasurer) {
     let mut host = FixedMeasurer::default();
     let mut v = WordView::open(bytes).unwrap();
     v.layout(&mut host);
@@ -83,7 +83,7 @@ fn a_table_wider_than_the_text_sticks_out_as_in_word() {
 }
 
 /// [`markup`] with footnotes (bodies by id).
-fn with_notes(body: &str, notes: &[(&str, &str)], sect: &str) -> Vec<u8> {
+pub(super) fn with_notes(body: &str, notes: &[(&str, &str)], sect: &str) -> Vec<u8> {
     let bytes = super::tests::noted_doc(body, "footnote", notes);
     let mut pkg = office_core::opc::Package::read(&bytes).unwrap();
     let xml = String::from_utf8(pkg.part("word/document.xml").unwrap().to_vec()).unwrap();
@@ -99,7 +99,7 @@ fn noted_para(text: &str, id: &str) -> String {
 }
 
 /// Every piece of text drawn on every page, in order.
-fn all_text(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<String> {
+pub(super) fn all_text(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<String> {
     fn walk(items: &[Item], out: &mut Vec<String>) {
         for i in items {
             match i {
@@ -117,7 +117,7 @@ fn all_text(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<String> {
 }
 
 /// The text drawn past the top or bottom edge of its page, on screen, in print and in a PDF.
-fn off_paper(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<String> {
+pub(super) fn off_paper(v: &mut WordView, host: &mut FixedMeasurer) -> Vec<String> {
     let mut out = Vec::new();
     for p in 0..v.page_count() {
         let height = v.pages[p].height;
@@ -1226,16 +1226,12 @@ fn misplaced(v: &mut WordView, host: &mut FixedMeasurer, paras: u32) -> Option<S
             }
         }
     }
-    // (A row taller than a page isn't split.)
-    let tall = |b: &BlockBox| matches!(b, BlockBox::Table(t) if t.rows.iter().any(|r| r.height > 440.0));
-    if !v.sections.iter().flat_map(|s| &s.flow.blocks).any(tall) {
-        let over = |p: &PagePart| p.body_y + p.content_bottom - p.top > p.notes_bottom + 0.6;
-        if let Some(i) = v.pages.iter().position(|p| p.parts().any(|q| over(&q))) {
-            return Some(format!("page {i} runs past its bottom margin"));
-        }
-        if let Some(t) = off_paper(v, host).first() {
-            return Some(format!("{t} is off the paper"));
-        }
+    let over = |p: &PagePart| p.body_y + p.content_bottom - p.top > p.notes_bottom + 0.6;
+    if let Some(i) = v.pages.iter().position(|p| p.parts().any(|q| over(&q))) {
+        return Some(format!("page {i} runs past its bottom margin"));
+    }
+    if let Some(t) = off_paper(v, host).first() {
+        return Some(format!("{t} is off the paper"));
     }
     let low = |p: &Page| super::note_places(p).iter().any(|n| n.y + n.slice.bottom > p.notes_bottom + 12.0);
     v.pages.iter().any(low).then(|| "a footnote runs off its page".to_string())
