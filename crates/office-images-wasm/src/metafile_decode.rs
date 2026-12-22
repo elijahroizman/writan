@@ -64,7 +64,7 @@ fn convert_emf(data: &[u8]) -> Result<MetafileSvg, String> {
     }
     let options = RenderOptions { strict: false, limits };
 
-    let (res, renderer) = play_emf(&draw_fills(data), &options)?;
+    let (res, renderer) = play_emf(&drop_ignored_sizes(draw_fills(data)), &options)?;
 
     let (width, height) = display_size(res.physical_size, res.output_bounds.or_else(|| renderer.drawing_bounds()));
     let svg = renderer
@@ -165,6 +165,46 @@ fn draw_fills(data: &[u8]) -> Cow<'_, [u8]> {
         }
     }
     out
+}
+
+/// A drawing's window and viewport sizes scale it only in the two mapping modes made for that.
+/// Windows ignores them in any other, as in the picture Word saves of an embedded document, but
+/// `metafile-emf` scales by them, which shrinks the drawing to nothing.
+fn drop_ignored_sizes(mut data: Cow<'_, [u8]>) -> Cow<'_, [u8]> {
+    const SET_WINDOW_SIZE: u32 = 9;
+    const SET_VIEWPORT_SIZE: u32 = 11;
+    const SET_MAP_MODE: u32 = 17;
+    const SCALE_VIEWPORT_SIZE: u32 = 31;
+    const SCALE_WINDOW_SIZE: u32 = 32;
+    const SAVE_DC: u32 = 33;
+    const RESTORE_DC: u32 = 34;
+    let scales = |mode: u32| matches!(mode, 7 | 8);
+    let (mut mode, mut saved, mut ignored) = (1, Vec::new(), Vec::new());
+    for range in emf_records(&data) {
+        let record = &data[range.clone()];
+        let value = u32_at(record, 8).unwrap_or(0);
+        match u32_at(record, 0) {
+            Some(SET_MAP_MODE) => mode = value,
+            Some(SAVE_DC) => saved.push(mode),
+            Some(RESTORE_DC) => {
+                // Counted back from the last one saved, or by its number.
+                let value = value as i32;
+                let to = if value < 0 { saved.len().checked_sub(value.unsigned_abs() as usize) } else { (value as usize).checked_sub(1) };
+                if let Some(&was) = to.and_then(|to| saved.get(to)) {
+                    mode = was;
+                    saved.truncate(to.unwrap_or(0));
+                }
+            }
+            Some(SET_WINDOW_SIZE | SET_VIEWPORT_SIZE | SCALE_VIEWPORT_SIZE | SCALE_WINDOW_SIZE) if !scales(mode) => {
+                ignored.push(range.start)
+            }
+            _ => {}
+        }
+    }
+    for start in ignored {
+        data.to_mut()[start..start + 4].copy_from_slice(&EMR_NOTHING.to_le_bytes());
+    }
+    data
 }
 
 type Played = (EmfPlaybackResult, SvgRenderer);
@@ -737,6 +777,18 @@ mod tests {
         );
         // The pen is back for the rectangle after it.
         assert!(!paths[1].contains("stroke=\"none\""), "{svg}");
+    }
+
+    #[test]
+    fn a_window_size_scales_only_in_a_scaling_mode() {
+        let sized = |before: &[Vec<u8>]| {
+            svg_of(&[before, &[emf_record(9, &[120, 80])], &[emf_record(11, &[60, 40])], &red_and_blue(60, 40)].concat())
+        };
+        let (whole, half) = ("M 0 0 L 30 0 L 30 40 L 0 40", "M 0 0 L 15 0 L 15 20 L 0 20");
+        assert!(sized(&[]).contains(whole), "{}", sized(&[]));
+        assert!(sized(&[emf_record(17, &[8])]).contains(half));
+        // The mode goes back with the rest of the state.
+        assert!(sized(&[emf_record(33, &[]), emf_record(17, &[8]), emf_record(34, &[-1])]).contains(whole));
     }
 
     /// An EMF+ comment holding records of a type, flags and data.
