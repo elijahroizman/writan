@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { useFieldSpelling } from '../../lib/fieldSpelling'
 import type { SlideInfo } from './types'
 
 /**
  * Speaker notes for the slide on screen, under the canvas as in PowerPoint. Typing is saved
- * shortly after it pauses (one undo step per pause) and when the box loses focus.
+ * shortly after it pauses (one undo step per pause), when the box loses focus, and when `finish`
+ * is called.
  */
-export function NotesPane({ slide, onChange }: { slide: Pick<SlideInfo, 'id' | 'notes'>; onChange: (notes: string) => void }) {
+export function NotesPane({ slide, onChange, finish }: { slide: Pick<SlideInfo, 'id' | 'notes'>; onChange: (notes: string) => void; finish?: MutableRefObject<() => void> }) {
   const [text, setText] = useState(slide.notes ?? '')
   const pending = useRef<string | null>(null)
   const timer = useRef(0)
@@ -28,6 +29,8 @@ export function NotesPane({ slide, onChange }: { slide: Pick<SlideInfo, 'id' | '
       save.current(value)
     }
   }
+
+  if (finish) finish.current = flush
 
   // Another slide, or an undo: show what the deck holds, unless there's typing still to save.
   useEffect(() => {
