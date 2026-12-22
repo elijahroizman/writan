@@ -318,6 +318,34 @@ test('a rule that refers to its parts over and over ends', async () => {
   assert.ok(performance.now() - started < 1000)
 })
 
+test('many groups of many layers are read quickly', async () => {
+  const ids = Array.from({ length: 1000 }, (_, i) => `${5 + i} 0 R`).join(' ')
+  const file = small([...Array.from({ length: 1000 }, (_, i) => `<< /Type /OCG /Name (${i}) >>`), `[${ids}]`], `/OCProperties << /OCGs [${ids}] /D << /RBGroups [${'1005 0 R '.repeat(1000)} ${`[${ids}] `.repeat(20)}] >> >>`)
+  const started = performance.now()
+  const list = await readLayers(await reader(file))
+  assert.equal(list.length, 1000)
+  assert.equal(list[0].others.length, 999)
+  assert.ok(performance.now() - started < 5000, `${performance.now() - started} ms`)
+})
+
+test('an attached file stored with a predictor is read whole', async () => {
+  const text = Buffer.from('hello, a file of 23 byte')
+  /** The bytes as a predictor stores them: rows of `width`, each byte less the one `pixel` before it, and for PNG less the one above on every second row. */
+  const store = (width, pixel, png) => {
+    const rows = []
+    for (let y = 0; y * width < text.length; y++) {
+      const row = text.subarray(y * width, (y + 1) * width)
+      const up = png && y % 2
+      rows.push(Buffer.concat([Buffer.from(png ? [up ? 2 : 1] : []), Buffer.from(row.map((v, x) => v - (up ? text[(y - 1) * width + x] : x >= pixel ? row[x - pixel] : 0)))]))
+    }
+    return deflateSync(Buffer.concat(rows))
+  }
+  for (const [parms, data] of [['/Predictor 12 /Columns 5', store(5, 1, true)], ['/Predictor 15 /Columns 3 /Colors 3', store(9, 3, true)], ['/Predictor 2 /Columns 2 /Colors 3', store(6, 3, false)]]) {
+    const file = await saved(pdf(['<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a) 4 0 R] >> >> >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 60 10] >>', '<< /Type /Filespec /UF (a.txt) /EF << /F 5 0 R >> >>', `<< /Type /EmbeddedFile /Filter /FlateDecode /DecodeParms << ${parms} >> /Length ${data.length} >>\nstream\n${data.toString('latin1')}\nendstream`]))
+    assert.equal(String(Buffer.from(await attachedFile(await reader(file), { index: 0 }, 1000))), String(text), parms)
+  }
+})
+
 test('an attached file is found under a key its name isn’t under, on a mark or in the document', async () => {
   for (const [filter, data] of [['', Buffer.from('hello')], ['/Filter /FlateDecode', deflateSync(Buffer.from('hello'))]]) {
     const file = await saved(

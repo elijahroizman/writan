@@ -14,6 +14,8 @@ import { decodeString, entries, get, parse, put, readDict, refOf, rewrite, scanD
 const LAYER_KEYS = 'OCProperties OCGs D Configs ON OFF BaseState Order Name Intent Usage View ViewState OC P VE RBGroups Locked Names EmbeddedFiles Kids Limits Annots FS EF F UF DOS Mac Unix'.split(' ')
 /** A combination's rule (/VE) with more parts than this counts as hidden: its parts can refer to each other over and over. */
 const MAX_RULE = 2000
+/** At most this many layers in groups together, each with each. */
+const MAX_PAIRS = 2_000_000
 /** More than this many aren't listed. */
 const MAX_LAYERS = 1000
 /** What hideLayers puts on a layer that's hidden, for the worker to find its content by (takeOutHidden). */
@@ -181,9 +183,15 @@ export async function readLayers(pdf: Pdf): Promise<Layer[]> {
   await walk(states.order, 0)
   const locked = new Set(nums(await pdf.get(states.config?.get('Locked'))))
   // Turning on a layer turns off the others in a group with it, as languages do.
-  const radio: number[][] = []
+  const others = new Map<number, Set<number>>()
   const groups = await pdf.get(states.config?.get('RBGroups'))
-  for (const g of Array.isArray(groups) ? groups.slice(0, MAX_LAYERS) : []) radio.push(nums(await pdf.get(g)))
+  let pairs = 0
+  for (const g of new Set(Array.isArray(groups) ? groups.map((v) => (isRef(v) ? v.r : v)) : [])) {
+    const members = [...new Set(nums(await pdf.get(typeof g === 'number' ? { r: g } : g)))].filter((id) => known.has(id))
+    // A file with more than this only means to take long.
+    if ((pairs += members.length ** 2) > MAX_PAIRS) break
+    for (const id of members) others.set(id, new Set([...(others.get(id) ?? []), ...members]))
+  }
   const out: Layer[] = []
   // One the file leaves out of its order is still listed, last.
   for (const id of [...new Set([...order, ...states.groups])].slice(0, MAX_LAYERS)) {
@@ -191,8 +199,8 @@ export async function readLayers(pdf: Pdf): Promise<Layer[]> {
     if (!isDict(d)) continue
     const name = await pdf.get(d.get('Name'))
     const bytes = isStr(name) ? await pdf.stringOf(id, name) : ''
-    const others = [...new Set(radio.filter((g) => g.includes(id)).flat())].filter((other) => other !== id)
-    out.push({ id, ...(others.length && { others }), ...(locked.has(id) && { locked: true }), name: (decodeString(`<${Array.from(bytes, (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')}>`) ?? '').trim(), shown: await states.layer(id) })
+    const rest = [...(others.get(id) ?? [])].filter((other) => other !== id)
+    out.push({ id, ...(rest.length && { others: rest }), ...(locked.has(id) && { locked: true }), name: (decodeString(`<${Array.from(bytes, (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')}>`) ?? '').trim(), shown: await states.layer(id) })
   }
   return out
 }
