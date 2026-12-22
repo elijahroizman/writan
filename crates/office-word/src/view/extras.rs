@@ -21,6 +21,8 @@ pub struct ParaExtras {
     pub contextual_spacing: Option<bool>,
     /// Lines sit on the section's line grid, if it has one.
     pub snap_to_grid: Option<bool>,
+    /// Its lines aren't counted or numbered when the section numbers lines.
+    pub suppress_line_numbers: Option<bool>,
     /// Its level in the document's outline, from 0. 9 is body text.
     pub outline: Option<u8>,
     /// Tab stops set (positive) and cleared (`clear`).
@@ -103,6 +105,7 @@ impl ParaExtras {
             widow_control: flag("widowControl"),
             contextual_spacing: flag("contextualSpacing"),
             snap_to_grid: flag("snapToGrid"),
+            suppress_line_numbers: flag("suppressLineNumbers"),
             outline: ppr.child(ns::W, "outlineLvl").and_then(val).and_then(|l| l.parse().ok()),
             tabs,
         }
@@ -113,7 +116,7 @@ impl ParaExtras {
         macro_rules! take {
             ($($f:ident),*) => { $( if over.$f.is_some() { self.$f = over.$f; } )* };
         }
-        take!(keep_next, keep_lines, page_break_before, widow_control, contextual_spacing, snap_to_grid, outline);
+        take!(keep_next, keep_lines, page_break_before, widow_control, contextual_spacing, snap_to_grid, suppress_line_numbers, outline);
         if over.shading.is_some() {
             self.shading = over.shading.clone();
         }

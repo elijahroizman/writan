@@ -254,6 +254,10 @@ pub struct NoteSlice {
 /// The space above a page's footnotes, with the separator line across its middle.
 pub(crate) const NOTE_SEPARATOR: f64 = 16.0;
 
+/// The first line number of each part of each page, and the (pagination, revision) they were
+/// counted at.
+type LineStarts = ((u64, u64), Vec<Vec<u32>>);
+
 pub struct WordView {
     pub doc: Document,
     pub(crate) extras: Extras,
@@ -295,6 +299,9 @@ pub struct WordView {
     pub(crate) marks_version: u64,
     /// Bumps whenever pagination (`self.pages`) is recomputed.
     pub(crate) pagination_version: u64,
+    /// Where line numbering starts on each part of each page, for the pagination and revision
+    /// it was counted at (only for documents that number lines from page to page).
+    line_starts: Option<LineStarts>,
     /// What changed in the body since the last layout (see [`Dirty`]).
     pub(crate) dirty: Dirty,
     /// What changed in the body since the spellchecker last acknowledged a check (see [`SpellDirty`]).
@@ -839,6 +846,7 @@ impl WordView {
             marks: Vec::new(),
             marks_version: 0,
             pagination_version: 0,
+            line_starts: None,
             dirty: Dirty::Full,
             spell_dirty: SpellDirty::Full,
             cut_at_caret: false,
@@ -1856,6 +1864,7 @@ impl WordView {
         }
         self.paint_column_lines(&p, &mut items);
         items.extend(foreground);
+        self.paint_line_numbers(host, page, &mut items);
         for stack in note_stacks(&p) {
             self.paint_notes(host, &stack, &mut items);
         }
@@ -1895,6 +1904,109 @@ impl WordView {
             }
             let (x, y) = (display::r(x), display::r(part.band()));
             out.push(Item::Line { x1: x, y1: y, x2: x, y2: display::r(y + height), color: "#000000".into(), w: 0.75, dash: "solid" });
+        }
+    }
+
+    /// The flow y of the baseline of each line Word numbers in a part of a page: the body's
+    /// paragraphs' lines, not those in tables or of paragraphs that turn numbering off.
+    fn numbered_lines(&self, part: &PagePart) -> Vec<f64> {
+        let flow = &self.sections[part.section].flow;
+        let mut out = Vec::new();
+        let start = flow.blocks.partition_point(|b| b.bottom_y() <= part.top + 0.01);
+        for b in &flow.blocks[start..] {
+            if b.top_y() >= part.bottom - 0.01 {
+                break;
+            }
+            let BlockBox::Para(pb) = b else { continue };
+            if pb.keep.uncounted {
+                continue;
+            }
+            for line in &pb.layout.lines {
+                let top = pb.y + line.top;
+                if top >= part.top - 0.01 && top < part.bottom - 0.01 {
+                    out.push(top + line.baseline);
+                }
+            }
+        }
+        out
+    }
+
+    /// The first number of each part of each page, counted through the pages before.
+    fn line_starts(&mut self) -> &[Vec<u32>] {
+        let key = (self.pagination_version, self.revision);
+        if self.line_starts.as_ref().is_none_or(|(k, _)| *k != key) {
+            let mut per_section = vec![0u32; self.sections.len()];
+            let mut in_document = 0u32;
+            let mut starts = Vec::with_capacity(self.pages.len());
+            for page in &self.pages {
+                let mut on_page = 0u32;
+                let mut parts = Vec::new();
+                for part in page.parts() {
+                    let Some(n) = self.sections[part.section].section.line_numbers else {
+                        parts.push(0);
+                        continue;
+                    };
+                    let before = match n.restart {
+                        crate::sections::LineRestart::Page => on_page,
+                        crate::sections::LineRestart::Section => per_section[part.section],
+                        crate::sections::LineRestart::Never => in_document,
+                    };
+                    parts.push(n.first + before);
+                    let count = self.numbered_lines(&part).len() as u32;
+                    on_page += count;
+                    per_section[part.section] += count;
+                    in_document += count;
+                }
+                starts.push(parts);
+            }
+            self.line_starts = Some((key, starts));
+        }
+        self.line_starts.as_ref().map_or(&[], |(_, s)| s.as_slice())
+    }
+
+    /// Numbers beside the lines of the page's sections that number them (`w:lnNumType`).
+    fn paint_line_numbers(&mut self, host: &mut dyn Measurer, page: usize, out: &mut Vec<Item>) {
+        let Some(p) = self.pages.get(page) else { return };
+        let parts: Vec<PagePart> = p.parts().filter(|part| self.sections[part.section].section.line_numbers.is_some()).collect();
+        if parts.is_empty() {
+            return;
+        }
+        // Counted from the document's start only when some section needs it.
+        let counted = self.sections.iter().any(|s| s.section.line_numbers.is_some_and(|n| n.restart != crate::sections::LineRestart::Page));
+        let starts: Vec<u32> = if counted { self.line_starts().get(page).cloned().unwrap_or_default() } else { Vec::new() };
+        let all: Vec<PagePart> = self.pages[page].parts().collect();
+        let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
+        let style = resolve::line_number_style(&self.doc, &mut ctx);
+        let mut on_page = 0u32;
+        for part in parts {
+            let Some(n) = self.sections[part.section].section.line_numbers else { continue };
+            let lines = self.numbered_lines(&part);
+            let k = all.iter().position(|q| *q == part).unwrap_or(0);
+            let first = match n.restart {
+                crate::sections::LineRestart::Page => n.first + on_page,
+                _ => starts.get(k).copied().unwrap_or(n.first),
+            };
+            on_page += lines.len() as u32;
+            let gap = n.distance.map_or(24.0, emu_px);
+            let mut ctx = Ctx { host, measure: &mut self.measure, styles: &mut self.styles };
+            for (j, baseline) in lines.into_iter().enumerate() {
+                let number = first + j as u32;
+                if !number.is_multiple_of(n.count_by) {
+                    continue;
+                }
+                let text = number.to_string();
+                let w = ctx.width(style, &text);
+                out.push(Item::Text {
+                    x: display::r(part.body_x - gap - w),
+                    y: display::r(part.body_y - part.top + baseline),
+                    w: display::r(w),
+                    s: style.0,
+                    text,
+                    ws: 0.0,
+                    link: None,
+                    rtl: false,
+                });
+            }
         }
     }
 
