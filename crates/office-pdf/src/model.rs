@@ -34,6 +34,12 @@ pub struct PaintStyleInput {
     pub small_caps: bool,
     pub shift: Option<f64>,
     pub letter_spacing: Option<f64>,
+    /// How wide the letters are drawn, as a share of their own width.
+    #[serde(default)]
+    pub scale: Option<f64>,
+    /// For letters drawn as outlines, the width of the line.
+    #[serde(default)]
+    pub outline: Option<f64>,
     pub ascent: Option<f64>,
     pub descent: Option<f64>,
 }

@@ -424,6 +424,9 @@ mod tests {
             full_px,
             rtl: false,
             letter_spacing: 0.0,
+            raise: 0.0,
+            scale: 1.0,
+            outline: false,
         };
         styles.add(&mut measure, base_style(1000, None, 10.0));
         // baseline_shift = full_px * 0.33 = 2.86 -> full_px = 2.86 / 0.33

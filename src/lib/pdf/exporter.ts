@@ -87,6 +87,8 @@ interface PaintStyleInput {
   smallCaps: boolean
   shift?: number
   letterSpacing?: number
+  scale?: number
+  outline?: number
   ascent?: number
   descent?: number
 }
@@ -480,6 +482,8 @@ function buildStyleTable(styleSheet: PaintStyles, usedStyleIds: Set<number>): { 
         smallCaps: !!resolved.style.smallCaps,
         shift: resolved.style.shift,
         letterSpacing: resolved.style.letterSpacing,
+        scale: resolved.style.scale,
+        outline: resolved.style.outline,
         ascent: resolved.ascent,
         descent: resolved.descent,
       }
