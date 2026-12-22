@@ -173,7 +173,7 @@ export interface EditorHandle {
    * PDF form field or text box). Autosave waits for it; the Save command doesn't.
    */
   busy?(): boolean
-  /** Whether what's being typed can't go in the document: a cell's data validation stops it. `prepareSave` drops it. */
+  /** Whether what's being typed can't go in the document: a cell's data validation stops it. It stays in the cell, and what's saved doesn't have it. */
   refuses?(): boolean
   /** Home's preview of the document, drawn from what the editor already has (see lib/previews). */
   preview?(): Promise<HTMLCanvasElement | null>
@@ -752,6 +752,11 @@ export async function savedOrDiscarded(tabId: string): Promise<boolean> {
   return (await save(tabId)) && !useWorkspace.getState().tabs.find((t) => t.id === tabId)?.dirty
 }
 
+/** After a file was written: says so when it doesn't have what's being typed (`refuses`). */
+export async function sayLeftOut(tabId: string): Promise<void> {
+  if (getEditor(tabId)?.refuses?.()) await platform.showMessage('The cell you’re typing in doesn’t allow that value, so the file doesn’t have it. It’s still in the cell: change it, then save again.', 'One value wasn’t saved')
+}
+
 export const useWorkspace = create<WorkspaceState>((set, get) => {
   const activeDoc = (id?: string) => {
     const tabId = id ?? get().activeId
@@ -1192,7 +1197,9 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         const editor = getEditor(first.id)!
         editor.prepareSave?.()
         try {
-          return await platform.saveBytesAs(`${first.title}.${KINDS[first.kind].extensions[0]}`, await editor.getBytes(), saveNear(first))
+          const saved = await platform.saveBytesAs(`${first.title}.${KINDS[first.kind].extensions[0]}`, await editor.getBytes(), saveNear(first))
+          if (saved) await sayLeftOut(first.id)
+          return saved
         } catch (err) {
           await platform.showError(String(err))
           return false
@@ -1256,11 +1263,14 @@ export const useWorkspace = create<WorkspaceState>((set, get) => {
         }
       })()
       saving.set(first.id, job.catch(() => {}))
+      let saved: boolean
       try {
-        return await job
+        saved = await job
       } finally {
         saving.delete(first.id)
       }
+      if (saved && !opts?.quiet) await sayLeftOut(first.id)
+      return saved
     },
 
     restoreVersion: async (id, bytes, label) => {

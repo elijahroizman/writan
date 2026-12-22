@@ -1217,9 +1217,8 @@ export function finishTyping(tabId: string) {
  * typed in it: that stays in the cell. */
 function putIn(tabId: string): boolean {
   const editor = getEditor(tabId)
-  if (editor?.refuses?.()) return false
   editor?.prepareSave?.()
-  return true
+  return !editor?.refuses?.()
 }
 
 /** For a tab following someone else's shared document: waits up to a few seconds for every
@@ -1267,7 +1266,8 @@ const stopping = new Map<string, Stopping>()
 /** Waiting for the others' last changes ends when nobody has sent anything for this long, so
  * someone asleep holds up nothing. */
 const QUIET = 3000
-/** However much still comes, it ends after this long. */
+/** However much still comes, it ends after this long: the others' changes `QUIET` before that, so
+ * there's time for the answer to `hold` and this copy's own. */
 const LONGEST = 15_000
 /** What takes less than this isn't worth a word. */
 const SHOW_AFTER = 400
@@ -1306,13 +1306,14 @@ collabRuntime.skipCollecting = () => stopping.forEach((c) => (c.skip = true))
 async function collecting(link: Link, c: Stopping) {
   const { tabId } = link
   const began = Date.now()
+  const until = began + LONGEST
   finishTyping(tabId)
   if (c.left.size) link.transport?.send(JSON.stringify({ t: 'closing' }))
   const title = useWorkspace.getState().tabs.find((t) => t.id === tabId)?.title ?? ''
   for (;;) {
     const now = Date.now()
     const waiting = (useCollab.getState()[tabId]?.peers ?? []).filter((p) => c.left.has(p.client))
-    if (!waiting.length || c.skip || link.closed || now - c.heard > QUIET || now - began > LONGEST) break
+    if (!waiting.length || c.skip || link.closed || now - c.heard > QUIET || now > until - QUIET) break
     if (now - began > SHOW_AFTER) useCollecting.setState({ [tabId]: { title: stripExtension(title), names: waiting.map((p) => p.name) } })
     await new Promise((r) => setTimeout(r, 25))
   }
@@ -1322,7 +1323,7 @@ async function collecting(link: Link, c: Stopping) {
   flush(link)
   // One goes at a time, which a slow computer needs a while for.
   c.heard = Date.now()
-  for (const until = Math.max(began + LONGEST, c.heard + QUIET); !link.closed && Date.now() < until && Date.now() - c.heard < QUIET; ) {
+  while (!link.closed && Date.now() < until && Date.now() - c.heard < QUIET) {
     if (c.held && (c.skip || !link.engine?.doc.collabPending())) break
     if (Date.now() - began > SHOW_AFTER && !c.skip) useCollecting.setState({ [tabId]: { title: stripExtension(title), names: [] } })
     await new Promise((r) => setTimeout(r, 5))

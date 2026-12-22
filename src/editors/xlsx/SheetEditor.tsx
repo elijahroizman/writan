@@ -262,9 +262,14 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
     draft.current = null
     setEditing(null)
     if (d.text === d.original) return
-    // With no chance to ask, a value the cell's validation stops is dropped rather than saved.
+    // With no chance to ask, a value the cell's validation stops is dropped rather than put in.
     if (engine.validate(d.sheet, d.row, d.col, d.text)?.style === 'stop') return
     engine.run({ cmd: 'input', sheet: d.sheet, row: d.row, col: d.col, text: d.text })
+  }
+
+  /** Before saving: puts in what's being typed, or leaves it in its cell when that doesn't allow it. */
+  const finishDraft = () => {
+    if (!refuses()) flushDraft()
   }
 
   const run = useCallback(
@@ -520,9 +525,9 @@ function Book({ tab, active, engine }: EditorProps & { engine: SheetsEngine }) {
   useEffect(
     () =>
       registerEditor(tab.id, {
-        prepareSave: flushDraft,
+        prepareSave: finishDraft,
         getRevision: () => engine.revision,
-        getBytes: async () => { flushDraft(); return engine.save() },
+        getBytes: async () => { finishDraft(); return engine.save() },
         exportCsv: () => engine.doc.exportCsv(),
         exportMarkdown: () => engine.doc.exportMarkdown(),
         exportSheetPdf: async (name, signal) => {
