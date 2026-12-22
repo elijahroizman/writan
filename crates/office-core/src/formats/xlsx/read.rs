@@ -873,18 +873,20 @@ fn try_scan_plain_row(
 /// A formula's start tag as LibreOffice writes it (see [`is_default_aca`]).
 const DEFAULT_ACA: &[u8] = b"<f aca=\"false\">";
 
-/// Where the `<f …/>` at `p` ends, if it has only plain double-quoted attributes.
+/// Where the `<f …/>` at `p` ends, if it has attributes and they're all plain and double-quoted.
+/// Without any (`<f />`), the cell has no origin and is the cursor path's to read.
 #[cold]
 #[inline(never)]
 fn scan_empty_formula(b: &[u8], mut p: usize) -> Option<usize> {
     p += 2;
+    let tag_name_end = p;
     loop {
         let ws = p;
         while b.get(p) == Some(&b' ') {
             p += 1;
         }
         if b[p..].starts_with(b"/>") {
-            return Some(p + 2);
+            return (ws != tag_name_end).then_some(p + 2);
         }
         let name = p;
         while b.get(p).is_some_and(u8::is_ascii_alphabetic) {
@@ -1670,6 +1672,7 @@ mod tests {
         r#"<c r="I{r}" s="1" s="2"><f ca="1"/><v>4</v></c>"#,
         r#"<c r="I{r}"><f t="shared" si="0"/><v/></c>"#,
         r#"<c r="I{r}" t="str"><v/><f t="shared" si="0"/></c>"#,
+        r#"<c r="I{r}"><f /><v>4</v></c>"#,
         // LibreOffice's formulas.
         r#"<c r="H{r}"><f aca="false">NOW()</f><v></v></c>"#,
         r#"<c r="H{r}"><v>3</v><f aca="false">NOW()</f></c>"#,
