@@ -20,7 +20,7 @@
 //! `--p2p` also shares every session over the internet, as the app does: it puts each new one in
 //! the code directory (`WRITAN_JOIN_URL`, or Writan's) and prints `code <session> <code>`. Guests,
 //! such as the web build (docs/internals/web.md), join with the code and are let in after a
-//! second, without asking anyone. They need the engine `--engine` names, as printed by
+//! second, without asking anyone, and it prints the two words they see. They need the engine `--engine` names, as printed by
 //! `node scripts/engine-id.mjs`; `--version` goes along for what they're told when it isn't theirs.
 
 use std::collections::HashSet;
@@ -105,11 +105,19 @@ fn main() {
 struct LetIn(Arc<OnceLock<P2pHost>>);
 
 impl HostEvents for LetIn {
-    fn join_request(&self, request: &str, _: &str, name: &str, _: Option<&str>, waiting: bool) {
+    fn join_request(
+        &self,
+        request: &str,
+        _: &str,
+        name: &str,
+        _: Option<&str>,
+        words: Option<&str>,
+        waiting: bool,
+    ) {
         if !waiting {
             return;
         }
-        println!("letting in {name}");
+        println!("letting in {name}: {}", words.unwrap_or("no words"));
         let (host, request) = (self.0.clone(), request.to_owned());
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;

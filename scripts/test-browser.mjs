@@ -53,6 +53,7 @@ const all = [
   'tests/stress/ui/editor-focus.mjs',
   'tests/stress/ui/save-dialogs.mjs',
   'tests/stress/ui/join-version.mjs',
+  'tests/stress/ui/join-words.mjs',
   'tests/stress/ui/star-prompt.mjs',
   'tests/stress/ui/home-previews.mjs',
   'tests/stress/ui/latex-preview.mjs',
