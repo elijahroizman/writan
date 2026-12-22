@@ -305,8 +305,7 @@ impl WordView {
                 let (x, y, h) = display::caret_rect(&mut ctx, pb, dx, dy, sel.focus.offset, before);
                 let (x, y, w, h) = sections[si].flow.placed(&sel.focus.path, 0.0, 0.0, (x, y, 0.0, h));
                 out.caret_w = w;
-                let (page, px, py) = to_page(pages, sections, &sel.focus.path, si, x, y);
-                out.caret = Some((page, px, py, h));
+                out.caret = Some(super::caret_place(pages, sections, &sel.focus.path, si, (x, y, h)));
             }
         }
         out

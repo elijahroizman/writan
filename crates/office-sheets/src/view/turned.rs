@@ -77,6 +77,7 @@ pub(super) fn paint(
     let flow = FlowLayout {
         height,
         floats: Vec::new(),
+        may_float: false,
         blocks: vec![BlockBox::Para(ParaBox { path: Path::top(0), spec, layout, keep: Keep::default(), y: 0.0, wrapped: false })],
     };
     let mut items = Vec::new();

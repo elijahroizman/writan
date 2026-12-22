@@ -1246,6 +1246,7 @@ impl WordView {
                     same_pagination = false;
                     let mut f = flow::layout_from(&mut ctx, &mut self.cache, &mut r, slice, &[], first, width);
                     if text_floats::any(&f.blocks) {
+                        f.may_float = true;
                         let (larger, none) = (r.larger_spacing(), Default::default());
                         (f.height, f.floats) = text_floats::place(&mut ctx, &mut self.cache, &mut f.blocks, width, larger, &none);
                     }
@@ -1256,7 +1257,7 @@ impl WordView {
         }
         self.sections = flows;
         // What floats can move any of the text on its page: those pages are always cut anew.
-        let floating = self.sections.iter().any(|s| !s.flow.floats.is_empty());
+        let floating = self.sections.iter().any(|s| s.flow.may_float);
         let floated = std::mem::replace(&mut self.floating, floating);
         same_pagination &= !floating && !floated;
         self.note_ref_blocks = Some(match (self.note_ref_blocks.take(), body_dirty_span) {
@@ -2224,9 +2225,8 @@ impl WordView {
                         (x, y, h)
                     };
                     let (x, y, w, h) = sections[si].flow.placed(&sel.focus.path, 0.0, 0.0, (x, y, 0.0, h));
-                    let (page, px, py) = to_page(pages, sections, &sel.focus.path, si, x, y);
                     out.caret_w = w;
-                    out.caret = Some((page, px, py, h));
+                    out.caret = Some(caret_place(pages, sections, &sel.focus.path, si, (x, y, h)));
                 }
             }
         }
@@ -2721,10 +2721,14 @@ fn relayout_in_place(
         let single_cell_only = cell_dirty.filter(|cd| from == cd.table && end == cd.table + 1);
         let (lo, hi) = if let Some(cd) = single_cell_only {
             if cd.table < first || cd.table >= sec_end {
-                return (old.flow, true);
+                if !old.flow.may_float {
+                    return (old.flow, true);
+                }
+                // Its tables that float are placed again, on pages that can have moved.
+                (1, 0)
+            } else {
+                (cd.table - first, cd.table - first)
             }
-            let k = cd.table - first;
-            (k, k)
         } else {
             (from.saturating_sub(1).max(first) - first, end.min(sec_end.saturating_sub(1)) - first)
         };
@@ -2764,11 +2768,12 @@ fn relayout_in_place(
     let height = if same_breaks { old.flow.height } else { flow::restack(&mut old.flow.blocks, r.larger_spacing()) };
     let blocks = &mut old.flow.blocks;
     let (lo, hi) = changed;
-    if old.flow.floats.is_empty() && !text_floats::any(&blocks[lo.min(blocks.len())..hi.min(blocks.len())]) {
+    if !old.flow.may_float && !text_floats::any(&blocks[lo.min(blocks.len())..hi.min(blocks.len())]) {
         return (FlowLayout { blocks: old.flow.blocks, height, ..Default::default() }, same_breaks);
     }
     let (height, floats) = text_floats::place(ctx, cache, blocks, width, r.larger_spacing(), &Default::default());
-    (FlowLayout { blocks: old.flow.blocks, height, floats }, false)
+    let may_float = text_floats::any(&old.flow.blocks);
+    (FlowLayout { blocks: old.flow.blocks, height, floats, may_float }, false)
 }
 #[allow(clippy::too_many_arguments)]
 fn relayout(
@@ -2834,7 +2839,7 @@ fn relayout(
         return (FlowLayout { blocks: out, height, ..Default::default() }, same_breaks);
     }
     let (height, floats) = text_floats::place(ctx, cache, &mut out, width, r.larger_spacing(), &Default::default());
-    (FlowLayout { blocks: out, height, floats }, false)
+    (FlowLayout { blocks: out, height, floats, may_float: true }, false)
 }
 
 /// Whether a kept box's list labels are still the ones its paragraphs have.
@@ -2866,6 +2871,14 @@ fn part_at(pages: &[Page], si: usize, y: f64) -> (usize, PagePart) {
     let page = &pages[idx];
     let part = page.parts().find(|part| part.section == si && y < part.bottom - 0.01).or_else(|| last(page));
     (idx, part.unwrap_or_else(|| page.part()))
+}
+
+/// [`to_page`] for a caret, with its height. Where text is turned to read up, it starts at the
+/// foot of its cell, which can be where the page ends.
+fn caret_place(pages: &[Page], sections: &[SectionFlow], path: &Path, si: usize, (x, y, h): (f64, f64, f64)) -> (usize, f64, f64, f64) {
+    let up = if sections[si].flow.turn_of(path) < 0 { 1.0 } else { 0.0 };
+    let (page, px, py) = to_page(pages, sections, path, si, x, y - up);
+    (page, px, py + up, h)
 }
 
 /// Where on which page a flow position of section `si`, in the block holding `path`, is drawn.

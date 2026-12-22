@@ -4,7 +4,7 @@
 //! A flow without any is stacked by [`crate::flow::restack`] alone. One with some goes through
 //! [`place`] after, which lays out again only the paragraphs a table is in the way of.
 
-use crate::flow::{BlockBox, Cache, ParaBox};
+use crate::flow::{cap_beside, BlockBox, Cache, ParaBox};
 use crate::para::{Ctx, LineEnd, ParaSpec};
 use crate::FxHashMap;
 
@@ -28,6 +28,8 @@ pub struct Fixed {
     pub y: Option<f64>,
     /// The stretch of the flow on its page: text elsewhere doesn't go around it.
     pub page: (f64, f64),
+    /// It has no place it can keep, and sits in the text instead.
+    pub in_text: bool,
 }
 
 /// Something in the way of text: left, right, top, bottom, in the flow.
@@ -46,7 +48,7 @@ impl Gap {
 /// Whether [`place`] has work to do: a table floats, or did and text still goes around it.
 pub fn any(blocks: &[BlockBox]) -> bool {
     blocks.iter().any(|b| match b {
-        BlockBox::Table(t) => t.float.is_some(),
+        BlockBox::Table(t) => t.floats.is_some(),
         BlockBox::Para(p) => p.wrapped,
         _ => false,
     })
@@ -65,13 +67,13 @@ pub fn place(
 ) -> (f64, Vec<usize>) {
     let around = |i: usize, t: &crate::flow::TableBox, y: f64| {
         let page = fixed.get(&i).map_or((f64::MIN, f64::MAX), |f| f.page);
-        let [above, right, below, left] = t.float.map_or([0.0; 4], |(f, _)| f.gaps);
+        let [above, right, below, left] = t.floats.as_deref().map_or([0.0; 4], |f| f.gaps);
         Gap { x: (t.x - left, t.x + t.width + right), y: ((y - above).max(page.0), (y + t.height + below).min(page.1)) }
     };
     let mut gaps: Vec<Gap> = Vec::new();
     for (i, b) in blocks.iter().enumerate() {
         if let (BlockBox::Table(t), Some(y)) = (b, fixed.get(&i).and_then(|f| f.y)) {
-            if t.float.is_some() {
+            if t.floats.is_some() {
                 gaps.push(around(i, t, y));
             }
         }
@@ -90,36 +92,43 @@ pub fn place(
         y
     };
     for i in 0..blocks.len() {
-        let next_before = blocks[i + 1..].iter().find_map(|b| match b {
-            BlockBox::Table(t) if t.float.is_some() => None,
-            BlockBox::Para(p) if p.spec.floats => None,
-            BlockBox::Para(p) => Some(space(prev_after, p.spec.space_before)),
-            _ => Some(prev_after),
+        let beside = cap_beside(blocks, i);
+        // What it's anchored to, and the space above that. A table can't float beside what starts
+        // the next page.
+        let anchor = blocks[i + 1..].iter().find_map(|b| match b {
+            BlockBox::Table(t) if t.floats.is_some() => None,
+            BlockBox::Para(p) => Some((!p.keep.page_break_before).then(|| space(prev_after, p.spec.space_before))),
+            _ => Some(Some(prev_after)),
         });
-        let top = match &mut blocks[i] {
-            BlockBox::Table(t) if t.float.is_some() => {
-                let at = y + next_before.unwrap_or(prev_after);
-                t.y = match fixed.get(&i).and_then(|f| f.y) {
-                    Some(y) => y,
-                    None => {
-                        let down = t.float.map_or(0.0, |(f, _)| f.down.min(f.most - t.height).max(0.0));
-                        let y = below(&gaps, (t.x, t.x + t.width), at + down, t.height);
-                        gaps.push(around(i, t, y));
-                        y
-                    }
-                };
-                if let Some((_, anchor)) = &mut t.float {
-                    *anchor = at;
+        if let BlockBox::Table(t) = &mut blocks[i] {
+            let place = |f: TableFloat, space: f64| {
+                if fixed.get(&i).is_some_and(|f| f.in_text) {
+                    return None;
                 }
+                let at = y + space;
+                if f.on_page {
+                    return Some((f, at, fixed.get(&i).and_then(|f| f.y).unwrap_or(at)));
+                }
+                let top = below(&gaps, (t.x, t.x + t.width), at + f.down.min(f.most - t.height).max(0.0), t.height);
+                // Under others that float from the same place, it can be too far down for one page.
+                (top + t.height - at <= f.most + 0.01).then_some((f, at, top))
+            };
+            let placed = t.floats.as_deref().copied().zip(anchor.unwrap_or(Some(prev_after))).and_then(|(f, space)| place(f, space));
+            t.anchor = placed.map(|(_, at, _)| at);
+            if let Some((f, at, top)) = placed {
+                t.y = top;
                 // (Past its anchor, so that's on a page even with nothing after it.)
                 lowest = lowest.max(at + 0.1);
-                if !t.float.is_some_and(|(f, _)| f.on_page) {
-                    lowest = lowest.max(t.y + t.height);
+                if !f.on_page {
+                    gaps.push(around(i, t, top));
+                    lowest = lowest.max(top + t.height);
                 }
                 floats.push(i);
                 continue;
             }
-            BlockBox::Para(p) if p.spec.floats && next_before.is_some() => {
+        }
+        let top = match &mut blocks[i] {
+            BlockBox::Para(p) if beside => {
                 p.y = y + prev_after;
                 cap = Some(i);
                 continue;
