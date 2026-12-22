@@ -26,6 +26,6 @@ Restoring is one undo step in every format. `src/lib/partHistory.ts` keeps each 
 ## Adding a command
 
 1. Add the method to the format's view (e.g. `crates/office-word/src/view/commands.rs`) as one `History` step so undo works.
-2. Add a variant to `Cmd` in `crates/office-<format>-wasm/src/lib.rs`.
+2. Add a variant to `Cmd` in `crates/office-<format>-wasm/src/lib.rs`. For Word, also add the command as the page sends it to the list in `command.rs`'s tests, which fail without it. That file reads a command by its name, because serde's `#[serde(tag)]` made 110 KB of code for Word's.
 3. Call it from the editor through `src/engine/<format>/engine.ts`.
 4. Add a round-trip test in the view's `tests.rs` on a document built in code.

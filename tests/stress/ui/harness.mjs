@@ -372,3 +372,27 @@ export const done = async (browser, logs) => {
   await browser.close()
   process.exitCode = failures ? 1 : 0
 }
+
+/** A PDF: one page with a signature whose byte range fits (its contents are made up), or doesn't. */
+export function signedPdf(fits = true) {
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /SigFlags 3 >> >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>',
+    '<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig) /V 5 0 R /Rect [0 0 0 0] /P 3 0 R /F 132 >>',
+    `<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 1000 2000 3000] /Contents <${'ab'.repeat(40)}> >>`,
+  ]
+  let out = '%PDF-1.7\n'
+  const offsets = objects.map((o, i) => {
+    const at = out.length
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`
+    return at
+  })
+  const xref = out.length
+  out += `xref\n0 6\n0000000000 65535 f \n${offsets.map((v) => `${String(v).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  const before = out.indexOf('/Contents <') + '/Contents '.length + (fits ? 0 : 3)
+  const after = out.indexOf('>', before) + 1
+  // The numbers keep their width, so filling them in moves nothing.
+  const pad = (n) => String(n).padStart(4, '0')
+  return out.replace('1000 2000 3000', `${pad(before)} ${pad(after)} ${pad(out.length - after)}`)
+}
