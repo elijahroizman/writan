@@ -189,7 +189,8 @@ impl Lines {
         for mut item in items {
             let found = match &item {
                 Item::Text { x, y, w, s, .. } => gradient(*s).and_then(|(g, look)| {
-                    let at = self.0.iter().position(|l| l.baseline == *y && *x >= l.x - 0.5 && x + w <= l.x + l.w + w.max(1.0))?;
+                    let at =
+                        self.0.iter().position(|l| (l.baseline - y).abs() < 0.02 && *x >= l.x - 0.5 && x + w <= l.x + l.w + w.max(1.0))?;
                     Some((g, look, at))
                 }),
                 _ => None,
