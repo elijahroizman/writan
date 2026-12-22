@@ -13,7 +13,7 @@ use crate::numbering::format_number;
 use crate::word;
 
 /// What a `STYLEREF` asks for.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct StyleRef {
     style: String,
     /// The last on the page rather than the first (`\l`).
@@ -33,10 +33,10 @@ fn parse(instr: &str) -> Option<StyleRef> {
     let mut out = StyleRef { style: style.trim().to_string(), last: false, number: false };
     let mut words = switches.split_whitespace();
     while let Some(word) = words.next() {
-        match word.to_ascii_lowercase().as_str() {
-            "\\l" => out.last = true,
-            "\\n" | "\\r" => out.number = true,
-            "\\*" if words.next().is_some_and(|f| matches!(f.to_ascii_uppercase().as_str(), "MERGEFORMAT" | "CHARFORMAT")) => {}
+        match word {
+            "\\l" | "\\L" => out.last = true,
+            "\\n" | "\\N" | "\\r" | "\\R" => out.number = true,
+            "\\*" if words.next().is_some_and(|f| f.eq_ignore_ascii_case("MERGEFORMAT") || f.eq_ignore_ascii_case("CHARFORMAT")) => {}
             _ => return None,
         }
     }
@@ -98,22 +98,37 @@ fn named(doc: &office_core::model::Document, name: &str) -> Vec<String> {
     // A digit is a heading of that level.
     let heading = name.parse::<u8>().ok().filter(|l| (1..=9).contains(l)).map(|l| format!("heading {l}"));
     let name = heading.as_deref().unwrap_or(name);
-    let is = |s: &crate::styles::Style| {
-        s.name.eq_ignore_ascii_case(name)
-            || s.name.split(',').any(|a| name.split(',').any(|b| !b.trim().is_empty() && a.trim().eq_ignore_ascii_case(b.trim())))
-    };
-    w.styles.styles.iter().filter(|s| is(s)).map(|s| s.id.clone()).collect()
+    let mut out = Vec::new();
+    for s in &w.styles.styles {
+        let any = |b: &str| !b.trim().is_empty() && s.name.split(',').any(|a| a.trim().eq_ignore_ascii_case(b.trim()));
+        if s.name.eq_ignore_ascii_case(name) || name.split(',').any(any) {
+            out.push(s.id.clone());
+        }
+    }
+    out
 }
 
 /// The text in one of `styles` in a paragraph, with each stretch's offset: all of it in a
 /// paragraph style, or runs in a character style. Runs of only spaces count, and show nothing:
 /// Australian acts put them where a new part has no divisions, to clear the last part's.
 fn hits(p: &Paragraph, styles: &[String]) -> Vec<(u32, String)> {
-    let kept = |i: &&Inline| !matches!(i, Inline::Text(r) if r.tracked.deleted.is_some());
-    let tidy = |s: String| s.replace(text::OBJECT, "").split_whitespace().collect::<Vec<_>>().join(" ");
+    // On one line, single-spaced, without the marks that stand for objects.
+    let tidy = |s: String| {
+        let mut out = String::new();
+        for c in s.trim().chars().filter(|&c| c != text::OBJECT) {
+            if !c.is_whitespace() {
+                out.push(c);
+            } else if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+        }
+        out.truncate(out.trim_end().len());
+        out
+    };
     if p.props.style.as_ref().is_some_and(|s| styles.contains(s)) {
-        let content = p.content.iter().filter(kept).cloned().collect();
-        let shown = tidy(text_with_page_fields(&Paragraph { content, ..Default::default() }));
+        let mut p = p.clone();
+        p.content.retain(|i| !matches!(i, Inline::Text(r) if r.tracked.deleted.is_some()));
+        let shown = tidy(text_with_page_fields(&p));
         return if shown.is_empty() { Vec::new() } else { vec![(0, shown)] };
     }
     let mut out: Vec<(u32, String)> = Vec::new();
@@ -138,36 +153,25 @@ fn hits(p: &Paragraph, styles: &[String]) -> Vec<(u32, String)> {
     out.into_iter().filter(|(_, s)| !s.is_empty()).map(|(at, s)| (at, tidy(s))).collect()
 }
 
-/// The first or last stretch in some blocks, with its paragraph's place.
-fn search(blocks: &[Block], styles: &[String], at: &mut Vec<u32>, last: bool) -> Option<(Path, String)> {
-    let order = |n: usize| -> Box<dyn Iterator<Item = usize>> {
-        if last {
-            Box::new((0..n).rev())
-        } else {
-            Box::new(0..n)
-        }
-    };
-    order(blocks.len()).find_map(|i| {
+/// Each stretch in some blocks, with its paragraph's place.
+fn each(blocks: &[Block], styles: &[String], at: &mut Vec<u32>, f: &mut dyn FnMut(&[u32], String)) {
+    for (i, b) in blocks.iter().enumerate() {
         at.push(i as u32);
-        let found = match &blocks[i] {
-            Block::Paragraph(p) => {
-                let mut found = hits(p, styles).into_iter();
-                let hit = if last { found.next_back() } else { found.next() };
-                hit.map(|(_, s)| (Path(at.clone()), s))
+        match b {
+            Block::Paragraph(p) => hits(p, styles).into_iter().for_each(|(_, s)| f(at, s)),
+            Block::Table(t) => {
+                for (r, row) in t.rows.iter().enumerate() {
+                    for (c, cell) in row.cells.iter().enumerate() {
+                        at.extend([r as u32, c as u32]);
+                        each(&cell.blocks, styles, at, f);
+                        at.truncate(at.len() - 2);
+                    }
+                }
             }
-            Block::Table(t) => order(t.rows.len()).find_map(|r| {
-                order(t.rows[r].cells.len()).find_map(|c| {
-                    at.extend([r as u32, c as u32]);
-                    let found = search(&t.rows[r].cells[c].blocks, styles, at, last);
-                    at.truncate(at.len() - 2);
-                    found
-                })
-            }),
-            Block::Raw { preview, .. } => search(preview, styles, at, last),
-        };
+            Block::Raw { preview, .. } => each(preview, styles, at, f),
+        }
         at.pop();
-        found
-    })
+    }
 }
 
 /// Each stretch in a laid-out block, with its line's top in the flow.
@@ -204,8 +208,8 @@ fn placed(block: &BlockBox, story: &[Block], styles: &[String], dy: f64, prefix:
 /// date with the body so they don't look through all of it for every page drawn.
 #[derive(Default)]
 pub(crate) struct StyleRefs {
-    /// Each header and footer's instructions.
-    stories: Vec<Vec<String>>,
+    /// Each header and footer's `STYLEREF`s, by instruction.
+    stories: Vec<Vec<(String, StyleRef)>>,
     styles: Vec<Styled>,
 }
 
@@ -223,31 +227,36 @@ impl Styled {
 }
 
 impl StyleRefs {
+    /// Every style's longest text, a line each, to tell when one changes.
+    fn all_longest(&self) -> String {
+        let mut out = String::new();
+        for s in &self.styles {
+            out.push_str(s.longest().map_or("", String::as_str));
+            out.push('\n');
+        }
+        out
+    }
+
     /// The longest text each `STYLEREF` in a story can show, by its instruction.
     pub(super) fn longest(&self, story: usize) -> Vec<(String, String)> {
-        let text = |instr: &String| {
-            let style = parse(instr)?.style;
-            Some((instr.clone(), self.styles.iter().find(|s| s.name == style)?.longest()?.clone()))
-        };
-        self.stories.get(story).map_or(Vec::new(), |fields| fields.iter().filter_map(text).collect())
+        let mut out = Vec::new();
+        for (instr, want) in self.stories.get(story).into_iter().flatten() {
+            let style = self.styles.iter().find(|s| s.name == want.style);
+            out.extend(style.and_then(Styled::longest).map(|text| (instr.clone(), text.clone())));
+        }
+        out
     }
 }
 
-/// The longest text in one of `styles` in some blocks.
-fn longest(blocks: &[Block], styles: &[String], best: &mut Option<String>) {
-    for b in blocks {
-        match b {
-            Block::Paragraph(p) => {
-                for (_, s) in hits(p, styles) {
-                    if best.as_ref().is_none_or(|b| s.len() > b.len()) {
-                        *best = Some(s);
-                    }
-                }
-            }
-            Block::Table(t) => t.rows.iter().flat_map(|r| &r.cells).for_each(|c| longest(&c.blocks, styles, best)),
-            Block::Raw { preview, .. } => longest(preview, styles, best),
+/// The longest text in one of `styles` in a block.
+fn longest(block: &Block, styles: &[String]) -> Option<String> {
+    let mut best: Option<String> = None;
+    each(std::slice::from_ref(block), styles, &mut Vec::new(), &mut |_, s| {
+        if best.as_ref().is_none_or(|b| s.len() > b.len()) {
+            best = Some(s);
         }
-    }
+    });
+    best
 }
 
 impl WordView {
@@ -258,47 +267,53 @@ impl WordView {
     pub(super) fn index_styles(&mut self, edited: Option<(std::ops::Range<u32>, i64)>) -> bool {
         let edited = edited.filter(|_| !self.style_index.stories.is_empty());
         let mut index = std::mem::take(&mut self.style_index);
-        let longest_now = |index: &StyleRefs| -> Vec<Option<String>> { index.styles.iter().map(|s| s.longest().cloned()).collect() };
-        let before = longest_now(&index);
+        let before = index.all_longest();
         let body = self.blocks(StoryId::Body);
         let (range, delta) = edited.clone().unwrap_or((0..body.len() as u32, 0));
         if edited.is_none() {
-            let headers = word(&self.doc).map_or(&[][..], |w| &w.headers);
-            index.stories = (headers.iter())
-                .map(|h| {
-                    let mut fields = Vec::new();
-                    instructions(&h.blocks, &mut fields);
-                    fields.retain(|f| parse(f).is_some());
-                    fields
-                })
-                .collect();
-            let mut names: Vec<String> = index.stories.iter().flatten().filter_map(|f| Some(parse(f)?.style)).collect();
-            names.extend(self.sections.iter().filter_map(|s| Some(s.section.page_chapter?.0.to_string())));
-            names.sort();
-            names.dedup();
-            index.styles = names.into_iter().map(|name| Styled { ids: named(&self.doc, &name), name, blocks: Vec::new() }).collect();
+            index = StyleRefs::default();
+            let mut add = |name: &str| {
+                if !index.styles.iter().any(|s| s.name == name) {
+                    index.styles.push(Styled { ids: named(&self.doc, name), name: name.to_string(), blocks: Vec::new() });
+                }
+            };
+            for h in word(&self.doc).map_or(&[][..], |w| &w.headers) {
+                let mut fields = Vec::new();
+                instructions(&h.blocks, &mut fields);
+                let mut wanted: Vec<(String, StyleRef)> = Vec::new();
+                for instr in fields {
+                    if let Some(want) = parse(&instr).filter(|_| !wanted.iter().any(|w| w.0 == instr)) {
+                        add(&want.style);
+                        wanted.push((instr, want));
+                    }
+                }
+                index.stories.push(wanted);
+            }
+            for s in &self.sections {
+                if let Some((level, _)) = s.section.page_chapter {
+                    add(&level.to_string());
+                }
+            }
         }
         for s in &mut index.styles {
             let from = s.blocks.partition_point(|b| b.0 < range.start);
             let to = s.blocks.partition_point(|b| i64::from(b.0) < i64::from(range.end) - delta);
-            for b in &mut s.blocks[to..] {
-                b.0 = (i64::from(b.0) + delta) as u32;
+            let after = s.blocks.split_off(to);
+            s.blocks.truncate(from);
+            for i in range.clone() {
+                if let Some(text) = body.get(i as usize).and_then(|b| longest(b, &s.ids)) {
+                    s.blocks.push((i, text));
+                }
             }
-            let found = range.clone().filter_map(|i| {
-                let mut best = None;
-                longest(std::slice::from_ref(body.get(i as usize)?), &s.ids, &mut best);
-                Some((i, best?))
-            });
-            let found: Vec<_> = found.collect();
-            s.blocks.splice(from..to, found);
+            for (at, text) in after {
+                s.blocks.push(((i64::from(at) + delta) as u32, text));
+            }
             #[cfg(test)]
             for (i, b) in body.iter().enumerate() {
-                let mut best = None;
-                longest(std::slice::from_ref(b), &s.ids, &mut best);
-                assert_eq!(s.blocks.iter().find(|b| b.0 == i as u32).map(|b| &b.1), best.as_ref(), "{} in block {i}", s.name);
+                assert_eq!(s.blocks.iter().find(|b| b.0 == i as u32).map(|b| &b.1), longest(b, &s.ids).as_ref(), "{} in block {i}", s.name);
             }
         }
-        let changed = before != longest_now(&index);
+        let changed = before != index.all_longest();
         if changed {
             for story in (0..index.stories.len()).filter(|&s| !index.stories[s].is_empty()) {
                 self.story_cache.invalidate_header(story);
@@ -313,11 +328,11 @@ impl WordView {
     /// What each `STYLEREF` in a header or footer comes to on a page, by its instruction. One whose
     /// style isn't in the text is left out, and keeps what the file has.
     pub(super) fn style_refs(&self, story: usize, page: usize) -> Vec<(String, String)> {
-        let mut fields = Vec::new();
-        instructions(self.blocks(StoryId::Story(story)), &mut fields);
-        fields.sort();
-        fields.dedup();
-        fields.into_iter().filter_map(|instr| Some((self.style_ref(&parse(&instr)?, page)?, instr))).map(|(s, instr)| (instr, s)).collect()
+        let mut out = Vec::new();
+        for (instr, want) in self.style_index.stories.get(story).into_iter().flatten() {
+            out.extend(self.style_ref(want, page).map(|text| (instr.clone(), text)));
+        }
+        out
     }
 
     /// What goes before a page's number: its chapter's, when the section puts that there and the
@@ -380,7 +395,13 @@ impl WordView {
             // The last before the page, or else the first in the document.
             let earlier = known.partition_point(|b| (b.0 as usize) < before);
             let (at, _) = known.get(earlier.saturating_sub(1))?;
-            let (mut path, shown) = search(body.get(*at as usize..)?.get(..1)?, styles, &mut Vec::new(), earlier > 0)?;
+            let mut found = None;
+            each(body.get(*at as usize..)?.get(..1)?, styles, &mut Vec::new(), &mut |path, s| {
+                if earlier > 0 || found.is_none() {
+                    found = Some((Path(path.to_vec()), s));
+                }
+            });
+            let (mut path, shown) = found?;
             path.0[0] += at;
             Some((path, shown))
         })
