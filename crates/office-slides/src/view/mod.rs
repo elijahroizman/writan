@@ -13,6 +13,7 @@ mod draw;
 mod elements;
 mod graphics;
 pub mod history;
+mod placeholder;
 mod table_style;
 mod templates;
 mod text;
@@ -279,7 +280,20 @@ impl SlidesView {
     }
 
     pub fn save(&mut self) -> office_core::Result<Vec<u8>> {
-        Compiler::new().with_layer(Decks).write_as::<Pptx>(&self.doc)
+        let compiler = Compiler::new().with_layer(Decks);
+        if !self.slides().iter().any(placeholder::grouped) {
+            return compiler.write_as::<Pptx>(&self.doc);
+        }
+        // In a group, a placeholder is one only while it's open here.
+        let mut doc = self.doc.clone();
+        if let Body::Slides { slides, .. } = &mut doc.body {
+            for (slide, own) in slides.iter_mut().zip(self.slides()) {
+                for f in &mut slide.frames {
+                    placeholder::write_out_members(&self.doc, &self.art, own, f);
+                }
+            }
+        }
+        compiler.write_as::<Pptx>(&doc)
     }
 
     pub fn mark_saved(&mut self) {
